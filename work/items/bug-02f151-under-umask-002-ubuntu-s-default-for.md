@@ -58,8 +58,10 @@ show no runs. The cause is a umask, and it shows only as a warning in the log.
 
 1. A roko-fs helper creates missing directories with mode 0700, whatever the umask. The places that create `.roko`,
    or the directories the checks judge, use it.
-2. Decide what happens to a `.roko` an earlier roko made 0775: tighten it (it is roko's own), or keep refusing it with
-   an error that names the path and the fix.
+2. A `.roko` that already exists is handled as the lead decided (2026-11-19, below):
+   - if it is user-owned but writable by group or world, roko tightens it, and the directories under it that the
+     checks judge, to 0700, and logs one line that names the path and the old mode;
+   - if it is not user-owned, roko refuses, with an error that names the path and the fix.
 3. Red first: a child test process runs under `umask 002` and writes then reads a run's events through roko's own
    writer and serve's reader. Today it can't.
 
@@ -67,3 +69,13 @@ show no runs. The cause is a umask, and it shows only as a warning in the log.
 
 Under umask 002, roko creates `.roko` private, and a run's events reach serve's routes. The `[[verify]]` runs that
 under umask 002.
+
+
+## Notes
+
+2026-11-19, the round v8 lead's decision on plan step 2: tighten a user-owned `.roko` that a group or the world can
+write, and the directories under it that the checks judge, to 0700, logging the path and the old mode once. Refuse,
+naming the path and the fix, when `.roko` isn't user-owned. It is roko's own directory, and a group-writable `.roko`
+already fails today, so tightening breaks no working setup.
+
+Held: this goes in a follow-up PR after release PR #89, once Will says to continue.

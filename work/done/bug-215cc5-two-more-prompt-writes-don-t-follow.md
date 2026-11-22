@@ -2,7 +2,7 @@
 id = "bug-215cc5"
 kind = "bug"
 title = "Two more prompt writes don't follow bug-7d13f0's rule: agent_stream logs an agent that exits before reading its prompt as an error, and the SWE bench's agent command fails with 'Broken pipe' instead of its own exit and stderr"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/runner"]
 created = 2026-11-22
 updated = 2026-11-22
 last_verified = 2026-11-22
+last_verified_rev = "1d2146874"
 source = "roko-recovery's stdin audit after bug-7d13f0, at the round v8 lead's request (2026-11-22)"
 discovered_from = "agent:roko-recovery (round v8, 2026-11-22)"
 anchors = ["crates/roko-cli/src/runner/agent_stream.rs", "crates/roko-cli/src/bench.rs::run_agent_command", "crates/roko-agent/src/process/stdin.rs"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["bug-7d13f0", "bug-7a89a9"], 
 
 [[verify]]
 command = "grep -qw 'fn write_prompt_blocking' crates/roko-agent/src/process/stdin.rs && cargo test -p roko-cli --lib -- bench::tests::an_agent_command_that_exits_before_reading"
+
+[closed]
+at = 2026-11-22
+at_ts = "2026-11-22T16:14:40Z"
+commit = "1d2146874"
+forced = false
+evidence = "1d2146874 on work/bug-7a89a9. The stdin audit after bug-7d13f0 found two more prompt writes: runner/agent_stream.rs (carried on after a failed write but logged a broken pipe as an error) now writes through roko_agent::process::write_prompt, which closes stdin too; bench.rs run_agent_command (failed the SWE item with \"Broken pipe (os error 32)\" and lost the command exit and stderr) now writes through write_prompt_blocking, the same rule for std::process. MCP and ACP clients (persistent JSON-RPC, where a broken pipe means the server died) and the harness runner (already ignores write errors) are unchanged. Red first with a 4 MiB task to commands that never read it: run_agent_command returned \"Broken pipe (os error 32)\" for a command that exits 2 with \"no repository here\" and for one that prints its patch; now the first fails as \"agent command failed: no repository here\" and the second returns its patch; write_prompt_blocking has its own test. roko-cli bench and agent_stream tests 30 passed; roko-agent process::stdin tests pass; workspace clippy clean."
 +++
 
 ## Problem

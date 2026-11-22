@@ -1,0 +1,67 @@
++++
+id = "bug-7a89a9"
+kind = "bug"
+title = "roko serve's model call service shares one convergence history across independent requests: a call with no run id falls back to the service's per-process run id, so the third client in a row asking for the same answer gets 'convergence detected after 3 identical outputs'"
+status = "open"
+triage = "verified"
+severity = "p2"
+goal = "core"
+size = "S"
+subsystem = ["roko-agent/model_call_service"]
+created = 2026-11-22
+updated = 2026-11-22
+last_verified = 2026-11-22
+source = "round v8 lead: release PR #89's Test + Clippy on Linux, run 44625006448 (roko-serve routes::gateway batch test)"
+discovered_from = "agent:roko-recovery (round v8, 2026-11-22)"
+anchors = ["crates/roko-agent/src/model_call_service.rs::ModelCallService", "crates/roko-serve/src/routes/gateway.rs"]
+lane = "rust-hot"
+links = { depends_on = [], blocks = [], related = ["bug-215cc5"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn convergence_is_checked_per_run_and_never_across_standalone_calls' crates/roko-agent/ && cargo test -p roko-agent --lib -- convergence_is_checked_per_run && cargo test -p roko-serve --lib -- routes::gateway::tests::batch_submit_dispatches_concurrently"
++++
+
+## Problem
+
+`ModelCallService::call` guards against convergence: when the last three outputs of a run's role are near-identical, it
+fails the call (`ConvergenceDetectionCell(5, 0.85, 3)`, keyed by `{run_id}:{role}`). The guard exists to catch an
+agent looping inside one run.
+
+A request without a run id of its own falls back to the service's run id. `roko serve` builds its service once, so
+every independent gateway request shares one convergence history: completions from different clients, batch items,
+provider tests. So do the side calls that send no run id, such as web search, research and dreams. In production, the
+third client in a row asking roko serve for the same answer (an "OK", a yes or no, a label) gets "gateway error
+(convergence): convergence detected after 3 identical outputs".
+
+Seen on 2026-11-19 in release PR #89's Test + Clippy on Linux (run 44625006448).
+`routes::gateway::tests::batch_submit_dispatches_concurrently` failed "all items should succeed": its mock provider
+answers "batch reply" to all three items, and req-2 failed on convergence.
+- **Why it flaked:** the test checks after a 100 ms sleep, and only if the batch has finished by then. Otherwise it
+  passed without checking anything, which is why it passed on the run before and 80 times in a row locally.
+- **Deterministic once waited:** made to wait for the batch, it fails req-2 every time.
+
+## Why it matters
+
+Goal core. Independent API calls fail because other clients happened to get the same answer. The guard should only see
+one run's calls.
+
+## Where
+
+- `crates/roko-agent/src/model_call_service.rs::ModelCallService::call`: the convergence key.
+- `crates/roko-serve/src/routes/gateway.rs`: the batch test's 100 ms check.
+
+## Plan
+
+1. The guard checks only a request that names its run (`req.run_id`), against that run's history. A standalone call
+   has no loop to detect, so it is neither checked nor recorded.
+2. A test shows that a run-scoped request still trips the guard on its third identical answer, so the change can't
+   turn the guard off unseen. It also shows that three standalone calls with the same answer all succeed.
+3. The batch test waits for its batch, with a deadline, and prints the items if one fails.
+
+Rejected: skip the guard only for serve's gateway requests (`caller == serve`). That fixes one caller and leaves the
+same false positives for every other caller without a run id: chat, web search, research, dreams. The guard's scope,
+one run, is the actual rule.
+
+## Done when
+
+Standalone calls never trip the guard, a run still does, and the `[[verify]]` passes.

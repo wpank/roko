@@ -2578,9 +2578,19 @@ impl ModelCaller for ModelCallService {
             &usage,
             inference_start.elapsed().as_millis() as u64,
         );
+        // The guard catches a loop inside one run, so only a request that names
+        // its run is checked, against that run's history. A standalone call has
+        // no loop to detect, and independent calls that get the same answer are
+        // not one: they used to share the service's history (bug-7a89a9).
         let role = req.role.as_deref().unwrap_or("default");
-        let convergence_key = format!("{run_id}:{role}");
-        if let Err(error) = self.convergence.check(&convergence_key, &output.content) {
+        let convergence_key = req
+            .run_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+            .then(|| format!("{run_id}:{role}"));
+        if let Some(key) = &convergence_key
+            && let Err(error) = self.convergence.check(key, &output.content)
+        {
             let latency_ms = start.elapsed().as_millis() as u64;
             if Self::emits_agent_terminal(&req) {
                 self.emit(RuntimeEvent::AgentFailed {
@@ -2631,8 +2641,9 @@ impl ModelCaller for ModelCallService {
             self.emit_error_metrics(conv_prov, &output.model_used, &convergence_err);
             return Err(convergence_err);
         }
-        self.convergence
-            .record(&convergence_key, output.content.clone());
+        if let Some(key) = &convergence_key {
+            self.convergence.record(key, output.content.clone());
+        }
 
         self.budget.record_cost(usage.cost_usd);
         self.cache.store(
@@ -3127,6 +3138,93 @@ mod tests {
     /// serving beside the one the call asked for (bug-92f655). The service
     /// serves no Graph attempt, so the row's attempt key stays unset; the
     /// Graph bridge's rows carry theirs.
+    /// bug-7a89a9: the convergence guard catches a loop inside one run. A
+    /// request that names its run is checked against that run's history, and
+    /// its third identical answer in a row trips the guard; another run starts
+    /// a history of its own. Standalone calls, which name no run, share none:
+    /// three of them that get the same answer all succeed. Each request asks
+    /// something different, so none is answered from the cache.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn convergence_is_checked_per_run_and_never_across_standalone_calls() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let script = tmp.path().join("claude-fake.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+set -eu
+cat >/dev/null
+printf '%s\n' '{"type":"content_block_delta","delta":{"text":"the same answer"}}'
+printf '%s\n' '{"type":"result","session_id":"s","model":"glm-4.7","total_cost_usd":0.01,"usage":{"input_tokens":3,"output_tokens":4}}'
+"#,
+        )
+        .expect("write script");
+        let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("chmod");
+        let mut config = RokoConfig::default();
+        config.providers.clear();
+        config.models.clear();
+        config.agent.bare_mode = false;
+        config.providers.insert(
+            "fake_cli".to_string(),
+            roko_core::config::schema::ProviderConfig {
+                kind: roko_core::agent::ProviderKind::ClaudeCli,
+                base_url: None,
+                api_key_env: None,
+                command: Some(script.display().to_string()),
+                args: None,
+                timeout_ms: Some(10_000),
+                ttft_timeout_ms: Some(10_000),
+                connect_timeout_ms: Some(5_000),
+                extra_headers: None,
+                max_concurrent: None,
+                limits: None,
+                require_confirmation: false,
+                stream_usage: None,
+                billing: None,
+            },
+        );
+        config.models.insert(
+            "pinned".to_string(),
+            roko_core::config::schema::ModelProfile {
+                provider: "fake_cli".to_string(),
+                slug: "claude-sonnet-4-6".to_string(),
+                ..Default::default()
+            },
+        );
+        let svc = ModelCallService::new("pinned".into())
+            .with_config(config)
+            .with_working_dir(tmp.path());
+        let ask = |content: &str, run_id: Option<&str>| {
+            let mut request = user_request("pinned", content);
+            request.run_id = run_id.map(str::to_string);
+            request
+        };
+
+        for question in ["question 1", "question 2", "question 3"] {
+            svc.call(ask(question, None))
+                .await
+                .expect("independent calls with the same answer are no loop");
+        }
+        svc.call(ask("step 1", Some("run-a")))
+            .await
+            .expect("the run's first answer");
+        svc.call(ask("step 2", Some("run-a")))
+            .await
+            .expect("the run's second answer");
+        let error = svc
+            .call(ask("step 3", Some("run-a")))
+            .await
+            .expect_err("the run's third identical answer is a loop");
+        assert!(error.to_string().contains("convergence"), "{error}");
+        svc.call(ask("step 1", Some("run-b")))
+            .await
+            .expect("another run has a history of its own");
+    }
+
     #[tokio::test]
     async fn model_call_rows_carry_the_reported_model_and_the_attempt_key() {
         use std::os::unix::fs::PermissionsExt;

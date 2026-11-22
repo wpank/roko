@@ -688,10 +688,8 @@ fn run_agent_command(command: &str, stdin_json: &str) -> Result<String> {
             .stdin
             .take()
             .ok_or_else(|| anyhow!("agent command stdin unavailable"))?;
-        let mut stdin = stdin;
-        stdin.write_all(stdin_json.as_bytes())?;
-        stdin.flush()?;
-        drop(stdin);
+        // A command that stopped reading it is judged by its exit (bug-215cc5).
+        roko_agent::process::write_prompt_blocking(stdin, stdin_json.as_bytes())?;
     }
     let output = child.wait_with_output()?;
     if !output.status.success() {
@@ -1174,6 +1172,24 @@ mod tests {
     use super::*;
     use std::io::Read as _;
     use tempfile::TempDir;
+
+    /// bug-215cc5: an agent command that exits before it reads its task is
+    /// judged by its exit, not failed on the task write's broken pipe. A task
+    /// bigger than any pipe holds always breaks it.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_command_that_exits_before_reading_its_task_is_judged_by_its_exit() {
+        let task = "x".repeat(4 << 20);
+        let error = run_agent_command("echo 'no repository here' >&2; exit 2", &task)
+            .expect_err("the command failed");
+        assert_eq!(
+            error.to_string(),
+            "agent command failed: no repository here"
+        );
+        let patch = run_agent_command("printf 'diff --git a/x b/x'", &task)
+            .expect("the command answered without reading its task");
+        assert_eq!(patch, "diff --git a/x b/x");
+    }
 
     #[test]
     fn unified_diff_format_detection_rejects_empty_patch() {

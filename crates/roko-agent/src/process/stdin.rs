@@ -1,4 +1,5 @@
-//! Prompt delivery: write a prompt to an agent's stdin and close it.
+//! Prompt delivery: write a prompt to an agent's stdin and close it, for an
+//! async child ([`write_prompt`]) or a blocking one ([`write_prompt_blocking`]).
 
 use std::io;
 
@@ -22,6 +23,26 @@ pub async fn write_prompt(mut stdin: ChildStdin, prompt: &[u8]) -> io::Result<()
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
             tracing::debug!(
                 "the agent stopped reading its input before the whole prompt; its exit decides the run"
+            );
+            Ok(())
+        }
+        written => written,
+    }
+}
+
+/// [`write_prompt`] for a blocking child (`std::process`): write `prompt` to
+/// its `stdin`, then close it, a broken pipe counting as written (bug-215cc5).
+///
+/// # Errors
+///
+/// A write error other than a broken pipe.
+pub fn write_prompt_blocking(mut stdin: std::process::ChildStdin, prompt: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+
+    match stdin.write_all(prompt) {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+            tracing::debug!(
+                "the command stopped reading its input before the whole prompt; its exit decides the run"
             );
             Ok(())
         }
@@ -63,5 +84,19 @@ mod tests {
             .expect("the prompt is written");
         let output = child.wait_with_output().await.expect("wait for wc");
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "12");
+    }
+
+    /// The blocking rule is the same (bug-215cc5).
+    #[test]
+    fn write_prompt_blocking_to_a_child_that_stopped_reading_is_no_error() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("spawn sh");
+        let stdin = child.stdin.take().expect("its stdin");
+        // 4 MiB: more than any pipe holds, so the write ends at the exit.
+        write_prompt_blocking(stdin, &vec![b'x'; 4 << 20]).expect("a broken pipe is no error");
+        assert!(child.wait().expect("wait for sh").success());
     }
 }

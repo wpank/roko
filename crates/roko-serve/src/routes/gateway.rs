@@ -1599,11 +1599,13 @@ mod tests {
         }
     }
 
+    /// Submit 3 batch items and verify all complete and succeed. They run
+    /// concurrently within BATCH_CONCURRENCY on a task of their own, so the
+    /// test waits for the batch: it used to look after 100 ms and check
+    /// nothing when the batch hadn't finished. The three get the same answer,
+    /// and as independent requests none is a loop (bug-7a89a9).
     #[tokio::test]
     async fn batch_submit_dispatches_concurrently() {
-        // Submit 3 batch items and verify all complete.
-        // The NoOpRuntime returns instantly, so buffer_unordered processes
-        // all items concurrently within BATCH_CONCURRENCY.
         let dir = tempdir().expect("tempdir");
         let workdir = dir.path().to_path_buf();
         let model = "batch-test-model";
@@ -1672,24 +1674,32 @@ mod tests {
 
         let batch_id = payload["batch_id"].as_str().expect("batch_id").to_string();
 
-        // Wait briefly for the spawned task to complete.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-        // Verify all items completed via the operations map.
-        let ops = state.operations.read().await;
-        if let Some(op) = ops.get(&batch_id) {
-            match &op.status {
-                OperationStatus::Completed { result } => {
-                    let items: Vec<BatchResultItem> =
-                        serde_json::from_str(result.as_deref().unwrap_or("[]")).expect("parse");
-                    assert_eq!(items.len(), 3, "all batch items should complete");
-                    assert!(items.iter().all(|i| i.success), "all items should succeed");
-                }
-                _ => {
-                    // May still be running — that's OK for a unit test with NoOpRuntime
-                }
+        // Wait for the batch's task to finish.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let result = loop {
+            let status = state
+                .operations
+                .read()
+                .await
+                .get(&batch_id)
+                .map(|op| op.status.clone());
+            match status {
+                Some(OperationStatus::Completed { result }) => break result,
+                Some(OperationStatus::Failed { error }) => panic!("the batch failed: {error}"),
+                status => assert!(
+                    std::time::Instant::now() < deadline,
+                    "the batch didn't finish in 30 s: {status:?}"
+                ),
             }
-        }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        let items: Vec<BatchResultItem> =
+            serde_json::from_str(result.as_deref().unwrap_or("[]")).expect("parse");
+        assert_eq!(items.len(), 3, "all batch items should complete: {items:?}");
+        assert!(
+            items.iter().all(|i| i.success),
+            "all items should succeed: {items:?}"
+        );
     }
 
     #[tokio::test]

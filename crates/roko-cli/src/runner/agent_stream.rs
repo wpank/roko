@@ -10,14 +10,14 @@ use std::time::Duration;
 use std::{fmt, future::Future};
 
 use anyhow::{Context, Result};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, warn};
 
-use roko_agent::process::{confined_command, kill_tree, set_process_group};
+use roko_agent::process::{confined_command, kill_tree, set_process_group, write_prompt};
 use roko_core::defaults::DEFAULT_AGENT_TURN_LIMIT;
 use roko_core::obs::LogScrubber;
 
@@ -597,12 +597,13 @@ pub async fn spawn_agent_controlled(
 
     // Write prompt to stdin synchronously, then close it (matching mori's pattern).
     // Must complete BEFORE spawning reader tasks to avoid race conditions.
-    if let Some(mut stdin) = child.stdin.take() {
-        match await_startup_step(control, stdin.write_all(invocation.stdin.as_bytes())).await {
+    // An agent that stopped reading it is judged by its exit (bug-215cc5);
+    // the write closes stdin, the EOF that ends Claude CLI's input.
+    if let Some(stdin) = child.stdin.take() {
+        match await_startup_step(control, write_prompt(stdin, invocation.stdin.as_bytes())).await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => error!(err = %e, "writing prompt to agent stdin"),
             Err(interruption) => {
-                drop(stdin);
                 let cleanup_error = match control {
                     Some(control) => interrupt_startup_child(&mut child, pid, control).await,
                     None => None,
@@ -620,7 +621,6 @@ pub async fn spawn_agent_controlled(
                 });
             }
         }
-        drop(stdin); // EOF signals end of input to Claude CLI
     }
 
     // Spawn reader task for stdout.

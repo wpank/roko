@@ -54,4 +54,4 @@ pub use registry::{
     registered_pids_in_scope, set_registry_root, unregister_pid,
 };
 pub use stderr::{BenignStderr, benign_stderr_warn_once, classify_benign_stderr};
-pub use stdin::write_prompt;
+pub use stdin::{write_prompt, write_prompt_blocking};

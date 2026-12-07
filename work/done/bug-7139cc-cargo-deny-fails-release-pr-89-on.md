@@ -2,7 +2,7 @@
 id = "bug-7139cc"
 kind = "bug"
 title = "cargo-deny fails release PR #89 on advisories published after its last green audit: url < 2.5.9 and serde_json < 1.0.157 (fixed within semver) and curve25519-dalek 4.1.3's AVX-512 backend (fixed only in 5.1.0; the backend compiles only on nightly, so a reviewed ignore)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p1"
 goal = "release"
@@ -11,6 +11,7 @@ subsystem = ["ci"]
 created = 2026-12-07
 updated = 2026-12-07
 last_verified = 2026-12-07
+last_verified_rev = "a50e38941"
 source = "the lead's re-check of release PR #89 after a two-week pause (cargo-deny run 45043181945 at 05f88181d)"
 discovered_from = "agent:team-lead (round v8)"
 anchors = ["deny.toml", "Cargo.lock"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["bug-996dc9"], supersedes = [
 
 [[verify]]
 command = "cargo deny check"
+
+[closed]
+at = 2026-12-07
+at_ts = "2026-12-07T11:30:33Z"
+commit = "a50e38941"
+forced = false
+evidence = "a50e38941: Cargo.lock takes url 2.5.9 (RUSTSEC-2026-0592; form_urlencoded 1.2.3) and serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650); deny.toml ignores RUSTSEC-2026-0620 (curve25519-dalek 4.1.3, whose AVX-512 backend compiles only on nightly) with its path and reason. Locally, in a CI-like env: cargo deny check passes (advisories, bans, licenses, sources); fmt and clippy -D warnings pass; cargo test --workspace --no-fail-fast ran 18,175 passed and 11 failed, none from this change (nine roko-agent doctests hit a stale rmeta-only rustls in the cloned target and passed on a re-run; two fail wherever sccache is on PATH, bug-e7dd35). The Supply-chain audit on PR #89 runs after the push."
 +++
 
 ## Problem

@@ -2,7 +2,7 @@
 id = "bug-e7dd35"
 kind = "bug"
 title = "The check-environment probe fails on a machine with sccache on PATH: assert_check_env refuses any RUSTC_WRAPPER, and a rung's gate payload sets RUSTC_WRAPPER=sccache itself, so rung_and_fix_commands_get_the_check_environment fails cargo test --workspace on a Mac with Homebrew's sccache"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli", "roko-gate"]
 created = 2026-12-07
 updated = 2026-12-07
 last_verified = 2026-12-07
+last_verified_rev = "729de18f7"
 source = "the lead's local pre-commit run for bug-7139cc on 2026-12-07 (macOS, Homebrew sccache on PATH)"
 discovered_from = "agent:team-lead (round v8)"
 anchors = ["crates/roko-cli/src/check_env_probe.rs::assert_check_env", "crates/roko-gate/src/check_env_probe.rs::assert_check_env", "crates/roko-cli/src/runner/gate_dispatch.rs::sccache_available"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["bug-62b77a", "bug-7139cc"], 
 
 [[verify]]
 command = "grep -q \"the stand-in cargo-llvm-cov run_child set\" crates/roko-cli/src/check_env_probe.rs && grep -q \"the stand-in cargo-llvm-cov run_child set\" crates/roko-gate/src/check_env_probe.rs && grep -q \"fn rung_and_fix_commands_get_the_check_environment\" crates/roko-cli/src/runner/gate_dispatch.rs && d=$(mktemp -d) && touch \"$d/sccache\" && chmod +x \"$d/sccache\" && PATH=\"$d:$PATH\" cargo test -p roko-cli --lib -- --exact runner::gate_dispatch::tests::rung_and_fix_commands_get_the_check_environment"
+
+[closed]
+at = 2026-12-07
+at_ts = "2026-12-07T11:30:50Z"
+commit = "729de18f7"
+forced = false
+evidence = "729de18f7: assert_check_env (crates/roko-cli/src/check_env_probe.rs and its roko-gate twin) now asserts that the check RUSTC_WRAPPER is not the stand-in cargo-llvm-cov run_child set, instead of refusing any wrapper; a rung payload sets RUSTC_WRAPPER=sccache itself where sccache is on PATH. Red first: with a stand-in sccache on PATH the old helper failed runner::gate_dispatch::tests::rung_and_fix_commands_get_the_check_environment, and the [[verify]] passes now. A mutant rung payload passing the inherited wrapper through still fails it. With Homebrew sccache on PATH every check_env probe passes: roko-cli 14, roko-gate 6. fmt passes."
 +++
 
 ## Problem

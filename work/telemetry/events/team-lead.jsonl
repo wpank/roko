@@ -1,0 +1,4 @@
+{"schema": "roko.work_event/1", "ts": "2026-12-07T11:34:24Z", "event": "merged", "item": "bug-7139cc", "executor": null, "via": null, "session": "team-lead", "branch": "work/bug-7139cc", "concurrency": 0, "source": "live", "merge_sha": "07c79b58b", "conflicts": 0}
+{"schema": "roko.work_event/1", "ts": "2026-12-07T11:34:24Z", "event": "post-verify", "item": "bug-7139cc", "executor": null, "via": null, "session": "team-lead", "branch": null, "concurrency": 0, "source": "live", "rc": 0}
+{"schema": "roko.work_event/1", "ts": "2026-12-07T11:34:24Z", "event": "merged", "item": "bug-e7dd35", "executor": null, "via": null, "session": "team-lead", "branch": "work/bug-7139cc", "concurrency": 0, "source": "live", "merge_sha": "07c79b58b", "conflicts": 0}
+{"schema": "roko.work_event/1", "ts": "2026-12-07T11:34:24Z", "event": "post-verify", "item": "bug-e7dd35", "executor": null, "via": null, "session": "team-lead", "branch": null, "concurrency": 0, "source": "live", "rc": 0}

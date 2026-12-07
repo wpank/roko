@@ -148,9 +148,13 @@ pub fn assert_check_env(out: &Path, path: &str) {
     );
     // Without its marker, which no check inherits, cargo-llvm-cov takes a
     // nested cargo's rustc call for a `cargo llvm-cov` command and refuses it
-    // (bug-62b77a).
-    assert!(
-        !env.contains_key("RUSTC_WRAPPER"),
+    // (bug-62b77a). A wrapper roko sets itself, as a rung does with sccache
+    // where it is installed, is not that one.
+    let coverage =
+        std::env::var("RUSTC_WRAPPER").expect("the stand-in cargo-llvm-cov run_child set");
+    assert_ne!(
+        env.get("RUSTC_WRAPPER").copied(),
+        Some(coverage.as_str()),
         "{path}: cargo-llvm-cov's rustc wrapper reached the check"
     );
     let login = std::env::var(CHILD).expect("the child's login directory");

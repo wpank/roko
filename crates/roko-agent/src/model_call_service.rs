@@ -2169,66 +2169,20 @@ fn is_rate_limit_message(message: &str) -> bool {
         || lower.contains("too many requests")
 }
 
-/// Classify the provider-facing error text emitted by an agent attempt.
+/// Classify the provider-facing error text of a failed attempt for
+/// circuit-breaker outcome recording.
 ///
 /// Provider adapters normalize typed transport errors into `AgentResult`
 /// output, so the call cell classifies at this boundary before fallback or
-/// outer workflow handling can erase the provider identity.
-/// Classify provider-facing error text for circuit-breaker outcome recording.
+/// outer workflow handling can erase the provider identity. It delegates to
+/// the shared classifier ([`classify_call_failure_text`]): the class is the one
+/// Graph dispatch's provider health reads from the same text, except that a
+/// failure it calls unknown can be a context overflow or a content-policy
+/// block here (gap-466060).
+///
+/// [`classify_call_failure_text`]: crate::provider::error_classify::classify_call_failure_text
 pub(crate) fn provider_error_kind(message: &str) -> &'static str {
-    // Usage-window refusals mention "limit"; classify them before billing and
-    // rate limits so the circuit breaker quarantines instead of retrying.
-    if crate::provider::error_classify::detect_provider_exhaustion(message).is_some() {
-        return "provider_exhausted";
-    }
-    let lower = message.to_ascii_lowercase();
-    // Billing/credit errors must be checked before the generic rate-limit
-    // classifier so that messages containing "quota" + billing indicators
-    // are not misclassified as transient rate limits.
-    if crate::provider::error_classify::is_billing_message(&lower) {
-        return "insufficient_credits";
-    }
-    if is_rate_limit_message(&lower) {
-        "rate_limit"
-    } else if lower.contains("timeout") || lower.contains("timed out") {
-        "timeout"
-    } else if lower.contains("unauthorized")
-        || lower.contains("forbidden")
-        || lower.contains("permission denied")
-        || lower.contains("authentication")
-        || crate::provider::error_classify::mentions_http_401(&lower)
-        || lower.contains("403")
-    {
-        "auth_failure"
-    } else if lower.contains("context window")
-        || lower.contains("context length")
-        || lower.contains("context overflow")
-    {
-        "context_overflow"
-    } else if lower.contains("content policy") || lower.contains("safety policy") {
-        "content_policy"
-    } else if lower.contains("server error")
-        || lower.contains("temporarily unavailable")
-        || lower.contains("502")
-        || lower.contains("503")
-        || lower.contains("504")
-    {
-        "server_error"
-    } else if lower.contains("connection refused")
-        || lower.contains("connection reset")
-        || lower.contains("dns")
-        || lower.contains("network")
-        || lower.contains("tcp connect")
-        || lower.contains("econnrefused")
-        || lower.contains("enotfound")
-        || lower.contains("broken pipe")
-    {
-        // P0-16: Classify network/connection errors separately from unknown
-        // so the health registry can apply appropriate cooldown.
-        "timeout"
-    } else {
-        "unknown"
-    }
+    crate::provider::error_classify::classify_call_failure_text(&message.to_ascii_lowercase())
 }
 
 struct CellOutput {
@@ -2624,9 +2578,19 @@ impl ModelCaller for ModelCallService {
             &usage,
             inference_start.elapsed().as_millis() as u64,
         );
+        // The guard catches a loop inside one run, so only a request that names
+        // its run is checked, against that run's history. A standalone call has
+        // no loop to detect, and independent calls that get the same answer are
+        // not one: they used to share the service's history (bug-7a89a9).
         let role = req.role.as_deref().unwrap_or("default");
-        let convergence_key = format!("{run_id}:{role}");
-        if let Err(error) = self.convergence.check(&convergence_key, &output.content) {
+        let convergence_key = req
+            .run_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+            .then(|| format!("{run_id}:{role}"));
+        if let Some(key) = &convergence_key
+            && let Err(error) = self.convergence.check(key, &output.content)
+        {
             let latency_ms = start.elapsed().as_millis() as u64;
             if Self::emits_agent_terminal(&req) {
                 self.emit(RuntimeEvent::AgentFailed {
@@ -2677,8 +2641,9 @@ impl ModelCaller for ModelCallService {
             self.emit_error_metrics(conv_prov, &output.model_used, &convergence_err);
             return Err(convergence_err);
         }
-        self.convergence
-            .record(&convergence_key, output.content.clone());
+        if let Some(key) = &convergence_key {
+            self.convergence.record(key, output.content.clone());
+        }
 
         self.budget.record_cost(usage.cost_usd);
         self.cache.store(
@@ -3173,6 +3138,93 @@ mod tests {
     /// serving beside the one the call asked for (bug-92f655). The service
     /// serves no Graph attempt, so the row's attempt key stays unset; the
     /// Graph bridge's rows carry theirs.
+    /// bug-7a89a9: the convergence guard catches a loop inside one run. A
+    /// request that names its run is checked against that run's history, and
+    /// its third identical answer in a row trips the guard; another run starts
+    /// a history of its own. Standalone calls, which name no run, share none:
+    /// three of them that get the same answer all succeed. Each request asks
+    /// something different, so none is answered from the cache.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn convergence_is_checked_per_run_and_never_across_standalone_calls() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let script = tmp.path().join("claude-fake.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+set -eu
+cat >/dev/null
+printf '%s\n' '{"type":"content_block_delta","delta":{"text":"the same answer"}}'
+printf '%s\n' '{"type":"result","session_id":"s","model":"glm-4.7","total_cost_usd":0.01,"usage":{"input_tokens":3,"output_tokens":4}}'
+"#,
+        )
+        .expect("write script");
+        let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("chmod");
+        let mut config = RokoConfig::default();
+        config.providers.clear();
+        config.models.clear();
+        config.agent.bare_mode = false;
+        config.providers.insert(
+            "fake_cli".to_string(),
+            roko_core::config::schema::ProviderConfig {
+                kind: roko_core::agent::ProviderKind::ClaudeCli,
+                base_url: None,
+                api_key_env: None,
+                command: Some(script.display().to_string()),
+                args: None,
+                timeout_ms: Some(10_000),
+                ttft_timeout_ms: Some(10_000),
+                connect_timeout_ms: Some(5_000),
+                extra_headers: None,
+                max_concurrent: None,
+                limits: None,
+                require_confirmation: false,
+                stream_usage: None,
+                billing: None,
+            },
+        );
+        config.models.insert(
+            "pinned".to_string(),
+            roko_core::config::schema::ModelProfile {
+                provider: "fake_cli".to_string(),
+                slug: "claude-sonnet-4-6".to_string(),
+                ..Default::default()
+            },
+        );
+        let svc = ModelCallService::new("pinned".into())
+            .with_config(config)
+            .with_working_dir(tmp.path());
+        let ask = |content: &str, run_id: Option<&str>| {
+            let mut request = user_request("pinned", content);
+            request.run_id = run_id.map(str::to_string);
+            request
+        };
+
+        for question in ["question 1", "question 2", "question 3"] {
+            svc.call(ask(question, None))
+                .await
+                .expect("independent calls with the same answer are no loop");
+        }
+        svc.call(ask("step 1", Some("run-a")))
+            .await
+            .expect("the run's first answer");
+        svc.call(ask("step 2", Some("run-a")))
+            .await
+            .expect("the run's second answer");
+        let error = svc
+            .call(ask("step 3", Some("run-a")))
+            .await
+            .expect_err("the run's third identical answer is a loop");
+        assert!(error.to_string().contains("convergence"), "{error}");
+        svc.call(ask("step 1", Some("run-b")))
+            .await
+            .expect("another run has a history of its own");
+    }
+
     #[tokio::test]
     async fn model_call_rows_carry_the_reported_model_and_the_attempt_key() {
         use std::os::unix::fs::PermissionsExt;
@@ -3293,6 +3345,221 @@ printf '%s\n' '{"type":"result","session_id":"s","model":"glm-4.7","total_cost_u
             provider_error_kind("stream ended after 1401 tokens and 401 chunks"),
             "unknown"
         );
+    }
+
+    /// gap-466060: `provider_error_kind` delegates to the shared classifier,
+    /// so the provider-call boundary's circuit breaker names a failure as
+    /// Graph dispatch's provider health names the same text, except that a
+    /// context overflow or a content-policy block is not unknown here. Where
+    /// the copy it replaced answered otherwise, the shared answer is pinned,
+    /// with the copy's answer beside it.
+    #[test]
+    fn provider_error_kind_delegates_to_the_shared_classifier() {
+        use crate::provider::error_classify::{classify_call_failure_text, classify_failure_text};
+
+        // The copy's answer, kept.
+        let kept = [
+            (
+                "agent error (openai): provider error: context overflow",
+                "context_overflow",
+            ),
+            (
+                "This model's maximum context length is 128000 tokens. However, your messages \
+                 resulted in 130000 tokens.",
+                "context_overflow",
+            ),
+            (
+                "input exceeds the context window of this model",
+                "context_overflow",
+            ),
+            (
+                "agent error (openai): provider error: content policy violation",
+                "content_policy",
+            ),
+            (
+                "The response was blocked by the safety policy",
+                "content_policy",
+            ),
+            (
+                "agent error (openai): provider error: rate limited",
+                "rate_limit",
+            ),
+            (
+                "agent error (openai): provider error: authentication failed",
+                "auth_failure",
+            ),
+            ("Error: 403 Forbidden", "auth_failure"),
+            // Anthropic's authentication_error: the Claude CLI's text for an
+            // expired OAuth token, and a bad key (bug-217107).
+            (
+                "API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\
+                 \"authentication_error\",\"message\":\"OAuth token has expired.\"}}",
+                "auth_failure",
+            ),
+            ("authentication_error: invalid x-api-key", "auth_failure"),
+            (
+                "You've hit your session limit · resets 4pm (Europe/Berlin)",
+                "provider_exhausted",
+            ),
+            (
+                "insufficient_quota: You exceeded your current quota",
+                "insufficient_credits",
+            ),
+            (
+                "agent error (openai): provider error: openai refused the request (HTTP 400): \
+                 bad param (param reasoning_effort)",
+                "request_refused",
+            ),
+            (
+                "agent error (openai): network error: operation timed out",
+                "timeout",
+            ),
+            ("upstream returned 503 service unavailable", "server_error"),
+            (
+                "Cannot reach provider 'local' at http://127.0.0.1:11434/v1. Is the server \
+                 running?",
+                "unknown",
+            ),
+        ];
+        // Where the copy answered otherwise: the text, the shared answer and
+        // the copy's answer.
+        let changed = [
+            // A model the provider does not serve never counts toward the
+            // provider's circuit (bug-80f0d0).
+            (
+                "agent error (openai): provider error: model not found",
+                "model_not_found",
+                "unknown",
+            ),
+            (
+                "model not found (request timed out)",
+                "model_not_found",
+                "timeout",
+            ),
+            // Login and key failures only the shared classifier knew (backlog
+            // 1113), named before a rate limit or a timeout.
+            (
+                "Not logged in · Please run /login",
+                "auth_failure",
+                "unknown",
+            ),
+            (
+                "Invalid API key · Please run /login",
+                "auth_failure",
+                "unknown",
+            ),
+            (
+                "not logged in: timed out waiting for login",
+                "auth_failure",
+                "timeout",
+            ),
+            (
+                "401 Unauthorized (request id req_429170)",
+                "auth_failure",
+                "rate_limit",
+            ),
+            // Auth words only the copy had. A 403 that does not say forbidden
+            // is most often a refusal scoped to the model (bug-80f0d0), and
+            // 1403 is no status.
+            (
+                "HTTP 403: Your organization does not have access to this model",
+                "unknown",
+                "auth_failure",
+            ),
+            ("forbidden: region not supported", "unknown", "auth_failure"),
+            ("Permission denied (os error 13)", "unknown", "auth_failure"),
+            ("stream ended after 1403 tokens", "unknown", "auth_failure"),
+            // A stream broken mid-response is a transient server failure
+            // (bug-9b65dc).
+            (
+                "agent error (openai): network error: read chunk failed: error decoding \
+                 response body",
+                "server_error",
+                "timeout",
+            ),
+            (
+                "read chunk failed: error decoding response body",
+                "server_error",
+                "unknown",
+            ),
+            (
+                "connection reset by peer (os error 54)",
+                "server_error",
+                "timeout",
+            ),
+            ("broken pipe (os error 32)", "server_error", "timeout"),
+            // A connection that never opened has no class of its own
+            // (gap-354ea9).
+            (
+                "agent error (openai): network error: error sending request for url \
+                 (https://api.example.test/v1/chat/completions): client error (Connect): tcp \
+                 connect error: Connection refused (os error 61)",
+                "unknown",
+                "timeout",
+            ),
+            (
+                "dns error: failed to lookup address information",
+                "unknown",
+                "timeout",
+            ),
+            ("network is unreachable (os error 51)", "unknown", "timeout"),
+            ("connect ECONNREFUSED 127.0.0.1:443", "unknown", "timeout"),
+            (
+                "getaddrinfo ENOTFOUND api.example.test",
+                "unknown",
+                "timeout",
+            ),
+            // A 504 has no class of its own, and digits inside a longer
+            // number or an id decide some classes (bug-4cde49).
+            ("upstream returned 504", "unknown", "server_error"),
+            ("wrote 15040 bytes", "unknown", "server_error"),
+            (
+                "context length exceeded (request id req_5031)",
+                "server_error",
+                "context_overflow",
+            ),
+            // A class the shared classifier names wins over a context window.
+            (
+                "server error: context window exceeded",
+                "server_error",
+                "context_overflow",
+            ),
+            // Classes the copy had no name for; provider health counts both
+            // as unknown.
+            (
+                "empty_response: the model returned no text and no tool call",
+                "empty_response",
+                "unknown",
+            ),
+            (
+                "provider_glitch: malformed_tool_arguments: ls: a whitespace run outside strings",
+                "provider_glitch",
+                "unknown",
+            ),
+        ];
+        for (text, class) in kept {
+            assert_eq!(provider_error_kind(text), class, "{text}");
+        }
+        for (text, class, copy) in changed {
+            assert_eq!(
+                provider_error_kind(text),
+                class,
+                "{text} (the copy said {copy})"
+            );
+        }
+        // Every answer is the shared classifier's, and it differs from the
+        // class Graph dispatch reads only where that class is unknown.
+        let texts = kept.iter().map(|(text, _)| *text);
+        for text in texts.chain(changed.iter().map(|(text, _, _)| *text)) {
+            let lower = text.to_ascii_lowercase();
+            let kind = provider_error_kind(text);
+            assert_eq!(kind, classify_call_failure_text(&lower), "{text}");
+            let shared = classify_failure_text(&lower);
+            assert!(
+                kind == shared || shared == "unknown",
+                "{text}: {kind}, against {shared}"
+            );
+        }
     }
 
     #[tokio::test]

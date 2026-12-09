@@ -2,7 +2,7 @@
 id = "find-5ea0aa"
 kind = "finding"
 title = "runner/output_sink.rs and inline_output.rs (about 2,600 lines): four of five output sinks, the RunOutputSink trait and the summary structs had no caller; only format_dashboard_event was live"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/runner"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "be05d29e0"
 source = "audit cli-runner RUN-02 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC2 (runner)"
 anchors = ["crates/roko-cli/src/runner/event_format.rs::format_dashboard_event", "crates/roko-cli/src/runner/sse_stream.rs"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test ! -e crates/roko-cli/src/runner/output_sink.rs && test ! -e crates/roko-cli/src/runner/inline_output.rs && ! grep -rq 'output_sink::' crates/roko-cli/src && grep -qw 'fn format_event_plan_started' crates/roko-cli/src/runner/event_format.rs && cargo test -p roko-cli --lib runner::event_format"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T21:12:45Z"
+commit = "be05d29e0"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "be05d29e0 on work/refactor-runner. runner/output_sink.rs (RunOutputSink, the summary structs, StderrSink, FormattedStderrSink, FanOutSink, NoopSink, AcpProgressSink) and runner/inline_output.rs are deleted with their tests; format_dashboard_event and truncate_chars moved with their tests to runner/event_format.rs, called by sse_stream.rs; RunConfig.output_sink removed. format_truncated_lines, which the audit called live, had only FormattedStderrSink as caller and went with it. roko-cli lib runner::event_format (8) and runner::sse_stream pass, roko-cli --test default_engine 2 passed; clippy -p roko-cli --no-deps -D warnings clean; gap-e1fdb3 speclint verify still passes."
 +++
 
 ## Problem

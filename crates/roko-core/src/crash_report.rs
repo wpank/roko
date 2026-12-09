@@ -189,7 +189,7 @@ pub fn build_crash_report(
 pub fn write_crash_report(roko_dir: &Path, report: &CrashReport) {
     let path = roko_dir.join(CRASH_REPORT_FILENAME);
     // Ensure the directory exists (it should, but be defensive).
-    let _ = std::fs::create_dir_all(roko_dir);
+    let _ = crate::roko_dir::create_dir_all(roko_dir);
     // Serialize directly to a file to minimize allocations.
     if let (Ok(json), Ok(mut file)) = (
         serde_json::to_string_pretty(report),

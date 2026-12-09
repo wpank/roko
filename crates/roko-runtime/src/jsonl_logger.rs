@@ -2,6 +2,10 @@
 //!
 //! Each event is serialized as a single JSON line with a timestamp, enabling
 //! replay and state reconstruction.
+//!
+//! The log, its writer lease and each run's index are opened without
+//! following a link, in directories that [`roko_core::roko_dir`] creates and
+//! judges: the log's directory (`.roko`) and the index directory beside it.
 
 use roko_core::RuntimeEvent;
 pub use roko_core::foundation::EventConsumer;
@@ -131,7 +135,7 @@ impl JsonlLogger {
     fn ensure_writer(&self, state: &mut WriterState) -> std::io::Result<()> {
         if state.writer.is_none() {
             if let Some(parent) = self.shared.path.parent() {
-                std::fs::create_dir_all(parent)?;
+                roko_core::roko_dir::create_dir_all(parent)?;
             }
             let lease_path = lock_path(&self.shared.path)?;
             let lease = open_secure_lock_file(&lease_path)?;
@@ -348,16 +352,7 @@ fn open_secure_file(path: &Path, append: bool) -> std::io::Result<std::fs::File>
     let name = path.file_name().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "log has no filename")
     })?;
-    let parent_fd = rustix::fs::open(
-        parent,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(std::io::Error::from)?;
-    validate_secure_directory(&parent_fd, "runtime event log directory")?;
+    let parent_fd = roko_core::roko_dir::open_dir(parent)?;
     let mut flags = rustix::fs::OFlags::RDWR
         | rustix::fs::OFlags::CREATE
         | rustix::fs::OFlags::NOFOLLOW
@@ -372,7 +367,7 @@ fn open_secure_file(path: &Path, append: bool) -> std::io::Result<std::fs::File>
         rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
     )
     .map_err(std::io::Error::from)?;
-    validate_secure_regular_file(&fd, "runtime event log or writer lease")?;
+    roko_core::roko_dir::check_file(&fd, path)?;
     Ok(std::fs::File::from(fd))
 }
 
@@ -399,35 +394,8 @@ fn open_secure_run_index_file(path: &Path) -> std::io::Result<std::fs::File> {
             "run index has no filename",
         )
     })?;
-    let root_fd = rustix::fs::open(
-        root,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(std::io::Error::from)?;
-    validate_secure_directory(&root_fd, "runtime event state directory")?;
-    match rustix::fs::mkdirat(
-        &root_fd,
-        directory_name,
-        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR | rustix::fs::Mode::XUSR,
-    ) {
-        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-        Err(error) => return Err(std::io::Error::from(error)),
-    }
-    let index_dir_fd = rustix::fs::openat(
-        &root_fd,
-        directory_name,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(std::io::Error::from)?;
-    validate_secure_directory(&index_dir_fd, "runtime per-run index directory")?;
+    let root_fd = roko_core::roko_dir::open_dir(root)?;
+    let index_dir_fd = roko_core::roko_dir::open_dir_at(&root_fd, root, directory_name, true)?;
     let fd = rustix::fs::openat(
         &index_dir_fd,
         file_name,
@@ -439,42 +407,8 @@ fn open_secure_run_index_file(path: &Path) -> std::io::Result<std::fs::File> {
         rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
     )
     .map_err(std::io::Error::from)?;
-    validate_secure_regular_file(&fd, "runtime per-run index")?;
+    roko_core::roko_dir::check_file(&fd, path)?;
     Ok(std::fs::File::from(fd))
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn validate_secure_directory(fd: &std::os::fd::OwnedFd, label: &str) -> std::io::Result<()> {
-    let stat = rustix::fs::fstat(fd).map_err(std::io::Error::from)?;
-    let mode = stat.st_mode as u32;
-    if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Directory
-        || stat.st_uid as u32 != rustix::process::geteuid().as_raw()
-        || mode & 0o022 != 0
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("{label} must be user-owned and not group/world writable"),
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn validate_secure_regular_file(fd: &std::os::fd::OwnedFd, label: &str) -> std::io::Result<()> {
-    let stat = rustix::fs::fstat(fd).map_err(std::io::Error::from)?;
-    if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile
-        || stat.st_uid as u32 != rustix::process::geteuid().as_raw()
-        || stat.st_nlink != 1
-        || (stat.st_mode as u32) & 0o022 != 0
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!(
-                "{label} must be a single-link, user-owned regular file without group/world write access"
-            ),
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -723,5 +657,35 @@ mod tests {
 
         assert!(logger.consume_with_run_cursor(&event).is_none());
         assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    /// bug-02f151: a `.roko` that `create_dir_all` made 0775 under umask 002
+    /// is made private, and the runtime event log and its run's index are
+    /// written.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn logger_tightens_a_shared_roko_dir() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let workspace = tempfile::tempdir().unwrap();
+        let roko = workspace.path().join(".roko");
+        std::fs::create_dir(&roko).unwrap();
+        std::fs::set_permissions(&roko, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let logger = JsonlLogger::from_roko_dir(&roko);
+        let event = RuntimeEvent::GatePassed {
+            run_id: "r1".into(),
+            gate_name: "compile".into(),
+            duration_ms: 10,
+        };
+
+        assert!(logger.consume_with_run_cursor(&event).is_some());
+        let mode = std::fs::metadata(&roko).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o700);
+        assert_eq!(
+            std::fs::read_to_string(logger.path())
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
     }
 }

@@ -9,13 +9,16 @@ goal = "core"
 size = "M"
 subsystem = ["roko-fs"]
 created = 2026-11-19
-updated = 2026-11-19
+updated = 2026-12-09
 last_verified = 2026-11-19
 source = "roko-recovery while fixing bug-c6f163 (round v8, 2026-11-19): roko-serve lib under umask 002 on macOS"
 discovered_from = "agent:roko-recovery (round v8, 2026-11-19)"
-anchors = ["crates/roko-fs/src/layout.rs::ensure_dirs", "crates/roko-fs/src/log_rotation.rs::append_jsonl_line_sync", "crates/roko-runtime/src/jsonl_logger.rs::JsonlLogger", "crates/roko-cli/src/runner/persist.rs::PersistPaths"]
+anchors = ["crates/roko-core/src/roko_dir.rs::create_dir_all", "crates/roko-fs/src/layout.rs::ensure_dirs", "crates/roko-fs/src/log_rotation.rs::append_jsonl_line_sync", "crates/roko-runtime/src/jsonl_logger.rs::JsonlLogger", "crates/roko-cli/src/runner/persist.rs::PersistPaths"]
 lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["bug-c6f163"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qw 'fn create_dir_all' crates/roko-core/src/roko_dir.rs && grep -qw 'fn append_tightens_a_shared_roko_dir' crates/roko-fs/src/run_index.rs && grep -qw 'fn a_run_s_events_reach_its_route_under_umask_002' crates/roko-serve/src/routes/runs.rs && umask 002 && cargo test -p roko-core --lib roko_dir:: && cargo test -p roko-fs --lib run_index:: && cargo test -p roko-serve --lib routes::runs::"
 +++
 
 ## Problem
@@ -56,8 +59,8 @@ show no runs. The cause is a umask, and it shows only as a warning in the log.
 
 ## Plan
 
-1. A roko-fs helper creates missing directories with mode 0700, whatever the umask. The places that create `.roko`,
-   or the directories the checks judge, use it.
+1. A helper creates missing directories with mode 0700, whatever the umask. The places that create `.roko`,
+   or the directories the checks judge, use it. (It is `roko_core::roko_dir`: see Notes, 2026-12-09.)
 2. A `.roko` that already exists is handled as the lead decided (2026-11-19, below):
    - if it is user-owned but writable by group or world, roko tightens it, and the directories under it that the
      checks judge, to 0700, and logs one line that names the path and the old mode;
@@ -78,4 +81,9 @@ write, and the directories under it that the checks judge, to 0700, logging the 
 naming the path and the fix, when `.roko` isn't user-owned. It is roko's own directory, and a group-writable `.roko`
 already fails today, so tightening breaks no working setup.
 
-Held: this goes in a follow-up PR after release PR #89, once Will says to continue.
+2026-12-09: Will said to continue with the follow-ups after release PR #89. The one place is
+`roko_core::roko_dir`, not roko-fs: roko-runtime's `JsonlLogger` judges `.roko` too, and roko-runtime is below
+roko-fs in the crate layers. `create_dir_all` there creates `.roko` private and tightens one others can write; the
+secure opens (`open_dir`, `open_dir_at`, `check_file`) tighten or refuse. Creating never adds a failure: a `.roko`
+another user owns, a symbolic link, or one on a file system that ignores modes is refused by the opens, as before,
+now naming the path and the fix.

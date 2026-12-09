@@ -54,7 +54,9 @@ pub struct PersistPaths {
 }
 
 impl PersistPaths {
-    /// Derive all paths from a workdir, creating parent directories as needed.
+    /// Derive all paths from a workdir, creating parent directories as needed
+    /// with [`roko_core::roko_dir::create_dir_all`]: a run makes its `.roko`
+    /// private before it writes the logs that must live there.
     pub fn from_workdir(workdir: &Path) -> Result<Self> {
         let layout = RokoLayout::for_project(workdir);
         let state = layout.state_dir();
@@ -62,7 +64,8 @@ impl PersistPaths {
         let runtime = layout.runtime_dir();
 
         for dir in [&state, &learn, &runtime] {
-            fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            roko_core::roko_dir::create_dir_all(dir)
+                .with_context(|| format!("creating {}", dir.display()))?;
         }
 
         Ok(Self {
@@ -1262,6 +1265,32 @@ mod tests {
         assert!(paths.executor_json.parent().unwrap().is_dir());
         assert!(paths.efficiency_jsonl.parent().unwrap().is_dir());
         assert!(paths.agent_pids_json.parent().unwrap().is_dir());
+    }
+
+    /// bug-02f151: a plan run makes a `.roko` that others can write private
+    /// before it writes, so its events reach the per-run index serve reads.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn persist_paths_make_a_shared_roko_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let roko = tmp.path().join(".roko");
+        fs::create_dir(&roko).unwrap();
+        fs::set_permissions(&roko, fs::Permissions::from_mode(0o775)).unwrap();
+
+        let paths = PersistPaths::from_workdir(tmp.path()).unwrap();
+        append_run_index_event(
+            &paths,
+            "run-1",
+            &serde_json::json!({"type": "run_started"}),
+            true,
+        )
+        .expect("the run's index is written");
+
+        let mode = fs::metadata(&roko).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o700);
+        let index = roko_fs::run_index::run_index_path(&paths.events_jsonl, "run-1").unwrap();
+        assert!(fs::read_to_string(index).unwrap().contains("run_started"));
     }
 
     #[test]

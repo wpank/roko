@@ -107,7 +107,7 @@ pub(crate) async fn dispatch_mcp_cmd(cmd: &ConfigMcpCmd, workdir: &Path) -> Resu
             let wd = wd_override.as_deref().unwrap_or(workdir);
             let path = {
                 let roko_dir = wd.join(".roko");
-                std::fs::create_dir_all(&roko_dir)
+                roko_core::roko_dir::create_dir_all(&roko_dir)
                     .with_context(|| format!("create {}", roko_dir.display()))?;
                 roko_dir.join("mcp.json")
             };

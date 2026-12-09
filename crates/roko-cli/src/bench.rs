@@ -297,7 +297,7 @@ pub async fn run_swe_bench(options: SweBenchOptions) -> Result<SweBenchReport> {
         bail!("--agent-command is required when --agent-mode=command");
     }
 
-    fs::create_dir_all(options.workdir.join(".roko").join("bench"))?;
+    roko_core::roko_dir::create_dir_all(&options.workdir.join(".roko").join("bench"))?;
     let run_id = run_id();
     let dataset_label = options
         .dataset

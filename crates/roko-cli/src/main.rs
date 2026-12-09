@@ -1688,7 +1688,12 @@ fn main() {
     } else {
         "roko.log"
     };
-    let _ = std::fs::create_dir_all(&log_dir);
+    // A missing `.roko` is created private (`roko_core::roko_dir`). One that
+    // exists is left to the commands to tighten, once the log can say so:
+    // no subscriber is installed yet to record it here.
+    if !log_dir.exists() {
+        let _ = roko_core::roko_dir::create_dir_all(&log_dir);
+    }
     // Day-based rolling appender: writes roko.log.YYYY-MM-DD (or serve-tui.log.YYYY-MM-DD)
     // so long-running sessions do not grow a single unbounded file.
     let rolling_appender = tracing_appender::rolling::daily(&log_dir, log_file_name);

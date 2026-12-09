@@ -1,0 +1,71 @@
++++
+id = "bug-7e2251"
+kind = "bug"
+title = "Under umask 002 the worktree manager refuses the repository itself: its root and .git directory are group-writable (git clone, git init and mkdir make them 0775), so every worktree creation fails, and with it every plan run that gives tasks worktrees (85 of 110 orchestrator::worktree tests fail under umask 002)"
+status = "open"
+triage = "verified"
+severity = "p1"
+goal = "core"
+size = "M"
+subsystem = ["roko-cli/worktree"]
+created = 2026-12-09
+updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "e440a3d02"
+source = "worker W1 while fixing bug-02f151 (refactor round 2026-12-09): roko-cli orchestrator::worktree tests under umask 002 on macOS"
+discovered_from = "agent:refactor-2026-12-09 W1 (bug-02f151)"
+anchors = ["crates/roko-cli/src/orchestrator/worktree/creation_journal.rs::validate_repository_directory", "crates/roko-cli/src/orchestrator/worktree/creation_journal.rs::acquire_repository_mutation_lock"]
+lane = "rust-hot"
+links = { depends_on = [], blocks = [], related = ["bug-02f151"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "umask 002 && cargo test -p roko-cli --lib orchestrator::worktree::"
++++
+
+## Problem
+
+The worktree manager refuses a repository whose root directory or `.git` directory its group can write:
+`validate_repository_directory` requires "an effective-user-owned directory without group/world write access" for the
+configured repository root, the repository `.git` directory and the Git common directory, and
+`acquire_repository_mutation_lock` checks them before every worktree is created.
+
+Under umask 002, Ubuntu's default for a user with their own group, `git clone`, `git init` and `mkdir` make those
+directories 0775. Every worktree creation then fails, and with it every plan run that gives tasks their own worktrees.
+
+Seen on 2026-12-09 on macOS while fixing bug-02f151: `cargo test -p roko-cli --lib -- orchestrator::worktree` passes
+110 of 110 under umask 022 and fails 85 of 110 under umask 002, with "configured repository root must be an
+effective-user-owned directory without group/world write access" (62 failures) and "repository .git directory must be
+an effective-user-owned directory without group/world write access" (9).
+
+## Why it matters
+
+Goal core. On a common Linux setup plan runs cannot start their attempts. Unlike `.roko` (bug-02f151), these
+directories are the user's repository, not roko's, so roko must not change their modes.
+
+## Where
+
+- `crates/roko-cli/src/orchestrator/worktree/creation_journal.rs::validate_repository_directory`.
+- `crates/roko-cli/src/orchestrator/worktree/creation_journal.rs::acquire_repository_mutation_lock` and
+  `RepositoryMutationLock::verify_binding`, which call it.
+
+## Plan
+
+This needs a decision first: what threat the check guards against for the repository root and `.git`, and what it
+should accept. Options:
+
+1. Accept group write when the directory's group is the user's own private group (one member, the user): the umask 002
+   setup Ubuntu makes.
+2. Check only ownership and symbolic links for the repository directories, keeping the strict 0700 checks for roko's
+   own claim and marker directories (`validate_secure_directory`).
+3. Keep refusing, but say why and how to fix it (`chmod g-w`), and document that roko needs umask 022 repositories.
+
+Then: a test runs worktree creation under umask 002 in a child process (the umask is process-wide).
+
+## Done when
+
+Worktree creation works under umask 002 (or refuses with a message naming the path and the fix, if that is the
+decision), and the `[[verify]]` passes.
+
+## Notes
+
+Found while fixing bug-02f151; not part of it.

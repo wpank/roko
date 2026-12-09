@@ -568,6 +568,10 @@ impl RokoLayout {
 
     /// Create all top-level subdirectories and write the VERSION file.
     ///
+    /// The directories are made by [`roko_core::roko_dir::create_dir_all`]:
+    /// a new `.roko` and what is created in it are private, and a `.roko`
+    /// that others can write is tightened.
+    ///
     /// Idempotent: re-running on an existing layout is a no-op.
     ///
     /// # Errors
@@ -576,7 +580,7 @@ impl RokoLayout {
     /// file cannot be written.
     pub async fn ensure_dirs(&self) -> std::io::Result<()> {
         for dir in &self.top_level_dirs() {
-            tokio::fs::create_dir_all(dir).await?;
+            roko_core::roko_dir::create_dir_all(dir)?;
         }
         let version_path = self.version_file();
         if !version_path.exists() {
@@ -999,6 +1003,26 @@ mod tests {
             assert!(dir.is_dir(), "directory should exist: {dir:?}");
         }
         assert!(layout.version_file().exists(), "VERSION file should exist");
+    }
+
+    /// bug-02f151: `roko init` makes `.roko` and its directories private
+    /// whatever the umask, and tightens a `.roko` others can write.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn ensure_dirs_makes_roko_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let tmp = TempDir::new().expect("tempdir");
+        let layout = RokoLayout::for_project(tmp.path());
+        layout.ensure_dirs().await.expect("ensure_dirs");
+        assert_eq!(mode(layout.root()), 0o700);
+        for dir in &layout.top_level_dirs() {
+            assert_eq!(mode(dir), 0o700, "{}", dir.display());
+        }
+
+        std::fs::set_permissions(layout.root(), std::fs::Permissions::from_mode(0o775)).unwrap();
+        layout.ensure_dirs().await.expect("ensure_dirs again");
+        assert_eq!(mode(layout.root()), 0o700);
     }
 
     #[tokio::test]

@@ -57,7 +57,8 @@ impl Workspace {
 
     /// Create a new workspace by ensuring the `.roko/` directory layout exists.
     ///
-    /// Creates `.roko/` and its standard subdirectories if they do not already exist.
+    /// Creates `.roko/` and its standard subdirectories if they do not already
+    /// exist, private as [`crate::roko_dir::create_dir_all`] makes them.
     pub fn create(root: impl AsRef<Path>) -> anyhow::Result<Self> {
         let root = root.as_ref().to_path_buf();
         let roko_dir = root.join(".roko");
@@ -76,7 +77,7 @@ impl Workspace {
         ];
 
         for dir in &dirs {
-            std::fs::create_dir_all(dir)
+            crate::roko_dir::create_dir_all(dir)
                 .with_context(|| format!("creating directory {}", dir.display()))?;
         }
 

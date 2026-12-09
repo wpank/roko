@@ -339,7 +339,7 @@ impl App {
                 // Initialize workspace: create .roko/ and default roko.toml
                 let roko_dir = self.workdir.join(".roko");
                 let roko_toml = self.workdir.join("roko.toml");
-                if let Err(err) = std::fs::create_dir_all(&roko_dir) {
+                if let Err(err) = roko_core::roko_dir::create_dir_all(&roko_dir) {
                     tracing::warn!(error = %err, "failed to create .roko/");
                 }
                 // Create subdirectories matching `roko init`
@@ -352,7 +352,7 @@ impl App {
                     "subscriptions",
                     "templates",
                 ] {
-                    let _ = std::fs::create_dir_all(roko_dir.join(sub));
+                    let _ = roko_core::roko_dir::create_dir_all(&roko_dir.join(sub));
                 }
                 // Create roko.toml if absent: the `roko init` template, which
                 // is checked like `roko config validate` before it is written.

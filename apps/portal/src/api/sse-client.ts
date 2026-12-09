@@ -173,25 +173,6 @@ export class SseClient {
     this.setStatus('disconnected');
   }
 
-  /** Return the current connection status without registering a listener. */
-  getStatus(): ConnectionStatus {
-    return this.currentStatus;
-  }
-
-  /**
-   * Force an immediate reconnect regardless of the current state.
-   * Useful to expose as a manual "retry" action in the UI.
-   */
-  forceReconnect(): void {
-    if (this.destroyed) return;
-    this.reconnectAttempt = 0;
-    this.cancelReconnect();
-    this.cancelKeepalive();
-    this.closeEventSource();
-    this.setStatus('connecting');
-    this.openConnection();
-  }
-
   // -------------------------------------------------------------------------
   // Internal helpers
   // -------------------------------------------------------------------------

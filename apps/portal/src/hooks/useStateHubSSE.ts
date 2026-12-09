@@ -17,29 +17,16 @@
  *  4. The `fetchSnapshot` dep calls `GET /api/statehub/snapshot` via the
  *     shared `api` client.
  *  5. The `openStream` dep builds a `SseClient` seeded with `lastEventId` and
- *     calls `connect(onEvent, onStatus)`.  The returned handle is kept in a
- *     ref so `forceReconnect` can be exposed as a UI "retry" action.
+ *     calls `connect(onEvent, onStatus)`; the client reconnects by itself.
  *
- * Usage:
- * ```tsx
- * // Mount once near the root of your dashboard layout.
- * function DashboardLayout({ children }: { children: React.ReactNode }) {
- *   const { status, reconnect } = useStateHubSSE();
- *   return (
- *     <>
- *       <ConnectionBadge status={status} onRetry={reconnect} />
- *       {children}
- *     </>
- *   );
- * }
- * ```
+ * It returns nothing: the connection status goes to the store (`setConnection`),
+ * where the shell reads it. Mounted once, by `app/providers.tsx`.
  */
 
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { startLiveState } from '@/lib/bootstrap';
-import type { ConnectionStatus } from '@/lib/bootstrap';
 import { SseClient } from '@/api/sse-client';
 import { api } from '@/api/client';
 import { queryKeys } from '@/api/queries';
@@ -48,31 +35,15 @@ import { useDashboardStore } from '@/stores/dashboard';
 import { isWriteEvent } from '@/lib/writing';
 
 // ---------------------------------------------------------------------------
-// Return type
-// ---------------------------------------------------------------------------
-
-export interface UseStateHubSSEResult {
-  /** Current SSE connection status. */
-  status: ConnectionStatus;
-  /** Force an immediate reconnect (e.g. for a manual "retry" button). */
-  reconnect: () => void;
-}
-
-// ---------------------------------------------------------------------------
 // Hook
 // ---------------------------------------------------------------------------
 
-export function useStateHubSSE(): UseStateHubSSEResult {
+export function useStateHubSSE(): void {
   // Grab stable action references from the Zustand store.
   const setSession = useDashboardStore((s) => s.setSession);
   const replaceFromSnapshot = useDashboardStore((s) => s.replaceFromSnapshot);
   const applyEvent = useDashboardStore((s) => s.applyEvent);
   const setConnection = useDashboardStore((s) => s.setConnection);
-  const connection = useDashboardStore((s) => s.connection);
-
-  // Keep a stable ref to the SseClient so we can expose `forceReconnect`
-  // without pulling it into dependency arrays.
-  const sseClientRef = useRef<SseClient | null>(null);
   const queryClient = useQueryClient();
 
   // Start the live-state machine on mount; stop it on unmount.
@@ -118,16 +89,8 @@ export function useStateHubSSE(): UseStateHubSSEResult {
 
       openStream: (lastEventId, onEvent, onStatus) => {
         const client = new SseClient('', { lastEventId });
-        sseClientRef.current = client;
         client.connect(onEvent, onStatus);
-        return {
-          close() {
-            client.disconnect();
-            if (sseClientRef.current === client) {
-              sseClientRef.current = null;
-            }
-          },
-        };
+        return { close: () => client.disconnect() };
       },
 
       replace: replaceFromSnapshot,
@@ -148,11 +111,4 @@ export function useStateHubSSE(): UseStateHubSSEResult {
     // Zustand action references — they never change identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Expose a stable reconnect callback for the UI.
-  const reconnect = useCallback(() => {
-    sseClientRef.current?.forceReconnect();
-  }, []);
-
-  return { status: connection, reconnect };
 }

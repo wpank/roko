@@ -192,15 +192,6 @@ describe('SseClient', () => {
     expect(events).toEqual([{ type: 'plan_started', plan_id: 'hello', tasks_total: 2 }]);
   });
 
-  it('retries at once when asked, instead of waiting out the backoff', () => {
-    const { client } = start();
-    latest().drop();
-    client.forceReconnect();
-    expect(opened).toHaveLength(2);
-    vi.advanceTimersByTime(1_000);
-    expect(opened).toHaveLength(2);
-  });
-
   it('reports each status change and stays down after disconnect()', () => {
     const { client, statuses } = start();
     latest().open();

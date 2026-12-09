@@ -197,9 +197,10 @@ build-dependencies and crates that declare no layer. It also fails on a few code
   instead of going through `ModelCallService`
 - redefining one of roko-core's foundation traits in another crate
 - a gate in `crates/roko-gate/src/gate_service.rs` that returns `passed: true` next to stub or no-op wording
-- a module that roko-cli and roko-serve both include with `#[path]`
 - debug formatting in the runtime event log
 - empty placeholder fields in roko-runtime's events
+
+A module that roko-cli and roko-serve both include with `#[path]` gets a warning, which doesn't fail the check.
 
 ## Tracking work
 

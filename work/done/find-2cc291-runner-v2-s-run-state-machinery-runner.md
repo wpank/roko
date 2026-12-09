@@ -2,7 +2,7 @@
 id = "find-2cc291"
 kind = "finding"
 title = "Runner-v2's run-state machinery (runner/state.rs, task_dag.rs, resume.rs, half of persist.rs, orchestrator/replan.rs, the run report types) lived on for tests only"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/runner"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "d250945c7"
 source = "audit cli-runner RUN-09 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC2 (runner)"
 anchors = ["crates/roko-cli/src/runner/persist.rs::PersistPaths", "crates/roko-cli/src/runner/plan_dag.rs::DEFAULT_ESTIMATED_MINUTES"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test ! -e crates/roko-cli/src/runner/state.rs && test ! -e crates/roko-cli/src/runner/task_dag.rs && test ! -e crates/roko-cli/src/runner/resume.rs && ! grep -rqE 'runner::(state|task_dag|resume)\\b|fn save_run_state|struct RunStateSnapshot' crates/ && grep -qw 'DEFAULT_ESTIMATED_MINUTES' crates/roko-cli/src/runner/plan_dag.rs && cargo test -p roko-cli --test runner_integration"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T21:32:21Z"
+commit = "d250945c7"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "d250945c7 on work/refactor-runner. Deleted runner/state.rs, runner/task_dag.rs, runner/resume.rs, orchestrator/replan.rs, persist.rs's run-state half (RunStateSnapshot, ReplanLedgerSnapshot, TaskRevision, TaskDefFingerprint, save/load_run_state, save/load_state_snapshot(_backup), recover_jsonl, append_runner_event, write/verify_checkpoint, clean_stale_staging_files, section_outcomes_path) and runner::types::{RunReport, PlanReport, TaskCostReport, GateResult}, with tests/resume_cycle_e2e.rs, e2e_self_host.rs, runner_crash_recovery.rs and runner_integration.rs's TaskDag sections; plan_dag.rs holds DEFAULT_ESTIMATED_MINUTES. roko-cli lib index::tests, runner:: and orchestrator:: (584) pass, roko-cli --test runner_integration (5) passes, clippy -p roko-cli clean."
 +++
 
 ## Problem

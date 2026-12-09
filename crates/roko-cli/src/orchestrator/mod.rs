@@ -16,6 +16,5 @@ pub use plan_discovery::{
 pub use replan::{FailureDisposition, PlanRevisionEvidence, PlanRevisionRequest};
 pub use worktree::{
     WorktreeConfig, WorktreeError, WorktreeHandle, WorktreeHealth, WorktreeIsolationStatus,
-    WorktreeManager, WorktreeOperationError, WorktreeSnapshot, format_branch_name,
-    format_task_branch_name,
+    WorktreeManager, format_branch_name,
 };

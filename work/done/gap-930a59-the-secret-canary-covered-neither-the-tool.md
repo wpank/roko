@@ -2,7 +2,7 @@
 id = "gap-930a59"
 kind = "gap"
 title = "The secret canary covered neither the tool audit (.roko/tool_audit.jsonl) nor the tool traces (.roko/traces/) that every plan run writes for roko's own tool loop"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p1"
 goal = "core"
@@ -10,6 +10,8 @@ size = "S"
 subsystem = ["roko-cli/tests"]
 created = 2026-12-10
 updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "2ea47112f"
 source = "audit core CORE-12 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD1 (core)"
 anchors = ["crates/roko-cli/tests/secret_canary.rs::canary_absent_from_tool_audit_and_traces_after_tool_loop_run", "crates/roko-cli/tests/common/fake_openai.rs::spawn_chat_server", "crates/roko-cli/src/graph_execution/plan_runner.rs::attach_tool_observability", "crates/roko-fs/src/tool_audit.rs::ScrubAuditAdapter"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn canary_absent_from_tool_audit_and_traces_after_tool_loop_run' crates/roko-cli/tests/secret_canary.rs && cargo test -p roko-cli --test secret_canary canary_absent_from_tool_audit_and_traces_after_tool_loop_run"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:39:54Z"
+commit = "2ea47112f"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "2ea47112f on work/refactor-core. New end-to-end test canary_absent_from_tool_audit_and_traces_after_tool_loop_run (crates/roko-cli/tests/secret_canary.rs): a real plan run against a fake OpenAI-compatible provider (tests/common/fake_openai.rs, moved out of the git-guard canary) whose bash call quotes the canary; the audit admit and result lines carry the redaction tag, a trace records the call, and no file, stdout or stderr holds the canary. It passes, and fails on the admit line when attach_tool_observability audits through a scrubber without the configured secrets (mutation check). Both git-guard tool-loop tests pass with the moved helpers."
 +++
 
 ## Problem

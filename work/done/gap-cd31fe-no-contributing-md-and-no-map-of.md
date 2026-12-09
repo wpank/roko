@@ -2,7 +2,7 @@
 id = "gap-cd31fe"
 kind = "gap"
 title = "No CONTRIBUTING.md and no map of the docs trees: a first-time contributor gets README's five rules and CLAUDE.md, and cannot tell which of docs/v1, v2, v2-depth and v3 is current"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "4865f6926"
 source = "audit:tmp/refactor-2026-12-09/audit/repo.md#Docs plan (items 1, 4, 5)"
 discovered_from = "audit:refactor-2026-12-09 repo (REPO-15, Docs plan)"
 anchors = ["README.md", "docs"]
@@ -19,6 +20,17 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test -f CONTRIBUTING.md && test -f docs/README.md && grep -q '](CONTRIBUTING.md)' README.md && grep -q '](docs/README.md)' README.md && python3 tools/docs_integrity/check_markdown_links.py README.md CONTRIBUTING.md docs/README.md"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:30:17Z"
+commit = "4865f6926"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+size = "M"
+forced = false
+evidence = "4865f6926 on work/refactor-contrib. New CONTRIBUTING.md: prerequisites, building (default members, parked features, embedded UIs), the three checks and what each proves, a CI-like test run (scratch HOME, TMPDIR outside repos and home), layout, crate layers and the layer check, tracking work, commit conventions from git log, test rules (Isolated, scripted provider, tempdirs, a no-API-key plan run that was run as written on the warm build and passed), where to add a provider, gate, CLI command and serve route, docs conventions, external contracts, and a CI section per workflow and job. New docs/README.md: entry points, crate READMEs, the five trees as historical references until the canonical one is picked (nothing moved), what Docs Lint checks, where new writing goes. README's Contributing section points at both; its build block names rust-toolchain.toml. The verify passes; the link checker passes on README, CONTRIBUTING, docs/README and examples; the stale-phrase grep is clean."
 +++
 
 ## Problem

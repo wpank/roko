@@ -52,7 +52,7 @@ import type { Card, NowLine } from '@/lib/runCard';
 import type { RunState } from '@/lib/runState';
 import { taskKey } from '@/lib/runState';
 import { useNow } from '@/lib/useNow';
-import { clock, count, duration, money } from '@/lib/words';
+import { clock, count, duration, money, tokens } from '@/lib/words';
 import { confirmDiscard, useDashboardStore } from '@/stores/dashboard';
 
 export interface PlanPageProps {
@@ -500,7 +500,6 @@ function PlanFacts({ card, run, planId }: { card: Card; run: RunState; planId: s
     };
   });
   const check = planCheckVerdict(run.plans[planId]?.planChecks);
-  const kilo = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}k`);
   return (
     <>
       <table className="pt-table">
@@ -536,7 +535,7 @@ function PlanFacts({ card, run, planId }: { card: Card; run: RunState; planId: s
           <>
             <dt>tokens</dt>
             <dd>
-              {kilo(tokensIn)} in, {kilo(tokensOut)} out
+              {tokens(tokensIn)} in, {tokens(tokensOut)} out
             </dd>
           </>
         )}

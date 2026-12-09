@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } f
 import type { Transcript as TranscriptState } from '@/lib/runState';
 import { toBlocks } from '@/lib/streamRecord';
 import type { TranscriptBlock } from '@/lib/streamRecord';
-import { compactDuration } from '@/lib/formatters';
+import { duration } from '@/lib/words';
 
 // ── Transcript component ──────────────────────────────────────────────────────
 
@@ -294,7 +294,7 @@ export function Transcript({
         {/* Live working indicator — ticks each second via elapsed state */}
         {working && (
           <div className="transcript-working" style={{ color: 'var(--text-muted)' }}>
-            agent working · {compactDuration(elapsed)}
+            agent working · {duration(elapsed)}
           </div>
         )}
       </div>

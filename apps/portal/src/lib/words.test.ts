@@ -2,7 +2,7 @@
  * roko's number formats (the design system's §6.3), the same on every surface.
  */
 import { describe, expect, it } from 'vitest';
-import { clock, clockLabel, count, duration, money } from '@/lib/words';
+import { clock, clockLabel, count, duration, money, tokens } from '@/lib/words';
 
 describe('duration', () => {
   it('shows tenths under 10 s, whole seconds under a minute', () => {
@@ -40,6 +40,13 @@ describe('money', () => {
   it('says less than a cent, and nothing as $0.00', () => {
     expect(money(0.0012)).toBe('<$0.01');
     expect(money(0)).toBe('$0.00');
+  });
+});
+
+describe('tokens', () => {
+  it('reads thousands as k and millions as M, as the fold shows them', () => {
+    expect(tokens(48_200)).toBe('48k');
+    expect(tokens(1_234_567)).toBe('1.2M');
   });
 });
 

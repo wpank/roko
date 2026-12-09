@@ -672,6 +672,8 @@ impl CliRuntime for RokoCliRuntime {
             // start (gap-c1726f).
             plan_checks: tasks_file.meta.verify.iter().map(verify_to_dto).collect(),
             workspace_rungs: tasks_file.meta.runs_workspace_rungs(),
+            // The tasks route names them from serve's config (PORT-08).
+            workspace_rung_names: Vec::new(),
         }))
     }
 

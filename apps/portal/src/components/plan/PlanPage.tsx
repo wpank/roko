@@ -20,7 +20,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { WirePlanDiff, WirePlanSummary } from '@/api/contracts';
 import {
   queryKeys,
-  useGateRungs,
   usePlanCap,
   usePlanDetail,
   useRunFacts,
@@ -78,7 +77,12 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
   const queryClient = useQueryClient();
   const run = useDashboardStore((s) => s.run);
   const { data: tasksData } = usePlanTasks(plan.id);
-  const { data: rungs } = useGateRungs();
+  // The workspace rungs each task runs come with its tasks, as every other check does (§4.8); a plan that opts out
+  // of them runs none (gap-c1726f).
+  const rungs = useMemo(
+    () => (tasksData?.workspace_rungs === false ? [] : (tasksData?.workspace_rung_names ?? [])),
+    [tasksData],
+  );
   const { data: capUsd } = usePlanCap(plan.id);
   const { data: validation } = useValidation(plan.id);
   const problems = validationCounts(validation);
@@ -101,15 +105,14 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
         plan,
         tasks: tasksData?.tasks ?? [],
         run,
-        // A plan that opts out of the workspace's rungs runs none (gap-c1726f).
-        rungs: tasksData?.workspace_rungs === false ? [] : (rungs ?? []),
+        rungs,
         planChecks: tasksData?.plan_checks?.length ?? 0,
         capUsd: runFacts?.capUsd ?? capUsd ?? null,
         runStartedMs: runFacts?.startedAtMs ?? null,
         nowMs,
         problems: problemLines,
       }),
-    [plan, tasksData, run, rungs, runFacts, capUsd, nowMs, problemLines],
+    [plan, tasksData, rungs, run, runFacts, capUsd, nowMs, problemLines],
   );
   const cantRun = card.state === 'cant-run';
   const primary = usePrimaryAction(plan.id, { onError: onRequestError });
@@ -265,7 +268,7 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
               pad={selectedPad}
               row={selectedRow}
               run={run}
-              rungs={rungs ?? []}
+              rungs={rungs}
               held={heldIds.includes(selectedRow.id)}
               onClose={() => onSelectTask(null)}
             />

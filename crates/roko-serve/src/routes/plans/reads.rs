@@ -1,7 +1,13 @@
 //! Plan reads: list plans, and show a plan, its tasks, gates, costs and
 //! estimate.
+//!
+//! The plan, list and tasks routes answer with typed DTOs (`plan_types`)
+//! serialized as they are, never copied field by field into `json!`, so a
+//! field added to a DTO reaches the portal, the CLI and the plugin
+//! (bug-35c1f3).
 
 use super::*;
+use crate::plan_types::{LastRunDto, PlanDetailDto, PlanSummaryRow, PlanTasksDto};
 
 /// The query of `GET /api/plans`.
 #[derive(Deserialize, Default)]
@@ -25,7 +31,7 @@ pub(super) struct ListPlansQuery {
 pub(super) async fn list_plans(
     State(state): State<Arc<AppState>>,
     axum::extract::Query(query): axum::extract::Query<ListPlansQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Vec<PlanSummaryRow>>, ApiError> {
     let plans = state
         .runtime
         .list_plans(&state.workdir)
@@ -34,61 +40,57 @@ pub(super) async fn list_plans(
             ApiError::internal(format!("list plans in {}: {e}", state.workdir.display()))
         })?;
 
-    let mut summaries: Vec<Value> = plans
-        .into_iter()
-        .map(|dto| {
-            let mut v = serde_json::to_value(&dto).unwrap_or(Value::Null);
-            // Keep `completed_task_count` as an alias of `tasks_done` for older clients.
-            if let Some(tasks_done) = v.get("tasks_done").and_then(Value::as_u64) {
-                v["completed_task_count"] = tasks_done.into();
-            }
-            v
-        })
-        .collect();
+    let mut rows: Vec<PlanSummaryRow> = plans.into_iter().map(PlanSummaryRow::from).collect();
     if query.writing {
-        let writing = writing_rows(&state, &summaries).await;
-        summaries.extend(writing);
+        let writing = writing_rows(&state, &rows).await;
+        rows.extend(writing);
     }
 
-    Ok(Json(Value::Array(summaries)))
+    Ok(Json(rows))
 }
 
 /// A row for each plan being written whose plan isn't in `listed` yet, oldest
 /// first (gap-6774b5): the plan summary's fields, with `status: "writing"`
 /// and no tasks, and `writing`, what the write is doing and has spent.
-async fn writing_rows(state: &AppState, listed: &[Value]) -> Vec<Value> {
+async fn writing_rows(state: &AppState, listed: &[PlanSummaryRow]) -> Vec<PlanSummaryRow> {
     let operations = state.operations.read().await;
     let mut writes: Vec<_> = operations
         .values()
         .filter(|operation| matches!(operation.status, OperationStatus::Running))
         .filter_map(|operation| Some((operation, operation.write.as_ref()?)))
-        .filter(|(_, write)| !listed.iter().any(|row| row["id"] == write.plan_id.as_str()))
+        .filter(|(_, write)| !listed.iter().any(|row| row.summary.id == write.plan_id))
         .collect();
     writes.sort_by_key(|(operation, _)| operation.started);
     writes
         .into_iter()
         .map(|(operation, write)| {
             let progress = crate::operations::latest_progress(operation).unwrap_or(Value::Null);
-            json!({
-                "id": write.plan_id,
-                "title": write.title,
-                "task_count": 0,
-                "tasks_done": 0,
-                "completed_task_count": 0,
-                "tasks_failed": 0,
-                "completed": false,
-                "status": "writing",
-                "fixture": false,
-                "old_format": false,
-                "writing": {
+            PlanSummaryRow {
+                summary: crate::plan_types::PlanSummaryDto {
+                    id: write.plan_id.clone(),
+                    title: write.title.clone(),
+                    task_count: 0,
+                    tasks_done: 0,
+                    tasks_failed: 0,
+                    completed: false,
+                    status: "writing".to_string(),
+                    superseded_by: None,
+                    fixture: false,
+                    old_format: false,
+                    last_error: None,
+                    group: None,
+                    estimated_minutes: None,
+                },
+                completed_task_count: 0,
+                writing: Some(json!({
                     "run_id": operation.id,
                     "stage": progress.get("stage"),
                     "elapsed_secs": operation.started.elapsed().as_secs(),
                     "calls": progress.get("calls"),
                     "cost_usd": progress.get("cost_usd"),
                     "max_usd": write.max_usd,
-                },
-            })
+                })),
+            }
         })
         .collect()
 }
@@ -104,7 +106,7 @@ async fn writing_rows(state: &AppState, listed: &[Value]) -> Vec<Value> {
 pub(super) async fn get_plan(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<PlanDetailDto>, ApiError> {
     validate_path_segment(&id, "plan id")?;
 
     let dto = state
@@ -114,12 +116,6 @@ pub(super) async fn get_plan(
         .map_err(|e| ApiError::internal(format!("load plan '{id}': {e}")))?
         .ok_or_else(|| ApiError::not_found(format!("plan '{id}' not found")))?;
 
-    let mut v = serde_json::to_value(&dto)
-        .map_err(|e| ApiError::internal(format!("serialize plan summary: {e}")))?;
-    // Keep `completed_task_count` as an alias of `tasks_done` for older clients.
-    if let Some(tasks_done) = v.get("tasks_done").and_then(Value::as_u64) {
-        v["completed_task_count"] = tasks_done.into();
-    }
     // The plan's last run, from its checkpoint, whatever became of it: the
     // portal finds where a run's work went from its id, which the event
     // stream does not carry (gap-6d2dd2). Within it, the run a resume would
@@ -135,23 +131,27 @@ pub(super) async fn get_plan(
             tracing::warn!(plan_id = %id, %error, "could not read the plan's checkpoint");
             None
         });
-    v["resumable_run"] = json!(last_run.as_ref().filter(|run| run.resumable));
-    v["last_run"] = json!(last_run);
+    let resumable_run = last_run.clone().filter(|run| run.resumable);
     // What only the run's request and its handle know, from the plan's live
     // run, else its newest ended one serve still holds: what it may spend
     // (gap-acfe4b) and when it started (gap-c1726f). A resume continues the
     // run the checkpoint records, and its cap counts the whole run, so they
     // belong to `last_run` too.
-    if v["last_run"].is_object()
-        && let Some((max_usd, started_at)) = run_facts(&state, &id).await
-    {
-        if let Some(max_usd) = max_usd {
-            v["last_run"]["max_usd"] = json!(max_usd);
-        }
-        v["last_run"]["started_at"] =
-            json!(started_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-    }
-    Ok(Json(v))
+    let facts = match last_run {
+        Some(_) => run_facts(&state, &id).await,
+        None => None,
+    };
+    let last_run = last_run.map(|run| LastRunDto {
+        run,
+        max_usd: facts.and_then(|(max_usd, _)| max_usd),
+        started_at: facts
+            .map(|(_, started_at)| started_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+    });
+    Ok(Json(PlanDetailDto {
+        row: PlanSummaryRow::from(dto),
+        resumable_run,
+        last_run,
+    }))
 }
 
 /// The cap the request of plan `id`'s live run set, and when the run started,
@@ -174,39 +174,34 @@ async fn run_facts(
 /// implementation called `find_plan`, which only probed flat `.json`/`.toml`
 /// files and returned 404 for every directory plan.
 ///
-/// Response envelope: `{ plan_id, task_count, tasks: [...] }`.
-/// Each task carries `id`, `title`, `description`, `role`, `tier`,
-/// `depends_on`, `files`, `completed`, `status`, and `verify_phases`.
+/// The answer is the runtime's [`PlanTasksDto`]: the plan's tasks with their
+/// verify steps, and what else roko checks, so a surface counts every check
+/// from the start (gap-c1726f, bug-35c1f3): the plan's own checks and the
+/// workspace rungs each task runs, which this fills from the workspace's
+/// config (PORT-08).
 pub(super) async fn plan_tasks(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<PlanTasksDto>, ApiError> {
     validate_path_segment(&id, "plan id")?;
 
-    let dto = state
+    let mut dto = state
         .runtime
         .load_plan_tasks(&state.workdir, &id)
         .await
         .map_err(|e| ApiError::internal(format!("load tasks for plan '{id}': {e}")))?
         .ok_or_else(|| ApiError::not_found(format!("plan '{id}' not found")))?;
-
-    let tasks: Vec<Value> = dto
-        .tasks
-        .iter()
-        .map(|t| serde_json::to_value(t).unwrap_or(Value::Null))
-        .collect();
-
-    Ok(Json(json!({
-        "plan_id": dto.plan_id,
-        "task_count": dto.task_count,
-        "title": dto.title,
-        "max_parallel": dto.max_parallel,
-        "tasks": tasks,
-        // What else roko checks, so a surface counts every check from the
-        // start (gap-c1726f, bug-35c1f3).
-        "plan_checks": dto.plan_checks,
-        "workspace_rungs": dto.workspace_rungs,
-    })))
+    dto.workspace_rung_names = if dto.workspace_rungs {
+        state
+            .load_roko_config()
+            .gates
+            .required_rungs()
+            .map(|rung| rung.name.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(Json(dto))
 }
 
 // ── Verify results query ──────────────────────────────────────────────

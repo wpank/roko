@@ -1186,10 +1186,12 @@ fn runner_gate() -> Vec<EnvVarSpec> {
         },
         EnvVarSpec {
             name: "ROKO_ACP_PROGRESS",
-            owner: "Runner / gate",
-            purpose: "ACP progress reporting sink URL",
-            value_type: ValueType::String,
-            default: "",
+            owner: "ACP",
+            purpose: "Set to `1` by the ACP bridge on a slash command's `roko` subprocess: a Graph \
+                      run then prints each task's start and end on stdout as `ROKO_PROGRESS: \
+                      <json>` lines. Only the exact value `1` turns them on",
+            value_type: ValueType::Enum,
+            default: "unset",
             precedence: "env only",
             scope: Scope::Acp,
             sensitivity: Sensitivity::Public,

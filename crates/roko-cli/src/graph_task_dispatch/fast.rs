@@ -23,12 +23,6 @@ impl GraphTaskDispatcher {
         }
     }
 
-    /// [`Self::fast_bound`], taking and returning `request`.
-    pub(super) fn fast_bounded(&self, mut request: AgentDispatchRequest) -> AgentDispatchRequest {
-        self.fast_bound(&mut request);
-        request
-    }
-
     /// The command a verify step runs: in a FAST run a simple cargo command
     /// builds in the FAST profile; anything else runs as authored.
     pub(super) fn verify_command(&self, command: &str) -> String {

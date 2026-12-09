@@ -696,8 +696,11 @@ Key wiring functions:
 - `build_rung_execution_config()` builds `RungExecutionConfig` with timeouts,
   parallelism limits, and environment variables.
 - Sentinel rung value: `RUNG_PLAN_VERIFY = 1000` (plan-level verification).
-- `cargo_build_jobs()` limits concurrent CPU usage to half logical CPUs.
-- `sccache_available()` detects and caches sccache availability.
+- Every check and auto-fix command gets its cargo job counts through the
+  check environment, from one rule, `roko_core::child_env::cargo_child_env`:
+  the gate cap `[gates] cargo_jobs` (by default half the logical CPUs) for
+  `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS`. roko sets no `RUSTC_WRAPPER`
+  itself; a person's own sccache is inherited.
 
 Sub-modules:
 - `cargo_command` -- command parsing, fingerprinting, deduplication

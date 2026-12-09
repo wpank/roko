@@ -49,6 +49,13 @@
 //! `cargo llvm-cov` command, which refuses. A person's own wrapper, such as
 //! sccache, stays ([`is_coverage_wrapper`]).
 //!
+//! **Cargo** in a child roko starts gets its job counts from one rule,
+//! [`cargo_child_env`], applied by [`apply_cargo_child_policy`]: a check or
+//! fix command runs at the gate job cap (`[gates] cargo_jobs`), an agent's own
+//! cargo at most [`AGENT_CARGO_JOBS`] jobs without incremental builds. roko
+//! sets no `RUSTC_WRAPPER` itself: a cache the person did not ask for is one
+//! more thing that can break or slow a build (bug-e7dd35).
+//!
 //! Keeping keys out of a child's environment is moot while the child can read
 //! the files they come from, so this module also lists those files: see
 //! [`key_file_paths`] and [`is_key_file`].
@@ -570,18 +577,68 @@ pub fn gate_limits() -> GateLimits {
     GATE_LIMITS.lock().unwrap_or_default()
 }
 
-/// Give `cmd`, whose environment [`apply_gate_env`] set, the job cap of
-/// `limits`: `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS`, each unless `cmd`
-/// already sets (or removes) it, so a value in roko's own environment, or
-/// one a gate sets, wins. The niceness is the gate runner's to apply: it
-/// takes a hook in the child.
-pub fn apply_gate_job_cap(cmd: &mut Command, limits: &GateLimits) {
-    let Some(jobs) = limits.cargo_jobs else {
-        return;
-    };
-    for name in ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS"] {
+// ---- Cargo in roko's children ----------------------------------------------
+
+/// Which of roko's children a cargo environment is for ([`cargo_child_env`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CargoChild {
+    /// A check command (a verify step, a rung, a regression, red-on-base or
+    /// audit check) or a fix command roko runs on task code (`cargo fix`,
+    /// `cargo fmt`).
+    Check,
+    /// An agent's own process (a provider CLI), whose tools build and test
+    /// with cargo while other agents do the same in their worktrees.
+    Agent,
+}
+
+/// The most jobs an agent's own cargo builds run at once. Several agents
+/// build at once, and the gate cap holds for one command, so an agent gets
+/// at most this many even when the cap is higher or off.
+pub const AGENT_CARGO_JOBS: usize = 2;
+
+/// What roko gives cargo's environment in a child of kind `child`, under
+/// `limits` (`[gates] cargo_jobs`), as `(name, value)` pairs:
+///
+/// - a check: `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS` at the job cap, and
+///   nothing when the cap is off;
+/// - an agent: `CARGO_BUILD_JOBS` at the job cap but at most
+///   [`AGENT_CARGO_JOBS`], and `CARGO_INCREMENTAL=0`: an attempt's worktree
+///   goes away with it, so incremental artifacts only fill the disk.
+///
+/// There is no `RUSTC_WRAPPER` among them, for either kind: roko never turns
+/// on a compiler cache. A person's own wrapper, such as sccache, reaches the
+/// child where its environment policy passes it on, and cargo-llvm-cov's
+/// never does ([`is_coverage_wrapper`]).
+#[must_use]
+pub fn cargo_child_env(limits: &GateLimits, child: CargoChild) -> Vec<(&'static str, String)> {
+    match child {
+        CargoChild::Check => limits.cargo_jobs.map_or_else(Vec::new, |jobs| {
+            vec![
+                ("CARGO_BUILD_JOBS", jobs.to_string()),
+                ("RUST_TEST_THREADS", jobs.to_string()),
+            ]
+        }),
+        CargoChild::Agent => {
+            let jobs = limits
+                .cargo_jobs
+                .map_or(AGENT_CARGO_JOBS, |jobs| jobs.min(AGENT_CARGO_JOBS));
+            vec![
+                ("CARGO_BUILD_JOBS", jobs.to_string()),
+                ("CARGO_INCREMENTAL", "0".to_string()),
+            ]
+        }
+    }
+}
+
+/// Put [`cargo_child_env`] on `cmd`, each variable unless `cmd` already sets
+/// (or removes) it, so a value in the command's own environment wins: one a
+/// check inherits through its allowlist, or one an agent's `[agent] env`
+/// sets. A check's niceness is its runner's to apply: it takes a hook in the
+/// child (`roko_gate::throttle`).
+pub fn apply_cargo_child_policy(cmd: &mut Command, limits: &GateLimits, child: CargoChild) {
+    for (name, value) in cargo_child_env(limits, child) {
         if !cmd.get_envs().any(|(set, _)| set == name) {
-            cmd.env(name, jobs.to_string());
+            cmd.env(name, value);
         }
     }
 }
@@ -1641,6 +1698,64 @@ mod tests {
             .iter()
             .map(|(name, value)| ((*name).to_string(), OsString::from(*value)))
             .collect()
+    }
+
+    /// RUN-07: one rule gives cargo's environment in roko's children. A check
+    /// runs at the gate job cap, and with the cap off gets nothing; an agent's
+    /// own cargo runs at most `AGENT_CARGO_JOBS` jobs, without incremental
+    /// builds; neither ever gets a `RUSTC_WRAPPER` from roko; and a value the
+    /// command already has wins.
+    #[test]
+    fn cargo_children_take_their_job_counts_from_one_rule() {
+        let limits = |cargo_jobs| GateLimits {
+            cargo_jobs,
+            nice: 0,
+        };
+        let pair = |name: &'static str, value: &str| (name, value.to_string());
+        assert_eq!(
+            cargo_child_env(&limits(Some(6)), CargoChild::Check),
+            [
+                pair("CARGO_BUILD_JOBS", "6"),
+                pair("RUST_TEST_THREADS", "6")
+            ]
+        );
+        assert!(cargo_child_env(&limits(None), CargoChild::Check).is_empty());
+        assert_eq!(
+            cargo_child_env(&limits(Some(6)), CargoChild::Agent),
+            [
+                pair("CARGO_BUILD_JOBS", "2"),
+                pair("CARGO_INCREMENTAL", "0")
+            ]
+        );
+        assert_eq!(
+            cargo_child_env(&limits(Some(1)), CargoChild::Agent)[0],
+            pair("CARGO_BUILD_JOBS", "1")
+        );
+        assert_eq!(
+            cargo_child_env(&limits(None), CargoChild::Agent)[0],
+            pair("CARGO_BUILD_JOBS", "2")
+        );
+        for child in [CargoChild::Check, CargoChild::Agent] {
+            for cap in [Some(6), Some(1), None] {
+                assert!(
+                    cargo_child_env(&limits(cap), child)
+                        .iter()
+                        .all(|(name, _)| !name.starts_with("RUSTC")),
+                    "{child:?} at {cap:?}"
+                );
+            }
+        }
+
+        let mut cmd = Command::new("true");
+        cmd.env("CARGO_BUILD_JOBS", "8");
+        apply_cargo_child_policy(&mut cmd, &limits(Some(6)), CargoChild::Agent);
+        assert_eq!(
+            command_env(&cmd),
+            [
+                ("CARGO_BUILD_JOBS".to_string(), Some("8".to_string())),
+                ("CARGO_INCREMENTAL".to_string(), Some("0".to_string())),
+            ]
+        );
     }
 
     fn command_env(cmd: &Command) -> Vec<(String, Option<String>)> {

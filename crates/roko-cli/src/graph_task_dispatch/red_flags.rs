@@ -225,7 +225,6 @@ impl GraphTaskDispatcher {
         workdir: &Path,
         attempt_key: &str,
         attempt_number: u32,
-        progress_tx: Option<&tokio::sync::mpsc::Sender<GraphTaskEvent>>,
         scope_findings: &mut Vec<ScopeFinding>,
     ) -> Result<Screened> {
         let role = task.role.as_deref().unwrap_or("implementer");
@@ -331,31 +330,17 @@ impl GraphTaskDispatcher {
             return Ok(Screened::UnchangedTree(UnchangedTree { rejection, notes }));
         }
         let lead = "Rejected before its verify steps ran";
-        let error = self
-            .reject_attempt(
-                spec,
-                task,
-                attempt_number,
-                progress_tx,
-                lead,
-                &rejection,
-                &notes,
-            )
-            .await;
-        Err(error)
+        Err(self.reject_attempt(spec, task, attempt_number, lead, &rejection, &notes))
     }
 
     /// Reject an attempt: its message, led by `lead` and followed by
-    /// `notes`, is logged, shown on the TUI and the progress channel, and left
-    /// as the next attempt's feedback. Returns the verify failure it settles
-    /// as.
-    #[allow(clippy::too_many_arguments)]
-    async fn reject_attempt(
+    /// `notes`, is logged, shown on the TUI, and left as the next attempt's
+    /// feedback. Returns the verify failure it settles as.
+    fn reject_attempt(
         &self,
         spec: &TaskExecutionSpec,
         task: &TaskDef,
         attempt_number: u32,
-        progress_tx: Option<&tokio::sync::mpsc::Sender<GraphTaskEvent>>,
         lead: &str,
         rejection: &Rejection,
         notes: &[String],
@@ -376,15 +361,6 @@ impl GraphTaskDispatcher {
         );
         if let Some(tui) = &self.tui_bridge {
             tui.gate_result_with_output(&spec.plan_id, &task.id, &gate, false, Some(&message));
-        }
-        if let Some(progress_tx) = progress_tx {
-            let _ = progress_tx
-                .send(GraphTaskEvent::Progress {
-                    message: format!("rejected by the pre-verify screen: {gate}"),
-                    completed: None,
-                    total: None,
-                })
-                .await;
         }
         if let Some(mut feedback) = GateFeedback::from_raw(&message) {
             if let Some(diagnosis) = &rejection.diagnosis {
@@ -420,12 +396,11 @@ impl GraphTaskDispatcher {
     /// [`TaskGateVerdict::AlreadySatisfied`], neither a learning success nor
     /// a failure, and the task completes (gap-9eb1e1). Anything else rejects
     /// the attempt as `pre_verify:no_changes`, with how its steps ended.
-    pub(super) async fn settle_unchanged_tree(
+    pub(super) fn settle_unchanged_tree(
         &self,
         spec: &TaskExecutionSpec,
         task: &TaskDef,
         attempt_number: u32,
-        progress_tx: Option<&tokio::sync::mpsc::Sender<GraphTaskEvent>>,
         unchanged: UnchangedTree,
         verified: Result<TaskGateVerdict>,
     ) -> Result<TaskGateVerdict> {
@@ -438,16 +413,6 @@ impl GraphTaskDispatcher {
                     "attempt changed nothing, and its verify steps pass on the unchanged tree: \
                      the task was already satisfied"
                 );
-                if let Some(progress_tx) = progress_tx {
-                    let message = "already satisfied: the verify steps pass on the unchanged tree";
-                    let _ = progress_tx
-                        .send(GraphTaskEvent::Progress {
-                            message: message.to_string(),
-                            completed: None,
-                            total: None,
-                        })
-                        .await;
-                }
                 return Ok(TaskGateVerdict::AlreadySatisfied);
             }
             Ok(verdict) => format!("they settled as `{}`", verdict.as_str()),
@@ -467,18 +432,7 @@ impl GraphTaskDispatcher {
         );
         rejection.message.push_str(&how_they_ended);
         let lead = "Rejected after its verify steps ran on the unchanged tree";
-        let error = self
-            .reject_attempt(
-                spec,
-                task,
-                attempt_number,
-                progress_tx,
-                lead,
-                &rejection,
-                &notes,
-            )
-            .await;
-        Err(error)
+        Err(self.reject_attempt(spec, task, attempt_number, lead, &rejection, &notes))
     }
 
     /// Settle an attempt the gaming screen flagged (find-2ba86d), once its
@@ -488,17 +442,15 @@ impl GraphTaskDispatcher {
     /// with nothing to check settles as [`TaskGateVerdict::Unverified`]:
     /// neither a learning success nor a failure, since the change may pass
     /// its checks without doing its task. It costs no retry, and the work
-    /// is held for review rather than delivered. The log, the progress
-    /// channel and the hub, as the warning `gaming:<plan>/<task>`, say why,
-    /// and so does the verdict: `steps` gains `pre_verify:gaming`, a step
+    /// is held for review rather than delivered. The log and the hub, as the
+    /// warning `gaming:<plan>/<task>`, say why, and so does the verdict: `steps` gains `pre_verify:gaming`, a step
     /// that reached no pass, with the findings as its reason. Any other
     /// result stands as it is.
-    pub(super) async fn settle_suspect(
+    pub(super) fn settle_suspect(
         &self,
         spec: &TaskExecutionSpec,
         task: &TaskDef,
         attempt_number: u32,
-        progress_tx: Option<&tokio::sync::mpsc::Sender<GraphTaskEvent>>,
         suspect: &Suspect,
         verified: Result<TaskGateVerdict>,
         steps: &mut Vec<VerifyStepVerdict>,
@@ -523,15 +475,6 @@ impl GraphTaskDispatcher {
         );
         if let Some(tui) = &self.tui_bridge {
             tui.diagnosis(suspect.diagnosis(spec, task));
-        }
-        if let Some(progress_tx) = progress_tx {
-            let _ = progress_tx
-                .send(GraphTaskEvent::Progress {
-                    message: format!("unverified: {reason}"),
-                    completed: None,
-                    total: None,
-                })
-                .await;
         }
         steps.push(VerifyStepVerdict {
             rung: GAMING_SCREEN_RUNG.to_string(),

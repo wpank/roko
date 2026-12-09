@@ -895,8 +895,12 @@ impl ClaudeCliAgent {
         for (key, value) in &self.env {
             cmd.env(key, value);
         }
-        cmd.env("CARGO_INCREMENTAL", "0");
-        cmd.env("CARGO_BUILD_JOBS", "2");
+        // After the caller's variables, which win over it.
+        roko_core::child_env::apply_cargo_child_policy(
+            cmd.as_std_mut(),
+            &roko_core::child_env::gate_limits(),
+            roko_core::child_env::CargoChild::Agent,
+        );
         // Prevent "nested session" detection when spawning from within Claude Code.
         cmd.env_remove("CLAUDECODE");
         Ok(cmd)

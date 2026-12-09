@@ -59,43 +59,40 @@ pub(super) struct RungAllowance {
     pub(super) secs: Option<u64>,
 }
 
-/// Why a try's allowance stopped it.
+/// A bound a try ended at: one of its rung's (turns, spend, time) or the
+/// plan's budget. The allowance ([`TryAllowance::stop`]) and the watchdog
+/// ([`AttemptInterrupted::Bound`]) say which; the turn bound is read from the
+/// call's end ([`GraphTaskDispatcher::call_bound`]).
+///
+/// A try at a bound is judged by the task's checks on the work it left
+/// ([`Self::judged_by_checks`]): a pass passes the task, and a failure
+/// carries the stop to the next try as a resume note
+/// ([`GraphTaskDispatcher::keep_bounded_stop`]). A plan-budget stop the
+/// checks cannot judge settles budget-exhausted and is not retried.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum TryStop {
-    /// The plan's budget cannot pay for its next model call (bug-4fabd0):
-    /// the harness stopped it, and no retry can pay either.
-    Plan(String),
-    /// It spent its rung's allowance: the agent's failure on the rung.
-    Rung(String),
-    /// It ran its rung's time, `secs` seconds, for this reason: the agent's
-    /// failure on the rung (bug-f0007b).
-    Time { secs: u64, reason: String },
-}
-
-/// How a try ended at its rung's bound (gap-2c9412): the task's checks then
-/// judge the work it left.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum BoundedStop {
-    /// It used up the rung's turns.
+pub(super) enum TryBound {
+    /// It used up the turns its rung gave it (gap-2c9412).
     Turns(TurnCapRetry),
-    /// It spent the rung's allowance, for this reason.
-    Spend(String),
-    /// It ran the rung's time, `secs` seconds, for this reason (bug-f0007b).
-    Time { secs: u64, reason: String },
-    /// The plan's budget could not pay for its next model call, for this
-    /// reason (bug-3e04a6): the harness's stop, whose checks run with no model
-    /// call.
-    Budget(String),
+    /// It spent its rung's allowance, for this reason (gap-3e770b): the
+    /// agent's failure on the rung.
+    RungSpend(String),
+    /// It ran its rung's time, `secs` seconds, for this reason (bug-f0007b):
+    /// the agent's failure on the rung.
+    RungTime { secs: u64, reason: String },
+    /// The plan's budget cannot pay for its next model call, for this
+    /// reason (bug-4fabd0): the harness's stop, which no retry can pay for
+    /// either, and whose checks run with no model call (bug-3e04a6).
+    PlanBudget(String),
 }
 
-impl BoundedStop {
+impl TryBound {
     /// The bound's kind, as a verdict records it (gap-3217a0).
     pub(super) const fn kind(&self) -> &'static str {
         match self {
             Self::Turns(_) => roko_learn::telemetry::records::BOUND_TURNS,
-            Self::Spend(_) => roko_learn::telemetry::records::BOUND_SPEND,
-            Self::Time { .. } => roko_learn::telemetry::records::BOUND_TIME,
-            Self::Budget(_) => roko_learn::telemetry::records::BOUND_BUDGET,
+            Self::RungSpend(_) => roko_learn::telemetry::records::BOUND_SPEND,
+            Self::RungTime { .. } => roko_learn::telemetry::records::BOUND_TIME,
+            Self::PlanBudget(_) => roko_learn::telemetry::records::BOUND_BUDGET,
         }
     }
 
@@ -103,17 +100,44 @@ impl BoundedStop {
     pub(super) fn describe(&self) -> String {
         match self {
             Self::Turns(stop) => format!("its {}-turn bound", stop.cap),
-            Self::Spend(_) => "its spend allowance".to_string(),
-            Self::Time { secs, .. } => format!("its {secs} s time bound"),
-            Self::Budget(_) => "the plan's budget".to_string(),
+            Self::RungSpend(_) => "its spend allowance".to_string(),
+            Self::RungTime { secs, .. } => format!("its {secs} s time bound"),
+            Self::PlanBudget(_) => "the plan's budget".to_string(),
         }
     }
 
     /// Why the plan's budget stopped the try, when it did (bug-3e04a6).
     pub(super) fn budget_reason(&self) -> Option<&str> {
         match self {
-            Self::Budget(reason) => Some(reason),
+            Self::PlanBudget(reason) => Some(reason),
             _ => None,
+        }
+    }
+
+    /// Whether the task's checks judge the work a try that ended at this
+    /// bound left, as they judge a finished try's (gap-2c9412): always for
+    /// a rung's bound; for the plan's budget only when the task has checks
+    /// (`has_checks`) to judge it by (bug-3e04a6).
+    pub(super) const fn judged_by_checks(&self, has_checks: bool) -> bool {
+        has_checks || !matches!(self, Self::PlanBudget(_))
+    }
+
+    /// The error a try that ended at this bound unjudged fails with on
+    /// `backend`: a plan-budget stop is not retried (bug-4fabd0), a rung's
+    /// spend or time stop is the try's failure on its rung, which the task
+    /// retries (gap-3e770b, bug-f0007b).
+    pub(super) fn error(&self, backend: &str) -> RokoError {
+        match self {
+            Self::PlanBudget(reason) => RokoError::gateway("budget", false, reason.clone()),
+            Self::RungSpend(reason) | Self::RungTime { reason, .. } => RokoError::Agent {
+                backend: backend.to_string(),
+                message: format!("{RUNG_ALLOWANCE}: {reason}"),
+            },
+            Self::Turns(stop) => RokoError::TurnLimitReached {
+                backend: backend.to_string(),
+                limit: stop.cap,
+                num_turns: stop.num_turns.unwrap_or(stop.cap),
+            },
         }
     }
 }
@@ -259,7 +283,7 @@ impl TryAllowance {
     /// The try has run its rung's time (bug-f0007b): it makes no further
     /// model call, and [`Self::stop`] says so. The reason it stops, the same
     /// each time this is asked; `None` when its rung bounds no time.
-    pub(super) fn reach_time_bound(&self) -> Option<TryStop> {
+    pub(super) fn reach_time_bound(&self) -> Option<TryBound> {
         let time = self.rung_time()?;
         let secs = time.limit.as_secs();
         let reason = time
@@ -273,14 +297,14 @@ impl TryAllowance {
                 )
             })
             .clone();
-        Some(TryStop::Time { secs, reason })
+        Some(TryBound::RungTime { secs, reason })
     }
 
     /// The stop for the try's time, once it ran it.
-    pub(super) fn time_stop(&self) -> Option<TryStop> {
+    pub(super) fn time_stop(&self) -> Option<TryBound> {
         let time = self.rung_time()?;
         let reason = time.reached.lock().clone()?;
-        Some(TryStop::Time {
+        Some(TryBound::RungTime {
             secs: time.limit.as_secs(),
             reason,
         })
@@ -289,16 +313,16 @@ impl TryAllowance {
     /// Why the try stopped for its allowance, if it did. `own_stop` is why an
     /// agent that keeps its own spend limit stopped there (the Claude CLI at
     /// `--max-budget-usd`): the limit it was handed says whose stop it was.
-    pub(super) fn stop(&self, own_stop: Option<String>) -> Option<TryStop> {
+    pub(super) fn stop(&self, own_stop: Option<String>) -> Option<TryBound> {
         if let Some(reason) = self.plan.as_deref().and_then(AttemptAllowance::refusal) {
-            return Some(TryStop::Plan(reason));
+            return Some(TryBound::PlanBudget(reason));
         }
         let rung = self.rung_spend();
         if let Some(reason) = rung
             .as_ref()
             .and_then(|rung| rung.spent.lock().refusal.clone())
         {
-            return Some(TryStop::Rung(reason));
+            return Some(TryBound::RungSpend(reason));
         }
         if let Some(stop) = self.time_stop() {
             return Some(stop);
@@ -306,9 +330,9 @@ impl TryAllowance {
         let own_stop = own_stop?;
         match rung {
             Some(rung) if rung.spent.lock().own_limit_is_rung => {
-                Some(TryStop::Rung(rung.spent_reason(&own_stop)))
+                Some(TryBound::RungSpend(rung.spent_reason(&own_stop)))
             }
-            _ => Some(TryStop::Plan(own_stop)),
+            _ => Some(TryBound::PlanBudget(own_stop)),
         }
     }
 }
@@ -355,7 +379,7 @@ impl CallAllowance for TryAllowance {
         if let Some(reason) = self.plan.as_deref().and_then(CallAllowance::refuse_call) {
             return Some(reason);
         }
-        if let Some(TryStop::Time { reason, .. }) = self.time_stop() {
+        if let Some(TryBound::RungTime { reason, .. }) = self.time_stop() {
             return Some(reason);
         }
         let rung = self.rung_spend()?;
@@ -402,14 +426,14 @@ impl CallAllowance for TryAllowance {
 }
 
 impl GraphTaskDispatcher {
-    /// How `dispatch`, an unsuccessful try of `task_id` that ran with
-    /// `max_turns` turns, ended at a bound (gap-2c9412): its rung's spend
-    /// `allowance` or time bound (bug-f0007b) stopped it, it used up the
-    /// turns `rung` gave it, or the plan's budget could not pay for its next
-    /// call (bug-3e04a6).
-    /// `None` for any other end: the run stopping, a provider failure, or a
-    /// turn cap that was the tier's, as on the highest rung.
-    pub(super) fn bounded_stop(
+    /// The bound `dispatch`, an unsuccessful try of `task_id` that ran with
+    /// `max_turns` turns, ended at (gap-2c9412): the plan's budget could not
+    /// pay for its next call (bug-4fabd0, bug-3e04a6), its rung's spend
+    /// `allowance` or time bound stopped it (gap-3e770b, bug-f0007b), or it
+    /// used up the turns `rung` gave it. `None` for any other end: the run
+    /// stopping, a provider failure, or a turn cap that was the tier's, as
+    /// on the highest rung.
+    pub(super) fn call_bound(
         &self,
         plan_id: &str,
         task_id: &str,
@@ -417,25 +441,20 @@ impl GraphTaskDispatcher {
         allowance: Option<&TryAllowance>,
         rung: Option<&RungAllowance>,
         max_turns: u32,
-    ) -> Option<BoundedStop> {
+    ) -> Option<TryBound> {
         let message = dispatch.result.output.body.as_text().unwrap_or_default();
         if self.stopped_call(plan_id, task_id, message).is_some() {
             return None;
         }
         let stop = match allowance {
             Some(allowance) => allowance.stop(own_budget_stop(dispatch)),
-            None => own_budget_stop(dispatch).map(TryStop::Plan),
+            None => own_budget_stop(dispatch).map(TryBound::PlanBudget),
         };
-        match stop {
-            Some(TryStop::Plan(reason)) => return Some(BoundedStop::Budget(reason)),
-            Some(TryStop::Rung(reason)) => return Some(BoundedStop::Spend(reason)),
-            Some(TryStop::Time { secs, reason }) => {
-                return Some(BoundedStop::Time { secs, reason });
-            }
-            None => {}
+        if stop.is_some() {
+            return stop;
         }
         let hit = roko_agent::provider::error_classify::detect_turn_cap(message)?;
-        (rung.and_then(|rung| rung.turns) == Some(max_turns)).then_some(BoundedStop::Turns(
+        (rung.and_then(|rung| rung.turns) == Some(max_turns)).then_some(TryBound::Turns(
             TurnCapRetry {
                 cap: max_turns,
                 num_turns: hit.num_turns,
@@ -443,54 +462,50 @@ impl GraphTaskDispatcher {
         ))
     }
 
-    /// The call the watchdog stopped at its try's bound: an agent that runs
-    /// its own loop once it spent its rung's allowance (gap-2c9412) or once
-    /// the plan's budget could not pay for more (bug-3e04a6), or any call
-    /// once its try ran its rung's time (bug-f0007b). The call, with the
-    /// usage it streamed, as a try that ended at a bound, for the task's
-    /// checks to judge the work it left. `None` for any other interruption,
-    /// for a call that never started, and once the run is stopping.
+    /// The call the watchdog stopped at its try's bound, when the task's
+    /// checks judge a try at that bound (`has_checks`,
+    /// [`TryBound::judged_by_checks`]): an agent that runs its own loop once
+    /// it spent its rung's allowance (gap-2c9412) or once the plan's budget
+    /// could not pay for more (bug-3e04a6), or any call once its try ran its
+    /// rung's time (bug-f0007b). The call, with the usage it streamed, as a
+    /// try that ended at a bound, for the task's checks to judge the work it
+    /// left. `None` for any other interruption, for a call that never
+    /// started, and once the run is stopping.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn interrupted_at_bound(
         &self,
         plan_id: &str,
         task_id: &str,
         error: &RokoError,
         ended_by: Option<&AttemptInterrupted>,
+        has_checks: bool,
         progress: &AttemptProgress,
         wall_ms: u64,
     ) -> Option<(
         (crate::dispatch_v2::AgentResultDispatch, FailoverChain),
-        BoundedStop,
+        TryBound,
     )> {
-        let stop = match ended_by {
-            Some(AttemptInterrupted::BudgetExhausted(reason)) => {
-                BoundedStop::Budget(reason.clone())
-            }
-            Some(AttemptInterrupted::AllowanceSpent(reason)) => BoundedStop::Spend(reason.clone()),
-            Some(AttemptInterrupted::TimeBound { secs, reason }) => BoundedStop::Time {
-                secs: *secs,
-                reason: reason.clone(),
-            },
-            _ => return None,
-        };
+        let bound = ended_by?
+            .bound()
+            .filter(|bound| bound.judged_by_checks(has_checks))?;
         let message = error.to_string();
         if self.stopped_call(plan_id, task_id, &message).is_some() {
             return None;
         }
         let call = progress.interrupted_call()?;
         let dispatched = call.into_dispatch(&message, wall_ms, self.pricing_snapshot().as_deref());
-        Some((dispatched, stop))
+        Some((dispatched, bound.clone()))
     }
 
     /// Owe `plan_id/task_id`'s next attempt the resume note of a try that
-    /// ended at its rung's bound and failed its checks: its turn cap and
-    /// the work it left, or the allowance or time it used up.
-    pub(super) fn keep_bounded_stop(&self, plan_id: &str, task_id: &str, stop: &BoundedStop) {
-        match stop {
-            BoundedStop::Turns(retry) => self.keep_turn_cap_retry(plan_id, task_id, *retry),
-            BoundedStop::Spend(reason)
-            | BoundedStop::Time { reason, .. }
-            | BoundedStop::Budget(reason) => {
+    /// ended at `bound` and did not pass: its turn cap and the work it left,
+    /// or the allowance, time or budget it used up.
+    pub(super) fn keep_bounded_stop(&self, plan_id: &str, task_id: &str, bound: &TryBound) {
+        match bound {
+            TryBound::Turns(retry) => self.keep_turn_cap_retry(plan_id, task_id, *retry),
+            TryBound::RungSpend(reason)
+            | TryBound::RungTime { reason, .. }
+            | TryBound::PlanBudget(reason) => {
                 self.keep_allowance_stop(plan_id, task_id, reason);
             }
         }
@@ -528,6 +543,60 @@ impl GraphTaskDispatcher {
 mod tests {
     use super::*;
 
+    /// The rule the retry ladder turns on (gap-2c9412, bug-3e04a6): a try at
+    /// a rung's bound is judged by the task's checks whether it has any or
+    /// not; one the plan's budget stopped only when it has checks. A try
+    /// that is not judged fails as its bound says: the plan's budget is not
+    /// retried, a rung's spend or time is the try's failure on the rung, and
+    /// each settles as its bound's kind.
+    #[test]
+    fn a_bounded_try_is_judged_by_its_checks_unless_the_plan_budget_stopped_it_unchecked() {
+        let turns = TryBound::Turns(TurnCapRetry {
+            cap: 30,
+            num_turns: Some(30),
+        });
+        let spend = TryBound::RungSpend("spent".to_string());
+        let time = TryBound::RungTime {
+            secs: 2,
+            reason: "ran".to_string(),
+        };
+        let budget = TryBound::PlanBudget("broke".to_string());
+        for bound in [&turns, &spend, &time] {
+            assert!(bound.judged_by_checks(true), "{bound:?}");
+            assert!(bound.judged_by_checks(false), "{bound:?}");
+        }
+        assert!(budget.judged_by_checks(true));
+        assert!(!budget.judged_by_checks(false));
+
+        assert!(matches!(
+            budget.error("cli"),
+            RokoError::Gateway {
+                category: "budget",
+                retryable: false,
+                ..
+            }
+        ));
+        for bound in [&spend, &time] {
+            let RokoError::Agent { backend, message } = bound.error("cli") else {
+                panic!("{bound:?} fails on its rung");
+            };
+            assert_eq!(backend, "cli");
+            assert!(message.starts_with("rung_allowance: "), "{message}");
+        }
+        assert!(matches!(
+            turns.error("cli"),
+            RokoError::TurnLimitReached {
+                limit: 30,
+                num_turns: 30,
+                ..
+            }
+        ));
+        assert_eq!(
+            [&turns, &spend, &time, &budget].map(TryBound::kind),
+            ["turns", "spend", "time", "budget"]
+        );
+    }
+
     /// The rung's allowance stops a try once one more call like the last
     /// would pass it; an unpriced call counts nothing.
     /// With no plan hold, a stop is the rung's, and so is an agent's own stop
@@ -550,13 +619,13 @@ mod tests {
         let reason = allowance.refuse_call().expect("the allowance is spent");
         assert!(reason.contains("rung `cheap`"), "{reason}");
         assert!(reason.contains("$0.2500 of $0.2500"), "{reason}");
-        assert_eq!(allowance.stop(None), Some(TryStop::Rung(reason)));
+        assert_eq!(allowance.stop(None), Some(TryBound::RungSpend(reason)));
 
         let fresh = TryAllowance::new(None, Some(&rung), &[]).expect("an allowance");
         assert_eq!(fresh.spend_limit_usd(), Some(0.25));
         let own = fresh.stop(Some("budget exhausted".to_string()));
         assert!(
-            matches!(&own, Some(TryStop::Rung(reason)) if reason.ends_with(": budget exhausted")),
+            matches!(&own, Some(TryBound::RungSpend(reason)) if reason.ends_with(": budget exhausted")),
             "{own:?}"
         );
 
@@ -582,7 +651,7 @@ mod tests {
         assert_eq!(allowance.stop(None), None);
 
         let reached = allowance.reach_time_bound().expect("the rung bounds time");
-        let TryStop::Time { secs, reason } = &reached else {
+        let TryBound::RungTime { secs, reason } = &reached else {
             panic!("{reached:?}");
         };
         assert_eq!(*secs, 450);

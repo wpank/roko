@@ -1,10 +1,13 @@
 //! Provider-neutral dispatch primitives for the plan runner.
 //!
-//! This module is intentionally small and side-effect free except for
-//! `AgentDispatcherV2::create_agent`: callers can first resolve a model into a
-//! concrete runtime, inspect whether that runtime is supported, then either
-//! build a subprocess invocation for streaming CLI providers or construct a
-//! provider-backed `Agent` through `roko-agent`.
+//! [`ProviderDispatchResolver`] resolves a model into a concrete runtime (a
+//! CLI provider, a provider-backed agent, or an unsupported provider), and
+//! [`AgentDispatcherV2::run_agent_result_bridge_with_tools_and_cli_mcp`] runs
+//! one agent call through `roko-agent`'s provider factory, which every Graph
+//! task attempt goes through (`dispatch::factory`). There is no other agent
+//! path here: CLI providers too are run by `roko-agent`'s adapters. The
+//! module also prices a call's usage (`pricing_snapshot`, `api_equiv`) for
+//! the callers that account for spend.
 
 use std::error::Error;
 use std::fmt;
@@ -12,43 +15,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{Context as _, Result as AnyhowResult};
 use roko_agent::AgentRuntimeEvent;
-
-/// Internal framing used when a provider exposes reasoning but the legacy
-/// runtime event enum only has `MessageDelta`. It is removed before normal
-/// transcript/state accumulation and emitted as a semantic StateHub record.
-pub(crate) const REASONING_DELTA_PREFIX: &str = "\u{001f}roko.reasoning.v1 ";
-
-/// Streaming chunk from a provider session, used for agent event bridging.
-#[derive(Debug, Clone)]
-#[allow(dead_code)] // all variants are produced but not all fields/payloads are consumed yet
-pub(crate) enum StreamChunk {
-    /// Plain content delta from the agent.
-    ContentDelta(String),
-    /// Reasoning delta emitted by the backend.
-    ReasoningDelta(String),
-    /// Tool-call delta emitted by the backend.
-    ToolCallDelta {
-        id_delta: Option<String>,
-        name_delta: Option<String>,
-        args_delta: Option<String>,
-    },
-    /// Tool progress update.
-    ToolProgress { tool: String, status: String },
-    /// Usage payload emitted by the backend.
-    Usage(roko_core::Usage),
-    /// Stream-local error message.
-    Error(String),
-    /// Stream completed with the given finish reason.
-    Done(String),
-}
 use roko_agent::model_call_service::ProviderOutcomeRecorder;
 use roko_agent::process::ResourceLimits;
 use roko_agent::provider::{AgentOptions, LocalToolMcpServer, ProviderSemaphores};
 use roko_agent::rate_limit::ProviderRateLimiter;
 use roko_agent::safety::contract::AgentContract;
-use roko_agent::{Agent, AgentResult, create_agent_for_model};
+use roko_agent::{AgentResult, create_agent_for_model};
 use roko_core::agent::{ProviderKind, resolve_model, try_resolve_model};
 use roko_core::config::schema::{ModelProfile, ProviderConfig, RokoConfig};
 use roko_core::pricing_snapshot::{PriceSnapshot, PricingConfig, TokenCounts};
@@ -59,7 +32,6 @@ use roko_learn::model_call_feedback::{ModelCallFeedback, ModelCallFeedbackRecord
 use roko_learn::provider_health::ProviderHealthRegistry;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::mpsc;
 
 /// A single tool execution output captured from a dispatch response.
 #[derive(Debug, Clone)]
@@ -85,145 +57,6 @@ pub struct DispatchResult {
     pub tool_outputs: Vec<ToolOutput>,
     /// Session ID for conversation resume, when provided by the backend.
     pub session_id: Option<String>,
-}
-
-/// Dispatch a prompt through ModelCallService (v2 path).
-///
-/// Uses the ModelCaller trait that WorkflowEngine uses, preserving routing,
-/// budget, cache, gateway event, and feedback behavior.
-pub async fn dispatch_via_model_call_service(prompt: &str) -> AnyhowResult<DispatchResult> {
-    use crate::learning_helpers::{
-        capture_runtime_model_slugs, provider_id_for_model, record_persisted_provider_outcome,
-    };
-    use roko_agent::model_call_service::ModelCallService;
-    use roko_core::agent::resolve_model;
-    use roko_core::config::schema::RokoConfig;
-    use roko_core::foundation::{
-        ChatMessage, FeedbackSink, MessageRole, ModelCallRequest, ModelCaller, caller,
-    };
-    use roko_learn::feedback_service::FeedbackService;
-    use roko_learn::model_call_feedback::{ModelCallJournal, load_recovered_router};
-
-    let workdir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let config = crate::config::load_resolved_config(&workdir)
-        .map(|r| r.config)
-        .unwrap_or_default();
-
-    let mut model_config = RokoConfig::default();
-    model_config.providers.extend(config.providers.clone());
-    model_config.models.extend(config.models.clone());
-    model_config.agent.command = Some(config.agent.command.clone());
-    model_config.agent.args = Some(config.agent.args.clone());
-    model_config.agent.timeout_ms = Some(config.agent.timeout_ms);
-    model_config.agent.env = Some(config.agent.env.clone());
-    model_config.agent.default_effort = config.agent.effort.clone();
-    model_config.agent.bare_mode = config.agent.bare_mode;
-    model_config.agent.fallback_model = config.agent.fallback_model.clone();
-    model_config.agent.tier_models = config.agent.tier_models.clone();
-    if let Some(model) = config.agent.model.clone() {
-        model_config.agent.default_model = model;
-    }
-    let model_key = config
-        .agent
-        .model
-        .clone()
-        .unwrap_or_else(|| model_config.agent.default_model.clone());
-    let model = resolve_model(&model_config, &model_key).slug;
-
-    let cascade_path = workdir
-        .join(".roko")
-        .join("learn")
-        .join("cascade-router.json");
-    let cascade_model_slugs = capture_runtime_model_slugs(&model_config, &model);
-    // The snapshot first takes what a crashed writer journaled and never
-    // saved (bug-8a78e1).
-    let cascade_router = (!cascade_model_slugs.is_empty())
-        .then(|| Arc::new(load_recovered_router(&cascade_path, cascade_model_slugs)));
-    // Observations are journaled in the learning WAL until the save below
-    // (find-0dc1d5).
-    let cascade_journal = Arc::new(ModelCallJournal::for_snapshot(&cascade_path));
-
-    // Nothing else costs this direct model call (bug-724982).
-    let roko_dir = workdir.join(".roko");
-    let feedback_service = FeedbackService::from_roko_dir(&roko_dir).with_cost_records();
-    let feedback_sink: Arc<dyn FeedbackSink> = match &cascade_router {
-        Some(router) => Arc::new(
-            feedback_service
-                .with_cascade_router(Arc::clone(router))
-                .with_cascade_journal(Arc::clone(&cascade_journal)),
-        ),
-        None => Arc::new(feedback_service),
-    };
-    let cost_table =
-        roko_agent::CostTable::from_config_with_defaults(&model_config.billed_models());
-    let mut service = ModelCallService::new(model.clone())
-        .with_config(model_config.clone())
-        .with_working_dir(workdir.clone())
-        .with_immune_root(workdir.clone())
-        .with_cost_table(cost_table)
-        .with_feedback_sink(feedback_sink)
-        .with_inference_observer(Arc::new(
-            crate::inference_observer::RuntimeEventInferenceObserver::new(),
-        ));
-    if let Some(ref mcp_path) = config.agent.mcp_config {
-        service = service.with_mcp_config(mcp_path.clone());
-    }
-
-    let request = ModelCallRequest {
-        model: model.clone(),
-        system: None,
-        messages: vec![ChatMessage {
-            role: MessageRole::User,
-            content: prompt.to_string(),
-        }],
-        max_tokens: None,
-        caller: Some(caller::CLI.to_string()),
-        ..Default::default()
-    };
-
-    let call_result = service.call(request).await;
-    if let Some(router) = &cascade_router
-        && let Err(err) = cascade_journal.save(router)
-    {
-        tracing::warn!(
-            path = %cascade_path.display(),
-            error = %err,
-            "failed to persist direct ModelCallService cascade observation"
-        );
-    }
-
-    let response = match call_result {
-        Ok(response) => {
-            if let Some(provider) = provider_id_for_model(&model_config, &response.model) {
-                record_persisted_provider_outcome(&workdir, &provider, None)
-                    .context("record direct ModelCallService provider success")?;
-            }
-            response
-        }
-        Err(err) => {
-            // The failure's text names its class (bug-9ca6d7).
-            if let Some(provider) = provider_id_for_model(&model_config, &model)
-                && let Err(health_err) =
-                    record_persisted_provider_outcome(&workdir, &provider, Some(&err.to_string()))
-            {
-                tracing::warn!(
-                    provider = %provider,
-                    error = %health_err,
-                    "failed to persist direct ModelCallService provider failure"
-                );
-            }
-            return Err(err).context("ModelCallService dispatch failed");
-        }
-    };
-
-    Ok(DispatchResult {
-        text: response.content,
-        model: response.model,
-        input_tokens: response.usage.input_tokens,
-        output_tokens: response.usage.output_tokens,
-        tool_outputs: Vec::new(),
-        session_id: None,
-    })
 }
 
 /// Wire protocol emitted by a supported CLI provider.
@@ -402,18 +235,6 @@ impl CliProviderConfig {
             command: command.into(),
             provider_args: Vec::new(),
             resource_limits: None,
-        }
-    }
-
-    /// Preserve runner-v2 compatibility while moving CLI detection out of
-    /// `agent_stream`: a configured `codex` executable uses Codex protocol,
-    /// everything else uses Claude's stream-json protocol.
-    pub fn from_legacy_runner_program(program: impl Into<PathBuf>) -> Self {
-        let program = program.into();
-        if executable_name(&program).contains("codex") {
-            Self::codex("codex_cli", program)
-        } else {
-            Self::claude("claude_cli", program)
         }
     }
 
@@ -1097,10 +918,6 @@ impl CliSecretEnv {
     fn upsert(&mut self, key: &str, value: &str) {
         upsert_env(&mut self.0, key, value);
     }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &(String, String)> {
-        self.0.iter()
-    }
 }
 
 impl CliInvocation {
@@ -1111,13 +928,18 @@ impl CliInvocation {
         stdin: String,
     ) -> Self {
         let mut env = request.env.clone();
-        let fast_shared_target = shared_target_dir(request).is_some();
-        upsert_env(
-            &mut env,
-            "CARGO_INCREMENTAL",
-            if fast_shared_target { "1" } else { "0" },
+        let agent_cargo = roko_core::child_env::cargo_child_env(
+            &roko_core::child_env::gate_limits(),
+            roko_core::child_env::CargoChild::Agent,
         );
-        upsert_env(&mut env, "CARGO_BUILD_JOBS", "2");
+        for (name, value) in agent_cargo {
+            upsert_env(&mut env, name, &value);
+        }
+        // A FAST attempt that builds in the shared target keeps its
+        // incremental artifacts: they outlive the attempt there.
+        if shared_target_dir(request).is_some() {
+            upsert_env(&mut env, "CARGO_INCREMENTAL", "1");
+        }
         let mut secret_env = CliSecretEnv::default();
         if let Some(plugin_mcp) = &request.plugin_mcp {
             env.retain(|(key, _)| key != "ROKO_PLUGIN_MCP_TOKEN");
@@ -1513,236 +1335,11 @@ impl AgentDispatcherV2 {
         self.resolver.resolve(model_key)
     }
 
-    /// Create the provider-backed agent for a request.
-    ///
-    /// This is the generalized path for API providers and provider adapters
-    /// that return a single `AgentResult`. CLI subprocess streaming providers
-    /// can still use `build_cli_invocation` when the runner needs PID-level
-    /// lifecycle control.
-    pub fn create_agent(
-        &self,
-        request: &AgentDispatchRequest,
-    ) -> Result<CreatedAgent, DispatchV2Error> {
-        request.validate()?;
-        let target = self.resolve(&request.model_key);
-        if let ProviderRuntime::Unsupported(unsupported) = &target.runtime {
-            return Err(DispatchV2Error::UnsupportedResolvedProvider {
-                provider_id: target.provider_id.clone(),
-                detail: unsupported.detail.clone(),
-            });
-        }
-        validate_contract_support(request, &target)?;
-
-        let mut options = self.agent_options(request);
-        options.turn_budget = self.turn_budget(request, &target);
-        options.max_budget_usd = spend_limit_usd(request);
-        let agent =
-            create_agent_for_model(&self.config, &request.model_key, options).map_err(|err| {
-                DispatchV2Error::AgentCreation {
-                    model_key: request.model_key.clone(),
-                    message: err.to_string(),
-                }
-            })?;
-
-        Ok(CreatedAgent { target, agent })
-    }
-
-    /// Run a provider-factory agent and return provider-neutral events.
-    ///
-    /// This is not wired into runner v2 yet because runner v2's `Started`
-    /// event requires an OS pid. The returned event type carries `pid:
-    /// Option<u32>` so the event protocol can evolve without lying about
-    /// process ownership.
-    pub async fn run_agent_result_bridge(
-        &self,
-        request: AgentDispatchRequest,
-    ) -> Result<AgentResultDispatch, DispatchV2Error> {
-        let created = self.create_agent(&request)?;
-        let input = Signal::builder(Kind::Prompt)
-            .body(Body::text(request.prompt.clone()))
-            .build();
-        let audit_mark = self.tool_audit_mark(&request).await;
-        let started = Instant::now();
-        let mut result = created.agent.run(&input, &Context::now()).await;
-        let latency_ms = started.elapsed().as_millis() as u64;
-        let snapshot = self.pricing_snapshot_for(&request);
-        fill_cost_from_profile(&mut result, &created.target, snapshot.as_deref());
-
-        self.record_provider_outcome(&created.target, &result);
-
-        let health_recorded = self.health_registry.is_some();
-        record_agent_dispatch_feedback(
-            &request,
-            &created.target,
-            &result,
-            latency_ms,
-            health_recorded,
-            self.config.learning.frozen,
-        )
-        .await;
-        let events = dispatch_events_from_result(&request, &created.target, &result);
-        let tool_calls = match audit_mark {
-            Some(mark) => mark.tool_calls().await,
-            None => Vec::new(),
-        };
-        let tool_policy = tool_policy_record(&request, &created.target, &result);
-        Ok(AgentResultDispatch {
-            target: created.target,
-            result,
-            events,
-            tool_calls,
-            tool_policy,
-        })
-    }
-
-    /// Run a provider-factory agent with streaming events forwarded in real time.
-    ///
-    /// Emits `Started` immediately, spawns an internal forwarder that converts
-    /// [`StreamChunk`]s into [`AgentRuntimeEvent`]s as they arrive, then
-    /// emits `TurnCompleted` + `Exited` after the agent finishes.
-    pub async fn run_agent_streaming(
-        &self,
-        request: AgentDispatchRequest,
-        event_tx: mpsc::Sender<AgentRuntimeEvent>,
-    ) -> Result<AgentResult, DispatchV2Error> {
-        let created = self.create_agent(&request)?;
-
-        // Emit Started immediately so the TUI shows the agent is running.
-        let _ = event_tx
-            .send(AgentRuntimeEvent::Started {
-                agent_id: request.agent_id.clone(),
-                provider: created.target.provider_id.clone(),
-                model: created.target.model_slug.clone(),
-                pid: None,
-            })
-            .await;
-
-        // Set up streaming channel: StreamEvents flow from agent -> forwarder -> event_tx.
-        let (chunk_tx, mut chunk_rx) = mpsc::channel::<roko_agent::tool_loop::StreamEvent>(
-            roko_core::defaults::DEFAULT_CHANNEL_BUFFER,
-        );
-        let forwarder_tx = event_tx.clone();
-        let forwarder = tokio::spawn(async move {
-            while let Some(stream_event) = chunk_rx.recv().await {
-                // An empty reasoning delta only says a reasoning model's call
-                // is alive (gap-1ba0ac): there is nothing in it to show.
-                if matches!(
-                    &stream_event.kind,
-                    roko_agent::tool_loop::StreamEventKind::ReasoningDelta(text) if text.is_empty()
-                ) {
-                    continue;
-                }
-                let chunk = stream_chunk_from_event(stream_event);
-                let event = agent_event_from_chunk(chunk);
-                if forwarder_tx.send(event).await.is_err() {
-                    break;
-                }
-            }
-        });
-
-        let input = Signal::builder(Kind::Prompt)
-            .body(Body::text(request.prompt.clone()))
-            .build();
-        let started = Instant::now();
-        let mut result = created
-            .agent
-            .run_streaming(&input, &Context::now(), chunk_tx)
-            .await;
-        let latency_ms = started.elapsed().as_millis() as u64;
-
-        // Wait for forwarder to drain remaining chunks.
-        let _ = forwarder.await;
-
-        // Back-fill cost from the price snapshot or model profile pricing
-        // before checking cost_usd.
-        let snapshot = self.pricing_snapshot_for(&request);
-        fill_cost_from_profile(&mut result, &created.target, snapshot.as_deref());
-
-        // Emit terminal events.
-        if result.usage.total_tokens() > 0 || result.usage.cost_usd > 0.0 {
-            let _ = event_tx
-                .send(AgentRuntimeEvent::TokenUsage {
-                    input_tokens: u64::from(result.usage.input_tokens),
-                    output_tokens: u64::from(result.usage.output_tokens),
-                    cache_read_tokens: u64::from(result.usage.cache_read_tokens),
-                    cache_write_tokens: u64::from(result.usage.cache_create_tokens),
-                    reasoning_tokens: u64::from(result.usage.reasoning_tokens),
-                })
-                .await;
-        }
-        if !result.success {
-            let message = result
-                .output
-                .body
-                .as_text()
-                .unwrap_or("agent failed without text output")
-                .to_string();
-            let _ = event_tx.send(AgentRuntimeEvent::Error { message }).await;
-        }
-        let _ = event_tx
-            .send(AgentRuntimeEvent::TurnCompleted {
-                session_id: None,
-                total_cost_usd: (result.usage.cost_usd > 0.0)
-                    .then_some(f64::from(result.usage.cost_usd)),
-                num_turns: reported_num_turns(&result),
-                is_error: !result.success,
-            })
-            .await;
-        let _ = event_tx
-            .send(AgentRuntimeEvent::Exited {
-                exit_code: Some(if result.success { 0 } else { 1 }),
-            })
-            .await;
-
-        self.record_provider_outcome(&created.target, &result);
-        let health_recorded = self.health_registry.is_some();
-        record_agent_dispatch_feedback(
-            &request,
-            &created.target,
-            &result,
-            latency_ms,
-            health_recorded,
-            self.config.learning.frozen,
-        )
-        .await;
-
-        Ok(result)
-    }
-
-    /// Run a provider-factory agent with pre-discovered MCP tools.
-    ///
-    /// When `mcp_tools` is `Some`, the tools are passed to the provider adapter
-    /// so it skips MCP discovery entirely (no `block_on`, no OS thread).
-    pub async fn run_agent_result_bridge_with_mcp(
-        &self,
-        request: AgentDispatchRequest,
-        mcp_runtime: Option<Arc<roko_agent::mcp::McpRuntime>>,
-    ) -> Result<AgentResultDispatch, DispatchV2Error> {
-        self.run_agent_result_bridge_with_tools(request, mcp_runtime, None)
-            .await
-    }
-
-    /// Run a provider-factory agent with pre-discovered MCP and local tool
-    /// runtimes. Keeping the executable local resolver beside its definitions
-    /// prevents provider loops from advertising definition-only plugin tools.
-    pub async fn run_agent_result_bridge_with_tools(
-        &self,
-        request: AgentDispatchRequest,
-        mcp_runtime: Option<Arc<roko_agent::mcp::McpRuntime>>,
-        local_tool_runtime: Option<Arc<roko_agent::provider::LocalToolRuntime>>,
-    ) -> Result<AgentResultDispatch, DispatchV2Error> {
-        self.run_agent_result_bridge_with_tools_and_cli_mcp(
-            request,
-            mcp_runtime,
-            local_tool_runtime,
-            None,
-            false,
-        )
-        .await
-    }
-
-    /// Run a provider bridge while supplying an authenticated per-call MCP
-    /// endpoint for ACP transports that can consume one.
+    /// Run one agent call for `request` through `roko-agent`'s provider
+    /// factory, with the pre-discovered MCP runtime and local tool runtime
+    /// when the caller has them, and, for an ACP transport that can consume
+    /// one, an authenticated per-call MCP endpoint for the local tools
+    /// (`local_tool_mcp`, when `local_tool_mcp_bridge_ready`).
     pub async fn run_agent_result_bridge_with_tools_and_cli_mcp(
         &self,
         request: AgentDispatchRequest,
@@ -2398,14 +1995,6 @@ impl AgentDispatchRequest {
     }
 }
 
-/// Created provider-backed agent plus its resolved target metadata.
-pub struct CreatedAgent {
-    /// Resolved dispatch target.
-    pub target: ProviderDispatchSpec,
-    /// Real provider-backed agent.
-    pub agent: Box<dyn Agent>,
-}
-
 /// Result from running an `AgentResultBridge` dispatch.
 pub struct AgentResultDispatch {
     /// Resolved dispatch target.
@@ -2842,76 +2431,6 @@ fn reported_num_turns(result: &AgentResult) -> Option<u32> {
         .and_then(|turns| turns.parse().ok())
 }
 
-/// Convert a [`roko_agent::tool_loop::StreamEvent`] into a local [`StreamChunk`].
-fn stream_chunk_from_event(event: roko_agent::tool_loop::StreamEvent) -> StreamChunk {
-    use roko_agent::tool_loop::StreamEventKind;
-    match event.kind {
-        StreamEventKind::TextDelta(text) => StreamChunk::ContentDelta(text),
-        StreamEventKind::ReasoningDelta(text) => StreamChunk::ReasoningDelta(text),
-        StreamEventKind::ToolCallStart { id, name } => StreamChunk::ToolCallDelta {
-            id_delta: Some(id),
-            name_delta: Some(name),
-            args_delta: None,
-        },
-        StreamEventKind::ToolCallDelta { id, json_fragment } => StreamChunk::ToolCallDelta {
-            id_delta: Some(id),
-            name_delta: None,
-            args_delta: Some(json_fragment),
-        },
-        StreamEventKind::ToolCallEnd { id, name, .. } => StreamChunk::ToolCallDelta {
-            id_delta: Some(id),
-            name_delta: Some(name),
-            args_delta: None,
-        },
-        StreamEventKind::ToolResult { id, output, .. } => {
-            // Map provider-surfaced tool results to ToolProgress so they flow
-            // through to AgentRuntimeEvent::ToolOutput via agent_event_from_chunk.
-            StreamChunk::ToolProgress {
-                tool: id,
-                status: output,
-            }
-        }
-        StreamEventKind::Usage(usage) => StreamChunk::Usage(usage),
-        StreamEventKind::Done { finish_reason } => StreamChunk::Done(finish_reason),
-    }
-}
-
-/// Convert a [`StreamChunk`] into the corresponding [`AgentRuntimeEvent`].
-fn agent_event_from_chunk(chunk: StreamChunk) -> AgentRuntimeEvent {
-    match chunk {
-        StreamChunk::ContentDelta(text) => AgentRuntimeEvent::MessageDelta { text },
-        StreamChunk::ReasoningDelta(text) => AgentRuntimeEvent::MessageDelta {
-            text: format!("{}{}", REASONING_DELTA_PREFIX, text),
-        },
-        StreamChunk::ToolCallDelta {
-            id_delta,
-            name_delta,
-            ..
-        } => AgentRuntimeEvent::ToolCall {
-            id: id_delta.unwrap_or_default(),
-            name: name_delta.unwrap_or_default(),
-        },
-        StreamChunk::Usage(usage) => AgentRuntimeEvent::TokenUsage {
-            input_tokens: u64::from(usage.input_tokens),
-            output_tokens: u64::from(usage.output_tokens),
-            cache_read_tokens: u64::from(usage.cache_read_tokens),
-            cache_write_tokens: u64::from(usage.cache_create_tokens),
-            reasoning_tokens: u64::from(usage.reasoning_tokens),
-        },
-        StreamChunk::Done(_) => AgentRuntimeEvent::TurnCompleted {
-            session_id: None,
-            total_cost_usd: None,
-            num_turns: None,
-            is_error: false,
-        },
-        StreamChunk::Error(message) => AgentRuntimeEvent::Error { message },
-        StreamChunk::ToolProgress { tool, status } => AgentRuntimeEvent::ToolOutput {
-            id: tool,
-            output: status,
-        },
-    }
-}
-
 fn classify_runtime(
     provider_id: &str,
     provider_kind: ProviderKind,
@@ -3271,15 +2790,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_runner_program_detects_codex_only_by_executable_name() {
-        let codex = CliProviderConfig::from_legacy_runner_program("/opt/bin/codex");
-        assert_eq!(codex.descriptor.protocol, CliProtocol::CodexExecJson);
-
-        let claude = CliProviderConfig::from_legacy_runner_program("/tmp/custom-agent");
-        assert_eq!(claude.descriptor.protocol, CliProtocol::ClaudeStreamJson);
-    }
-
-    #[test]
     fn agent_dispatch_request_rejects_invalid_identity_before_resolution() {
         let invalid_ids = [
             String::new(),
@@ -3353,7 +2863,7 @@ mod tests {
 
         for provider in [
             CliProviderConfig::codex("codex_cli", "codex"),
-            CliProviderConfig::from_legacy_runner_program("/opt/bin/codex"),
+            CliProviderConfig::codex("codex_cli", "/opt/bin/codex"),
         ] {
             for request in [&request, &restricted] {
                 assert_eq!(
@@ -3576,6 +3086,7 @@ mod tests {
         assert!(
             invocation
                 .secret_env
+                .0
                 .iter()
                 .any(|(key, value)| { key == "ROKO_PLUGIN_MCP_TOKEN" && value == "signed-secret" })
         );
@@ -3628,6 +3139,7 @@ mod tests {
         assert!(
             invocation
                 .secret_env
+                .0
                 .iter()
                 .any(|(key, value)| key == "ROKO_PLUGIN_MCP_TOKEN" && value == "signed-secret")
         );
@@ -4087,7 +3599,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
             AgentDispatcherV2::new(Arc::new(config)).with_health_registry(registry.clone());
 
         let dispatch = dispatcher
-            .run_agent_result_bridge(request)
+            .run_agent_result_bridge_with_tools_and_cli_mcp(request, None, None, None, false)
             .await
             .expect("dispatch");
 
@@ -4146,7 +3658,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
         request.immune_root = Some(tmp.path().to_path_buf());
 
         let dispatch = AgentDispatcherV2::new(Arc::new(fake_claude_config(&script)))
-            .run_agent_result_bridge(request)
+            .run_agent_result_bridge_with_tools_and_cli_mcp(request, None, None, None, false)
             .await
             .expect("dispatch");
         assert!(dispatch.result.success);
@@ -4355,7 +3867,13 @@ exit 1
         let without_registry = AgentDispatcherV2::new(config);
         for dispatcher in [with_registry, without_registry] {
             let dispatch = dispatcher
-                .run_agent_result_bridge(fake_claude_request(tmp.path(), 10_000))
+                .run_agent_result_bridge_with_tools_and_cli_mcp(
+                    fake_claude_request(tmp.path(), 10_000),
+                    None,
+                    None,
+                    None,
+                    false,
+                )
                 .await
                 .expect("dispatch");
             assert!(!dispatch.result.success);
@@ -4399,7 +3917,13 @@ exit 1
         let dispatcher =
             AgentDispatcherV2::new(Arc::clone(&config)).with_health_registry(registry.clone());
         let dispatch = dispatcher
-            .run_agent_result_bridge(fake_claude_request(tmp.path(), 10_000))
+            .run_agent_result_bridge_with_tools_and_cli_mcp(
+                fake_claude_request(tmp.path(), 10_000),
+                None,
+                None,
+                None,
+                false,
+            )
             .await
             .expect("dispatch");
         assert!(!dispatch.result.success);
@@ -4412,7 +3936,13 @@ exit 1
         );
 
         let dispatch = AgentDispatcherV2::new(config)
-            .run_agent_result_bridge(fake_claude_request(tmp.path(), 10_000))
+            .run_agent_result_bridge_with_tools_and_cli_mcp(
+                fake_claude_request(tmp.path(), 10_000),
+                None,
+                None,
+                None,
+                false,
+            )
             .await
             .expect("dispatch");
         assert!(!dispatch.result.success);

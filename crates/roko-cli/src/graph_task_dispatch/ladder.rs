@@ -1064,7 +1064,6 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use roko_core::config::routing::LadderRung;
-    use roko_graph::cells::NoopAttemptRecorder;
     use roko_learn::cascade_router::CascadeRouter;
     use tempfile::tempdir;
 
@@ -1528,34 +1527,6 @@ printf '%s\n' '{"type":"result","session_id":"sess-l","model":"claude-sonnet-4-6
         assert_eq!(dispatcher.ladder_step(&spec, &task), 0);
         dispatcher.note_ladder_outcome(&spec, &task, &refused("circuit_open"));
         assert_eq!(dispatcher.ladder_step(&spec, &task), 1);
-    }
-
-    /// The streaming path climbs the same ladder.
-    #[tokio::test]
-    async fn two_failed_attempts_escalate_one_rung_when_streaming() {
-        let temp = tempdir().expect("tempdir");
-        let (dispatcher, task) = ladder_fixture(&temp).await;
-        let spec = make_spec(&task);
-        let lease = TaskLease {
-            path: temp.path().to_path_buf(),
-            fingerprint: "ladder".to_string(),
-        };
-        for _ in 0..3 {
-            let (events, _received) =
-                tokio::sync::mpsc::channel(streaming_event_channel_capacity());
-            dispatcher
-                .dispatch_streaming(
-                    &spec,
-                    Vec::new(),
-                    &CellContext::new(),
-                    &lease,
-                    events,
-                    &NoopAttemptRecorder,
-                )
-                .await
-                .expect_err("every attempt fails verification");
-        }
-        assert_eq!(called_models(&temp), [CHEAP, CHEAP, TOP]);
     }
 
     /// bug-7dff88: a route row L-M3 decided carries the self-model's pick as
@@ -2423,56 +2394,6 @@ printf '%s\n' '{"type":"result","session_id":"sess-s","model":"claude-sonnet-4-6
             "{}",
             wrong.prompts[1]
         );
-    }
-
-    /// gap-2c9412: the streaming path judges a bounded try by its checks
-    /// too: right work passes on the cheap rung, wrong work climbs.
-    #[tokio::test]
-    async fn a_bounded_try_is_judged_by_its_checks_when_streaming() {
-        for (answer, passes_on) in [("42\n", [CHEAP].as_slice()), ("41\n", &[CHEAP, CHEAP, TOP])] {
-            let temp = tempdir().expect("tempdir");
-            std::fs::write(temp.path().join("cheap-work"), answer).expect("write the cheap work");
-            let (dispatcher, mut task) =
-                ladder_fixture_scripted(&temp, JUDGED_PROVIDER, |_| {}).await;
-            task.tier = "focused".to_string();
-            task.verify = vec![verify_step("test", ANSWER_CHECK)];
-            let mut spec = make_spec(&task);
-            spec.max_retries = 4;
-            let lease = TaskLease {
-                path: temp.path().to_path_buf(),
-                fingerprint: "judged".to_string(),
-            };
-            let mut passed = false;
-            for _ in 0..3 {
-                let (events, _received) =
-                    tokio::sync::mpsc::channel(streaming_event_channel_capacity());
-                passed = dispatcher
-                    .dispatch_streaming(
-                        &spec,
-                        Vec::new(),
-                        &CellContext::new(),
-                        &lease,
-                        events,
-                        &NoopAttemptRecorder,
-                    )
-                    .await
-                    .is_ok();
-                if passed {
-                    break;
-                }
-            }
-            let calls = std::fs::read_to_string(temp.path().join("provider-calls"))
-                .expect("the provider recorded its calls");
-            assert!(
-                passed,
-                "no try passed with {answer:?} as the cheap work: {calls}"
-            );
-            let models: Vec<String> = calls
-                .lines()
-                .filter_map(|call| call.split(' ').next().map(str::to_string))
-                .collect();
-            assert_eq!(models, passes_on, "{answer:?}");
-        }
     }
 
     /// bug-2f30e1: a try that fails its check publishes `attempt_settled`

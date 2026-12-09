@@ -858,6 +858,20 @@ printf '%s\n' '{"type":"result","session_id":"sess-b","model":"claude-sonnet-4-6
         verify: Vec<crate::task_parser::VerifyStep>,
         configure: impl FnOnce(&mut RokoConfig),
     ) -> (Arc<GraphTaskDispatcher>, TaskExecutionSpec) {
+        dispatcher_finished(repo, worktrees, script, resumable, verify, configure, |d| d).await
+    }
+
+    /// [`dispatcher_configured`], with `finish` run on the dispatcher before
+    /// it gets its workspace provider.
+    async fn dispatcher_finished(
+        repo: &tempfile::TempDir,
+        worktrees: &Path,
+        script: &str,
+        resumable: bool,
+        verify: Vec<crate::task_parser::VerifyStep>,
+        configure: impl FnOnce(&mut RokoConfig),
+        finish: impl FnOnce(GraphTaskDispatcher) -> GraphTaskDispatcher,
+    ) -> (Arc<GraphTaskDispatcher>, TaskExecutionSpec) {
         let provider = Arc::new(WorktreeExecutionWorkspaceProvider::new(
             WorktreeManager::new(WorktreeConfig {
                 repo_root: repo.path().to_path_buf(),
@@ -876,7 +890,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-b","model":"claude-sonnet-4-6
                 runs_dir: Some(repo.path().join(".roko/runs")),
                 ..GraphFeedbackContext::default()
             },
-            |dispatcher| dispatcher.with_workspace_provider(workspaces),
+            |dispatcher| finish(dispatcher).with_workspace_provider(workspaces),
         )
         .await;
         task.description = Some(format!(
@@ -1232,6 +1246,79 @@ printf '%s\n' '{"type":"result","session_id":"sess-b","model":"claude-sonnet-4-6
         assert!(
             read_back.contains("good") && !read_back.contains("broken"),
             "try 2 starts from the checked tree: {read_back}"
+        );
+    }
+
+    /// A FAST try judged on its best checked tree (gap-56f761) is judged by
+    /// the command the run builds its checks with, the `dev-fast` profile's,
+    /// as its first run was. The manifest here defines no `dev-fast`
+    /// profile, so every FAST build fails on it, while the authored command,
+    /// which the agent's own check ran, passes on the checked tree: a re-run
+    /// that dropped the FAST rewrite would pass the try.
+    #[tokio::test]
+    async fn a_fast_try_rerun_on_its_best_checked_tree_builds_in_the_fast_profile() {
+        let (repo, worktrees) = repo_with_worktrees();
+        let manifest = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                        [lib]\npath = \"src/lib.rs\"\n\n[workspace]\n";
+        std::fs::create_dir_all(repo.path().join("src")).expect("src");
+        std::fs::write(repo.path().join("Cargo.toml"), manifest).expect("manifest");
+        std::fs::write(repo.path().join("src/lib.rs"), "pub mod work;\n").expect("lib");
+        std::fs::write(repo.path().join(".gitignore"), "target/\nCargo.lock\n").expect("ignore");
+        git(
+            repo.path(),
+            &["add", "Cargo.toml", "src/lib.rs", ".gitignore"],
+        );
+        git(repo.path(), &["commit", "--quiet", "-m", "demo crate"]);
+        let write =
+            |content: &str| serde_json::json!({ "path": "src/work.rs", "content": content });
+        let (base_url, _requests) = crate::graph_task_dispatch::tests::spawn_openai_mock(vec![
+            // A tree that builds, which its checks see, then a last edit that
+            // breaks it.
+            tool_call_turn("w1", "write_file", write("pub fn good() {}\n")),
+            tool_call_turn("c1", "run_tests", serde_json::json!({ "build": "checks" })),
+            tool_call_turn(
+                "r1",
+                "read_file",
+                serde_json::json!({ "path": "src/work.rs" }),
+            ),
+            tool_call_turn("w2", "write_file", write("pub fn broken( {\n")),
+            crate::graph_task_dispatch::tests::final_turn("done"),
+        ]);
+        let verify = vec![verify_step("check", "cargo check -p demo")];
+        let helpers = crate::graph_task_dispatch::tests::VERIFY_PROVIDER;
+        let fast = crate::graph_execution::fast_lane::FastAttemptBounds {
+            max_turns: 10,
+            cargo_profile: Some("dev-fast"),
+        };
+        let (dispatcher, spec) = dispatcher_finished(
+            &repo,
+            worktrees.path(),
+            helpers,
+            false,
+            verify,
+            |config| {
+                no_auto_fix(config);
+                api_implementer(config, &base_url);
+            },
+            |dispatcher| dispatcher.with_fast_bounds(Some(fast)),
+        )
+        .await;
+        let spec = pinned(spec, "api-model");
+        let ctx = CellContext::new().with_run_id(RUN.to_string());
+
+        let error = dispatcher
+            .dispatch(&spec, Vec::new(), &ctx)
+            .await
+            .expect_err("the FAST re-run fails on the profile, as the first run did");
+        assert!(error.to_string().contains("dev-fast"), "{error}");
+        dispatcher.close_run_attempts(RUN);
+        let [verdict] = verdicts(&repo.path().join(".roko/runs"))
+            .try_into()
+            .expect("one try");
+        assert_eq!(
+            verdict["steps"][0]["self_checked"],
+            serde_json::Value::Null,
+            "the gate ran the step on the restored tree: {verdict}"
         );
     }
 

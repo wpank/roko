@@ -462,7 +462,7 @@ impl TuiBridge {
     ///
     /// Publishes all four token counters (input, output, cache-read,
     /// cache-write) as individual `EfficiencyEvent`s so the snapshot
-    /// accumulates them even when the output sink is `NoopSink`.
+    /// accumulates them.
     pub fn token_usage(
         &self,
         plan_id: &str,

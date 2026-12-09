@@ -167,7 +167,6 @@ fn tail_lines_bounded(path: &Path, max_lines: usize) -> Result<(String, usize, u
 
 #[allow(clippy::too_many_lines)]
 pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
-    use roko_cli::agent_config::{command_from_config, load_gateway_env, model_from_config};
     use roko_cli::agent_exec::{AgentExecOpts, run_agent_capture_silent_recorded};
     use roko_cli::plan_authoring::AuthoringSpend;
     use roko_cli::research::{ResearchMode, build_research_prompt};
@@ -184,14 +183,20 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
     };
 
     roko_cli::research::ensure_dirs(&workdir)?;
-    let gw = load_gateway_env(&workdir);
-    // The global flags win over the config: --model, --resume, --role (a
-    // research agent is a researcher unless it says otherwise), --effort.
-    let model = cli.model.clone().or_else(|| model_from_config(&workdir));
-    let model_ref = model.as_deref();
+    let config = roko_core::config::loader::load_config_unified(&workdir)
+        .with_context(|| format!("load config from {}", workdir.display()))?;
+    // The global flags win over the config: --model (else `[agent]
+    // default_model`), --resume, --role (a research agent is a researcher
+    // unless it says otherwise), --effort.
+    let model = roko_cli::agent_exec::exec_model(cli.model.as_deref(), &config);
+    let model_ref = Some(model.as_str());
     let resume_session = cli.resume.as_deref();
-    let agent_command = command_from_config(&workdir).unwrap_or_else(|| "claude".to_string());
-    let config = roko_core::config::loader::load_config_unified(&workdir).unwrap_or_default();
+    let agent_command = config
+        .agent
+        .command
+        .clone()
+        .unwrap_or_else(|| "claude".to_string());
+    let agent_env = config.agent.env.clone().unwrap_or_default();
     let resolved_role = cli.role.as_deref().unwrap_or("researcher");
     // #181: the role's effort, unless --effort says otherwise.
     let cli_effort = cli.effort.map(|effort| effort.to_string());
@@ -282,7 +287,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                         model_ref,
                         researcher_effort,
                         resume_session,
-                        &gw.vars,
+                        &agent_env,
                         &agent_command,
                         resolved_role,
                     )
@@ -338,7 +343,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                         model_ref,
                         researcher_effort,
                         resume_session,
-                        &gw.vars,
+                        &agent_env,
                         &agent_command,
                         resolved_role,
                     )
@@ -395,7 +400,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                     effort: Some(researcher_effort),
                     system_prompt: Some(&system),
                     resume_session,
-                    env_vars: &gw.vars,
+                    env_vars: &agent_env,
                     role: Some(resolved_role),
                     allowed_tools: Some("Read,Write,Edit"),
                     max_turns: None,
@@ -463,7 +468,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                     effort: Some(researcher_effort),
                     system_prompt: Some(&system),
                     resume_session,
-                    env_vars: &gw.vars,
+                    env_vars: &agent_env,
                     role: Some(resolved_role),
                     allowed_tools: Some("Read,Write,Edit"),
                     max_turns: None,
@@ -542,7 +547,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                     effort: Some(researcher_effort),
                     system_prompt: Some(&system),
                     resume_session,
-                    env_vars: &gw.vars,
+                    env_vars: &agent_env,
                     role: Some(resolved_role),
                     allowed_tools: Some("Read,Write,Edit"),
                     max_turns: None,

@@ -1,13 +1,11 @@
 //! SSE client for streaming remote `DashboardEvent` progress from `roko serve`.
 //!
-//! Connects to the `/api/events` SSE endpoint and prints structured events
-//! to stderr using the same formatting as [`FormattedStderrSink`].
+//! Connects to the `/api/events` SSE endpoint and prints each event to
+//! stderr as one line ([`super::event_format::format_dashboard_event`]).
 //!
 //! The SSE protocol is trivially simple: each event is one or more `data:` lines
 //! separated by a blank line. We also handle `id:` for reconnection and ignore
 //! `:` comment lines (keep-alives).
-//!
-//! [`FormattedStderrSink`]: super::output_sink::FormattedStderrSink
 
 use std::io::Write as _;
 use std::time::Duration;
@@ -19,7 +17,7 @@ use roko_core::sse::parse_sse_text;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-use super::output_sink::format_dashboard_event;
+use super::event_format::format_dashboard_event;
 
 /// SSE client that streams `DashboardEvent`s from a `roko serve` instance
 /// and prints formatted lines to stderr.

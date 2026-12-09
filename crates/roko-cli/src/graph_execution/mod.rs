@@ -9,6 +9,7 @@
 //!
 //! | Module | Responsibility |
 //! |---|---|
+//! | [`acp_progress`] | Task progress on stdout for an editor that runs roko over ACP (`ROKO_ACP_PROGRESS=1`) |
 //! | [`agent_slots`] | Run-wide cap on concurrently executing tasks (`max_agents`) |
 //! | [`batch`] | The run's batch branch, and delivery of finished plans into it |
 //! | [`control_adapter`] | CLI/TUI command transport to graph-layer control service |
@@ -29,6 +30,7 @@
 //! | [`view_state`] | TUI/HTTP graph status projection |
 //! | [`workspaces`] | Worktree-backed execution workspace provider |
 
+pub mod acp_progress;
 pub mod agent_slots;
 pub mod batch;
 pub mod control_adapter;

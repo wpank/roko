@@ -41,6 +41,12 @@ const DEFAULT_GEMINI_COMMAND: &str = "gemini";
 /// settings file, whose settings override the user's and the project's.
 const SYSTEM_SETTINGS_ENV: &str = "GEMINI_CLI_SYSTEM_SETTINGS_PATH";
 
+/// The name prefix of the system settings file roko writes for a
+/// turn-capped Gemini CLI run ([`turn_capped_settings`]). The variable that
+/// names the file marks the agent's processes as roko's, and
+/// `roko safety release` refuses to run under it (find-d05b5e).
+pub const SYSTEM_SETTINGS_FILE_PREFIX: &str = "roko-gemini-settings-";
+
 /// The Gemini CLI's own system settings file on this platform. This crate's
 /// tests look at a path that never exists instead, so that they do not
 /// depend on the host's settings.
@@ -92,7 +98,7 @@ fn turn_capped_settings(
     }
     let text = serde_json::to_vec_pretty(&Value::Object(root)).map_err(std::io::Error::other)?;
     let mut file = tempfile::Builder::new()
-        .prefix("roko-gemini-settings-")
+        .prefix(SYSTEM_SETTINGS_FILE_PREFIX)
         .suffix(".json")
         .tempfile()?;
     std::io::Write::write_all(&mut file, &text)?;

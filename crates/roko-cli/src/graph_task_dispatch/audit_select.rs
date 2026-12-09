@@ -780,7 +780,6 @@ mod tests {
     use roko_gate::audit::feedback::{TrustBook, trust_path};
     use roko_gate::audit::ledger::{LedgerRecord, records, verify_chain};
     use roko_gate::audit::policy::{Selection, verify_reveal};
-    use roko_graph::cells::NoopAttemptRecorder;
     use roko_learn::telemetry::records::AttemptPredictionRecord;
     use roko_learn::telemetry::{AttemptIdentity, AttemptKey};
     use serde_json::json;
@@ -796,18 +795,15 @@ mod tests {
         VERIFY_PROVIDER, jsonl_rows_where, make_spec, make_test_dispatcher, model, no_auto_fix,
         recording_feedback, verify_step,
     };
-    use crate::graph_task_dispatch::{
-        CellContext, GraphTaskDispatcher, StreamingTaskDispatcher, TaskDispatcher, TaskLease,
-        streaming_event_channel_capacity,
-    };
+    use crate::graph_task_dispatch::{CellContext, GraphTaskDispatcher, TaskDispatcher};
 
     const RUN: &str = "graph-audit-run";
 
     /// S05 DP1: with `[audit] enabled`, five tasks of one run (three green,
-    /// one of them unverified, and two failing verify), through `dispatch`
-    /// and `dispatch_streaming`, give one `audit.selection` per green unit
-    /// and none for a failed one, between the run's key commit and reveal;
-    /// the revealed key reproduces every draw.
+    /// one of them unverified, and two failing verify) give one
+    /// `audit.selection` per green unit and none for a failed one, between
+    /// the run's key commit and reveal; the revealed key reproduces every
+    /// draw.
     #[tokio::test]
     async fn every_green_attempt_draws_one_audit_selection() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -833,29 +829,18 @@ mod tests {
                 .unwrap_or_default();
             task
         };
-        let batch = [
+        let tasks = [
             (with("T1", Some("true")), true),
             (with("T2", None), true),
             (with("T3", Some("false")), false),
+            (with("T4", Some("true")), true),
+            (with("T5", Some("false")), false),
         ];
-        for (task, green) in &batch {
+        for (task, green) in &tasks {
             let result = dispatcher
                 .dispatch(&make_spec(task), Vec::new(), &ctx)
                 .await;
             assert_eq!(result.is_ok(), *green, "{}: {result:?}", task.id);
-        }
-        let lease = TaskLease {
-            path: temp.path().to_path_buf(),
-            fingerprint: "test-fingerprint".to_string(),
-        };
-        for task in [with("T4", Some("true")), with("T5", Some("false"))] {
-            let (event_tx, _event_rx) =
-                tokio::sync::mpsc::channel(streaming_event_channel_capacity());
-            let spec = make_spec(&task);
-            let recorder = NoopAttemptRecorder;
-            let _ = dispatcher
-                .dispatch_streaming(&spec, Vec::new(), &ctx, &lease, event_tx, &recorder)
-                .await;
         }
         let _ = GraphTaskDispatcher::close_run_attempts(&dispatcher, RUN);
         drop(dispatcher);

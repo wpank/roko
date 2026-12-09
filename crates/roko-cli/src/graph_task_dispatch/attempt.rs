@@ -1010,6 +1010,31 @@ impl Settlement {
         }
     }
 
+    /// A try that ended at `bound` and was not judged by the task's checks,
+    /// or failed them as the harness's stop: the plan's budget is the
+    /// harness's ([`Self::budget_exhausted`]); a rung's spend or time is the
+    /// agent's failure on its rung ([`Self::allowance_spent`]); a rung's
+    /// turns are its turn cap.
+    pub(super) fn bounded(bound: &super::try_allowance::TryBound) -> Self {
+        use super::try_allowance::TryBound;
+        match bound {
+            TryBound::PlanBudget(reason) => Self::budget_exhausted(reason),
+            TryBound::RungSpend(reason) | TryBound::RungTime { reason, .. } => {
+                Self::allowance_spent(reason)
+            }
+            TryBound::Turns(_) => Self {
+                outcome: AttemptOutcome::TurnCap,
+                gate_verdict: None,
+                first_token_seen: true,
+                failure_reason: Some(super::turn_policy::attempt_failure_reason(
+                    "turn_cap",
+                    &bound.describe(),
+                )),
+                rung: None,
+            },
+        }
+    }
+
     /// An attempt the stall watchdog cancelled, failed with `message`: a
     /// timeout, whatever its message says (bug-4c553b). After its first token
     /// the timeout is the agent's, before it the provider's.

@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use crate::agent_config::{command_from_config, model_from_config};
 use crate::agent_episode::build_capture_episode;
 use crate::agent_spawn::{SpawnAgentSpec, spawn_agent_scoped};
 use crate::learning_helpers::{
@@ -20,7 +19,7 @@ use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
 use roko_core::agent::ProviderKind;
 use roko_core::agent::resolve_model;
-use roko_core::config::schema::ModelProfile;
+use roko_core::config::schema::{ModelProfile, RokoConfig};
 use roko_core::pricing_snapshot::PriceSnapshot;
 use roko_core::{Body, Context, Kind, Signal, Usage};
 use roko_learn::runtime_feedback::{CompletedRunInput, LearningRuntime};
@@ -50,7 +49,8 @@ pub struct AgentExecOpts<'a> {
     pub prompt: &'a str,
     /// Working directory for the agent.
     pub workdir: &'a Path,
-    /// Model to use (e.g. "claude-sonnet-4-6"). If None, uses CLI default.
+    /// Model to use (e.g. "claude-sonnet-4-6"). If None, the workspace's
+    /// `[agent] default_model` ([`exec_model`]).
     pub model: Option<&'a str>,
     /// Reasoning effort label to pass to Claude.
     pub effort: Option<&'a str>,
@@ -275,6 +275,15 @@ pub async fn run_agent_capture_silent_recorded(
     Ok((call.exit_code, call.output))
 }
 
+/// The model a direct agent run uses: `requested`, else the loaded config's
+/// `[agent] default_model` (user, project and `ROKO_CONFIG` layers merged).
+/// It is never read off roko.toml's lines, where the first `model = ` can
+/// belong to any table, such as `[agent.data_llm]`'s data-screen model.
+#[must_use]
+pub fn exec_model(requested: Option<&str>, config: &RokoConfig) -> String {
+    requested.map_or_else(|| config.agent.default_model.clone(), str::to_string)
+}
+
 async fn run_agent_capture_impl(
     opts: AgentExecOpts<'_>,
     echo_output: bool,
@@ -290,27 +299,17 @@ async fn run_agent_capture_impl(
     // Fail fast if the agent command is still the test-only default.
     // `"cat"` just echoes the prompt back, producing garbage output.
     if !routing_enabled {
-        let cmd = command_from_config(opts.workdir).unwrap_or_default();
+        let cmd = routing_config.agent.command.as_deref().unwrap_or_default();
         if cmd == "cat" || cmd.is_empty() {
             anyhow::bail!(
                 "agent command is {:?} (the test-only default). \
                  Set `command = \"claude\"` (or another agent CLI) in roko.toml under [agent], \
                  or re-run `roko init` to generate a working config.",
-                if cmd.is_empty() { "cat" } else { &cmd }
+                if cmd.is_empty() { "cat" } else { cmd }
             );
         }
     }
-    let model = opts
-        .model
-        .map(str::to_string)
-        .or_else(|| model_from_config(opts.workdir))
-        .unwrap_or_else(|| {
-            if routing_enabled {
-                routing_config.agent.default_model.clone()
-            } else {
-                "claude-opus-4-6".to_string()
-            }
-        });
+    let model = exec_model(opts.model, &routing_config);
     let resolved = resolve_model(&routing_config, &model);
     let snapshot = crate::dispatch_v2::pricing_snapshot(&routing_config.pricing, opts.workdir);
     // bug-187c5c: the run's model calls keep to what its operation may still
@@ -728,6 +727,45 @@ mod tests {
     use crate::plan_authoring::AuthoringSpend;
     use roko_learn::episode_logger::EpisodeLogger;
     use tempfile::TempDir;
+
+    /// A workspace whose roko.toml names `[agent] default_model = "model-a"`
+    /// and, in a later table, the data-screen model `model-b`.
+    fn workspace_with_data_screen_model(providers: bool) -> TempDir {
+        let tmp = TempDir::new().expect("tempdir");
+        let routing = if providers {
+            "[providers.anthropic]\nkind = \"anthropic_api\"\n\n\
+             [models.model-a]\nprovider = \"anthropic\"\nslug = \"model-a\"\n\n"
+        } else {
+            ""
+        };
+        std::fs::write(
+            tmp.path().join("roko.toml"),
+            format!(
+                "[agent]\ndefault_model = \"model-a\"\ncommand = \"claude\"\n\n{routing}\
+                 [agent.data_llm]\nmodel = \"model-b\"\n"
+            ),
+        )
+        .expect("write roko.toml");
+        tmp
+    }
+
+    /// RUN-04: a direct agent run that names no model runs on the loaded
+    /// config's `[agent] default_model`, not on whichever `model = ` line
+    /// comes first in roko.toml (here the data-screen model).
+    #[test]
+    fn exec_model_without_a_request_is_the_agent_default_model() {
+        for providers in [false, true] {
+            let tmp = workspace_with_data_screen_model(providers);
+            let config =
+                roko_core::config::loader::load_config_unified(tmp.path()).expect("load roko.toml");
+            assert_eq!(
+                exec_model(None, &config),
+                "model-a",
+                "providers configured: {providers}"
+            );
+            assert_eq!(exec_model(Some("model-c"), &config), "model-c");
+        }
+    }
 
     #[tokio::test]
     async fn persist_capture_episode_records_learning_episode() {

@@ -111,7 +111,7 @@ describe('the run card reads what roko counted', () => {
   });
 
   it('after a reload, from the snapshot alone', async () => {
-    await renderRun(fromSnapshot(SNAPSHOT, Date.now()));
+    await renderRun(fromSnapshot(SNAPSHOT));
     expect(readings()).toEqual(COUNTED);
   });
 });

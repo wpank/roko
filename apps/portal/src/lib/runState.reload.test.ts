@@ -68,7 +68,7 @@ const PLANS: WireDashboardSnapshot['plans'] = {
 
 describe('reload from a snapshot', () => {
   it('keeps plan times, cost and accepted counts', () => {
-    const run = fromSnapshot(snapshot(PLANS), 100_000);
+    const run = fromSnapshot(snapshot(PLANS));
 
     expect(run.plans['hello']).toMatchObject({
       phase: 'completed',
@@ -88,7 +88,7 @@ describe('reload from a snapshot', () => {
 
   it('keeps plan times, cost and accepted counts where the rail and status line show them', () => {
     const nowMs = 100_000;
-    const run = fromSnapshot(snapshot(PLANS), nowMs);
+    const run = fromSnapshot(snapshot(PLANS));
     const rows = buildPlanRows([disk('hello'), disk('notes')], run, { filter: '', nowMs });
     const row = (id: string) => rows.groups.flatMap((g) => g.rows).find((r) => r.id === id)!;
 
@@ -144,7 +144,6 @@ describe('reload from a snapshot', () => {
           run_outcome: 'succeeded',
         },
       ),
-      20_000,
     );
 
     const fields = ['phase', 'tasksDone', 'tasksFailed', 'tasksAccepted', 'startedAtMs', 'finishedAtMs', 'costUsd'] as const;
@@ -179,7 +178,6 @@ describe('reload from a snapshot', () => {
           run_outcome: 'succeeded',
         },
       ),
-      100_000,
     );
     expect(run.plans['hello']?.startedAtMs).toBe(10_000);
     expect(run.plans['hello']?.finishedAtMs).toBe(82_000);

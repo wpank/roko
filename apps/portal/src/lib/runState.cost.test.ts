@@ -1,6 +1,6 @@
 /**
  * bug-b69a47: a run's cost is what that run spent — not everything the server
- * has recorded since it started (`totals.costUsd`).
+ * has recorded since it started.
  */
 import { describe, expect, it } from 'vitest';
 import type { WireDashboardEvent, WireDashboardSnapshot } from '@/api/contracts';
@@ -38,8 +38,6 @@ describe('runCostUsd', () => {
     const second = fold(runOf('hello', []), first);
     expect(runCostUsd(second)).toBe(0);
     expect(runCostUsd(fold([cost('hello', 0.25)], second))).toBe(0.25);
-    // The lifetime total still has both runs.
-    expect(fold([cost('hello', 0.25)], second).totals.costUsd).toBe(10.25);
   });
 
   it('cost restarts with each run of another plan', () => {
@@ -79,7 +77,6 @@ describe('runCostUsd', () => {
     const run = fold([setLoaded!, generate, ...rest, ...END_HELLO, revise]);
     expect(run.plans['hello']?.costUsd).toBe(0.25);
     expect(runCostUsd(run)).toBe(0.25);
-    expect(run.totals.costUsd).toBe(1.75);
   });
 
   it('counts the running plans when the plan set is from an earlier run', () => {
@@ -111,6 +108,6 @@ describe('runCostUsd', () => {
       errors: [],
       stats: { cost_usd_total: 10.21, total_input_tokens: 0, total_output_tokens: 0 },
     };
-    expect(runCostUsd(fromSnapshot(snapshot, 1_000))).toBe(0.21);
+    expect(runCostUsd(fromSnapshot(snapshot))).toBe(0.21);
   });
 });

@@ -182,7 +182,7 @@ describe('CHECKS counts the plan’s own checks one step at a time', () => {
     };
     renderPlanPage(PLAN, TASKS3, [], seed3);
     // A reload: the page's state is rebuilt from GET /api/statehub/snapshot, with none of the run's events.
-    act(() => setStore(fromSnapshot(snapshot, 400_000)));
+    act(() => setStore(fromSnapshot(snapshot)));
     expect(label('checks')).toBe('checks: 10 of 10 checks passed');
   });
 });

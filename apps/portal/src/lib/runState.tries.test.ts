@@ -138,7 +138,7 @@ describe('tries', () => {
       errors: [],
       stats: { cost_usd_total: 0, total_input_tokens: 0, total_output_tokens: 0 },
     } as WireDashboardSnapshot;
-    const task = fromSnapshot(snapshot, 9_000).tasks[KEY]!;
+    const task = fromSnapshot(snapshot).tasks[KEY]!;
     expect(task.attempts).toBe(2);
     expect(task.tries?.map((t) => [t.attempt, t.state])).toEqual([
       [1, 'failed'],
@@ -193,7 +193,6 @@ describe('the plan check', () => {
         errors: [],
         stats: { cost_usd_total: 0, total_input_tokens: 0, total_output_tokens: 0 },
       },
-      9_000,
     );
     expect(run.plans.greeting!.planChecks).toEqual([
       { step: 1, steps: 3, name: 'cargo build', passed: true },

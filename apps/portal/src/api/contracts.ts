@@ -168,7 +168,6 @@ export type WireDashboardEvent =
       steps?: number;
       elapsed_ms?: number;
     }
-  | { type: 'critical_path_eta_updated'; plan_id: string; eta_minutes: number | null }
   | {
       /** A model call of a try returned (CallCost in roko-core, gap-5c3347): the try's priced calls so far. */
       type: 'call_cost';
@@ -372,8 +371,6 @@ export interface WireDashboardSnapshot {
   run_duration_ms?: number;
   /** Terminal outcome string for the last runner invocation. */
   run_outcome?: string;
-  /** Remaining ETA minutes from the critical-path computation. */
-  critical_path_eta_minutes?: number;
 }
 
 // ---------------------------------------------------------------------------

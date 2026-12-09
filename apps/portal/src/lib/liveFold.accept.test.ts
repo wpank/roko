@@ -144,14 +144,14 @@ describe('a snapshot’s task outputs', () => {
   }
 
   it('keep steps and unscreened content while the task runs', () => {
-    expect(fromSnapshot(snapshot(null), 5_000).transcripts[KEY]?.entries.map((e) => e.kind)).toEqual([
+    expect(fromSnapshot(snapshot(null)).transcripts[KEY]?.entries.map((e) => e.kind)).toEqual([
       'step',
       'unscreened',
     ]);
   });
 
   it('keep only the steps once the task has finished', () => {
-    expect(fromSnapshot(snapshot('passed'), 5_000).transcripts[KEY]?.entries.map((e) => e.kind)).toEqual([
+    expect(fromSnapshot(snapshot('passed')).transcripts[KEY]?.entries.map((e) => e.kind)).toEqual([
       'step',
     ]);
   });

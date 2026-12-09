@@ -6,7 +6,7 @@
 //!
 //! # API surface
 //!
-//! - [`validate_plan_source`] — parse + lint + policy-check without touching disk.
+//! - [`validate_plan_source`] — parse + lint + policy-check without writing anything.
 //! - [`save_plan_source`] — validate then atomically write on success.
 //! - [`starter_plan_source`] — generate a minimal plan that passes validation.
 //! - [`build_revision_prompt`] — build a prompt for revising an existing plan.
@@ -29,7 +29,7 @@ use roko_learn::efficiency::AgentEfficiencyEvent;
 use crate::agent_exec::{AgentCapture, AgentExecOpts, run_agent_capture_silent_with_usage};
 use crate::model_selection::resolve_planner_model;
 use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
-use crate::plan_validate::{Severity, validate_plans_dir_with_workdir};
+use crate::plan_validate::{Severity, validate_plan_text};
 use crate::runner::tui_bridge::TuiBridge;
 use crate::task_parser::{TasksFile, repair_toml};
 
@@ -99,83 +99,43 @@ impl PlanSourceReport {
 
 // ─── Core functions ────────────────────────────────────────────────────────────
 
-/// Validate a plan source text without writing it to the plans directory.
+/// Validate a plan source text, the tasks.toml of the plan in `plan_dir`,
+/// without writing it anywhere.
 ///
-/// Steps:
-/// 1. Parse with [`TasksFile::parse_str`]. A parse error emits one diagnostic
-///    with `rule_id = "PLAN_PARSE"` and returns immediately.
-/// 2. Write the text into a temporary plan directory and run the standard
-///    linter via [`validate_plans_dir_with_workdir`].
-/// 3. Also run [`validate_plan_context`] directly; its violations are always
-///    counted as errors (including `PLAN_CONTEXT_MISSING` which the linter
-///    skips, but which would fail the runner).
+/// `plan_dir` is where the plan lives or is about to: its plan-relative files
+/// (a `[task.accept]` test) resolve there, so a plan validates here exactly
+/// as `roko plan validate` checks it once saved
+/// ([`validate_plan_text`]). A source that does not parse gives one
+/// `PLAN_PARSE` diagnostic. One code is stricter here than in the linter:
+/// `PLAN_CONTEXT_MISSING`, which the linter reports as the PLAN_030/031
+/// warnings for the same paths but which fails a run's plan loader, counts
+/// as an error.
 pub fn validate_plan_source(
     workdir: &Path,
-    plan_id: &str,
+    plan_dir: &Path,
     toml: &str,
     models: &IndexMap<String, ModelProfile>,
 ) -> PlanSourceReport {
-    // ── Step 1: Parse ─────────────────────────────────────────────────────────
     let tasks_file = match TasksFile::parse_str(toml) {
         Ok(f) => f,
         Err(e) => return PlanSourceReport::parse_error(format!("TOML parse error: {e}")),
     };
 
-    // ── Step 2: Materialise in a temporary directory ───────────────────────────
-    let tmp = match tempfile::TempDir::new() {
-        Ok(t) => t,
-        Err(e) => {
-            return PlanSourceReport::parse_error(format!("failed to create temp dir: {e}"));
-        }
-    };
-    let plan_dir = tmp.path().join(plan_id);
-    if let Err(e) = std::fs::create_dir_all(&plan_dir) {
-        return PlanSourceReport::parse_error(format!("failed to create temp plan dir: {e}"));
-    }
-    let tasks_path = plan_dir.join("tasks.toml");
-    if let Err(e) = std::fs::write(&tasks_path, toml) {
-        return PlanSourceReport::parse_error(format!("failed to write temp tasks.toml: {e}"));
-    }
-
-    let mut diagnostics: Vec<PlanSourceDiagnostic> = Vec::new();
-
-    // Run the standard linter.  It already promotes policy violations (except
-    // PLAN_CONTEXT_MISSING) to errors.
-    match validate_plans_dir_with_workdir(tmp.path(), Some(models), Some(workdir)) {
-        Ok(report) => {
-            for plan_diag in &report.plans {
-                for d in &plan_diag.diagnostics {
-                    diagnostics.push(PlanSourceDiagnostic {
-                        severity: d.severity,
-                        rule_id: d.rule_id.clone(),
-                        task_id: d.task_id.clone(),
-                        message: d.message.clone(),
-                    });
-                }
-            }
-        }
-        Err(e) => {
-            // Shouldn't happen for a well-formed temp dir, but surface it.
-            diagnostics.push(PlanSourceDiagnostic {
-                severity: Severity::Error,
-                rule_id: "PLAN_LINTER".to_string(),
-                task_id: None,
-                message: format!("linter internal error: {e}"),
-            });
-        }
-    }
-
-    // ── Step 3: Runner-level policy check ─────────────────────────────────────
-    // The linter skips PLAN_CONTEXT_MISSING (it emits PLAN_030/031 warnings
-    // for the same paths instead).  The runner (plan_loader.rs) calls
-    // validate_plan_context and would fail-fast on any violation, including
-    // PLAN_CONTEXT_MISSING.  We add only PLAN_CONTEXT_MISSING here to avoid
-    // duplicating the non-PLAN_CONTEXT_MISSING codes already present as errors
-    // from the linter's own call.
+    let mut diagnostics: Vec<PlanSourceDiagnostic> =
+        validate_plan_text(plan_dir, toml, Some(models), Some(workdir))
+            .diagnostics
+            .into_iter()
+            .map(|d| PlanSourceDiagnostic {
+                severity: d.severity,
+                rule_id: d.rule_id,
+                task_id: d.task_id,
+                message: d.message,
+            })
+            .collect();
     for violation in validate_plan_context(
         &tasks_file,
         workdir,
-        &plan_dir,
+        plan_dir,
         PlanExecutionPolicy::for_environment(),
     ) {
         if violation.code == "PLAN_CONTEXT_MISSING" {
@@ -204,23 +164,15 @@ pub fn save_plan_source(
     toml: &str,
     models: &IndexMap<String, ModelProfile>,
 ) -> Result<PlanSourceReport> {
-    // Derive plan_id from the parent directory name (the same convention the
-    // runner uses in plan_loader::load_plan).
-    let plan_id = tasks_path
+    let parent = tasks_path
         .parent()
-        .and_then(|p| p.file_name())
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "unnamed".to_string());
-
-    let report = validate_plan_source(workdir, &plan_id, toml, models);
+        .with_context(|| format!("no parent directory for {}", tasks_path.display()))?;
+    let report = validate_plan_source(workdir, parent, toml, models);
     if !report.valid {
         return Ok(report);
     }
 
     // Atomically write via a sibling temp file then rename.
-    let parent = tasks_path
-        .parent()
-        .with_context(|| format!("no parent directory for {}", tasks_path.display()))?;
     std::fs::create_dir_all(parent)
         .with_context(|| format!("create directory {}", parent.display()))?;
     let tmp_path = parent.join(".tasks.toml.tmp");
@@ -1205,13 +1157,59 @@ phase = "compile"
 command = "echo ok"
 "#;
 
-        let report = validate_plan_source(&workdir, "my-plan", toml, &empty_models());
+        let plan_dir = workdir.join("plans").join("my-plan");
+        let report = validate_plan_source(&workdir, &plan_dir, toml, &empty_models());
         assert!(
             !report.valid,
             "expected error for missing read_file; got: {:?}",
             report.diagnostics
         );
         assert!(report.errors > 0, "expected at least one error");
+    }
+
+    /// A plan with a pinned acceptance test (`[task.accept]`, decision 3205)
+    /// saves: the test's `src` resolves against the plan's own directory, as
+    /// `roko plan validate` resolves it, so both report the same rules.
+    #[test]
+    fn a_plan_with_a_pinned_acceptance_test_saves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workdir = tmp.path().join("workspace");
+        let plan_dir = workdir.join("plans").join("my-plan");
+        std::fs::create_dir_all(plan_dir.join("accept")).unwrap();
+        std::fs::write(
+            plan_dir.join("accept/test_t.py"),
+            "def test_t():\n    pass\n",
+        )
+        .unwrap();
+        let tasks_path = plan_dir.join("tasks.toml");
+        let toml = minimal_valid_toml("my-plan")
+            + "\n[task.accept]\nfiles = [{ src = \"accept/test_t.py\", dest = \"tests/test_t.py\", \
+               runner = \"python3 -m pytest {dest}\", count = 1 }]\n";
+
+        let report = save_plan_source(&workdir, &tasks_path, &toml, &empty_models()).unwrap();
+
+        assert!(report.valid, "{:?}", report.diagnostics);
+        assert_eq!(std::fs::read_to_string(&tasks_path).unwrap(), toml);
+        let linted = crate::plan_validate::validate_plans_dir_with_workdir(
+            &plan_dir,
+            Some(&empty_models()),
+            Some(&workdir),
+        )
+        .unwrap();
+        let mut linted: Vec<&str> = linted
+            .plans
+            .iter()
+            .flat_map(|plan| &plan.diagnostics)
+            .map(|diagnostic| diagnostic.rule_id.as_str())
+            .collect();
+        let mut saved: Vec<&str> = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.rule_id.as_str())
+            .collect();
+        linted.sort_unstable();
+        saved.sort_unstable();
+        assert_eq!(saved, linted);
     }
 
     /// The starter plan validates without errors.
@@ -1222,7 +1220,8 @@ command = "echo ok"
         std::fs::create_dir_all(&workdir).unwrap();
 
         let toml = starter_plan_source("my-starter", "Build the feature");
-        let report = validate_plan_source(&workdir, "my-starter", &toml, &empty_models());
+        let plan_dir = workdir.join("plans").join("my-starter");
+        let report = validate_plan_source(&workdir, &plan_dir, &toml, &empty_models());
         assert!(
             report.valid,
             "starter plan must be valid; errors: {:?}",

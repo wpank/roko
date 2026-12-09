@@ -2,19 +2,30 @@
 id = "find-2acc74"
 kind = "finding"
 title = "About 3,800 lines of safety and plugin machinery that production never switches on: warrant, safety budget, temporal monitor, allowlist guard, spending limiter, authorize_*, roko-plugin tool_registry/trigger_protocol/dependency"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 size = "M"
 subsystem = ["roko-agent/safety"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "f1386baaf"
 source = "tmp/refactor-2026-12-09/audit/agent-safety.md#SAFE-14"
 anchors = ["crates/roko-agent/src/safety/mod.rs::SafetyLayer", "crates/roko-agent/src/safety/capabilities.rs", "crates/roko-plugin/src/lib.rs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rqE 'struct AgentWarrant|struct SafetyBudgetTracker|struct TemporalMonitor|struct AllowlistGuard|struct SpendingLimiter|enum AuthzDecision|fn authorize_call|fn constraints_as_anti_patterns|fn resolve_plugin_dependencies|struct TriggerRegistry' crates/ && test ! -e crates/roko-plugin/src/tool_registry.rs && cargo test -p roko-agent --lib safety::"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T19:34:45Z"
+commit = "f1386baaf"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "f1386baaf: deleted safety allowlist/spending/temporal/risk modules, the warrant half of capabilities.rs, AuthzDecision and the authorize_* API, check_contract, constraints_as_anti_patterns, check_plugin_capability, From<PluginTier> for SandboxLevel, and roko-plugin tool_registry/trigger_protocol/dependency; each re-verified unused with rg first. roko-agent lib and integration (2576), roko-plugin (42), roko-acp lib (239) pass; clippy clean"
 +++
 
 ## Problem

@@ -1,14 +1,40 @@
 //! Role-based tool profiles.
 //!
 //! These profiles define the canonical tool-name allow/deny sets used by
-//! higher-level orchestration code when constructing per-role tool menus.
-//! The names are the internal `snake_case` tool identifiers from
+//! higher-level orchestration code when constructing per-role tool menus
+//! (the task parser's role defaults, the Claude CLI tool menu, graph
+//! dispatch). The names are the internal `snake_case` tool identifiers from
 //! `roko-std`'s built-in registry.
+//!
+//! roko-agent's bundled role contracts (`safety/contracts/<role>.yaml`,
+//! enforced by its `SafetyLayer` for in-process tool loops) forbid the same
+//! tools for each role these profiles cover; roko-agent's
+//! `role_contracts_forbid_what_role_profiles_deny` test keeps the two in
+//! step, so a role is restricted alike whichever provider runs it.
 
 use crate::tool::builtin::{
     apply_patch, bash, edit_file, exit_plan_mode, glob, grep, multi_edit, notebook_edit, read_file,
     run_tests, task_agent, todo_write, web_fetch, web_search, write_file,
 };
+
+/// Tools that change files, denied to every role that must not edit.
+pub const MUTATING_TOOLS: [&str; 5] = [
+    write_file::NAME,
+    edit_file::NAME,
+    multi_edit::NAME,
+    apply_patch::NAME,
+    notebook_edit::NAME,
+];
+
+/// What a researcher may not run: the file mutators and the shell.
+pub const RESEARCHER_DENIED_TOOLS: [&str; 6] = [
+    write_file::NAME,
+    edit_file::NAME,
+    multi_edit::NAME,
+    apply_patch::NAME,
+    notebook_edit::NAME,
+    bash::NAME,
+];
 
 /// Execution-only tools denied to the Scribe role.
 ///
@@ -124,14 +150,14 @@ pub const IMPLEMENTER_TOOL_PROFILE: RoleToolProfile =
 pub const RESEARCHER_TOOL_PROFILE: RoleToolProfile = RoleToolProfile::allow_deny(
     RoleToolProfileKind::Researcher,
     &READ_TOOLS,
-    &[write_file::NAME, edit_file::NAME, bash::NAME],
+    &RESEARCHER_DENIED_TOOLS,
 );
 
 /// Reviewer: read tools plus lightweight comment/note tooling.
 pub const REVIEWER_TOOL_PROFILE: RoleToolProfile = RoleToolProfile::allow_deny(
     RoleToolProfileKind::Reviewer,
     &REVIEWER_TOOLS,
-    &[write_file::NAME, edit_file::NAME],
+    &MUTATING_TOOLS,
 );
 
 /// Strategist: read tools plus plan-management tooling, with destructive ops denied.
@@ -420,7 +446,7 @@ mod tests {
         assert_eq!(RESEARCHER_TOOL_PROFILE.allowed_tools, Some(&READ_TOOLS[..]));
         assert_eq!(
             RESEARCHER_TOOL_PROFILE.denied_tools,
-            &[write_file::NAME, edit_file::NAME, bash::NAME]
+            &RESEARCHER_DENIED_TOOLS
         );
     }
 
@@ -430,10 +456,7 @@ mod tests {
             REVIEWER_TOOL_PROFILE.allowed_tools,
             Some(&REVIEWER_TOOLS[..])
         );
-        assert_eq!(
-            REVIEWER_TOOL_PROFILE.denied_tools,
-            &[write_file::NAME, edit_file::NAME]
-        );
+        assert_eq!(REVIEWER_TOOL_PROFILE.denied_tools, &MUTATING_TOOLS);
     }
 
     #[test]

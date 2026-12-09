@@ -2496,4 +2496,29 @@ mod tests {
             assert!(contract.permits_tool("read_file"), "{role} cannot read");
         }
     }
+
+    /// SAFE-11: a role is restricted alike whichever provider runs it. The
+    /// bundled contract (what `SafetyLayer` enforces for in-process tool
+    /// loops) forbids exactly the tools roko-std's role profile denies (what
+    /// the task parser, graph dispatch and the Claude CLI tool menu apply).
+    /// The implementer is the one known difference, awaiting q-d5b61d: its
+    /// contract forbids the web tools, its profile denies nothing.
+    #[test]
+    fn role_contracts_forbid_what_role_profiles_deny() {
+        for asset in BUNDLED_CONTRACTS {
+            let contract = AgentContract::load_for_role(asset.role).expect("bundled contract");
+            let forbidden: std::collections::BTreeSet<String> =
+                contract.forbidden_tool_names().into_iter().collect();
+            let mut denied: std::collections::BTreeSet<String> =
+                roko_std::denied_tools_for_role(asset.role)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|tool| (*tool).to_string())
+                    .collect();
+            if asset.role == "implementer" {
+                denied.extend(["web_fetch".to_string(), "web_search".to_string()]);
+            }
+            assert_eq!(forbidden, denied, "role `{}`", asset.role);
+        }
+    }
 }

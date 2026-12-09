@@ -19,6 +19,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table, 
 
 use super::ViewState;
 use crate::tui::dashboard::{DashboardData, Theme};
+use crate::tui::display_utils::truncate;
 use crate::tui::state::TuiState;
 
 // ---------------------------------------------------------------------------
@@ -652,7 +653,7 @@ fn render_detail_table(
                     Style::default().fg(Theme::BONE_DIM),
                 )),
                 Cell::from(Span::styled(
-                    truncate_str(&prov.models_display(), 20),
+                    truncate(&prov.models_display(), 20),
                     theme.muted(),
                 )),
                 Cell::from(Span::styled(prov.total_calls.to_string(), theme.value())),
@@ -684,15 +685,6 @@ fn render_detail_table(
         .row_highlight_style(theme.selection());
 
     frame.render_widget(table, inner);
-}
-
-/// Truncate a string to `max_len` characters, appending ellipsis if needed.
-fn truncate_str(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
-        s.to_string()
-    } else {
-        format!("{}\u{2026}", &s[..max_len.saturating_sub(1)])
-    }
 }
 
 // ---------------------------------------------------------------------------

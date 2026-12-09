@@ -1005,16 +1005,13 @@ fn shorten_path(path: &str, max: usize) -> String {
     if max == 0 {
         return String::new();
     }
-    if path.len() <= max {
+    if path.chars().count() <= max {
         return path.to_string();
     }
-    format!(
-        "...{}",
-        &path[path.len().saturating_sub(max.saturating_sub(3))..]
-    )
+    format!("...{}", tail_chars(path, max.saturating_sub(3)))
 }
 
-use crate::tui::display_utils::truncate;
+use crate::tui::display_utils::{tail_chars, truncate};
 
 #[cfg(test)]
 mod tests {
@@ -1111,6 +1108,14 @@ prunable
             shorten_path("/very/long/path/to/worktree", 20),
             ".../path/to/worktree"
         );
+    }
+
+    /// XCUT-08: a path is cut between characters, never inside one.
+    #[test]
+    fn shorten_path_keeps_multibyte_characters_whole() {
+        let path = format!("/x/{}", "д".repeat(10));
+        assert_eq!(shorten_path(&path, 12), format!("...{}", "д".repeat(9)));
+        assert_eq!(shorten_path(&path, 13), path);
     }
 
     #[test]

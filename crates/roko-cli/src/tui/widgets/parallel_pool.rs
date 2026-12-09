@@ -151,7 +151,7 @@ pub(crate) fn render_parallel_pool(
     frame.render_widget(table, inner);
 }
 
-use crate::tui::display_utils::truncate;
+use crate::tui::display_utils::{head_chars, truncate};
 
 fn render_status_label(status: AgentStatus, theme: &Theme) -> Line<'static> {
     let (label, color) = match status {
@@ -231,5 +231,24 @@ fn shorten_model_name(model: &str) -> String {
     } else {
         s.to_string()
     };
-    if s.len() > 12 { s[..12].to_string() } else { s }
+    head_chars(&s, 12).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shorten_model_name;
+
+    #[test]
+    fn shorten_model_name_drops_prefix_and_date() {
+        assert_eq!(shorten_model_name("claude-sonnet-4-20250514"), "sonnet-4");
+        assert_eq!(shorten_model_name("gpt-4o-mini"), "4o-mini");
+        assert_eq!(shorten_model_name("a-model-name-too-long"), "a-model-name");
+    }
+
+    /// XCUT-08: a model name is cut between characters, never inside one.
+    #[test]
+    fn shorten_model_name_keeps_multibyte_characters_whole() {
+        assert_eq!(shorten_model_name("aééééééé"), "aééééééé");
+        assert_eq!(shorten_model_name("modèle-très-très-long"), "modèle-très-");
+    }
 }

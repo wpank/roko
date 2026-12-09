@@ -1941,8 +1941,11 @@ pub(super) fn load_knowledge_browse_entries(root: &Path) -> Vec<KnowledgeBrowseE
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| serde_json::from_str::<roko_neuro::KnowledgeEntry>(line).ok())
         .map(|entry| {
-            let preview = if entry.content.len() > 120 {
-                format!("{}...", &entry.content[..117])
+            let preview = if entry.content.chars().count() > 120 {
+                format!(
+                    "{}...",
+                    crate::tui::display_utils::head_chars(&entry.content, 117)
+                )
             } else {
                 entry.content.clone()
             };

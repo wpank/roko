@@ -19,6 +19,7 @@ use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table};
 
 use super::braille;
 use crate::tui::dashboard::Theme;
+use crate::tui::display_utils::{head_chars, tail_chars};
 use crate::tui::state::{CostSortMode, TuiState};
 
 /// Aggregated per-model cost entry.
@@ -606,15 +607,20 @@ fn provider_subtotal_row<'a>(
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// `s` in at most `max_len` characters: its start and end around `..`, so
+/// two long names that differ only at the end still read apart.
 fn truncate_model(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
+    if s.chars().count() <= max_len {
         s.to_string()
     } else if max_len < 5 {
-        s[..max_len].to_string()
+        head_chars(s, max_len).to_string()
     } else {
         let half = (max_len - 2) / 2;
-        let end_start = s.len() - (max_len - half - 2);
-        format!("{}..{}", &s[..half], &s[end_start..])
+        format!(
+            "{}..{}",
+            head_chars(s, half),
+            tail_chars(s, max_len - half - 2)
+        )
     }
 }
 
@@ -740,6 +746,19 @@ mod tests {
     fn truncate_model_works() {
         assert_eq!(truncate_model("short", 10), "short");
         assert_eq!(truncate_model("a-very-long-model-name-here", 14).len(), 14);
+    }
+
+    /// XCUT-08: model and provider names come from roko.toml and from the
+    /// providers, so a cut falls between characters, never inside one, and a
+    /// name is measured in characters.
+    #[test]
+    fn truncate_model_handles_multibyte() {
+        assert_eq!(
+            truncate_model("Modèle-très-long-nom-de-fournisseur", 24),
+            "Modèle-très..fournisseur"
+        );
+        assert_eq!(truncate_model("ééééé", 3), "ééé");
+        assert_eq!(truncate_model("modèle", 6), "modèle");
     }
 
     #[test]

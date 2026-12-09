@@ -2,7 +2,7 @@
 id = "bug-f72838"
 kind = "bug"
 title = "Under --worktree-per-task the whole-plan check ignores each step's timeout and fail_msg, so a hung [meta] verify step hangs the run"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p1"
 size = "S"
@@ -10,12 +10,22 @@ subsystem = ["roko-cli/graph_execution"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "583a2bc99"
 source = "tmp/refactor-2026-12-09/audit/cli-exec.md#EXEC-08"
 anchors = ["crates/roko-cli/src/graph_execution/delivery.rs::regression_output", "crates/roko-cli/src/graph_execution/plan_verify.rs::run_plan_verify", "crates/roko-cli/src/graph_execution/plan_runner.rs::deliver_plan_to_batch"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -rqw 'fn a_plan_check_step_past_its_timeout_fails_the_plan' crates/roko-cli/src/ && grep -rqw 'fn a_regression_step_past_its_timeout_fails_the_delivery' crates/roko-cli/src/ && cargo test -p roko-cli --lib past_its_timeout_fails_the"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:39:39Z"
+commit = "583a2bc99"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "583a2bc99: plan_verify::run_steps runs the whole-plan check's steps for both the shared tree and the delivery's regression (gate env, own process group, timeout, stop, events); the backend takes VerifySteps and the receipt error carries fail_msg. Red first: a_plan_check_step_past_its_timeout_fails_the_plan passed the plan in worktree mode after the 8 s step despite its 1 s timeout; green in both modes. rcargo test -p roko-cli --lib (plan_verify, delivery, batch, meta_verify, plan_check filters) 73 passed; clippy -p roko-cli clean"
 +++
 
 ## Problem

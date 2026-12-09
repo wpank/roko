@@ -36,6 +36,11 @@ these in a fresh worktree (they are gitignored, so `git status` does not show th
 
 The main checkout has the same directories from older runs (`crates/roko-agent/.roko/immune/…`, dated from August).
 
+A full `cargo test --workspace` in a fresh worktree also leaves `.roko/roko.log.<date>` and `.roko/runtime/roko.lock`
+in the checkout's root `.roko` (tracked, for `GAPS.md`): roko-cli's
+`tests/plan_validate.rs::five_stale_plans_pass_plan_validate` runs `roko plan validate` on the real tree's plans with
+the repository root as its cwd.
+
 ## Why it matters
 
 Goal tooling. State in the source tree is shared by every test run in that checkout, so two runs at once share an

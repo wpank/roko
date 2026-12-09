@@ -2,7 +2,7 @@
 id = "bug-0b3a23"
 kind = "bug"
 title = "ACP slash commands got no structured task progress: nothing printed the ROKO_PROGRESS lines roko-acp parses since the last AcpProgressSink caller went (725f21e05)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "visibility"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/graph_execution"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "5282c2bb0"
 source = "audit cli-runner RUN-01 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC2 (runner)"
 anchors = ["crates/roko-cli/src/graph_execution/acp_progress.rs::AcpProgress", "crates/roko-acp/src/bridge_events/slash_commands.rs::forward_slash_command_streams"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn the_acp_bridge_reads_every_progress_line_as_a_task_card' crates/roko-cli/src/graph_execution/acp_progress.rs && grep -qw 'fn plan_run_prints_acp_progress_lines_when_asked' crates/roko-cli/tests/default_engine.rs && ! grep -rq 'with_acp_progress_sink' crates/ && cargo test -p roko-cli --lib graph_execution::acp_progress && cargo test -p roko-cli --test default_engine"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T21:12:31Z"
+commit = "5282c2bb0"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "5282c2bb0 on work/refactor-runner. graph_execution/acp_progress.rs: AcpProgress, an EventTap on the run StateHub spawned in run_graph_plan_observed when ROKO_ACP_PROGRESS is exactly 1, prints task_started, task_completed (completed/total from PlanSetLoaded) and task_failed as ROKO_PROGRESS lines; roko-acp forward_slash_command_streams is pub so the test runs the real parser; the env registry entry states the contract. Red first: plan_run_prints_acp_progress_lines_when_asked (one-task plan with the mock agent, records read off stdout) failed with the wiring line disabled (no task_started) and passes with it; the_acp_bridge_reads_every_progress_line_as_a_task_card passes; roko-cli --test default_engine 2 passed, roko-acp bridge_events 110, roko-core env_registry 29; clippy -p roko-cli -p roko-acp -p roko-core clean."
 +++
 
 ## Problem

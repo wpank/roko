@@ -2453,9 +2453,6 @@ pub struct RunConfig {
     /// Optional non-blocking HTTP sink for forwarding canonical RuntimeEvents
     /// to a running `roko serve` process.
     pub http_event_sink: Option<roko_runtime::HttpEventSink>,
-    /// Output sink for streaming progress events. `StderrSink` renders
-    /// rich inline output; `NoopSink` discards everything (quiet/json/serve).
-    pub output_sink: Arc<dyn super::output_sink::RunOutputSink>,
     /// When `Some(n)`, pause execution after every `n` plan completions for
     /// operator review. `None` means run all plans without pausing.
     pub batch_size: Option<usize>,
@@ -2670,7 +2667,6 @@ impl RunConfig {
             cascade_router: Some(cascade_router),
             daimon_state: Some(daimon_state),
             connector_registry: Some(connector_registry),
-            output_sink: Arc::new(super::output_sink::NoopSink),
             batch_size: None,
             warm_cache: true,
             // The runner constructs feedback / projection facades at run
@@ -2763,7 +2759,6 @@ impl Default for RunConfig {
             feedback_facade: None,
             projection: None,
             http_event_sink: None,
-            output_sink: Arc::new(super::output_sink::NoopSink),
             batch_size: None,
             warm_cache: true,
             metrics: None,
@@ -2823,7 +2818,6 @@ impl std::fmt::Debug for RunConfig {
                 "http_event_sink",
                 &self.http_event_sink.as_ref().map(|_| ".."),
             )
-            .field("output_sink", &self.output_sink)
             .field("warm_cache", &self.warm_cache)
             .field("screenshots", &self.screenshots)
             .field("screenshot_interval_secs", &self.screenshot_interval_secs)

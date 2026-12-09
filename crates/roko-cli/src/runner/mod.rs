@@ -26,7 +26,6 @@ pub mod gate_dispatch;
 pub mod graph_tui_bridge;
 pub mod impact_analysis;
 pub mod merge;
-pub mod output_sink;
 pub mod persist;
 pub mod plan_dag;
 pub mod plan_loader;
@@ -43,13 +42,14 @@ pub mod tui_bridge;
 pub mod types;
 
 // ── Crate-internal modules ──────────────────────────────────────────────
-// Gate infrastructure — used by gate_dispatch (shared with Graph engine).
+// Gate infrastructure, used by gate_dispatch (shared with the Graph engine),
+// and the terminal line of a hub event (`sse_stream`).
 pub(crate) mod cargo_command;
+pub(crate) mod event_format;
 pub(crate) mod gate_adapter;
 pub(crate) mod gate_input;
 pub(crate) mod gate_oracles;
 pub(crate) mod gate_report;
-pub(crate) mod inline_output;
 pub(crate) mod promise_tracker;
 
 // Re-export primary entry points.

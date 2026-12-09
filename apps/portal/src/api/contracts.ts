@@ -1,8 +1,11 @@
 /**
  * Roko Portal — Wire Contracts
  *
- * TypeScript types that exactly mirror what roko-serve sends over the wire.
- * Field names are snake_case, matching serde's default serialisation.
+ * The subset of roko-serve's wire shapes that the portal reads, copied by hand
+ * from the Rust types below. Field names are snake_case, matching serde's
+ * default serialisation. A field or event that is not typed here may still be
+ * sent: the event fold (lib/runState.ts) ignores event types it does not know,
+ * and `WireDashboardEvent` types only the events the portal folds.
  *
  * Rust authority:
  *   crates/roko-core/src/dashboard_snapshot.rs   — DashboardEvent, DashboardSnapshot, *State, *Stats
@@ -625,15 +628,6 @@ export interface WireValidation {
 /** Response body (200) from saving a plan source. */
 export interface WireSourceSaved {
   saved: boolean;
-  errors: string[];
-  warnings: string[];
-  diagnostics: WireDiagnostic[];
-}
-
-/** Response body (422) when a saved plan fails validation. */
-export interface WireInvalidPlan {
-  code: string;
-  message: string;
   errors: string[];
   warnings: string[];
   diagnostics: WireDiagnostic[];

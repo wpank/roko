@@ -2,7 +2,7 @@
 id = "find-f7a624"
 kind = "finding"
 title = "roko-execution's replan controller and feedback settlement pipeline (about 3,060 lines) had no caller"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["roko-execution"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "192d14d20"
 source = "audit engine ENG-14 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD4 (engine)"
 anchors = ["crates/roko-execution/src/lib.rs", "crates/roko-learn/src/telemetry/records.rs::AttemptKey"]
@@ -19,6 +20,16 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! test -e crates/roko-execution/src/replan_controller.rs && ! test -e crates/roko-execution/src/feedback && ! grep -rqw 'roko-gate' crates/roko-execution/Cargo.toml && cargo build -p roko-execution"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:44:48Z"
+commit = "192d14d20"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "192d14d20 on work/refactor-engine. replan_controller.rs and feedback/ (receipt, settler) deleted with their tests and re-exports (rg -w over crates and apps found no caller); roko-execution drops its roko-gate, anyhow, blake3 and parking_lot dependencies; roko-learn AttemptKey::receipt_idempotency_key removed. roko-execution lib 110 passed; roko-learn telemetry::records 16 passed; roko-cli, roko-serve, roko-acp check --tests; clippy -p roko-execution -p roko-learn clean. gap-de1e18 planned to wire the controller: noted there how to recover it."
 +++
 
 ## Problem

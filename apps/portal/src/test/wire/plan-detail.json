@@ -1,0 +1,25 @@
+{
+  "completed": true,
+  "completed_task_count": 2,
+  "estimated_minutes": 12,
+  "fixture": false,
+  "id": "greeting",
+  "last_run": {
+    "continues": false,
+    "max_usd": 3.0,
+    "passed_tasks": ["T1", "T2"],
+    "resumable": false,
+    "run_id": "31e52490-4366-4ca8-9aa5-7e1e81b45fc1",
+    "spent_usd": 0.875,
+    "started_at": "2026-05-28T20:26:39.500Z",
+    "status": "succeeded",
+    "tasks_left": []
+  },
+  "old_format": false,
+  "resumable_run": null,
+  "status": "completed",
+  "task_count": 2,
+  "tasks_done": 2,
+  "tasks_failed": 0,
+  "title": "Say hello from the command line"
+}

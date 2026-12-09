@@ -2,7 +2,7 @@
 id = "bug-a35713"
 kind = "bug"
 title = "CHECKS paints all of a plan's own checks from its last step's result, and forgets them on reload: with three plan checks, a passed first step reads all three passed, a failed second step reads none, and a reload reads them waiting for good"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,7 +11,7 @@ subsystem = ["apps/portal", "roko-core/dashboard_snapshot"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
-last_verified_rev = "f042f6fac"
+last_verified_rev = "9739d3863"
 source = "tmp/refactor-2026-12-09/audit/portal.md PORT-07 (portal audit, refactor round 2026-12-09)"
 discovered_from = "agent:audit-portal (refactor round 2026-12-09)"
 anchors = ["apps/portal/src/lib/runCard.ts::planCheckSignals", "apps/portal/src/lib/runState.ts::fromSnapshot", "apps/portal/src/components/plan/PlanPage.tsx", "crates/roko-core/src/dashboard_snapshot.rs::PlanDisplayState"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -q 'pub plan_checks: Vec<PlanCheckResult>' crates/roko-core/src/dashboard_snapshot.rs && grep -qw 'fn plan_check_results_are_kept_by_step_and_cleared_by_a_new_run' crates/roko-core/src/dashboard_snapshot.rs && grep -qF 'one step at a time' apps/portal/src/components/plan/readings.accept.test.tsx && cargo test -p roko-core --lib plan_check_results_are_kept_by_step_and_cleared_by_a_new_run && (cd apps/portal && npx vitest run src/components/plan/readings.accept.test.tsx src/lib/runState.tries.test.ts)"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:07:34Z"
+commit = "9739d3863"
+forced = false
+evidence = "9739d3863 on work/refactor-portal. roko-core PlanDisplayState::plan_checks keeps the latest result of each step of the plan check (PlanCheckResult step, steps, name, passed), filled from PlanCheckFinished whenever it reports and cleared by the next run or plan set (serde default, skipped when empty). The portal folds planChecks by step, restores them in fromSnapshot, and runCard planCheckSignals maps step i to its own result (waiting until it reports); PlanPage reads planCheckVerdict. Red first: readings.accept.test.tsx (one step at a time) read 10 of 10, 7 of 10 and 7 of 10 on the old code and reads 8, 8 and 10 of 10 now; roko-core plan_check_results_are_kept_by_step_and_cleared_by_a_new_run failed with no results kept and passes. Portal tsc clean, vitest 758 of 758; roko-core all targets pass, clippy -D warnings clean."
 +++
 
 ## Problem

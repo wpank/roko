@@ -2,15 +2,16 @@
 id = "gap-d4da60"
 kind = "gap"
 title = "roko-runtime's snapshot_checkpoint.rs (a StateHub checkpoint writer for statehub-snapshot.json) is outside the module tree and never compiled, while state_snapshot.rs already persists the dashboard projection"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-runtime/state-hub"]
 created = 2026-10-17
-updated = 2026-10-17
-last_verified = 2026-10-17
+updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "56202b327"
 source = "gap-7ebc4f"
 discovered_from = "gap-7ebc4f (worker, 2026-10-17): 9c6ec420c lists it among the modules not yet declared in any lib.rs"
 anchors = ["crates/roko-runtime/src/snapshot_checkpoint.rs::start_checkpoint_writer", "crates/roko-runtime/src/state_snapshot.rs::load_durable_dashboard_projection", "crates/roko-runtime/src/lib.rs"]
@@ -19,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["gap-7ebc4f"], supersedes = [
 
 [[verify]]
 command = "( test ! -e crates/roko-runtime/src/snapshot_checkpoint.rs || grep -q \"mod snapshot_checkpoint;\" crates/roko-runtime/src/lib.rs ) && cargo test -p roko-runtime --lib snapshot_checkpoint"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:46:33Z"
+commit = "56202b327"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "56202b327 on work/refactor-engine deleted crates/roko-runtime/src/snapshot_checkpoint.rs, never declared in lib.rs since 9c6ec420c; state_snapshot.rs stays the dashboard projection writer. The verify static part (file gone) passes; roko-runtime lib 178 passed."
 +++
 
 ## Problem

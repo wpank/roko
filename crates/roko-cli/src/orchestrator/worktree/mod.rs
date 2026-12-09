@@ -19,7 +19,8 @@
 //! - §15.3 Ephemeral branch naming ([`format_branch_name`])
 //! - §15.4 Extended config: `max_live` budget, `idle_ttl`
 //! - §15.5 Health checks ([`WorktreeHealth`])
-//! - §15.6 Budget enforcement + idle reclamation
+//! - §15.6 Budget enforcement; an idle worktree reads as reclaimable
+//!   ([`WorktreeIsolationStatus::reclaimable`])
 //! - §15.7 Stale lock detection ([`WorktreeManager::clear_stale_locks`])
 //! - §15.8 Clean-only removal (via [`WorktreeManager::remove`])
 //! - §15.9 Prune stale git metadata ([`WorktreeManager::prune`])
@@ -50,16 +51,14 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio_util::sync::CancellationToken;
 
 use creation_journal::{
     CreationClaim, CreationMarker, CreationPhase, OperationLifecycle, RuntimeShutdownOwner,
     retain_lock_if_cleanup_unproved,
 };
 use git_ops::{
-    OperationState, await_optional_deadline, await_owned_operation,
-    await_owned_operation_controlled, ensure_git_success, isolate_worktree_config,
-    reattach_rejected, validate_id, validate_reflex_replay_id,
+    OperationState, await_owned_operation, ensure_git_success, isolate_worktree_config,
+    reattach_rejected, validate_id,
 };
 
 /// Locks older than this are considered stale (§15.7).
@@ -143,9 +142,8 @@ pub struct WorktreeConfig {
     pub worktrees_root: PathBuf,
     /// Maximum simultaneously live worktrees. `None` = unlimited (§15.6).
     pub max_live: Option<usize>,
-    /// After this duration without a [`WorktreeManager::touch`] call,
-    /// a worktree becomes a candidate for [`WorktreeManager::reclaim_idle`]
-    /// (§15.4).
+    /// After this duration without a [`WorktreeManager::touch`] call, a
+    /// worktree reads as reclaimable in its isolation status (§15.4).
     pub idle_ttl: Duration,
 }
 
@@ -269,19 +267,6 @@ pub enum WorktreeHealth {
     Detached,
 }
 
-/// Serializable registry snapshot for tracked worktrees.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorktreeSnapshot {
-    /// Active handles known to the manager when the snapshot was taken.
-    pub handles: Vec<WorktreeHandle>,
-    /// Configured live-worktree budget at snapshot time.
-    pub max_live: Option<usize>,
-    /// Configured idle TTL in milliseconds.
-    pub idle_ttl_ms: u64,
-    /// Unix epoch milliseconds when the snapshot was produced.
-    pub timestamp_ms: i64,
-}
-
 /// Health and isolation metadata for a tracked worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeIsolationStatus {
@@ -375,26 +360,6 @@ pub enum WorktreeError {
     },
 }
 
-/// Interruption-aware error returned while preparing an attempt worktree.
-///
-/// The cancellation variants only return after ownership of any started
-/// mutation has been transferred to the manager's runtime-independent worker.
-/// That worker retains the repository reservation until the mutation has
-/// stopped and its journal has converged, so returning at a runner deadline
-/// cannot expose an unowned Git writer.
-#[derive(Debug, Error)]
-pub enum WorktreeOperationError {
-    /// The caller's cancellation token fired before preparation completed.
-    #[error("worktree preparation cancelled")]
-    Cancelled,
-    /// The caller's absolute preparation deadline elapsed.
-    #[error("worktree preparation deadline elapsed")]
-    Deadline,
-    /// Ordinary worktree validation or mutation failure.
-    #[error(transparent)]
-    Worktree(#[from] WorktreeError),
-}
-
 /// Derive the canonical branch name for a plan (§15.3).
 ///
 /// Convention: `roko/plan/<plan_id>`. This keeps all roko-managed
@@ -403,15 +368,6 @@ pub enum WorktreeOperationError {
 #[must_use]
 pub fn format_branch_name(plan_id: &str) -> String {
     format!("roko/plan/{plan_id}")
-}
-
-/// Derive the canonical branch name for a task within its plan.
-///
-/// Attempt-scoped branches use [`format_attempt_branch_name`], but this
-/// compatibility helper remains part of the public worktree API.
-#[must_use]
-pub fn format_task_branch_name(plan_id: &str, task_id: &str) -> String {
-    format!("roko/task/{plan_id}/{task_id}")
 }
 
 /// Collision-resistant manager ID for an exact task attempt.
@@ -588,53 +544,6 @@ impl WorktreeManager {
             #[cfg(test)]
             force_cleanup_failure: Arc::new(AtomicBool::new(false)),
         }
-    }
-
-    /// Restore a manager registry from a snapshot.
-    ///
-    /// This does not create or remove git worktrees. It only reconstructs the
-    /// in-memory registry so callers can validate and reconcile handles with
-    /// [`isolation_statuses`](Self::isolation_statuses).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WorktreeError::InvalidId`] if any snapshot handle contains an
-    /// invalid id, or [`WorktreeError::AlreadyExists`] if the snapshot contains
-    /// duplicate ids.
-    pub fn from_snapshot(
-        config: WorktreeConfig,
-        snapshot: WorktreeSnapshot,
-    ) -> Result<Self, WorktreeError> {
-        let mut active = HashMap::with_capacity(snapshot.handles.len());
-        for handle in snapshot.handles {
-            validate_id(&handle.id)?;
-            let id = handle.id.clone();
-            if active.insert(id.clone(), handle).is_some() {
-                return Err(WorktreeError::AlreadyExists(id));
-            }
-        }
-
-        Ok(Self {
-            config: Arc::new(config),
-            active: Arc::new(Mutex::new(active)),
-            accepted: Arc::new(Mutex::new(HashMap::new())),
-            accepted_attempts: Arc::new(Mutex::new(HashMap::new())),
-            plan_runs: Arc::new(Mutex::new(HashMap::new())),
-            attempt_checkouts: Arc::new(Mutex::new(HashMap::new())),
-            operations: Arc::new(AsyncMutex::new(OperationState::default())),
-            resolved_git_executable: Arc::new(Mutex::new(None)),
-            resolved_excludes_file: Arc::new(Mutex::new(None)),
-            #[cfg(test)]
-            git_binary: Arc::new(Mutex::new(PathBuf::from("git"))),
-            #[cfg(test)]
-            git_probe_environment: Arc::new(Mutex::new(Vec::new())),
-            #[cfg(test)]
-            phase_barrier: Arc::new(Mutex::new(None)),
-            #[cfg(test)]
-            claim_mutation_barrier: Arc::new(Mutex::new(None)),
-            #[cfg(test)]
-            force_cleanup_failure: Arc::new(AtomicBool::new(false)),
-        })
     }
 
     /// Return the configured repository root path.
@@ -959,92 +868,6 @@ impl WorktreeManager {
             .unwrap_or_else(|| self.config.base_branch.clone())
     }
 
-    /// Ensure an exact attempt checkout is tracked, safely reattaching the
-    /// canonical attempt branch after process restart when it already exists.
-    pub async fn ensure_for_attempt(
-        &self,
-        plan_id: &str,
-        task_id: &str,
-        attempt: u32,
-    ) -> Result<WorktreeHandle, WorktreeError> {
-        let id = format_attempt_worktree_id(plan_id, task_id, attempt);
-        let branch = format_attempt_branch_name(plan_id, task_id, attempt);
-        let base = self.attempt_base(plan_id);
-        let operation = Arc::clone(&self.operations).lock_owned().await;
-        let manager = self.clone();
-        await_owned_operation(operation, move |lifecycle| async move {
-            let repository_lock = manager.acquire_repository_mutation_lock()?;
-            let result = if manager.active.lock().contains_key(&id) {
-                manager
-                    .try_reattach_locked_with_branch(&id, &branch)
-                    .await?
-                    .ok_or_else(|| WorktreeError::NotFound(id.clone()))
-            } else if let Some(handle) = manager
-                .try_reattach_locked_with_branch(&id, &branch)
-                .await?
-            {
-                Ok(handle)
-            } else {
-                manager.create_locked(&id, &branch, &base, &lifecycle).await
-            };
-            retain_lock_if_cleanup_unproved(repository_lock, &lifecycle);
-            result
-        })
-        .await
-    }
-
-    /// Ensure an exact attempt checkout while observing runner cancellation
-    /// and an absolute deadline through both reservation and Git preparation.
-    ///
-    /// If interrupted after the worker starts, cancellation is signalled to
-    /// its mutation lifecycle before this future returns. The worker continues
-    /// to own the repository reservation until contained Git descendants have
-    /// exited and creation-journal reconciliation is complete.
-    pub async fn ensure_for_attempt_controlled(
-        &self,
-        plan_id: &str,
-        task_id: &str,
-        attempt: u32,
-        cancel: &CancellationToken,
-        deadline: Option<tokio::time::Instant>,
-    ) -> Result<WorktreeHandle, WorktreeOperationError> {
-        let id = format_attempt_worktree_id(plan_id, task_id, attempt);
-        let branch = format_attempt_branch_name(plan_id, task_id, attempt);
-        let base = self.attempt_base(plan_id);
-        let operation = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(WorktreeOperationError::Cancelled),
-            _ = await_optional_deadline(deadline) => {
-                return Err(WorktreeOperationError::Deadline);
-            }
-            operation = Arc::clone(&self.operations).lock_owned() => operation,
-        };
-        let manager = self.clone();
-        await_owned_operation_controlled(
-            operation,
-            move |lifecycle| async move {
-                let repository_lock = manager.acquire_repository_mutation_lock()?;
-                let result = if manager.active.lock().contains_key(&id) {
-                    manager
-                        .try_reattach_locked_with_branch(&id, &branch)
-                        .await?
-                        .ok_or_else(|| WorktreeError::NotFound(id.clone()))
-                } else if let Some(handle) = manager
-                    .try_reattach_locked_with_branch(&id, &branch)
-                    .await?
-                {
-                    Ok(handle)
-                } else {
-                    manager.create_locked(&id, &branch, &base, &lifecycle).await
-                };
-                retain_lock_if_cleanup_unproved(repository_lock, &lifecycle);
-                result
-            },
-            cancel,
-            deadline,
-        )
-        .await
-    }
     /// Return the checkout owned by an exact task attempt.
     pub fn get_attempt(&self, plan: &str, task: &str, attempt: u32) -> Option<WorktreeHandle> {
         self.get(&format_attempt_worktree_id(plan, task, attempt))
@@ -1350,63 +1173,6 @@ impl WorktreeManager {
         .await
     }
 
-    /// Force-remove a dirty checkout owned by the reflex replay namespace.
-    ///
-    /// Ordinary worktrees must use [`Self::remove`], which deliberately
-    /// preserves dirty state. A reflex replay is different: its dirty delta
-    /// is an ephemeral proof artifact that has already been fingerprinted and
-    /// gated. This method fails closed unless both the manager ID and tracked
-    /// branch have the exact runner-owned replay shape.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WorktreeError::InvalidId`] for a non-replay identifier,
-    /// [`WorktreeError::ReattachRejected`] when the tracked handle is not the
-    /// exact replay checkout, or the same Git/I/O errors as [`Self::remove`].
-    pub async fn remove_reflex_replay(&self, id: &str) -> Result<(), WorktreeError> {
-        validate_reflex_replay_id(id)?;
-        let operation = Arc::clone(&self.operations).lock_owned().await;
-        let manager = self.clone();
-        let id = id.to_string();
-        await_owned_operation(operation, move |lifecycle| async move {
-            let repository_lock = manager.acquire_repository_mutation_lock()?;
-            let result = manager.remove_reflex_replay_locked(&id, &lifecycle).await;
-            retain_lock_if_cleanup_unproved(repository_lock, &lifecycle);
-            result
-        })
-        .await
-    }
-
-    async fn remove_reflex_replay_locked(
-        &self,
-        id: &str,
-        lifecycle: &OperationLifecycle,
-    ) -> Result<(), WorktreeError> {
-        let _ = self.clear_stale_locks_unlocked();
-        self.validate_git_policy(false).await?;
-        let handle = self
-            .active
-            .lock()
-            .get(id)
-            .cloned()
-            .ok_or_else(|| WorktreeError::NotFound(id.to_string()))?;
-        let expected_branch = format!("roko/reflex-replay/{id}");
-        if handle.branch != expected_branch || handle.path != self.path_for(id) {
-            return Err(WorktreeError::ReattachRejected {
-                id: id.to_string(),
-                reason: "tracked handle is not the exact owned reflex replay".to_string(),
-            });
-        }
-        if let Err(error) = self.git_remove(&handle.path, lifecycle).await {
-            if !handle.path.exists() {
-                self.active.lock().remove(id);
-            }
-            return Err(error);
-        }
-        self.active.lock().remove(id);
-        Ok(())
-    }
-
     pub(super) async fn remove_locked(
         &self,
         id: &str,
@@ -1476,23 +1242,6 @@ impl WorktreeManager {
         Ok(out)
     }
 
-    /// Snapshot the in-memory worktree registry.
-    ///
-    /// The snapshot intentionally records the registry, not the result of
-    /// `git worktree list`. Use [`isolation_statuses`](Self::isolation_statuses)
-    /// after restore to detect missing or unhealthy paths.
-    #[must_use]
-    pub fn snapshot(&self, timestamp_ms: i64) -> WorktreeSnapshot {
-        let mut handles: Vec<_> = self.active.lock().values().cloned().collect();
-        handles.sort_by(|a, b| a.id.cmp(&b.id));
-        WorktreeSnapshot {
-            handles,
-            max_live: self.config.max_live,
-            idle_ttl_ms: git_ops::duration_millis_u64(self.config.idle_ttl),
-            timestamp_ms,
-        }
-    }
-
     /// Number of active worktrees currently tracked in memory.
     #[must_use]
     pub fn active_count(&self) -> usize {
@@ -1501,33 +1250,13 @@ impl WorktreeManager {
 
     /// Bump the last-active timestamp for `id` (§15.4).
     ///
-    /// Called by the orchestrator when agents write to a worktree so
-    /// idle-time reclamation skips actively-used worktrees.
+    /// Called when agents write to a worktree, so a worktree in use does not
+    /// read as reclaimable.
     pub fn touch(&self, id: &str) {
         let mut guard = self.active.lock();
         if let Some(handle) = guard.get_mut(id) {
             handle.last_active_ms = chrono::Utc::now().timestamp_millis();
         }
-    }
-
-    /// Remove all currently tracked worktrees.
-    ///
-    /// Returns the ids that were successfully removed.
-    ///
-    /// # Errors
-    ///
-    /// This function is currently infallible and returns `Ok(...)` after
-    /// best-effort removal; per-worktree failures are ignored.
-    pub async fn remove_all(&self) -> Result<Vec<String>, WorktreeError> {
-        let ids: Vec<String> = self.active.lock().keys().cloned().collect();
-        let mut removed = Vec::new();
-        for id in ids {
-            if self.remove(&id).await.is_ok() {
-                removed.push(id);
-            }
-        }
-        removed.sort();
-        Ok(removed)
     }
 
     /// Try to re-register a worktree that exists on disk but is not

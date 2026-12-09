@@ -607,7 +607,6 @@ mod tests {
             tier: "focused".to_string(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: files.iter().map(|s| (*s).to_string()).collect(),
             allowed_tools: None,

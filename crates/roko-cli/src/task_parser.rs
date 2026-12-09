@@ -12,7 +12,6 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use crate::orchestrator::{ReplanStrategy, detect_cycle_nodes};
 use crate::task_accept::TaskAccept;
 use anyhow::{Context as _, Result};
 use roko_agent::safety::contract::{AgentContract, ContractLoadMode, RoleCapabilities};
@@ -158,9 +157,6 @@ pub struct TaskDef {
     pub frequency: Option<OperatingFrequency>,
     /// Suggested model for this task.
     pub model_hint: Option<String>,
-    /// Explicit replan strategy override for this task.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replan_strategy: Option<ReplanStrategy>,
     /// Maximum lines of change.
     pub max_loc: Option<u32>,
     /// Files this task modifies.
@@ -361,8 +357,6 @@ struct TaskDefSerde {
     pub frequency: Option<OperatingFrequency>,
     #[serde(default)]
     pub model_hint: Option<String>,
-    #[serde(default)]
-    pub replan_strategy: Option<ReplanStrategy>,
     #[serde(default, deserialize_with = "normalize_max_loc")]
     pub max_loc: Option<u32>,
     #[serde(default, alias = "write_files")]
@@ -417,7 +411,6 @@ impl From<TaskDefSerde> for TaskDef {
             tier: raw.tier,
             frequency: raw.frequency,
             model_hint: raw.model_hint,
-            replan_strategy: raw.replan_strategy,
             max_loc: raw.max_loc,
             files: raw.files,
             allowed_tools: raw.allowed_tools,
@@ -1032,7 +1025,6 @@ pub const TASK_KEYS: &[&str] = &[
     "tier",
     "frequency",
     "model_hint",
-    "replan_strategy",
     "max_loc",
     "files",
     "write_files",
@@ -1269,18 +1261,6 @@ impl TasksFile {
         Ok(parsed)
     }
 
-    /// Parse a `tasks.toml` payload returned inline by an agent.
-    pub fn parse_agent_output(content: &str) -> Result<Self> {
-        let payload = extract_toml_payload(content);
-        match Self::parse_str(&payload) {
-            Ok(parsed) => Ok(parsed),
-            Err(_) => {
-                let repaired = repair_toml(content);
-                Self::parse_str(&repaired).context("parse tasks.toml from agent output")
-            }
-        }
-    }
-
     /// Get all tasks that are ready to execute (deps satisfied).
     pub fn ready_tasks(&self, completed: &[String]) -> Vec<&TaskDef> {
         self.tasks
@@ -1319,19 +1299,6 @@ impl TasksFile {
         }
 
         levels
-    }
-
-    /// Update dependency references when a new plan's tasks are added.
-    /// If any task in THIS file references tasks from `other_plan`,
-    /// and those tasks have been renumbered/renamed, update the refs.
-    pub fn update_cross_refs(&mut self, old_id: &str, new_id: &str) {
-        for task in &mut self.tasks {
-            for dep in &mut task.depends_on {
-                if dep == old_id {
-                    *dep = new_id.to_string();
-                }
-            }
-        }
     }
 
     /// Validate that all tasks have the full metadata required for execution (§11).
@@ -1628,6 +1595,71 @@ impl TasksFile {
 
         issues
     }
+}
+
+/// Detect every node that participates in a cycle.
+///
+/// Input edges are expressed as `node -> direct dependencies`.
+/// The returned node list is sorted for deterministic diagnostics.
+#[must_use]
+pub fn detect_cycle_nodes<N>(deps: &BTreeMap<N, BTreeSet<N>>) -> Vec<N>
+where
+    N: Clone + Ord,
+{
+    fn dfs<'a, N>(
+        node: &'a N,
+        deps: &'a BTreeMap<N, BTreeSet<N>>,
+        state: &mut BTreeMap<&'a N, u8>,
+        stack: &mut Vec<&'a N>,
+        positions: &mut BTreeMap<&'a N, usize>,
+        cycle_nodes: &mut BTreeSet<N>,
+    ) where
+        N: Clone + Ord,
+    {
+        state.insert(node, 1);
+        positions.insert(node, stack.len());
+        stack.push(node);
+
+        if let Some(children) = deps.get(node) {
+            for child in children {
+                match state.get(child).copied().unwrap_or(0) {
+                    0 => dfs(child, deps, state, stack, positions, cycle_nodes),
+                    1 => {
+                        if let Some(start) = positions.get(child).copied() {
+                            for entry in &stack[start..] {
+                                cycle_nodes.insert((*entry).clone());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        stack.pop();
+        positions.remove(node);
+        state.insert(node, 2);
+    }
+
+    let mut state: BTreeMap<&N, u8> = BTreeMap::new();
+    let mut stack: Vec<&N> = Vec::new();
+    let mut positions: BTreeMap<&N, usize> = BTreeMap::new();
+    let mut cycle_nodes: BTreeSet<N> = BTreeSet::new();
+
+    for node in deps.keys() {
+        if state.get(node).copied().unwrap_or(0) == 0 {
+            dfs(
+                node,
+                deps,
+                &mut state,
+                &mut stack,
+                &mut positions,
+                &mut cycle_nodes,
+            );
+        }
+    }
+
+    cycle_nodes.into_iter().collect()
 }
 
 // ─── Typed plan mutation protocol ────────────────────────────────────────────
@@ -2308,7 +2340,7 @@ depends_on = ["T1"]
     }
 
     #[test]
-    fn parse_agent_output_strips_fences() {
+    fn repaired_agent_output_strips_fences() {
         let output = r#"
 Here is the plan:
 ```toml
@@ -2323,7 +2355,7 @@ status = "ready"
 depends_on = []
 ```
 "#;
-        let parsed = TasksFile::parse_agent_output(output).unwrap();
+        let parsed = TasksFile::parse_str(&repair_toml(output)).unwrap();
         assert_eq!(parsed.meta.plan, "test");
         assert_eq!(parsed.tasks.len(), 1);
         assert_eq!(parsed.tasks[0].id, "T1");
@@ -2372,7 +2404,6 @@ command = "cargo check -p roko-cli"
         assert_eq!(task.tier, "focused");
         assert_eq!(task.frequency, Some(OperatingFrequency::Delta));
         assert_eq!(task.model_hint.as_deref(), Some("claude-sonnet-4-6"));
-        assert_eq!(task.replan_strategy, Some(ReplanStrategy::Decompose));
         assert_eq!(task.max_loc, Some(50));
         assert_eq!(task.files, vec!["src/main.rs"]);
         assert_eq!(
@@ -2400,7 +2431,9 @@ command = "cargo check -p roko-cli"
         assert_eq!(task.verify[0].timeout_ms, 900_000);
         let rendered = toml::to_string(&parsed).unwrap();
         assert!(rendered.contains("frequency = \"delta\""));
-        assert!(rendered.contains("replan_strategy = \"decompose\""));
+        // `replan_strategy`, which nothing reads, still parses; a rewrite
+        // drops it.
+        assert!(!rendered.contains("replan_strategy"), "{rendered}");
     }
 
     /// gap-0f3980: every field of `roko_core::Task` parses from `tasks.toml`
@@ -2558,7 +2591,6 @@ test_invariants = ["an empty task sets no hint"]
             tier: "mechanical".into(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: vec![],
             allowed_tools: None,
@@ -2592,7 +2624,6 @@ test_invariants = ["an empty task sets no hint"]
         let t3 = TaskDef {
             tier: "focused".into(),
             model_hint: Some("custom-model".into()),
-            replan_strategy: None,
             ..task.clone()
         };
         assert_eq!(t3.effective_model("fallback", None), "custom-model");
@@ -2623,7 +2654,6 @@ test_invariants = ["an empty task sets no hint"]
             tier: "mechanical".into(),
             frequency: Some(OperatingFrequency::Gamma),
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: vec![],
             allowed_tools: None,
@@ -2660,7 +2690,6 @@ test_invariants = ["an empty task sets no hint"]
             tier: "mechanical".into(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: vec![],
             allowed_tools: None,
@@ -2694,7 +2723,6 @@ test_invariants = ["an empty task sets no hint"]
             tier: "focused".into(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: vec![],
             allowed_tools: None,
@@ -2728,7 +2756,6 @@ test_invariants = ["an empty task sets no hint"]
             tier: "architectural".into(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: vec![],
             allowed_tools: None,
@@ -3087,7 +3114,6 @@ depends_on = []
                 tier: "focused".into(),
                 frequency: None,
                 model_hint: None,
-                replan_strategy: None,
                 max_loc: None,
                 files: vec![],
                 allowed_tools: None,
@@ -3140,25 +3166,6 @@ depends_on = []
             TaskQualityWarning::LongDescription { task_id, word_count }
                 if task_id == "T1" && *word_count == 501
         )));
-    }
-
-    #[test]
-    fn update_cross_refs() {
-        let mut tasks: TasksFile = toml::from_str(
-            r#"
-[meta]
-plan = "test"
-total = 1
-
-[[task]]
-id = "T1"
-title = "depends on external"
-depends_on = ["other-plan:T3"]
-"#,
-        )
-        .unwrap();
-        tasks.update_cross_refs("other-plan:T3", "other-plan:T5");
-        assert_eq!(tasks.tasks[0].depends_on[0], "other-plan:T5");
     }
 
     #[test]
@@ -3575,7 +3582,7 @@ depends_on = []
 ```
 And that's the plan.
 "#;
-        let parsed = TasksFile::parse_agent_output(raw);
+        let parsed = TasksFile::parse_str(&repair_toml(raw));
         assert!(
             parsed.is_ok(),
             "Should parse after stripping Rust code: {parsed:?}"
@@ -4099,7 +4106,6 @@ files = ["README.md"]
             tier: "focused".into(),
             frequency: Some(OperatingFrequency::Theta),
             model_hint: Some("x".into()),
-            replan_strategy: Some(ReplanStrategy::Decompose),
             max_loc: Some(10),
             files: vec!["x".into()],
             allowed_tools: some(),
@@ -4179,6 +4185,33 @@ files = ["README.md"]
                 "a key set lists a key twice: {set:?}"
             );
         }
+    }
+
+    /// Every node on a cycle, sorted, and only those: a node that merely
+    /// depends on a cycle, or that a cycle depends on, is not on it.
+    #[test]
+    fn detect_cycle_nodes_finds_every_node_on_a_cycle() {
+        let deps = |edges: Vec<(&'static str, Vec<&'static str>)>| {
+            edges
+                .into_iter()
+                .map(|(node, on)| (node, on.into_iter().collect::<BTreeSet<_>>()))
+                .collect::<BTreeMap<_, _>>()
+        };
+
+        assert!(detect_cycle_nodes(&deps(vec![("a", vec![]), ("b", vec!["a"])])).is_empty());
+        assert_eq!(detect_cycle_nodes(&deps(vec![("a", vec!["a"])])), ["a"]);
+        assert_eq!(
+            detect_cycle_nodes(&deps(vec![
+                ("root", vec![]),
+                ("x", vec!["root", "z"]),
+                ("y", vec!["x"]),
+                ("z", vec!["y"]),
+                ("after", vec!["z"]),
+                ("p", vec!["q"]),
+                ("q", vec!["p"]),
+            ])),
+            ["p", "q", "x", "y", "z"]
+        );
     }
 
     /// 3207: the TSS v1 fields parse into `TaskDef` and `VerifyStep`, and a

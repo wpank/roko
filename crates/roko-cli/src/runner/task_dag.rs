@@ -870,7 +870,6 @@ mod tests {
             tier: "focused".to_string(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: vec![],
             allowed_tools: None,

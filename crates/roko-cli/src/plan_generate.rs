@@ -68,9 +68,8 @@ const CLAUDE_MD_MAX_LINES: usize = 120;
 /// Each preset controls the generator's default model tier, gate strictness
 /// guidance, and total task budget. Plan generation uses [`Default`]: the
 /// other presets were picked by PRD frontmatter, which went with the PRD
-/// pipeline (2026-10-02), so only a caller that names one, such as
-/// `DefaultPlanGenerator`'s tests, selects them. Unknown or missing names fall
-/// back to [`Default`].
+/// pipeline (2026-10-02), so only a caller that names one selects them
+/// (gap-a6add2). Unknown or missing names fall back to [`Default`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlanTemplateKind {
     /// Current behavior: balanced defaults.

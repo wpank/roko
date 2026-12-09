@@ -890,7 +890,6 @@ fn prompt_tasks_file(
             tier: tier.to_string(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: workspace_scope(workdir),
             allowed_tools: None,

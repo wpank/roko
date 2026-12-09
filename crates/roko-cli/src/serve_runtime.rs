@@ -765,12 +765,14 @@ impl CliRuntime for RokoCliRuntime {
             return Ok(None);
         };
 
+        // Where the plan's tasks.toml is, or would be for a plan that is only
+        // a legacy `.md` file.
+        let tasks_path = crate::plan::tasks_path(&plan_info)
+            .unwrap_or_else(|| plan_info.path.with_extension("").join("tasks.toml"));
+        let plan_dir = tasks_path.parent().unwrap_or(workdir);
         let source_text = match toml {
             Some(text) => text,
             None => {
-                let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
-                    return Ok(None);
-                };
                 if !tasks_path.is_file() {
                     return Ok(None);
                 }
@@ -782,7 +784,7 @@ impl CliRuntime for RokoCliRuntime {
 
         let report = crate::plan_authoring::validate_plan_source(
             workdir,
-            plan_id,
+            plan_dir,
             &source_text,
             &self.config.models,
         );
@@ -840,7 +842,7 @@ impl CliRuntime for RokoCliRuntime {
         let source = crate::plan_authoring::starter_plan_source(slug, title);
         let report = crate::plan_authoring::validate_plan_source(
             workdir,
-            slug,
+            &plan_dir,
             &source,
             &self.config.models,
         );

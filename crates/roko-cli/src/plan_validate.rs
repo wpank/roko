@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use indexmap::IndexMap;
-use roko_cli::orchestrator::detect_cycle_nodes;
 use roko_cli::orchestrator::plan_discovery::{PlanDir, find_plan_dirs};
 use roko_core::AgentRole;
 use roko_core::WorkspaceKind;
@@ -17,8 +16,8 @@ use serde::Serialize;
 use toml::Value;
 
 use roko_cli::task_parser::{
-    CONTEXT_KEYS, META_KEYS, TASK_KEYS, TaskDef, TasksFile, VERIFY_KEYS, normalize_model_alias,
-    suggest_field_correction,
+    CONTEXT_KEYS, META_KEYS, TASK_KEYS, TaskDef, TasksFile, VERIFY_KEYS, detect_cycle_nodes,
+    normalize_model_alias, suggest_field_correction,
 };
 use roko_gate::spec_quality::{HiddenRunnerOutput, ac_id, hidden_runner_output};
 
@@ -154,37 +153,115 @@ fn validate_plans_dir_impl(
     on_this_machine: bool,
 ) -> Result<ValidationReport> {
     let tasks_files = collect_tasks_files(dir)?;
-    let plan_output_paths = collect_plan_output_paths(&tasks_files);
-    let ladder = workdir.map(workspace_ladder);
-    // The `[profiles]` defaults the scratch_dir rule reads (9134).
-    let workspace_config = workdir
-        .and_then(|workdir| roko_core::config::loader::load_config_unified(workdir).ok())
-        .unwrap_or_default();
+    let checks = PlanChecks::new(
+        models,
+        workdir,
+        on_this_machine,
+        collect_plan_output_paths(&tasks_files),
+    );
     let mut plans = Vec::with_capacity(tasks_files.len());
     let mut totals = Totals {
         plans_checked: tasks_files.len(),
         ..Totals::default()
     };
-
-    // gap-ff78e1: what holds on any machine, and, when asked, what this one
-    // can run, asked once for every plan.
-    let portable = roko_cli::plan_generate::Probe::portable();
-    let machine = on_this_machine.then(roko_cli::plan_generate::Probe::default);
     for tasks_path in tasks_files {
-        let mut plan = validate_tasks_file(&tasks_path, models)
+        let content = std::fs::read_to_string(&tasks_path)
+            .with_context(|| format!("read {}", tasks_path.display()))
             .with_context(|| format!("validate {}", tasks_path.display()))?;
-        if let Some(workdir) = workdir {
+        let plan = checks.plan(&tasks_path, &content);
+        for diagnostic in &plan.diagnostics {
+            match diagnostic.severity {
+                Severity::Error => totals.errors += 1,
+                Severity::Warning => totals.warnings += 1,
+            }
+        }
+        if !plan.diagnostics.is_empty() {
+            plans.push(plan);
+        }
+    }
+
+    Ok(ValidationReport { plans, totals })
+}
+
+/// Validate `content` as the tasks.toml of the plan in `plan_dir`, which need
+/// not hold it yet: a source an editor or a revision is about to save, or the
+/// starter plan of a plan about to be created. Plan-relative files (a
+/// `[task.accept]` test, PLAN_038) resolve against `plan_dir`, and the rules
+/// are the ones `roko plan validate` runs on that one plan, so a source passes
+/// here exactly when it would pass there once saved.
+#[must_use]
+pub fn validate_plan_text(
+    plan_dir: &Path,
+    content: &str,
+    models: Option<&IndexMap<String, ModelProfile>>,
+    workdir: Option<&Path>,
+) -> PlanDiagnostics {
+    PlanChecks::new(models, workdir, false, HashMap::new())
+        .plan(&plan_dir.join("tasks.toml"), content)
+}
+
+/// What validation reads once for every plan it checks: the models, the
+/// workspace (its ladder and its config), what any machine and, when asked,
+/// this one can run, and the files each plan of the set writes, which a
+/// task's `depends_on_plan` makes available to it.
+struct PlanChecks<'a> {
+    models: Option<&'a IndexMap<String, ModelProfile>>,
+    workdir: Option<&'a Path>,
+    ladder: Option<LadderConfig>,
+    /// The `[profiles]` defaults the scratch_dir rule reads (9134).
+    workspace_config: RokoConfig,
+    /// gap-ff78e1: what holds on any machine.
+    portable: roko_cli::plan_generate::Probe,
+    /// What this machine can run, when `plan validate --dynamic` asks.
+    machine: Option<roko_cli::plan_generate::Probe>,
+    plan_output_paths: HashMap<String, BTreeSet<String>>,
+}
+
+impl<'a> PlanChecks<'a> {
+    fn new(
+        models: Option<&'a IndexMap<String, ModelProfile>>,
+        workdir: Option<&'a Path>,
+        on_this_machine: bool,
+        plan_output_paths: HashMap<String, BTreeSet<String>>,
+    ) -> Self {
+        Self {
+            models,
+            workdir,
+            ladder: workdir.map(workspace_ladder),
+            workspace_config: workdir
+                .and_then(|workdir| roko_core::config::loader::load_config_unified(workdir).ok())
+                .unwrap_or_default(),
+            portable: roko_cli::plan_generate::Probe::portable(),
+            machine: on_this_machine.then(roko_cli::plan_generate::Probe::default),
+            plan_output_paths,
+        }
+    }
+
+    /// Every rule, for `content`, the tasks.toml at `tasks_path`: the plan's
+    /// own rules, then, with a workspace, the rules that read it too.
+    fn plan(&self, tasks_path: &Path, content: &str) -> PlanDiagnostics {
+        let Self {
+            models,
+            workdir,
+            ladder,
+            workspace_config,
+            portable,
+            machine,
+            plan_output_paths,
+        } = self;
+        let mut plan = validate_tasks_text(tasks_path, content, *models);
+        if let Some(workdir) = *workdir {
             let ref_diagnostics = if plan_output_paths.len() <= 1 {
-                validate_file_references(&tasks_path, workdir)
+                file_reference_diagnostics(tasks_path, content, workdir, &HashMap::new())
             } else {
-                validate_file_references_with_plan_outputs(&tasks_path, workdir, &plan_output_paths)
+                file_reference_diagnostics(tasks_path, content, workdir, plan_output_paths)
             };
             if let Ok(ref_diagnostics) = ref_diagnostics {
                 plan.diagnostics.extend(ref_diagnostics);
             }
 
-            if let Ok(tasks_file) = roko_cli::task_parser::TasksFile::parse(&tasks_path) {
-                let plan_dir = tasks_path.parent().unwrap_or(dir);
+            if let Ok(tasks_file) = roko_cli::task_parser::TasksFile::parse_str(content) {
+                let plan_dir = tasks_path.parent().unwrap_or_else(|| Path::new("."));
                 for issue in roko_cli::plan_policy::validate_plan_context(
                     &tasks_file,
                     workdir,
@@ -195,7 +272,10 @@ fn validate_plans_dir_impl(
                     // prerequisites as PLAN_030/PLAN_031 warnings, including
                     // declared cross-plan outputs. Do not duplicate and promote
                     // the same finding to a fail-fast runner-policy error here.
-                    if issue.code == "PLAN_CONTEXT_MISSING" {
+                    // `content` is the plan's tasks.toml, read from
+                    // `tasks_path` or about to be saved there, so whether that
+                    // file exists (PLAN_ARTIFACT_MISSING) answers itself.
+                    if matches!(issue.code, "PLAN_CONTEXT_MISSING" | "PLAN_ARTIFACT_MISSING") {
                         continue;
                     }
                     plan.diagnostics.push(Diagnostic {
@@ -206,7 +286,7 @@ fn validate_plans_dir_impl(
                         message: issue.message,
                     });
                 }
-                if let Some(ladder) = &ladder {
+                if let Some(ladder) = ladder {
                     let diagnostics = ladder_diagnostics(&tasks_file, &plan.plan_id, ladder);
                     plan.diagnostics.extend(diagnostics);
                 }
@@ -342,7 +422,7 @@ fn validate_plans_dir_impl(
                 // a test its file does not define (PLAN_059). Asked, this
                 // machine adds a check whose runner, or Python module, it
                 // does not have (PLAN_060).
-                let probes = std::iter::once((&portable, "PLAN_059", "cannot pass as written"))
+                let probes = std::iter::once((portable, "PLAN_059", "cannot pass as written"))
                     .chain(
                         machine
                             .as_ref()
@@ -455,14 +535,13 @@ fn validate_plans_dir_impl(
                 let diagnostics = speed_priority_diagnostics(&tasks_file, &plan.plan_id);
                 plan.diagnostics.extend(diagnostics);
                 let diagnostics =
-                    scratch_dir_diagnostics(&tasks_file, &plan.plan_id, workdir, &workspace_config);
+                    scratch_dir_diagnostics(&tasks_file, &plan.plan_id, workdir, workspace_config);
                 plan.diagnostics.extend(diagnostics);
             }
 
             let existing_crates = collect_workspace_package_names(workdir, "crates");
             if !existing_crates.is_empty()
-                && let Ok(content) = std::fs::read_to_string(&tasks_path)
-                && let Ok(parsed) = toml::from_str::<Value>(&content)
+                && let Ok(parsed) = toml::from_str::<Value>(content)
             {
                 let gf_plan_id = parsed
                     .get("meta")
@@ -485,18 +564,8 @@ fn validate_plans_dir_impl(
                     .then_with(|| left.message.cmp(&right.message))
             });
         }
-        for diagnostic in &plan.diagnostics {
-            match diagnostic.severity {
-                Severity::Error => totals.errors += 1,
-                Severity::Warning => totals.warnings += 1,
-            }
-        }
-        if !plan.diagnostics.is_empty() {
-            plans.push(plan);
-        }
+        plan
     }
-
-    Ok(ValidationReport { plans, totals })
 }
 
 /// The plan `plan validate` checked, when it checked one (gap-5043c6).
@@ -1491,12 +1560,13 @@ pub fn collect_tasks_files(dir: &Path) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-fn validate_tasks_file(
+/// The rules that read the plan alone: `content` is the tasks.toml at
+/// `tasks_path`, whose directory plan-relative files resolve against.
+fn validate_tasks_text(
     tasks_path: &Path,
+    content: &str,
     models: Option<&IndexMap<String, ModelProfile>>,
-) -> Result<PlanDiagnostics> {
-    let content = std::fs::read_to_string(tasks_path)
-        .with_context(|| format!("read {}", tasks_path.display()))?;
+) -> PlanDiagnostics {
     let path = tasks_path.display().to_string();
     let fallback_plan_id = tasks_path
         .parent()
@@ -1504,10 +1574,10 @@ fn validate_tasks_file(
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_else(|| "unknown-plan".to_string());
 
-    let parsed: Value = match toml::from_str(&content) {
+    let parsed: Value = match toml::from_str(content) {
         Ok(value) => value,
         Err(error) => {
-            return Ok(PlanDiagnostics {
+            return PlanDiagnostics {
                 plan_id: fallback_plan_id.clone(),
                 path,
                 diagnostics: vec![Diagnostic {
@@ -1518,7 +1588,7 @@ fn validate_tasks_file(
                     message: format!("failed to parse TOML: {error}"),
                 }],
                 tasks: Vec::new(),
-            });
+            };
         }
     };
 
@@ -1547,7 +1617,7 @@ fn validate_tasks_file(
     // Try parsing with the runtime parser — if this fails, `plan run` would
     // also fail on the same file.  Report any deserialization error so that
     // `plan validate` and `plan run` agree on whether a file is acceptable.
-    match roko_cli::task_parser::TasksFile::parse_str(&content) {
+    match roko_cli::task_parser::TasksFile::parse_str(content) {
         Ok(tasks_file) => {
             for schema_issue in tasks_file.validate_against_schema() {
                 diagnostics.push(Diagnostic {
@@ -2030,12 +2100,12 @@ fn validate_tasks_file(
                 .collect()
         })
         .unwrap_or_default();
-    Ok(PlanDiagnostics {
+    PlanDiagnostics {
         plan_id,
         path,
         diagnostics,
         tasks,
-    })
+    }
 }
 
 /// A task with no verify step is one problem, not two (bug-81993d): the
@@ -2645,15 +2715,17 @@ fn missing_prerequisite_diagnostic(
     }
 }
 
-fn validate_file_references_with_plan_outputs(
+/// The `context.read_files` prerequisites of `content`, the tasks.toml at
+/// `tasks_path`, that neither exist under `workdir` nor come from a declared
+/// dependency, a task of the plan or a plan in `plan_output_paths`.
+fn file_reference_diagnostics(
     tasks_path: &Path,
+    content: &str,
     workdir: &Path,
     plan_output_paths: &HashMap<String, BTreeSet<String>>,
 ) -> Result<Vec<Diagnostic>> {
-    let content = std::fs::read_to_string(tasks_path)
-        .with_context(|| format!("read {}", tasks_path.display()))?;
     let parsed: Value =
-        toml::from_str(&content).with_context(|| format!("parse TOML {}", tasks_path.display()))?;
+        toml::from_str(content).with_context(|| format!("parse TOML {}", tasks_path.display()))?;
     let plan_id = parsed_plan_id(&parsed);
     let existing_crates = collect_workspace_package_names(workdir, "crates");
     let existing_packages = collect_workspace_package_names(workdir, "packages");
@@ -2714,7 +2786,9 @@ fn collect_workspace_package_names(workdir: &Path, root_dir_name: &str) -> HashS
 /// `context.read_files` are prerequisites and must already exist, unless an
 /// explicitly declared task dependency produces the exact path.
 pub fn validate_file_references(tasks_path: &Path, workdir: &Path) -> Result<Vec<Diagnostic>> {
-    validate_file_references_with_plan_outputs(tasks_path, workdir, &HashMap::new())
+    let content = std::fs::read_to_string(tasks_path)
+        .with_context(|| format!("read {}", tasks_path.display()))?;
+    file_reference_diagnostics(tasks_path, &content, workdir, &HashMap::new())
 }
 
 /// Phrases that indicate ungrounded generation in an existing workspace.
@@ -3503,6 +3577,48 @@ verify = [{ phase = "structural", command = "grep -q limit docs/retry.md" }]
         assert_eq!(files, [plans.join("demo/tasks.toml")]);
     }
 
+    /// `replan_strategy`, a key no run reads, still parses, and `plan
+    /// validate` says once that plan run ignores it (PLAN_043).
+    #[test]
+    fn replan_strategy_parses_and_is_a_plan_043_warning() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("plans/demo")).unwrap();
+        let toml = r#"
+[meta]
+plan = "demo"
+
+[[task]]
+id = "T1"
+title = "Write the code"
+role = "implementer"
+files = ["src/lib.rs"]
+depends_on = []
+replan_strategy = "decompose"
+verify = [{ phase = "compile", command = "cargo check -p roko-cli" }]
+"#;
+        fs::write(root.join("plans/demo/tasks.toml"), toml).unwrap();
+        assert!(roko_cli::task_parser::TasksFile::parse_str(toml).is_ok());
+
+        let report = validate_plans_dir(root.join("plans").as_path(), None).unwrap();
+
+        let ignored: Vec<&str> = report
+            .plans
+            .iter()
+            .flat_map(|plan| &plan.diagnostics)
+            .filter(|diag| diag.rule_id == "PLAN_043")
+            .map(|diag| diag.message.as_str())
+            .collect();
+        assert_eq!(ignored.len(), 1, "{report:?}");
+        assert!(
+            ignored[0].starts_with(
+                "task 'T1' [[task]] has unknown key `replan_strategy`, which plan run ignores"
+            ),
+            "{report:?}"
+        );
+        assert_eq!(report.totals.errors, 0, "{report:?}");
+    }
+
     /// gap-0f3980: a hint that `plan run` parses but ignores is a PLAN_039
     /// warning naming it; a hint it acts on is not.
     #[test]
@@ -3618,6 +3734,41 @@ model_hint = "claude-sonnet-4-6"
             .map(|diag| diag.rule_id)
             .collect();
         assert_eq!(rules, ["PLAN_040"]);
+    }
+
+    /// gap-dbf2a6: plan generation drops a drafted task's `rung` unless it
+    /// names one of the task's ladder rungs, its role's own included, and
+    /// says which value it dropped.
+    #[test]
+    fn generated_rungs_outside_the_ladder_are_dropped() {
+        use roko_core::config::routing::{LadderRoleConfig, LadderRung};
+
+        let mut ladder = LadderConfig::default();
+        ladder.roles.push(LadderRoleConfig {
+            role: "scribe".to_string(),
+            rungs: Some(vec![LadderRung::new("docs", "gpt-4o-mini")]),
+            ..LadderRoleConfig::default()
+        });
+        let task = |text: &str| -> toml::Table { toml::from_str(text).unwrap() };
+
+        let mut strong = task("role = \"implementer\"\nrung = \"strong\"");
+        assert_eq!(drop_unknown_rung(&mut strong, &ladder), None);
+        assert!(strong.contains_key("rung"));
+
+        let mut misspelt = task("role = \"implementer\"\nrung = \"stronk\"");
+        assert_eq!(
+            drop_unknown_rung(&mut misspelt, &ladder),
+            Some(Value::String("stronk".to_string()))
+        );
+        assert!(!misspelt.contains_key("rung"));
+
+        let mut docs = task("role = \"scribe\"\nrung = \"docs\"");
+        assert_eq!(drop_unknown_rung(&mut docs, &ladder), None);
+        let mut docs_elsewhere = task("role = \"implementer\"\nrung = \"docs\"");
+        assert!(drop_unknown_rung(&mut docs_elsewhere, &ladder).is_some());
+
+        let mut none = task("role = \"implementer\"");
+        assert_eq!(drop_unknown_rung(&mut none, &ladder), None);
     }
 
     /// backlog 3109: a task with `speed_priority = "latency"` gets a PLAN_047

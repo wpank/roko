@@ -2,15 +2,15 @@
 id = "gap-3eef6b"
 kind = "gap"
 title = "Dead plan-generator layers: DefaultPlanGenerator and roko-execution's adapter keys name removed PRD and roko do paths"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli/plan_generate"]
 created = 2026-10-02
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "b491719b1"
 source = "tmp/workflow-audit (roko-7d migration, 2026-10-02)"
 discovered_from = "audit:tmp/workflow-audit/"
 anchors = ["crates/roko-cli/src/plan_generator.rs::DefaultPlanGenerator", "crates/roko-execution/src/plan_generator.rs::adapter_keys"]
@@ -19,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-b5caf3", "gap-ce1d11"], 
 
 [[verify]]
 command = "! grep -rqE 'PRD_DEFAULT|PRD_MODEL|PRD_REPLAN|DO_STANDARD|DO_COMPLEX' crates/roko-execution/src crates/roko-cli/src"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:47:13Z"
+commit = "b491719b1"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "Deleted crates/roko-cli/src/plan_generator.rs (DefaultPlanGenerator) and crates/roko-execution/src/plan_generator.rs (value types, adapter_keys) with their mod/re-export lines; drop_unknown_rung got a direct test in plan_validate.rs. rg finds no DefaultPlanGenerator, roko_execution::plan_generator, PlanGeneratorAdapter or PRD_/DO_ adapter keys. Checked: fmt --check clean; clippy -p roko-cli -p roko-execution --no-deps -D warnings clean; cargo test -p roko-execution 161 passed; cargo test -p roko-cli --no-fail-fast 0 failed (lib 3957 passed, all 72 integration test binaries and the doctests pass)."
 +++
 
 ## Problem

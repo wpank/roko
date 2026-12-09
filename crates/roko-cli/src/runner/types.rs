@@ -2892,6 +2892,24 @@ pub struct TaskCostReport {
     pub outcome: String,
 }
 
+/// A gate verdict recorded against a plan.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GateResult {
+    /// Which gate ran (e.g. `"compile"`, `"test"`, `"clippy"`).
+    pub gate_name: String,
+    /// The rung index within the gate ladder.
+    pub rung: u32,
+    /// Whether the gate passed.
+    pub passed: bool,
+    /// Human-readable summary of the result.
+    pub summary: String,
+    /// Wall-clock milliseconds.
+    pub duration_ms: u64,
+    /// Structured test counts when this result came from a test gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_count: Option<roko_core::TestCount>,
+}
+
 /// Per-plan report.
 #[derive(Debug, Clone)]
 pub struct PlanReport {
@@ -2906,7 +2924,7 @@ pub struct PlanReport {
     pub tasks_orphaned: usize,
     pub tasks_nonterminal: usize,
     pub tasks: Vec<TaskRunSummary>,
-    pub gate_results: Vec<crate::orchestrator::GateResult>,
+    pub gate_results: Vec<GateResult>,
 }
 
 impl RunReport {

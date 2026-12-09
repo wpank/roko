@@ -48,7 +48,6 @@ fn task() -> TaskDef {
         tier: "focused".into(),
         frequency: None,
         model_hint: Some("claude-sonnet-4-6".into()),
-        replan_strategy: None,
         max_loc: None,
         files: vec!["src/lib.rs".into()],
         allowed_tools: Some(vec!["read_file".into()]),

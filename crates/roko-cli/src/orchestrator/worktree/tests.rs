@@ -2968,35 +2968,6 @@ async fn removal_preserves_dirty_attempt_for_attribution_and_recovery() {
 }
 
 #[tokio::test]
-async fn reflex_replay_removal_discards_only_exact_owned_dirty_checkout() {
-    let Some((_tmp, manager)) = make_manager() else {
-        return;
-    };
-    let id = "reflex-0123456789abcdef0123456789abcdef";
-    let branch = format!("roko/reflex-replay/{id}");
-    let replay = manager
-        .create(id, &branch)
-        .await
-        .expect("create reflex replay checkout");
-    std::fs::write(replay.path.join("reproduced.txt"), b"verified delta\n")
-        .expect("write replay delta");
-
-    manager
-        .remove_reflex_replay(id)
-        .await
-        .expect("force-remove owned dirty replay");
-
-    assert!(!replay.path.exists());
-    assert!(manager.get(id).is_none());
-    assert!(
-        manager
-            .remove_reflex_replay("attempt-0123456789abcdef0123456789abcdef")
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
 async fn invalid_ids_are_rejected_before_git_runs() {
     let tmp = TempDir::new().unwrap();
     let mgr = WorktreeManager::new(WorktreeConfig {
@@ -3177,42 +3148,6 @@ async fn reattached_handle_keeps_its_original_base_commit() {
 
     assert_eq!(reattached.path, original.path);
     assert_eq!(reattached.base_commit.as_deref(), Some(base.as_str()));
-}
-
-#[tokio::test]
-async fn ensure_rejects_stale_snapshot_registry_identity() {
-    let Some((_tmp, mgr)) = make_manager() else {
-        return;
-    };
-    let original = mgr.create_for_plan("09-stale-snapshot").await.unwrap();
-    let mut snapshot = mgr.snapshot(42);
-    snapshot.handles[0].path = original.path.with_file_name("wrong-path");
-    let restored = WorktreeManager::from_snapshot((*mgr.config).clone(), snapshot).unwrap();
-
-    let error = restored
-        .ensure_for_plan("09-stale-snapshot")
-        .await
-        .unwrap_err();
-
-    assert!(matches!(error, WorktreeError::ReattachRejected { .. }));
-    assert!(
-        original.path.exists(),
-        "valid git worktree must be preserved"
-    );
-}
-
-#[tokio::test]
-async fn from_snapshot_rejects_duplicate_registry_ids() {
-    let Some((_tmp, mgr)) = make_manager() else {
-        return;
-    };
-    mgr.create_for_plan("09-duplicate-snapshot").await.unwrap();
-    let mut snapshot = mgr.snapshot(42);
-    snapshot.handles.push(snapshot.handles[0].clone());
-
-    let error = WorktreeManager::from_snapshot((*mgr.config).clone(), snapshot).unwrap_err();
-
-    assert!(matches!(error, WorktreeError::AlreadyExists(ref id) if id == "09-duplicate-snapshot"));
 }
 
 #[tokio::test]
@@ -3545,22 +3480,6 @@ async fn discover_rejects_invalid_ids_without_creating_paths() {
 }
 
 #[tokio::test]
-async fn remove_all_clears_every_tracked_worktree() {
-    let Some((_tmp, mgr)) = make_manager() else {
-        return;
-    };
-    mgr.create_for_plan("07-golf-4").await.unwrap();
-    mgr.create_for_plan("07-golf-5").await.unwrap();
-
-    let removed = mgr.remove_all().await.unwrap();
-    assert_eq!(
-        removed,
-        vec!["07-golf-4".to_string(), "07-golf-5".to_string()]
-    );
-    assert_eq!(mgr.active_count(), 0);
-}
-
-#[tokio::test]
 async fn budget_exhausted_when_max_live_reached() {
     let Some((_tmp, mgr)) = make_manager_with_budget(1) else {
         return;
@@ -3624,32 +3543,6 @@ async fn check_health_missing_when_dir_deleted() {
     std::fs::remove_dir_all(&h.path).unwrap();
     let health = mgr.check_health("10-juliet").await.unwrap();
     assert_eq!(health, WorktreeHealth::Missing);
-}
-
-#[tokio::test]
-async fn reclaim_idle_evicts_stale_worktrees() {
-    if !git_available() {
-        return;
-    }
-    let tmp = TempDir::new().unwrap();
-    let repo_root = tmp.path().join("repo");
-    std::fs::create_dir_all(&repo_root).unwrap();
-    init_repo(&repo_root);
-    // idle_ttl = 0 so every worktree is immediately reclaimable.
-    let mgr = WorktreeManager::new(WorktreeConfig {
-        repo_root,
-        base_branch: "main".to_string(),
-        worktrees_root: tmp.path().join("worktrees"),
-        max_live: None,
-        idle_ttl: Duration::ZERO,
-    });
-    mgr.create("11-kilo", "feature/kilo").await.unwrap();
-    mgr.create("12-lima", "feature/lima").await.unwrap();
-    // Small sleep so timestamps are in the past.
-    tokio::time::sleep(Duration::from_millis(5)).await;
-    let evicted = mgr.reclaim_idle().await.unwrap();
-    assert_eq!(evicted.len(), 2);
-    assert!(mgr.list().unwrap().is_empty());
 }
 
 #[tokio::test]

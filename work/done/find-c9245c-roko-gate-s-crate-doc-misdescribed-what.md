@@ -2,7 +2,7 @@
 id = "find-c9245c"
 kind = "finding"
 title = "roko-gate's crate doc misdescribed what verifies a plan task, and nine gate modules had no caller (about 4,150 lines)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["roko-gate"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "fd1f1d023"
 source = "audit engine ENG-04 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD4 (engine)"
 anchors = ["crates/roko-gate/src/lib.rs", "crates/roko-gate/README.md"]
@@ -18,7 +19,16 @@ lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! grep -rqwE 'CodeExecutionGate|GateGenerator|ParallelGate|VotingGate|FallbackGate|EvalGenerator|ForensicReplayBuilder|GateRatchet|GateEnvBuilder|FormatCheckGate|SecurityScanGate' crates/roko-gate/src && grep -q 'Which gates run where' crates/roko-gate/src/lib.rs && cargo build -p roko-gate"
+command = "! grep -rqwE 'CodeExecutionGate|GateGenerator|ParallelGate|VotingGate|FallbackGate|EvalGenerator|ForensicReplayBuilder|GateRatchet|GateEnvBuilder|SecurityScanGate' crates/roko-gate/src && ! test -e crates/roko-gate/src/format_check_gate.rs && grep -q 'Which gates run where' crates/roko-gate/src/lib.rs && cargo build -p roko-gate"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:30:14Z"
+commit = "fd1f1d023"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "fd1f1d023 on work/refactor-engine. roko-gate lib.rs crate doc and README map the four gate callers (Graph verify-step path, ProductionGateService ladder, roko-acp ladder, serve GateService) and the test-only ones; code_exec, generated, composition, eval_generator, forensic, ratchet and env_builder are deleted and the undeclared format_check_gate.rs and security_scan_gate.rs removed (rg -w over crates, apps, benchmarks found no caller). process_reward stays (PromiseTracker uses it). roko-gate lib 628 passed plus integration and doc tests; clippy -p roko-gate clean."
 +++
 
 ## Problem

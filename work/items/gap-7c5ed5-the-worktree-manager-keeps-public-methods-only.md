@@ -1,7 +1,7 @@
 +++
 id = "gap-7c5ed5"
 kind = "gap"
-title = "The worktree manager keeps public methods only its own tests call; some are test seams for live reattach and acceptance logic"
+title = "The worktree manager keeps public methods only its tests call as seams for live reattach and acceptance logic (discover_existing, accepted_for_plan, create_for_plan, ensure_for_plan)"
 status = "open"
 triage = "verified"
 severity = "p3"
@@ -16,7 +16,7 @@ anchors = ["crates/roko-cli/src/orchestrator/worktree/mod.rs::ensure_for_attempt
 links = { depends_on = [], blocks = [], related = ["bug-7e2251"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! grep -rqE 'pub (async )?fn (ensure_for_attempt|ensure_for_attempt_controlled|remove_all|remove_reflex_replay|reclaim_idle|isolation_statuses|discover_existing|from_snapshot)\\b' crates/roko-cli/src/orchestrator/worktree"
+command = "! grep -rqE '^    pub (async )?fn (discover_existing|accepted_for_plan|create_for_plan|ensure_for_plan)\\b' crates/roko-cli/src/orchestrator/worktree/mod.rs"
 +++
 
 ## Problem
@@ -73,3 +73,5 @@ umask 022 (bug-7e2251 covers umask 002), and the reattach-identity checks keep a
 
 Leave bug-7e2251's `validate_repository_directory` check alone (it awaits a decision). Found while doing PLAN-14 in the
 2026-12-09 refactor round (tmp/refactor-2026-12-09/audit/cli-plan.md).
+
+2026-12-09: step 1 done in 54f097438 (ensure_for_attempt, ensure_for_attempt_controlled with WorktreeOperationError and its git_ops helpers, remove_reflex_replay with validate_reflex_replay_id, remove_all, reclaim_idle, isolation_statuses, snapshot/from_snapshot/WorktreeSnapshot and format_task_branch_name deleted with their five tests). Steps 2-4 remain; the verify now checks only their methods.

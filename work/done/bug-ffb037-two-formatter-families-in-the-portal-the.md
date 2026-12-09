@@ -2,7 +2,7 @@
 id = "bug-ffb037"
 kind = "bug"
 title = "Two formatter families in the portal: the Resume question and the set-aside notice print spend as $0.0012 where SPENT reads <$0.01, and the agent working clock reads 2m14s where every other time reads 2m 14s (lib/formatters.ts beside lib/words.ts)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,7 +11,7 @@ subsystem = ["apps/portal"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
-last_verified_rev = "f042f6fac"
+last_verified_rev = "6df1b2aff"
 source = "tmp/refactor-2026-12-09/audit/portal.md PORT-03 (portal audit, refactor round 2026-12-09)"
 discovered_from = "agent:audit-portal (refactor round 2026-12-09)"
 anchors = ["apps/portal/src/lib/words.ts::money", "apps/portal/src/lib/resumable.ts::resumeQuestion", "apps/portal/src/components/stream/Transcript.tsx::Transcript"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test ! -e apps/portal/src/lib/formatters.ts && grep -q \"money(run.spent_usd)\" apps/portal/src/lib/resumable.ts && grep -q \"duration(elapsed)\" apps/portal/src/components/stream/Transcript.tsx && (cd apps/portal && npx vitest run src/lib/resumable.test.ts src/components/stream/streamDesign.test.tsx src/lib/words.test.ts)"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:13:53Z"
+commit = "6df1b2aff"
+forced = false
+evidence = "6df1b2aff on work/refactor-portal. resumable.ts names spend with words.money and Transcript.tsx the working clock with words.duration; PlanPage kilo moved unchanged into words.ts as tokens; lib/formatters.ts, formatters.test.ts and the formatSpan and shortModel cases of helpers.accept.test.ts are deleted; the stale symbols anchor of plans/portal-programme/05-portal-foundation T01 is dropped so roko plan validate passes it. Red first: resumable.test.ts read the old four-decimal spend and streamDesign.test.tsx read 2m14s; both pass. tsc clean, vitest 737 of 737, orphans none, all 35 tracked plans validate and the plans index is current."
 +++
 
 ## Problem

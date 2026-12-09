@@ -245,3 +245,22 @@ jobs:
       # is refreshed: python3 tools/http_route_inventory.py --refresh
       - name: Compare roko-serve's routes with the snapshot
         run: python3 tools/http_route_inventory.py --check-snapshot
+
+  # The repository's own tooling. tools/work.py closes work items and backs the
+  # work skills, and the hook that runs it after each command discards its
+  # errors, so these tests are where a broken work.py shows.
+  repo-checks:
+    name: Repository checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Every tools/test_*.py, so a new suite there runs without a workflow
+      # change (the route scanner's tests also run in HTTP route inventory).
+      # They build throwaway git repositories with a git identity of their
+      # own, so the runner, which has none (bug-37a893), needs nothing else.
+      - name: Test the tools (work graph, paperlint, route scanner)
+        run: python -m unittest discover -s tools -p 'test_*.py'

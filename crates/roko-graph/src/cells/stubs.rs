@@ -12,8 +12,10 @@
 //! The legacy cognitive loop names (`signal-reader`, `relevance-scorer`, etc.)
 //! are registered in `default_registry()` as aliases for the typed Cell
 //! implementations in `cells::cognitive`. `claude-agent`, like `act`, builds
-//! `ActCell`, which dispatches nothing yet (gap-3d5cce), so the registry marks
-//! both as stubs.
+//! `ActCell`, which dispatches nothing yet (gap-3d5cce); `gate-pipeline`, like
+//! `verify`, builds `VerifyCell`, which checks nothing; and `store-writer`,
+//! like `persist`, builds `PersistCell`, which writes nothing. The registry
+//! marks all six as stubs.
 
 use std::time::Duration;
 
@@ -88,7 +90,9 @@ impl Cell for PassthroughCell {
 /// cognitive Cell implementations (`SenseCell`, `AssessCell`, etc.): each
 /// delegates to the corresponding typed Cell from `cells::cognitive` rather
 /// than to a `PassthroughCell`. `claude-agent` builds `ActCell`, which
-/// dispatches nothing yet (gap-3d5cce), so its descriptor is a stub.
+/// dispatches nothing yet (gap-3d5cce), and `gate-pipeline` and
+/// `store-writer` build `VerifyCell` and `PersistCell`, which check and write
+/// nothing, so their descriptors are stubs.
 pub const COGNITIVE_LOOP_ALIASES: &[&str] = &[
     "signal-reader",
     "relevance-scorer",

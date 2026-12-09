@@ -1040,7 +1040,9 @@ execution_class = "activity"
             .await
             .expect_err("a stub cell is refused");
         assert!(
-            failure.to_string().contains("test-stub node(s): counter"),
+            failure
+                .to_string()
+                .contains("refuses the graph: counter ('counter')"),
             "{failure}"
         );
         assert_eq!(refused_executions.load(Ordering::Relaxed), 0);

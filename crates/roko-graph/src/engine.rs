@@ -568,35 +568,17 @@ impl GraphEngine {
     /// The error includes the count and the first mismatch description.
     ///
     /// Returns [`GraphError::InvalidGraph`] if a production start encounters
-    /// a graph containing test-stub descriptors.
+    /// a graph that uses stub cells (see `stub_refusal`).
     pub fn validate_for_start(&self) -> Result<ValidatedGraph, GraphError> {
         // Skip if already validated (Hot Graph tick loops call this path once).
         if self.pre_validated.load(Ordering::Acquire) {
             return Ok(ValidatedGraph { _private: () });
         }
 
-        // Reject test-stub descriptors in production mode.
-        if !self.allow_test_stubs {
-            let stub_nodes: Vec<String> = self
-                .graph
-                .inner
-                .node_weights()
-                .filter_map(|node| {
-                    self.registry
-                        .descriptor(&node.cell_type)
-                        .filter(|d| d.is_stub)
-                        .map(|_| node.id.clone())
-                })
-                .collect();
-            if !stub_nodes.is_empty() {
-                return Err(GraphError::InvalidGraph {
-                    reason: format!(
-                        "graph contains {} test-stub node(s): {}",
-                        stub_nodes.len(),
-                        stub_nodes.join(", ")
-                    ),
-                });
-            }
+        if !self.allow_test_stubs
+            && let Some(refusal) = stub_refusal(&self.graph, &self.registry)
+        {
+            return Err(refusal);
         }
 
         // Validate edge type compatibility using descriptor introspection.
@@ -1539,25 +1521,9 @@ impl GraphEngine {
         registry: CellRegistry,
         ctx: &CellContext,
     ) -> Result<GraphOutput, GraphError> {
-        // Reject test-stub descriptors (resume is always a production path).
-        let stub_nodes: Vec<String> = graph
-            .inner
-            .node_weights()
-            .filter_map(|node| {
-                registry
-                    .descriptor(&node.cell_type)
-                    .filter(|d| d.is_stub)
-                    .map(|_| node.id.clone())
-            })
-            .collect();
-        if !stub_nodes.is_empty() {
-            return Err(GraphError::InvalidGraph {
-                reason: format!(
-                    "graph contains {} test-stub node(s): {}",
-                    stub_nodes.len(),
-                    stub_nodes.join(", ")
-                ),
-            });
+        // Resume is always a production path.
+        if let Some(refusal) = stub_refusal(&graph, &registry) {
+            return Err(refusal);
         }
 
         // Validate edges before any resumption work.
@@ -1801,7 +1767,8 @@ impl GraphEngine {
             stubs.sort();
             for (node_id, cell_type) in stubs {
                 issues.push(format!(
-                    "node '{node_id}' is a stub cell ('{cell_type}'); production starts refuse it"
+                    "node '{node_id}' is a stub cell ('{cell_type}'), which does not do its job; \
+                     production starts refuse it"
                 ));
             }
         }
@@ -2877,6 +2844,36 @@ async fn run_node(launch: NodeLaunch) -> NodeRun {
 /// The failed node that blocks a node whose required `dependency` did not
 /// complete: the dependency itself when it failed, or the failed node that
 /// blocked it when it was skipped in turn.
+/// Why a production start refuses `graph`, when it uses stub cells: cell
+/// types whose descriptor says the cell does not do its job yet (it passes
+/// its input through). Running one would report a check, a write or a
+/// dispatch that never happened, so a start fails closed instead; tests opt
+/// in with [`GraphEngine::with_allow_test_stubs`].
+fn stub_refusal(graph: &Graph, registry: &CellRegistry) -> Option<GraphError> {
+    let mut stubs: Vec<String> = graph
+        .inner
+        .node_weights()
+        .filter(|node| {
+            registry
+                .descriptor(&node.cell_type)
+                .is_some_and(|descriptor| descriptor.is_stub)
+        })
+        .map(|node| format!("{} ('{}')", node.id, node.cell_type))
+        .collect();
+    if stubs.is_empty() {
+        return None;
+    }
+    stubs.sort();
+    Some(GraphError::InvalidGraph {
+        reason: format!(
+            "graph uses {} stub cell(s), which do not do their job, so a production start \
+             refuses the graph: {}",
+            stubs.len(),
+            stubs.join(", ")
+        ),
+    })
+}
+
 fn failed_root(
     dependency: &str,
     statuses: &HashMap<NodeId, NodeStatus>,
@@ -3349,6 +3346,11 @@ pub fn default_registry() -> CellRegistry {
         .with_stub(true),
         |_config| Box::new(crate::cells::cognitive::ActCell::new()),
     );
+    // VerifyCell checks nothing and PersistCell writes nothing: both pass
+    // their input through. A graph that used them would run green with no
+    // check run and nothing stored, so `verify`, `persist` and their
+    // `gate-pipeline` and `store-writer` aliases are stubs, which production
+    // starts refuse. An authored graph runs a check with `verify.command`.
     registry.register_with_descriptor(
         "verify",
         CellDescriptor::new(
@@ -3358,7 +3360,8 @@ pub fn default_registry() -> CellRegistry {
             Some(TypeSchema::OfKind(Kind::GateVerdict)),
         )
         .with_protocols(vec![ProtocolId::Verify])
-        .with_display_name("VerifyCell"),
+        .with_display_name("VerifyCell")
+        .with_stub(true),
         |_config| Box::new(crate::cells::cognitive::VerifyCell::new()),
     );
     registry.register_with_descriptor(
@@ -3370,7 +3373,8 @@ pub fn default_registry() -> CellRegistry {
             None,
         )
         .with_protocols(vec![ProtocolId::Store])
-        .with_display_name("PersistCell"),
+        .with_display_name("PersistCell")
+        .with_stub(true),
         |_config| Box::new(crate::cells::cognitive::PersistCell::new()),
     );
     registry.register_with_descriptor(
@@ -3388,9 +3392,8 @@ pub fn default_registry() -> CellRegistry {
         ))
     });
 
-    // Legacy cognitive loop aliases -- delegate to the real cognitive Cell
-    // implementations so graph definitions that reference old names
-    // (signal-reader, etc.) get full typed execution instead of stubs.
+    // Legacy cognitive loop aliases: each builds the same cognitive Cell as
+    // the kind it aliases, with the same descriptor, stub flag included.
     registry.register_with_descriptor(
         "signal-reader",
         CellDescriptor::new(
@@ -3450,7 +3453,8 @@ pub fn default_registry() -> CellRegistry {
             Some(TypeSchema::OfKind(Kind::GateVerdict)),
         )
         .with_protocols(vec![ProtocolId::Verify])
-        .with_display_name("VerifyCell (gate-pipeline alias)"),
+        .with_display_name("VerifyCell (gate-pipeline alias)")
+        .with_stub(true),
         |_config| Box::new(crate::cells::cognitive::VerifyCell::new()),
     );
     registry.register_with_descriptor(
@@ -3462,7 +3466,8 @@ pub fn default_registry() -> CellRegistry {
             None,
         )
         .with_protocols(vec![ProtocolId::Store])
-        .with_display_name("PersistCell (store-writer alias)"),
+        .with_display_name("PersistCell (store-writer alias)")
+        .with_stub(true),
         |_config| Box::new(crate::cells::cognitive::PersistCell::new()),
     );
     registry.register_with_descriptor(
@@ -5203,7 +5208,7 @@ to = "b"
             let engine = GraphEngine::new(graph, registry);
             let err = engine.validate_for_start().unwrap_err();
             assert!(
-                matches!(err, GraphError::InvalidGraph { ref reason } if reason.contains("test-stub")),
+                matches!(err, GraphError::InvalidGraph { ref reason } if reason.contains("stub cell(s)")),
                 "expected InvalidGraph with stub mention, got: {err:?}"
             );
         }
@@ -5326,7 +5331,8 @@ to = "b"
                 graph.add_edge(make_edge(from, to)).unwrap();
             }
 
-            // `act` is a stub (bug-91a34e); this test checks the edge types.
+            // `act`, `verify` and `persist` are stubs (bug-91a34e); this test
+            // checks the edge types.
             let engine = GraphEngine::new(graph, registry).with_allow_test_stubs(true);
             let result = engine.validate_for_start();
             assert!(
@@ -5354,7 +5360,9 @@ to = "b"
                     .err()
                     .unwrap_or_else(|| panic!("a production start accepted `{cell_type}`"));
                 assert!(
-                    refused.to_string().contains("test-stub node(s): agent"),
+                    refused
+                        .to_string()
+                        .contains(&format!("refuses the graph: agent ('{cell_type}')")),
                     "{cell_type}: {refused}"
                 );
                 assert!(
@@ -5365,6 +5373,73 @@ to = "b"
                     "{cell_type}"
                 );
             }
+        }
+
+        /// `verify` and `gate-pipeline` build `VerifyCell`, and `persist` and
+        /// `store-writer` build `PersistCell`, which pass their input through:
+        /// a graph whose gate checks nothing, or whose store writes nothing,
+        /// must not run green. A production start refuses them, `validate`
+        /// reports them, and the cells say they are stubs, so run results and
+        /// `roko graph show` mark them.
+        #[tokio::test]
+        async fn passthrough_verify_and_persist_cells_are_refused_by_production_starts() {
+            for cell_type in ["verify", "gate-pipeline", "persist", "store-writer"] {
+                let graph = load_from_str(&format!(
+                    "[graph]\nname = \"g\"\n\n[[nodes]]\nid = \"gate\"\ncell_type = \"{cell_type}\"\n"
+                ))
+                .expect("graph");
+                let ran = GraphEngine::new(graph.clone(), default_registry())
+                    .execute(&CellContext::new())
+                    .await;
+                let refused = ran.err().unwrap_or_else(|| {
+                    panic!("{cell_type}: a production start ran a passthrough cell")
+                });
+                assert!(
+                    refused.to_string().contains(&format!(
+                        "uses 1 stub cell(s), which do not do their job, so a production \
+                         start refuses the graph: gate ('{cell_type}')"
+                    )),
+                    "{cell_type}: {refused}"
+                );
+                assert!(
+                    default_registry()
+                        .create(cell_type, toml::Value::Table(toml::map::Map::new()))
+                        .expect("registered")
+                        .is_stub(),
+                    "{cell_type}: the cell does not say it is a stub"
+                );
+                assert_eq!(
+                    GraphEngine::new(graph, default_registry()).validate(),
+                    [format!(
+                        "node 'gate' is a stub cell ('{cell_type}'), which does not do its job; \
+                         production starts refuse it"
+                    )],
+                    "{cell_type}"
+                );
+            }
+        }
+
+        /// Every cell type the default registry offers says the same thing
+        /// about being a stub in its descriptor, which a production start
+        /// reads, and in its cell, which run results and `roko graph show`
+        /// read.
+        #[test]
+        fn default_registry_descriptors_and_cells_agree_on_stubs() {
+            let registry = default_registry();
+            let mut disagree: Vec<String> = registry
+                .cell_types()
+                .filter_map(|cell_type| {
+                    let descriptor = registry.descriptor(cell_type)?.is_stub;
+                    let cell = registry
+                        .create(cell_type, toml::Value::Table(toml::map::Map::new()))
+                        .ok()?
+                        .is_stub();
+                    (descriptor != cell)
+                        .then(|| format!("{cell_type}: descriptor {descriptor}, cell {cell}"))
+                })
+                .collect();
+            disagree.sort();
+            assert!(disagree.is_empty(), "{disagree:#?}");
         }
 
         /// bug-147b45: `validate`, which `roko graph validate` runs, reports
@@ -5380,7 +5455,10 @@ to = "b"
             let issues = GraphEngine::new(graph.clone(), default_registry()).validate();
             assert_eq!(
                 issues,
-                ["node 'agent' is a stub cell ('claude-agent'); production starts refuse it"]
+                [
+                    "node 'agent' is a stub cell ('claude-agent'), which does not do its job; \
+                  production starts refuse it"
+                ]
             );
             let allowed = GraphEngine::new(graph, default_registry()).with_allow_test_stubs(true);
             assert!(allowed.validate().is_empty());

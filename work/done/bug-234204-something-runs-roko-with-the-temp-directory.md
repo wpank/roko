@@ -2,7 +2,7 @@
 id = "bug-234204"
 kind = "bug"
 title = "Something runs roko with the temp directory itself as its workspace: a stray /private/tmp/.roko (roko.log: roko plan generate with cwd /private/tmp) failed 9 tui tests for any TMPDIR under /private/tmp; the writer, likely a test, is not found yet"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-agent"]
 created = 2026-11-19
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "0ad820156"
 source = "round v8 lead and roko-recovery, 2026-11-19: the stray directory, moved by the lead"
 discovered_from = "agent:roko-recovery (round v8, 2026-11-19)"
 anchors = ["crates/roko-agent/src/immune_evidence.rs::check_immune_root", "crates/roko-agent/src/tool_immune.rs::check_tool_control", "crates/roko-agent/src/dispatcher/mod.rs"]
@@ -19,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["bug-0e081d", "bug-5971dc", "
 
 [[verify]]
 command = "grep -q 'fn check_immune_root' crates/roko-agent/src/immune_evidence.rs && ! grep -qF 'ToolContext::testing(\"/tmp\")' crates/roko-agent/src/dispatcher/mod.rs crates/roko-agent/src/tool_loop/mod.rs crates/roko-agent/src/openai_compat_backend.rs crates/roko-agent/src/testutil.rs && grep -rqw 'fn the_temp_directory_itself_is_refused_as_an_immune_root' crates/roko-agent/src && cargo test -p roko-agent --lib -- immune_root && cargo test -p roko-agent --test contracts --test role_tools --test safety_integration"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T16:17:08Z"
+commit = "0ad820156"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-09T14:24:19Z"
+forced = false
+evidence = "Every writer of the stray /private/tmp/.roko found and fixed (0ad820156). A probe of main e440a3d02 ran all 241 test binaries one at a time with an empty TMPDIR and HOME each: no suite left a .roko in its TMPDIR itself; the /private/tmp writers were all roko-agent tests that dispatched a tool or ran a tool loop under a literal /tmp workspace (dispatcher, tool loop, openai_compat_backend, the tool-loop agents, one contract test, one MCP handler test, testutil, and the contracts, role_tools and safety_integration integration tests), matching the 2026-12-07 strays. Each now uses a temp dir of its own. Guard: check_immune_root in roko-agent immune_evidence.rs refuses a missing root, the filesystem root, or the system temp directory itself, and every immune ledger opens through immune_ledger_transaction; a tool call under such a root fails closed and says why. Red first: the 3 new tests failed on main code, and the guard alone failed 27 tests naming the writers. After: roko-agent 2649 tests pass, cargo test --workspace 18189 passed 0 failed, and no .roko is left in TMPDIR itself. The 2026-11-19 roko.log writer (roko plan generate in /tmp) was not in the test suite. Follow-ups filed: bug-5971dc, bug-6f70e8, bug-d5cddf."
 +++
 
 ## Problem

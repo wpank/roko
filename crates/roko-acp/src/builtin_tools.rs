@@ -22,12 +22,16 @@ use uuid::Uuid;
 use roko_agent::safety::bash::check_command;
 use roko_agent::safety::git::check_git_command;
 use roko_agent::safety::network::check_url;
-use roko_std::tool::builtin::sandbox::{refuse_key_file, refuse_key_file_in_command};
+use roko_std::tool::builtin::sandbox::{
+    refuse_key_file, refuse_key_file_in_command, require_within_worktree,
+};
 
 use crate::bridge_events::CognitiveEvent;
 use crate::types::{ContentBlock, PermissionAction, ToolCallKind, ToolCallStatus};
 use roko_core::defaults::DEFAULT_REQUEST_TIMEOUT_MS;
-use roko_core::tool::{ToolCategory, ToolConcurrency, ToolDef, ToolPermission, ToolSchema};
+use roko_core::tool::{
+    ToolCategory, ToolConcurrency, ToolDef, ToolError, ToolPermission, ToolSchema,
+};
 
 /// Derive the [`ToolPermission`] for a tool by name.
 ///
@@ -320,45 +324,19 @@ fn opt_u64(args: &serde_json::Value, key: &str) -> Option<u64> {
     args.get(key).and_then(|v| v.as_u64())
 }
 
-/// Resolve a path argument relative to `workdir`, rejecting traversal outside it.
+/// Resolve a path argument in `workdir` with roko-std's file-tool resolver
+/// ([`require_within_worktree`]), the one roko's own file tools use: the
+/// resolved path, which is the one to open, or why it is refused. A path is
+/// judged by where it resolves, so a symlink, live or dangling, cannot take a
+/// read or a write out of `workdir`; key files and the audit vault are
+/// refused too.
 fn resolve_path(workdir: &Path, raw: &str) -> Result<PathBuf, String> {
-    let candidate = if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
-    } else {
-        workdir.join(raw)
-    };
-    let resolved = candidate
-        .canonicalize()
-        .unwrap_or_else(|_| candidate.clone());
-    // Allow the exact workdir or any child.
-    let workdir_canon = workdir
-        .canonicalize()
-        .unwrap_or_else(|_| workdir.to_path_buf());
-    if !resolved.starts_with(&workdir_canon) {
-        return Err(format!("path '{}' escapes the working directory", raw));
-    }
-    Ok(candidate)
-}
-
-/// Like [`resolve_path`] but allows the path to not yet exist (for write_file).
-fn resolve_path_for_write(workdir: &Path, raw: &str) -> Result<PathBuf, String> {
-    let candidate = if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
-    } else {
-        workdir.join(raw)
-    };
-    // Check the parent exists and is inside workdir.
-    let parent = candidate.parent().unwrap_or(workdir);
-    let parent_canon = parent
-        .canonicalize()
-        .unwrap_or_else(|_| parent.to_path_buf());
-    let workdir_canon = workdir
-        .canonicalize()
-        .unwrap_or_else(|_| workdir.to_path_buf());
-    if !parent_canon.starts_with(&workdir_canon) {
-        return Err(format!("path '{}' escapes the working directory", raw));
-    }
-    Ok(candidate)
+    require_within_worktree(workdir, raw).map_err(|error| match error {
+        ToolError::PathOutsideWorktree(_) => {
+            format!("path '{raw}' escapes the working directory")
+        }
+        other => other.to_string(),
+    })
 }
 
 /// Execute an ACP builtin tool by name.
@@ -619,8 +597,7 @@ fn format_tool_title(name: &str, args: &serde_json::Value) -> String {
 
 async fn exec_read_file(args: &serde_json::Value, workdir: &Path) -> Result<String, String> {
     let raw_path = require_str(args, "path")?;
-    let path = resolve_path(workdir, &raw_path)?;
-    refuse_key_file(&path).map_err(|e| format!("read_file: {e}"))?;
+    let path = resolve_path(workdir, &raw_path).map_err(|e| format!("read_file: {e}"))?;
     let lines_limit = opt_u64(args, "lines");
 
     let content = tokio::fs::read_to_string(&path)
@@ -639,29 +616,26 @@ async fn exec_read_file(args: &serde_json::Value, workdir: &Path) -> Result<Stri
 async fn exec_write_file(args: &serde_json::Value, workdir: &Path) -> Result<String, String> {
     let raw_path = require_str(args, "path")?;
     let content = require_str(args, "content")?;
-    let path = resolve_path_for_write(workdir, &raw_path)?;
-    refuse_key_file(&path).map_err(|e| format!("write_file: {e}"))?;
+    let path = resolve_path(workdir, &raw_path).map_err(|e| format!("write_file: {e}"))?;
+    let len = content.len();
 
-    // Ensure parent directory exists.
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| format!("write_file: mkdir: {e}"))?;
-    }
+    // A uniquely named O_EXCL staging file, renamed over the target, so no
+    // file planted in the workdir (a symlink included) redirects the write.
+    tokio::task::spawn_blocking(move || {
+        roko_fs::atomic::atomic_write_bytes(&path, content.as_bytes())
+    })
+    .await
+    .map_err(|e| format!("write_file: join: {e}"))?
+    .map_err(|e| format!("write_file: {e}"))?;
 
-    tokio::fs::write(&path, &content)
-        .await
-        .map_err(|e| format!("write_file: {e}"))?;
-
-    Ok(format!("Wrote {} bytes to {}", content.len(), raw_path))
+    Ok(format!("Wrote {len} bytes to {raw_path}"))
 }
 
 async fn exec_edit_file(args: &serde_json::Value, workdir: &Path) -> Result<String, String> {
     let raw_path = require_str(args, "path")?;
     let old_string = require_str(args, "old_string")?;
     let new_string = require_str(args, "new_string")?;
-    let path = resolve_path(workdir, &raw_path)?;
-    refuse_key_file(&path).map_err(|e| format!("edit_file: {e}"))?;
+    let path = resolve_path(workdir, &raw_path).map_err(|e| format!("edit_file: {e}"))?;
 
     let content = tokio::fs::read_to_string(&path)
         .await
@@ -1474,6 +1448,51 @@ mod tests {
             let err = read("innocent.txt").expect_err("symlinked key file refused");
             assert!(err.contains("provider key file blocked"), "{err}");
         }
+    }
+
+    /// The file tools judge a path by where it resolves (roko-std's
+    /// resolver), so a symlink in the workdir, live or dangling, takes no
+    /// read or write out of it.
+    #[cfg(unix)]
+    #[test]
+    fn acp_file_tools_refuse_a_symlink_out_of_the_workdir() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("tempdir");
+        let workdir = dir.path();
+        let victim = outside.path().join("victim.txt");
+        std::fs::write(&victim, "original").expect("write victim");
+        symlink(&victim, workdir.join("live.txt")).expect("live link");
+        symlink(outside.path().join("fresh.txt"), workdir.join("gone.txt")).expect("dangling");
+        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+
+        for path in ["live.txt", "gone.txt"] {
+            let write = serde_json::json!({ "path": path, "content": "payload" });
+            let err = runtime
+                .block_on(exec_write_file(&write, workdir))
+                .expect_err("write through a link out of the workdir");
+            assert!(
+                err.contains("escapes the working directory"),
+                "{path}: {err}"
+            );
+        }
+        let read = serde_json::json!({ "path": "live.txt" });
+        let err = runtime
+            .block_on(exec_read_file(&read, workdir))
+            .expect_err("read through a link out of the workdir");
+        assert!(err.contains("escapes the working directory"), "{err}");
+        assert_eq!(std::fs::read_to_string(&victim).expect("read"), "original");
+        assert!(!outside.path().join("fresh.txt").exists());
+
+        // An ordinary write still lands, as a regular file.
+        let write = serde_json::json!({ "path": "src/new.rs", "content": "fn main() {}\n" });
+        runtime
+            .block_on(exec_write_file(&write, workdir))
+            .expect("ordinary write");
+        assert_eq!(
+            std::fs::read_to_string(workdir.join("src/new.rs")).expect("read"),
+            "fn main() {}\n"
+        );
     }
 
     // ── derive_tool_permissions ──────────────────────────────────────────

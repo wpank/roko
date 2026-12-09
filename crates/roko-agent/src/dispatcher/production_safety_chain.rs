@@ -24,11 +24,6 @@
 //! Denial at any pre-handler stage (1-7) short-circuits before the handler
 //! executes. Post-handler filtering (stage 9) runs even when the handler
 //! returns an error payload.
-//!
-//! Configured [`AgentWarrant`] and [`TemporalMonitor`] are preserved and
-//! enforced when present, but this module does **not** synthesize either.
-//! A separate follow-up must define issuer/expiry and temporal property
-//! semantics before they become mandatory defaults.
 
 use std::sync::Arc;
 
@@ -76,7 +71,7 @@ impl ProductionSafetyChain {
     ///
     /// # Arguments
     ///
-    /// * `safety` - The resolved `SafetyLayer` supplying contract, warrant, etc.
+    /// * `safety` - The resolved `SafetyLayer` supplying the contract and policies.
     /// * `registry` - The tool registry used to derive the known-tool set for
     ///   the hallucination detector.
     pub fn build(safety: &SafetyLayer, registry: &dyn ToolRegistry) -> Self {

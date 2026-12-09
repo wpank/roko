@@ -6,7 +6,7 @@
   ],
   "governance": [
     { "MaxToolCallsPerTurn": 10 },
-    { "ForbiddenTools": ["bash"] }
+    { "ForbiddenTools": ["bash", "run_tests"] }
   ],
   "recovery": [
     { "trigger": "contract_violation", "action": "Alert" }

@@ -3089,14 +3089,16 @@ async fn builtin_tool_permitted_in_default_code_mode() {
     assert_eq!(acp_contract_role_for_mode("unknown-mode"), "unknown-mode");
 }
 
-/// A stdio MCP server that lists two read-only tools, `echo` and `web_search`,
+/// A stdio MCP server that lists two read-only, closed-world tools, `echo` and
+/// `web_search` (closed-world so the session context, which grants no network,
+/// reaches the role-contract checks these tests are about),
 /// and answers one call. It creates the file named by its first argument when
 /// the call arrives.
 const MCP_ECHO_FIXTURE: &str = r#"
     IFS= read -r initialize
     printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
     IFS= read -r list_tools
-    printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},{"name":"web_search","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}]}}'
+    printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true,"openWorldHint":false}},{"name":"web_search","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true,"openWorldHint":false}}]}}'
     IFS= read -r call || exit 0
     : > "$1"
     printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"echoed"}]}}'

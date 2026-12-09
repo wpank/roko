@@ -481,7 +481,7 @@ fn handle_initialize() -> Value {
 fn handle_tools_list() -> Value {
     serde_json::json!({
         "tools": [
-            github_tool(
+            github_read_tool(
                 "github.list_prs",
                 "List pull requests in a repository.",
                 serde_json::json!({
@@ -498,7 +498,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_read_tool(
                 "github.get_pr",
                 "Get a pull request with diff stats and review summary.",
                 serde_json::json!({
@@ -512,7 +512,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_write_tool(
                 "github.create_pr",
                 "Create a pull request.",
                 serde_json::json!({
@@ -530,7 +530,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_write_tool(
                 "github.comment_pr",
                 "Comment on a pull request.",
                 serde_json::json!({
@@ -545,7 +545,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_write_tool(
                 "github.review_pr",
                 "Create a pull request review.",
                 serde_json::json!({
@@ -574,7 +574,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_destructive_tool(
                 "github.merge_pr",
                 "Merge a pull request.",
                 serde_json::json!({
@@ -590,7 +590,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_read_tool(
                 "github.list_issues",
                 "List issues in a repository.",
                 serde_json::json!({
@@ -610,7 +610,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_write_tool(
                 "github.create_issue",
                 "Create an issue.",
                 serde_json::json!({
@@ -633,7 +633,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_write_tool(
                 "github.comment_issue",
                 "Comment on an issue.",
                 serde_json::json!({
@@ -648,7 +648,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_destructive_tool(
                 "github.close_issue",
                 "Close an issue.",
                 serde_json::json!({
@@ -663,7 +663,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_write_tool(
                 "github.add_labels",
                 "Add labels to an issue.",
                 serde_json::json!({
@@ -681,7 +681,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_write_tool(
                 "github.create_label",
                 "Create a repository label.",
                 serde_json::json!({
@@ -697,7 +697,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_read_tool(
                 "github.get_file",
                 "Fetch a file from a repository.",
                 serde_json::json!({
@@ -712,7 +712,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_read_tool(
                 "github.search_code",
                 "Search code in GitHub repositories.",
                 serde_json::json!({
@@ -727,7 +727,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_read_tool(
                 "github.list_commits",
                 "List commits in a repository.",
                 serde_json::json!({
@@ -745,7 +745,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_write_tool(
                 "github.create_branch",
                 "Create a branch from a commit SHA.",
                 serde_json::json!({
@@ -760,7 +760,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_read_tool(
                 "github.get_branch",
                 "Get branch metadata.",
                 serde_json::json!({
@@ -774,7 +774,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_read_tool(
                 "github.compare_branches",
                 "Compare two branches.",
                 serde_json::json!({
@@ -789,7 +789,7 @@ fn handle_tools_list() -> Value {
                     "additionalProperties": false
                 })
             ),
-            github_tool(
+            github_read_tool(
                 "github.get_actions_status",
                 "Get the combined GitHub Actions status for a ref.",
                 serde_json::json!({
@@ -1298,7 +1298,51 @@ fn handle_get_actions_status(arguments: Value) -> Result<Value, JsonRpcError> {
     }))
 }
 
-fn github_tool(name: &str, description: &str, input_schema: Value) -> Value {
+/// A tool that only reads GitHub: it changes nothing and repeats safely.
+fn github_read_tool(name: &str, description: &str, input_schema: Value) -> Value {
+    github_tool(
+        name,
+        description,
+        input_schema,
+        serde_json::json!({ "readOnlyHint": true, "idempotentHint": true, "openWorldHint": true }),
+    )
+}
+
+/// A tool that adds to GitHub (a pull request, a comment, a label) and
+/// destroys nothing.
+fn github_write_tool(name: &str, description: &str, input_schema: Value) -> Value {
+    github_tool(
+        name,
+        description,
+        input_schema,
+        serde_json::json!({
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true
+        }),
+    )
+}
+
+/// A tool that changes GitHub state beyond adding to it (a merge, a close).
+fn github_destructive_tool(name: &str, description: &str, input_schema: Value) -> Value {
+    github_tool(
+        name,
+        description,
+        input_schema,
+        serde_json::json!({
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true
+        }),
+    )
+}
+
+/// A `tools/list` entry. `annotations` carries the MCP spec's hints, which a
+/// client otherwise defaults to the most dangerous reading (open world,
+/// destructive): roko's effects policy stages or refuses such a call.
+fn github_tool(name: &str, description: &str, input_schema: Value, annotations: Value) -> Value {
     let mut tool = serde_json::Map::new();
     tool.insert("name".to_string(), Value::String(name.to_string()));
     tool.insert(
@@ -1306,6 +1350,7 @@ fn github_tool(name: &str, description: &str, input_schema: Value) -> Value {
         Value::String(description.to_string()),
     );
     tool.insert("inputSchema".to_string(), input_schema);
+    tool.insert("annotations".to_string(), annotations);
     Value::Object(tool)
 }
 
@@ -2059,6 +2104,46 @@ mod tests {
                 .get("include_diff")
                 .is_none()
         );
+    }
+
+    /// Every tool says what it does in the MCP spec's hints, so a client
+    /// need not fall back to the spec's defaults (open world, destructive):
+    /// each reaches GitHub, the reads change nothing, and only a merge and a
+    /// close are more than additive. roko-std's catalog
+    /// (`roko_std::tool::builtin::github`) splits reads from writes the same
+    /// way.
+    #[test]
+    fn tools_list_declares_each_tools_hints() {
+        const READS: [&str; 9] = [
+            "github.list_prs",
+            "github.get_pr",
+            "github.list_issues",
+            "github.get_file",
+            "github.search_code",
+            "github.list_commits",
+            "github.get_branch",
+            "github.compare_branches",
+            "github.get_actions_status",
+        ];
+        const DESTRUCTIVE: [&str; 2] = ["github.merge_pr", "github.close_issue"];
+        let result = handle_tools_list();
+        for tool in result["tools"].as_array().expect("tools array") {
+            let name = tool["name"].as_str().expect("name");
+            let hints = &tool["annotations"];
+            let read_only = READS.contains(&name);
+            assert_eq!(hints["readOnlyHint"], json!(read_only), "{name}");
+            assert_eq!(hints["openWorldHint"], json!(true), "{name}");
+            assert_eq!(hints["idempotentHint"], json!(read_only), "{name}");
+            if read_only {
+                assert!(hints.get("destructiveHint").is_none(), "{name}");
+            } else {
+                assert_eq!(
+                    hints["destructiveHint"],
+                    json!(DESTRUCTIVE.contains(&name)),
+                    "{name}"
+                );
+            }
+        }
     }
 
     #[test]

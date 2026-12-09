@@ -26,7 +26,6 @@ use roko_core::config::schema::RokoConfig;
 fn safety_layer_with_path_escape_prevention() -> SafetyLayer {
     let mut layer = SafetyLayer::with_defaults();
     layer.path_policy = PathPolicy {
-        deny_symlinks: false,
         prevent_escapes: true,
     };
     layer

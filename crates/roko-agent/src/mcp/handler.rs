@@ -398,7 +398,12 @@ mod tests {
                     "properties": {"text": {"type": "string"}},
                     "required": ["text"]
                 })),
-                annotations: None,
+                // A local echo: closed-world, so the test context, which
+                // grants no network, may call it.
+                annotations: Some(crate::mcp::client::McpToolAnnotations {
+                    open_world_hint: Some(false),
+                    ..Default::default()
+                }),
             },
             "local",
         )])) as Arc<dyn ToolRegistry>;

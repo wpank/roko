@@ -1,86 +1,164 @@
-//! Path-sandboxing helpers shared by filesystem tool handlers.
+//! Path sandboxing for the file tools: the one place that decides which file
+//! a path argument names and whether a tool may touch it.
 //!
-//! All filesystem tools must resolve user-supplied paths **inside** the
-//! worktree supplied by [`roko_core::tool::ToolContext::worktree`]. Any
-//! path that escapes via `..` or an absolute prefix is rejected with
-//! [`ToolError::PathOutsideWorktree`].
+//! Every file tool (here, in roko-acp's builtin tools, and roko-agent's
+//! `SafetyLayer` in front of them) resolves a path argument with
+//! [`resolve_path`], so the dispatcher's check and the handler's own check
+//! judge the same file, and the handler then opens the path that was
+//! judged.
 //!
-//! # Algorithm
+//! # Resolution
 //!
-//! 1. If the caller supplies an absolute path, canonicalize it and check
-//!    that it sits under the worktree root. If canonicalization fails
-//!    (path doesn't exist yet, as for `write_file`), fall back to a
-//!    purely lexical `starts_with` check.
-//! 2. If the caller supplies a relative path, join it to the worktree
-//!    root, then normalize `..` components lexically and verify the
-//!    result is still under the root.
+//! 1. The argument is joined to the worktree when relative, made absolute
+//!    against the process's working directory if the worktree itself is
+//!    relative, and `.` and `..` are folded lexically: the
+//!    [`ResolvedPath::lexical`] form, the file as the caller spelled it.
+//! 2. Every symlink on that path is resolved, component by component, the
+//!    way the OS resolves it on open: a dangling link too, by its target, so
+//!    `x -> /outside/t` is judged as `/outside/t` although `x` itself sits
+//!    in the worktree. Below the deepest component that exists the rest is
+//!    appended as spelled (it cannot hold a link). This is the
+//!    [`ResolvedPath::physical`] form; at the time of the check it holds no
+//!    symlink, and it is the path the tools open. More than
+//!    [`MAX_SYMLINK_HOPS`] links (a loop) is refused.
+//! 3. Provider key files ([`roko_core::child_env::is_key_file`], such as
+//!    `.roko/.env`), a roko config file such as `roko.toml` while it holds a
+//!    secret ([`roko_core::child_env::is_config_with_secrets`]), and the audit
+//!    vault ([`roko_core::audit_home::is_vault_path`]) are refused in either
+//!    form, inside the worktree too ([`ResolvedPath::refuse_secret`]).
+//! 4. The physical form must sit under the physical worktree root
+//!    ([`ResolvedPath::within`]), else [`ToolError::PathOutsideWorktree`]. A
+//!    symlink inside the worktree to another file inside it is followed: a
+//!    write through it lands on its target.
 //!
-//! The check is deliberately conservative — symlinks that point outside
-//! the worktree are treated as escapes. Downstream handlers can loosen
-//! this via the §36.46 capability system when necessary.
+//! What is left: a path is judged and then opened, so a link swapped in
+//! between the two by a concurrent writer is not seen (there is no
+//! `openat2(RESOLVE_BENEATH)` on every platform roko runs on). `write_file`
+//! stages its content in a uniquely named file created with `O_EXCL`
+//! ([`roko_fs::atomic::atomic_write_bytes`]), so no file planted in the
+//! worktree, a symlink included, can redirect that write. The `bash` tool
+//! has no path confinement here; there is no OS sandbox (gap-8f8544).
 //!
-//! Provider key files ([`roko_core::child_env::is_key_file`], such as
-//! `.roko/.env`), and a roko config file such as `roko.toml` while it holds
-//! a secret ([`roko_core::child_env::is_config_with_secrets`]), are refused
-//! with [`ToolError::KeyFileBlocked`], inside the worktree too, by the path
-//! as given and with symlinks resolved, and the `bash` tool refuses a
-//! command that names one, or searches a tree or reads a list that holds
-//! one ([`refuse_key_file_in_command`]). The tools check this themselves,
-//! so the block holds whichever dispatcher runs them, with or without
-//! roko-agent's `SafetyLayer`.
+//! The `bash` tool also refuses a command that names a key file, or searches
+//! a tree or reads a list that holds one ([`refuse_key_file_in_command`]).
+//! The tools check all this themselves, so the block holds whichever
+//! dispatcher runs them, with or without roko-agent's `SafetyLayer`.
 
 mod reads;
 
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
+use roko_core::audit_home::is_vault_path;
 use roko_core::child_env::{KEY_FILE_NAMES, is_config_with_secrets, is_key_file};
 use roko_core::tool::ToolError;
 
-/// Resolve `rel` against `worktree` and ensure the result stays inside
-/// the worktree and is not a provider key file. Returns the absolute,
-/// normalized path on success.
+/// How many symlinks resolving one path may pass through before it is
+/// refused as a loop (Linux's own limit is 40).
+pub const MAX_SYMLINK_HOPS: usize = 40;
+
+/// A file tool's path argument, resolved as the OS opens it (see the module
+/// docs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPath {
+    /// The argument joined to the worktree, absolute, with `.` and `..`
+    /// folded lexically.
+    pub lexical: PathBuf,
+    /// [`Self::lexical`] with every symlink on it resolved, dangling ones
+    /// included: the file a tool reaches when it opens or creates the path.
+    pub physical: PathBuf,
+}
+
+impl ResolvedPath {
+    /// Refuse the path if, as spelled or as resolved, it is a provider key
+    /// file, a roko config file that holds a secret, or in the audit vault.
+    ///
+    /// # Errors
+    ///
+    /// [`ToolError::KeyFileBlocked`] naming the form that is a key file, or
+    /// [`ToolError::PermissionDenied`] for the audit vault.
+    pub fn refuse_secret(&self) -> Result<(), ToolError> {
+        for form in [&self.lexical, &self.physical] {
+            // The audit vault (S05 §4.4) holds hidden tests and audit keys.
+            if is_vault_path(form) {
+                return Err(vault_refused(&form.display().to_string()));
+            }
+            if is_key_file(form) || is_config_with_secrets(form) {
+                return Err(ToolError::KeyFileBlocked(form.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// The path relative to `worktree`, judged by where it resolves.
+    ///
+    /// # Errors
+    ///
+    /// [`ToolError::PathOutsideWorktree`] carrying the resolved path when it
+    /// is not under the resolved `worktree`.
+    pub fn within(&self, worktree: &Path) -> Result<PathBuf, ToolError> {
+        let lexical_root = normalize(&absolute(worktree));
+        let root = physical_path(&lexical_root).unwrap_or(lexical_root);
+        self.physical
+            .strip_prefix(&root)
+            .map(Path::to_path_buf)
+            .map_err(|_| ToolError::PathOutsideWorktree(self.physical.clone()))
+    }
+}
+
+/// Resolve `arg`, a file tool's path argument, against `worktree`.
+///
+/// Nothing is refused here but a symlink loop: whether the path may be used
+/// is [`ResolvedPath::refuse_secret`]'s and [`ResolvedPath::within`]'s
+/// question.
 ///
 /// # Errors
 ///
-/// Returns [`ToolError::KeyFileBlocked`] if the path is a provider key file
-/// (see [`refuse_key_file`]), and [`ToolError::PathOutsideWorktree`] if the
-/// resolved path escapes the supplied worktree.
-pub fn require_within_worktree(worktree: &Path, rel: &str) -> Result<PathBuf, ToolError> {
-    let candidate = Path::new(rel);
+/// [`ToolError::PermissionDenied`] when resolving passes through more than
+/// [`MAX_SYMLINK_HOPS`] symlinks.
+pub fn resolve_path(worktree: &Path, arg: impl AsRef<Path>) -> Result<ResolvedPath, ToolError> {
+    let candidate = arg.as_ref();
     let joined = if candidate.is_absolute() {
         candidate.to_path_buf()
     } else {
         worktree.join(candidate)
     };
-    let normalized = normalize(&joined);
-    refuse_key_file(&normalized)?;
-    let normalized_root = normalize(worktree);
-    if !normalized.starts_with(&normalized_root) {
-        return Err(ToolError::PathOutsideWorktree(normalized));
-    }
-    Ok(normalized)
+    let lexical = normalize(&absolute(&joined));
+    let physical = physical_path(&lexical)?;
+    Ok(ResolvedPath { lexical, physical })
 }
 
-/// Refuse `path` if it is a provider key file, or a roko config file that
-/// holds a secret ([`is_config_with_secrets`]), as given or with symlinks
-/// resolved: a symlink in the worktree can point at one.
+/// Resolve `rel` against `worktree` and refuse it unless it stays inside the
+/// worktree and is no secret ([`ResolvedPath`]). Returns the resolved path,
+/// which is the one to open.
 ///
 /// # Errors
 ///
-/// Returns [`ToolError::KeyFileBlocked`] naming the form that is refused.
+/// [`ToolError::KeyFileBlocked`] for a provider key file,
+/// [`ToolError::PermissionDenied`] for the audit vault or a symlink loop, and
+/// [`ToolError::PathOutsideWorktree`] when the resolved path escapes the
+/// worktree.
+pub fn require_within_worktree(worktree: &Path, rel: &str) -> Result<PathBuf, ToolError> {
+    let path = resolve_path(worktree, rel)?;
+    path.refuse_secret()?;
+    path.within(worktree)?;
+    Ok(path.physical)
+}
+
+/// Refuse `path` if it is a secret, as given or with symlinks resolved.
+///
+/// A secret is a provider key file, a roko config file that holds a secret
+/// ([`is_config_with_secrets`]), or a path in the audit vault; a symlink in
+/// the worktree can point at one.
+///
+/// # Errors
+///
+/// Returns [`ToolError::KeyFileBlocked`] naming the form that is refused,
+/// and [`ToolError::PermissionDenied`] for the audit vault or a symlink loop.
 pub fn refuse_key_file(path: &Path) -> Result<(), ToolError> {
-    // The audit vault (S05 §4.4) holds hidden tests and audit keys.
-    if roko_core::audit_home::is_vault_path(path) {
-        return Err(vault_refused(&path.display().to_string()));
-    }
-    if is_key_file(path) || is_config_with_secrets(path) {
-        return Err(ToolError::KeyFileBlocked(path.to_path_buf()));
-    }
-    let resolved = resolve_symlinks(path);
-    if is_key_file(&resolved) || is_config_with_secrets(&resolved) {
-        return Err(ToolError::KeyFileBlocked(resolved));
-    }
-    Ok(())
+    let lexical = normalize(&absolute(path));
+    let physical = physical_path(&lexical)?;
+    ResolvedPath { lexical, physical }.refuse_secret()
 }
 
 /// Refuse `command`, a shell command line that runs in `cwd`, if it names a
@@ -288,26 +366,91 @@ fn word_path(word: &str, cwd: &Path) -> Option<PathBuf> {
     }
 }
 
-/// `path` with symlinks resolved: its deepest existing ancestor
-/// canonicalized, and the components below it appended unchanged.
+/// `path` with symlinks resolved as far as it exists ([`physical_path`]), or
+/// as given when it holds a symlink loop, which no tool can open anyway.
 fn resolve_symlinks(path: &Path) -> PathBuf {
-    let mut missing = Vec::new();
-    let mut existing = path;
-    loop {
-        if let Ok(canonical) = existing.canonicalize() {
-            return missing
-                .iter()
-                .rev()
-                .fold(canonical, |resolved, name| resolved.join(name));
-        }
-        match (existing.parent(), existing.file_name()) {
-            (Some(parent), Some(name)) => {
-                missing.push(name);
-                existing = parent;
-            }
-            _ => return path.to_path_buf(),
+    physical_path(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// `path` made absolute against the process's working directory, as the OS
+/// resolves a relative path, without touching the filesystem.
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// One step of [`physical_path`]'s walk, owned so a symlink's target can be
+/// queued in front of the rest.
+enum Step {
+    Root(OsString),
+    Parent,
+    Name(OsString),
+}
+
+impl Step {
+    fn of(component: Component<'_>) -> Option<Self> {
+        match component {
+            Component::Prefix(prefix) => Some(Self::Root(prefix.as_os_str().to_owned())),
+            Component::RootDir => Some(Self::Root(std::path::MAIN_SEPARATOR_STR.into())),
+            Component::CurDir => None,
+            Component::ParentDir => Some(Self::Parent),
+            Component::Normal(name) => Some(Self::Name(name.to_owned())),
         }
     }
+}
+
+/// `path` with every symlink on it resolved, as the OS does on open, and
+/// without requiring the leaf to exist: each existing component that is a
+/// symlink, dangling or not, is replaced by its target (relative to the
+/// link's directory) and the walk goes on through the target, so the result
+/// holds no symlink where it exists. Components below the deepest existing
+/// one are appended as spelled.
+///
+/// [`std::fs::canonicalize`] cannot do this: it fails on a missing leaf and
+/// on a dangling link alike, and a caller that falls back to the parent
+/// re-attaches a dangling link's own name, which sits in the worktree, in
+/// place of its target, which may not.
+///
+/// # Errors
+///
+/// [`ToolError::PermissionDenied`] past [`MAX_SYMLINK_HOPS`] links, or when a
+/// link cannot be read.
+fn physical_path(path: &Path) -> Result<PathBuf, ToolError> {
+    // Steps still to walk, the next one last.
+    let mut pending: Vec<Step> = path.components().rev().filter_map(Step::of).collect();
+    let mut resolved = PathBuf::new();
+    let mut hops = 0usize;
+    while let Some(step) = pending.pop() {
+        match step {
+            Step::Root(root) => resolved = PathBuf::from(root),
+            Step::Parent => {
+                resolved.pop();
+            }
+            Step::Name(name) => {
+                resolved.push(&name);
+                let is_link = std::fs::symlink_metadata(&resolved)
+                    .is_ok_and(|meta| meta.file_type().is_symlink());
+                if !is_link {
+                    continue;
+                }
+                hops += 1;
+                if hops > MAX_SYMLINK_HOPS {
+                    return Err(ToolError::PermissionDenied(format!(
+                        "`{}` passes through more than {MAX_SYMLINK_HOPS} symlinks",
+                        path.display()
+                    )));
+                }
+                let target = std::fs::read_link(&resolved).map_err(|error| {
+                    ToolError::PermissionDenied(format!(
+                        "cannot read the symlink `{}`: {error}",
+                        resolved.display()
+                    ))
+                })?;
+                resolved.pop();
+                pending.extend(target.components().rev().filter_map(Step::of));
+            }
+        }
+    }
+    Ok(resolved)
 }
 
 /// Extract a required string field from a JSON arguments object.

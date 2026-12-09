@@ -91,10 +91,10 @@ pub struct McpToolDef {
 /// spec names (`readOnlyHint`/`openWorldHint`/`idempotentHint`) are accepted
 /// on inbound JSON so that servers which follow the newer spec (such as
 /// `roko-mcp-code`) are handled correctly; `destructiveHint` has only the
-/// spec name. Use [`McpToolAnnotations::is_read_only`],
-/// [`McpToolAnnotations::is_open_world`] and
-/// [`McpToolAnnotations::is_idempotent`] instead of reading the raw fields
-/// directly to get the merged value.
+/// spec name. Read them through [`McpToolAnnotations::effective`], never the
+/// raw fields: it merges the two spellings and gives a hint the server
+/// leaves out the MCP spec's default, the same for every reader (the
+/// sandbox's permission bits, the effects policy).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct McpToolAnnotations {
     /// Tool does not modify external state (legacy name).
@@ -126,24 +126,53 @@ pub struct McpToolAnnotations {
     pub title: Option<String>,
 }
 
+/// What an MCP tool's annotations say once a hint the server leaves out
+/// takes the MCP spec's default ([`McpToolAnnotations::effective`]).
+///
+/// The hints are the server's own claims (the spec calls them untrusted), so
+/// the defaults are the dangerous reading: a tool that says nothing may
+/// write, may destroy, may not be repeated safely, and reaches the open
+/// world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveHints {
+    /// The tool changes nothing (default `false`).
+    pub read_only: bool,
+    /// The tool may destroy or overwrite state, not only add to it (default:
+    /// unless read-only). An explicit `destructiveHint: true` holds even on a
+    /// read-only tool: conflicting claims take the dangerous one.
+    pub destructive: bool,
+    /// Repeating a call has no further effect (default `false`).
+    pub idempotent: bool,
+    /// The tool reaches beyond the local system, such as a network service
+    /// (default `true`).
+    pub open_world: bool,
+}
+
 impl McpToolAnnotations {
-    /// Returns `true` if either `readOnly` or `readOnlyHint` is set to `true`.
+    /// The hints of a tool whose annotations are `annotations` (`None` when
+    /// it has none), each spelling merged and the spec's defaults filled in.
+    ///
+    /// A hint is `true` when either of its names says so, `false` when the
+    /// names given all say `false`, and the default when none is given.
     #[must_use]
-    pub fn is_read_only(&self) -> bool {
-        self.read_only.unwrap_or(false) || self.read_only_hint.unwrap_or(false)
-    }
-
-    /// Returns `true` if either `openWorld` or `openWorldHint` is set to `true`.
-    #[must_use]
-    pub fn is_open_world(&self) -> bool {
-        self.open_world.unwrap_or(false) || self.open_world_hint.unwrap_or(false)
-    }
-
-    /// Returns `true` if either `idempotent` or `idempotentHint` is set to
-    /// `true`.
-    #[must_use]
-    pub fn is_idempotent(&self) -> bool {
-        self.idempotent.unwrap_or(false) || self.idempotent_hint.unwrap_or(false)
+    pub fn effective(annotations: Option<&Self>) -> EffectiveHints {
+        let hint = |said: [Option<bool>; 2], default: bool| {
+            if said.contains(&Some(true)) {
+                true
+            } else if said.contains(&Some(false)) {
+                false
+            } else {
+                default
+            }
+        };
+        let get = |field: fn(&Self) -> Option<bool>| annotations.and_then(field);
+        let read_only = hint([get(|a| a.read_only), get(|a| a.read_only_hint)], false);
+        EffectiveHints {
+            read_only,
+            destructive: hint([get(|a| a.destructive_hint), None], !read_only),
+            idempotent: hint([get(|a| a.idempotent), get(|a| a.idempotent_hint)], false),
+            open_world: hint([get(|a| a.open_world), get(|a| a.open_world_hint)], true),
+        }
     }
 }
 

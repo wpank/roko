@@ -8,19 +8,24 @@ use roko_core::tool::{
     ToolCategory, ToolConcurrency, ToolDef, ToolPermission, ToolSchema, ToolSource,
 };
 
-use super::client::McpToolDef;
+use super::client::{McpToolAnnotations, McpToolDef};
 
 /// Convert an MCP tool definition into a Roko [`ToolDef`].
 ///
 /// The tool name is prefixed with `{server_prefix}.` to avoid collisions
 /// when multiple MCP servers expose identically-named tools.
 ///
-/// MCP tools are categorised as [`ToolCategory::Mcp`] and granted
-/// write permissions by default. A `readOnly: true` MCP annotation maps
-/// the tool back down to read-only access. The annotations are kept in
-/// `metadata` (`mcp_annotations`), where
-/// [`is_outbound_effect`](crate::safety::effects::is_outbound_effect) reads
-/// whether a call acts on the outside world (9130).
+/// MCP tools are categorised as [`ToolCategory::Mcp`]. Their permission
+/// bits come from the server's annotations read through
+/// [`McpToolAnnotations::effective`], the MCP spec's defaults filling what a
+/// server leaves out: `write` unless read-only, `network` unless the tool
+/// says it is closed-world, so the sandbox (`Isolate` has no network) and
+/// the effects policy (which reads the same annotations, kept in `metadata`
+/// as `mcp_annotations`, through the same function) never disagree about a
+/// tool. `exec` and `git` stay off: an MCP tool runs in its server's
+/// process, not in the agent's shell.
+///
+/// [`McpToolAnnotations::effective`]: super::client::McpToolAnnotations::effective
 #[must_use]
 pub fn mcp_to_tool_def(mcp_tool: &McpToolDef, server_prefix: &str) -> ToolDef {
     let prefixed_name = format!("{server_prefix}.{}", mcp_tool.name);
@@ -38,11 +43,7 @@ pub fn mcp_to_tool_def(mcp_tool: &McpToolDef, server_prefix: &str) -> ToolDef {
         });
 
     let annotations = mcp_tool.annotations.as_ref();
-    // Accept both legacy (readOnly/openWorld) and MCP-2025 spec names
-    // (readOnlyHint/openWorldHint) via the helper methods on McpToolAnnotations.
-    let read_only = annotations.map_or(false, |a| a.is_read_only());
-    let open_world = annotations.map_or(false, |a| a.is_open_world());
-    let idempotent = annotations.is_some_and(|a| a.is_idempotent());
+    let hints = McpToolAnnotations::effective(annotations);
 
     ToolDef {
         name: prefixed_name,
@@ -51,14 +52,14 @@ pub fn mcp_to_tool_def(mcp_tool: &McpToolDef, server_prefix: &str) -> ToolDef {
         category: ToolCategory::Mcp,
         permission: ToolPermission {
             read: true,
-            write: !read_only,
+            write: !hints.read_only,
             exec: false,
             git: false,
-            network: open_world,
+            network: hints.open_world,
         },
         timeout_ms: 60_000,
         concurrency: ToolConcurrency::Parallel,
-        idempotent,
+        idempotent: hints.idempotent,
         source: ToolSource::Mcp {
             server: server_prefix.to_string(),
         },
@@ -154,7 +155,8 @@ mod tests {
         assert!(!def.idempotent);
         assert!(def.permission.read);
         assert!(def.permission.write);
-        assert!(!def.permission.network);
+        // No annotations: the MCP spec's default is open world.
+        assert!(def.permission.network);
         assert_eq!(
             def.source,
             ToolSource::Mcp {

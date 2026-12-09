@@ -2,14 +2,16 @@
 id = "bug-cdf0a9"
 kind = "bug"
 title = "The Anthropic API tool-loop backend retried a streamed 429 that said the credit was spent as a transient rate limit, and flattened every other refused call into an untyped network string, so a too-long prompt was never a context overflow and a 5xx never a server error"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p1"
 goal = "core"
 size = "S"
 subsystem = ["roko-agent/provider"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "fda785c4a"
 source = "audit agent-providers PROV-02 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RB1 (providers)"
 anchors = ["crates/roko-agent/src/provider/anthropic_api/tool_loop.rs::AnthropicMessagesBackend", "crates/roko-agent/src/provider/error_classify.rs::classify_http_failure", "crates/roko-agent/src/openai_compat_backend.rs::classify_http_error"]
@@ -18,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn a_streamed_call_s_error_answer_is_classified_by_its_status_and_words' crates/roko-agent/src/provider/anthropic_api/tool_loop.rs && grep -qw 'fn an_answered_call_s_error_answer_is_classified_by_its_status_and_words' crates/roko-agent/src/provider/anthropic_api/tool_loop.rs && cargo test -p roko-agent --lib provider::anthropic_api::tool_loop::tests::a_streamed_call_s_error_answer && cargo test -p roko-agent --lib provider::anthropic_api::tool_loop::tests::an_answered_call_s_error_answer"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:12:10Z"
+commit = "fda785c4a"
+forced = false
+evidence = "fda785c4a on work/refactor-providers. error_classify::classify_http_failure is the one rule for an HTTP error answer (429/529 via classify_rate_limited, 5xx ServerError, 401 AuthFailure, other 4xx via classify_http_refusal); the OpenAI-compatible backend wraps it and AnthropicMessagesBackend::classify_failure applies it on send_turn and stream_turn; is_context_overflow_text recognises Anthropic prompt is too long. Red first: a_streamed_call_s_error_answer_is_classified_by_its_status_and_words and an_answered_call_s_error_answer_is_classified_by_its_status_and_words failed before (streamed 429 with a credit-balance body was RateLimit; answered 400 prompt too long was a Network string) and pass after; cargo test -p roko-agent passes (lib 2450 and every integration target); clippy -p roko-agent clean."
 +++
 
 ## Problem

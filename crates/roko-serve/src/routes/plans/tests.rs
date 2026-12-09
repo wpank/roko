@@ -2241,10 +2241,12 @@ async fn second_plan_run_is_queued_not_refused() {
     assert_eq!(status["position"], 1, "{status}");
     assert_eq!(status["finished"], false, "{status}");
 
-    let Json(cancelled) = cancel_plan(State(Arc::clone(&state)), Path(third.run_id.clone()))
+    let cancelled = crate::routes::cancel::cancel_run(&state, &third.run_id)
         .await
         .expect("cancel the queued run");
     assert_eq!(cancelled["cancelled"], true, "{cancelled}");
+    assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
+    assert_eq!(cancelled["run_id"], third.run_id.as_str(), "{cancelled}");
     let status = ended_plan_status(&state, &third.run_id).await;
     assert_eq!(status["status"], "cancelled", "{status}");
 

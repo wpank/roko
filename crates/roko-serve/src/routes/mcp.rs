@@ -19,7 +19,8 @@
 //!   links }` for `run_status` to follow, need the `write` scope, and are
 //!   annotated so the host asks its user first; the paid ones say so in their
 //!   description and in `_meta` (`roko/paid`). No tool picks a model: routing
-//!   stays with the ladder.
+//!   stays with the ladder. `run_cancel` is the cancel `POST /api/run/{id}/cancel`
+//!   and `POST /api/plans/{id}/cancel` run (`routes::cancel`), with their answer.
 //!
 //! - `confirm_pending { run_id }` lists the outcomes a run's tasks wait for
 //!   their person to confirm (a `confirm` rung, 9137), and `confirm_answer {
@@ -601,7 +602,7 @@ async fn call_tool(
         }
         "run_cancel" => {
             let run_id = required_str(&arguments, name, "run_id")?;
-            cancel_run(state, run_id).await
+            super::cancel::cancel_run(state, run_id).await
         }
         "confirm_pending" => {
             let run_id = required_str(&arguments, name, "run_id")?;
@@ -1129,35 +1130,6 @@ async fn generate_plan(
     });
     cap.answer(&mut answer);
     answer
-}
-
-/// The `run_cancel` tool: stop run `run_id`, a gated prompt run or a live or
-/// queued plan run, as `POST /api/plans/{id}/cancel` stops a plan run. A run
-/// whose roko process stopped while it ran is over already: the answer says
-/// `interrupted` and why (bug-dceafd).
-///
-/// The run id `plan_generate` answers is a plan write's, which this stops
-/// first (bug-36ce72); its answer adds the plan's id and what the write
-/// spent (`plan_id`, `cost_usd`).
-async fn cancel_run(state: &Arc<AppState>, run_id: &str) -> Result<Value, ApiError> {
-    if let Some(cancelled) = super::plans::cancel_plan_write(state, run_id).await {
-        return cancelled;
-    }
-    let mut answer = json!({ "run_id": run_id, "state": RunState::Cancelled.as_str() });
-    match super::run::cancel_background_run(state, run_id).await {
-        Some(stopped) => stopped.map_err(ApiError::conflict)?,
-        // A prompt run still waiting in the run queue (gap-9a8d66).
-        None if super::run::cancel_queued_prompt_run(state, run_id).await => {}
-        None => {
-            let cancelled = super::plans::cancel_plan_run(state, run_id).await?;
-            for field in ["state", "reason"] {
-                if let Some(value) = cancelled.get(field) {
-                    answer[field] = value.clone();
-                }
-            }
-        }
-    }
-    Ok(answer)
 }
 
 /// A tool's result: its JSON as text, as every MCP client reads it, and as

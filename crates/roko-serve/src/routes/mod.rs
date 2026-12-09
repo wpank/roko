@@ -11,6 +11,7 @@ mod aggregator;
 pub(crate) mod arenas;
 pub(crate) mod auth;
 mod bench;
+mod cancel;
 #[cfg(feature = "alloy-backend")]
 mod chain;
 #[cfg(any(

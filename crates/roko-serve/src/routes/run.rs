@@ -26,6 +26,7 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/run", post(start_run))
         .route("/run/{id}/status", get(run_status))
+        .route("/run/{id}/cancel", post(super::cancel::cancel_route))
         .route("/surface-events", post(handle_surface_event))
 }
 
@@ -270,8 +271,8 @@ pub(crate) fn launch_queued_prompt_run(
     let _ = start.send(());
 }
 
-/// Take the queued prompt run `run_id` out of the run queue (`run_cancel`,
-/// gap-9a8d66). Its handle records it as cancelled, so its status answers;
+/// Take the queued prompt run `run_id` out of the run queue (the one cancel,
+/// `super::cancel`; gap-9a8d66). Its handle records it as cancelled, so its status answers;
 /// the run never started, so the handle's task only stands in, and its index
 /// gets the row that says how it ended, so its summary answers once the handle
 /// is gone. `false` when no queued prompt run has that id.
@@ -358,8 +359,8 @@ fn record_unstarted_run(state: &AppState, run_id: &str, outcome: RunState, error
 }
 
 /// Stop background run `run_id` when it is a gated prompt run still going
-/// (`run_cancel`, 9115). `None` when no background run has that id;
-/// otherwise whether it was stopped, or why not.
+/// (the one cancel, `super::cancel`; 9115). `None` when no background run has
+/// that id; otherwise whether it was stopped, or why not.
 pub(crate) async fn cancel_background_run(
     state: &AppState,
     run_id: &str,
@@ -1409,5 +1410,111 @@ mod tests {
         let agent = snapshot.agents.get("helper").expect("the run's agent");
         assert!(!agent.active, "the agent completes with the run");
         assert_eq!(agent.elapsed_ms, 10_000);
+    }
+
+    /// A runtime whose prompt runs go on until their cancel token fires and then end cancelled,
+    /// as a Graph run does when it is stopped.
+    struct UntilCancelled;
+
+    #[async_trait::async_trait]
+    impl crate::runtime::CliRuntime for UntilCancelled {
+        async fn run_once(
+            &self,
+            _workdir: &std::path::Path,
+            _prompt: &str,
+        ) -> anyhow::Result<RunResult> {
+            anyhow::bail!("UntilCancelled runs gated prompts only")
+        }
+
+        async fn run_prompt_plan(
+            &self,
+            _workdir: &std::path::Path,
+            _prompt: &str,
+            options: PromptPlanOptions,
+        ) -> anyhow::Result<crate::runtime::PromptPlanResult> {
+            if let Some(cancel) = &options.cancel {
+                cancel.cancelled().await;
+            }
+            Ok(crate::runtime::PromptPlanResult {
+                run_id: options.run_id.clone().unwrap_or_default(),
+                verdict: RunState::Cancelled,
+                success: false,
+                output_text: None,
+                cost_usd: None,
+            })
+        }
+
+        fn session_status(&self, workdir: PathBuf) -> crate::runtime::SessionStatusInfo {
+            crate::runtime::SessionStatusInfo {
+                session_id: None,
+                workdir,
+                daemon_running: false,
+                signal_count: None,
+                episode_count: None,
+                last_episode_passed: None,
+            }
+        }
+
+        fn dashboard_scaffold(&self, _workdir: &std::path::Path) -> crate::runtime::DashboardInfo {
+            crate::runtime::DashboardInfo {
+                rendered: String::new(),
+            }
+        }
+    }
+
+    /// `POST uri` through the whole router, auth off: its status and JSON body.
+    async fn post_route(state: &Arc<AppState>, uri: &str) -> (axum::http::StatusCode, Value) {
+        use tower::ServiceExt as _;
+
+        let app = crate::routes::build_router(
+            Arc::clone(state),
+            &[],
+            roko_core::config::ServeAuthConfig {
+                enabled: false,
+                ..Default::default()
+            },
+        );
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let response = app.oneshot(request).await.expect("response");
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    /// SERVE-13: a prompt run `POST /api/run` started stops over REST as it does over MCP's
+    /// `run_cancel`, with the same answer: through `POST /api/run/{id}/cancel`, and through
+    /// `POST /api/plans/{id}/cancel`, which takes any run's id. The run ends cancelled.
+    #[tokio::test]
+    async fn a_prompt_run_stops_over_rest() {
+        let (_dir, state) = state_over(Arc::new(UntilCancelled));
+        for route in ["run", "plans"] {
+            let started = start_gated_run(
+                &state,
+                "add a --json flag".into(),
+                None,
+                PromptPlanOptions::default(),
+            )
+            .await
+            .expect("start the run");
+            assert_eq!(started.queued, None, "{route}");
+            let run_id = started.run_id;
+
+            let (status, body) = post_route(&state, &format!("/api/{route}/{run_id}/cancel")).await;
+            assert_eq!(status, axum::http::StatusCode::OK, "{route}: {body}");
+            assert_eq!(body["cancelled"], true, "{route}: {body}");
+            assert_eq!(body["state"], "cancelled", "{route}: {body}");
+            assert_eq!(body["run_id"], run_id.as_str(), "{route}: {body}");
+
+            let ended = ended_run_status(&state, &run_id).await;
+            assert_eq!(ended["status"], "cancelled", "{route}: {ended}");
+            let (status, body) = post_route(&state, &format!("/api/{route}/{run_id}/cancel")).await;
+            assert_eq!(status, axum::http::StatusCode::CONFLICT, "{route}: {body}");
+        }
     }
 }

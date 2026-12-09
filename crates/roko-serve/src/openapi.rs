@@ -99,6 +99,7 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         update_plan_source,
         start_run,
         run_status,
+        cancel_run,
         run_observability_detail,
         run_observability_summary,
         run_observability_diff,
@@ -704,6 +705,8 @@ doc_put_value!(update_plan_source, "/plans/{id}/source", "plans");
 
 doc_post_value!(start_run, "/run", "run");
 doc_get_param!(run_status, "/run/{id}/status", "run", "id");
+// One cancel answers this route, `/plans/{id}/cancel` and MCP `run_cancel` (routes::cancel).
+doc_post_value!(cancel_run, "/run/{id}/cancel", "run");
 doc_get_param!(
     run_observability_detail,
     "/runs/{run_id}",

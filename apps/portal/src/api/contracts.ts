@@ -1,8 +1,13 @@
 /**
  * Roko Portal — Wire Contracts
  *
- * TypeScript types that exactly mirror what roko-serve sends over the wire.
- * Field names are snake_case, matching serde's default serialisation.
+ * The subset of roko-serve's wire shapes that the portal reads, copied by hand
+ * from the Rust types below. Field names are snake_case, matching serde's
+ * default serialisation. A field or event that is not typed here may still be
+ * sent: the event fold (lib/runState.ts) ignores event types it does not know,
+ * and `WireDashboardEvent` types only the events the portal folds. The golden
+ * replies in src/test/wire/ (src/test/wire.test.ts) are one run as roko serve
+ * sends it, read through these types.
  *
  * Rust authority:
  *   crates/roko-core/src/dashboard_snapshot.rs   — DashboardEvent, DashboardSnapshot, *State, *Stats
@@ -163,7 +168,6 @@ export type WireDashboardEvent =
       steps?: number;
       elapsed_ms?: number;
     }
-  | { type: 'critical_path_eta_updated'; plan_id: string; eta_minutes: number | null }
   | {
       /** A model call of a try returned (CallCost in roko-core, gap-5c3347): the try's priced calls so far. */
       type: 'call_cost';
@@ -237,6 +241,21 @@ export interface WirePlanDisplayState {
   finished_at_ms?: number | null;
   /** What the run has cost so far, in USD. */
   cost_usd?: number;
+  /**
+   * The plan's own check on the run: the latest result of each step that has ended, in step order. A failed step
+   * ends the check, so no step after it reports. Absent until a step ends, and on older servers.
+   */
+  plan_checks?: WirePlanCheckResult[];
+}
+
+/** How one step of a plan's own check ended (PlanCheckResult in Rust). */
+export interface WirePlanCheckResult {
+  /** The step, from 1. */
+  step: number;
+  /** How many steps the check has. */
+  steps: number;
+  name: string;
+  passed: boolean;
 }
 
 /** Live state of one task (TaskState in Rust). */
@@ -352,8 +371,6 @@ export interface WireDashboardSnapshot {
   run_duration_ms?: number;
   /** Terminal outcome string for the last runner invocation. */
   run_outcome?: string;
-  /** Remaining ETA minutes from the critical-path computation. */
-  critical_path_eta_minutes?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -610,15 +627,6 @@ export interface WireValidation {
 /** Response body (200) from saving a plan source. */
 export interface WireSourceSaved {
   saved: boolean;
-  errors: string[];
-  warnings: string[];
-  diagnostics: WireDiagnostic[];
-}
-
-/** Response body (422) when a saved plan fails validation. */
-export interface WireInvalidPlan {
-  code: string;
-  message: string;
   errors: string[];
   warnings: string[];
   diagnostics: WireDiagnostic[];

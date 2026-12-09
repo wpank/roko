@@ -77,7 +77,7 @@ export const useDashboardStore = create<DashboardStore>((set, get) => ({
 
   setSession: (r) => set({ session: r }),
 
-  replaceFromSnapshot: (s) => set({ run: fromSnapshot(s, Date.now()) }),
+  replaceFromSnapshot: (s) => set({ run: fromSnapshot(s) }),
 
   applyEvent: (e) => set({ run: foldEvent(get().run, e, e.ts_millis ?? Date.now()) }),
 

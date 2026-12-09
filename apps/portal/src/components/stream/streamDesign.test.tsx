@@ -142,4 +142,9 @@ describe('the transcript (§5)', () => {
     pane('T01');
     expect(textOf(document.querySelector('[data-region="transcript"]'))).toBe('No transcript was kept for this task.');
   });
+
+  it('counts how long the agent has worked in roko’s duration words (§6), as every other time reads', () => {
+    render(<Transcript transcript={undefined} working={{ sinceMs: Date.now() - 134_000 }} />);
+    expect(textOf(document.querySelector('.transcript-working'))).toBe('agent working · 2m 14s');
+  });
 });

@@ -56,7 +56,7 @@ function rowFor(live: Partial<PlanRun> | null, disk: Partial<WirePlanSummary> = 
     ? {
         hello: {
           planId: 'hello', title: null, phase: 'running', tasksTotal: 10, tasksDone: 0, tasksFailed: 0, tasksAccepted: 0,
-          startedAtMs: 1_000, finishedAtMs: null, etaMinutes: null, costUsd: 0, ...live,
+          startedAtMs: 1_000, finishedAtMs: null, costUsd: 0, ...live,
         },
       }
     : {};

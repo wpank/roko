@@ -8,10 +8,10 @@
  * Phase 7's shape: steps that share a phase word are matched by their place, not counted twice.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, waitFor } from '@testing-library/react';
-import type { WireDashboardEvent, WirePlanTasks } from '@/api/contracts';
+import { act, cleanup, waitFor } from '@testing-library/react';
+import type { WireDashboardEvent, WireDashboardSnapshot, WirePlanTasks } from '@/api/contracts';
 import { queryKeys } from '@/api/queries';
-import { initialRunState } from '@/lib/runState';
+import { fromSnapshot, initialRunState } from '@/lib/runState';
 import { setStore, stubFetch } from '@/test/dom';
 import { planSummary, planTasks, renderPlanPage } from '@/test/plan';
 
@@ -89,6 +89,101 @@ describe('CHECKS', () => {
     stubFetch([{ path: '/api/plans/p7-ship', body: detail(Date.now() - 400_000) }]);
     renderPlanPage(PLAN, TASKS, PASSED, seed);
     expect(label('checks')).toBe('checks: 8 of 8 checks passed');
+  });
+});
+
+/** The same plan with three checks of its own, which roko runs in order once both tasks passed. */
+const TASKS3: WirePlanTasks = {
+  ...TASKS,
+  plan_checks: [
+    { phase: 'plan', command: 'cargo build' },
+    { phase: 'plan', command: 'cargo test' },
+    { phase: 'plan', command: 'tools/check.sh --plugin' },
+  ],
+};
+const seed3 = { seed: [[queryKeys.planTasks('p7-ship'), TASKS3] as const] };
+const planStep = (step: number, passed: boolean): WireDashboardEvent => ({
+  type: 'plan_check_finished',
+  plan_id: 'p7-ship',
+  passed,
+  name: `step ${step}`,
+  step,
+  steps: 3,
+});
+const TASKS_PASSED: WireDashboardEvent[] = [
+  ...T1_PASSED,
+  gate('T2', 0), gate('T2', 1), gate('T2', 2),
+  { type: 'task_completed', plan_id: 'p7-ship', task_id: 'T2', outcome: 'passed' },
+];
+/** The last `n` pips of CHECKS: `pass`, `fail`, `live`, or `waiting` for a hollow one. */
+const lastPips = (n: number) =>
+  [...document.querySelectorAll('[data-reading="checks"] .rk-pips i')]
+    .slice(-n)
+    .map((pip) => pip.getAttribute('data-state') ?? 'waiting');
+
+describe('CHECKS counts the plan’s own checks one step at a time', () => {
+  it('counts a passed first step as one check, while the other two wait', () => {
+    stubFetch([{ path: '/api/plans/p7-ship', body: detail(Date.now() - 60_000) }]);
+    renderPlanPage(PLAN, TASKS3, [...TASKS_PASSED, planStep(1, true)], seed3);
+    expect(label('checks')).toBe('checks: 8 of 10 checks passed');
+    expect(lastPips(3)).toEqual(['pass', 'waiting', 'waiting']);
+  });
+
+  it('keeps the passed step when the next one fails, and the step after it never runs', () => {
+    stubFetch([{ path: '/api/plans/p7-ship', body: detail(Date.now() - 400_000) }]);
+    renderPlanPage(
+      PLAN,
+      TASKS3,
+      [
+        ...TASKS_PASSED,
+        planStep(1, true),
+        planStep(2, false),
+        { type: 'plan_completed', plan_id: 'p7-ship', success: false },
+        { type: 'run_completed', outcome: 'failed', duration_ms: 379_014 },
+      ],
+      seed3,
+    );
+    expect(label('checks')).toBe('checks: 8 of 10 checks passed');
+    expect(lastPips(3)).toEqual(['pass', 'fail', 'waiting']);
+  });
+
+  it('comes back after a reload, from the plan’s check results in the snapshot', () => {
+    stubFetch([{ path: '/api/plans/p7-ship', body: detail(Date.now() - 400_000) }]);
+    const snapshot: WireDashboardSnapshot = {
+      plans: {
+        'p7-ship': {
+          plan_id: 'p7-ship',
+          phase: 'completed',
+          active: false,
+          tasks_total: 2,
+          tasks_done: 2,
+          tasks_failed: 0,
+          tasks_passed: 2,
+          started_at_ms: 10_000,
+          finished_at_ms: 389_014,
+          cost_usd: 0.4,
+          plan_checks: [
+            { step: 1, steps: 3, name: 'cargo build', passed: true },
+            { step: 2, steps: 3, name: 'cargo test', passed: true },
+            { step: 3, steps: 3, name: 'check.sh', passed: true },
+          ],
+        },
+      },
+      tasks: {
+        'p7-ship/T1': { task_id: 'T1', plan_id: 'p7-ship', phase: 'done', outcome: 'passed' },
+        'p7-ship/T2': { task_id: 'T2', plan_id: 'p7-ship', phase: 'done', outcome: 'passed' },
+      },
+      agents: {},
+      gates: [],
+      errors: [],
+      stats: { cost_usd_total: 0.4, total_input_tokens: 0, total_output_tokens: 0 },
+      run_duration_ms: 379_014,
+      run_outcome: 'succeeded',
+    };
+    renderPlanPage(PLAN, TASKS3, [], seed3);
+    // A reload: the page's state is rebuilt from GET /api/statehub/snapshot, with none of the run's events.
+    act(() => setStore(fromSnapshot(snapshot)));
+    expect(label('checks')).toBe('checks: 10 of 10 checks passed');
   });
 });
 

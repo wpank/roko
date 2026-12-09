@@ -25,7 +25,6 @@ import type { Frame, TranscriptEntry, AttemptDivider, ToolStep, UnscreenedEntry 
 
 export const MAX_TRANSCRIPT_ENTRIES = 2000;
 export const MAX_ERRORS = 50;
-export const MAX_USAGE_SAMPLES = 600;
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -114,14 +113,26 @@ export interface PlanRun {
   tasksUnverified?: number;
   startedAtMs: number | null;
   finishedAtMs: number | null;
-  etaMinutes: number | null;
   costUsd: number;
   /** Incremented each time a finished plan starts a new run. Absent/0 means generation 0. */
   generation?: number;
-  /** The plan's own check on its delivered work, once it ran. */
-  planCheck?: { passed: boolean; name: string | null } | null;
+  /**
+   * The plan's own check on this run: the latest result of each step that has ended, in step order. CHECKS counts
+   * each step once from these; a failed step ends the check, so the steps after it never report.
+   */
+  planChecks?: PlanCheckRun[];
   /** What earlier processes of a resumed run spent, which its SPENT counts with this process's (gap-c1726f). */
   carriedUsd?: number;
+}
+
+/** How one step of a plan's own check ended (`plan_check_finished`, or the snapshot's `plan_checks`). */
+export interface PlanCheckRun {
+  /** The step, from 1. */
+  step: number;
+  /** How many steps the check has. */
+  steps: number;
+  name: string | null;
+  passed: boolean;
 }
 
 export interface AgentRun {
@@ -145,8 +156,6 @@ export interface Transcript {
 }
 
 export interface PlanSetMember {
-  position: number;
-  wave: number;
   dependsOn: string[];
   conflictsWith: string[];
 }
@@ -159,9 +168,6 @@ export interface RunState {
   transcripts: Record<string, Transcript>;
   errors: { message: string; atMs: number }[];
   run: { startedAtMs: number | null; durationMs: number | null; outcome: string | null };
-  /** Everything the server has recorded since it started; see `runCostUsd` for a run's cost. */
-  totals: { costUsd: number; inputTokens: number; outputTokens: number };
-  usage: { atMs: number; tokens: number }[];
   /**
    * What a resume carried, by plan, waiting for the plan's start: roko says it just before `plan_started`, which
    * begins the plan's run afresh (gap-c1726f).
@@ -415,10 +421,9 @@ function beginNewRun(
     tasksUnverified: 0,
     startedAtMs,
     finishedAtMs: null,
-    etaMinutes: null,
     costUsd: 0,
     generation,
-    planCheck: null,
+    planChecks: [],
   };
 
   const planTaskKeys = Object.keys(allTasks).filter((k) => allTasks[k]!.planId === planId);
@@ -479,8 +484,6 @@ export function initialRunState(): RunState {
     transcripts: {},
     errors: [],
     run: { startedAtMs: null, durationMs: null, outcome: null },
-    totals: { costUsd: 0, inputTokens: 0, outputTokens: 0 },
-    usage: [],
   };
 }
 
@@ -521,8 +524,6 @@ export function applyEvent(
       for (let i = 0; i < event.plans.length; i++) {
         const entry = event.plans[i]!;
         members[entry.plan_id] = {
-          position: i,
-          wave: entry.wave ?? 0,
           dependsOn: entry.depends_on ?? [],
           conflictsWith: entry.conflicts_with ?? [],
         };
@@ -566,7 +567,6 @@ export function applyEvent(
             tasksAccepted: 0,
             startedAtMs: null,
             finishedAtMs: null,
-            etaMinutes: null,
             costUsd: 0,
           };
         }
@@ -607,7 +607,7 @@ export function applyEvent(
       } else {
         const tasksTotal = Math.max(existing?.tasksTotal ?? 0, event.tasks_total ?? 0);
         plan = existing
-          ? { ...existing, phase: 'running', tasksTotal, startedAtMs: nowMs, planCheck: null }
+          ? { ...existing, phase: 'running', tasksTotal, startedAtMs: nowMs, planChecks: [] }
           : {
               planId: event.plan_id,
               title: null,
@@ -618,7 +618,6 @@ export function applyEvent(
               tasksAccepted: 0,
               startedAtMs: nowMs,
               finishedAtMs: null,
-              etaMinutes: null,
               costUsd: 0,
             };
       }
@@ -1290,10 +1289,16 @@ export function applyEvent(
 
     // ── plan_check_finished ────────────────────────────────────────────────────
     case 'plan_check_finished': {
+      // Each step keeps its own latest result, however late it reports: the delivery's regression check runs after
+      // the plan's own end. A server that names no step ran a one-step check.
       const plan = state.plans[event.plan_id];
       if (!plan) return state;
-      const planCheck = { passed: event.passed, name: event.name ?? null };
-      return { ...state, plans: { ...state.plans, [event.plan_id]: { ...plan, planCheck } } };
+      const step = event.step ?? 1;
+      const result: PlanCheckRun = { step, steps: event.steps ?? step, name: event.name ?? null, passed: event.passed };
+      const planChecks = [...(plan.planChecks ?? []).filter((c) => c.step !== step), result].sort(
+        (a, b) => a.step - b.step,
+      );
+      return { ...state, plans: { ...state.plans, [event.plan_id]: { ...plan, planChecks } } };
     }
 
     // ── call_cost ──────────────────────────────────────────────────────────────
@@ -1315,7 +1320,6 @@ export function applyEvent(
         return state;
       }
 
-      const isTokens = metric === 'input_tokens' || metric === 'output_tokens';
       const isCost = metric === 'cost_usd';
 
       // ── task
@@ -1370,46 +1374,7 @@ export function applyEvent(
         };
       }
 
-      // ── totals
-      const newTotals = {
-        costUsd: isCost ? state.totals.costUsd + value : state.totals.costUsd,
-        inputTokens:
-          metric === 'input_tokens' ? state.totals.inputTokens + value : state.totals.inputTokens,
-        outputTokens:
-          metric === 'output_tokens'
-            ? state.totals.outputTokens + value
-            : state.totals.outputTokens,
-      };
-
-      // ── usage ring (token metrics only)
-      let newUsage = state.usage;
-      if (isTokens) {
-        const entry = { atMs: nowMs, tokens: value };
-        const next = [...state.usage, entry];
-        newUsage = next.length > MAX_USAGE_SAMPLES ? next.slice(-MAX_USAGE_SAMPLES) : next;
-      }
-
-      return {
-        ...state,
-        tasks: newTasks,
-        agents: newAgents,
-        plans: newPlans,
-        totals: newTotals,
-        usage: newUsage,
-      };
-    }
-
-    // ── critical_path_eta_updated ──────────────────────────────────────────────
-    case 'critical_path_eta_updated': {
-      const plan = state.plans[event.plan_id];
-      if (!plan) return state;
-      return {
-        ...state,
-        plans: {
-          ...state.plans,
-          [event.plan_id]: { ...plan, etaMinutes: event.eta_minutes },
-        },
-      };
+      return { ...state, tasks: newTasks, agents: newAgents, plans: newPlans };
     }
 
     // ── error ──────────────────────────────────────────────────────────────────
@@ -1437,10 +1402,8 @@ export function applyEvent(
  * Map a materialized `WireDashboardSnapshot` to a `RunState`.
  *
  * Mirrors the projection done by the Rust DashboardSnapshot fields.
- * `usage` starts empty — the burn-rate ring is only built from live events.
  */
-export function fromSnapshot(snapshot: WireDashboardSnapshot, nowMs: number): RunState {
-  void nowMs; // only used by callers who may pass it for consistency; unused here
+export function fromSnapshot(snapshot: WireDashboardSnapshot): RunState {
 
   // ── Map plan phase ────────────────────────────────────────────────────────
   function mapPlanPhase(phase: string, active: boolean): PlanPhase {
@@ -1475,8 +1438,13 @@ export function fromSnapshot(snapshot: WireDashboardSnapshot, nowMs: number): Ru
       tasksUnverified: p.tasks_unverified ?? 0,
       startedAtMs: p.started_at_ms ?? null,
       finishedAtMs: p.finished_at_ms ?? null,
-      etaMinutes: null,
       costUsd: p.cost_usd ?? 0,
+      planChecks: (p.plan_checks ?? []).map((c) => ({
+        step: c.step,
+        steps: c.steps,
+        name: c.name || null,
+        passed: c.passed,
+      })),
     };
   }
 
@@ -1489,8 +1457,6 @@ export function fromSnapshot(snapshot: WireDashboardSnapshot, nowMs: number): Ru
         for (let i = 0; i < setEntries.length; i++) {
           const entry = setEntries[i]!;
           members[entry.plan_id] = {
-            position: i,
-            wave: entry.wave ?? 0,
             dependsOn: entry.depends_on ?? [],
             conflictsWith: entry.conflicts_with ?? [],
           };
@@ -1691,28 +1657,12 @@ export function fromSnapshot(snapshot: WireDashboardSnapshot, nowMs: number): Ru
   // ── Errors ────────────────────────────────────────────────────────────────
   const errors = snapshot.errors.map((e) => ({ message: e.message, atMs: e.ts_millis }));
 
-  // ── Totals ────────────────────────────────────────────────────────────────
-  const totals = {
-    costUsd: snapshot.stats.cost_usd_total,
-    inputTokens: snapshot.stats.total_input_tokens,
-    outputTokens: snapshot.stats.total_output_tokens,
-  };
-
   // ── Run ───────────────────────────────────────────────────────────────────
   const run = {
     startedAtMs: planSet?.loadedAtMs ?? null,
     durationMs: snapshot.run_duration_ms ?? null,
     outcome: snapshot.run_outcome ?? null,
   };
-
-  // ── ETA → the running plan, when exactly one is running ───────────────────
-  if (snapshot.critical_path_eta_minutes != null) {
-    const runningIds = Object.keys(plans).filter((id) => plans[id]!.phase === 'running');
-    if (runningIds.length === 1) {
-      const id = runningIds[0]!;
-      plans[id] = { ...plans[id]!, etaMinutes: snapshot.critical_path_eta_minutes };
-    }
-  }
 
   return {
     planSet,
@@ -1722,7 +1672,5 @@ export function fromSnapshot(snapshot: WireDashboardSnapshot, nowMs: number): Ru
     transcripts,
     errors,
     run,
-    totals,
-    usage: [], // usage ring starts empty — built from live events only
   };
 }

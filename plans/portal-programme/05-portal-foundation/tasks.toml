@@ -79,7 +79,6 @@ read_files = [
     { path = "apps/portal/tsconfig.json", why = "the @/* path alias the test config must mirror" },
     { path = "apps/portal/src/lib/formatters.ts", why = "the functions the sanity tests exercise" },
 ]
-symbols = ["formatCost", "formatTokens", "formatDuration"]
 anti_patterns = [
     "Do not install jest, @testing-library/* or jsdom; the portal tests pure .ts modules only.",
     "Do not set passWithNoTests: a gate over a missing test file must fail.",

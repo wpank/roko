@@ -1,0 +1,520 @@
+{
+  "active_gate_rung": null,
+  "affect": null,
+  "agent_topology": {
+    "edges": [],
+    "nodes": [],
+    "timestamp": 0
+  },
+  "agents": {
+    "greeting/T1": {
+      "active": false,
+      "agent_id": "greeting/T1",
+      "attempt": 2,
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 0,
+      "cost_usd": 0.75,
+      "current_plan": "greeting",
+      "current_task": "T1",
+      "elapsed_ms": 0,
+      "input_tokens": 0,
+      "last_event_at_ms": 1780000007250,
+      "model": "glm-4.7",
+      "output_bytes": 0,
+      "output_tokens": 0,
+      "provider": "fake-model",
+      "role": "implementer",
+      "spawned_at_ms": 1780000002250
+    },
+    "greeting/T2": {
+      "active": false,
+      "agent_id": "greeting/T2",
+      "attempt": 1,
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 0,
+      "cost_usd": 0.125,
+      "current_plan": "greeting",
+      "current_task": "T2",
+      "elapsed_ms": 0,
+      "input_tokens": 0,
+      "last_event_at_ms": 1780000007250,
+      "model": "glm-4.7",
+      "output_bytes": 0,
+      "output_tokens": 0,
+      "provider": "fake-model",
+      "role": "implementer",
+      "spawned_at_ms": 1780000004250
+    }
+  },
+  "cascade_router_json": "",
+  "cfactor_trend": [],
+  "critical_path_eta_minutes": null,
+  "diagnoses": [],
+  "efficiency_trend": [],
+  "episodes": [],
+  "errors": [],
+  "event_log": [
+    {
+      "event_type": "attempt_settled",
+      "message": "attempt 1 (glm-4.7): gate_failed",
+      "plan_id": "greeting",
+      "task_id": "T1",
+      "timestamp_ms": 1780000002000
+    },
+    {
+      "event_type": "attempt_settled",
+      "message": "attempt 2 (glm-4.7): passed",
+      "plan_id": "greeting",
+      "task_id": "T1",
+      "timestamp_ms": 1780000003500
+    },
+    {
+      "event_type": "attempt_settled",
+      "message": "attempt 1 (glm-4.7): passed",
+      "plan_id": "greeting",
+      "task_id": "T2",
+      "timestamp_ms": 1780000005500
+    },
+    {
+      "event_type": "plan_check_started",
+      "message": "plan check 1/2: cargo build --workspace",
+      "plan_id": "greeting",
+      "task_id": "",
+      "timestamp_ms": 1780000006000
+    },
+    {
+      "event_type": "plan_check_finished",
+      "message": "plan check 1/2 passed: cargo build after 0 s",
+      "plan_id": "greeting",
+      "task_id": "",
+      "timestamp_ms": 1780000006250
+    },
+    {
+      "event_type": "plan_check_started",
+      "message": "plan check 2/2: cargo test --workspace",
+      "plan_id": "greeting",
+      "task_id": "",
+      "timestamp_ms": 1780000006500
+    },
+    {
+      "event_type": "plan_check_finished",
+      "message": "plan check 2/2 passed: cargo test after 0 s",
+      "plan_id": "greeting",
+      "task_id": "",
+      "timestamp_ms": 1780000006750
+    }
+  ],
+  "experiment_winners": [],
+  "gate_output_lines": [
+    "Finished `dev` profile"
+  ],
+  "gate_recent_failures": [
+    {
+      "artifacts": null,
+      "gate": "verify[0:test]",
+      "plan_id": "greeting",
+      "summary": "test greets ... FAILED",
+      "task_id": "T1",
+      "ts": "2026-05-28T20:26:41.500Z"
+    }
+  ],
+  "gate_thresholds_json": "",
+  "gate_trends": {
+    "verify[0:build]": {
+      "bucket_size_secs": 3600,
+      "slots": [
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-27T21:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-27T22:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-27T23:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T00:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T01:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T02:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T03:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T04:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T05:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T06:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T07:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T08:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T09:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T10:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T11:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T12:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T13:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T14:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T15:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T16:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T17:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T18:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T19:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 1,
+          "start": "2026-05-28T20:00:00Z"
+        }
+      ]
+    },
+    "verify[0:test]": {
+      "bucket_size_secs": 3600,
+      "slots": [
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-27T21:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-27T22:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-27T23:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T00:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T01:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T02:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T03:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T04:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T05:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T06:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T07:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T08:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T09:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T10:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T11:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T12:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T13:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T14:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T15:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T16:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T17:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T18:00:00Z"
+        },
+        {
+          "fail": 0,
+          "pass": 0,
+          "start": "2026-05-28T19:00:00Z"
+        },
+        {
+          "fail": 1,
+          "pass": 1,
+          "start": "2026-05-28T20:00:00Z"
+        }
+      ]
+    }
+  },
+  "gates": [
+    {
+      "gate": "verify[0:test]",
+      "passed": false,
+      "plan_id": "greeting",
+      "task_id": "T1",
+      "ts_millis": 1780000001500
+    },
+    {
+      "gate": "verify[0:test]",
+      "passed": true,
+      "plan_id": "greeting",
+      "task_id": "T1",
+      "ts_millis": 1780000003000
+    },
+    {
+      "gate": "verify[0:build]",
+      "passed": true,
+      "plan_id": "greeting",
+      "task_id": "T2",
+      "ts_millis": 1780000005000
+    }
+  ],
+  "inbox_items": {},
+  "inbox_pending_count": 0,
+  "inbox_resolved_ids": [],
+  "knowledge_entries": [],
+  "marketplace_jobs": [],
+  "payment_count": 0,
+  "payments_by_protocol": {},
+  "plan_set": {
+    "loaded_at_ms": 1780000000000,
+    "plans": [
+      {
+        "conflicts_with": [],
+        "depends_on": [],
+        "plan_id": "greeting",
+        "tasks_total": 2,
+        "title": "Say hello from the command line",
+        "wave": 0
+      }
+    ],
+    "tasks_total": 2
+  },
+  "plans": {
+    "greeting": {
+      "active": false,
+      "cost_usd": 0.875,
+      "finished_at_ms": 1780000007000,
+      "phase": "completed",
+      "plan_checks": [
+        {
+          "name": "cargo build",
+          "passed": true,
+          "step": 1,
+          "steps": 2
+        },
+        {
+          "name": "cargo test",
+          "passed": true,
+          "step": 2,
+          "steps": 2
+        }
+      ],
+      "plan_id": "greeting",
+      "started_at_ms": 1780000000250,
+      "tasks_accepted_with_failures": 0,
+      "tasks_already_satisfied": 0,
+      "tasks_done": 2,
+      "tasks_failed": 0,
+      "tasks_passed": 2,
+      "tasks_skipped": 0,
+      "tasks_total": 2,
+      "tasks_unverified": 0
+    }
+  },
+  "run_cleanup_degraded": false,
+  "run_duration_ms": 7750,
+  "run_outcome": "succeeded",
+  "settlement_count": 0,
+  "stats": {
+    "agents_active": 0,
+    "cost_usd_total": 0.875,
+    "episodes_total": 0,
+    "errors_total": 0,
+    "gates_failed": 1,
+    "gates_passed": 2,
+    "plans_active": 0,
+    "plans_completed": 1,
+    "plans_failed": 0,
+    "tasks_accepted_with_failures": 0,
+    "tasks_active": 0,
+    "tasks_already_satisfied": 0,
+    "tasks_completed": 2,
+    "tasks_failed": 0,
+    "tasks_skipped": 0,
+    "tasks_unverified": 0,
+    "total_cache_read_tokens": 0,
+    "total_cache_write_tokens": 0,
+    "total_input_tokens": 0,
+    "total_output_tokens": 0
+  },
+  "surviving_agent_pids": [],
+  "task_gate_outputs": [
+    {
+      "gate": "verify[0:test]",
+      "lines": [
+        "test greets ... ok"
+      ],
+      "passed": true,
+      "plan_id": "greeting",
+      "task_id": "T1"
+    },
+    {
+      "gate": "verify[0:build]",
+      "lines": [
+        "Finished `dev` profile"
+      ],
+      "passed": true,
+      "plan_id": "greeting",
+      "task_id": "T2"
+    }
+  ],
+  "task_outputs": {},
+  "tasks": {
+    "greeting/T1": {
+      "finished_at_ms": 1780000003750,
+      "outcome": "passed",
+      "phase": "completed",
+      "plan_id": "greeting",
+      "started_at_ms": 1780000000500,
+      "task_id": "T1",
+      "title": "Write the greeting module"
+    },
+    "greeting/T2": {
+      "finished_at_ms": 1780000005750,
+      "outcome": "passed",
+      "phase": "completed",
+      "plan_id": "greeting",
+      "started_at_ms": 1780000004000,
+      "task_id": "T2",
+      "title": "Add the command-line entry point"
+    }
+  },
+  "token_event_ring": [],
+  "total_payment_korai": 0.0
+}

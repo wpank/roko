@@ -60,7 +60,7 @@ function mkLive(overrides: Partial<PlanRun> = {}): PlanRun {
     tasksAccepted: 0,
     startedAtMs: 1000,
     finishedAtMs: null,
-    etaMinutes: null,
+   
     costUsd: 0,
     ...overrides,
   };

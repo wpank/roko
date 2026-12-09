@@ -64,7 +64,7 @@ function makePlanRun(overrides: Partial<PlanRun> = {}): PlanRun {
     tasksAccepted: 0,
     startedAtMs: null,
     finishedAtMs: null,
-    etaMinutes: null,
+   
     costUsd: 0,
     ...overrides,
   };
@@ -181,7 +181,6 @@ describe('buildTaskRows – status sources', () => {
         errors: [],
         stats: { cost_usd_total: 0, total_input_tokens: 0, total_output_tokens: 0 },
       },
-      NOW_MS,
     );
 
     for (const run of [live, reloaded]) {

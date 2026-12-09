@@ -43,6 +43,11 @@ export function money(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
+/** A token count, which only the fold shows: `48k`, `1.2M`. */
+export function tokens(n: number): string {
+  return n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}k`;
+}
+
 /** A count with its noun: `1 task`, `3 tasks`. */
 export function count(n: number, noun: string, plural = `${noun}s`): string {
   return `${n} ${n === 1 ? noun : plural}`;

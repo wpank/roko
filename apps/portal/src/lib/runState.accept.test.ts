@@ -1,6 +1,7 @@
 /**
- * Acceptance: plan_set_loaded scheduling facts (wave, depends_on,
- * conflicts_with) are kept per member in RunState.planSet.members; a reload
+ * Acceptance: plan_set_loaded scheduling facts (depends_on, conflicts_with),
+ * which say why a queued plan waits, are kept per member in
+ * RunState.planSet.members; a reload
  * keeps plan titles and what timing the snapshot allows; an agent's clock
  * starts when it spawns.
  * Copied verbatim from plans/portal-programme/08b-portal-polish/accept/.
@@ -35,12 +36,12 @@ function snapshot(
 }
 
 describe('plan set members', () => {
-  it('keeps position, wave, depends_on and conflicts_with per member', () => {
+  it('keeps depends_on and conflicts_with per member', () => {
     const run = applyEvent(initialRunState(), { type: 'plan_set_loaded', plans: ENTRIES }, 1_000);
     expect(run.planSet?.members).toEqual({
-      '01-a': { position: 0, wave: 0, dependsOn: [], conflictsWith: ['02-b'] },
-      '02-b': { position: 1, wave: 0, dependsOn: [], conflictsWith: ['01-a'] },
-      '03-c': { position: 2, wave: 1, dependsOn: ['01-a'], conflictsWith: [] },
+      '01-a': { dependsOn: [], conflictsWith: ['02-b'] },
+      '02-b': { dependsOn: [], conflictsWith: ['01-a'] },
+      '03-c': { dependsOn: ['01-a'], conflictsWith: [] },
     });
   });
 
@@ -51,8 +52,6 @@ describe('plan set members', () => {
       1_000,
     );
     expect(run.planSet?.members?.['solo']).toEqual({
-      position: 0,
-      wave: 0,
       dependsOn: [],
       conflictsWith: [],
     });
@@ -89,11 +88,8 @@ describe('plan set members', () => {
   it('reads the members from a snapshot plan_set', () => {
     const run = fromSnapshot(
       snapshot({ plans: ENTRIES, tasks_total: 6, loaded_at_ms: 500 }),
-      1_000,
     );
     expect(run.planSet?.members?.['03-c']).toEqual({
-      position: 2,
-      wave: 1,
       dependsOn: ['01-a'],
       conflictsWith: [],
     });
@@ -103,11 +99,8 @@ describe('plan set members', () => {
   it('defaults members from a snapshot written by an older server', () => {
     const run = fromSnapshot(
       snapshot({ plans: [{ plan_id: '01-a' }, { plan_id: '02-b' }], tasks_total: 3, loaded_at_ms: 500 }),
-      1_000,
     );
     expect(run.planSet?.members?.['02-b']).toEqual({
-      position: 1,
-      wave: 0,
       dependsOn: [],
       conflictsWith: [],
     });
@@ -115,19 +108,19 @@ describe('plan set members', () => {
 
   it('has no members without a plan set', () => {
     expect(initialRunState().planSet).toBeNull();
-    expect(fromSnapshot(snapshot(null), 1_000).planSet).toBeNull();
+    expect(fromSnapshot(snapshot(null)).planSet).toBeNull();
   });
 });
 
 describe('reload from a snapshot', () => {
   it('names plans from the plan_set entries', () => {
-    const run = fromSnapshot(snapshot({ plans: ENTRIES, tasks_total: 6, loaded_at_ms: 500 }), 1_000);
+    const run = fromSnapshot(snapshot({ plans: ENTRIES, tasks_total: 6, loaded_at_ms: 500 }));
     expect(run.plans['01-a']?.title).toBe('Part A');
     expect(run.plans['02-b']?.title).toBe('Part B');
   });
 
   it("starts the set's first member, while it runs, at the set's load time", () => {
-    const run = fromSnapshot(snapshot({ plans: ENTRIES, tasks_total: 6, loaded_at_ms: 500 }), 1_000);
+    const run = fromSnapshot(snapshot({ plans: ENTRIES, tasks_total: 6, loaded_at_ms: 500 }));
     expect(run.plans['01-a']?.phase).toBe('running');
     expect(run.plans['01-a']?.startedAtMs).toBe(500);
     expect(run.plans['02-b']?.startedAtMs).toBeNull();
@@ -145,7 +138,6 @@ describe('reload from a snapshot', () => {
           run_outcome: 'succeeded',
         },
       ),
-      200_000,
     );
     expect(run.plans['01-a']?.startedAtMs).toBe(500);
     expect(run.plans['01-a']?.finishedAtMs).toBe(96_500);
@@ -163,7 +155,6 @@ describe('reload from a snapshot', () => {
           run_duration_ms: 96_000,
         },
       ),
-      200_000,
     );
     expect(run.plans['01-a']?.startedAtMs).toBeNull();
     expect(run.plans['01-a']?.finishedAtMs).toBeNull();

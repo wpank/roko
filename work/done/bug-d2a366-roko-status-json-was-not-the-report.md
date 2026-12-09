@@ -2,14 +2,16 @@
 id = "bug-d2a366"
 kind = "bug"
 title = "roko status --json was not the report roko status prints: spliced with format! from the older internals report, with a hard-coded \"health\":\"ready\""
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "c7099495a"
 source = "audit agent-cmd CMD-08 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/status.rs::cmd_status", "crates/roko-cli/src/status_view.rs::StatusReport", "crates/roko-cli/src/status.rs::SessionStatus"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn status_json_is_the_report_the_text_prints' crates/roko-cli/tests && grep -rqw 'fn the_json_report_is_what_the_text_shows' crates/roko-cli/src && ! grep -rqF 'base.len() - 1' crates/roko-cli/src && cargo test -p roko-cli --lib the_json_report_is_what_the_text_shows && cargo test -p roko-cli --test cli_fallback status_json"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T20:55:49Z"
+commit = "c7099495a"
+by = "commit trailer"
+executor = "unknown"
+forced = false
+evidence = "c7099495a on work/refactor-cmd. roko status --json serializes status_view::WorkspaceStatus plus next (StatusReport), and --details/--cfactor add a typed StatusDetails that the text view renders too; no health key, no format! splice, events.jsonl read in one pass; cmd_status moved to commands/status.rs; SessionStatus display_text/display_json removed. Red first: status_json_is_the_report_the_text_prints failed (no project, a health key) and passes now, with the_json_report_is_what_the_text_shows, the_latest_run_counts_its_own_gate_verdicts, status_json_reports_unpriced_call_count, e2e status_cfactor_reports_trend_and_components and the status tests of --bin roko and --lib; clippy -p roko-cli clean."
 +++
 
 ## Problem

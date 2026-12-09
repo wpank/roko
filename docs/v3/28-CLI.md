@@ -2680,7 +2680,7 @@ These commands are hidden from `--help` but still accepted for backward compatib
 |---|---|
 | `roko tune routing\|gates\|budget\|model` | `roko config preset routing\|gates\|budget\|model` |
 | `roko learn tune <subsystem>` | `roko learn inspect <subsystem>` |
-| `roko layer-check` | `roko doctor` |
+| `roko layer-check` | `cargo run -p roko-layer-check` (what CI's Layer Check job runs) |
 | `roko dev` | `roko serve` |
 | `roko up` | `roko serve` (start agents separately with `roko agent start`) |
 | `roko plan run --engine legacy` | `roko plan run` (graph engine is the sole engine) |

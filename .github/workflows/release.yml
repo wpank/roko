@@ -1,10 +1,9 @@
 # Release workflow: build and publish prebuilt binaries on tag push.
 #
-# Triggers on version tags (v*). Uses cargo-dist to build binaries for
-# macOS (ARM + Intel) and Linux (x86_64 glibc + musl). Creates a GitHub
-# Release with the binaries attached.
-#
-# See: https://opensource.axo.dev/cargo-dist/
+# Triggers on version tags (v*). The build job's matrix compiles roko and
+# roko-mcp-code with cargo for macOS (ARM + Intel) and Linux (x86_64 glibc +
+# musl), and the release job creates a GitHub Release with the binaries
+# attached. Publishing (a v* tag) needs Will's go (gap-8636f8).
 #
 # DEPLOY-01: Release pipeline
 
@@ -26,7 +25,9 @@ jobs:
   check:
     name: Test + Clippy
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The same work as CI's Test + Clippy, which needs up to 120 minutes on a
+    # cold cache (bug-623001), and this job's cache is never warmed by CI.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.96.1
@@ -39,6 +40,8 @@ jobs:
   # Build the release artifacts on each target platform.
   build:
     needs: check
+    # A cold release build with thin LTO and one codegen unit, per target.
+    timeout-minutes: 120
     strategy:
       matrix:
         include:
@@ -120,6 +123,7 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 

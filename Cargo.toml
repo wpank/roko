@@ -88,6 +88,10 @@ members = [
     # budget, routing, and feedback guarantees.
     "crates/roko-execution",
 
+    # The layer and architecture checker CI's Layer Check job runs; it depends on
+    # no roko crate, so that job does not build roko-cli.
+    "crates/roko-layer-check",
+
     # Demo / benchmark crates
     "demo/speed-test",
 ]

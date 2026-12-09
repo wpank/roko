@@ -36,6 +36,13 @@ jobs:
     runs-on: ubuntu-latest
     # Building roko-cli's test targets takes most of this; the canaries
     # themselves get ten minutes.
+    #
+    # Test + Clippy's `cargo test --workspace` runs these targets too, but with
+    # dependency features unified across the whole workspace (serde_json's
+    # preserve_order, tokio's test-util, roko-agent-server's parked chain, and
+    # some thirty more). Here they build as `-p roko-cli`, the configuration the
+    # shipped `roko` binary has. That difference is also why each Rust job keeps
+    # its own cache: another job's build would barely match this one's.
     timeout-minutes: 45
     env:
       # One `--test` per canary target, C1 to C8 in order, as
@@ -85,16 +92,16 @@ jobs:
   layer-check:
     name: Layer Check
     runs-on: ubuntu-latest
-    # A cold `cargo build -p roko-cli` takes 13-15 minutes on ubuntu-latest.
-    timeout-minutes: 30
+    # The checker is its own crate with three small dependencies
+    # (crates/roko-layer-check), so this job compiles in about a minute and
+    # needs no Rust cache. Running it through `roko layer-check` built all of
+    # roko-cli first: 11-21 minutes and a 700 MB cache per ref.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.96.1
-      - uses: Swatinem/rust-cache@v2
-      - name: Build roko-cli
-        run: cargo build -p roko-cli
       - name: Run layer check
-        run: cargo run -p roko-cli -- layer-check
+        run: cargo run -p roko-layer-check
 
   cli-feature-matrix:
     name: Lean CLI + Alloy opt-in
@@ -185,9 +192,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.96.1
-      # No Rust cache: layer-check's is built on ubuntu-latest, and rust-cache
-      # keys by OS name alone ("Linux"), so its target/ would land on this
-      # older image with native objects built against a newer glibc.
+      # No Rust cache. GitHub keeps 10 GB of caches per repository and the
+      # other Rust jobs already save 3-4 GB per ref (main and each PR), so a
+      # 700 MB cache here would evict theirs, and a cold Test + Clippy costs
+      # far more than this job's 16-minute build, which never sets the run's
+      # length. (rust-cache also keys by OS name alone, "Linux", so a shared
+      # key would bring ubuntu-latest's newer-glibc objects to this image.)
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -235,3 +245,46 @@ jobs:
       # is refreshed: python3 tools/http_route_inventory.py --refresh
       - name: Compare roko-serve's routes with the snapshot
         run: python3 tools/http_route_inventory.py --check-snapshot
+
+  # The repository's own tooling. tools/work.py closes work items and backs the
+  # work skills, and the hook that runs it after each command discards its
+  # errors, so these tests are where a broken work.py shows.
+  repo-checks:
+    name: Repository checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Every tools/test_*.py, so a new suite there runs without a workflow
+      # change (the route scanner's tests also run in HTTP route inventory).
+      # They build throwaway git repositories with a git identity of their
+      # own, so the runner, which has none (bug-37a893), needs nothing else.
+      - name: Test the tools (work graph, paperlint, route scanner)
+        run: python -m unittest discover -s tools -p 'test_*.py'
+      # Agent runs that committed in a checkout have left debris here before:
+      # empty files named after the words of a mis-split shell command (`-p`,
+      # `build`, `cargo`), a src/ that nothing compiles (the root Cargo.toml is
+      # a workspace with no package), and a no-op `cargo` script that, put on
+      # PATH, would make every cargo check pass.
+      - name: No agent-run debris in the repository
+        run: |
+          status=0
+          while IFS= read -r -d '' f; do
+            case "$f" in */*) continue ;; esac
+            if [ ! -s "$f" ]; then
+              echo "::error::empty tracked file at the repository root: $f"
+              status=1
+            fi
+          done < <(git ls-files -z)
+          if [ -n "$(git ls-files -- src)" ]; then
+            echo "::error::src/ at the repository root is tracked, but nothing builds it"
+            status=1
+          fi
+          if git ls-files | grep -E '(^|/)cargo$'; then
+            echo "::error::a tracked file named cargo would stand in for the real one on PATH"
+            status=1
+          fi
+          exit $status

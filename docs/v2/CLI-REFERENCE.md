@@ -401,11 +401,12 @@ roko doctor [--workdir <path>] [--serve-url <url>]
 
 ### `roko layer-check`
 
-Deprecated: `roko doctor` runs this check. It checks workspace layer dependency rules, that crate
-imports follow the layered architecture.
+Deprecated. It checks workspace layer dependency rules (no crate depends on a crate of a higher
+`[package.metadata.roko] layer`) and a few architecture negative patterns. `roko doctor` does not run
+it; run the checker directly, as CI's Layer Check job does:
 
 ```
-roko layer-check
+cargo run -p roko-layer-check
 ```
 
 ---

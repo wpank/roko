@@ -1,0 +1,18 @@
+[package]
+name = "roko-layer-check"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Checks that no workspace crate depends on a crate of a higher `[package.metadata.roko] layer`, and scans for roko's architecture negative patterns"
+
+[lints]
+workspace = true
+
+# Keep this list short: CI's Layer Check job builds only this crate, with no Rust
+# cache, so every dependency added here is compiled on every pull request.
+[dependencies]
+anyhow = { workspace = true }
+cargo_metadata = "0.23"
+serde_json = { workspace = true }

@@ -1261,18 +1261,6 @@ impl TasksFile {
         Ok(parsed)
     }
 
-    /// Parse a `tasks.toml` payload returned inline by an agent.
-    pub fn parse_agent_output(content: &str) -> Result<Self> {
-        let payload = extract_toml_payload(content);
-        match Self::parse_str(&payload) {
-            Ok(parsed) => Ok(parsed),
-            Err(_) => {
-                let repaired = repair_toml(content);
-                Self::parse_str(&repaired).context("parse tasks.toml from agent output")
-            }
-        }
-    }
-
     /// Get all tasks that are ready to execute (deps satisfied).
     pub fn ready_tasks(&self, completed: &[String]) -> Vec<&TaskDef> {
         self.tasks
@@ -1311,19 +1299,6 @@ impl TasksFile {
         }
 
         levels
-    }
-
-    /// Update dependency references when a new plan's tasks are added.
-    /// If any task in THIS file references tasks from `other_plan`,
-    /// and those tasks have been renumbered/renamed, update the refs.
-    pub fn update_cross_refs(&mut self, old_id: &str, new_id: &str) {
-        for task in &mut self.tasks {
-            for dep in &mut task.depends_on {
-                if dep == old_id {
-                    *dep = new_id.to_string();
-                }
-            }
-        }
     }
 
     /// Validate that all tasks have the full metadata required for execution (§11).
@@ -2365,7 +2340,7 @@ depends_on = ["T1"]
     }
 
     #[test]
-    fn parse_agent_output_strips_fences() {
+    fn repaired_agent_output_strips_fences() {
         let output = r#"
 Here is the plan:
 ```toml
@@ -2380,7 +2355,7 @@ status = "ready"
 depends_on = []
 ```
 "#;
-        let parsed = TasksFile::parse_agent_output(output).unwrap();
+        let parsed = TasksFile::parse_str(&repair_toml(output)).unwrap();
         assert_eq!(parsed.meta.plan, "test");
         assert_eq!(parsed.tasks.len(), 1);
         assert_eq!(parsed.tasks[0].id, "T1");
@@ -3194,25 +3169,6 @@ depends_on = []
     }
 
     #[test]
-    fn update_cross_refs() {
-        let mut tasks: TasksFile = toml::from_str(
-            r#"
-[meta]
-plan = "test"
-total = 1
-
-[[task]]
-id = "T1"
-title = "depends on external"
-depends_on = ["other-plan:T3"]
-"#,
-        )
-        .unwrap();
-        tasks.update_cross_refs("other-plan:T3", "other-plan:T5");
-        assert_eq!(tasks.tasks[0].depends_on[0], "other-plan:T5");
-    }
-
-    #[test]
     fn explicit_denied_tools_override_role_defaults() {
         let toml = r#"
 [meta]
@@ -3626,7 +3582,7 @@ depends_on = []
 ```
 And that's the plan.
 "#;
-        let parsed = TasksFile::parse_agent_output(raw);
+        let parsed = TasksFile::parse_str(&repair_toml(raw));
         assert!(
             parsed.is_ok(),
             "Should parse after stripping Rust code: {parsed:?}"

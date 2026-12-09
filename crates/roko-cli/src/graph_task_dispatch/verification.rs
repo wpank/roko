@@ -59,8 +59,7 @@ impl GraphTaskDispatcher {
     /// Screen an attempt, run its verify steps, and settle every
     /// gate-dependent learning record for it.
     ///
-    /// Shared by the batch and streaming dispatch paths so both reach the same
-    /// verdict. The pre-verify screen (`red_flags`) goes first: an attempt
+    /// The pre-verify screen (`red_flags`) goes first: an attempt
     /// with runaway or malformed output, or one that tampered with its checks,
     /// is rejected before any step runs, as a `RokoError::Verify` of gate
     /// `pre_verify:<check>`, whether or not the task has verify steps. An
@@ -90,7 +89,6 @@ impl GraphTaskDispatcher {
         retry_key: &str,
         attempt_number: u32,
         attempt_key: &str,
-        progress_tx: Option<&tokio::sync::mpsc::Sender<GraphTaskEvent>>,
         theta: Option<&HarnessParams>,
         try_written: &CheckoutWritten,
     ) -> VerificationReport {
@@ -105,7 +103,6 @@ impl GraphTaskDispatcher {
                 retry_key,
                 attempt_number,
                 attempt_key,
-                progress_tx,
                 theta,
                 try_written,
                 &mut steps,
@@ -143,7 +140,6 @@ impl GraphTaskDispatcher {
         retry_key: &str,
         attempt_number: u32,
         attempt_key: &str,
-        progress_tx: Option<&tokio::sync::mpsc::Sender<GraphTaskEvent>>,
         theta: Option<&HarnessParams>,
         try_written: &CheckoutWritten,
         steps: &mut Vec<VerifyStepVerdict>,
@@ -157,7 +153,6 @@ impl GraphTaskDispatcher {
                 effective_workdir,
                 attempt_key,
                 attempt_number,
-                progress_tx,
                 scope_findings,
             )
             .await?;
@@ -174,7 +169,6 @@ impl GraphTaskDispatcher {
                 attempt_number,
                 attempt_key,
                 &dispatch.target.model_slug,
-                progress_tx,
                 theta,
                 unchanged_tree,
                 steps,
@@ -209,41 +203,11 @@ impl GraphTaskDispatcher {
             // The change may pass its checks without doing its task
             // (find-2ba86d): a pass is unverified.
             red_flags::Screened::Suspect(suspect) => {
-                self.settle_suspect(
-                    spec,
-                    task,
-                    attempt_number,
-                    progress_tx,
-                    &suspect,
-                    verified,
-                    steps,
-                )
-                .await
+                self.settle_suspect(spec, task, attempt_number, &suspect, verified, steps)
             }
-            red_flags::Screened::UnchangedTree(_) if unverified => {
-                if let Some(progress_tx) = progress_tx {
-                    let message = "unverified: the verify steps pass on the unchanged tree, but \
-                                   the person's checkout changed while they ran";
-                    let _ = progress_tx
-                        .send(GraphTaskEvent::Progress {
-                            message: message.to_string(),
-                            completed: None,
-                            total: None,
-                        })
-                        .await;
-                }
-                Ok(TaskGateVerdict::Unverified)
-            }
+            red_flags::Screened::UnchangedTree(_) if unverified => Ok(TaskGateVerdict::Unverified),
             red_flags::Screened::UnchangedTree(unchanged) => {
-                self.settle_unchanged_tree(
-                    spec,
-                    task,
-                    attempt_number,
-                    progress_tx,
-                    unchanged,
-                    verified,
-                )
-                .await
+                self.settle_unchanged_tree(spec, task, attempt_number, unchanged, verified)
             }
         }
     }
@@ -281,7 +245,6 @@ impl GraphTaskDispatcher {
         attempt_number: u32,
         attempt_key: &str,
         executor: &str,
-        progress_tx: Option<&tokio::sync::mpsc::Sender<GraphTaskEvent>>,
         theta: Option<&HarnessParams>,
         unchanged_tree: bool,
         step_verdicts: &mut Vec<VerifyStepVerdict>,
@@ -349,7 +312,6 @@ impl GraphTaskDispatcher {
             // Siblings whose files hold every error of a failure that
             // persisted after they settled.
             let mut blocked_by_sibling: Option<String> = None;
-            let total_steps = u32::try_from(steps.len()).unwrap_or(u32::MAX);
             // The steps the task's earlier tries passed: once one of them
             // fails, the later steps run anyway, so a try that traded one
             // step for another shows it (gap-fefdf5).
@@ -409,16 +371,6 @@ impl GraphTaskDispatcher {
                     });
                     ran_steps.push((step.phase.clone(), verdict));
                     continue;
-                }
-
-                if let Some(progress_tx) = progress_tx {
-                    let _ = progress_tx
-                        .send(GraphTaskEvent::Progress {
-                            message: format!("verify: {shown}"),
-                            completed: Some(u32::try_from(i).unwrap_or(u32::MAX)),
-                            total: Some(total_steps),
-                        })
-                        .await;
                 }
 
                 tracing::info!(
@@ -893,25 +845,6 @@ impl GraphTaskDispatcher {
             }
 
             self.publish_verify_run(spec, task, &effective_workdir, &ran_steps);
-
-            if let Some(progress_tx) = progress_tx {
-                let message = if failures.is_empty() {
-                    "verify: all steps passed".to_string()
-                } else {
-                    format!(
-                        "verify: {} failed, {} skipped of {total_steps}",
-                        failures.len(),
-                        skipped_steps.len()
-                    )
-                };
-                let _ = progress_tx
-                    .send(GraphTaskEvent::Progress {
-                        message,
-                        completed: Some(total_steps),
-                        total: Some(total_steps),
-                    })
-                    .await;
-            }
 
             // ── P2-LRN-6 Loop 1: Gate learning ──────────────────────────
             //
@@ -2180,7 +2113,6 @@ mod tests {
                     1,
                     attempt_key,
                     "fixture",
-                    None,
                     None,
                     false,
                     &mut steps,

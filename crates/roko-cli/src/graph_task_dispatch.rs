@@ -1,19 +1,19 @@
 //! Host adapter that makes converted Graph plan tasks execute real agents.
 //!
-//! ## Streaming dispatch (#274)
+//! roko-graph's `TaskExecutorCell` calls [`TaskDispatcher::dispatch`] once
+//! per try of a task and owns the retry loop; [`GraphTaskDispatcher`] runs
+//! one try: it admits it against the budgets, gives it a checkout, routes and
+//! prompts it, runs the agent under the watchdog, verifies what it left, and
+//! settles its attempt record. It lives for the whole plan run and carries
+//! what one try leaves for the next (gate feedback, the ladder's standing, a
+//! raised turn cap or timeout, the best try's tree), which the next try's
+//! prompt and routing read.
 //!
-//! [`GraphTaskDispatcher`] now implements [`StreamingTaskDispatcher`] in
-//! addition to the basic [`TaskDispatcher`] trait. The streaming path adds:
-//!
-//! - Live text/tool/usage/progress events forwarded through a bounded channel.
-//! - Attempt start/terminal receipts through an injected [`ProviderAttemptRecorder`].
-//! - `reconcile_attempt` for crash-safe resume (reuse committed, allocate new,
-//!   or fail ambiguous).
-//! - Lease validation: the workdir must match the acquired lease path.
-//!
-//! The existing `TaskDispatcher::dispatch` implementation is unchanged and
-//! remains the production plan route until #256 atomically activates the
-//! streaming path after lease acquisition.
+//! Invariants: the attempt opens before prompt assembly (S01 §4.2), so a
+//! crash leaves an abandoned attempt that a resume settles from its budget
+//! hold; every opened attempt settles exactly once; a failed provider call
+//! settles at once, a successful one only after verification, so learners
+//! see the verified outcome.
 
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::path::{Path, PathBuf};
@@ -31,11 +31,7 @@ use roko_gate::TurnSnapshot;
 use roko_gate::rung_for_verify_phase;
 use roko_graph::cell::CellContext;
 use roko_graph::cells::task_executor::TaskGateVerdict;
-use roko_graph::cells::{
-    AttemptReconciliation, GraphTaskEvent, ProviderAttemptRecorder, StreamingTaskDispatcher,
-    TaskAttempt, TaskDispatchOutcome, TaskDispatchOutcomeKind, TaskDispatcher, TaskExecutionSpec,
-    TaskLease,
-};
+use roko_graph::cells::{GraphTaskEvent, TaskAttempt, TaskDispatcher, TaskExecutionSpec};
 use roko_learn::costs_db::CostRecord;
 use roko_learn::oracles::coding::{BuildRecord, CodingOracle, TestRecord};
 use roko_learn::reflex_store::{ReflexObservation, ReflexStore};
@@ -91,7 +87,6 @@ pub mod self_model;
 mod served_model;
 mod sibling_settle;
 mod step_ratchet;
-mod streaming;
 mod supervision;
 mod task_checks;
 mod test_runners;
@@ -117,7 +112,6 @@ pub(crate) use ladder::{FAILURES_PER_RUNG, LADDER_MIN_RETRIES, MAX_ESCALATIONS};
 pub use operator_directives::OperatorDirectives;
 pub use operator_stop::OperatorStops;
 pub(crate) use retry_budget::TaskRetryBudgets;
-pub use streaming::streaming_event_channel_capacity;
 pub use supervision::{ConductorStop, ConductorTicker, SUPERVISION_INTERVAL};
 pub use wiring::{LoopWiring, WiringComponent, WiringKind, WiringReport};
 
@@ -2336,7 +2330,6 @@ impl TaskDispatcher for GraphTaskDispatcher {
                 &retry_key,
                 attempt_number,
                 &attempt_key,
-                None,
                 attempt.harness_params(),
                 &try_written,
             ))
@@ -2991,7 +2984,9 @@ printf '%s\n' '{"type":"result","session_id":"sess-v1","model":"claude-sonnet-4-
         config.experiments.maximize = true;
     }
 
-    /// Like [`make_streaming_dispatcher`], with a config tweak and feedback.
+    /// A dispatcher whose one model is a fake Claude CLI running
+    /// `script_content`, with `configure` applied to its config and
+    /// `feedback` attached, and its task `T-STREAM`.
     pub(super) async fn make_test_dispatcher(
         temp: &tempfile::TempDir,
         script_content: &str,

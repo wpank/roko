@@ -656,19 +656,6 @@ impl AttemptInterrupted {
             },
         }
     }
-
-    /// How the streaming path reports the attempt's end.
-    pub(super) const fn outcome(&self) -> TaskDispatchOutcomeKind {
-        match self {
-            Self::Stalled(_) => TaskDispatchOutcomeKind::TimedOut,
-            Self::Restarted(_) | Self::Stopped | Self::StoppedByOperator => {
-                TaskDispatchOutcomeKind::Cancelled
-            }
-            Self::BudgetExhausted(_) | Self::AllowanceSpent(_) | Self::TimeBound { .. } => {
-                TaskDispatchOutcomeKind::Failed
-            }
-        }
-    }
 }
 
 /// How an attempt whose provider call failed with `error` settles, the one
@@ -1691,55 +1678,6 @@ exec sleep 60
         assert!(started.elapsed() < secs(30), "{:?}", started.elapsed());
         let launched = std::fs::read_to_string(&launches).expect("launch log");
         assert_eq!(launched.lines().count(), 1, "no retry after the stop");
-    }
-
-    /// The streaming path cancels a stalled attempt the same way and ends it
-    /// `TimedOut`.
-    #[tokio::test]
-    async fn streaming_dispatch_ends_a_stalled_attempt_timed_out() {
-        let temp = tempdir().expect("tempdir");
-        let script = silent_provider_script(temp.path(), &temp.path().join("launches.log"));
-        let config = Arc::new(watched_config(&script));
-        let factory =
-            Arc::new(SharedAgentFactory::new(Arc::clone(&config), None, None, None).await);
-        let dispatcher =
-            GraphTaskDispatcher::new(factory, Arc::clone(&config), temp.path().to_path_buf());
-        let spec = TaskExecutionSpec {
-            plan_id: "p1".to_string(),
-            title: STALLED_TASK_TITLE.to_string(),
-            timeout_secs: 60,
-            task_def_json: stalled_task_json(0),
-            ..TaskExecutionSpec::default()
-        };
-        let lease = TaskLease {
-            path: temp.path().to_path_buf(),
-            fingerprint: "test-fingerprint".to_string(),
-        };
-        let (event_tx, mut event_rx) =
-            tokio::sync::mpsc::channel(streaming_event_channel_capacity());
-
-        let started = Instant::now();
-        let error = dispatcher
-            .dispatch_streaming(
-                &spec,
-                Vec::new(),
-                &CellContext::new().with_cell_id("T01".to_string()),
-                &lease,
-                event_tx,
-                &roko_graph::cells::NoopAttemptRecorder,
-            )
-            .await
-            .expect_err("a stalled attempt fails");
-
-        assert!(matches!(error, RokoError::Timeout { .. }), "{error}");
-        assert!(started.elapsed() < secs(30), "{:?}", started.elapsed());
-        let mut terminal = None;
-        while let Ok(event) = event_rx.try_recv() {
-            if let GraphTaskEvent::AttemptTerminal { outcome, .. } = event {
-                terminal = Some(outcome);
-            }
-        }
-        assert_eq!(terminal, Some(TaskDispatchOutcomeKind::TimedOut));
     }
 
     /// A task whose agent reports progress and then goes silent is cancelled

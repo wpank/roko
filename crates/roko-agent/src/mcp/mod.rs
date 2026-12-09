@@ -23,8 +23,8 @@ pub use bridge::{
     test_mcp_server,
 };
 pub use client::{
-    MCP_PROTOCOL_VERSION, McpClient, McpRequest, McpResponse, McpToolAnnotations, McpToolDef,
-    McpToolResult, StdioTransport, Transport,
+    EffectiveHints, MCP_PROTOCOL_VERSION, McpClient, McpRequest, McpResponse, McpToolAnnotations,
+    McpToolDef, McpToolResult, StdioTransport, Transport,
 };
 pub use config::{
     DEFAULT_ALLOWED_COMMANDS, McpConfig, McpServerConfig, McpTransportConfig,

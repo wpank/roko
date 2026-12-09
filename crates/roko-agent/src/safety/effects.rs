@@ -8,10 +8,13 @@
 //!
 //! - an MCP tool is outbound when it is destructive, or open-world and not
 //!   read-only. Its annotations are the `mcp_annotations` that
-//!   [`mcp_to_tool_def`] keeps in `ToolDef.metadata`, legacy names
-//!   included, and a hint it leaves out takes the MCP spec's default: open
-//!   world, and destructive unless read-only. A tool that does not describe
-//!   itself therefore counts as outbound: an unknown effect fails closed;
+//!   [`mcp_to_tool_def`] (or a catalog entry such as roko-std's GitHub
+//!   tools) keeps in `ToolDef.metadata`, read through
+//!   [`McpToolAnnotations::effective`] as the sandbox's permission bits are:
+//!   a hint left out takes the MCP spec's default, open world, and
+//!   destructive unless read-only. A tool that does not describe itself, or
+//!   whose annotations do not parse, therefore counts as outbound: an
+//!   unknown effect fails closed;
 //! - a plugin tool is outbound when it declares both network and write
 //!   access;
 //! - built-in tools are not outbound: `web_fetch` and `web_search` only
@@ -27,6 +30,7 @@
 //! proxy could hold.
 //!
 //! [`mcp_to_tool_def`]: crate::mcp::to_tool_def::mcp_to_tool_def
+//! [`McpToolAnnotations::effective`]: crate::mcp::client::McpToolAnnotations::effective
 //! [`AgentContract::outbound_policy`]: crate::safety::contract::AgentContract::outbound_policy
 
 use std::io::Write as _;
@@ -37,6 +41,8 @@ use roko_core::tool::{ToolCall, ToolContext, ToolDef, ToolSource};
 use roko_fs::RokoLayout;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::mcp::client::McpToolAnnotations;
 
 /// Whether a call of `tool` has an outbound effect ([module docs](self)).
 #[must_use]
@@ -51,23 +57,13 @@ pub fn is_outbound_effect(tool: &ToolDef) -> bool {
 /// Whether an MCP tool whose `ToolDef.metadata` is `metadata` has an
 /// outbound effect.
 fn mcp_outbound(metadata: Option<&Value>) -> bool {
-    let annotations = metadata.and_then(|metadata| metadata.get("mcp_annotations"));
-    // A hint under any of `names`: true when one of them says so, false when
-    // they all say false, and `default` when none is set.
-    let hint = |names: &[&str], default: bool| {
-        let said: Vec<bool> = names
-            .iter()
-            .filter_map(|name| annotations?.get(*name)?.as_bool())
-            .collect();
-        match said.as_slice() {
-            [] => default,
-            said => said.contains(&true),
-        }
-    };
-    let read_only = hint(&["readOnly", "readOnlyHint"], false);
-    let open_world = hint(&["openWorld", "openWorldHint"], true);
-    let destructive = hint(&["destructiveHint"], !read_only);
-    destructive || (open_world && !read_only)
+    let annotations = metadata
+        .and_then(|metadata| metadata.get("mcp_annotations"))
+        .and_then(|annotations| {
+            serde_json::from_value::<McpToolAnnotations>(annotations.clone()).ok()
+        });
+    let hints = McpToolAnnotations::effective(annotations.as_ref());
+    hints.destructive || (hints.open_world && !hints.read_only)
 }
 
 /// A tool call that acts on the outside world, held for a person's approval
@@ -241,5 +237,65 @@ mod tests {
         let mut builtin = plugin(true, true);
         builtin.source = ToolSource::Builtin;
         assert!(!is_outbound_effect(&builtin));
+    }
+
+    /// The sandbox and the effects classifier read an MCP tool's hints the
+    /// same way, with the MCP spec's defaults for the ones it leaves out: a
+    /// tool that says nothing is open-world, so it needs the network (and
+    /// `Isolate`, which has none, refuses it) and its calls are outbound; a
+    /// tool that says it is closed-world needs no network.
+    #[test]
+    fn mcp_hints_mean_the_same_to_the_sandbox_and_to_effects() {
+        use crate::safety::path::PathPolicy;
+        use crate::safety::sandbox::SandboxLevel;
+
+        let worktree = tempfile::tempdir().expect("tempdir");
+        let ctx = ToolContext::testing(worktree.path());
+        let isolate = SandboxLevel::Isolate.effective_policy();
+        for silent in [mcp_tool(Value::Null), mcp_tool(json!({ "title": "Send" }))] {
+            assert!(silent.permission.network, "{:?}", silent.metadata);
+            assert!(silent.permission.write);
+            assert!(!silent.idempotent);
+            assert!(is_outbound_effect(&silent));
+            let refused = isolate.check_tool(&silent, &json!({}), &ctx, &PathPolicy::default());
+            assert!(
+                matches!(refused, Err(roko_core::tool::ToolError::PermissionDenied(ref m)) if m.contains("network")),
+                "{refused:?}"
+            );
+        }
+        for (hints, network, outbound) in [
+            (json!({ "openWorldHint": false }), false, true),
+            (
+                json!({ "openWorld": false, "readOnly": true }),
+                false,
+                false,
+            ),
+            (json!({ "readOnlyHint": true }), true, false),
+            (
+                json!({ "openWorld": false, "openWorldHint": true }),
+                true,
+                true,
+            ),
+        ] {
+            let tool = mcp_tool(hints.clone());
+            assert_eq!(tool.permission.network, network, "{hints}");
+            assert_eq!(is_outbound_effect(&tool), outbound, "{hints}");
+        }
+    }
+
+    /// roko-std's GitHub catalog says what each tool does: every one reaches
+    /// GitHub (open world), the reads change nothing, so a `stage` or `deny`
+    /// outbound policy holds only the writes.
+    #[test]
+    fn github_reads_are_not_outbound_and_its_writes_are() {
+        for tool in roko_std::tool::builtin::github::all_tool_defs() {
+            assert!(tool.permission.network, "{} reaches GitHub", tool.name);
+            assert_eq!(
+                is_outbound_effect(&tool),
+                tool.permission.write,
+                "{}: outbound exactly when it writes",
+                tool.name
+            );
+        }
     }
 }

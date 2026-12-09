@@ -2,14 +2,16 @@
 id = "find-a47479"
 kind = "finding"
 title = "roko-serve built and served ~6,600 lines of read models no client reads: the surface projections and their catalog, the projection and lens-runtime routes, and the workflow read model"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "L"
 subsystem = ["roko-serve/routes"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "6e7682b65"
 source = "refactor round 2026-12-09, audit finding SERVE-11 (tmp/refactor-2026-12-09/audit/serve.md)"
 discovered_from = "agent:audit-serve (refactor round 2026-12-09)"
 anchors = ["crates/roko-serve/src/runtime_projection.rs::RuntimeProjectionSet", "crates/roko-serve/src/routes/mod.rs::build_router"]
@@ -17,6 +19,16 @@ links = { depends_on = [], blocks = [], related = ["gap-2c1b76"], supersedes = [
 
 [[verify]]
 command = "test ! -e crates/roko-serve/src/routes/projections.rs && test ! -e crates/roko-serve/src/routes/workflows.rs && ! grep -rq 'WorkbenchProjection\\|projection_contract' crates/ --include='*.rs' && grep -qw 'fn summarize_cost_evidence_preserves_missing_data_as_null' crates/roko-serve/src/runtime_projection.rs && python3 tools/http_route_inventory.py --check-snapshot && cargo test -p roko-serve --lib -- runtime_projection:: routes::status:: routes::learning::"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T19:24:12Z"
+commit = "6e7682b65"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "6e7682b65 on work/refactor-serve. routes/projections.rs and routes/workflows.rs and the /api/workflow/events handler are deleted; projection_contract.rs is runtime_projection.rs, private to the crate, keeping RuntimeProjectionSet (load, state_frame, project for the seven names the status and learning routes ask for, evidence, gate_summary, gate_history, episode_items), RuntimeFeedbackProjection, ProjectionQuery and DataQuality; every helper only the removed code reached is gone (dead-code lint). OpenAPI stubs, integration tests and matrix rows of the removed routes are gone; the inventory snapshot has 463 registrations; docs/v3 and the serve README are updated. Clippy (CI form) clean on roko-serve and roko-cli; roko-serve passes in full (lib 1094, every integration test, doctests); net 164 insertions, 5,154 deletions."
 +++
 
 ## Problem

@@ -2,14 +2,16 @@
 id = "bug-81b194"
 kind = "bug"
 title = "A prompt run started with POST /api/run could not be stopped over REST, and REST and MCP run_cancel cancelled through different code with different answers"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-serve/runs"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "b3b08024e"
 source = "refactor round 2026-12-09, audit finding SERVE-13 (tmp/refactor-2026-12-09/audit/serve.md)"
 discovered_from = "agent:audit-serve (refactor round 2026-12-09)"
 anchors = ["crates/roko-serve/src/routes/cancel.rs::cancel_run", "crates/roko-serve/src/routes/run.rs::routes", "crates/roko-serve/src/routes/mcp.rs", "crates/roko-serve/src/routes/plans/run_control.rs::cancel_plan_run"]
@@ -17,6 +19,16 @@ links = { depends_on = [], blocks = [], related = ["bug-7256b9"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn a_prompt_run_stops_over_rest' crates/roko-serve/src/routes/run.rs && grep -qw 'fn cancel_run' crates/roko-serve/src/routes/cancel.rs && cargo test -p roko-serve --lib -- a_prompt_run_stops_over_rest run_cancel"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:56:18Z"
+commit = "b3b08024e"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "b3b08024e on work/refactor-serve. routes::cancel::cancel_run is the one cancel: plan write, gated prompt run (live, then queued), plan run (live, then queued), then a run whose process stopped. POST /api/run/{id}/cancel (new), POST /api/plans/{id}/cancel and MCP run_cancel all call it and answer the same body ({cancelled, run_id, state}, plus reason/already_ended/ended_at for an ended run and plan_id/cost_usd for a write); the MCP copy of the dispatch and the old plans handler are deleted. Red first: a_prompt_run_stops_over_rest failed with every other roko-serve lib test passing. After: roko-serve passes in full (lib 1113 and every integration test), MCP run_cancel tests unchanged, clippy (CI form) clean."
 +++
 
 ## Problem

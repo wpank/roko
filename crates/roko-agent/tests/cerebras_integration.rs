@@ -3,9 +3,7 @@
 //! Tests the Cerebras adapter using mock HTTP servers. Covers:
 //! - Basic chat completion
 //! - Tool call response handling
-//! - 429 → RateLimit with retry_after extraction
 //! - Cerebras-specific `disable_parallel_tool_calls` workaround
-//! - Error classification for various HTTP status codes
 
 #![allow(missing_docs)]
 
@@ -13,135 +11,14 @@ mod mock_provider;
 
 use roko_agent::Agent;
 use roko_agent::openai_agent::OpenAiAgent;
+use roko_agent::provider::ProviderAdapter;
 use roko_agent::provider::cerebras::CerebrasAdapter;
-use roko_agent::provider::{ProviderAdapter, ProviderError};
 use roko_core::agent::ProviderKind;
 use roko_core::{Body, Context, Kind, Signal};
 use serde_json::{Value, json};
 
 fn prompt(text: &str) -> Signal {
     Signal::builder(Kind::Prompt).body(Body::text(text)).build()
-}
-
-// -- Error classification tests --
-
-#[test]
-fn cerebras_classify_429_extracts_retry_after_seconds() {
-    let body = json!({
-        "error": {
-            "message": "Rate limit exceeded",
-            "retry_after": 3.0
-        }
-    });
-    let err = CerebrasAdapter.classify_error(429, &body);
-    assert!(
-        matches!(
-            err,
-            ProviderError::RateLimit {
-                retry_after_ms: Some(3_000)
-            }
-        ),
-        "expected RateLimit with 3000ms, got: {err:?}"
-    );
-}
-
-#[test]
-fn cerebras_classify_429_without_retry_after() {
-    let body = json!({ "error": { "message": "Rate limit exceeded" } });
-    let err = CerebrasAdapter.classify_error(429, &body);
-    assert!(
-        matches!(
-            err,
-            ProviderError::RateLimit {
-                retry_after_ms: None
-            }
-        ),
-        "expected RateLimit with no retry_after, got: {err:?}"
-    );
-}
-
-#[test]
-fn cerebras_classify_401_is_auth_failure() {
-    let err = CerebrasAdapter.classify_error(401, &Value::Null);
-    assert!(matches!(err, ProviderError::AuthFailure));
-}
-
-#[test]
-fn cerebras_classify_403_is_auth_failure() {
-    let err = CerebrasAdapter.classify_error(403, &Value::Null);
-    assert!(matches!(err, ProviderError::AuthFailure));
-}
-
-#[test]
-fn cerebras_classify_404_is_model_not_found() {
-    let err = CerebrasAdapter.classify_error(404, &Value::Null);
-    assert!(matches!(err, ProviderError::ModelNotFound));
-}
-
-#[test]
-fn cerebras_classify_408_is_timeout() {
-    let err = CerebrasAdapter.classify_error(408, &Value::Null);
-    assert!(matches!(err, ProviderError::Timeout));
-}
-
-#[test]
-fn cerebras_classify_504_is_timeout() {
-    let err = CerebrasAdapter.classify_error(504, &Value::Null);
-    assert!(matches!(err, ProviderError::Timeout));
-}
-
-#[test]
-fn cerebras_classify_500_is_server_error() {
-    let err = CerebrasAdapter.classify_error(500, &Value::Null);
-    assert!(matches!(err, ProviderError::ServerError(500)));
-}
-
-#[test]
-fn cerebras_classify_503_is_server_error() {
-    let err = CerebrasAdapter.classify_error(503, &Value::Null);
-    assert!(matches!(err, ProviderError::ServerError(503)));
-}
-
-#[test]
-fn cerebras_classify_400_context_overflow() {
-    let body = json!({
-        "error": {
-            "message": "Request exceeds maximum context length"
-        }
-    });
-    let err = CerebrasAdapter.classify_error(400, &body);
-    assert!(
-        matches!(err, ProviderError::ContextOverflow),
-        "expected ContextOverflow, got: {err:?}"
-    );
-}
-
-#[test]
-fn cerebras_classify_400_token_limit() {
-    let body = json!({
-        "error": {
-            "message": "Maximum token limit exceeded"
-        }
-    });
-    let err = CerebrasAdapter.classify_error(400, &body);
-    assert!(
-        matches!(err, ProviderError::ContextOverflow),
-        "expected ContextOverflow for token error, got: {err:?}"
-    );
-}
-
-#[test]
-fn cerebras_classify_400_other_is_generic_error() {
-    let body = json!({
-        "error": {
-            "message": "Invalid request format"
-        }
-    });
-    let err = CerebrasAdapter.classify_error(400, &body);
-    assert!(
-        matches!(err, ProviderError::Other(_)),
-        "expected Other for generic 400, got: {err:?}"
-    );
 }
 
 #[test]

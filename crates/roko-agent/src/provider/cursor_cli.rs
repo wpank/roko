@@ -1,12 +1,11 @@
 use crate::Agent;
 use crate::cursor_cli_agent::CursorCliAgent;
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
+    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     configured_resource_limits, provider_credential_scrub,
 };
 use roko_core::agent::ProviderKind;
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
-use serde_json::Value;
 use std::path::PathBuf;
 
 /// Adapter for the Cursor ACP subprocess protocol (`agent --force acp`).
@@ -80,10 +79,6 @@ impl ProviderAdapter for CursorCliAdapter {
     /// and [`CursorCliAgent::with_max_turns`] stops the run past the cap.
     fn turn_cap_enforcement(&self, _provider: &ProviderConfig) -> TurnCapEnforcement {
         TurnCapEnforcement::ToolCalls
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        super::error_classify::classify_cli_error(status, body, "CLI")
     }
 }
 

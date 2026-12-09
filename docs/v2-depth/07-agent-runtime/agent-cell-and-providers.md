@@ -261,9 +261,6 @@ pub trait ProviderAdapter: Send + Sync {
         model: &ModelProfile,
         options: &AgentOptions,
     ) -> Result<Box<dyn Agent>, AgentCreationError>;
-
-    /// Classify an error response into a canonical error type.
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError;
 }
 ```
 
@@ -400,7 +397,7 @@ The mori-diff at [01-AGENT-DISPATCH.md](../../mori-diffs/01-AGENT-DISPATCH.md) i
 
 1. **CascadeRouter -> Provider selection**: Agent execution outcomes feed `report_outcome()` which updates the CascadeRouter's learned model preferences. Over time, the Route decision improves.
 2. **Usage -> Budget enforcement**: `TurnBudget` reads `Usage.cost_usd` to enforce per-role spending limits. Budget pressure flows back through vitality (behavioral phase modulation).
-3. **Error classification -> Retry policy**: `classify_error()` normalizes provider failures into retry actions, creating a feedback loop between runtime errors and dispatch strategy.
+3. **Error classification -> Retry policy and provider health**: `error_classify::classify_http_failure` types an HTTP error answer for the retry policy, and `classify_failure_text` names a failure's class for provider health and failover, creating a feedback loop between runtime errors and dispatch strategy.
 4. **Effective config merge -> Capability evolution**: As new providers are added to `[providers.*]`, the capability matrix expands, giving the Route Cell more candidates.
 
 ## Open Questions

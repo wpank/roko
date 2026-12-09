@@ -1,15 +1,16 @@
-//! Centralized error classification for provider adapters.
+//! The one place a provider failure gets its class, at both ends of its trip.
 //!
-//! Before this module, each of the 8+ provider adapters hand-rolled its own
-//! string matching for rate limits, auth failures, timeouts, etc. The two
-//! public entry points here cover the two transport families:
-//!
-//! - [`classify_cli_error`] — CLI subprocess adapters (body carries stderr text)
-//! - [`classify_http_status`] — HTTP API adapters (status code + JSON body)
-//!
-//! Each adapter can still layer provider-specific checks (e.g. Anthropic
-//! `content_policy_violation`, OpenAI Z.AI error codes) *before* calling these
-//! helpers.
+//! - At the HTTP edge, [`classify_http_failure`] turns an error answer (its
+//!   status, body and `Retry-After`) into a typed [`ProviderError`]; every HTTP
+//!   backend calls it, so the OpenAI-compatible and Anthropic tool loops read a
+//!   429, a 5xx or a refusal alike.
+//! - A typed error then travels to its callers as text inside an
+//!   `AgentResult`, and a CLI harness's failure is text from the start, so
+//!   provider health, the circuit breaker and Graph failover classify the
+//!   text: [`classify_failure_text`] (and [`classify_call_failure_text`] at the
+//!   provider-call boundary). The marker strings ([`AUTH_FAILURE_MARKER`],
+//!   [`PROVIDER_EXHAUSTED_MARKER`], [`REQUEST_REFUSED_MARKER`], ...) are what the
+//!   typed errors render as, so the text still names its class after the trip.
 //!
 //! [`detect_provider_exhaustion`] recognises subscription/usage-window
 //! refusals (Claude CLI "You've hit your session limit · resets 4pm", Codex
@@ -21,188 +22,6 @@ use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone
 use serde_json::Value;
 
 use super::ProviderError;
-
-/// Hints for where to find `retry_after` in the HTTP response body.
-///
-/// Different providers place the retry-after value in different JSON paths.
-/// Pass the appropriate variant so that [`classify_http_status`] can extract it
-/// without each adapter duplicating the pointer logic.
-#[derive(Debug, Clone, Copy, Default)]
-pub enum RetryAfterSource {
-    /// Anthropic: `/retry_after` (seconds as integer).
-    #[default]
-    BodyRetryAfter,
-    /// OpenAI-compat / Cursor ACP: `/retry_after` (seconds as integer).
-    /// Same JSON path as Anthropic, kept as a separate variant for clarity.
-    BodyRetryAfterCompat,
-    /// Cerebras: `/error/retry_after` (seconds as float).
-    ErrorRetryAfter,
-    /// Gemini: `/error/details[*]/retryDelay` (string like "30s").
-    ErrorDetailsRetryDelay,
-    /// No body-based retry-after; only HTTP headers would carry it.
-    None,
-}
-
-/// Classify a CLI subprocess error from its exit code (passed as `status`) and
-/// stderr text (passed as the JSON `body`, typically a string value or an
-/// object with `/error` or `/message` fields).
-///
-/// The `cli_label` is used in the fallback `Other` message (e.g. "CLI",
-/// "gemini CLI", "OpenClaw").
-pub fn classify_cli_error(status: u16, body: &Value, cli_label: &str) -> ProviderError {
-    let stderr = body
-        .as_str()
-        .or_else(|| body.pointer("/error").and_then(Value::as_str))
-        .or_else(|| body.pointer("/message").and_then(Value::as_str))
-        .unwrap_or("");
-    let lower = stderr.to_ascii_lowercase();
-
-    // --- Text-based classification (most specific first) ---
-
-    // A usage-window refusal mentions "limit" and sometimes "quota"; it must
-    // win over both billing and rate-limit detection so the reset time is kept.
-    if let Some(exhaustion) = detect_provider_exhaustion(stderr) {
-        return exhaustion.into_error();
-    }
-
-    // Billing/credit errors must be checked before generic rate-limit detection
-    // so that messages containing "quota" + billing indicators are not
-    // misclassified as transient rate limits.
-    if is_billing_message(&lower) {
-        return ProviderError::InsufficientCredits;
-    }
-
-    if lower.contains("rate limit") || lower.contains("quota") {
-        return ProviderError::RateLimit {
-            retry_after_ms: None,
-        };
-    }
-    if lower.contains("unauthorized")
-        || lower.contains("permission denied")
-        || lower.contains("unauthenticated")
-        || lower.contains("sign in")
-        || lower.contains("not logged in")
-    {
-        return ProviderError::AuthFailure;
-    }
-    if lower.contains("timed out") || lower.contains("timeout") {
-        return ProviderError::Timeout;
-    }
-    if lower.contains("content policy")
-        || lower.contains("content_policy")
-        || lower.contains("content filter")
-    {
-        return ProviderError::ContentPolicy;
-    }
-    if lower.contains("context window")
-        || lower.contains("context length")
-        || lower.contains("token limit")
-    {
-        return ProviderError::ContextOverflow;
-    }
-    if lower.contains("model not found") || lower.contains("unknown model") {
-        return ProviderError::ModelNotFound;
-    }
-
-    // --- Status-code fallback ---
-
-    match status {
-        429 => ProviderError::RateLimit {
-            retry_after_ms: None,
-        },
-        401 | 403 => ProviderError::AuthFailure,
-        404 => ProviderError::ModelNotFound,
-        408 => ProviderError::Timeout,
-        500..=599 => ProviderError::ServerError(status),
-        _ => {
-            if stderr.is_empty() {
-                ProviderError::Other(format!("{cli_label} exit status {status}"))
-            } else {
-                ProviderError::Other(stderr.to_string())
-            }
-        }
-    }
-}
-
-/// Classify an HTTP API error from its status code and JSON response body.
-///
-/// `source` tells the function where to look for a `retry_after` value inside
-/// the JSON body. Each provider places it in a different path.
-pub fn classify_http_status(status: u16, body: &Value, source: RetryAfterSource) -> ProviderError {
-    // Extract the error message once so billing checks can inspect it for
-    // every status code that may carry billing-specific payloads.
-    let error_msg = body
-        .pointer("/error/message")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let error_msg_lower = error_msg.to_ascii_lowercase();
-
-    match status {
-        // HTTP 402 is always a billing/payment error.
-        402 => ProviderError::InsufficientCredits,
-
-        // 429: distinguish billing-quota and usage-window exhaustion from
-        // transient rate limits.
-        429 | 529 => classify_rate_limited(error_msg, extract_retry_after(body, source)),
-
-        // 403: billing issues vs auth/permission failures.
-        401 => ProviderError::AuthFailure,
-        403 => {
-            if is_billing_message(&error_msg_lower) {
-                ProviderError::InsufficientCredits
-            } else {
-                ProviderError::AuthFailure
-            }
-        }
-
-        404 => ProviderError::ModelNotFound,
-        408 | 504 => ProviderError::Timeout,
-        400 => classify_bad_request(body),
-        500..=599 => ProviderError::ServerError(status),
-        _ => ProviderError::Other(format!("HTTP {status}")),
-    }
-}
-
-/// Extract `retry_after` in milliseconds from the JSON body using the
-/// provider-specific path indicated by `source`.
-fn extract_retry_after(body: &Value, source: RetryAfterSource) -> Option<u64> {
-    match source {
-        RetryAfterSource::BodyRetryAfter | RetryAfterSource::BodyRetryAfterCompat => body
-            .pointer("/retry_after")
-            .and_then(|v| v.as_u64())
-            .map(|seconds| seconds * 1000),
-        RetryAfterSource::ErrorRetryAfter => body
-            .pointer("/error/retry_after")
-            .and_then(|v| v.as_f64())
-            .map(|secs| (secs * 1000.0) as u64),
-        RetryAfterSource::ErrorDetailsRetryDelay => body
-            .pointer("/error/details")
-            .and_then(Value::as_array)
-            .and_then(|details| {
-                details.iter().find_map(|d| {
-                    d.get("retryDelay")
-                        .and_then(Value::as_str)
-                        .and_then(parse_duration_str)
-                })
-            }),
-        RetryAfterSource::None => None,
-    }
-}
-
-/// Parse a duration string like `"30s"` or `"1.5s"` into milliseconds.
-fn parse_duration_str(s: &str) -> Option<u64> {
-    let s = s.trim();
-    if let Some(secs_str) = s.strip_suffix('s') {
-        secs_str
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|s| (s * 1000.0) as u64)
-    } else {
-        // Try bare number as seconds.
-        s.parse::<f64>().ok().map(|s| (s * 1000.0) as u64)
-    }
-}
 
 /// Returns `true` when the lowercased error message indicates a
 /// billing/credit/quota exhaustion problem rather than a transient rate limit.
@@ -250,13 +69,18 @@ pub fn is_billing_message(lower: &str) -> bool {
     false
 }
 
-/// Whether a lower-cased error message reports HTTP status 401: a standalone
-/// `401` within three words of `http`, `status`, `code`, `unauthorized`,
-/// `request` or `returned` (bug-e03f92, the shape of roko-cli's bug-28c193
-/// check). A 401 inside a path, an id or a longer number (`run-1401/`,
-/// `req_401`, `14015 tokens`) is not a status.
+/// Whether a lower-cased error message reports HTTP status `code`: the number
+/// as a word of its own within three words of `http`, `status`, `code`,
+/// `request`, `returned` or a word of the status's reason phrase
+/// (`unauthorized` for 401, `gateway` for 502 and 504, ...). The same digits
+/// inside a path, an id or a longer number (`run-1401/`, `req_5031`,
+/// `150234 tokens`) are not a status. Failure text carries paths, request ids
+/// and token counts routinely, so a bare substring match lets them decide a
+/// failure's class (bug-e03f92 for 401, bug-4cde49 for the rest; the shape of
+/// roko-cli's bug-28c193 check).
 #[must_use]
-pub fn mentions_http_401(lower: &str) -> bool {
+pub fn mentions_http_status(lower: &str, code: u16) -> bool {
+    let number = code.to_string();
     // Path and id characters stay inside a word, so `/tmp/run-1401/x.json`
     // is one word.
     let words: Vec<&str> = lower
@@ -265,20 +89,27 @@ pub fn mentions_http_401(lower: &str) -> bool {
         .filter(|word| !word.is_empty())
         .collect();
     words.iter().enumerate().any(|(at, &word)| {
-        word == "401"
+        word == number
             && words[at.saturating_sub(3)..words.len().min(at + 4)]
                 .iter()
-                .copied()
-                .any(is_http_status_word)
+                .any(|near| is_http_status_word(near) || reason_phrase_words(code).contains(near))
     })
 }
 
 fn is_http_status_word(word: &str) -> bool {
-    word.starts_with("http")
-        || matches!(
-            word,
-            "status" | "code" | "unauthorized" | "request" | "returned"
-        )
+    word.starts_with("http") || matches!(word, "status" | "code" | "request" | "returned")
+}
+
+/// The distinctive words of HTTP status `code`'s reason phrase, which name the
+/// number beside them as that status ("401 Unauthorized", "502 Bad Gateway").
+fn reason_phrase_words(code: u16) -> &'static [&'static str] {
+    match code {
+        401 => &["unauthorized"],
+        429 => &["many"],
+        502 | 504 => &["gateway"],
+        503 => &["unavailable"],
+        _ => &[],
+    }
 }
 
 /// Classify the lowercase text of a failed provider call into the class name
@@ -292,7 +123,9 @@ fn is_http_status_word(word: &str) -> bool {
 /// by its status ([`refusal_class`]) before its words can say a rate limit or a
 /// timeout (bug-35b190); a
 /// login failure comes before the rest, so a CLI that is not logged in is
-/// never retried as a transient error (backlog 1113).
+/// never retried as a transient error (backlog 1113). A status number counts
+/// only as a status ([`mentions_http_status`], bug-4cde49): a 429 is a rate
+/// limit, a 502, 503 or 504 a server error.
 #[must_use]
 pub fn classify_failure_text(lower: &str) -> &'static str {
     if detect_provider_exhaustion(lower).is_some() {
@@ -307,16 +140,19 @@ pub fn classify_failure_text(lower: &str) -> &'static str {
         "auth_failure"
     } else if lower.contains("rate limit")
         || lower.contains("rate_limit")
-        || lower.contains("429")
         || lower.contains("too many requests")
+        || mentions_http_status(lower, 429)
     {
         "rate_limit"
     } else if lower.contains("timeout") || lower.contains("timed out") {
         "timeout"
-    } else if lower.contains("503")
-        || lower.contains("502")
-        || lower.contains("server error")
+    } else if lower.contains("server error")
         || lower.contains("temporarily unavailable")
+        || lower.contains("service unavailable")
+        || lower.contains("bad gateway")
+        || [502, 503, 504]
+            .into_iter()
+            .any(|code| mentions_http_status(lower, code))
         || is_broken_stream(lower)
     {
         "server_error"
@@ -407,7 +243,7 @@ fn is_auth_failure_text(lower: &str) -> bool {
         || lower.contains("unauthorized")
         || lower.contains("authentication_error")
         || lower.contains(AUTH_FAILURE_MARKER)
-        || mentions_http_401(lower)
+        || mentions_http_status(lower, 401)
         || (lower.contains("403") && lower.contains("forbidden"))
 }
 
@@ -507,6 +343,29 @@ pub const REQUEST_REFUSED_MARKER: &str = "refused the request (HTTP";
 /// Most characters of a refusal's words a [`ProviderError::RequestRefused`]
 /// keeps, from their start.
 const REFUSAL_MESSAGE_MAX_CHARS: usize = 400;
+
+/// What an HTTP error answer from `provider` is, from its `status`, its
+/// response `body` (JSON or text) and the `Retry-After` it sent: the one rule
+/// every HTTP backend applies to a refused call. A 429 or 529 is a rate limit
+/// unless its words say the account can't pay or a usage window is spent
+/// ([`classify_rate_limited`]); a 5xx is a server error; a 401 an auth
+/// failure; any other 4xx a refusal in the provider's own words
+/// ([`classify_http_refusal`]). `None` for a status that is not an error.
+#[must_use]
+pub fn classify_http_failure(
+    provider: &str,
+    status: u16,
+    body: &str,
+    retry_after_ms: Option<u64>,
+) -> Option<ProviderError> {
+    match status {
+        429 | 529 => Some(classify_rate_limited(body, retry_after_ms)),
+        500..=599 => Some(ProviderError::ServerError(status)),
+        401 => Some(ProviderError::AuthFailure),
+        400..=499 => Some(classify_http_refusal(provider, status, body)),
+        _ => None,
+    }
+}
 
 /// What an HTTP 4xx from `provider` with response `body` (JSON or text) is,
 /// besides a rate limit (429) and an auth failure (401) (bug-35b190): a
@@ -898,24 +757,13 @@ fn month_number(token: &str) -> Option<u32> {
     })
 }
 
-/// Classify HTTP 400 (Bad Request) — usually a context overflow signal.
-fn classify_bad_request(body: &Value) -> ProviderError {
-    let msg = body
-        .pointer("/error/message")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let lower = msg.to_ascii_lowercase();
-    if is_context_overflow_text(&lower) {
-        ProviderError::ContextOverflow
-    } else {
-        ProviderError::Other(format!("HTTP 400: {msg}"))
-    }
-}
-
-/// Whether a 400's lowercase words say the request's context is too long.
+/// Whether a 400's lowercase words say the request's context is too long:
+/// OpenAI's `context_length_exceeded`, Anthropic's "prompt is too long: N
+/// tokens > M maximum", and the wordings other providers share.
 fn is_context_overflow_text(lower: &str) -> bool {
     lower.contains("context_length_exceeded")
         || lower.contains("maximum context length")
+        || lower.contains("prompt is too long")
         || lower.contains("token limit")
         || (lower.contains("context") && (lower.contains("token") || lower.contains("length")))
 }
@@ -1024,7 +872,6 @@ pub fn detect_attempt_timeout(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     // ── Failure-text classification ─────────────────────────────────
 
@@ -1168,322 +1015,11 @@ mod tests {
 
     // ── CLI classification ──────────────────────────────────────────
 
-    #[test]
-    fn cli_rate_limit_from_stderr() {
-        let err = classify_cli_error(1, &json!("rate limit exceeded"), "CLI");
-        assert!(matches!(
-            err,
-            ProviderError::RateLimit {
-                retry_after_ms: None
-            }
-        ));
-    }
-
-    #[test]
-    fn cli_quota_exceeded_from_stderr_is_billing() {
-        // "quota exceeded" is a billing/credit issue, not a transient rate
-        // limit. The classification was updated to distinguish these.
-        let err = classify_cli_error(1, &json!("quota exceeded"), "CLI");
-        assert!(
-            matches!(err, ProviderError::InsufficientCredits),
-            "expected InsufficientCredits for 'quota exceeded', got {err:?}"
-        );
-    }
-
-    #[test]
-    fn cli_auth_failure_from_stderr() {
-        let err = classify_cli_error(1, &json!("unauthorized access"), "CLI");
-        assert!(matches!(err, ProviderError::AuthFailure));
-    }
-
-    #[test]
-    fn cli_auth_failure_unauthenticated() {
-        let err = classify_cli_error(1, &json!("unauthenticated request"), "CLI");
-        assert!(matches!(err, ProviderError::AuthFailure));
-    }
-
-    #[test]
-    fn cli_auth_failure_sign_in() {
-        let err = classify_cli_error(1, &json!("please sign in first"), "CLI");
-        assert!(matches!(err, ProviderError::AuthFailure));
-    }
-
-    #[test]
-    fn cli_timeout_from_stderr() {
-        let err = classify_cli_error(1, &json!("request timed out"), "CLI");
-        assert!(matches!(err, ProviderError::Timeout));
-    }
-
-    #[test]
-    fn cli_context_overflow_from_stderr() {
-        let err = classify_cli_error(1, &json!("context window exceeded"), "CLI");
-        assert!(matches!(err, ProviderError::ContextOverflow));
-    }
-
-    #[test]
-    fn cli_token_limit_from_stderr() {
-        let err = classify_cli_error(1, &json!("token limit reached"), "CLI");
-        assert!(matches!(err, ProviderError::ContextOverflow));
-    }
-
-    #[test]
-    fn cli_model_not_found_from_stderr() {
-        let err = classify_cli_error(1, &json!("model not found"), "CLI");
-        assert!(matches!(err, ProviderError::ModelNotFound));
-    }
-
-    #[test]
-    fn cli_content_policy_from_stderr() {
-        let err = classify_cli_error(1, &json!("content policy violation"), "CLI");
-        assert!(matches!(err, ProviderError::ContentPolicy));
-    }
-
-    #[test]
-    fn cli_rate_limit_from_status_429() {
-        let err = classify_cli_error(429, &json!(null), "CLI");
-        assert!(matches!(
-            err,
-            ProviderError::RateLimit {
-                retry_after_ms: None
-            }
-        ));
-    }
-
-    #[test]
-    fn cli_auth_from_status_401() {
-        let err = classify_cli_error(401, &json!(null), "CLI");
-        assert!(matches!(err, ProviderError::AuthFailure));
-    }
-
-    #[test]
-    fn cli_server_error_from_status() {
-        let err = classify_cli_error(502, &json!(null), "CLI");
-        assert!(matches!(err, ProviderError::ServerError(502)));
-    }
-
-    #[test]
-    fn cli_fallback_label() {
-        let err = classify_cli_error(999, &json!(null), "gemini CLI");
-        match err {
-            ProviderError::Other(msg) => assert!(msg.contains("gemini CLI"), "got: {msg}"),
-            other => panic!("expected Other, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn cli_reads_nested_error_field() {
-        let body = json!({ "error": "rate limit hit" });
-        let err = classify_cli_error(1, &body, "CLI");
-        assert!(matches!(err, ProviderError::RateLimit { .. }));
-    }
-
-    #[test]
-    fn cli_reads_nested_message_field() {
-        let body = json!({ "message": "unauthorized" });
-        let err = classify_cli_error(1, &body, "CLI");
-        assert!(matches!(err, ProviderError::AuthFailure));
-    }
-
     // ── HTTP classification ─────────────────────────────────────────
-
-    #[test]
-    fn http_429_with_body_retry_after() {
-        let body = json!({ "retry_after": 30 });
-        let err = classify_http_status(429, &body, RetryAfterSource::BodyRetryAfter);
-        match err {
-            ProviderError::RateLimit {
-                retry_after_ms: Some(ms),
-            } => assert_eq!(ms, 30_000),
-            other => panic!("expected RateLimit(30_000), got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn http_429_no_retry_after() {
-        let err = classify_http_status(429, &json!(null), RetryAfterSource::None);
-        assert!(matches!(
-            err,
-            ProviderError::RateLimit {
-                retry_after_ms: None
-            }
-        ));
-    }
-
-    #[test]
-    fn http_529_overload_treated_as_rate_limit() {
-        let body = json!({ "retry_after": 10 });
-        let err = classify_http_status(529, &body, RetryAfterSource::BodyRetryAfter);
-        match err {
-            ProviderError::RateLimit {
-                retry_after_ms: Some(ms),
-            } => assert_eq!(ms, 10_000),
-            other => panic!("expected RateLimit(10_000), got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn http_401_auth_failure() {
-        let err = classify_http_status(401, &json!(null), RetryAfterSource::None);
-        assert!(matches!(err, ProviderError::AuthFailure));
-    }
-
-    #[test]
-    fn http_404_model_not_found() {
-        let err = classify_http_status(404, &json!(null), RetryAfterSource::None);
-        assert!(matches!(err, ProviderError::ModelNotFound));
-    }
-
-    #[test]
-    fn http_408_timeout() {
-        let err = classify_http_status(408, &json!(null), RetryAfterSource::None);
-        assert!(matches!(err, ProviderError::Timeout));
-    }
-
-    #[test]
-    fn http_504_timeout() {
-        let err = classify_http_status(504, &json!(null), RetryAfterSource::None);
-        assert!(matches!(err, ProviderError::Timeout));
-    }
-
-    #[test]
-    fn http_400_context_overflow() {
-        let body = json!({ "error": { "message": "context_length_exceeded" } });
-        let err = classify_http_status(400, &body, RetryAfterSource::None);
-        assert!(matches!(err, ProviderError::ContextOverflow));
-    }
-
-    #[test]
-    fn http_400_generic() {
-        let body = json!({ "error": { "message": "bad input" } });
-        let err = classify_http_status(400, &body, RetryAfterSource::None);
-        match err {
-            ProviderError::Other(msg) => assert!(msg.contains("bad input"), "got: {msg}"),
-            other => panic!("expected Other, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn http_500_server_error() {
-        let err = classify_http_status(503, &json!(null), RetryAfterSource::None);
-        assert!(matches!(err, ProviderError::ServerError(503)));
-    }
 
     // ── Retry-after extraction ──────────────────────────────────────
 
-    #[test]
-    fn extract_cerebras_error_retry_after() {
-        let body = json!({ "error": { "retry_after": 2.5 } });
-        let err = classify_http_status(429, &body, RetryAfterSource::ErrorRetryAfter);
-        match err {
-            ProviderError::RateLimit {
-                retry_after_ms: Some(ms),
-            } => assert_eq!(ms, 2500),
-            other => panic!("expected RateLimit(2500), got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn extract_gemini_retry_delay() {
-        let body = json!({ "error": { "details": [{ "retryDelay": "30s" }] } });
-        let err = classify_http_status(429, &body, RetryAfterSource::ErrorDetailsRetryDelay);
-        match err {
-            ProviderError::RateLimit {
-                retry_after_ms: Some(ms),
-            } => assert_eq!(ms, 30_000),
-            other => panic!("expected RateLimit(30_000), got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parse_duration_str_seconds() {
-        assert_eq!(parse_duration_str("30s"), Some(30_000));
-        assert_eq!(parse_duration_str("1.5s"), Some(1500));
-        assert_eq!(parse_duration_str("0.5"), Some(500));
-    }
-
     // ── Billing/credit error classification ────────────────────────────
-
-    #[test]
-    fn http_402_is_insufficient_credits() {
-        let err = classify_http_status(402, &json!(null), RetryAfterSource::None);
-        assert!(
-            matches!(err, ProviderError::InsufficientCredits),
-            "expected InsufficientCredits for 402, got {err:?}"
-        );
-    }
-
-    #[test]
-    fn http_429_with_billing_message_is_a_billing_refusal() {
-        let body = json!({ "error": { "message": "insufficient_quota: you have exceeded your billing quota" } });
-        let err = classify_http_status(429, &body, RetryAfterSource::None);
-        assert!(
-            matches!(
-                err,
-                ProviderError::ProviderExhausted {
-                    resets_at_ms: None,
-                    ..
-                }
-            ),
-            "expected a billing refusal for 429+billing, got {err:?}"
-        );
-    }
-
-    #[test]
-    fn http_429_plain_rate_limit_still_works() {
-        let body = json!({ "error": { "message": "too many requests" } });
-        let err = classify_http_status(429, &body, RetryAfterSource::None);
-        assert!(
-            matches!(err, ProviderError::RateLimit { .. }),
-            "expected RateLimit for plain 429, got {err:?}"
-        );
-    }
-
-    #[test]
-    fn http_403_with_billing_disabled_is_insufficient_credits() {
-        let body = json!({ "error": { "message": "billing not active on this account" } });
-        let err = classify_http_status(403, &body, RetryAfterSource::None);
-        assert!(
-            matches!(err, ProviderError::InsufficientCredits),
-            "expected InsufficientCredits for 403+billing, got {err:?}"
-        );
-    }
-
-    #[test]
-    fn http_403_plain_auth_still_works() {
-        let body = json!({ "error": { "message": "forbidden" } });
-        let err = classify_http_status(403, &body, RetryAfterSource::None);
-        assert!(
-            matches!(err, ProviderError::AuthFailure),
-            "expected AuthFailure for plain 403, got {err:?}"
-        );
-    }
-
-    #[test]
-    fn cli_insufficient_quota_from_stderr() {
-        let err = classify_cli_error(1, &json!("insufficient_quota"), "CLI");
-        assert!(
-            matches!(err, ProviderError::InsufficientCredits),
-            "expected InsufficientCredits, got {err:?}"
-        );
-    }
-
-    #[test]
-    fn cli_payment_required_from_stderr() {
-        let err = classify_cli_error(1, &json!("402 payment required"), "CLI");
-        assert!(
-            matches!(err, ProviderError::InsufficientCredits),
-            "expected InsufficientCredits, got {err:?}"
-        );
-    }
-
-    #[test]
-    fn cli_account_deactivated_from_stderr() {
-        let err = classify_cli_error(1, &json!("account_deactivated"), "CLI");
-        assert!(
-            matches!(err, ProviderError::InsufficientCredits),
-            "expected InsufficientCredits, got {err:?}"
-        );
-    }
 
     #[test]
     fn is_billing_message_detects_known_patterns() {
@@ -1643,29 +1179,17 @@ mod tests {
     }
 
     #[test]
-    fn cli_session_limit_classifies_as_provider_exhausted() {
-        let err = classify_cli_error(
-            1,
-            &json!("You've hit your session limit · resets 4pm (Europe/Berlin)"),
-            "CLI",
-        );
-        assert!(
-            matches!(err, ProviderError::ProviderExhausted { .. }),
-            "got {err:?}"
-        );
-    }
-
-    #[test]
     fn http_429_with_long_retry_after_is_exhaustion() {
-        let long = classify_http_status(
+        let long = classify_http_failure(
+            "openai",
             429,
-            &json!({"retry_after": 3_600, "error": {"message": "slow down"}}),
-            RetryAfterSource::BodyRetryAfter,
+            r#"{"error": {"message": "slow down"}}"#,
+            Some(3_600_000),
         );
-        let ProviderError::ProviderExhausted {
+        let Some(ProviderError::ProviderExhausted {
             resets_at_ms: Some(resets_at_ms),
             message,
-        } = long
+        }) = long
         else {
             panic!("expected ProviderExhausted, got {long:?}");
         };
@@ -1673,17 +1197,38 @@ mod tests {
         assert!((resets_at_ms - expected).abs() < 60_000);
         assert_eq!(message, "slow down (retry after 3600s)");
 
-        let short = classify_http_status(
-            429,
-            &json!({"retry_after": 7}),
-            RetryAfterSource::BodyRetryAfter,
-        );
+        let short = classify_http_failure("openai", 429, "{}", Some(7_000));
         assert!(matches!(
             short,
-            ProviderError::RateLimit {
+            Some(ProviderError::RateLimit {
                 retry_after_ms: Some(7_000)
-            }
+            })
         ));
+    }
+
+    /// What each family of HTTP status is, as every HTTP backend reads an
+    /// error answer: a 5xx a server error, a 401 an auth failure, a 402 a
+    /// billing refusal, any other 4xx a refusal in the provider's words, a
+    /// status that is not an error nothing.
+    #[test]
+    fn an_http_failure_is_classified_by_its_status_family() {
+        let body = r#"{"error": {"message": "bad things"}}"#;
+        let class = |status| classify_http_failure("openai", status, body, None);
+        assert!(matches!(class(503), Some(ProviderError::ServerError(503))));
+        assert!(matches!(class(504), Some(ProviderError::ServerError(504))));
+        assert!(matches!(class(401), Some(ProviderError::AuthFailure)));
+        assert!(matches!(
+            class(402),
+            Some(ProviderError::ProviderExhausted { .. })
+        ));
+        assert!(matches!(class(408), Some(ProviderError::Timeout)));
+        assert!(matches!(
+            class(403),
+            Some(ProviderError::RequestRefused { status: 403, .. })
+        ));
+        assert!(matches!(class(529), Some(ProviderError::RateLimit { .. })));
+        assert!(class(302).is_none());
+        assert!(class(200).is_none());
     }
 
     #[test]
@@ -1746,6 +1291,38 @@ mod tests {
         assert!(detect_provider_exhaustion(&format!("provider error: {limited}")).is_none());
     }
 
+    /// bug-4cde49: 429, 502, 503 and 504 count only as HTTP statuses, as 401
+    /// does (bug-e03f92): the same digits inside a token count, a byte count,
+    /// a path or a request id decide no class, and a 504 is a server error.
+    #[test]
+    fn http_status_numbers_count_only_as_statuses() {
+        for (text, class) in [
+            ("http 429: slow down", "rate_limit"),
+            ("request returned status 429", "rate_limit"),
+            ("HTTP/1.1 502 Bad Gateway", "server_error"),
+            ("upstream returned 503", "server_error"),
+            ("error code 503.", "server_error"),
+            ("upstream returned 504", "server_error"),
+            ("504 Gateway Time-out", "server_error"),
+            (
+                "This model's maximum context length is 128000 tokens. However, your messages \
+                 resulted in 150234 tokens.",
+                "unknown",
+            ),
+            ("context length exceeded (request id req_5031)", "unknown"),
+            ("could not read /tmp/run-1502/x.json", "unknown"),
+            ("the turn used 14290 tokens", "unknown"),
+            ("wrote 15040 bytes", "unknown"),
+            ("request req_4291 failed verification", "unknown"),
+        ] {
+            assert_eq!(
+                classify_failure_text(&text.to_ascii_lowercase()),
+                class,
+                "{text}"
+            );
+        }
+    }
+
     /// bug-e03f92: 401 counts only as an HTTP status, never inside a path,
     /// an id or a longer number.
     #[test]
@@ -1756,7 +1333,10 @@ mod tests {
             "HTTP/1.1 401 Unauthorized",
             "error code 401.",
         ] {
-            assert!(mentions_http_401(&status.to_ascii_lowercase()), "{status}");
+            assert!(
+                mentions_http_status(&status.to_ascii_lowercase(), 401),
+                "{status}"
+            );
         }
         for other in [
             "wrote 14015 bytes",
@@ -1764,7 +1344,10 @@ mod tests {
             "task 401 of plan p1 failed verification",
             "the turn used 401 tokens",
         ] {
-            assert!(!mentions_http_401(&other.to_ascii_lowercase()), "{other}");
+            assert!(
+                !mentions_http_status(&other.to_ascii_lowercase(), 401),
+                "{other}"
+            );
         }
     }
 }

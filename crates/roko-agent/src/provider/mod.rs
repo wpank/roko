@@ -7,7 +7,7 @@
 //! ## Relationship to `Agent`
 //!
 //! The concrete backends in this crate, such as `ClaudeCliAgent`,
-//! `CodexAgent`, `CursorAgent`, and `OllamaAgent`, still implement
+//! `CodexAgent`, `CursorAgent` and `ToolLoopAgent`, still implement
 //! [`Agent`](crate::Agent). The provider layer does not replace that trait.
 //! Instead, it chooses and configures one of those implementations from
 //! `RokoConfig` plus a model key, then returns `Box<dyn Agent>` to the
@@ -900,10 +900,6 @@ pub trait ProviderAdapter: Send + Sync {
         options: &AgentOptions,
     ) -> Result<Box<dyn Agent>, AgentCreationError>;
 
-    /// Classify an error response into a canonical error type.
-    /// Used by health tracking to decide retry vs cooldown vs skip.
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError;
-
     /// Whether this adapter's in-process loop can consume `LocalToolRuntime`.
     ///
     /// Opaque CLI/ACP harnesses must use an explicit transport bridge instead
@@ -1337,6 +1333,27 @@ impl AgentOptions {
             .unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS)
     }
 
+    /// The safety layer an adapter builds `agent` under: the caller's
+    /// ([`Self::safety_layer`], which `create_agent_for_model` always sets),
+    /// else the scoped one, else [`SafetyLayer::with_defaults`] with a
+    /// warning. An adapter never substitutes a layer of its own: that would
+    /// drop the caller's role, contract, sandbox level, warrant and budget.
+    #[must_use]
+    pub fn safety_layer_for(&self, agent: &str) -> SafetyLayer {
+        self.safety_layer
+            .clone()
+            .or_else(current_safety_layer)
+            .unwrap_or_else(|| {
+                tracing::warn!(
+                    agent,
+                    "no safety layer in the agent options or scope: applying \
+                     SafetyLayer::with_defaults; pass a role-scoped layer in \
+                     AgentOptions::safety_layer"
+                );
+                SafetyLayer::with_defaults()
+            })
+    }
+
     /// Append Perplexity search options as a structured `extra_args` payload.
     #[must_use]
     pub fn with_perplexity_search_options(mut self, search_options: SearchOptions) -> Self {
@@ -1392,7 +1409,7 @@ pub fn map_provider_error(
         return format!("{err_text} (provider '{provider_name}')");
     }
 
-    if error_classify::mentions_http_401(&err_lower)
+    if error_classify::mentions_http_status(&err_lower, 401)
         || err_lower.contains("authentication_error")
         || err_lower.contains("unauthorized")
     {
@@ -1564,43 +1581,6 @@ impl fmt::Display for ProviderError {
 }
 
 impl std::error::Error for ProviderError {}
-
-/// Retry decision for a classified provider error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RetryAction {
-    /// Wait for the specified delay, then retry the same provider.
-    WaitAndRetry { delay_ms: u64 },
-    /// Try a different provider or backend.
-    TryFallback,
-    /// Retry with a smaller or shorter context.
-    TryWithSmallerContext,
-    /// Do not retry this error.
-    Skip,
-}
-
-/// Map a provider error class to a retry action.
-#[must_use]
-pub fn should_retry(error: &ProviderError) -> RetryAction {
-    match error {
-        ProviderError::RateLimit { retry_after_ms } => RetryAction::WaitAndRetry {
-            delay_ms: retry_after_ms.unwrap_or(5_000),
-        },
-        ProviderError::AuthFailure => RetryAction::Skip,
-        // Billing errors (insufficient credits, quota exceeded, payment
-        // required) are permanent for this run — retrying would waste time.
-        ProviderError::InsufficientCredits => RetryAction::Skip,
-        // The same provider stays refused until its usage window resets.
-        ProviderError::ProviderExhausted { .. } => RetryAction::TryFallback,
-        ProviderError::Timeout => RetryAction::TryFallback,
-        ProviderError::ServerError(_) => RetryAction::TryFallback,
-        ProviderError::ContentPolicy => RetryAction::Skip,
-        ProviderError::ContextOverflow => RetryAction::TryWithSmallerContext,
-        // The same request gets the same answer from this provider
-        // (bug-35b190).
-        ProviderError::RequestRefused { .. } => RetryAction::TryFallback,
-        _ => RetryAction::TryFallback,
-    }
-}
 
 impl ProviderError {
     #[must_use]
@@ -2935,47 +2915,6 @@ mod tests {
         )
         .expect("create deep research agent");
         assert_eq!(agent.name(), "deep-research-agent");
-    }
-
-    #[test]
-    fn retry_policy_maps_error_classes() {
-        assert_eq!(
-            should_retry(&ProviderError::RateLimit {
-                retry_after_ms: Some(1_250),
-            }),
-            RetryAction::WaitAndRetry { delay_ms: 1_250 }
-        );
-        assert_eq!(
-            should_retry(&ProviderError::RateLimit {
-                retry_after_ms: None,
-            }),
-            RetryAction::WaitAndRetry { delay_ms: 5_000 }
-        );
-        assert_eq!(should_retry(&ProviderError::AuthFailure), RetryAction::Skip);
-        assert_eq!(
-            should_retry(&ProviderError::InsufficientCredits),
-            RetryAction::Skip
-        );
-        assert_eq!(
-            should_retry(&ProviderError::Timeout),
-            RetryAction::TryFallback
-        );
-        assert_eq!(
-            should_retry(&ProviderError::ServerError(503)),
-            RetryAction::TryFallback
-        );
-        assert_eq!(
-            should_retry(&ProviderError::ContentPolicy),
-            RetryAction::Skip
-        );
-        assert_eq!(
-            should_retry(&ProviderError::ContextOverflow),
-            RetryAction::TryWithSmallerContext
-        );
-        assert_eq!(
-            should_retry(&ProviderError::Other("x".to_string())),
-            RetryAction::TryFallback
-        );
     }
 
     #[tokio::test]

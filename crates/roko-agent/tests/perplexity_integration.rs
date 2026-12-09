@@ -8,12 +8,10 @@ use std::time::Duration;
 
 use roko_agent::Agent;
 use roko_agent::perplexity::PerplexityChatAgent;
-use roko_agent::perplexity::adapter::PerplexityAdapter;
 use roko_agent::perplexity::deep_research::PerplexityDeepResearchAgent;
 use roko_agent::perplexity::embed::PerplexityEmbedAgent;
 use roko_agent::perplexity::search::{PerplexitySearchClient, SearchQuery};
 use roko_agent::perplexity::types::{PerplexityMetadata, SearchOptions};
-use roko_agent::provider::{ProviderAdapter, ProviderError};
 use roko_core::{Body, Context, Kind, Signal};
 use serde_json::{Value, json};
 
@@ -512,23 +510,6 @@ async fn perplexity_embedding_single_text_uses_embeddings_api() {
     assert_eq!(body["input"][0], "hello world");
 
     server.join();
-}
-
-#[test]
-fn perplexity_error_classification_maps_429_401_and_404() {
-    let rate_limit = PerplexityAdapter.classify_error(429, &json!({ "retry_after": 15 }));
-    assert!(matches!(
-        rate_limit,
-        ProviderError::RateLimit {
-            retry_after_ms: Some(15_000)
-        }
-    ));
-
-    let auth = PerplexityAdapter.classify_error(401, &Value::Null);
-    assert!(matches!(auth, ProviderError::AuthFailure));
-
-    let not_found = PerplexityAdapter.classify_error(404, &Value::Null);
-    assert!(matches!(not_found, ProviderError::ModelNotFound));
 }
 
 #[tokio::test]

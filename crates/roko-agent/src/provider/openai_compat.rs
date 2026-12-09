@@ -27,7 +27,7 @@ use crate::dispatcher::HandlerResolver;
 use crate::http::ReqwestPoster;
 use crate::mcp::{DynamicToolRegistry as McpDynamicToolRegistry, McpConfig, discover_mcp_runtime};
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
+    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     build_provider_tool_dispatcher, tool_limit_for_temperament,
     tool_loop_max_iterations_for_options, with_tool_observability,
 };
@@ -806,37 +806,6 @@ impl ProviderAdapter for OpenAiCompatAdapter {
     // Tool-calling models run roko's tool loop; the others make one call.
     fn turn_cap_enforcement(&self, _provider: &ProviderConfig) -> TurnCapEnforcement {
         TurnCapEnforcement::ToolLoop
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        // Z.AI-specific numeric error codes take priority.
-        if let Some(code) = body.pointer("/error/code").and_then(Value::as_str) {
-            match code {
-                "1302" => {
-                    return ProviderError::RateLimit {
-                        retry_after_ms: Some(5_000),
-                    };
-                }
-                "1303" | "1304" | "1305" => {
-                    return ProviderError::RateLimit {
-                        retry_after_ms: Some(60_000),
-                    };
-                }
-                "1301" => return ProviderError::ContentPolicy,
-                "1000" | "1001" | "1002" | "1003" | "1004" => return ProviderError::AuthFailure,
-                "1211" => return ProviderError::ModelNotFound,
-                "1261" => return ProviderError::ContextOverflow,
-                // Non-Z.AI codes (e.g. OpenAI "context_length_exceeded") fall
-                // through to the generic classifier below.
-                _ => {}
-            }
-        }
-
-        super::error_classify::classify_http_status(
-            status,
-            body,
-            super::error_classify::RetryAfterSource::BodyRetryAfterCompat,
-        )
     }
 }
 
@@ -2728,81 +2697,6 @@ done
             openai_wire_unless(&local, &responses, true),
             OpenAiApi::ChatCompletions
         );
-    }
-
-    #[test]
-    fn classify_error_maps_retry_after_and_auth() {
-        let adapter = OpenAiCompatAdapter;
-        let rate_limit = adapter.classify_error(429, &serde_json::json!({ "retry_after": 7 }));
-        match rate_limit {
-            ProviderError::RateLimit {
-                retry_after_ms: Some(ms),
-            } => assert_eq!(ms, 7_000),
-            other => panic!("unexpected rate limit classification: {other:?}"),
-        }
-        assert!(matches!(
-            adapter.classify_error(401, &Value::Null),
-            ProviderError::AuthFailure
-        ));
-    }
-
-    #[test]
-    fn zai_error_classify_maps_business_codes() {
-        let adapter = OpenAiCompatAdapter;
-
-        match adapter.classify_error(429, &serde_json::json!({ "error": { "code": "1302" } })) {
-            ProviderError::RateLimit {
-                retry_after_ms: Some(ms),
-            } => assert_eq!(ms, 5_000),
-            other => panic!("unexpected Z.AI classification: {other:?}"),
-        }
-
-        assert!(matches!(
-            adapter.classify_error(400, &serde_json::json!({ "error": { "code": "1261" } })),
-            ProviderError::ContextOverflow
-        ));
-    }
-
-    #[test]
-    fn classify_error_400_context_overflow() {
-        let adapter = OpenAiCompatAdapter;
-
-        // OpenAI-style context_length_exceeded
-        assert!(matches!(
-            adapter.classify_error(
-                400,
-                &serde_json::json!({
-                    "error": {
-                        "message": "This model's maximum context length is 128000 tokens. However, your messages resulted in 130000 tokens. Please reduce the length of the messages.",
-                        "type": "invalid_request_error",
-                        "code": "context_length_exceeded"
-                    }
-                })
-            ),
-            ProviderError::ContextOverflow
-        ));
-
-        // Generic context + token message
-        assert!(matches!(
-            adapter.classify_error(
-                400,
-                &serde_json::json!({
-                    "error": { "message": "context token limit exceeded" }
-                })
-            ),
-            ProviderError::ContextOverflow
-        ));
-
-        // Non-context 400 should not be ContextOverflow
-        assert!(!matches!(
-            adapter.classify_error(
-                400,
-                &serde_json::json!({
-                    "error": { "message": "invalid request format" }
-                })
-            ),
-            ProviderError::ContextOverflow
-        ));
     }
 
     // ── parse_allowed_tools_csv ───────────────────────────────────────────────

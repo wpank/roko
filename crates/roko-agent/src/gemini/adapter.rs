@@ -10,11 +10,9 @@ use crate::agent::Agent;
 use crate::http::ReqwestPoster;
 use crate::provider::openai_compat::{max_tokens_for_model, tool_registry_for_options};
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
-    build_provider_tool_dispatcher, current_safety_layer, tool_loop_max_iterations_for_options,
-    with_tool_observability,
+    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
+    build_provider_tool_dispatcher, tool_loop_max_iterations_for_options, with_tool_observability,
 };
-use crate::safety::SafetyLayer;
 use crate::tool_loop::backends::create_tool_loop_backend;
 use crate::tool_loop::{MultimodalInputFormat, OpenAiCompatBackend, ToolLoop, ToolLoopAgent};
 use crate::translate::{GeminiTranslator, OpenAiTranslator, Translator};
@@ -215,24 +213,7 @@ impl ProviderAdapter for GeminiAdapter {
         let needs_native = model.supports_grounding || model.supports_code_execution;
 
         if needs_native {
-            let safety = options
-                .safety_layer
-                .clone()
-                .or_else(current_safety_layer)
-                .unwrap_or_else(|| {
-                    // GeminiNativeAgent requires an explicit SafetyLayer at construction time.
-                    // No scoped layer was found in AgentOptions or the thread-local — this
-                    // usually means the adapter is being called outside a `with_safety_layer`
-                    // scope. The conservative `with_defaults` posture is used. Production callers
-                    // should pass a role-specific layer via `AgentOptions::safety_layer`.
-                    tracing::warn!(
-                        model = %model.slug,
-                        "GeminiNativeAgent: no safety layer in options or scope; \
-                         applying SafetyLayer::with_defaults — attach a role-scoped \
-                         layer via AgentOptions::safety_layer for explicit enforcement"
-                    );
-                    SafetyLayer::with_defaults()
-                });
+            let safety = options.safety_layer_for("gemini-native");
             Ok(Box::new(GeminiNativeAgent::new(
                 api_key,
                 base_url,
@@ -260,49 +241,6 @@ impl ProviderAdapter for GeminiAdapter {
 
     fn turn_cap_enforcement(&self, _provider: &ProviderConfig) -> TurnCapEnforcement {
         TurnCapEnforcement::ToolLoop
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        let error_msg = body
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let error_msg_lower = error_msg.to_ascii_lowercase();
-
-        match status {
-            402 => ProviderError::InsufficientCredits,
-            429 => {
-                if crate::provider::error_classify::is_billing_message(&error_msg_lower) {
-                    ProviderError::InsufficientCredits
-                } else {
-                    ProviderError::RateLimit {
-                        retry_after_ms: body
-                            .pointer("/error/details/0/retryDelay")
-                            .and_then(Value::as_str)
-                            .and_then(|s| s.trim_end_matches('s').parse::<f64>().ok())
-                            .map(|seconds| (seconds * 1000.0) as u64),
-                    }
-                }
-            }
-            401 => ProviderError::AuthFailure,
-            403 => {
-                if crate::provider::error_classify::is_billing_message(&error_msg_lower) {
-                    ProviderError::InsufficientCredits
-                } else {
-                    ProviderError::AuthFailure
-                }
-            }
-            404 => ProviderError::ModelNotFound,
-            400 => {
-                if error_msg.contains("exceeds the maximum") || error_msg.contains("token limit") {
-                    ProviderError::ContextOverflow
-                } else {
-                    ProviderError::Other(format!("Bad request: {error_msg}"))
-                }
-            }
-            500..=599 => ProviderError::ServerError(status),
-            _ => ProviderError::Other(format!("HTTP {status}")),
-        }
     }
 }
 
@@ -471,68 +409,6 @@ mod tests {
         };
 
         assert_eq!(env_name, "GEMINI_API_KEY");
-    }
-
-    #[test]
-    fn gemini_adapter_classifies_rate_limit_retry_delay() {
-        let err = GeminiAdapter.classify_error(
-            429,
-            &serde_json::json!({
-                "error": {
-                    "details": [
-                        { "retryDelay": "1.5s" }
-                    ]
-                }
-            }),
-        );
-
-        match err {
-            ProviderError::RateLimit {
-                retry_after_ms: Some(ms),
-            } => assert_eq!(ms, 1_500),
-            other => panic!("unexpected error: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn gemini_adapter_classifies_context_overflow() {
-        let err = GeminiAdapter.classify_error(
-            400,
-            &serde_json::json!({
-                "error": {
-                    "message": "Request exceeds the maximum token limit."
-                }
-            }),
-        );
-        assert!(matches!(err, ProviderError::ContextOverflow));
-    }
-
-    #[test]
-    fn gemini_adapter_classifies_auth_failures() {
-        assert!(matches!(
-            GeminiAdapter.classify_error(401, &Value::Null),
-            ProviderError::AuthFailure
-        ));
-        assert!(matches!(
-            GeminiAdapter.classify_error(403, &Value::Null),
-            ProviderError::AuthFailure
-        ));
-    }
-
-    #[test]
-    fn gemini_adapter_classifies_not_found() {
-        assert!(matches!(
-            GeminiAdapter.classify_error(404, &Value::Null),
-            ProviderError::ModelNotFound
-        ));
-    }
-
-    #[test]
-    fn gemini_adapter_classifies_server_errors() {
-        assert!(matches!(
-            GeminiAdapter.classify_error(503, &Value::Null),
-            ProviderError::ServerError(503)
-        ));
     }
 
     #[test]

@@ -3,7 +3,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use roko_agent::provider::{OpenAiCompatAdapter, ProviderAdapter, ProviderError};
 use roko_agent::translate::openai::parse_glm_metadata;
 use roko_agent::translate::{
     BackendResponse, FinishReason, OpenAiTranslator, Translator, normalize_finish_reason,
@@ -147,37 +146,4 @@ fn fixture_loading_parses_recorded_provider_success_shapes() {
         openrouter_fallback_metadata.model_used.as_deref(),
         Some("z-ai/glm-5")
     );
-}
-
-#[test]
-fn fixture_loading_classifies_recorded_error_bodies() {
-    let adapter = OpenAiCompatAdapter;
-
-    let common_rate_limit = load_fixture("common/429_rate_limit.json");
-    match adapter.classify_error(429, &common_rate_limit) {
-        ProviderError::RateLimit {
-            retry_after_ms: Some(ms),
-        } => assert_eq!(ms, 12_000),
-        other => panic!("unexpected common rate-limit classification: {other:?}"),
-    }
-
-    let common_auth = load_fixture("common/401_auth_failure.json");
-    assert!(matches!(
-        adapter.classify_error(401, &common_auth),
-        ProviderError::AuthFailure
-    ));
-
-    let common_server = load_fixture("common/500_server_error.json");
-    assert!(matches!(
-        adapter.classify_error(500, &common_server),
-        ProviderError::ServerError(500)
-    ));
-
-    let glm_rate_limit = load_fixture("glm-5.1/error_rate_limit.json");
-    match adapter.classify_error(429, &glm_rate_limit) {
-        ProviderError::RateLimit {
-            retry_after_ms: Some(ms),
-        } => assert_eq!(ms, 5_000),
-        other => panic!("unexpected GLM rate-limit classification: {other:?}"),
-    }
 }

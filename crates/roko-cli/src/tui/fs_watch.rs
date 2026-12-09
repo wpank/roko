@@ -93,6 +93,25 @@ impl FsWatchHandle {
     pub fn try_recv(&self) -> std::result::Result<FsRefresh, TryRecvError> {
         self.rx.try_recv()
     }
+
+    /// A handle that watches nothing and delivers what a test sends on the
+    /// returned sender, so a test can wake the dashboard as a write under
+    /// `.roko/` would.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> (SyncSender<FsRefresh>, Self) {
+        let (tx, rx) = mpsc::sync_channel(CHANNEL_BOUND);
+        let backend = FsWatchBackend::Poll(PollerHandle {
+            stop: Arc::new(AtomicBool::new(false)),
+            join: None,
+        });
+        (
+            tx,
+            Self {
+                rx,
+                _backend: backend,
+            },
+        )
+    }
 }
 
 /// Watch `.roko/` recursively and coalesce bursts into one refresh event.

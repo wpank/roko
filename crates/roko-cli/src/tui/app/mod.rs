@@ -46,6 +46,7 @@ use super::effects_config::EffectsConfig;
 use super::event::{
     Event, EventHandler, FrameStats, RenderDirty, TickPolicyInputs, next_tick_policy,
 };
+use super::event_log_follow::EventLogFollower;
 use super::fs_watch::{self, FsRefresh, FsWatchHandle};
 use super::git_watch::{self, GitRefresh, GitWatchHandle};
 use super::input::{self, ConfirmAction, FocusZone, InputMode, TuiAction};
@@ -196,9 +197,9 @@ pub struct App {
     /// When the standalone dashboard detects a filesystem change, it reads only the
     /// snapshot hash first and skips the full re-bootstrap when unchanged.
     last_snapshot_hash: Option<u64>,
-    /// Byte offset into `events.jsonl` for incremental event replay (RC-6).
-    /// Only new events after this offset are replayed, avoiding O(n) re-reads.
-    last_events_offset: u64,
+    /// Where a standalone dashboard is in `.roko/events.jsonl`, which feeds
+    /// its in-process hub; `None` for a TUI connected to its caller's hub.
+    event_log: Option<EventLogFollower>,
     /// Sender for in-process execution commands to the runner/graph event loop.
     exec_cmd_sender: Option<crate::execution_control::ExecutionCommandSender>,
     /// Receiver for command acknowledgements from the executor.
@@ -1032,32 +1033,24 @@ fn snapshot_has_content(snapshot: &roko_core::DashboardSnapshot) -> bool {
 // -----------------------------------------------------------------------
 
 impl App {
-    /// Build a new app from a workspace root.
+    /// Build a standalone app from a workspace root.
     #[must_use]
     pub fn new(root: impl AsRef<Path>) -> Self {
-        let state_hub = crate::state_hub::SharedStateHub::new_in_process();
-        let _ = state_hub.bootstrap_from_workdir(root.as_ref());
-        // Replay events.jsonl to pick up events from roko run / roko serve.
-        let events_path = root.as_ref().join(".roko").join("events.jsonl");
-        let count = state_hub.replay_log_into_snapshot(&events_path);
-        if count > 0 {
-            tracing::info!(count, path = %events_path.display(), "replayed events from log");
-        }
-        Self::new_connected_with_state_hub(root, None, state_hub, true)
+        Self::new_with_page(root, None)
     }
 
-    /// Build a new app from a workspace root with an initial page selection.
+    /// Build a standalone app from a workspace root with an initial page
+    /// selection: its in-process hub is bootstrapped from the workspace and
+    /// fed by `.roko/events.jsonl`, which runs in other processes append to.
     #[must_use]
     pub fn new_with_page(root: impl AsRef<Path>, initial_page: Option<PageId>) -> Self {
         let state_hub = crate::state_hub::SharedStateHub::new_in_process();
         let _ = state_hub.bootstrap_from_workdir(root.as_ref());
-        // Replay events.jsonl to pick up events from roko run / roko serve.
-        let events_path = root.as_ref().join(".roko").join("events.jsonl");
-        let count = state_hub.replay_log_into_snapshot(&events_path);
-        if count > 0 {
-            tracing::info!(count, path = %events_path.display(), "replayed events from log");
-        }
-        Self::new_connected_with_state_hub(root, initial_page, state_hub, true)
+        let event_log =
+            EventLogFollower::start(&state_hub, root.as_ref().join(".roko").join("events.jsonl"));
+        let mut app = Self::new_connected_with_state_hub(root, initial_page, state_hub, true);
+        app.event_log = Some(event_log);
+        app
     }
 
     fn new_with_page_inner(
@@ -1140,7 +1133,7 @@ impl App {
             render_dirty: RenderDirty::NONE,
             frame_stats: FrameStats::default(),
             last_snapshot_hash: None,
-            last_events_offset: 0,
+            event_log: None,
             exec_cmd_sender: None,
             exec_ack_receiver: None,
             pending_exec_commands: std::collections::HashMap::new(),

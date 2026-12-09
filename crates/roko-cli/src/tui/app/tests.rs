@@ -2050,3 +2050,145 @@ fn tui_offers_a_held_task_for_approval() {
     app.drain_snapshot_channel();
     assert!(app.tui_state.pending_approval.is_none());
 }
+
+/// The lines of `.roko/events.jsonl` for `events`, one JSON object each.
+fn event_lines(events: &[roko_core::DashboardEvent]) -> String {
+    events
+        .iter()
+        .map(|event| serde_json::to_string(event).expect("event json") + "\n")
+        .collect()
+}
+
+/// A run's costed, gated and recorded events, as a plan run logs them.
+fn logged_run_events() -> Vec<roko_core::DashboardEvent> {
+    vec![
+        roko_core::DashboardEvent::EfficiencyEvent {
+            plan_id: "p1".to_string(),
+            task_id: "T1".to_string(),
+            attempt: Some(1),
+            metric: "cost_usd".to_string(),
+            value: 1.0,
+        },
+        roko_core::DashboardEvent::GateResult {
+            plan_id: "p1".to_string(),
+            task_id: "T1".to_string(),
+            gate: "cargo test".to_string(),
+            passed: true,
+            output_text: None,
+        },
+        roko_core::DashboardEvent::EpisodeRecorded {
+            agent_id: "a1".to_string(),
+            role: "implementer".to_string(),
+            episode_id: "e1".to_string(),
+            passed: true,
+        },
+    ]
+}
+
+/// What the standalone dashboard's hub totals: spend, gates passed and
+/// episodes.
+fn hub_totals(app: &App) -> (f64, usize, usize) {
+    let snapshot = app._state_hub.as_ref().expect("hub").current_snapshot();
+    (
+        snapshot.stats.cost_usd_total,
+        snapshot.stats.gates_passed,
+        snapshot.stats.episodes_total,
+    )
+}
+
+/// Wake a standalone dashboard as a write under `.roko/` does, and let it
+/// take what it was woken for.
+fn wake(app: &mut App) {
+    let (tx, handle) = super::super::fs_watch::FsWatchHandle::for_test();
+    app.fs_watch = Some(handle);
+    tx.send(FsRefresh::Coalesced).expect("refresh");
+    app.drain_background_channels();
+}
+
+/// Append `text` to the file at `path`.
+fn append_text(path: &Path, text: &str) {
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .expect("open for append");
+    file.write_all(text.as_bytes()).expect("append");
+}
+
+/// TUI-01: the standalone dashboard folds `.roko/events.jsonl` into its hub
+/// once, when it opens; a later write under `.roko/` (its own log, say)
+/// applies only what was appended since, so no total doubles.
+#[test]
+fn standalone_dashboard_applies_each_logged_event_once() {
+    let dir = tempdir().unwrap();
+    let roko_dir = dir.path().join(".roko");
+    std::fs::create_dir_all(&roko_dir).unwrap();
+    let log = roko_dir.join("events.jsonl");
+    std::fs::write(&log, event_lines(&logged_run_events())).unwrap();
+
+    let mut app = App::new(dir.path());
+    assert_eq!(hub_totals(&app), (1.0, 1, 1));
+
+    wake(&mut app);
+    assert_eq!(hub_totals(&app), (1.0, 1, 1), "a refresh replayed the log");
+
+    append_text(&log, &event_lines(&logged_run_events()));
+    wake(&mut app);
+    assert_eq!(
+        hub_totals(&app),
+        (2.0, 2, 2),
+        "the appended run counts once"
+    );
+}
+
+/// TUI-01: a line still being written is read whole on a later refresh,
+/// once, not skipped for good.
+#[test]
+fn standalone_dashboard_reads_a_half_written_line_once_it_is_whole() {
+    let dir = tempdir().unwrap();
+    let roko_dir = dir.path().join(".roko");
+    std::fs::create_dir_all(&roko_dir).unwrap();
+    let log = roko_dir.join("events.jsonl");
+    std::fs::write(&log, "").unwrap();
+    let mut app = App::new(dir.path());
+
+    let line = event_lines(&logged_run_events()[..1]);
+    let (head, rest) = line.split_at(line.len() / 2);
+    append_text(&log, head);
+    wake(&mut app);
+    assert_eq!(hub_totals(&app), (0.0, 0, 0));
+
+    append_text(&log, rest);
+    wake(&mut app);
+    assert_eq!(hub_totals(&app), (1.0, 0, 0), "the whole line is applied");
+    wake(&mut app);
+    assert_eq!(hub_totals(&app), (1.0, 0, 0), "and only once");
+}
+
+/// TUI-01: when the log is compacted (serve's writer keeps its newest half,
+/// in a new file) the dashboard applies nothing twice and goes on following
+/// the new file; when it is rotated away, the new file's events all count.
+#[test]
+fn standalone_dashboard_follows_a_compacted_or_rotated_log() {
+    let dir = tempdir().unwrap();
+    let roko_dir = dir.path().join(".roko");
+    std::fs::create_dir_all(&roko_dir).unwrap();
+    let log = roko_dir.join("events.jsonl");
+    let events = logged_run_events();
+    std::fs::write(&log, event_lines(&events).repeat(2)).unwrap();
+    let mut app = App::new(dir.path());
+    assert_eq!(hub_totals(&app), (2.0, 2, 2));
+
+    // Compaction: the newest lines stay, in a new file, and one is added.
+    let compacted = event_lines(&events) + &event_lines(&events[..1]);
+    let staged = roko_dir.join("events.jsonl.tmp");
+    std::fs::write(&staged, compacted).unwrap();
+    std::fs::rename(&staged, &log).unwrap();
+    wake(&mut app);
+    assert_eq!(hub_totals(&app), (3.0, 2, 2), "only the new line counts");
+
+    // Rotation: the log is renamed away and a new one starts.
+    std::fs::rename(&log, roko_dir.join("events.2026-12-09T00-00-00Z.jsonl")).unwrap();
+    std::fs::write(&log, event_lines(&events[1..])).unwrap();
+    wake(&mut app);
+    assert_eq!(hub_totals(&app), (3.0, 3, 3), "the new file's events count");
+}

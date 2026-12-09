@@ -635,8 +635,9 @@ impl App {
             self.tui_state.update_from_snapshot(&self.data);
             if let Some(state_hub) = &self._state_hub {
                 let _ = state_hub.bootstrap_from_workdir(&self.workdir);
-                let events_path = self.workdir.join(".roko").join("events.jsonl");
-                state_hub.replay_log_into_snapshot(&events_path);
+                if let Some(event_log) = self.event_log.as_mut() {
+                    event_log.follow(state_hub);
+                }
             }
             self.reapply_hub_snapshot();
         }
@@ -674,8 +675,9 @@ impl App {
             self.tui_state.update_from_snapshot(&self.data);
             if let Some(state_hub) = &self._state_hub {
                 let _ = state_hub.bootstrap_from_workdir(&self.workdir);
-                let events_path = self.workdir.join(".roko").join("events.jsonl");
-                state_hub.replay_log_into_snapshot(&events_path);
+                if let Some(event_log) = self.event_log.as_mut() {
+                    event_log.follow(state_hub);
+                }
             }
             self.reapply_hub_snapshot();
         }

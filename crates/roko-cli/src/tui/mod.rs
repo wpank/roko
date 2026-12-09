@@ -20,6 +20,7 @@ pub mod display_utils;
 pub mod effects_config;
 pub mod empty_state;
 pub mod event;
+pub(crate) mod event_log_follow;
 pub mod fs_watch;
 pub(crate) mod git_watch;
 pub mod hit_test;

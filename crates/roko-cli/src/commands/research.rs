@@ -174,7 +174,6 @@ pub(crate) async fn cmd_research(
     cmd: ResearchCmd,
     resolved: &roko_cli::resolved_overrides::ResolvedExecutionOverrides,
 ) -> Result<i32> {
-    use roko_cli::agent_config::{command_from_config, load_gateway_env, model_from_config};
     use roko_cli::agent_exec::{AgentExecOpts, run_agent_capture_silent_recorded};
     use roko_cli::plan_authoring::AuthoringSpend;
     use roko_cli::research::{ResearchMode, build_research_prompt};
@@ -191,16 +190,18 @@ pub(crate) async fn cmd_research(
     };
 
     roko_cli::research::ensure_dirs(&workdir)?;
-    let gw = load_gateway_env(&workdir);
-    // Use resolved overrides for model/effort/role instead of re-reading from cli.
-    let model = resolved
-        .model
-        .clone()
-        .or_else(|| model_from_config(&workdir));
-    let model_ref = model.as_deref();
+    let config = roko_core::config::loader::load_config_unified(&workdir)
+        .with_context(|| format!("load config from {}", workdir.display()))?;
+    // The research agent runs on --model, else `[agent] default_model`.
+    let model = roko_cli::agent_exec::exec_model(resolved.model.as_deref(), &config);
+    let model_ref = Some(model.as_str());
     let resume_session = resolved.resume.as_deref();
-    let agent_command = command_from_config(&workdir).unwrap_or_else(|| "claude".to_string());
-    let config = roko_core::config::loader::load_config_unified(&workdir).unwrap_or_default();
+    let agent_command = config
+        .agent
+        .command
+        .clone()
+        .unwrap_or_else(|| "claude".to_string());
+    let agent_env = config.agent.env.clone().unwrap_or_default();
     // Use resolved role (defaults to "researcher" via for_research); honor explicit --role.
     let resolved_role = resolved.role.as_deref().unwrap_or("researcher");
     // #181: resolve per-role effort; CLI --effort (via resolved) wins.
@@ -292,7 +293,7 @@ pub(crate) async fn cmd_research(
                         model_ref,
                         researcher_effort,
                         resume_session,
-                        &gw.vars,
+                        &agent_env,
                         &agent_command,
                         resolved_role,
                     )
@@ -348,7 +349,7 @@ pub(crate) async fn cmd_research(
                         model_ref,
                         researcher_effort,
                         resume_session,
-                        &gw.vars,
+                        &agent_env,
                         &agent_command,
                         resolved_role,
                     )
@@ -405,7 +406,7 @@ pub(crate) async fn cmd_research(
                     effort: Some(researcher_effort),
                     system_prompt: Some(&system),
                     resume_session,
-                    env_vars: &gw.vars,
+                    env_vars: &agent_env,
                     role: Some(resolved_role),
                     allowed_tools: Some("Read,Write,Edit"),
                     max_turns: None,
@@ -473,7 +474,7 @@ pub(crate) async fn cmd_research(
                     effort: Some(researcher_effort),
                     system_prompt: Some(&system),
                     resume_session,
-                    env_vars: &gw.vars,
+                    env_vars: &agent_env,
                     role: Some(resolved_role),
                     allowed_tools: Some("Read,Write,Edit"),
                     max_turns: None,
@@ -552,7 +553,7 @@ pub(crate) async fn cmd_research(
                     effort: Some(researcher_effort),
                     system_prompt: Some(&system),
                     resume_session,
-                    env_vars: &gw.vars,
+                    env_vars: &agent_env,
                     role: Some(resolved_role),
                     allowed_tools: Some("Read,Write,Edit"),
                     max_turns: None,

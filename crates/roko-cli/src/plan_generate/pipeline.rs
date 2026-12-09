@@ -21,7 +21,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::agent_config::command_from_config;
 use crate::agent_exec::{
     AgentCrashClass, AgentExecOpts, SpendLimit, classify_agent_crash,
     persist_capture_episode_distilled_by, run_agent_capture_silent_with_usage,
@@ -1808,8 +1807,14 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
         let t_phase = Instant::now();
         let (task_id, task_kind) = source.episode(slug);
         let effective_model = Some(planner_model.as_str());
-        let plan_agent_command =
-            command_from_config(workdir_ref).unwrap_or_else(|| "claude".to_string());
+        // The plan episodes' agent label: the configured `[agent] command`,
+        // or `claude` when no config layer sets one.
+        let plan_agent_command = if resolved.sources.agent_command == crate::config::Source::Default
+        {
+            "claude".to_string()
+        } else {
+            resolved.config.agent.command.clone()
+        };
         // The plan-authoring episode starts here (bug-41e2de).
         let plan_started_at = chrono::Utc::now();
         let plan_started = Instant::now();

@@ -757,11 +757,15 @@ collection.
 ## Building and testing
 
 ```bash
-rustup update stable          # 1.91+ required for alloy deps
-cargo build --workspace
-cargo test --workspace
-cargo clippy --workspace --no-deps -- -D warnings
+cargo build                                         # the roko binary and the MCP servers
+cargo +nightly fmt --all                            # format
+cargo clippy --workspace --no-deps -- -D warnings   # lint
+cargo test --workspace                              # test
 ```
+
+The Rust toolchain comes from `rust-toolchain.toml`, and rustup installs it on first use.
+[`CONTRIBUTING.md`](CONTRIBUTING.md) lists the other prerequisites, says what each check proves, and shows how to
+run the tests the way CI does.
 
 ### Running a single crate
 
@@ -783,20 +787,10 @@ The component table in [`CLAUDE.md`](CLAUDE.md) says where each subsystem lives.
 
 ## Contributing
 
-Contributions are welcome. A few ground rules:
-
-1. **Search before writing.** With 36 workspace members and ~1.2M lines, the thing you want to build
-   might already exist. Run `rg 'StructName' crates/ --glob '*.rs'` first.
-2. **Wire, don't build.** Before adding new code, check whether existing code just needs to be
-   called from the runtime.
-3. **Verify before marking done.** Run the actual CLI code path. Passing unit tests does not mean
-   the feature works end-to-end.
-4. **All checks must pass.** `cargo +nightly fmt --all`, `cargo clippy --workspace --no-deps -- -D warnings`
-   and `cargo test --workspace` must all be clean.
-5. **Track work in the work graph.** Open work is one file per item under `work/items/`; the rules
-   are in [`work/README.md`](work/README.md).
-
-[`CLAUDE.md`](CLAUDE.md) has the component map and the full contributor rules.
+Contributions are welcome. [`CONTRIBUTING.md`](CONTRIBUTING.md) covers building and checking roko, the
+repository layout, how work is tracked and committed, the test rules, where to add a provider, a gate, a command
+or a route, and what CI checks. [`docs/README.md`](docs/README.md) maps the rest of the documentation, and
+[`CLAUDE.md`](CLAUDE.md) has the component map.
 
 ## License
 

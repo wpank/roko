@@ -12,17 +12,75 @@ use super::turn_policy::head_and_tail;
 use super::*;
 use crate::runner::promise_tracker::PromiseTracker;
 
-/// What a re-run of a task's verify steps found
-/// ([`GraphTaskDispatcher::rerun_verify_steps`]), which replaces the first
-/// run's.
-struct StepsRerun {
+/// What one run of a task's verify steps found
+/// ([`GraphTaskDispatcher::run_steps`]). A re-run's replaces the first run's.
+#[derive(Default)]
+struct StepsRun {
+    /// Each failed step's failure, as the summary and feedback quote it.
     failures: Vec<String>,
+    /// Whether a failed step ran out of time. Its verdict says so even when
+    /// the step's authored `fail_msg` hides it in `failures`.
     timed_out: bool,
+    /// `(phase, passed)` of each step that ran, for the gate learning
+    /// (P2-LRN-6 Loop 1).
     step_outcomes: Vec<(String, bool)>,
+    /// The verdicts of the steps that ran, with their phases: the run the
+    /// conductor's gate watchers read (gap-1a7f9c).
     ran_steps: Vec<(String, roko_core::Verdict)>,
+    /// Whether a step passed only because what failed in it failed on the
+    /// plan run's start commit too (gap-161be1).
     preexisting_filtered: bool,
+    /// Steps not run because an earlier step already failed.
     skipped: Vec<String>,
-    step_verdicts: Vec<VerifyStepVerdict>,
+    /// The sibling whose files hold every error of a failure that persisted
+    /// after it settled; a first run's only.
+    blocked_by_sibling: Option<String>,
+    /// Whether the promise tracker declared the attempt doomed (P4-03); a
+    /// first run's only.
+    promise_terminated: bool,
+}
+
+/// Which run of a task's verify steps [`GraphTaskDispatcher::run_steps`]
+/// makes. Both build each step's command as the run does
+/// ([`GraphTaskDispatcher::verify_command`]), so a FAST run's re-run builds
+/// in its profile too.
+enum StepRun<'a> {
+    /// The try's first run. A step the try's own checks passed on this tree
+    /// passes without running again (gap-6df2bf); a failed step a sibling
+    /// editing the same tree may have caused waits for it and runs once more
+    /// (gap-1920ba); each verdict feeds the promise tracker (P4-03) and the
+    /// coding oracle; and once a step an earlier try passed fails, the later
+    /// steps run anyway, so a try that traded one step for another shows it
+    /// (gap-fefdf5). The caller holds the attempt's verifying lease.
+    First {
+        promise_tracker: PromiseTracker,
+        self_checked: Option<best_try::SelfChecked>,
+        passed_before: std::collections::BTreeSet<String>,
+    },
+    /// A re-run of every step after `why`, an applied auto-fix (P1-CLI-2) or
+    /// the best checked tree put back (gap-56f761): plain fail-fast, under a
+    /// verifying lease of its own.
+    Rerun(&'a str),
+}
+
+/// What every step of one run of a task's verify steps shares.
+struct StepRunCtx<'a> {
+    spec: &'a TaskExecutionSpec,
+    task: &'a TaskDef,
+    attempt_key: &'a str,
+    /// The attempt as `route_decided` numbers it, for the steps' live output
+    /// lines (gap-f45a6d).
+    attempt_ordinal: u32,
+    workdir: &'a Path,
+    gate_signal: &'a Signal,
+    gate_ctx: &'a Context,
+    /// `"{plan_id}/{task_id}"`, the key of the attempt's verifying lease.
+    verify_key: &'a str,
+    /// How long a step waits for siblings editing what it reads.
+    sibling_wait: std::time::Duration,
+    /// Whether the attempt changed nothing, so its steps only probe whether
+    /// the task's work was already there (gap-9eb1e1).
+    unchanged_tree: bool,
 }
 
 /// The most error patterns a prompt carries without M1, θ₀'s
@@ -285,40 +343,13 @@ impl GraphTaskDispatcher {
             let sibling_wait =
                 std::time::Duration::from_secs(self.config.gates.sibling_settle_secs);
 
-            let mut failures: Vec<String> = Vec::new();
-            // Whether a failed step ran out of time. Its verdict says so even
-            // when the step's authored `fail_msg` hides it in `failures`.
-            let mut timed_out = false;
-            // P2-LRN-6 Loop 1: Collect (phase, passed) for each verify step so
-            // we can feed outcomes into GateThresholds::observe after all steps
-            // complete (including any post-auto-fix re-run).
-            let mut step_outcomes: Vec<(String, bool)> = Vec::new();
-            // The verdicts of the steps that ran, with their phases: the run
-            // the conductor's gate watchers read (gap-1a7f9c).
-            let mut ran_steps: Vec<(String, roko_core::Verdict)> = Vec::new();
             // P1-08: the CodingOracle's test pass-rate forecast for this
-            // attempt, taken before its steps feed the oracle below.
+            // attempt, taken before its steps feed the oracle.
             let test_pass_forecast = self
                 .feedback
                 .coding_oracle
                 .as_ref()
                 .map(|oracle| oracle.predict_test_pass_rate());
-            // P4-03: PromiseTracker for early termination of doomed attempts,
-            // with the B6 thresholds of the θ the attempt runs (8125).
-            let mut promise_tracker = promise_tracker_for(theta);
-            let mut promise_terminated = false;
-            // Steps not run because an earlier step already failed.
-            let mut skipped_steps: Vec<String> = Vec::new();
-            // Siblings whose files hold every error of a failure that
-            // persisted after they settled.
-            let mut blocked_by_sibling: Option<String> = None;
-            // The steps the task's earlier tries passed: once one of them
-            // fails, the later steps run anyway, so a try that traded one
-            // step for another shows it (gap-fefdf5).
-            let passed_before = self
-                .gate_retry_context
-                .passed_steps(&spec.plan_id, &task.id);
-            let mut regressed_now = false;
             // The checks the try's own run passed on the tree it ends with:
             // those steps are not run again (gap-6df2bf). A probe of an
             // unchanged tree runs its steps: they decide whether the work was
@@ -328,322 +359,31 @@ impl GraphTaskDispatcher {
             } else {
                 self.self_checked(attempt_key, &effective_workdir).await
             };
+            let step_ctx = StepRunCtx {
+                spec,
+                task,
+                attempt_key,
+                attempt_ordinal,
+                workdir: &effective_workdir,
+                gate_signal: &gate_signal,
+                gate_ctx: &gate_ctx,
+                verify_key: &verify_key,
+                sibling_wait,
+                unchanged_tree,
+            };
+            let first = StepRun::First {
+                // With the B6 thresholds of the θ the attempt runs (8125).
+                promise_tracker: promise_tracker_for(theta),
+                self_checked,
+                passed_before: self
+                    .gate_retry_context
+                    .passed_steps(&spec.plan_id, &task.id),
+            };
+            let mut run = self
+                .run_steps(&step_ctx, &steps, first, step_verdicts)
+                .await?;
 
-            for (i, (step_label, step)) in steps.iter().enumerate() {
-                // How feedback and events quote the step: a pinned acceptance
-                // step by its header line, not its generated script.
-                let shown = crate::task_accept::prompt_command(&step.command);
-                // Fail fast: once a step has failed (or P4-03 declared the
-                // attempt doomed), report later steps as skipped instead of
-                // paying for, say, a full compile after a cheap grep failed.
-                // A failed step an earlier try passed is the exception: the
-                // later steps run, so a trade shows (gap-fefdf5).
-                if promise_terminated || (!failures.is_empty() && !regressed_now) {
-                    skipped_steps.push(format!("{step_label} (`{shown}`)"));
-                    step_verdicts.push(skipped_step_verdict(i, step));
-                    continue;
-                }
-                // A step the try's own checks passed on this tree passes
-                // without running again, and its verdict says so (gap-6df2bf).
-                if let Some(verdict) = self_checked
-                    .as_ref()
-                    .and_then(|checked| checked.verdict(step_label, &step.command))
-                {
-                    tracing::info!(
-                        plan_id = %spec.plan_id,
-                        task_id = %task.id,
-                        step = i,
-                        "verify step passed in the try's own checks of this tree: not run again"
-                    );
-                    step_outcomes.push((step.phase.clone(), true));
-                    if let Some(tui) = &self.tui_bridge {
-                        tui.gate_result_with_output(
-                            &spec.plan_id,
-                            &task.id,
-                            &verdict.gate,
-                            true,
-                            Some(&published_gate_output(shown, &verdict)),
-                        );
-                    }
-                    step_verdicts.push(VerifyStepVerdict {
-                        self_checked: true,
-                        ..ran_step_verdict(i, step, &verdict, Some(0))
-                    });
-                    ran_steps.push((step.phase.clone(), verdict));
-                    continue;
-                }
-
-                tracing::info!(
-                    plan_id = %spec.plan_id,
-                    task_id = %task.id,
-                    step = i,
-                    phase = %step.phase,
-                    command = %step.command,
-                    timeout_ms = step.timeout_ms,
-                    "graph verify step starting"
-                );
-
-                // P2-TUI-4: Notify the TUI that a gate rung is starting so it
-                // can show the active rung name and a spinner.
-                if let Some(tui) = &self.tui_bridge {
-                    tui.gate_rung_started(&spec.plan_id, &task.id, step_label);
-                }
-
-                // Each line the step writes reaches the hub as it runs
-                // (gap-f45a6d).
-                let live = self.live_check_output(spec, task, attempt_ordinal, step_label);
-                let mut gate = ShellGate::verify_step(&self.verify_command(&step.command))
-                    .with_timeout_ms(step.timeout_ms)
-                    .with_name(step_label)
-                    .with_phase(&step.phase);
-                if let Some(live) = &live {
-                    gate = gate.with_output_sink(live.sink());
-                }
-
-                // Wait until no sibling is mid-edit on what this step reads,
-                // and keep siblings from starting to edit it while the step
-                // runs (gap-1920ba). A run that begins to stop ends this wait
-                // and the one for the compile lock (bug-3a3968).
-                let step_scope = sibling_settle::StepScope::of(step, &effective_workdir);
-                let reading = self
-                    .unless_stopped(
-                        spec,
-                        task,
-                        step_label,
-                        self.in_flight.begin_step(&sibling_settle::StepRead {
-                            plan_id: &spec.plan_id,
-                            task_id: &task.id,
-                            label: step_label,
-                            workdir: &effective_workdir,
-                            scope: &step_scope,
-                            limit: sibling_wait,
-                        }),
-                    )
-                    .await?;
-                let compile_permit = self
-                    .unless_stopped(
-                        spec,
-                        task,
-                        step_label,
-                        verify_compile_permit(
-                            &effective_workdir,
-                            self.config.gates.compile_concurrency,
-                            step,
-                            &spec.plan_id,
-                            &task.id,
-                        ),
-                    )
-                    .await?;
-                // A run that began to stop starts no further step (bug-82cbef).
-                if let Some(cancelled) = self.stopped_verify(spec, task, step_label) {
-                    return Err(cancelled);
-                }
-                let mut verdict = gate.verify(&gate_signal, &gate_ctx).await;
-                if !verdict.passed {
-                    // A step that failed once its run began to stop was
-                    // stopped with the run's commands: it says nothing about
-                    // the work, so no sibling settle, record or learner sees
-                    // it (bug-82cbef).
-                    if let Some(cancelled) = self.stopped_verify(spec, task, step_label) {
-                        return Err(cancelled);
-                    }
-                    // A sibling editing this working tree may have caused the
-                    // failure: let it settle, then re-run the step. The
-                    // compile lock is released meanwhile so the sibling's own
-                    // cargo steps can finish.
-                    drop(compile_permit);
-                    let failed_step = sibling_settle::FailedStep {
-                        plan_id: &spec.plan_id,
-                        task_id: &task.id,
-                        files: &task.files,
-                        label: step_label,
-                        workdir: &effective_workdir,
-                        settle_limit: std::time::Duration::from_secs(
-                            self.config.gates.sibling_settle_secs,
-                        ),
-                    };
-                    (verdict, blocked_by_sibling) = self
-                        .in_flight
-                        .settle_failed_step(&failed_step, verdict, || async {
-                            // Nothing re-runs once the run began to stop, and
-                            // a stop ends the wait for the compile lock.
-                            let permit = verify_compile_permit(
-                                &effective_workdir,
-                                self.config.gates.compile_concurrency,
-                                step,
-                                &spec.plan_id,
-                                &task.id,
-                            );
-                            let Ok(_compile_permit) =
-                                self.unless_stopped(spec, task, step_label, permit).await
-                            else {
-                                return roko_core::Verdict::fail(step_label, "stopping");
-                            };
-                            gate.verify(&gate_signal, &gate_ctx).await
-                        })
-                        .await;
-                    if !verdict.passed
-                        && let Some(cancelled) = self.stopped_verify(spec, task, step_label)
-                    {
-                        return Err(cancelled);
-                    }
-                }
-                drop(gate);
-                if let Some(live) = live {
-                    live.finish().await;
-                }
-                // What the command exited with, before a baseline or bench
-                // judgement below changes the verdict.
-                let exit_code = step_exit_code(&verdict);
-                // A test step that still fails may fail only on tests that
-                // failed on the plan run's start commit too (gap-161be1). The
-                // step is done reading the tree: the runs that tell read it
-                // again for themselves.
-                if !verdict.passed && blocked_by_sibling.is_none() {
-                    drop(reading);
-                    if let Some(judgement) = self
-                        .judge_against_baseline(
-                            spec,
-                            task,
-                            attempt_key,
-                            &effective_workdir,
-                            step_label,
-                            step,
-                            &verdict,
-                            unchanged_tree,
-                        )
-                        .await
-                    {
-                        preexisting_filtered |= baseline_verify::apply(
-                            &mut verdict,
-                            judgement,
-                            &spec.plan_id,
-                            &task.id,
-                        );
-                    }
-                }
-                // A passed `bench` step fails when its benchmarks got slower.
-                verdict = bench_verify::judge_bench_step(
-                    &self.workdir,
-                    &spec.plan_id,
-                    &task.id,
-                    &step.phase,
-                    verdict,
-                );
-
-                tracing::info!(
-                    plan_id = %spec.plan_id,
-                    task_id = %task.id,
-                    step = i,
-                    gate = %verdict.gate,
-                    passed = verdict.passed,
-                    duration_ms = verdict.duration_ms,
-                    "graph verify step completed"
-                );
-
-                // P2-LRN-6 Loop 1: Record this step's (phase, passed) outcome
-                // for gate threshold EMA update after the full verify sequence.
-                step_outcomes.push((step.phase.clone(), verdict.passed));
-                // P2-22: the gate pipeline's verdict metrics.
-                gate_learning::record_gate_verdict_metrics(
-                    self.metrics.as_deref(),
-                    &step.phase,
-                    &verdict,
-                );
-
-                // P2-TUI-4: Forward the gate verdict to the TUI so the
-                // dashboard can display pass/fail status and captured output.
-                // The command leads the output so failure summaries name it.
-                if let Some(tui) = &self.tui_bridge {
-                    tui.gate_result_with_output(
-                        &spec.plan_id,
-                        &task.id,
-                        &verdict.gate,
-                        verdict.passed,
-                        Some(&published_gate_output(shown, &verdict)),
-                    );
-                }
-
-                // ── P0-04: CodingOracle observations ────────────────────
-                //
-                // Feed each verdict into the CodingOracle so it can refine
-                // its build-time and test-pass-rate predictions.
-                if let Some(oracle) = &self.feedback.coding_oracle {
-                    let now_ms = chrono::Utc::now().timestamp_millis();
-                    let gate_lower = step.phase.to_ascii_lowercase();
-                    if gate_lower.contains("compile")
-                        || step.command.contains("cargo check")
-                        || step.command.contains("cargo build")
-                    {
-                        oracle.observe_build(BuildRecord {
-                            duration_secs: verdict.duration_ms as f64 / 1000.0,
-                            success: verdict.passed,
-                            warnings: 0,
-                            ts_ms: now_ms,
-                        });
-                    }
-                    if gate_lower.contains("test") || step.command.contains("cargo test") {
-                        let (passed, failed, total) =
-                            if verdict.passed { (1, 0, 1) } else { (0, 1, 1) };
-                        oracle.observe_test(TestRecord {
-                            passed,
-                            failed,
-                            total,
-                            ts_ms: now_ms,
-                        });
-                    }
-                }
-
-                // ── P4-03: PromiseTracker per-step check ────────────────
-                //
-                // Build a TurnSnapshot from this verify step and check
-                // whether the attempt should be terminated early.
-                {
-                    let core_verdict = if verdict.passed {
-                        roko_core::Verdict::pass(step_label)
-                    } else {
-                        roko_core::Verdict::fail(step_label, &verdict.reason)
-                    };
-                    let snapshot = TurnSnapshot {
-                        rung: i as u32,
-                        verdicts: vec![core_verdict],
-                        error_count: if verdict.passed { 0 } else { 1 },
-                        diff_lines: 0,
-                    };
-                    let decision = promise_tracker.record_and_check(snapshot);
-                    if let crate::runner::promise_tracker::PromiseDecision::Terminate {
-                        promise,
-                        consecutive_turns,
-                    } = decision
-                    {
-                        tracing::warn!(
-                            plan_id = %spec.plan_id,
-                            task_id = %task.id,
-                            step = i,
-                            promise,
-                            consecutive_turns,
-                            "P4-03: PRM early termination — abandoning doomed verify sequence"
-                        );
-                        failures.push(format!(
-                            "early termination: promise {promise:.3} below threshold \
-                             for {consecutive_turns} consecutive verify steps"
-                        ));
-                        promise_terminated = true;
-                        // Don't break here; fall through to record the current failure.
-                    }
-                }
-
-                if !verdict.passed {
-                    timed_out |= roko_gate::verdict_timed_out(&verdict);
-                    failures.push(step_failure(step_label, shown, step, &verdict));
-                    regressed_now |= passed_before
-                        .contains(&step_ratchet::step_identity(step_label, &step.command));
-                }
-                step_verdicts.push(ran_step_verdict(i, step, &verdict, exit_code));
-                ran_steps.push((step.phase.clone(), verdict));
-            }
-
-            if failures.is_empty() && !kind_rungs.is_empty() {
+            if run.failures.is_empty() && !kind_rungs.is_empty() {
                 kinds = self
                     .check_kind_rungs(
                         spec,
@@ -655,14 +395,14 @@ impl GraphTaskDispatcher {
                         step_verdicts,
                     )
                     .await;
-                failures.append(&mut kinds.failures);
+                run.failures.append(&mut kinds.failures);
             }
 
             // A probe of an unchanged tree settles here: nothing auto-fixes
             // the tree for it, and what it found teaches no learner.
             if unchanged_tree {
-                self.publish_verify_run(spec, task, &effective_workdir, &ran_steps);
-                if failures.is_empty() {
+                self.publish_verify_run(spec, task, &effective_workdir, &run.ran_steps);
+                if run.failures.is_empty() {
                     self.gate_retry_context.clear(&spec.plan_id, &task.id);
                     self.forget_diff_base(attempt_key);
                     return Ok(if kinds.leaves_unverified(!steps.is_empty()) {
@@ -672,7 +412,8 @@ impl GraphTaskDispatcher {
                     });
                 }
                 let total = steps.len() + kind_rungs.len();
-                let message = verify_failure_summary(&spec.title, total, &failures, &skipped_steps);
+                let message =
+                    verify_failure_summary(&spec.title, total, &run.failures, &run.skipped);
                 return Err(RokoError::Verify {
                     gate: "graph-verify".to_string(),
                     message,
@@ -688,7 +429,7 @@ impl GraphTaskDispatcher {
             // caller sees the corrected result without waiting for a full agent
             // retry loop. Only applies when promise-tracker did NOT terminate
             // early (those failures are structural, not fixable by `cargo fix`).
-            if !failures.is_empty() && !promise_terminated && self.auto_fix_enabled() {
+            if !run.failures.is_empty() && !run.promise_terminated && self.auto_fix_enabled() {
                 // The auto-fix and its re-run are verification too: a run
                 // that began to stop starts neither (bug-82cbef).
                 if let Some(cancelled) = self.stopped_verify(spec, task, "auto-fix") {
@@ -696,11 +437,12 @@ impl GraphTaskDispatcher {
                 }
                 // Use the phase of the first failing step as the gate name so
                 // `attempt_auto_fix` can pick the right fix command.
-                let first_fail_phase = step_outcomes
+                let first_fail_phase = run
+                    .step_outcomes
                     .iter()
                     .find(|(phase, passed)| !passed && !phase.is_empty())
                     .map_or("compile", |(phase, _)| phase.as_str());
-                let raw_failures = failures.join("\n---\n");
+                let raw_failures = run.failures.join("\n---\n");
                 // `cargo fix` writes files: meanwhile this attempt is editing.
                 drop(verifying);
                 match crate::runner::gate_dispatch::attempt_auto_fix(
@@ -722,36 +464,12 @@ impl GraphTaskDispatcher {
                             command = ?outcome.command,
                             "P1-CLI-2: auto-fix applied — re-running verify steps"
                         );
-                        // Re-run verify steps with a fresh failures list.
-                        // P2-LRN-6 Loop 1: Also collect retry outcomes to replace
-                        // the original step_outcomes with post-fix results.
-                        let rerun = self
-                            .rerun_verify_steps(
-                                spec,
-                                task,
-                                &steps,
-                                attempt_key,
-                                attempt_ordinal,
-                                &effective_workdir,
-                                &gate_signal,
-                                &gate_ctx,
-                                &verify_key,
-                                sibling_wait,
-                                unchanged_tree,
-                                "auto-fix",
-                            )
+                        // The post-fix run replaces the first, its step
+                        // outcomes the ground truth for the gate learning
+                        // (P2-LRN-6 Loop 1).
+                        run = self
+                            .rerun_steps(&step_ctx, &steps, "auto-fix", step_verdicts)
                             .await?;
-                        // Replace the original failure list and step outcomes with
-                        // the post-fix results. The retry outcomes are the ground
-                        // truth for gate threshold EMA updates (P2-LRN-6 Loop 1).
-                        failures = rerun.failures;
-                        timed_out = rerun.timed_out;
-                        step_outcomes = rerun.step_outcomes;
-                        ran_steps = rerun.ran_steps;
-                        preexisting_filtered = rerun.preexisting_filtered;
-                        skipped_steps = rerun.skipped;
-                        *step_verdicts = rerun.step_verdicts;
-                        blocked_by_sibling = None;
                     }
                     Ok(outcome) => {
                         tracing::debug!(
@@ -777,9 +495,9 @@ impl GraphTaskDispatcher {
             // best one its own checks saw, that tree is put back and the
             // steps judge it instead.
             let mut kept_within = None;
-            if !failures.is_empty()
+            if !run.failures.is_empty()
                 && !unchanged_tree
-                && !promise_terminated
+                && !run.promise_terminated
                 && let Some(note) = self
                     .restore_checked_best(
                         spec,
@@ -787,37 +505,27 @@ impl GraphTaskDispatcher {
                         attempt_key,
                         &effective_workdir,
                         &steps,
-                        &step_outcomes,
-                        &ran_steps,
+                        &run.step_outcomes,
+                        &run.ran_steps,
                     )
                     .await
             {
-                let rerun = self
-                    .rerun_verify_steps(
-                        spec,
-                        task,
-                        &steps,
-                        attempt_key,
-                        attempt_ordinal,
-                        &effective_workdir,
-                        &gate_signal,
-                        &gate_ctx,
-                        &verify_key,
-                        sibling_wait,
-                        unchanged_tree,
-                        "best checked tree",
-                    )
+                run = self
+                    .rerun_steps(&step_ctx, &steps, "best checked tree", step_verdicts)
                     .await?;
-                failures = rerun.failures;
-                timed_out = rerun.timed_out;
-                step_outcomes = rerun.step_outcomes;
-                ran_steps = rerun.ran_steps;
-                preexisting_filtered = rerun.preexisting_filtered;
-                skipped_steps = rerun.skipped;
-                *step_verdicts = rerun.step_verdicts;
-                blocked_by_sibling = None;
                 kept_within = Some(note);
             }
+            let StepsRun {
+                mut failures,
+                timed_out,
+                step_outcomes,
+                ran_steps,
+                preexisting_filtered: filtered,
+                skipped: skipped_steps,
+                blocked_by_sibling,
+                promise_terminated: _,
+            } = run;
+            preexisting_filtered = filtered;
 
             // gap-85f102: the opt-in LLM judge, once every step passed. A
             // blocking judge's failure fails the attempt like a failed step.
@@ -1105,54 +813,128 @@ impl GraphTaskDispatcher {
         self.is_stopping().then(|| verify_cancelled(spec, task, at))
     }
 
-    /// Run `task`'s verify `steps` again, as the first run did, in the
-    /// attempt's checkout: after an auto-fix applied (P1-CLI-2), and on the
-    /// best tree the try's own checks saw (gap-56f761); `why` names which.
-    /// What the re-run found replaces the first run's.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    async fn rerun_verify_steps(
+    /// Run `task`'s verify `steps` once, fail-fast, in the attempt's
+    /// checkout, as `mode` says (see [`StepRun`]), pushing what each step
+    /// did onto `step_verdicts` as it settles.
+    ///
+    /// Each step waits until no sibling is mid-edit on what it reads, and
+    /// keeps siblings from starting to edit it while it runs (gap-1920ba);
+    /// a cargo step queues on the compile lock (bug-c33c6e). A run that
+    /// begins to stop ends either wait, starts no further step, and turns a
+    /// step that fails then into a `RokoError::Cancelled` that no record or
+    /// learner sees (bug-82cbef, bug-3a3968). A failed test step is judged
+    /// against the plan run's start commit (gap-161be1), and a passed
+    /// `bench` step against its baseline.
+    #[allow(clippy::too_many_lines)]
+    async fn run_steps(
         &self,
-        spec: &TaskExecutionSpec,
-        task: &TaskDef,
+        ctx: &StepRunCtx<'_>,
         steps: &[(String, crate::task_parser::VerifyStep)],
-        attempt_key: &str,
-        attempt_ordinal: u32,
-        effective_workdir: &Path,
-        gate_signal: &Signal,
-        gate_ctx: &Context,
-        verify_key: &str,
-        sibling_wait: std::time::Duration,
-        unchanged_tree: bool,
-        why: &str,
-    ) -> Result<StepsRerun> {
-        let mut retry_failures: Vec<String> = Vec::new();
-        let mut retry_step_outcomes: Vec<(String, bool)> = Vec::new();
-        let mut retry_ran_steps: Vec<(String, roko_core::Verdict)> = Vec::new();
-        let mut retry_skipped: Vec<String> = Vec::new();
-        let mut retry_step_verdicts: Vec<VerifyStepVerdict> = Vec::new();
-        let mut retry_timed_out = false;
-        let mut retry_preexisting_filtered = false;
-        let _verifying = self.in_flight.begin_verify(verify_key);
+        mut mode: StepRun<'_>,
+        step_verdicts: &mut Vec<VerifyStepVerdict>,
+    ) -> Result<StepsRun> {
+        let StepRunCtx {
+            spec,
+            task,
+            attempt_key,
+            attempt_ordinal,
+            workdir,
+            gate_signal,
+            gate_ctx,
+            verify_key,
+            sibling_wait,
+            unchanged_tree,
+        } = *ctx;
+        // A re-run holds the attempt's verifying lease itself.
+        let _verifying = match mode {
+            StepRun::First { .. } => None,
+            StepRun::Rerun(_) => Some(self.in_flight.begin_verify(verify_key)),
+        };
+        let rerun = match mode {
+            StepRun::First { .. } => None,
+            StepRun::Rerun(why) => Some(why),
+        };
+        let mut run = StepsRun::default();
+        // Whether a step an earlier try passed failed in this run.
+        let mut regressed_now = false;
         for (i, (step_label, step)) in steps.iter().enumerate() {
+            // How feedback and events quote the step: a pinned acceptance
+            // step by its header line, not its generated script.
             let shown = crate::task_accept::prompt_command(&step.command);
-            if !retry_failures.is_empty() {
-                retry_skipped.push(format!("{step_label} (`{shown}`)"));
-                retry_step_verdicts.push(skipped_step_verdict(i, step));
+            // Fail fast: once a step has failed (or P4-03 declared the
+            // attempt doomed), report later steps as skipped instead of
+            // paying for, say, a full compile after a cheap grep failed. A
+            // failed step an earlier try passed is the exception: the later
+            // steps run, so a trade shows (gap-fefdf5).
+            if run.promise_terminated || (!run.failures.is_empty() && !regressed_now) {
+                run.skipped.push(format!("{step_label} (`{shown}`)"));
+                step_verdicts.push(skipped_step_verdict(i, step));
                 continue;
             }
-            // P2-TUI-4: Notify the TUI of the post-fix re-run.
+            // A step the try's own checks passed on this tree passes without
+            // running again, and its verdict says so (gap-6df2bf).
+            if let StepRun::First {
+                self_checked: Some(checked),
+                ..
+            } = &mode
+                && let Some(verdict) = checked.verdict(step_label, &step.command)
+            {
+                tracing::info!(
+                    plan_id = %spec.plan_id,
+                    task_id = %task.id,
+                    step = i,
+                    "verify step passed in the try's own checks of this tree: not run again"
+                );
+                run.step_outcomes.push((step.phase.clone(), true));
+                if let Some(tui) = &self.tui_bridge {
+                    tui.gate_result_with_output(
+                        &spec.plan_id,
+                        &task.id,
+                        &verdict.gate,
+                        true,
+                        Some(&published_gate_output(shown, &verdict)),
+                    );
+                }
+                step_verdicts.push(VerifyStepVerdict {
+                    self_checked: true,
+                    ..ran_step_verdict(i, step, &verdict, Some(0))
+                });
+                run.ran_steps.push((step.phase.clone(), verdict));
+                continue;
+            }
+
+            tracing::info!(
+                plan_id = %spec.plan_id,
+                task_id = %task.id,
+                step = i,
+                phase = %step.phase,
+                command = %step.command,
+                timeout_ms = step.timeout_ms,
+                rerun,
+                "graph verify step starting"
+            );
+
+            // P2-TUI-4: Notify the TUI that a gate rung is starting so it can
+            // show the active rung name and a spinner.
             if let Some(tui) = &self.tui_bridge {
                 tui.gate_rung_started(&spec.plan_id, &task.id, step_label);
             }
+
+            // Each line the step writes reaches the hub as it runs
+            // (gap-f45a6d).
             let live = self.live_check_output(spec, task, attempt_ordinal, step_label);
-            let mut retry_gate = ShellGate::verify_step(&step.command)
+            let mut gate = ShellGate::verify_step(&self.verify_command(&step.command))
                 .with_timeout_ms(step.timeout_ms)
                 .with_name(step_label)
                 .with_phase(&step.phase);
             if let Some(live) = &live {
-                retry_gate = retry_gate.with_output_sink(live.sink());
+                gate = gate.with_output_sink(live.sink());
             }
-            let step_scope = sibling_settle::StepScope::of(step, effective_workdir);
+
+            // Wait until no sibling is mid-edit on what this step reads, and
+            // keep siblings from starting to edit it while the step runs
+            // (gap-1920ba).
+            let step_scope = sibling_settle::StepScope::of(step, workdir);
             let reading = self
                 .unless_stopped(
                     spec,
@@ -1162,24 +944,17 @@ impl GraphTaskDispatcher {
                         plan_id: &spec.plan_id,
                         task_id: &task.id,
                         label: step_label,
-                        workdir: effective_workdir,
+                        workdir,
                         scope: &step_scope,
                         limit: sibling_wait,
                     }),
                 )
                 .await?;
-            if let Some(cancelled) = self.stopped_verify(spec, task, step_label) {
-                return Err(cancelled);
-            }
-            // The re-run builds like the first run, so it
-            // queues on the same compile lock, and a stop
-            // ends that wait or keeps it from starting once
-            // it holds the lock (bug-c33c6e, bug-3a3968).
-            let Some(mut retry_verdict) = verify_step_locked(
-                &retry_gate,
+            let Some(mut verdict) = verify_step_locked(
+                &gate,
                 gate_signal,
                 gate_ctx,
-                effective_workdir,
+                workdir,
                 self.config.gates.compile_concurrency,
                 step,
                 &spec.plan_id,
@@ -1190,88 +965,189 @@ impl GraphTaskDispatcher {
             else {
                 return Err(verify_cancelled(spec, task, step_label));
             };
-            drop(retry_gate);
-            if let Some(live) = live {
-                live.finish().await;
-            }
-            let exit_code = step_exit_code(&retry_verdict);
-            if !retry_verdict.passed {
+            if !verdict.passed {
+                // A step that failed once its run began to stop was stopped
+                // with the run's commands: it says nothing about the work, so
+                // no sibling settle, record or learner sees it (bug-82cbef).
                 if let Some(cancelled) = self.stopped_verify(spec, task, step_label) {
                     return Err(cancelled);
                 }
+                // A sibling editing this working tree may have caused the
+                // failure: let it settle, then re-run the step.
+                if matches!(mode, StepRun::First { .. }) {
+                    let failed_step = sibling_settle::FailedStep {
+                        plan_id: &spec.plan_id,
+                        task_id: &task.id,
+                        files: &task.files,
+                        label: step_label,
+                        workdir,
+                        settle_limit: sibling_wait,
+                    };
+                    (verdict, run.blocked_by_sibling) = self
+                        .in_flight
+                        .settle_failed_step(&failed_step, verdict, || async {
+                            // Nothing re-runs once the run began to stop,
+                            // and a stop ends the wait for the compile lock.
+                            let permit = verify_compile_permit(
+                                workdir,
+                                self.config.gates.compile_concurrency,
+                                step,
+                                &spec.plan_id,
+                                &task.id,
+                            );
+                            let Ok(_compile_permit) =
+                                self.unless_stopped(spec, task, step_label, permit).await
+                            else {
+                                return roko_core::Verdict::fail(step_label, "stopping");
+                            };
+                            gate.verify(gate_signal, gate_ctx).await
+                        })
+                        .await;
+                    if !verdict.passed
+                        && let Some(cancelled) = self.stopped_verify(spec, task, step_label)
+                    {
+                        return Err(cancelled);
+                    }
+                }
+            }
+            drop(gate);
+            if let Some(live) = live {
+                live.finish().await;
+            }
+            // What the command exited with, before a baseline or bench
+            // judgement below changes the verdict.
+            let exit_code = step_exit_code(&verdict);
+            // A test step that still fails may fail only on tests that failed
+            // on the plan run's start commit too (gap-161be1). The step is
+            // done reading the tree: the runs that tell read it again for
+            // themselves.
+            if !verdict.passed && run.blocked_by_sibling.is_none() {
                 drop(reading);
                 if let Some(judgement) = self
                     .judge_against_baseline(
                         spec,
                         task,
                         attempt_key,
-                        effective_workdir,
+                        workdir,
                         step_label,
                         step,
-                        &retry_verdict,
+                        &verdict,
                         unchanged_tree,
                     )
                     .await
                 {
-                    retry_preexisting_filtered |= baseline_verify::apply(
-                        &mut retry_verdict,
-                        judgement,
-                        &spec.plan_id,
-                        &task.id,
-                    );
+                    run.preexisting_filtered |=
+                        baseline_verify::apply(&mut verdict, judgement, &spec.plan_id, &task.id);
                 }
             }
-            retry_verdict = bench_verify::judge_bench_step(
+            // A passed `bench` step fails when its benchmarks got slower.
+            verdict = bench_verify::judge_bench_step(
                 &self.workdir,
                 &spec.plan_id,
                 &task.id,
                 &step.phase,
-                retry_verdict,
+                verdict,
             );
+
             tracing::info!(
                 plan_id = %spec.plan_id,
                 task_id = %task.id,
                 step = i,
-                gate = %retry_verdict.gate,
-                passed = retry_verdict.passed,
-                duration_ms = retry_verdict.duration_ms,
-                rerun = why,
-                "verify step completed on the re-run"
+                gate = %verdict.gate,
+                passed = verdict.passed,
+                duration_ms = verdict.duration_ms,
+                rerun,
+                "graph verify step completed"
             );
-            // P2-LRN-6 Loop 1: Record retry step outcome.
-            retry_step_outcomes.push((step.phase.clone(), retry_verdict.passed));
+
+            // P2-LRN-6 Loop 1: Record this step's (phase, passed) outcome for
+            // the gate threshold EMA update after the full verify sequence.
+            run.step_outcomes.push((step.phase.clone(), verdict.passed));
+            // P2-22: the gate pipeline's verdict metrics.
             gate_learning::record_gate_verdict_metrics(
                 self.metrics.as_deref(),
                 &step.phase,
-                &retry_verdict,
+                &verdict,
             );
 
-            // P2-TUI-4: Forward post-fix verdict to the TUI.
+            // P2-TUI-4: Forward the gate verdict to the TUI so the dashboard
+            // can display pass/fail status and captured output. The command
+            // leads the output so failure summaries name it.
             if let Some(tui) = &self.tui_bridge {
                 tui.gate_result_with_output(
                     &spec.plan_id,
                     &task.id,
-                    &retry_verdict.gate,
-                    retry_verdict.passed,
-                    Some(&published_gate_output(shown, &retry_verdict)),
+                    &verdict.gate,
+                    verdict.passed,
+                    Some(&published_gate_output(shown, &verdict)),
                 );
             }
-            if !retry_verdict.passed {
-                retry_timed_out |= roko_gate::verdict_timed_out(&retry_verdict);
-                retry_failures.push(step_failure(step_label, shown, step, &retry_verdict));
+
+            if let StepRun::First {
+                promise_tracker,
+                passed_before,
+                ..
+            } = &mut mode
+            {
+                // P0-04: feed each verdict into the CodingOracle so it can
+                // refine its build-time and test-pass-rate predictions.
+                if let Some(oracle) = &self.feedback.coding_oracle {
+                    observe_coding_oracle(oracle, step, &verdict);
+                }
+                // P4-03: whether the attempt should be terminated early.
+                if let Some((promise, consecutive_turns)) =
+                    promise_check(promise_tracker, i, step_label, &verdict)
+                {
+                    tracing::warn!(
+                        plan_id = %spec.plan_id,
+                        task_id = %task.id,
+                        step = i,
+                        promise,
+                        consecutive_turns,
+                        "P4-03: PRM early termination — abandoning doomed verify sequence"
+                    );
+                    run.failures.push(format!(
+                        "early termination: promise {promise:.3} below threshold \
+                         for {consecutive_turns} consecutive verify steps"
+                    ));
+                    run.promise_terminated = true;
+                    // The current step's failure is still recorded below.
+                }
+                if !verdict.passed {
+                    regressed_now |= passed_before
+                        .contains(&step_ratchet::step_identity(step_label, &step.command));
+                }
             }
-            retry_step_verdicts.push(ran_step_verdict(i, step, &retry_verdict, exit_code));
-            retry_ran_steps.push((step.phase.clone(), retry_verdict));
+
+            if !verdict.passed {
+                run.timed_out |= roko_gate::verdict_timed_out(&verdict);
+                run.failures
+                    .push(step_failure(step_label, shown, step, &verdict));
+            }
+            step_verdicts.push(ran_step_verdict(i, step, &verdict, exit_code));
+            run.ran_steps.push((step.phase.clone(), verdict));
         }
-        Ok(StepsRerun {
-            failures: retry_failures,
-            timed_out: retry_timed_out,
-            step_outcomes: retry_step_outcomes,
-            ran_steps: retry_ran_steps,
-            preexisting_filtered: retry_preexisting_filtered,
-            skipped: retry_skipped,
-            step_verdicts: retry_step_verdicts,
-        })
+        Ok(run)
+    }
+
+    /// Run `task`'s verify `steps` again from the start, after `why`: an
+    /// applied auto-fix (P1-CLI-2) or the best checked tree put back
+    /// (gap-56f761). What the re-run found replaces the first run's, its
+    /// step verdicts included; a re-run its stopping plan run cut short
+    /// leaves `step_verdicts` as the first run left them.
+    async fn rerun_steps(
+        &self,
+        ctx: &StepRunCtx<'_>,
+        steps: &[(String, crate::task_parser::VerifyStep)],
+        why: &str,
+        step_verdicts: &mut Vec<VerifyStepVerdict>,
+    ) -> Result<StepsRun> {
+        let mut verdicts = Vec::new();
+        let run = self
+            .run_steps(ctx, steps, StepRun::Rerun(why), &mut verdicts)
+            .await?;
+        *step_verdicts = verdicts;
+        Ok(run)
     }
 
     /// `wait`, unless `task`'s plan run begins to stop first: then the
@@ -1290,6 +1166,66 @@ impl GraphTaskDispatcher {
             () = self.stopping.cancelled() => Err(verify_cancelled(spec, task, at)),
             value = wait => Ok(value),
         }
+    }
+}
+
+/// Feed `verdict`, the verdict of verify step `step`, to the coding oracle
+/// (P0-04): a compile step's time and result, a test step's result.
+fn observe_coding_oracle(
+    oracle: &CodingOracle,
+    step: &crate::task_parser::VerifyStep,
+    verdict: &roko_core::Verdict,
+) {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let gate_lower = step.phase.to_ascii_lowercase();
+    if gate_lower.contains("compile")
+        || step.command.contains("cargo check")
+        || step.command.contains("cargo build")
+    {
+        oracle.observe_build(BuildRecord {
+            duration_secs: verdict.duration_ms as f64 / 1000.0,
+            success: verdict.passed,
+            warnings: 0,
+            ts_ms: now_ms,
+        });
+    }
+    if gate_lower.contains("test") || step.command.contains("cargo test") {
+        let (passed, failed, total) = if verdict.passed { (1, 0, 1) } else { (0, 1, 1) };
+        oracle.observe_test(TestRecord {
+            passed,
+            failed,
+            total,
+            ts_ms: now_ms,
+        });
+    }
+}
+
+/// Record verify step `index`, `label`, whose verdict is `verdict`, in
+/// `tracker` (P4-03): when the tracker declares the attempt doomed, its
+/// promise and how many steps in a row it was low, else `None`.
+fn promise_check(
+    tracker: &mut PromiseTracker,
+    index: usize,
+    label: &str,
+    verdict: &roko_core::Verdict,
+) -> Option<(f64, u32)> {
+    let core_verdict = if verdict.passed {
+        roko_core::Verdict::pass(label)
+    } else {
+        roko_core::Verdict::fail(label, &verdict.reason)
+    };
+    let snapshot = TurnSnapshot {
+        rung: u32::try_from(index).unwrap_or(u32::MAX),
+        verdicts: vec![core_verdict],
+        error_count: u32::from(!verdict.passed),
+        diff_lines: 0,
+    };
+    match tracker.record_and_check(snapshot) {
+        crate::runner::promise_tracker::PromiseDecision::Terminate {
+            promise,
+            consecutive_turns,
+        } => Some((promise, consecutive_turns)),
+        crate::runner::promise_tracker::PromiseDecision::Continue => None,
     }
 }
 

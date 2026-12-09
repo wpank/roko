@@ -1265,9 +1265,7 @@ pub struct AffectSnapshot {
 }
 
 /// Lightweight display snapshot of a single plan's state, used by the TUI and
-/// dashboard. For the rich internal executor state (with phase enum, gate
-/// results, assigned agents, etc.), see
-/// `roko_cli::orchestrator::executor::PlanState`.
+/// dashboard.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlanDisplayState {
     /// Plan identifier.

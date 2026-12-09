@@ -900,10 +900,6 @@ pub trait ProviderAdapter: Send + Sync {
         options: &AgentOptions,
     ) -> Result<Box<dyn Agent>, AgentCreationError>;
 
-    /// Classify an error response into a canonical error type.
-    /// Used by health tracking to decide retry vs cooldown vs skip.
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError;
-
     /// Whether this adapter's in-process loop can consume `LocalToolRuntime`.
     ///
     /// Opaque CLI/ACP harnesses must use an explicit transport bridge instead
@@ -1585,43 +1581,6 @@ impl fmt::Display for ProviderError {
 }
 
 impl std::error::Error for ProviderError {}
-
-/// Retry decision for a classified provider error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RetryAction {
-    /// Wait for the specified delay, then retry the same provider.
-    WaitAndRetry { delay_ms: u64 },
-    /// Try a different provider or backend.
-    TryFallback,
-    /// Retry with a smaller or shorter context.
-    TryWithSmallerContext,
-    /// Do not retry this error.
-    Skip,
-}
-
-/// Map a provider error class to a retry action.
-#[must_use]
-pub fn should_retry(error: &ProviderError) -> RetryAction {
-    match error {
-        ProviderError::RateLimit { retry_after_ms } => RetryAction::WaitAndRetry {
-            delay_ms: retry_after_ms.unwrap_or(5_000),
-        },
-        ProviderError::AuthFailure => RetryAction::Skip,
-        // Billing errors (insufficient credits, quota exceeded, payment
-        // required) are permanent for this run — retrying would waste time.
-        ProviderError::InsufficientCredits => RetryAction::Skip,
-        // The same provider stays refused until its usage window resets.
-        ProviderError::ProviderExhausted { .. } => RetryAction::TryFallback,
-        ProviderError::Timeout => RetryAction::TryFallback,
-        ProviderError::ServerError(_) => RetryAction::TryFallback,
-        ProviderError::ContentPolicy => RetryAction::Skip,
-        ProviderError::ContextOverflow => RetryAction::TryWithSmallerContext,
-        // The same request gets the same answer from this provider
-        // (bug-35b190).
-        ProviderError::RequestRefused { .. } => RetryAction::TryFallback,
-        _ => RetryAction::TryFallback,
-    }
-}
 
 impl ProviderError {
     #[must_use]
@@ -2956,47 +2915,6 @@ mod tests {
         )
         .expect("create deep research agent");
         assert_eq!(agent.name(), "deep-research-agent");
-    }
-
-    #[test]
-    fn retry_policy_maps_error_classes() {
-        assert_eq!(
-            should_retry(&ProviderError::RateLimit {
-                retry_after_ms: Some(1_250),
-            }),
-            RetryAction::WaitAndRetry { delay_ms: 1_250 }
-        );
-        assert_eq!(
-            should_retry(&ProviderError::RateLimit {
-                retry_after_ms: None,
-            }),
-            RetryAction::WaitAndRetry { delay_ms: 5_000 }
-        );
-        assert_eq!(should_retry(&ProviderError::AuthFailure), RetryAction::Skip);
-        assert_eq!(
-            should_retry(&ProviderError::InsufficientCredits),
-            RetryAction::Skip
-        );
-        assert_eq!(
-            should_retry(&ProviderError::Timeout),
-            RetryAction::TryFallback
-        );
-        assert_eq!(
-            should_retry(&ProviderError::ServerError(503)),
-            RetryAction::TryFallback
-        );
-        assert_eq!(
-            should_retry(&ProviderError::ContentPolicy),
-            RetryAction::Skip
-        );
-        assert_eq!(
-            should_retry(&ProviderError::ContextOverflow),
-            RetryAction::TryWithSmallerContext
-        );
-        assert_eq!(
-            should_retry(&ProviderError::Other("x".to_string())),
-            RetryAction::TryFallback
-        );
     }
 
     #[tokio::test]

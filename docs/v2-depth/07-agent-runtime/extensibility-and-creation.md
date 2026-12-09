@@ -72,8 +72,6 @@ pub trait ProviderAdapter: Send + Sync {
         model: &ModelProfile,
         options: &AgentOptions,
     ) -> Result<Box<dyn Agent>, AgentCreationError>;
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError;
 }
 ```
 

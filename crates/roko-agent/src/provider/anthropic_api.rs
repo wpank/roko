@@ -44,15 +44,12 @@ pub mod tool_loop;
 
 use crate::Agent;
 use crate::claude_agent::{ClaudeAgent, DEFAULT_BASE_URL};
-use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
-};
+use crate::provider::{AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement};
 use roko_core::agent::ProviderKind;
 #[cfg(test)]
 use roko_core::config::DEFAULT_TTFT_TIMEOUT_MS;
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
 use roko_core::defaults::DEFAULT_MAX_OUTPUT_TOKENS;
-use serde_json::Value;
 
 /// Adapter for the Anthropic Messages API.
 pub struct AnthropicApiAdapter;
@@ -128,30 +125,6 @@ impl ProviderAdapter for AnthropicApiAdapter {
     /// thinking block; the plain Messages agent sends none.
     fn honours_thinking_config(&self, model: &ModelProfile) -> bool {
         model.supports_tools
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        // Anthropic-specific: content policy via error type or stop_reason.
-        if body
-            .pointer("/error/type")
-            .and_then(Value::as_str)
-            .is_some_and(|t| t == "content_policy_violation")
-        {
-            return ProviderError::ContentPolicy;
-        }
-        if body
-            .pointer("/stop_reason")
-            .and_then(Value::as_str)
-            .is_some_and(|r| r == "content_filter")
-        {
-            return ProviderError::ContentPolicy;
-        }
-
-        super::error_classify::classify_http_status(
-            status,
-            body,
-            super::error_classify::RetryAfterSource::BodyRetryAfter,
-        )
     }
 }
 

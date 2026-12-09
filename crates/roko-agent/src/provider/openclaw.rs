@@ -3,12 +3,11 @@ use crate::openclaw::{
     OpenClawAcpAgent, OpenClawAcpConfig, OpenClawInferAgent, OpenClawInferConfig,
 };
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
+    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     configured_resource_limits, provider_credential_scrub,
 };
 use roko_core::agent::ProviderKind;
 use roko_core::config::schema::{ModelProfile, ProviderConfig, ProviderTransport};
-use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -98,10 +97,6 @@ impl ProviderAdapter for OpenClawProviderAdapter {
                 Ok(Box::new(agent))
             }
         }
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        super::error_classify::classify_cli_error(status, body, "OpenClaw")
     }
 
     /// `openclaw infer model run` is one model call without tools. The ACP
@@ -213,24 +208,5 @@ mod tests {
         let options = AgentOptions::default();
         let result = OpenClawProviderAdapter.create_agent(&provider, &model, &options);
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn openclaw_classify_error_rate_limit() {
-        let err = OpenClawProviderAdapter.classify_error(429, &Value::Null);
-        assert!(matches!(err, ProviderError::RateLimit { .. }));
-    }
-
-    #[test]
-    fn openclaw_classify_error_auth() {
-        let err = OpenClawProviderAdapter.classify_error(401, &Value::Null);
-        assert!(matches!(err, ProviderError::AuthFailure));
-    }
-
-    #[test]
-    fn openclaw_classify_error_stderr_model_not_found() {
-        let body = Value::String("model not found: gpt-99".to_string());
-        let err = OpenClawProviderAdapter.classify_error(0, &body);
-        assert!(matches!(err, ProviderError::ModelNotFound));
     }
 }

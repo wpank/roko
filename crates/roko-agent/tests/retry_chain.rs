@@ -8,35 +8,11 @@
 
 #![allow(missing_docs)]
 
-use roko_agent::provider::{ProviderAdapter, ProviderError};
+use roko_agent::provider::ProviderError;
 use roko_agent::retry::RetryPolicy;
 use serde_json::{Value, json};
 use std::io::Read;
 use std::net::TcpStream;
-
-/// Verify that `CerebrasAdapter::classify_error` on 429 produces
-/// `ProviderError::RateLimit` with the correct `retry_after_ms`.
-#[test]
-fn cerebras_429_produces_rate_limit_with_retry_after() {
-    use roko_agent::provider::CerebrasAdapter;
-
-    let body = json!({
-        "error": {
-            "message": "Rate limit exceeded",
-            "retry_after": 2.5
-        }
-    });
-    let err = CerebrasAdapter.classify_error(429, &body);
-    assert!(
-        matches!(
-            err,
-            ProviderError::RateLimit {
-                retry_after_ms: Some(2_500)
-            }
-        ),
-        "expected RateLimit with 2500ms, got: {err:?}"
-    );
-}
 
 /// Verify the retry policy allows retrying on rate limit errors
 /// and computes delays correctly.

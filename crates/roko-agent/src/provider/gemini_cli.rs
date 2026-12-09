@@ -26,7 +26,7 @@ use crate::Agent;
 use crate::exec::ExecAgent;
 use crate::provider::pre_flight::binary_on_path;
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
+    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     configured_resource_limits, provider_credential_scrub,
 };
 use roko_core::agent::ProviderKind;
@@ -204,10 +204,6 @@ impl ProviderAdapter for GeminiCliAdapter {
         Ok(Box::new(agent))
     }
 
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        super::error_classify::classify_cli_error(status, body, "gemini CLI")
-    }
-
     /// The Gemini CLI has no turn flag; its cap is the `model.maxSessionTurns`
     /// setting, which this adapter writes into the run's own system settings
     /// file (gap-130413). The CLI stops there, and the stop counts as a
@@ -287,54 +283,6 @@ mod tests {
         } else {
             panic!("expected BinaryNotFound, got {err:?}");
         }
-    }
-
-    #[test]
-    fn gemini_cli_adapter_classify_rate_limit() {
-        let err = GeminiCliAdapter.classify_error(
-            429,
-            &serde_json::Value::String("rate limit exceeded".to_string()),
-        );
-        assert!(matches!(err, ProviderError::RateLimit { .. }));
-    }
-
-    #[test]
-    fn gemini_cli_adapter_classify_auth_failure_unauthenticated_message() {
-        let err = GeminiCliAdapter.classify_error(
-            401,
-            &serde_json::Value::String("not logged in — run `gemini /auth`".to_string()),
-        );
-        assert!(matches!(err, ProviderError::AuthFailure));
-    }
-
-    #[test]
-    fn gemini_cli_adapter_classify_auth_failure_status_code() {
-        let err = GeminiCliAdapter.classify_error(403, &serde_json::Value::Null);
-        assert!(matches!(err, ProviderError::AuthFailure));
-    }
-
-    #[test]
-    fn gemini_cli_adapter_classify_model_not_found() {
-        let err = GeminiCliAdapter.classify_error(
-            404,
-            &serde_json::Value::String("model not found".to_string()),
-        );
-        assert!(matches!(err, ProviderError::ModelNotFound));
-    }
-
-    #[test]
-    fn gemini_cli_adapter_classify_timeout() {
-        let err = GeminiCliAdapter.classify_error(
-            408,
-            &serde_json::Value::String("request timed out".to_string()),
-        );
-        assert!(matches!(err, ProviderError::Timeout));
-    }
-
-    #[test]
-    fn gemini_cli_adapter_classify_server_error() {
-        let err = GeminiCliAdapter.classify_error(503, &serde_json::Value::Null);
-        assert!(matches!(err, ProviderError::ServerError(503)));
     }
 
     /// The agent runs under the caller's role-scoped safety layer, never a

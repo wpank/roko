@@ -10,7 +10,7 @@ use crate::ExecAgent;
 use crate::claude_cli_agent::{ClaudeCliAgent, build_settings_json};
 use crate::exec::CodexOperationPolicy;
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
+    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     configured_resource_limits, provider_credential_scrub,
 };
 use crate::safety::SandboxLevel;
@@ -21,7 +21,6 @@ use roko_core::config::DEFAULT_TTFT_TIMEOUT_MS;
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
 use roko_core::tool::aliases::{canonical_names, claude_of_canonical};
 use roko_std::roles::CHAIN_TOOL_PREFIX;
-use serde_json::Value;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -123,10 +122,6 @@ impl ProviderAdapter for ClaudeCliAdapter {
         }
 
         Ok(Box::new(agent))
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        super::error_classify::classify_cli_error(status, body, "CLI")
     }
 
     fn turn_cap_enforcement(&self, _provider: &ProviderConfig) -> TurnCapEnforcement {
@@ -282,12 +277,6 @@ impl ProviderAdapter for CodexCliAdapter {
         );
 
         Ok(Box::new(agent))
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        // Codex CLI errors look similar to Claude CLI errors (stderr text).
-        // Reuse the same classification logic.
-        ClaudeCliAdapter.classify_error(status, body)
     }
 
     /// `codex exec` has no turn-count flag or setting, and roko does not count

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use crate::Agent;
 use crate::http::ReqwestPoster;
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
+    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     build_provider_tool_dispatcher, openai_compat::tool_registry_for_options,
     tool_loop_max_iterations_for_options, with_tool_observability,
 };
@@ -26,7 +26,6 @@ use crate::tool_loop::backends::create_observed_openai_compat_backend;
 use crate::translate::{StrictOpenAiTranslator, Translator};
 use roko_core::agent::ProviderKind;
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
-use serde_json::Value;
 
 /// Adapter for the Cerebras Inference API.
 ///
@@ -134,14 +133,6 @@ Call one tool at a time. After each tool result, decide your next action.\n\n";
 
     fn turn_cap_enforcement(&self, _provider: &ProviderConfig) -> TurnCapEnforcement {
         TurnCapEnforcement::ToolLoop
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        super::error_classify::classify_http_status(
-            status,
-            body,
-            super::error_classify::RetryAfterSource::ErrorRetryAfter,
-        )
     }
 }
 

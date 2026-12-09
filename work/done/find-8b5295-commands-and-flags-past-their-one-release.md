@@ -2,14 +2,16 @@
 id = "find-8b5295"
 kind = "finding"
 title = "Commands and flags past their one-release deprecation window still shipped (do, prd, tune, dev, up, layer-check, learn tune, plan run --engine, show --live, replay --as-of); --engine legacy exited 1 silently"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "fa909619c"
 source = "audit agent-cmd CMD-01, CMD-02, CMD-03, CMD-04 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/main.rs::Command", "crates/roko-cli/src/commands/plan.rs::PlanCmd", "crates/roko-cli/src/commands/learn.rs::LearnCmd", "crates/roko-cli/src/commands/config_preset.rs"]
@@ -17,7 +19,14 @@ lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "test ! -e crates/roko-cli/src/commands/dev.rs && test ! -e crates/roko-cli/src/commands/tune.rs && ! grep -rqE 'PlanEngine|TuneCmd|fn cmd_up|LayerCheck|fn removed_command|resolve_engine_flag' crates/roko-cli/src && ! grep -q 'roko-layer-check' crates/roko-cli/Cargo.toml && grep -rqw 'fn removed_commands_and_flags_are_usage_errors' crates/roko-cli/src && cargo test -p roko-cli --bin roko removed_commands_and_flags_are_usage_errors && cargo test -p roko-cli --test cli_fallback removed_commands_are_usage_errors"
+command = "test ! -e crates/roko-cli/src/commands/dev.rs && test ! -e crates/roko-cli/src/commands/tune.rs && ! grep -rqE 'PlanEngine|TuneCmd|fn cmd_up|LayerCheck|fn removed_command[(]|resolve_engine_flag' crates/roko-cli/src && ! grep -q 'roko-layer-check' crates/roko-cli/Cargo.toml && grep -rqw 'fn removed_commands_and_flags_are_usage_errors' crates/roko-cli/src && cargo test -p roko-cli --bin roko removed_commands_and_flags_are_usage_errors && cargo test -p roko-cli --test cli_fallback removed_commands_are_usage_errors"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T21:19:35Z"
+commit = "fa909619c"
+forced = false
+evidence = "fa909619c on work/refactor-cmd. Deleted Command::Do, Prd, LayerCheck, Tune, Dev, Up and removed_command; LearnCmd::Tune and cmd_learn_inspect_legacy; PlanEngine with plan run --engine, its RunnerV2 arm and the engine parameter; show --live; replay --as-of; cmd_up; commands/dev.rs; TuneCmd (tune.rs is commands/config_preset.rs); resolve_engine_flag and graph_execution/workflow_caller.rs; roko-cli dependency on and re-export of roko-layer-check. Tests: removed_commands_and_flags_are_usage_errors and cli_fallback removed_commands_are_usage_errors (exit 2) pass; cargo test -p roko-cli --bin roko 467 passed, --lib touched modules 110, cli_fallback 28, default_engine, graph_budget_resume, audit_canary_drill, attempt_diff_canary and roko-layer-check pass; clippy clean. The verify grep was too broad (fn removed_command matched the new test name) and was narrowed after the commit."
 +++
 
 ## Problem

@@ -6335,6 +6335,7 @@ dependencies = [
  "roko-graph",
  "roko-index",
  "roko-lang-rust",
+ "roko-layer-check",
  "roko-learn",
  "roko-mcp-github",
  "roko-neuro",
@@ -6678,6 +6679,15 @@ name = "roko-lang-typescript"
 version = "0.1.0"
 dependencies = [
  "roko-core",
+]
+
+[[package]]
+name = "roko-layer-check"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cargo_metadata",
+ "serde_json",
 ]
 
 [[package]]

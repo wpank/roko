@@ -1,9 +1,33 @@
 //! Layer dependency and architecture negative-pattern checker.
+//!
+//! Every workspace crate may declare `[package.metadata.roko] layer = N`. A crate must not depend on a crate
+//! of a higher layer: the kernel (`roko-primitives` at 0, `roko-core` and `roko-runtime` at 1) never reaches
+//! up into the CLI or the server (4). [`run_layer_check`] reads the workspace with `cargo metadata --no-deps`
+//! from the current directory and reports each higher-layer edge, then scans the sources for a few
+//! architecture negative patterns (a duplicate foundation trait outside `roko-core`, debug-formatted runtime
+//! event logging, a direct `claude`/`codex` subprocess outside the legacy gate, a gate that passes
+//! unconditionally, empty placeholder event fields).
+//!
+//! Rules the check keeps:
+//! - Only normal dependencies count; dev- and build-dependencies add no runtime coupling.
+//! - A member with no `layer` is skipped on both ends of an edge (this checker declares none, being a tool
+//!   that no roko crate's runtime needs).
+//! - The exit code is 0 when nothing is found and 1 otherwise; warnings (a module both `roko-cli` and
+//!   `roko-serve` include with `#[path]`) do not fail it.
+//!
+//! It is its own crate, depending on no other roko crate, so that CI's `Layer Check` job can run it with
+//! `cargo run -p roko-layer-check` after compiling three small dependencies, instead of building all of
+//! `roko-cli` first. The deprecated `roko layer-check` command calls the same [`run_layer_check`] through
+//! `roko_cli::layer_check`.
 
 use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// This crate's directory, relative to the workspace root. Its sources spell out every pattern the
+/// crate-wide scans look for (the needles and the test fixtures), so those scans skip it.
+const OWN_CRATE_DIR: &str = "crates/roko-layer-check";
 
 /// A single layer violation: crate at layer N depends on crate at layer M where M > N.
 #[derive(Debug)]
@@ -160,8 +184,11 @@ fn check_duplicate_foundation_traits(
         if !crate_path.is_dir() {
             continue;
         }
-        // Skip roko-core — it is the canonical source for these definitions.
-        if crate_path.file_name().is_some_and(|n| n == "roko-core") {
+        // Skip roko-core — it is the canonical source for these definitions — and this checker,
+        // whose needles spell them out.
+        if crate_path.file_name().is_some_and(|n| n == "roko-core")
+            || crate_path == root.join(OWN_CRATE_DIR)
+        {
             continue;
         }
         for path in rust_files_under(&crate_path.join("src"))? {
@@ -286,7 +313,11 @@ fn check_direct_model_subprocess(
     findings: &mut Vec<ArchitectureFinding>,
 ) -> Result<()> {
     let needles = ["Command::new(\"claude\")", "Command::new(\"codex\")"];
+    let own_dir = root.join(OWN_CRATE_DIR);
     for path in rust_files_under(&root.join("crates"))? {
+        if path.starts_with(&own_dir) {
+            continue;
+        }
         let contents =
             fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
         let gated = legacy_gated_lines(&contents);
@@ -504,12 +535,6 @@ pub fn run_layer_check() -> Result<i32> {
     }
 }
 
-#[allow(dead_code)]
-fn main() -> Result<std::process::ExitCode> {
-    let code = u8::try_from(run_layer_check()?).context("layer check exit code out of range")?;
-    Ok(std::process::ExitCode::from(code))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -541,6 +566,31 @@ mod tests {
             }
         }
         out
+    }
+
+    // ── the real workspace ──────────────────────────────────────────────────
+
+    /// Scanning this workspace reports nothing in the checker's own sources, which name every pattern.
+    #[test]
+    fn scans_skip_the_checkers_own_sources() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("the crate sits two levels below the workspace root");
+        assert_eq!(
+            root.join(OWN_CRATE_DIR),
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+        );
+        let (findings, warnings) = check_architecture_patterns(root).expect("scan the workspace");
+        let own: Vec<_> = findings
+            .iter()
+            .chain(&warnings)
+            .filter(|finding| finding.path.starts_with(root.join(OWN_CRATE_DIR)))
+            .collect();
+        assert!(
+            own.is_empty(),
+            "the checker reported its own sources: {own:?}"
+        );
     }
 
     // ── scan_subprocess_violations ──────────────────────────────────────────

@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 const VALIDATION_REACHABILITY_TIMEOUT_SECS: u64 = 2;
 
@@ -749,8 +749,8 @@ fn write_secret_env_file(path: &Path, name: &str, value: &str) -> Result<()> {
         Err(err) => return Err(err).with_context(|| format!("read {}", path.display())),
     };
     let rendered = upsert_env_assignment(&existing, name, &env_file_value(value));
-    write_atomic_restricted(path, &rendered)?;
-    Ok(())
+    roko_core::io::atomic_write_owner_only(path, rendered.as_bytes())
+        .with_context(|| format!("replace {}", path.display()))
 }
 
 /// `value` as a `.env` value that dotenv reads back unchanged: bare when it
@@ -801,53 +801,6 @@ fn env_assignment_name(line: &str) -> Option<String> {
     } else {
         Some(name.to_string())
     }
-}
-
-fn write_atomic_restricted(path: &Path, text: &str) -> Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| anyhow!("path {} has no file name", path.display()))?;
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("system clock is before UNIX_EPOCH")?
-        .as_nanos();
-    let tmp_path = parent.join(format!(".{}.{}.tmp", file_name.to_string_lossy(), unique));
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp_path)
-            .with_context(|| format!("create {}", tmp_path.display()))?;
-        file.write_all(text.as_bytes())
-            .with_context(|| format!("write {}", tmp_path.display()))?;
-        file.sync_all()
-            .with_context(|| format!("sync {}", tmp_path.display()))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let mut file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .truncate(true)
-            .open(&tmp_path)
-            .with_context(|| format!("create {}", tmp_path.display()))?;
-        file.write_all(text.as_bytes())
-            .with_context(|| format!("write {}", tmp_path.display()))?;
-        file.sync_all()
-            .with_context(|| format!("sync {}", tmp_path.display()))?;
-    }
-
-    fs::rename(&tmp_path, path).with_context(|| format!("replace {}", path.display()))?;
-    Ok(())
 }
 
 /// Open `$EDITOR` on the global or project config file (creating it if needed).

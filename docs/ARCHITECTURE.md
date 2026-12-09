@@ -782,8 +782,9 @@ The dependency directions that matter, each checked in the crates' manifests:
   `TaskDispatcher` (section 2.2).
 - **roko-learn depends on roko-agent** (and on roko-daimon), not the other way round. roko-gate depends on roko-learn.
 - **roko-serve does not depend on roko-cli.** The CLI implements serve's `CliRuntime` trait instead (section 3.4).
-- **roko-fs depends on roko-core.** An I/O helper that roko-core itself needs has to live in roko-core
-  (`roko_core::io`). The stronger versions, with file and directory fsync, live in roko-fs (`roko_fs::atomic`).
+- **roko-fs depends on roko-core.** An I/O helper that roko-core itself needs has to live in roko-core. So the one
+  atomic-write implementation (a unique staging file, file and directory fsync) is `roko_core::io::atomic_write_bytes`,
+  which `roko_fs::atomic` re-exports beside its locked JSON transactions.
 
 **roko-execution** holds two things the surfaces share: the diagnostic service behind `roko doctor` and preflight
 (`diagnostics/`), and the authored-graph controller behind `roko graph run` (`authored_graph.rs`). The plan path does

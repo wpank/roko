@@ -320,7 +320,8 @@ impl GateThresholds {
     pub(crate) fn save(&self, path: &Path) -> Result<()> {
         let json =
             serde_json::to_string_pretty(self).context("serializing adaptive gate thresholds")?;
-        atomic_write(path, json.as_bytes())
+        roko_fs::atomic_write_bytes(path, json.as_bytes())
+            .with_context(|| format!("atomically writing {}", path.display()))
     }
 
     /// P2-LRN-6 Loop 1: Load thresholds from disk (or return defaults if the
@@ -386,12 +387,6 @@ pub fn load_gate_thresholds(paths: &PersistPaths) -> Result<GateThresholds> {
 /// the standalone file is what external readers depend on.
 pub fn save_gate_thresholds(paths: &PersistPaths, thresholds: &GateThresholds) -> Result<()> {
     thresholds.save(&paths.gate_thresholds_json)
-}
-
-/// Atomically write `content` to `path` via a `.tmp` sibling.
-pub fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
-    roko_fs::atomic_write_bytes(path, content)
-        .with_context(|| format!("atomically writing {}", path.display()))
 }
 
 /// Append a JSON line to a JSONL file.
@@ -606,14 +601,6 @@ mod tests {
         assert_eq!(mode, 0o700);
         let index = roko_fs::run_index::run_index_path(&paths.events_jsonl, "run-1").unwrap();
         assert!(fs::read_to_string(index).unwrap().contains("run_started"));
-    }
-
-    #[test]
-    fn atomic_write_creates_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.json");
-        atomic_write(&path, b"hello").unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "hello");
     }
 
     #[test]

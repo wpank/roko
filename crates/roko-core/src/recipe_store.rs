@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{Result, RokoError};
-use crate::io::atomic_write_str;
+use crate::io::atomic_write_bytes;
 use crate::recipe::Recipe;
 
 /// Directory-backed store with one TOML file per recipe.
@@ -53,7 +53,7 @@ impl RecipeStore {
         let path = self.path(&persisted.id)?;
         let contents = toml::to_string_pretty(&persisted)
             .map_err(|error| RokoError::invalid(format!("cannot encode recipe TOML: {error}")))?;
-        atomic_write_str(&path, &contents)?;
+        atomic_write_bytes(&path, contents.as_bytes())?;
         Ok(persisted)
     }
 

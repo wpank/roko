@@ -7,7 +7,7 @@ triage = "verified"
 severity = "p1"
 subsystem = ["roko-cli/output_sink"]
 created = 2026-09-15
-updated = 2026-09-28
+updated = 2026-12-09
 last_verified = 2026-09-28
 source = "tmp/archive/refactoring-audit-2026-09-21/COMPLETION-STATUS.md#2026-09-15-session-batch-4"
 discovered_from = "audit:tmp/archive/refactoring-audit-2026-09-21/COMPLETION-STATUS.md#2026-09-15-session-batch-4"
@@ -16,6 +16,11 @@ links = { depends_on = [], blocks = [], related = ["gap-af73a8"], supersedes = [
 
 [[verify]]
 command = 'grep -q "DashboardEvent::SnapshotRebased" crates/roko-cli/src/runner/output_sink.rs'
+superseded = "2026-12-09: be05d29e0 (find-5ea0aa) deleted runner/output_sink.rs; format_dashboard_event, with its SnapshotRebased arm, moved to runner/event_format.rs, which the new verify checks."
+superseded_by = "be05d29e0"
+
+[[verify]]
+command = 'grep -q "DashboardEvent::SnapshotRebased" crates/roko-cli/src/runner/event_format.rs'
 
 [closed]
 at = 2026-09-28

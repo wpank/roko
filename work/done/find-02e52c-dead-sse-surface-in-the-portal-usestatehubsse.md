@@ -2,7 +2,7 @@
 id = "find-02e52c"
 kind = "finding"
 title = "Dead SSE surface in the portal: useStateHubSSE returns a reconnect nobody calls, kept with a client ref, SseClient.forceReconnect and getStatus exist only for it and a test, and the hook doc shows a ConnectionBadge that does not exist"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,7 +11,7 @@ subsystem = ["apps/portal"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
-last_verified_rev = "f042f6fac"
+last_verified_rev = "9db03f409"
 source = "tmp/refactor-2026-12-09/audit/portal.md PORT-04 (portal audit, refactor round 2026-12-09)"
 discovered_from = "agent:audit-portal (refactor round 2026-12-09)"
 anchors = ["apps/portal/src/hooks/useStateHubSSE.ts::useStateHubSSE", "apps/portal/src/api/sse-client.ts::SseClient"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqE \"forceReconnect|getStatus|sseClientRef\" apps/portal/src && (cd apps/portal && npx vitest run src/api/sse-client.test.ts src/lib/bootstrap.test.ts src/lib/bootstrap.signIn.test.tsx)"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:15:51Z"
+commit = "9db03f409"
+forced = false
+evidence = "9db03f409 on work/refactor-portal. useStateHubSSE returns nothing; sseClientRef, reconnect, UseStateHubSSEResult, SseClient.forceReconnect, SseClient.getStatus and the forceReconnect test are deleted, and the hook doc block no longer shows a ConnectionBadge. Behaviour unchanged (the client reconnects by itself). tsc clean, vitest 736 of 736; grep finds no forceReconnect, getStatus or sseClientRef in apps/portal/src."
 +++
 
 ## Problem

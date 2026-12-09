@@ -2,7 +2,7 @@
 id = "bug-71990f"
 kind = "bug"
 title = "Agent-run debris is tracked in the repository: five empty root files named after a mis-split cargo command, a root src/ that nothing compiles, and .local-bin/cargo, a no-op script that exits 0 and would turn every cargo check green if put on PATH"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "release"
@@ -11,7 +11,7 @@ subsystem = ["repo"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
-last_verified_rev = "f042f6fac"
+last_verified_rev = "7738f1b4e"
 source = "refactor round 2026-12-09, worker NB1 (repo audit REPO-01)"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/repo.md#REPO-01"
 anchors = [".github/workflows/ci.yml", "Cargo.toml"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test -z \"$(git ls-files -- '-p' 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' build cargo roko-cli hello.txt src .local-bin .claire test-results)\" && grep -q 'name: No agent-run debris in the repository' .github/workflows/ci.yml"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:32:06Z"
+commit = "7738f1b4e"
+forced = false
+evidence = "7738f1b4e: git rm of 21 tracked debris files: the empty root files -p, RUSTFLAGS=-C link-arg=-fuse-ld=mold, build, cargo, roko-cli (34bc12d86), hello.txt and the root src/ calculator (57f5ddf69, 3f7cbcfa7), .local-bin/cargo (a no-op that exits 0, 9c61a255d), the .claire/ worktree file and test-results/.last-run.json; rg outside tmp and work finds no reference. ci.yml job repo-checks gains the step No agent-run debris in the repository (fails on an empty tracked root file, a tracked root src/ or a tracked file named cargo): its run text under bash -e passes on 7738f1b4e and fails on main naming exactly that debris. The verify fails at f042f6fac and passes at 7738f1b4e."
 +++
 
 ## Problem

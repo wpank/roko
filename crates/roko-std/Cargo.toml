@@ -22,6 +22,8 @@ chain = ["dep:roko-chain"]
 
 [dependencies]
 roko-core = { path = "../roko-core" }
+# The O_EXCL atomic writer `write_file` stages through (roko_fs::atomic).
+roko-fs = { path = "../roko-fs" }
 roko-chain = { path = "../roko-chain", optional = true }
 async-trait = "0.1"
 serde = { workspace = true }

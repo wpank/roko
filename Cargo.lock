@@ -6925,6 +6925,7 @@ dependencies = [
  "reqwest 0.12.28",
  "roko-chain",
  "roko-core",
+ "roko-fs",
  "rustix 1.1.6",
  "serde",
  "serde_json",

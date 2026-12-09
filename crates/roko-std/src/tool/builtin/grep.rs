@@ -10,7 +10,7 @@ use roko_core::tool::{
 };
 use std::path::PathBuf;
 
-use super::sandbox::{refuse_key_file, require_string};
+use super::sandbox::{refuse_key_file, require_string, require_within_worktree, resolve_path};
 
 /// Canonical `snake_case` name.
 pub const NAME: &str = "grep";
@@ -97,15 +97,20 @@ impl ToolHandler for Handler {
             .get("path")
             .and_then(serde_json::Value::as_str)
             .unwrap_or(".");
+        // Both resolved alike, so results print relative to the worktree
+        // however its path was spelled (a symlinked temp dir, say).
+        let worktree_root = match resolve_path(ctx.worktree(), ".") {
+            Ok(p) => p.physical,
+            Err(e) => return ToolResult::Err(e),
+        };
         let root = if sub == "." {
-            ctx.worktree().to_path_buf()
+            worktree_root.clone()
         } else {
-            match super::sandbox::require_within_worktree(ctx.worktree(), sub) {
+            match require_within_worktree(ctx.worktree(), sub) {
                 Ok(p) => p,
                 Err(e) => return ToolResult::Err(e),
             }
         };
-        let worktree_root = ctx.worktree().to_path_buf();
         let result =
             tokio::task::spawn_blocking(move || search(&root, &worktree_root, &pattern, &mode))
                 .await;

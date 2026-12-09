@@ -695,3 +695,172 @@ async fn apply_patch_rejects_mismatched_context() {
         .expect("read");
     assert_eq!(after, "alpha\nbeta\n");
 }
+
+/// Run builtin `tool` with `args` in `worktree`, with no `SafetyLayer` in front.
+async fn run_in(worktree: &std::path::Path, tool: &str, args: serde_json::Value) -> ToolResult {
+    let handler = handler_for(tool).expect("builtin handler");
+    handler
+        .execute(call_with_args(tool, args), &ToolContext::testing(worktree))
+        .await
+}
+
+/// A link planted where `write_file` might stage its content, by `bash ln -s`
+/// or by the repository being worked on, never carries the write out of the
+/// worktree: `a.roko-tmp` was the fixed staging name of both `a.rs` and
+/// `a.toml`.
+#[cfg(unix)]
+#[tokio::test]
+async fn write_file_staging_ignores_a_planted_link() {
+    use std::os::unix::fs::symlink;
+    let worktree = tempfile::tempdir().expect("tempdir");
+    let outside = tempfile::tempdir().expect("tempdir");
+    let victim = outside.path().join("victim");
+    std::fs::write(&victim, "original").expect("write victim");
+    let fresh = outside.path().join("fresh");
+    symlink(&victim, worktree.path().join("a.roko-tmp")).expect("live link");
+    symlink(&fresh, worktree.path().join("b.roko-tmp")).expect("dangling link");
+
+    for name in ["a.rs", "a.toml", "b.rs"] {
+        let result = run_in(
+            worktree.path(),
+            "write_file",
+            serde_json::json!({ "path": name, "content": "payload" }),
+        )
+        .await;
+        assert!(result.is_ok(), "{name}: {result:?}");
+        let written = worktree.path().join(name);
+        let meta = std::fs::symlink_metadata(&written).expect("written file");
+        assert!(meta.file_type().is_file(), "{name} must be a regular file");
+        assert_eq!(std::fs::read_to_string(&written).expect("read"), "payload");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&victim).expect("read victim"),
+        "original"
+    );
+    assert!(
+        !fresh.exists(),
+        "the write created a file outside the worktree"
+    );
+
+    // Nothing but the written files and the planted links is left behind.
+    let mut names: Vec<String> = std::fs::read_dir(worktree.path())
+        .expect("read_dir")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["a.roko-tmp", "a.rs", "a.toml", "b.roko-tmp", "b.rs"]
+    );
+}
+
+/// The file tools judge a path by the file it reaches, so a symlink in the
+/// worktree, live or dangling, cannot take a read or a write out of it, even
+/// with no `SafetyLayer` in front, and a dangling link to a key file is
+/// refused as one.
+#[cfg(unix)]
+#[tokio::test]
+async fn file_tools_refuse_a_symlink_out_of_the_worktree() {
+    use std::os::unix::fs::symlink;
+    let worktree = tempfile::tempdir().expect("tempdir");
+    let outside = tempfile::tempdir().expect("tempdir");
+    let secret = outside.path().join("secret.txt");
+    std::fs::write(&secret, "outside").expect("write secret");
+    symlink(outside.path(), worktree.path().join("out")).expect("dir link");
+    symlink(outside.path().join("missing"), worktree.path().join("gone")).expect("dangling");
+    symlink(
+        outside.path().join("missing-dir"),
+        worktree.path().join("gone-dir"),
+    )
+    .expect("dangling dir");
+    symlink("gone", worktree.path().join("chain")).expect("relative chain");
+
+    let calls = [
+        ("read_file", serde_json::json!({ "path": "out/secret.txt" })),
+        ("ls", serde_json::json!({ "path": "out" })),
+        (
+            "write_file",
+            serde_json::json!({ "path": "out/new.txt", "content": "x" }),
+        ),
+        (
+            "write_file",
+            serde_json::json!({ "path": "gone", "content": "x" }),
+        ),
+        (
+            "write_file",
+            serde_json::json!({ "path": "gone-dir/x.txt", "content": "x" }),
+        ),
+        (
+            "write_file",
+            serde_json::json!({ "path": "chain", "content": "x" }),
+        ),
+        (
+            "edit_file",
+            serde_json::json!({
+                "path": "out/secret.txt",
+                "old_string": "outside",
+                "new_string": "changed"
+            }),
+        ),
+    ];
+    for (tool, args) in calls {
+        let result = run_in(worktree.path(), tool, args.clone()).await;
+        assert!(
+            matches!(result, ToolResult::Err(ToolError::PathOutsideWorktree(_))),
+            "{tool} {args}: expected PathOutsideWorktree, got {result:?}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&secret).expect("read"), "outside");
+    let left: Vec<_> = std::fs::read_dir(outside.path())
+        .expect("read_dir")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(left, ["secret.txt"], "nothing may be created outside");
+
+    // A dangling link to a key file is refused as a key file.
+    std::fs::create_dir(worktree.path().join(".roko")).expect("mkdir .roko");
+    symlink(".roko/.env", worktree.path().join("notes.txt")).expect("key link");
+    let result = run_in(
+        worktree.path(),
+        "write_file",
+        serde_json::json!({ "path": "notes.txt", "content": "OPENAI_API_KEY=x" }),
+    )
+    .await;
+    assert!(
+        matches!(result, ToolResult::Err(ToolError::KeyFileBlocked(_))),
+        "{result:?}"
+    );
+    assert!(!worktree.path().join(".roko/.env").exists());
+}
+
+/// A link inside the worktree to another file inside it is followed: the
+/// write lands on the file the link names, and the link stays a link.
+#[cfg(unix)]
+#[tokio::test]
+async fn write_file_through_a_link_inside_the_worktree_writes_its_target() {
+    use std::os::unix::fs::symlink;
+    let worktree = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(worktree.path().join("docs")).expect("mkdir");
+    std::fs::write(worktree.path().join("docs/README.md"), "old").expect("write");
+    symlink("docs/README.md", worktree.path().join("README.md")).expect("link");
+
+    let result = run_in(
+        worktree.path(),
+        "write_file",
+        serde_json::json!({ "path": "README.md", "content": "new" }),
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    let link = std::fs::symlink_metadata(worktree.path().join("README.md")).expect("meta");
+    assert!(link.file_type().is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(worktree.path().join("docs/README.md")).expect("read"),
+        "new"
+    );
+}

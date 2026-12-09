@@ -479,7 +479,6 @@ impl SafetyLayer {
                 block_private_networks: false,
             },
             path_policy: PathPolicy {
-                deny_symlinks: false,
                 prevent_escapes: false,
             },
             scrub_policy: ScrubPolicy {

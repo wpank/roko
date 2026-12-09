@@ -205,7 +205,6 @@ pub mod plan_authoring;
 pub mod plan_brief;
 pub mod plan_estimate;
 pub mod plan_generate;
-pub mod plan_generator;
 pub mod plan_import;
 pub mod plan_policy;
 pub mod plan_status_view;

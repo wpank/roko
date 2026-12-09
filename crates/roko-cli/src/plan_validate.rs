@@ -3695,6 +3695,41 @@ model_hint = "claude-sonnet-4-6"
         assert_eq!(rules, ["PLAN_040"]);
     }
 
+    /// gap-dbf2a6: plan generation drops a drafted task's `rung` unless it
+    /// names one of the task's ladder rungs, its role's own included, and
+    /// says which value it dropped.
+    #[test]
+    fn generated_rungs_outside_the_ladder_are_dropped() {
+        use roko_core::config::routing::{LadderRoleConfig, LadderRung};
+
+        let mut ladder = LadderConfig::default();
+        ladder.roles.push(LadderRoleConfig {
+            role: "scribe".to_string(),
+            rungs: Some(vec![LadderRung::new("docs", "gpt-4o-mini")]),
+            ..LadderRoleConfig::default()
+        });
+        let task = |text: &str| -> toml::Table { toml::from_str(text).unwrap() };
+
+        let mut strong = task("role = \"implementer\"\nrung = \"strong\"");
+        assert_eq!(drop_unknown_rung(&mut strong, &ladder), None);
+        assert!(strong.contains_key("rung"));
+
+        let mut misspelt = task("role = \"implementer\"\nrung = \"stronk\"");
+        assert_eq!(
+            drop_unknown_rung(&mut misspelt, &ladder),
+            Some(Value::String("stronk".to_string()))
+        );
+        assert!(!misspelt.contains_key("rung"));
+
+        let mut docs = task("role = \"scribe\"\nrung = \"docs\"");
+        assert_eq!(drop_unknown_rung(&mut docs, &ladder), None);
+        let mut docs_elsewhere = task("role = \"implementer\"\nrung = \"docs\"");
+        assert!(drop_unknown_rung(&mut docs_elsewhere, &ladder).is_some());
+
+        let mut none = task("role = \"implementer\"");
+        assert_eq!(drop_unknown_rung(&mut none, &ladder), None);
+    }
+
     /// backlog 3109: a task with `speed_priority = "latency"` gets a PLAN_047
     /// warning, since no routing bias reads it any more; other priorities and
     /// tasks without one get none.

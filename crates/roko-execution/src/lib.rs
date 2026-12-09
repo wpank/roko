@@ -28,7 +28,6 @@
 //! - [`authored_graph`] -- AuthoredGraph controller lifecycle and config (#267).
 //! - [`replan_controller`] -- Durable Graph gate-failure replan controller.
 //! - [`runtime_services`] -- Non-plan service construction for workflow/chat/ACP.
-//! - [`plan_generator`] -- Plan-generation value types (#280).
 
 pub mod authored_graph;
 pub mod builder;
@@ -40,7 +39,6 @@ pub mod guards;
 pub mod lifecycle;
 pub mod observation;
 pub mod overrides;
-pub mod plan_generator;
 pub mod profiles;
 pub mod prompt;
 pub mod replan_controller;
@@ -76,10 +74,6 @@ pub use extensions::ExtensionsBundle;
 pub use guards::{CostLedger, GuardsBundle};
 pub use observation::{ObservationBundle, ObservationPublisher};
 pub use overrides::ExecutionOverrides as DetailedExecutionOverrides;
-pub use plan_generator::{
-    PlanGenError, PlanGeneratorAdapter, PlanGeneratorOutcome, PlanGeneratorOverrides,
-    PlanGeneratorRequest, PlanSource, ValidatedPlan, ValidationEvidence,
-};
 pub use prompt::builder::PromptBuildHandle;
 
 // ---- Authored graph controller re-exports (#267) ----------------------------

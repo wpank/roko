@@ -2,19 +2,30 @@
 id = "find-277ced"
 kind = "finding"
 title = "Three enums and four detection sites say a try stopped at a bound, and the judged-by-checks rule for bounded tries is written twice in dispatch()"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "M"
 subsystem = ["roko-cli/graph_task_dispatch"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "248a32a2f"
 source = "tmp/refactor-2026-12-09/audit/cli-task.md#TASK-08"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/try_allowance.rs::TryBound", "crates/roko-cli/src/graph_task_dispatch/watchdog.rs::AttemptInterrupted"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rqE 'enum TryStop|enum BoundedStop|BudgetExhausted\\(String\\)' crates/roko-cli/src/graph_task_dispatch/ && grep -rqw 'fn a_bounded_try_is_judged_by_its_checks_unless_the_plan_budget_stopped_it_unchecked' crates/roko-cli/src/ && cargo test -p roko-cli --lib graph_task_dispatch::try_allowance"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T21:43:46Z"
+commit = "248a32a2f"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "248a32a2f: TryBound replaces TryStop, BoundedStop and the three bound variants of AttemptInterrupted (now AttemptInterrupted::Bound); TryBound::judged_by_checks is the one rule, TryBound::error and Settlement::bounded the one mapping; call_bound is read once per unsuccessful call. A characterization test pins the rule and the mapping; rcargo test -p roko-cli --lib graph_task_dispatch 513 passed; clippy clean"
 +++
 
 ## Problem

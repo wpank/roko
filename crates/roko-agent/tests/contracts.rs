@@ -1,5 +1,6 @@
 //! Integration tests for dispatcher-enforced safety contracts.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,9 +44,11 @@ fn resolver_for(entries: Vec<(&'static str, Arc<dyn ToolHandler>)>) -> Arc<dyn H
     })
 }
 
-fn full_capability_ctx() -> ToolContext {
+/// A context rooted at `workspace`, a temp dir of the test's own: the
+/// dispatcher keeps immune state beneath its context's root (bug-234204).
+fn full_capability_ctx(workspace: &Path) -> ToolContext {
     ToolContext::new(
-        "/tmp/ux26-contracts",
+        workspace,
         Duration::from_secs(5),
         ToolPermission {
             read: true,
@@ -83,6 +86,7 @@ fn assert_permission_denied(result: ToolResult, rule: &str) {
 
 #[tokio::test]
 async fn implementer_exceeds_token_budget_is_rejected() {
+    let workspace = tempfile::tempdir().unwrap();
     let contract = AgentContract::load_for_role("implementer").expect("load implementer contract");
     assert_eq!(contract.role, "implementer");
     let limit = token_limit(&contract);
@@ -112,13 +116,16 @@ async fn implementer_exceeds_token_budget_is_rejected() {
             "input": over_budget_input,
         }),
     );
-    let result = dispatcher.dispatch(call, &full_capability_ctx()).await;
+    let result = dispatcher
+        .dispatch(call, &full_capability_ctx(workspace.path()))
+        .await;
 
     assert_permission_denied(result, "MaxTokensPerTurn");
 }
 
 #[tokio::test]
 async fn reviewer_blocked_on_network_tool() {
+    let workspace = tempfile::tempdir().unwrap();
     let contract = AgentContract::load_for_role("reviewer").expect("load reviewer contract");
     assert_eq!(contract.role, "reviewer");
     let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
@@ -140,13 +147,16 @@ async fn reviewer_blocked_on_network_tool() {
         "web_fetch",
         json!({ "url": "https://example.com/research" }),
     );
-    let result = dispatcher.dispatch(call, &full_capability_ctx()).await;
+    let result = dispatcher
+        .dispatch(call, &full_capability_ctx(workspace.path()))
+        .await;
 
     assert_permission_denied(result, "NoNetworkAccess");
 }
 
 #[tokio::test]
 async fn researcher_allowed_network() {
+    let workspace = tempfile::tempdir().unwrap();
     let contract = AgentContract::load_for_role("researcher").expect("load researcher contract");
     assert_eq!(contract.role, "researcher");
     let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
@@ -168,7 +178,9 @@ async fn researcher_allowed_network() {
         "web_fetch",
         json!({ "url": "https://example.com/research" }),
     );
-    let result = dispatcher.dispatch(call, &full_capability_ctx()).await;
+    let result = dispatcher
+        .dispatch(call, &full_capability_ctx(workspace.path()))
+        .await;
     assert!(
         result.is_ok(),
         "researcher should keep network access, got {result:?}"
@@ -177,6 +189,7 @@ async fn researcher_allowed_network() {
 
 #[tokio::test]
 async fn no_contract_means_restricted_default() {
+    let workspace = tempfile::tempdir().unwrap();
     assert!(
         AgentContract::load_for_role("does-not-exist").is_err(),
         "missing assets should not load"
@@ -212,7 +225,9 @@ async fn no_contract_means_restricted_default() {
             "estimated_tokens": 50_000_u32,
         }),
     );
-    let result = dispatcher.dispatch(call, &full_capability_ctx()).await;
+    let result = dispatcher
+        .dispatch(call, &full_capability_ctx(workspace.path()))
+        .await;
     assert!(
         result.is_err(),
         "restricted fallback should deny call, got {result:?}"

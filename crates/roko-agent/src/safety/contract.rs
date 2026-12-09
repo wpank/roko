@@ -2077,6 +2077,7 @@ mod tests {
     /// real tool use instead of seeing none.
     #[tokio::test]
     async fn max_tool_calls_per_turn_counts_dispatched_tools() {
+        let workspace = tempfile::tempdir().unwrap();
         use crate::dispatcher::{HandlerResolver, ToolDispatcher};
         use crate::safety::SafetyLayer;
         use roko_core::tool::{
@@ -2131,7 +2132,7 @@ mod tests {
         };
         let dispatcher = ToolDispatcher::new_unguarded(registry, resolver)
             .with_safety(SafetyLayer::permissive().with_contract(contract));
-        let ctx = ToolContext::testing("/tmp/contract-tests");
+        let ctx = ToolContext::testing(workspace.path());
         let call = |id: &str, name: &str| ToolCall::new(id, name, serde_json::json!({}));
         let refusal = |result: &ToolResult, rule: &str| {
             matches!(result, ToolResult::Err(ToolError::PermissionDenied(message))

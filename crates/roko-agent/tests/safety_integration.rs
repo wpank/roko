@@ -4,6 +4,7 @@
 //! dispatches a tool call that should be blocked. The handler is a no-op
 //! echo — the point is that the dispatcher never reaches it.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,9 +48,11 @@ fn resolver_from(entries: Vec<(&'static str, Arc<dyn ToolHandler>)>) -> Arc<dyn 
     })
 }
 
-fn ctx_with_exec() -> ToolContext {
+/// A context rooted at `workspace`, a temp dir of the test's own: the
+/// dispatcher keeps immune state beneath its context's root (bug-234204).
+fn ctx_with_exec(workspace: &Path) -> ToolContext {
     ToolContext::new(
-        "/tmp",
+        workspace,
         Duration::from_secs(5),
         ToolPermission {
             read: true,
@@ -69,6 +72,7 @@ fn ctx_with_exec() -> ToolContext {
 
 #[tokio::test]
 async fn bash_rm_rf_blocked_by_dispatcher() {
+    let workspace = tempfile::tempdir().unwrap();
     let registry: Arc<dyn roko_core::tool::ToolRegistry> =
         Arc::new(VecToolRegistry::from_tools(vec![tool(
             "bash",
@@ -84,7 +88,9 @@ async fn bash_rm_rf_blocked_by_dispatcher() {
     let dispatcher = ToolDispatcher::new(registry, resolver).with_safety(layer);
 
     let call = ToolCall::new("c1", "bash", serde_json::json!({ "command": "rm -rf /" }));
-    let result = dispatcher.dispatch(call, &ctx_with_exec()).await;
+    let result = dispatcher
+        .dispatch(call, &ctx_with_exec(workspace.path()))
+        .await;
 
     match result {
         ToolResult::Err(ToolError::CommandNotAllowed(msg)) => {
@@ -102,6 +108,7 @@ async fn bash_rm_rf_blocked_by_dispatcher() {
 
 #[tokio::test]
 async fn run_tests_rm_rf_blocked_by_dispatcher() {
+    let workspace = tempfile::tempdir().unwrap();
     let registry: Arc<dyn roko_core::tool::ToolRegistry> =
         Arc::new(VecToolRegistry::from_tools(vec![tool(
             "run_tests",
@@ -123,7 +130,9 @@ async fn run_tests_rm_rf_blocked_by_dispatcher() {
         "run_tests",
         serde_json::json!({ "command": "rm -rf /" }),
     );
-    let result = dispatcher.dispatch(call, &ctx_with_exec()).await;
+    let result = dispatcher
+        .dispatch(call, &ctx_with_exec(workspace.path()))
+        .await;
 
     match result {
         ToolResult::Err(ToolError::CommandNotAllowed(msg)) => {
@@ -143,6 +152,7 @@ async fn run_tests_rm_rf_blocked_by_dispatcher() {
 
 #[tokio::test]
 async fn network_rfc1918_blocked() {
+    let workspace = tempfile::tempdir().unwrap();
     let registry: Arc<dyn roko_core::tool::ToolRegistry> =
         Arc::new(VecToolRegistry::from_tools(vec![tool(
             "web_fetch",
@@ -165,7 +175,9 @@ async fn network_rfc1918_blocked() {
         "web_fetch",
         serde_json::json!({ "url": "http://192.168.1.1" }),
     );
-    let result = dispatcher.dispatch(call, &ctx_with_exec()).await;
+    let result = dispatcher
+        .dispatch(call, &ctx_with_exec(workspace.path()))
+        .await;
 
     match result {
         ToolResult::Err(ToolError::NetworkBlocked(msg)) => {
@@ -200,7 +212,9 @@ async fn network_rfc1918_blocked() {
         "web_fetch",
         serde_json::json!({ "url": "https://192.168.1.1/admin" }),
     );
-    let result2 = dispatcher2.dispatch(call2, &ctx_with_exec()).await;
+    let result2 = dispatcher2
+        .dispatch(call2, &ctx_with_exec(workspace.path()))
+        .await;
 
     match result2 {
         ToolResult::Err(ToolError::NetworkBlocked(msg)) => {
@@ -221,6 +235,7 @@ async fn network_rfc1918_blocked() {
 
 #[tokio::test]
 async fn git_force_push_blocked() {
+    let workspace = tempfile::tempdir().unwrap();
     let registry: Arc<dyn roko_core::tool::ToolRegistry> =
         Arc::new(VecToolRegistry::from_tools(vec![tool(
             "bash",
@@ -240,7 +255,9 @@ async fn git_force_push_blocked() {
         "bash",
         serde_json::json!({ "command": "git push --force origin main" }),
     );
-    let result = dispatcher.dispatch(call, &ctx_with_exec()).await;
+    let result = dispatcher
+        .dispatch(call, &ctx_with_exec(workspace.path()))
+        .await;
 
     match result {
         ToolResult::Err(ToolError::CommandNotAllowed(msg)) => {
@@ -261,6 +278,7 @@ async fn git_force_push_blocked() {
 
 #[tokio::test]
 async fn rate_limit_exceeded() {
+    let workspace = tempfile::tempdir().unwrap();
     let registry: Arc<dyn roko_core::tool::ToolRegistry> =
         Arc::new(VecToolRegistry::from_tools(vec![tool(
             "bash",
@@ -280,7 +298,7 @@ async fn rate_limit_exceeded() {
     let mut layer = SafetyLayer::with_defaults();
     layer.rate_limiter = Some(Arc::new(tight_limiter));
     let dispatcher = ToolDispatcher::new(registry, resolver).with_safety(layer);
-    let ctx = ctx_with_exec();
+    let ctx = ctx_with_exec(workspace.path());
 
     // First 3 calls succeed (cap = 3), unless the tool selector (TOOL-03)
     // rejects `bash` outright — in which case every call gets PermissionDenied
@@ -336,6 +354,7 @@ async fn rate_limit_exceeded() {
 
 #[tokio::test]
 async fn safe_calls_pass_through_with_all_policies() {
+    let workspace = tempfile::tempdir().unwrap();
     let registry: Arc<dyn roko_core::tool::ToolRegistry> =
         Arc::new(VecToolRegistry::from_tools(vec![tool(
             "bash",
@@ -357,7 +376,9 @@ async fn safe_calls_pass_through_with_all_policies() {
     let dispatcher = ToolDispatcher::new(registry, resolver).with_safety(layer);
 
     let call = ToolCall::new("safe", "bash", serde_json::json!({ "command": "ls -la" }));
-    let result = dispatcher.dispatch(call, &ctx_with_exec()).await;
+    let result = dispatcher
+        .dispatch(call, &ctx_with_exec(workspace.path()))
+        .await;
     assert!(
         result.is_ok(),
         "safe command should pass all safety checks, got {result:?}"
@@ -368,6 +389,7 @@ async fn safe_calls_pass_through_with_all_policies() {
 
 #[tokio::test]
 async fn no_policy_means_pass_through() {
+    let workspace = tempfile::tempdir().unwrap();
     let registry: Arc<dyn roko_core::tool::ToolRegistry> =
         Arc::new(VecToolRegistry::from_tools(vec![tool(
             "bash",
@@ -390,7 +412,9 @@ async fn no_policy_means_pass_through() {
         "bash",
         serde_json::json!({ "command": "rm -rf /" }),
     );
-    let result = dispatcher.dispatch(call, &ctx_with_exec()).await;
+    let result = dispatcher
+        .dispatch(call, &ctx_with_exec(workspace.path()))
+        .await;
     assert!(
         result.is_err(),
         "built-in denylist should block dangerous commands even without explicit policy"
@@ -433,6 +457,7 @@ async fn production_dispatcher_always_has_safety_chain() {
 
 #[tokio::test]
 async fn production_chain_rejects_hallucinated_tool() {
+    let workspace = tempfile::tempdir().unwrap();
     let registry: Arc<dyn roko_core::tool::ToolRegistry> =
         Arc::new(VecToolRegistry::from_tools(vec![tool(
             "read_file",
@@ -456,7 +481,9 @@ async fn production_chain_rejects_hallucinated_tool() {
         "hallucinated_tool",
         serde_json::json!({ "file_path": "/tmp/test.rs" }),
     );
-    let result = dispatcher.dispatch(call, &ctx_with_exec()).await;
+    let result = dispatcher
+        .dispatch(call, &ctx_with_exec(workspace.path()))
+        .await;
     // Note: this will be caught by the registry lookup before the hook chain,
     // but the chain itself would also reject it. The important thing is that
     // the call is denied.
@@ -467,6 +494,7 @@ async fn production_chain_rejects_hallucinated_tool() {
 
 #[tokio::test]
 async fn production_chain_annotates_external_tool_output() {
+    let workspace = tempfile::tempdir().unwrap();
     let registry: Arc<dyn roko_core::tool::ToolRegistry> =
         Arc::new(VecToolRegistry::from_tools(vec![tool(
             "web_fetch",
@@ -498,7 +526,9 @@ async fn production_chain_annotates_external_tool_output() {
         "web_fetch",
         serde_json::json!({ "url": "https://example.com" }),
     );
-    let result = dispatcher.dispatch(call, &ctx_with_exec()).await;
+    let result = dispatcher
+        .dispatch(call, &ctx_with_exec(workspace.path()))
+        .await;
     if let ToolResult::Ok { .. } = &result {
         let content = result.text_content();
         assert!(
@@ -514,6 +544,7 @@ async fn production_chain_annotates_external_tool_output() {
 
 #[tokio::test]
 async fn production_chain_scrubs_secrets_from_handler_output() {
+    let workspace = tempfile::tempdir().unwrap();
     let registry: Arc<dyn roko_core::tool::ToolRegistry> =
         Arc::new(VecToolRegistry::from_tools(vec![tool(
             "read_file",
@@ -546,7 +577,9 @@ async fn production_chain_scrubs_secrets_from_handler_output() {
         "read_file",
         serde_json::json!({ "file_path": "/tmp/test.rs" }),
     );
-    let result = dispatcher.dispatch(call, &ctx_with_exec()).await;
+    let result = dispatcher
+        .dispatch(call, &ctx_with_exec(workspace.path()))
+        .await;
     match result {
         ToolResult::Ok { .. } => {
             let content = result.text_content();

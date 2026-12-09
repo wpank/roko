@@ -458,14 +458,16 @@ pub(crate) fn acp_efficiency_event(
     }
 }
 
-/// Emit an [`AgentEfficiencyEvent`] to `.roko/learn/efficiency.jsonl`.
+/// Append an [`AgentEfficiencyEvent`] to `.roko/learn/efficiency.jsonl` and
+/// wait for the write.
 ///
-/// This is fire-and-forget: the write is spawned on a blocking thread so it
-/// never delays the response stream, and failures are logged but swallowed.
-pub(crate) fn emit_acp_efficiency_event(workdir: &Path, event: AgentEfficiencyEvent) {
+/// The write runs on a blocking thread, off the async workers, and it lands
+/// before this returns: a prompt's learning records settle before the prompt
+/// does (bug-0e081d). A failure is logged and swallowed.
+pub(crate) async fn emit_acp_efficiency_event(workdir: &Path, event: AgentEfficiencyEvent) {
     let path = workdir.join(".roko").join("learn").join("efficiency.jsonl");
 
-    task::spawn_blocking(move || {
+    let written = task::spawn_blocking(move || {
         let line = match serde_json::to_string(&event) {
             Ok(json) => json,
             Err(err) => {
@@ -476,7 +478,11 @@ pub(crate) fn emit_acp_efficiency_event(workdir: &Path, event: AgentEfficiencyEv
         if let Err(err) = roko_core::io::append_jsonl_line(&path, &line) {
             tracing::warn!(error = %err, "failed to write efficiency event");
         }
-    });
+    })
+    .await;
+    if let Err(error) = written {
+        tracing::warn!(error = %error, "efficiency event writer failed");
+    }
 }
 
 pub(crate) fn acp_role_for_mode(mode: &str) -> AgentRole {

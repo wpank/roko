@@ -380,6 +380,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_handler_resolver_routes_calls_through_dispatcher() {
+        let workspace = tempfile::tempdir().unwrap();
         let transport = Arc::new(MockTransport::new(vec![ok_response(
             1,
             json!({
@@ -411,7 +412,7 @@ mod tests {
         let result = dispatcher
             .dispatch(
                 ToolCall::new("call-1", "local.echo", json!({"text": "hello"})),
-                &ToolContext::testing("/tmp/mcp-handler-resolver"),
+                &ToolContext::testing(workspace.path()),
             )
             .await;
 

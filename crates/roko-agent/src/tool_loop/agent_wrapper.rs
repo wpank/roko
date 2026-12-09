@@ -788,11 +788,12 @@ mod tests {
 
     #[tokio::test]
     async fn tool_loop_agent_wrapper_runs_tool_loop() {
+        let workspace = tempfile::tempdir().unwrap();
         let agent = ToolLoopAgent::new(make_tool_loop(Arc::new(TwoStepBackend::new())))
             .with_name("glm-tool-loop")
             .with_system_prompt("system prompt")
             .with_tools(test_tools())
-            .with_worktree_path("/tmp");
+            .with_worktree_path(workspace.path());
         let ancestor = Signal::builder(Kind::Prompt)
             .body(Body::text("ancestor"))
             .build();
@@ -817,9 +818,10 @@ mod tests {
 
     #[tokio::test]
     async fn tool_loop_agent_wrapper_maps_backend_errors_to_failures() {
+        let workspace = tempfile::tempdir().unwrap();
         let agent = ToolLoopAgent::new(make_tool_loop(Arc::new(ErrorBackend)))
             .with_tools(test_tools())
-            .with_worktree_path("/tmp");
+            .with_worktree_path(workspace.path());
         let input = Signal::builder(Kind::Prompt)
             .body(Body::text("fail"))
             .build();
@@ -884,6 +886,7 @@ mod tests {
     /// lists the models when the responses disagree.
     #[tokio::test]
     async fn tool_loop_agent_reports_the_served_model_and_counts_its_calls() {
+        let workspace = tempfile::tempdir().unwrap();
         let input = Signal::builder(Kind::Prompt)
             .body(Body::text("call the tool"))
             .build();
@@ -900,7 +903,7 @@ mod tests {
             let agent =
                 ToolLoopAgent::new(make_tool_loop(Arc::new(backend)).with_model_profile(profile))
                     .with_tools(test_tools())
-                    .with_worktree_path("/tmp");
+                    .with_worktree_path(workspace.path());
             let input = input.clone();
             async move { agent.run(&input, &Context::now()).await }
         };
@@ -973,6 +976,7 @@ mod tests {
     /// unknown when none did.
     #[tokio::test]
     async fn tool_loop_usage_names_its_source() {
+        let workspace = tempfile::tempdir().unwrap();
         use crate::usage::UsageSource;
 
         let input = Signal::builder(Kind::Prompt)
@@ -985,7 +989,7 @@ mod tests {
             };
             let agent = ToolLoopAgent::new(make_tool_loop(Arc::new(backend)))
                 .with_tools(test_tools())
-                .with_worktree_path("/tmp");
+                .with_worktree_path(workspace.path());
             let input = input.clone();
             async move {
                 agent
@@ -1010,6 +1014,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_loop_stopped_at_its_turn_cap_reports_a_turn_cap_hit() {
+        let workspace = tempfile::tempdir().unwrap();
         let input = Signal::builder(Kind::Prompt)
             .body(Body::text("keep calling the tool"))
             .build();
@@ -1018,7 +1023,7 @@ mod tests {
         let capped = ToolLoopAgent::new(looping())
             .with_turn_cap(3)
             .with_tools(test_tools())
-            .with_worktree_path("/tmp");
+            .with_worktree_path(workspace.path());
         let result = capped.run(&input, &Context::now()).await;
 
         assert!(!result.success);
@@ -1037,7 +1042,7 @@ mod tests {
         // Without a turn cap, the same stop keeps the plain message.
         let uncapped = ToolLoopAgent::new(looping())
             .with_tools(test_tools())
-            .with_worktree_path("/tmp");
+            .with_worktree_path(workspace.path());
         let result = uncapped.run(&input, &Context::now()).await;
         assert_eq!(
             result.output.body.as_text().expect("text output"),
@@ -1061,6 +1066,7 @@ mod tests {
     /// and says so in its `stop_reason`, which dispatch reads.
     #[tokio::test]
     async fn a_loop_its_budget_stopped_reports_the_reason() {
+        let workspace = tempfile::tempdir().unwrap();
         let input = Signal::builder(Kind::Prompt)
             .body(Body::text("keep calling the tool"))
             .build();
@@ -1069,7 +1075,7 @@ mod tests {
             make_tool_loop(Arc::new(LoopingBackend)).with_optional_turn_budget(Some(budget)),
         )
         .with_tools(test_tools())
-        .with_worktree_path("/tmp");
+        .with_worktree_path(workspace.path());
 
         let result = agent.run(&input, &Context::now()).await;
 

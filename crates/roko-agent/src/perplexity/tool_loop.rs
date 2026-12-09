@@ -630,6 +630,7 @@ mod tests {
 
     #[tokio::test]
     async fn tool_loop_agent_preserves_pplx_meta() {
+        let workspace = tempfile::tempdir().unwrap();
         let backend = Arc::new(SequenceBackend::new());
         let agent = PerplexityToolLoopAgent::new(
             build_tool_loop(backend.clone()),
@@ -638,7 +639,7 @@ mod tests {
         )
         .with_tools(vec![echo_tool()])
         .with_name("perplexity-tool-loop:sonar-tools")
-        .with_worktree_path("/tmp");
+        .with_worktree_path(workspace.path());
 
         let result = agent.run(&prompt("hi"), &Context::now()).await;
         assert!(result.success);

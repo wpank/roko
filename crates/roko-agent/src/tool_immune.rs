@@ -22,7 +22,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::immune_evidence::{
-    ReleaseOrigin, append_release_audit, persist_evidence_signals, validate_boundary_label,
+    ReleaseOrigin, append_release_audit, check_immune_root, immune_ledger_transaction,
+    persist_evidence_signals, validate_boundary_label,
 };
 
 /// Signal kind for exact quarantined tool-result payloads.
@@ -295,29 +296,36 @@ pub async fn check_tool_control(
     })?;
     let key = tool_control_key(&call.name, &scope);
     let now_ms = Utc::now().timestamp_millis();
-    let control =
-        roko_fs::with_locked_json_transaction_bounded::<ToolControlLedger, _, io::Error, _>(
-            &tool_controls_path(context.immune_root()),
-            MAX_TOOL_CONTROL_LEDGER_BYTES,
-            |ledger| {
-                validate_control_ledger(ledger, now_ms)?;
-                ledger
-                    .controls
-                    .retain(|_, control| control_in_force(control, now_ms));
-                validate_control_ledger(ledger, now_ms)?;
-                let control = ledger.controls.get(&key).cloned();
-                if control.is_none() && ledger.controls.len() >= MAX_TOOL_CONTROLS {
-                    return Err(io::Error::other(
-                        "tool control authority is saturated; unknown scopes fail closed",
-                    ));
-                }
-                Ok(control)
-            },
-        )
-        .map_err(|error| {
-            tracing::error!(error = %error, "tool immune control ledger unavailable");
-            unavailable_control_error()
-        })?;
+    // A root that is no workspace is the caller's mistake, not a damaged
+    // ledger, so this refusal says why (bug-234204). The ledger checks the
+    // root again for every other caller.
+    check_immune_root(context.immune_root()).map_err(|error| {
+        tracing::error!(error = %error, "tool immune control root refused");
+        ToolError::PermissionDenied(format!("tool immune control state is unavailable: {error}"))
+    })?;
+    let control = immune_ledger_transaction::<ToolControlLedger, _, _>(
+        context.immune_root(),
+        tool_controls_path,
+        MAX_TOOL_CONTROL_LEDGER_BYTES,
+        |ledger| {
+            validate_control_ledger(ledger, now_ms)?;
+            ledger
+                .controls
+                .retain(|_, control| control_in_force(control, now_ms));
+            validate_control_ledger(ledger, now_ms)?;
+            let control = ledger.controls.get(&key).cloned();
+            if control.is_none() && ledger.controls.len() >= MAX_TOOL_CONTROLS {
+                return Err(io::Error::other(
+                    "tool control authority is saturated; unknown scopes fail closed",
+                ));
+            }
+            Ok(control)
+        },
+    )
+    .map_err(|error| {
+        tracing::error!(error = %error, "tool immune control ledger unavailable");
+        unavailable_control_error()
+    })?;
     match control.map(|control| control.control) {
         // gap-a2787f: the isolation stays until a person releases it, so the
         // refusal says how they find and release it. The agent reading it
@@ -446,7 +454,7 @@ async fn persist_containment(
     let control = control_signal(call, &scope, evidence.id, action)?;
     if let Some((_, _, control)) = &control {
         // Commit enforcement before parsing/querying any evidence or receipt.
-        persist_tool_control(&tool_controls_path(context.immune_root()), control.clone())
+        persist_tool_control(context.immune_root(), control.clone())
             .map_err(|error| error.to_string())?;
     }
     let mut effects = vec![
@@ -493,7 +501,7 @@ async fn persist_containment(
     persist_evidence_signals(context.immune_root(), std::slice::from_ref(&evidence))
         .map_err(|error| error.to_string())?;
     update_vault(
-        &quarantine_vault_path(context.immune_root()),
+        context.immune_root(),
         evidence.id,
         anomaly,
         decision.escalation_required,
@@ -782,7 +790,7 @@ fn control_signal(
     Ok(Some((signal, effect, control)))
 }
 
-fn persist_tool_control(path: &Path, control: ToolControl) -> io::Result<()> {
+fn persist_tool_control(workspace_root: &Path, control: ToolControl) -> io::Result<()> {
     let key = tool_control_key(&control.tool_name, &control.source_scope);
     let now_ms = Utc::now().timestamp_millis();
     validate_control_ledger(
@@ -792,8 +800,9 @@ fn persist_tool_control(path: &Path, control: ToolControl) -> io::Result<()> {
         },
         now_ms,
     )?;
-    roko_fs::with_locked_json_transaction_bounded::<ToolControlLedger, _, io::Error, _>(
-        path,
+    immune_ledger_transaction::<ToolControlLedger, _, _>(
+        workspace_root,
+        tool_controls_path,
         MAX_TOOL_CONTROL_LEDGER_BYTES,
         |ledger| {
             validate_control_ledger(ledger, now_ms)?;
@@ -857,20 +866,20 @@ fn control_in_force(control: &ToolControl, now_ms: i64) -> bool {
 /// Fails closed on an invalid or unreadable ledger, as the boundary does.
 pub fn list_tool_controls(workspace_root: &Path) -> io::Result<Vec<ToolControl>> {
     let now_ms = Utc::now().timestamp_millis();
-    let mut controls =
-        roko_fs::with_locked_json_transaction_bounded::<ToolControlLedger, _, io::Error, _>(
-            &tool_controls_path(workspace_root),
-            MAX_TOOL_CONTROL_LEDGER_BYTES,
-            |ledger| {
-                validate_control_ledger(ledger, now_ms)?;
-                Ok(ledger
-                    .controls
-                    .values()
-                    .filter(|control| control_in_force(control, now_ms))
-                    .cloned()
-                    .collect::<Vec<_>>())
-            },
-        )?;
+    let mut controls = immune_ledger_transaction::<ToolControlLedger, _, _>(
+        workspace_root,
+        tool_controls_path,
+        MAX_TOOL_CONTROL_LEDGER_BYTES,
+        |ledger| {
+            validate_control_ledger(ledger, now_ms)?;
+            Ok(ledger
+                .controls
+                .values()
+                .filter(|control| control_in_force(control, now_ms))
+                .cloned()
+                .collect::<Vec<_>>())
+        },
+    )?;
     controls.sort_by(|left, right| {
         (&left.tool_name, &left.source_scope).cmp(&(&right.tool_name, &right.source_scope))
     });
@@ -910,8 +919,9 @@ pub fn release_tool_control(
     let key = tool_control_key(tool_name, source_scope);
     let audit_path = tool_control_releases_path(workspace_root);
     let now_ms = Utc::now().timestamp_millis();
-    roko_fs::with_locked_json_transaction_bounded::<ToolControlLedger, _, io::Error, _>(
-        &tool_controls_path(workspace_root),
+    immune_ledger_transaction::<ToolControlLedger, _, _>(
+        workspace_root,
+        tool_controls_path,
         MAX_TOOL_CONTROL_LEDGER_BYTES,
         |ledger| {
             validate_control_ledger(ledger, now_ms)?;
@@ -992,7 +1002,7 @@ fn tool_control_key(tool_name: &str, source_scope: &str) -> String {
 }
 
 pub(crate) fn update_vault(
-    path: &Path,
+    workspace_root: &Path,
     output: ContentHash,
     anomaly: AnomalyScore,
     escalation_required: bool,
@@ -1000,8 +1010,9 @@ pub(crate) fn update_vault(
     relation: IncidentRelation,
 ) -> io::Result<()> {
     validate_boundary_label(incident_scope, "incident scope")?;
-    roko_fs::with_locked_json_transaction_bounded::<QuarantineVault, _, io::Error, _>(
-        path,
+    immune_ledger_transaction::<QuarantineVault, _, _>(
+        workspace_root,
+        quarantine_vault_path,
         roko_core::MAX_QUARANTINE_VAULT_BYTES,
         |vault| {
             vault.validate_integrity()?;
@@ -1242,6 +1253,57 @@ mod tests {
         );
     }
 
+    /// bug-234204: a tool call whose immune root does not exist is refused,
+    /// and the root is not created: opening the ledger there would make a
+    /// workspace of whatever path the caller passed, as the tests that
+    /// dispatched under literal `/tmp/...` paths did.
+    #[tokio::test]
+    async fn a_missing_immune_root_is_refused_and_not_created() {
+        let workspace = tempdir().expect("temp workspace");
+        let missing = workspace.path().join("missing");
+
+        let result = check_tool_control(
+            &ToolCall::new("call", "external_lookup", serde_json::json!({})),
+            &external_definition(),
+            &ToolContext::testing(&missing),
+        )
+        .await;
+
+        let Err(ToolError::PermissionDenied(message)) = result else {
+            panic!("a missing immune root must be refused: {result:?}");
+        };
+        assert!(message.contains("not an existing directory"), "{message}");
+        assert!(!missing.exists());
+    }
+
+    /// bug-234204: the system temp directory itself is no workspace. A
+    /// `.roko` there is found by every temp workspace below it that walks up
+    /// to its root, so a tool call under it is refused before anything is
+    /// written.
+    #[tokio::test]
+    async fn the_temp_directory_itself_is_refused_as_an_immune_root() {
+        let temp = std::env::temp_dir();
+        let lock = temp.join(".roko/immune/tool-controls.json.lock");
+        let lock_existed = lock.exists();
+
+        let result = check_tool_control(
+            &ToolCall::new("call", "external_lookup", serde_json::json!({})),
+            &external_definition(),
+            &ToolContext::testing(&temp),
+        )
+        .await;
+
+        let Err(ToolError::PermissionDenied(message)) = result else {
+            panic!("the temp directory must be refused as an immune root: {result:?}");
+        };
+        assert!(message.contains("system temp directory"), "{message}");
+        assert!(
+            lock_existed || !lock.exists(),
+            "{} was created",
+            lock.display()
+        );
+    }
+
     #[test]
     fn mismatched_control_key_is_preserved_and_fails_closed() {
         let workspace = tempdir().expect("temp workspace");
@@ -1259,7 +1321,7 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
 
         let error = persist_tool_control(
-            &path,
+            workspace.path(),
             control("new-tool", "mcp:test-server", ToolControlState::Isolated),
         )
         .expect_err("invalid key/body binding must fail closed");
@@ -1286,7 +1348,7 @@ mod tests {
         assert!(before.len() < MAX_TOOL_CONTROL_LEDGER_BYTES as usize);
 
         let error = persist_tool_control(
-            &path,
+            workspace.path(),
             control("overflow", "mcp:capacity", ToolControlState::Isolated),
         )
         .expect_err("new control beyond capacity must fail closed");
@@ -1460,7 +1522,7 @@ mod tests {
         let path = tool_controls_path(workspace.path());
         let now = Utc::now().timestamp_millis();
         persist_tool_control(
-            &path,
+            workspace.path(),
             control(
                 "external_lookup",
                 "mcp:test-server",
@@ -1481,7 +1543,7 @@ mod tests {
             }
         );
         persist_tool_control(
-            &path,
+            workspace.path(),
             control(
                 "external_lookup",
                 "mcp:test-server",
@@ -1501,7 +1563,7 @@ mod tests {
             }
         );
         persist_tool_control(
-            &path,
+            workspace.path(),
             control(
                 "external_lookup",
                 "mcp:test-server",
@@ -1510,7 +1572,7 @@ mod tests {
         )
         .unwrap();
         persist_tool_control(
-            &path,
+            workspace.path(),
             control(
                 "external_lookup",
                 "mcp:test-server",
@@ -1530,7 +1592,7 @@ mod tests {
     #[test]
     fn concurrent_scoped_vault_updates_link_without_stale_snapshot() {
         let workspace = tempdir().unwrap();
-        let path = std::sync::Arc::new(quarantine_vault_path(workspace.path()));
+        let root = std::sync::Arc::new(workspace.path().to_path_buf());
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
         let outputs = [
             ContentHash::of(b"concurrent-a"),
@@ -1539,12 +1601,12 @@ mod tests {
         let workers = outputs
             .into_iter()
             .map(|output| {
-                let path = std::sync::Arc::clone(&path);
+                let root = std::sync::Arc::clone(&root);
                 let barrier = std::sync::Arc::clone(&barrier);
                 std::thread::spawn(move || {
                     barrier.wait();
                     update_vault(
-                        &path,
+                        &root,
                         output,
                         AnomalyScore::from_score(0.9),
                         false,
@@ -1558,7 +1620,7 @@ mod tests {
             worker.join().unwrap().unwrap();
         }
 
-        let vault = QuarantineVault::load(&*path).unwrap();
+        let vault = QuarantineVault::load(quarantine_vault_path(&root)).unwrap();
         assert_eq!(vault.incidents_for(&outputs[0]).len(), 1);
         assert_eq!(vault.incidents_for(&outputs[1]).len(), 1);
     }

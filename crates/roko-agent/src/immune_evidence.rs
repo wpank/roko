@@ -3,6 +3,12 @@
 //! This ledger deliberately does not use the general append-only substrate:
 //! an enforcement boundary must not replay an unbounded journal before it can
 //! deny a suspicious provider or tool result.
+//!
+//! Every immune ledger, this one and the control ledgers and review vault
+//! beside it, opens through [`immune_ledger_transaction`], which first
+//! refuses a workspace root that cannot hold immune state of its own: one
+//! that does not exist, the filesystem root, or the system temp directory
+//! itself ([`check_immune_root`]).
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -10,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use roko_core::{Body, ContentHash, Kind, Provenance, Signal};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -274,6 +281,70 @@ struct AgentControlBody {
     expires_at_ms: Option<u64>,
 }
 
+/// Check that `workspace_root` can hold a workspace's immune state, before
+/// any immune ledger beneath it is opened.
+///
+/// Opening a ledger creates its directories, so a root that does not exist
+/// would become a workspace on the spot, at whatever path the caller passed.
+/// A `.roko` in the filesystem root or in the system temp directory itself
+/// is found by every workspace below it that walks up to find its root:
+/// tests that dispatched tools under a literal `/tmp` left a `/tmp/.roko`
+/// that broke later tests' temp workspaces (bug-234204). Both are refused,
+/// and the caller fails closed as it does for any unreadable immune state.
+pub(crate) fn check_immune_root(workspace_root: &Path) -> io::Result<()> {
+    let canonical = match workspace_root.canonicalize() {
+        Ok(canonical) if canonical.is_dir() => canonical,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "{} is not an existing directory, so it cannot hold a workspace's immune \
+                     state",
+                    workspace_root.display()
+                ),
+            ));
+        }
+    };
+    let is = |dir: &Path| dir.canonicalize().is_ok_and(|dir| dir == canonical);
+    let shared = if is(Path::new("/")) {
+        "the filesystem root"
+    } else if is(Path::new("/tmp")) || is(&std::env::temp_dir()) {
+        "the system temp directory itself"
+    } else {
+        return Ok(());
+    };
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "{} is {shared}, so it cannot hold a workspace's immune state: every workspace \
+             below it would find that state. Use a directory of its own",
+            canonical.display()
+        ),
+    ))
+}
+
+/// Run one locked JSON transaction on the immune ledger at
+/// `ledger_path(workspace_root)`, once [`check_immune_root`] has accepted the
+/// root. Every immune ledger, the tool boundary's and the provider
+/// boundary's, opens through here.
+pub(crate) fn immune_ledger_transaction<T, R, F>(
+    workspace_root: &Path,
+    ledger_path: fn(&Path) -> PathBuf,
+    max_bytes: u64,
+    transaction: F,
+) -> io::Result<R>
+where
+    T: Default + DeserializeOwned + Serialize,
+    F: FnOnce(&mut T) -> io::Result<R>,
+{
+    check_immune_root(workspace_root)?;
+    roko_fs::with_locked_json_transaction_bounded(
+        &ledger_path(workspace_root),
+        max_bytes,
+        transaction,
+    )
+}
+
 pub(crate) fn immune_evidence_path(workspace_root: &Path) -> PathBuf {
     workspace_root.join(IMMUNE_EVIDENCE_RELATIVE_PATH)
 }
@@ -449,8 +520,9 @@ pub fn isolate_agent(
     let now_ms = unix_now_ms();
     let control = agent_isolation_control(agent_id, reason, now_ms, DEFAULT_ISOLATION_TTL)?;
     let key = agent_control_key(agent_id);
-    roko_fs::with_locked_json_transaction_bounded::<AgentControlLedger, _, io::Error, _>(
-        &agent_controls_path(workspace_root),
+    immune_ledger_transaction::<AgentControlLedger, _, _>(
+        workspace_root,
+        agent_controls_path,
         MAX_AGENT_CONTROL_LEDGER_BYTES,
         |ledger| {
             validate_agent_control_ledger(ledger)?;
@@ -479,21 +551,21 @@ pub fn isolate_agent(
 /// Fails closed on an invalid or unreadable ledger.
 pub fn list_agent_controls(workspace_root: &Path) -> io::Result<Vec<AgentControlEntry>> {
     let now_ms = unix_now_ms();
-    let mut entries =
-        roko_fs::with_locked_json_transaction_bounded::<AgentControlLedger, _, io::Error, _>(
-            &agent_controls_path(workspace_root),
-            MAX_AGENT_CONTROL_LEDGER_BYTES,
-            |ledger| {
-                validate_agent_control_ledger(ledger)?;
-                let mut entries = Vec::new();
-                for control in ledger.controls.values() {
-                    if !is_expired(control, now_ms)? {
-                        entries.push(control_entry(control)?);
-                    }
+    let mut entries = immune_ledger_transaction::<AgentControlLedger, _, _>(
+        workspace_root,
+        agent_controls_path,
+        MAX_AGENT_CONTROL_LEDGER_BYTES,
+        |ledger| {
+            validate_agent_control_ledger(ledger)?;
+            let mut entries = Vec::new();
+            for control in ledger.controls.values() {
+                if !is_expired(control, now_ms)? {
+                    entries.push(control_entry(control)?);
                 }
-                Ok(entries)
-            },
-        )?;
+            }
+            Ok(entries)
+        },
+    )?;
     entries.sort_by(|left, right| left.agent_id.cmp(&right.agent_id));
     Ok(entries)
 }
@@ -526,8 +598,9 @@ pub fn release_agent_control(
     let key = agent_control_key(agent_id);
     let audit_path = agent_control_releases_path(workspace_root);
     let now_ms = unix_now_ms();
-    roko_fs::with_locked_json_transaction_bounded::<AgentControlLedger, _, io::Error, _>(
-        &agent_controls_path(workspace_root),
+    immune_ledger_transaction::<AgentControlLedger, _, _>(
+        workspace_root,
+        agent_controls_path,
         MAX_AGENT_CONTROL_LEDGER_BYTES,
         |ledger| {
             validate_agent_control_ledger(ledger)?;
@@ -665,8 +738,9 @@ pub(crate) fn persist_evidence_signals(
     workspace_root: &Path,
     signals: &[Signal],
 ) -> io::Result<()> {
-    roko_fs::with_locked_json_transaction_bounded::<ImmuneEvidenceLedger, _, io::Error, _>(
-        &immune_evidence_path(workspace_root),
+    immune_ledger_transaction::<ImmuneEvidenceLedger, _, _>(
+        workspace_root,
+        immune_evidence_path,
         MAX_IMMUNE_EVIDENCE_BYTES,
         |ledger| {
             validate_ledger(ledger)?;
@@ -704,8 +778,9 @@ pub(crate) fn persist_agent_control(workspace_root: &Path, control: &Signal) -> 
     let agent_id = validate_agent_control_signal(control)?;
     let key = agent_control_key(&agent_id);
     let now_ms = unix_now_ms();
-    roko_fs::with_locked_json_transaction_bounded::<AgentControlLedger, _, io::Error, _>(
-        &agent_controls_path(workspace_root),
+    immune_ledger_transaction::<AgentControlLedger, _, _>(
+        workspace_root,
+        agent_controls_path,
         MAX_AGENT_CONTROL_LEDGER_BYTES,
         |ledger| {
             validate_agent_control_ledger(ledger)?;
@@ -732,8 +807,9 @@ pub(crate) fn get_agent_control(
     validate_boundary_label(agent_id, "agent ID")?;
     let key = agent_control_key(agent_id);
     let now_ms = unix_now_ms();
-    roko_fs::with_locked_json_transaction_bounded::<AgentControlLedger, _, io::Error, _>(
-        &agent_controls_path(workspace_root),
+    immune_ledger_transaction::<AgentControlLedger, _, _>(
+        workspace_root,
+        agent_controls_path,
         MAX_AGENT_CONTROL_LEDGER_BYTES,
         |ledger| {
             validate_agent_control_ledger(ledger)?;
@@ -755,8 +831,9 @@ pub(crate) fn get_evidence_signal(
     workspace_root: &Path,
     id: &ContentHash,
 ) -> io::Result<Option<Signal>> {
-    roko_fs::with_locked_json_transaction_bounded::<ImmuneEvidenceLedger, _, io::Error, _>(
-        &immune_evidence_path(workspace_root),
+    immune_ledger_transaction::<ImmuneEvidenceLedger, _, _>(
+        workspace_root,
+        immune_evidence_path,
         MAX_IMMUNE_EVIDENCE_BYTES,
         |ledger| {
             validate_ledger(ledger)?;
@@ -771,8 +848,9 @@ pub(crate) fn query_evidence_signals(
     required_tag: Option<(&str, &str)>,
     limit: usize,
 ) -> io::Result<Vec<Signal>> {
-    roko_fs::with_locked_json_transaction_bounded::<ImmuneEvidenceLedger, _, io::Error, _>(
-        &immune_evidence_path(workspace_root),
+    immune_ledger_transaction::<ImmuneEvidenceLedger, _, _>(
+        workspace_root,
+        immune_evidence_path,
         MAX_IMMUNE_EVIDENCE_BYTES,
         |ledger| {
             validate_ledger(ledger)?;

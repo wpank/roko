@@ -551,6 +551,9 @@ async fn run_llm_tool_call(backend: ParityBackend) -> Result<(), String> {
         expected_session: extract_session_id(&second).or_else(|| extract_session_id(&first)),
     };
     let poster = RecordedPoster::new(vec![Ok(first.to_string()), Ok(second.to_string())]);
+    // The tool call's immune state goes under the context's root, which must
+    // be a directory of this run's own (bug-234204).
+    let workspace = tempfile::tempdir().map_err(|err| format!("temp workspace: {err}"))?;
 
     let output = match backend {
         ParityBackend::Codex | ParityBackend::OpenAi => {
@@ -563,7 +566,7 @@ async fn run_llm_tool_call(backend: ParityBackend) -> Result<(), String> {
         "You may use the echo tool.",
         "Use the tool before answering.",
         &[parity_tool()],
-        &ToolContext::testing("/tmp"),
+        &ToolContext::testing(workspace.path()),
     )
     .await;
 

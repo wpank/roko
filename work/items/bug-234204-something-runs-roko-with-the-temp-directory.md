@@ -7,15 +7,18 @@ triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
-subsystem = ["roko-cli/tests"]
+subsystem = ["roko-agent"]
 created = 2026-11-19
-updated = 2026-11-19
-last_verified = 2026-11-19
+updated = 2026-12-09
+last_verified = 2026-12-09
 source = "round v8 lead and roko-recovery, 2026-11-19: the stray directory, moved by the lead"
 discovered_from = "agent:roko-recovery (round v8, 2026-11-19)"
-anchors = ["crates/roko-cli/tests/safety_funnel.rs", "crates/roko-core/src/child_env.rs::check_gh_config_dir"]
+anchors = ["crates/roko-agent/src/immune_evidence.rs::check_immune_root", "crates/roko-agent/src/tool_immune.rs::check_tool_control", "crates/roko-agent/src/dispatcher/mod.rs"]
 lane = "rust-cold"
-links = { depends_on = [], blocks = [], related = ["bug-0e081d"], supersedes = [], duplicate_of = "" }
+links = { depends_on = [], blocks = [], related = ["bug-0e081d", "bug-5971dc", "bug-6f70e8", "bug-d5cddf"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -q 'fn check_immune_root' crates/roko-agent/src/immune_evidence.rs && ! grep -qF 'ToolContext::testing(\"/tmp\")' crates/roko-agent/src/dispatcher/mod.rs crates/roko-agent/src/tool_loop/mod.rs crates/roko-agent/src/openai_compat_backend.rs crates/roko-agent/src/testutil.rs && grep -rqw 'fn the_temp_directory_itself_is_refused_as_an_immune_root' crates/roko-agent/src && cargo test -p roko-agent --lib -- immune_root && cargo test -p roko-agent --test contracts --test role_tools --test safety_integration"
 +++
 
 ## Problem
@@ -73,3 +76,31 @@ under `ToolContext::testing("/tmp")`, a literal `/tmp` workspace:
 The tool dispatch's immune check opens `<workspace>/.roko/immune/tool-controls.json` with a lock file, so it creates
 `/tmp/.roko/immune/` for any TMPDIR. The fix: those tests use a temp directory of their own. The `roko plan generate`
 in `roko.log` came from another writer, not found yet.
+
+2026-12-09 (W2, refactor round): every writer found and fixed. All 241 test binaries of main e440a3d02 ran one at a
+time, each with an empty TMPDIR and HOME of its own and its package dir as cwd. None left a `.roko` in its TMPDIR
+itself. The `/private/tmp` writers were all roko-agent tests that dispatch a tool, or run a tool loop, under a
+literal `/tmp…` workspace, through the immune check above:
+- lib: the dispatcher's tests (31), the tool loop's tests and their helpers (29), `openai_compat_backend`'s (5), the
+  `ToolLoopAgent` and Perplexity tool-loop agents' (7, `with_worktree_path("/tmp")`),
+  `safety::contract::tests::max_tool_calls_per_turn_counts_dispatched_tools` (`/tmp/contract-tests`),
+  `mcp::handler::tests::mcp_handler_resolver_routes_calls_through_dispatcher` (`/tmp/mcp-handler-resolver`), and
+  `testutil`'s parity harness;
+- integration: `tests/contracts.rs` (`/tmp/ux26-contracts`), `tests/role_tools.rs` (`/tmp/ux27-role-tools`) and
+  `tests/safety_integration.rs` (`/tmp`, the `/private/tmp/.roko` itself).
+
+They match the strays of the 2026-12-07 run: `/private/tmp/.roko`, `contract-tests`, `mcp-handler-resolver`,
+`ux26-contracts` and `ux27-role-tools`, each holding only `.roko/immune/tool-controls.json.lock`. Many of these tests
+passed whatever the immune check did, so they wrote there silently. `production_safety_chain.rs`'s and the safety
+layer's `/tmp` contexts only evaluate hooks and policies, never reach the dispatcher, and write nothing.
+
+The 2026-11-19 `roko.log` (`roko plan generate` with cwd `/private/tmp`) did not come from the Rust test suite: no
+binary wrote a `roko.log` or a `.roko` into its TMPDIR, and no test runs roko with a temp cwd. It was most likely a
+`roko plan generate` run by hand or by a harness from `/tmp`.
+
+The guard: `check_immune_root` refuses an immune root that does not exist, the filesystem root, or the system temp
+directory itself (`/tmp` or `$TMPDIR`), and every immune ledger opens through `immune_ledger_transaction`, which
+checks it. A tool call under such a root fails closed and says why, so a test that dispatches under `/tmp` fails
+instead of writing there. Found on the way and filed: bug-5971dc (tests write `.roko` into their crate directory),
+bug-6f70e8 (roko-serve's and roko-cli's late writes recreate temp workspaces, bug-0e081d's class) and bug-d5cddf
+(other TMPDIR litter).

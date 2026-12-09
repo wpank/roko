@@ -1926,6 +1926,7 @@ mod tests {
 
     #[tokio::test]
     async fn tool_loop_basic() {
+        let workspace = tempfile::tempdir().unwrap();
         let first_response = serde_json::json!({
             "id": "chatcmpl-1",
             "choices": [{
@@ -1963,7 +1964,7 @@ mod tests {
             .with_base_url("https://api.z.ai/api/paas/v4")
             .with_poster(Box::new(poster));
         let tool_loop = make_tool_loop(backend);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let result = tool_loop
             .run(
@@ -2003,6 +2004,7 @@ mod tests {
 
     #[tokio::test]
     async fn streaming_tool_loop_emits_chunks_and_matches_final_result() {
+        let workspace = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
         let addr = listener.local_addr().expect("listener addr");
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -2124,7 +2126,7 @@ mod tests {
         let tools = test_tools();
         let (event_tx, mut event_rx) = mpsc::channel(roko_core::defaults::DEFAULT_CHANNEL_BUFFER);
         let run = tokio::spawn(async move {
-            let ctx = ToolContext::testing("/tmp");
+            let ctx = ToolContext::testing(workspace.path());
             tool_loop
                 .run_streaming(
                     "system prompt",
@@ -3036,6 +3038,7 @@ mod tests {
     /// reads as slow to start and slow to finish.
     #[tokio::test]
     async fn a_call_record_says_when_its_first_token_came() {
+        let workspace = tempfile::tempdir().unwrap();
         let wait = StdDuration::from_millis(400);
         let (chat_url, chat) = serve_paced_sse(vec![wait, StdDuration::from_millis(300)]);
         let (responses_url, responses) = serve_keepalives(2, wait / 2);
@@ -3056,7 +3059,7 @@ mod tests {
                     "system",
                     "user",
                     &test_tools(),
-                    &ToolContext::testing("/tmp"),
+                    &ToolContext::testing(workspace.path()),
                     tx,
                 )
                 .await;
@@ -3169,6 +3172,7 @@ mod tests {
     /// final text, and usage with its cached input and reasoning tokens.
     #[tokio::test]
     async fn a_responses_tool_loop_replays_its_reasoning() {
+        let workspace = tempfile::tempdir().unwrap();
         let [first, second] = responses_answers();
         let (poster, requests) =
             MockPoster::new(vec![Ok(first.to_string()), Ok(second.to_string())]);
@@ -3181,7 +3185,7 @@ mod tests {
                 "system prompt",
                 "call the tool, then finish",
                 &test_tools(),
-                &ToolContext::testing("/tmp"),
+                &ToolContext::testing(workspace.path()),
             )
             .await;
 
@@ -3267,6 +3271,7 @@ mod tests {
     /// the answered loop's.
     #[tokio::test]
     async fn a_streamed_responses_tool_loop_replays_its_reasoning() {
+        let workspace = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
         let addr = listener.local_addr().expect("listener addr");
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -3301,7 +3306,7 @@ mod tests {
         let tools = test_tools();
         let (event_tx, mut event_rx) = mpsc::channel(roko_core::defaults::DEFAULT_CHANNEL_BUFFER);
         let run = tokio::spawn(async move {
-            let ctx = ToolContext::testing("/tmp");
+            let ctx = ToolContext::testing(workspace.path());
             tool_loop
                 .run_streaming(
                     "system prompt",

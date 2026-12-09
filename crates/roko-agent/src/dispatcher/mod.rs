@@ -2327,6 +2327,7 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_call_id_is_rejected_before_handler() {
+        let workspace = tempfile::tempdir().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let definition = tool(
             "identity_tool",
@@ -2348,7 +2349,7 @@ mod tests {
         let result = dispatcher
             .dispatch(
                 ToolCall::new("x".repeat(257), "identity_tool", serde_json::json!({})),
-                &ToolContext::testing("/tmp"),
+                &ToolContext::testing(workspace.path()),
             )
             .await;
 
@@ -2361,6 +2362,7 @@ mod tests {
 
     #[tokio::test]
     async fn control_character_identity_is_rejected_without_audit_label_injection() {
+        let workspace = tempfile::tempdir().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
             "identity_tool",
@@ -2384,7 +2386,7 @@ mod tests {
                     "identity_tool",
                     serde_json::json!({}),
                 ),
-                &ToolContext::testing("/tmp").with_audit_sink(audit.clone()),
+                &ToolContext::testing(workspace.path()).with_audit_sink(audit.clone()),
             )
             .await;
 
@@ -2516,6 +2518,7 @@ mod tests {
 
     #[tokio::test]
     async fn early_error_and_audit_are_secret_scrubbed_and_bounded() {
+        let workspace = tempfile::tempdir().unwrap();
         let secret = format!("sk-ant-api03-{}", "E".repeat(80));
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(Vec::new()));
         let resolver: Arc<dyn HandlerResolver> = Arc::new(|_: &str| None);
@@ -2525,7 +2528,7 @@ mod tests {
             .with_safety(safety)
             .with_max_result_bytes(128);
         let audit = Arc::new(CollectAuditSink::default());
-        let context = ToolContext::testing("/tmp").with_audit_sink(audit.clone());
+        let context = ToolContext::testing(workspace.path()).with_audit_sink(audit.clone());
 
         let result = dispatcher
             .dispatch(
@@ -2546,6 +2549,7 @@ mod tests {
 
     #[tokio::test]
     async fn secret_shaped_tool_identity_is_rejected_before_unknown_tool_resolution() {
+        let workspace = tempfile::tempdir().unwrap();
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(Vec::new()));
         let resolver: Arc<dyn HandlerResolver> = Arc::new(|_: &str| None);
         let mut safety = SafetyLayer::permissive();
@@ -2555,7 +2559,7 @@ mod tests {
         let result = dispatcher
             .dispatch(
                 ToolCall::new("unknown-secret", "PASSWORD=hunter2", serde_json::json!({})),
-                &ToolContext::testing("/tmp"),
+                &ToolContext::testing(workspace.path()),
             )
             .await;
         let ToolResult::Err(error) = result else {
@@ -2572,6 +2576,7 @@ mod tests {
 
     #[tokio::test]
     async fn builtin_handler_error_is_scrubbed_at_universal_return_seam() {
+        let workspace = tempfile::tempdir().unwrap();
         let secret = format!("sk-ant-api03-{}", "B".repeat(80));
         let definition = tool(
             "builtin_secret",
@@ -2595,7 +2600,7 @@ mod tests {
         let result = dispatcher
             .dispatch(
                 ToolCall::new("builtin-call", "builtin_secret", serde_json::json!({})),
-                &ToolContext::testing("/tmp"),
+                &ToolContext::testing(workspace.path()),
             )
             .await;
         let ToolResult::Err(error) = result else {
@@ -2608,6 +2613,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_replacement_is_final_capped() {
+        let workspace = tempfile::tempdir().unwrap();
         let definition = tool(
             "budget_tool",
             ToolPermission::read_only(),
@@ -2635,7 +2641,7 @@ mod tests {
         let result = dispatcher
             .dispatch(
                 ToolCall::new("recovery-call", "budget_tool", serde_json::json!({})),
-                &ToolContext::testing("/tmp"),
+                &ToolContext::testing(workspace.path()),
             )
             .await;
         let ToolResult::Err(ToolError::PermissionDenied(message)) = result else {
@@ -2665,6 +2671,7 @@ mod tests {
 
     #[tokio::test]
     async fn handler_panic_is_typed_finalized_and_terminal_audited() {
+        let workspace = tempfile::tempdir().unwrap();
         let definition = tool(
             "panic_tool",
             ToolPermission::read_only(),
@@ -2679,7 +2686,7 @@ mod tests {
         let result = dispatcher
             .dispatch(
                 ToolCall::new("panic-call", "panic_tool", serde_json::json!({})),
-                &ToolContext::testing("/tmp").with_audit_sink(audit.clone()),
+                &ToolContext::testing(workspace.path()).with_audit_sink(audit.clone()),
             )
             .await;
         assert!(matches!(
@@ -2697,6 +2704,7 @@ mod tests {
 
     #[tokio::test]
     async fn handler_panic_payload_is_suppressed_while_parallel_sibling_completes() {
+        let workspace = tempfile::tempdir().unwrap();
         ensure_handler_panic_hook();
         let hook_events_before = SUPPRESSED_HANDLER_PANICS
             .lock()
@@ -2734,7 +2742,7 @@ mod tests {
                     ToolCall::new("panic-call", "panic_tool", serde_json::json!({})),
                     ToolCall::new("sibling-call", "sibling_tool", serde_json::json!({})),
                 ],
-                &ToolContext::testing("/tmp").with_audit_sink(audit.clone()),
+                &ToolContext::testing(workspace.path()).with_audit_sink(audit.clone()),
             )
             .await;
 
@@ -2774,6 +2782,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_tool_returns_other_error() {
+        let workspace = tempfile::tempdir().unwrap();
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
             "echo",
             ToolPermission::read_only(),
@@ -2782,7 +2791,9 @@ mod tests {
         let resolver = resolver_from([("echo", Arc::new(EchoHandler) as Arc<dyn ToolHandler>)]);
         let d = ToolDispatcher::new_unguarded(registry, resolver);
         let call = ToolCall::new("c", "no_such_tool", serde_json::json!({}));
-        let res = d.dispatch(call, &ToolContext::testing("/tmp")).await;
+        let res = d
+            .dispatch(call, &ToolContext::testing(workspace.path()))
+            .await;
         match res {
             ToolResult::Err(ToolError::Other(msg)) => assert!(msg.contains("no_such_tool")),
             other => panic!("expected Other, got {other:?}"),
@@ -2791,6 +2802,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_args_returns_schema_invalid() {
+        let workspace = tempfile::tempdir().unwrap();
         let inner = VecToolRegistry::from_tools(vec![tool(
             "echo",
             ToolPermission::read_only(),
@@ -2800,7 +2812,9 @@ mod tests {
         let resolver = resolver_from([("echo", Arc::new(EchoHandler) as Arc<dyn ToolHandler>)]);
         let d = ToolDispatcher::new_unguarded(registry, resolver);
         let call = ToolCall::new("c", "echo", serde_json::json!({}));
-        let res = d.dispatch(call, &ToolContext::testing("/tmp")).await;
+        let res = d
+            .dispatch(call, &ToolContext::testing(workspace.path()))
+            .await;
         match res {
             ToolResult::Err(ToolError::SchemaInvalid(msg)) => {
                 assert!(msg.contains("missing required field"));
@@ -2811,6 +2825,7 @@ mod tests {
 
     #[tokio::test]
     async fn untrusted_ingress_propagates_and_blocks_later_privileged_effect() {
+        let workspace = tempfile::tempdir().unwrap();
         let mut remote = tool(
             "remote_lookup",
             ToolPermission::read_only(),
@@ -2842,7 +2857,8 @@ mod tests {
         let safety = SafetyLayer::with_defaults()
             .with_contract(crate::safety::contract::AgentContract::default());
         let dispatcher = ToolDispatcher::new(registry, resolver).with_safety(safety);
-        let ctx = ToolContext::testing("/tmp").with_taint_level(CamelTaintLevel::External);
+        let ctx =
+            ToolContext::testing(workspace.path()).with_taint_level(CamelTaintLevel::External);
 
         let remote_result = dispatcher
             .dispatch(
@@ -2885,6 +2901,7 @@ mod tests {
 
     #[tokio::test]
     async fn production_taint_hook_refusal_is_structured_audited_and_redacted() {
+        let workspace = tempfile::tempdir().unwrap();
         let write = tool(
             "write_file",
             ToolPermission::writes(),
@@ -2905,7 +2922,7 @@ mod tests {
         assert!(dispatcher.hook_chain().is_none());
 
         let audit_sink = Arc::new(CollectAuditSink::default());
-        let ctx = ToolContext::testing("/tmp")
+        let ctx = ToolContext::testing(workspace.path())
             .with_taint_level(CamelTaintLevel::Untrusted)
             .with_audit_sink(audit_sink.clone());
         let secret_marker = "never-log-this-tainted-payload";
@@ -2982,6 +2999,7 @@ mod tests {
 
     #[tokio::test]
     async fn production_corrigibility_hook_cannot_be_replaced_or_bypassed_by_modification() {
+        let workspace = tempfile::tempdir().unwrap();
         let bash = tool("bash", ToolPermission::executes(), ToolConcurrency::Serial);
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![bash]));
         let resolver = resolver_from([("bash", Arc::new(EchoHandler) as Arc<dyn ToolHandler>)]);
@@ -2992,7 +3010,7 @@ mod tests {
             .with_hook_chain(extension_chain);
 
         let audit_sink = Arc::new(CollectAuditSink::default());
-        let ctx = ToolContext::testing("/tmp").with_audit_sink(audit_sink.clone());
+        let ctx = ToolContext::testing(workspace.path()).with_audit_sink(audit_sink.clone());
         let result = dispatcher
             .dispatch(
                 ToolCall::new("mutated", "bash", serde_json::json!({"command": "echo ok"})),
@@ -3034,6 +3052,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_permission_returns_permission_denied() {
+        let workspace = tempfile::tempdir().unwrap();
         // Tool requires write, context only grants read.
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
             "echo",
@@ -3046,7 +3065,7 @@ mod tests {
 
         let read_only_perms = ToolPermission::read_only();
         let ctx = ToolContext::new(
-            "/tmp",
+            workspace.path(),
             Duration::from_secs(5),
             read_only_perms,
             Arc::new(roko_core::tool::NoopAuditSink),
@@ -3065,6 +3084,7 @@ mod tests {
 
     #[tokio::test]
     async fn allowlist_blocks_unlisted_tool_with_clear_error() {
+        let workspace = tempfile::tempdir().unwrap();
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
             "echo",
             ToolPermission::read_only(),
@@ -3072,7 +3092,7 @@ mod tests {
         )]));
         let resolver = resolver_from([("echo", Arc::new(EchoHandler) as Arc<dyn ToolHandler>)]);
         let d = ToolDispatcher::new_unguarded(registry, resolver);
-        let ctx = ToolContext::testing("/tmp")
+        let ctx = ToolContext::testing(workspace.path())
             .with_allowed_tools(Some(vec!["read_file".into(), "grep".into()]));
         let res = d
             .dispatch(ToolCall::new("c", "echo", serde_json::json!({})), &ctx)
@@ -3091,6 +3111,7 @@ mod tests {
 
     #[tokio::test]
     async fn denylist_blocks_listed_tool_with_clear_error() {
+        let workspace = tempfile::tempdir().unwrap();
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
             "echo",
             ToolPermission::read_only(),
@@ -3098,7 +3119,7 @@ mod tests {
         )]));
         let resolver = resolver_from([("echo", Arc::new(EchoHandler) as Arc<dyn ToolHandler>)]);
         let d = ToolDispatcher::new_unguarded(registry, resolver);
-        let ctx = ToolContext::testing("/tmp")
+        let ctx = ToolContext::testing(workspace.path())
             .with_allowed_tools(Some(vec!["echo".into(), "grep".into()]))
             .with_denied_tools(Some(vec!["echo".into()]));
         let res = d
@@ -3118,6 +3139,7 @@ mod tests {
 
     #[tokio::test]
     async fn handler_timeout_returns_timeout_error_with_ms() {
+        let workspace = tempfile::tempdir().unwrap();
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
             "sleep",
             ToolPermission::read_only(),
@@ -3130,7 +3152,7 @@ mod tests {
         let d = ToolDispatcher::new_unguarded(registry, resolver);
         let call = ToolCall::new("c", "sleep", serde_json::json!({}));
         let ctx = ToolContext::new(
-            "/tmp",
+            workspace.path(),
             Duration::from_millis(50),
             ToolPermission::read_only(),
             Arc::new(roko_core::tool::NoopAuditSink),
@@ -3152,6 +3174,7 @@ mod tests {
 
     #[tokio::test]
     async fn timeout_catches_and_redacts_pending_handler_destructor_panic() {
+        let workspace = tempfile::tempdir().unwrap();
         ensure_handler_panic_hook();
         let hook_events_before = SUPPRESSED_HANDLER_PANICS
             .lock()
@@ -3172,7 +3195,7 @@ mod tests {
         let audit = Arc::new(CollectAuditSink::default());
         let dispatcher = ToolDispatcher::new_unguarded(registry, resolver);
         let context = ToolContext::new(
-            "/tmp",
+            workspace.path(),
             Duration::from_millis(20),
             ToolPermission::read_only(),
             audit.clone(),
@@ -3208,6 +3231,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_returns_cancelled() {
+        let workspace = tempfile::tempdir().unwrap();
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
             "sleep",
             ToolPermission::read_only(),
@@ -3220,7 +3244,7 @@ mod tests {
         let d = ToolDispatcher::new_unguarded(registry, resolver);
         let cancel = Arc::new(AtomicCancel::new());
         let ctx = ToolContext::new(
-            "/tmp",
+            workspace.path(),
             Duration::from_secs(5),
             ToolPermission::read_only(),
             Arc::new(roko_core::tool::NoopAuditSink),
@@ -3244,6 +3268,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_redacts_destructor_panic_without_suppressing_unrelated_panics() {
+        let workspace = tempfile::tempdir().unwrap();
         ensure_handler_panic_hook();
         let hook_events_before = SUPPRESSED_HANDLER_PANICS
             .lock()
@@ -3266,7 +3291,7 @@ mod tests {
         let dispatcher = ToolDispatcher::new_unguarded(registry, resolver);
         let cancel = Arc::new(AtomicCancel::new());
         let context = ToolContext::new(
-            "/tmp",
+            workspace.path(),
             Duration::from_secs(5),
             ToolPermission::read_only(),
             audit.clone(),
@@ -3312,6 +3337,7 @@ mod tests {
 
     #[tokio::test]
     async fn successful_call_returns_ok() {
+        let workspace = tempfile::tempdir().unwrap();
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
             "echo",
             ToolPermission::read_only(),
@@ -3320,7 +3346,9 @@ mod tests {
         let resolver = resolver_from([("echo", Arc::new(EchoHandler) as Arc<dyn ToolHandler>)]);
         let d = ToolDispatcher::new_unguarded(registry, resolver);
         let call = ToolCall::new("c", "echo", serde_json::json!({"x": 1}));
-        let res = d.dispatch(call, &ToolContext::testing("/tmp")).await;
+        let res = d
+            .dispatch(call, &ToolContext::testing(workspace.path()))
+            .await;
         match res {
             ToolResult::Ok { .. } => assert!(res.text_content().contains("\"x\"")),
             other => panic!("expected Ok, got {other:?}"),
@@ -3647,6 +3675,7 @@ mod tests {
 
     #[tokio::test]
     async fn successful_call_emits_audit_signals_for_each_phase() {
+        let workspace = tempfile::tempdir().unwrap();
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
             "echo",
             ToolPermission::read_only(),
@@ -3655,7 +3684,7 @@ mod tests {
         let resolver = resolver_from([("echo", Arc::new(EchoHandler) as Arc<dyn ToolHandler>)]);
         let d = ToolDispatcher::new_unguarded(registry, resolver);
         let audit_sink = Arc::new(CollectAuditSink::default());
-        let ctx = ToolContext::testing("/tmp").with_audit_sink(audit_sink.clone());
+        let ctx = ToolContext::testing(workspace.path()).with_audit_sink(audit_sink.clone());
 
         let res = d
             .dispatch(
@@ -3679,6 +3708,7 @@ mod tests {
 
     #[tokio::test]
     async fn permission_denial_emits_failure_audit_signals() {
+        let workspace = tempfile::tempdir().unwrap();
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
             "echo",
             ToolPermission::writes(),
@@ -3688,7 +3718,7 @@ mod tests {
         let d = ToolDispatcher::new_unguarded(registry, resolver);
         let audit_sink = Arc::new(CollectAuditSink::default());
         let ctx = ToolContext::new(
-            "/tmp",
+            workspace.path(),
             Duration::from_secs(5),
             ToolPermission::read_only(),
             audit_sink.clone(),
@@ -3718,6 +3748,7 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_content_truncated_with_marker() {
+        let workspace = tempfile::tempdir().unwrap();
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
             "huge",
             ToolPermission::read_only(),
@@ -3731,7 +3762,9 @@ mod tests {
         )]);
         let d = ToolDispatcher::new_unguarded(registry, resolver).with_max_result_bytes(1_024);
         let call = ToolCall::new("c", "huge", serde_json::json!({}));
-        let res = d.dispatch(call, &ToolContext::testing("/tmp")).await;
+        let res = d
+            .dispatch(call, &ToolContext::testing(workspace.path()))
+            .await;
         match res {
             ToolResult::Ok { .. } => {
                 let text = res.text_content();
@@ -3747,6 +3780,7 @@ mod tests {
 
     #[tokio::test]
     async fn truncation_respects_utf8_char_boundary() {
+        let workspace = tempfile::tempdir().unwrap();
         // Handler emits "日本語" repeated many times (each char is 3 bytes).
         struct MultibyteHandler;
         #[async_trait]
@@ -3767,7 +3801,9 @@ mod tests {
         let resolver = resolver_from([("mb", Arc::new(MultibyteHandler) as Arc<dyn ToolHandler>)]);
         let d = ToolDispatcher::new_unguarded(registry, resolver).with_max_result_bytes(100);
         let call = ToolCall::new("c", "mb", serde_json::json!({}));
-        let res = d.dispatch(call, &ToolContext::testing("/tmp")).await;
+        let res = d
+            .dispatch(call, &ToolContext::testing(workspace.path()))
+            .await;
         match res {
             ToolResult::Ok { .. } => {
                 let text = res.text_content();
@@ -3782,6 +3818,7 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_batch_runs_parallel_tools_concurrently() {
+        let workspace = tempfile::tempdir().unwrap();
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
             "sleep",
             ToolPermission::read_only(),
@@ -3792,7 +3829,7 @@ mod tests {
             Arc::new(SleepHandler { ms: 100 }) as Arc<dyn ToolHandler>,
         )]);
         let d = ToolDispatcher::new_unguarded(registry, resolver);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
         let calls = vec![
             ToolCall::new("a", "sleep", serde_json::json!({})),
             ToolCall::new("b", "sleep", serde_json::json!({})),
@@ -3815,6 +3852,7 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_batch_is_rejected_before_any_handler_execution() {
+        let workspace = tempfile::tempdir().unwrap();
         let calls_seen = Arc::new(AtomicUsize::new(0));
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
             "counted",
@@ -3835,7 +3873,7 @@ mod tests {
             .collect();
 
         let results = dispatcher
-            .dispatch_batch(calls, &ToolContext::testing("/tmp"))
+            .dispatch_batch(calls, &ToolContext::testing(workspace.path()))
             .await;
 
         assert_eq!(results.len(), 1);
@@ -3846,6 +3884,7 @@ mod tests {
 
     #[tokio::test]
     async fn accepted_batch_has_an_absolute_aggregate_result_cap() {
+        let workspace = tempfile::tempdir().unwrap();
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![tool(
             "huge",
             ToolPermission::read_only(),
@@ -3863,7 +3902,7 @@ mod tests {
             .collect();
 
         let results = dispatcher
-            .dispatch_batch(calls, &ToolContext::testing("/tmp"))
+            .dispatch_batch(calls, &ToolContext::testing(workspace.path()))
             .await;
         let retained = results
             .iter()
@@ -3889,6 +3928,7 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_batch_runs_serial_tools_sequentially() {
+        let workspace = tempfile::tempdir().unwrap();
         // Handler increments a shared counter AFTER sleeping, so if the
         // dispatcher ran calls concurrently the counter observations
         // would interleave; with serial dispatch each call's own
@@ -3917,7 +3957,7 @@ mod tests {
         )]));
         let resolver = resolver_from([("ser", Arc::new(SerialHandler) as Arc<dyn ToolHandler>)]);
         let d = ToolDispatcher::new_unguarded(registry, resolver);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
         let calls = vec![
             ToolCall::new("a", "ser", serde_json::json!({})),
             ToolCall::new("b", "ser", serde_json::json!({})),
@@ -3947,6 +3987,7 @@ mod tests {
 
     #[tokio::test]
     async fn truncated_args_detected_before_validation() {
+        let workspace = tempfile::tempdir().unwrap();
         // The registry would reject `{"__truncated": true, "raw": "..."}` on
         // schema validation, but truncation detection fires first and returns
         // a clear error naming the tool, the cause, and the fragment length.
@@ -3966,7 +4007,9 @@ mod tests {
             "read_file",
             serde_json::json!({ "__truncated": true, "raw": raw_fragment }),
         );
-        let res = d.dispatch(call, &ToolContext::testing("/tmp")).await;
+        let res = d
+            .dispatch(call, &ToolContext::testing(workspace.path()))
+            .await;
         match res {
             ToolResult::Err(ToolError::Other(msg)) => {
                 assert!(
@@ -3992,6 +4035,7 @@ mod tests {
     /// dispatcher's identity.
     #[tokio::test]
     async fn terminal_observation_records_elapsed_time_and_metrics() {
+        let workspace = tempfile::tempdir().unwrap();
         #[derive(Default)]
         struct Traces {
             events: Mutex<Vec<roko_core::tool::ToolTraceEvent>>,
@@ -4042,7 +4086,7 @@ mod tests {
             ToolDispatcher::new_unguarded(registry, resolver).with_call_identity(identity.clone());
         let traces = Arc::new(Traces::default());
         let metrics = Arc::new(Metrics::default());
-        let ctx = ToolContext::testing("/tmp")
+        let ctx = ToolContext::testing(workspace.path())
             .with_trace_sink(traces.clone())
             .with_metrics_sink(metrics.clone());
         let timeout_ms = duration_to_ms(ctx.timeout);

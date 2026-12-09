@@ -10,7 +10,7 @@
 
 use roko_agent::provider::ProviderError;
 use roko_agent::retry::RetryPolicy;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::io::Read;
 use std::net::TcpStream;
 

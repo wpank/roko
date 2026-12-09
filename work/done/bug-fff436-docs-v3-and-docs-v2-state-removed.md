@@ -2,7 +2,7 @@
 id = "bug-fff436"
 kind = "bug"
 title = "docs/v3 and docs/v2 state removed code as current: Runner-v2 'retained as --engine legacy' (deleted 2026-09-06), '39 workspace members', roko-mcp-slack and roko-mcp-scripts in the crate tiers (deleted 2026-09-21), roko-eval 'Wired' (nothing depends on it)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "4771bf30b"
 source = "audit:tmp/refactor-2026-12-09/audit/repo.md#REPO-16"
 discovered_from = "audit:refactor-2026-12-09 repo (REPO-16)"
 anchors = ["docs/v3/35-ARCHITECTURE.md", "docs/v3/00-INDEX.md", "docs/v3/explorer/crate-map.md", "docs/v2/00-INDEX.md"]
@@ -25,6 +26,17 @@ command = "! grep -nE 'Runner-v2 (is )?retained as' docs/v2/*.md | grep -vE ':[|
 
 [[verify]]
 command = "! grep -nE 'roko-eval.*[|] *Wired *[|]' docs/v3/00-INDEX.md docs/v3/35-ARCHITECTURE.md"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:08:02Z"
+commit = "4771bf30b"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+size = "S"
+forced = false
+evidence = "4771bf30b on work/refactor-contrib. docs/v3 (index, architecture, graph, execution, roadmap, tools, code intelligence, explorer crate map, the 3D crate graph's data, five depth pages) and the status banners of eight docs/v2 pages say Runner-v2 was deleted on 2026-09-06 (6b5da8616) and that --engine legacy and --engine runner-v2 exit with an error; the 39-member, LOC and test counts are dropped in favour of cargo metadata; roko-mcp-slack and roko-mcp-scripts are gone from the crate tiers (deleted in 244f564e1); roko-eval reads Unused. Dated version-history rows stay as written. The three verify commands pass; the Docs Lint steps pass locally (link checker, stale-phrase and executor.json greps, citation errata, docs_integrity unit tests 25 OK)."
 +++
 
 ## Problem

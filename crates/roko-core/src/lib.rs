@@ -1,38 +1,18 @@
-//! Roko kernel — the universal Signal type and six traits that compose to express
-//! every capability in the Roko orchestration system.
+//! roko-core: the types and contracts every roko crate shares.
 //!
-//! # Architecture
+//! - [`Signal`] (`signal.rs`): the content-addressed datum with provenance and
+//!   lineage that Graph cells exchange and the signal log stores. `Engram` is
+//!   its legacy alias.
+//! - The kernel traits ([`traits`]): [`Store`], [`ColdStore`],
+//!   [`Score`](traits::Score), [`Verify`], [`Compose`], [`React`], [`Bus`] and
+//!   [`Connect`], each implemented in the crates above this one.
+//! - The configuration schema and loader ([`config`]).
+//! - Types shared across crates: dashboard snapshots and events, runtime
+//!   events, jobs, tasks and tools.
+//! - Safety policies: child-process environments ([`child_env`]), the immune
+//!   system ([`immune`]) and role policy manifests ([`policy_manifest`]).
 //!
-//! The entire Roko system is built from **one noun** ([`Signal`]) and **six verbs**:
-//!
-//! | Trait | Purpose |
-//! |---|---|
-//! | [`Store`] | Store and query signals |
-//! | [`Score`](traits::Score) | Rate signals along multi-dimensional axes |
-//! | [`Verify`] | Verify signals against ground truth |
-//! | [`Route`] | Select one signal from many candidates |
-//! | [`Compose`] | Combine signals into a new signal under a budget |
-//! | [`React`] | Watch signal streams and emit new signals (interventions) |
-//!
-//! Every capability — coding-agent spawning, verification gates, context assembly,
-//! model routing, memory retrieval, chain participation, bounty markets, HDC search
-//! — is one of these six verbs operating on Signals.
-//!
-//! # The Universal Loop
-//!
-//! Every operation in Roko follows the same shape:
-//!
-//! ```text
-//! query substrate → score → route/compose → gate verdict → write back → policy fires
-//! ```
-//!
-//! See [`select_compose_verify_persist`] for the concrete implementation.
-//!
-//! # Extensibility
-//!
-//! All enums marked `#[non_exhaustive]` can grow without breaking downstream impls.
-//! New capabilities are added by implementing one of the six traits; no core
-//! changes are needed.
+//! Enums marked `#[non_exhaustive]` can grow without breaking downstream code.
 
 // The kernel defines 800+ public types and trait impls; these specific lints
 // fire across hundreds of items and would require mass-renaming/restructuring.
@@ -144,7 +124,6 @@ pub mod kind;
 pub mod language;
 pub mod lens_circuit_breaker;
 pub mod lens_registry;
-pub mod loop_tick;
 pub mod metric;
 pub mod namespace;
 pub mod obs {
@@ -337,7 +316,6 @@ pub use immune::{
 };
 pub use kind::{Kind, KindEntry, KindRegistry};
 pub use language::{Import, ImportKind, LanguageProvider, Symbol, SymbolKind, Visibility};
-pub use loop_tick::{SignalSelectionOutcome, select_compose_verify_persist};
 pub use metric::{ConfigHash, Headlines, TaskMetric, compute_headlines};
 pub use operating_frequency::{
     OperatingFrequency, OperatingFrequencyAffect, OperatingFrequencyScheduleContext,
@@ -438,9 +416,7 @@ pub use tool::{
     TranscriptEvent, TranscriptEventMeta, TranscriptRecord, VecToolRegistry, classify_tool_error,
     compute_reward, galileo_tsq, profile_for_model,
 };
-pub use traits::{
-    Bus, ColdStore, Compose, Connect, Observe, React, Route, Store, Substrate, Trigger, Verify,
-};
+pub use traits::{Bus, ColdStore, Compose, Connect, React, Store, Verify};
 pub use trigger::{
     Author, BusTrigger, ChainEventTrigger, ConcurrencyPolicy, CronTrigger, Expr, FileWatchEvent,
     FileWatchTrigger, GRADUATION_EVENTS, GraphRef, InputFieldMapping, RateLimit, RateLimitAction,
@@ -454,8 +430,6 @@ pub use trigger::{
 // Note: The `Score` protocol trait (formerly `Scorer`) is NOT re-exported at
 // the crate root to avoid colliding with the `Score` value struct. Access it
 // via `roko_core::traits::Score` or import with an alias.
-pub use verdict::{
-    Outcome, PublishPipelineResult, PublishStage, PublishStageResult, Selection, TestCount, Verdict,
-};
+pub use verdict::{PublishPipelineResult, PublishStage, PublishStageResult, TestCount, Verdict};
 #[allow(deprecated)]
 pub use workspace::Workspace;

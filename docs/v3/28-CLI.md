@@ -2295,8 +2295,8 @@ are being fixed; see [In-progress changes](#in-progress-changes).
 roko new <type> <name> [--output <path>]
 ```
 
-Supported types: `gate`, `scorer`, `router`, `policy`, `substrate`, `composer`, `domain`,
-`template`, `event-source`.
+Supported types: `gate`, `scorer`, `policy`, `substrate`, `composer`, `domain`, `template`,
+`event-source`.
 
 ```bash
 roko new gate my-custom-gate
@@ -2642,7 +2642,7 @@ These items are actively being worked on and may change behavior in the next rel
 |---|---|---|
 | **`--json` flag expansion** | In progress | Being implemented across 15+ commands. Already supported by: `status`, `plan list`, `plan validate`, `knowledge query`, `knowledge stats`, `knowledge gc`, `knowledge sync`, `knowledge dream run/report/schedule`, `config env`, `backlog audit`, `research list`, `impact`, `github status`. Additional commands receiving `--json` support in upcoming releases. |
 | **`roko inject`** | Being wired | Signal injection CLI is defined but end-to-end delivery to running sessions is being wired for full reliability. Use the TUI `i` keybinding for interactive injection in the meantime. |
-| **`roko new`** | Templates being fixed | Some scaffold templates generate outdated trait signatures. `gate`, `scorer`, `router`, and `domain` types work; others may need manual adjustment. |
+| **`roko new`** | Templates being fixed | Some scaffold templates generate outdated trait signatures. `gate`, `scorer`, and `domain` types work; others may need manual adjustment. |
 | **Chain-related commands** | Deprecated | Chain tools and chain config commands are deprecated. The `roko-chain` crate's local state machines remain for testing, but production transport, persistence, authorization, indexing, and execution adapters are Phase 2+ work in the separate `daeji` repository. |
 
 ---

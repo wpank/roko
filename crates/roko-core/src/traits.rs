@@ -1,16 +1,18 @@
-//! The six universal traits of the Roko architecture.
+//! The kernel traits: the contracts roko's subsystems implement.
 //!
-//! These traits define the entire operational surface. Every capability in
-//! the Roko design corpus — agent spawning, gate verification, prompt
-//! assembly, model routing, memory retrieval, pheromone reaction, chain
-//! participation — is an implementation of one of these traits.
-//!
-//! See [crate docs](crate) for the universal loop that composes them.
+//! Each has production implementations in the crates above roko-core:
+//! [`Store`] (roko-fs `FileSubstrate`), [`ColdStore`] (roko-fs
+//! `ArchiveColdSubstrate`), [`Score`] (`PredictiveScorer`), [`Verify`]
+//! (roko-gate's gates), [`Compose`] (roko-compose's `PromptComposer`),
+//! [`React`] (roko-conductor's watchers), [`Bus`] (roko-runtime `PulseBus`)
+//! and [`Connect`] (roko-runtime `HttpJsonConnector`). The plan path calls
+//! them through those concrete types, not through a generic loop over the
+//! traits; a trait with no implementation does not belong here.
 
 use crate::score::Score as ScoreValue;
 use crate::{
-    Budget, ContentHash, Context, Datum, Outcome, PolicyOutputs, Pulse, Query, Selection, Signal,
-    TopicFilter, Verdict, error::Result,
+    Budget, ContentHash, Context, Datum, PolicyOutputs, Pulse, Query, Signal, TopicFilter, Verdict,
+    error::Result,
 };
 use async_trait::async_trait;
 use roko_primitives::HdcVector;
@@ -225,47 +227,6 @@ pub trait Verify: crate::cell::Cell + Send + Sync {
     fn name(&self) -> &str;
 }
 
-// ─── Route ────────────────────────────────────────────────────────────────
-
-/// Selects one signal from many candidates.
-///
-/// Routers are the decision-making layer: which model to call, which backend
-/// to use, which gate to run next, which bounty to claim. They learn via
-/// [`Route::feedback`] so they improve with experience.
-///
-/// # Implementations
-///
-/// - `StaticRouter` — deterministic choice (config-driven)
-/// - `LinUCBRouter` — contextual bandit
-/// - `CascadeRouter` — multi-stage confidence → UCB
-/// - `WeightedRouter` — softmax over scorers
-pub trait Route: crate::cell::Cell + Send + Sync {
-    /// Select one signal from the candidates. None = no selection made.
-    ///
-    /// This is the implementor hook — override this in your router impl.
-    fn select(&self, candidates: &[Signal], ctx: &Context) -> Option<Selection>;
-
-    /// Alias for [`select`](Self::select) — select from persisted signals.
-    ///
-    /// Provided so callers can be explicit about the input type.
-    fn select_signal(&self, candidates: &[Signal], ctx: &Context) -> Option<Selection> {
-        self.select(candidates, ctx)
-    }
-
-    /// Select one pulse from a set of ephemeral candidates.
-    ///
-    /// Returns `None` by default; override for pulse-aware routing.
-    fn select_pulse(&self, _candidates: &[Pulse], _ctx: &Context) -> Option<Selection> {
-        None
-    }
-
-    /// Learn from a selection's actual outcome.
-    fn feedback(&self, outcome: &Outcome);
-
-    /// Human-readable name (appears in selections).
-    fn name(&self) -> &str;
-}
-
 // ─── Compose ──────────────────────────────────────────────────────────────
 
 /// Combines multiple signals into one new signal under a [`Budget`].
@@ -394,14 +355,6 @@ pub trait Bus: Send + Sync {
     fn subscribe(&self, filter: TopicFilter) -> Result<Self::Receiver>;
 }
 
-// ─── Observe ─────────────────────────────────────────────────────────────
-
-/// Observation protocol — passive data collection from external sources.
-pub trait Observe: crate::cell::Cell {
-    /// Collect observations from the environment.
-    fn observe(&self) -> Vec<Signal>;
-}
-
 // ─── Connect ─────────────────────────────────────────────────────────────
 
 /// Connectivity protocol — manage connections to external systems.
@@ -413,17 +366,3 @@ pub trait Connect: crate::cell::Cell {
     /// Tear down the connection.
     fn disconnect(&self) -> Result<()>;
 }
-
-// ─── Trigger ─────────────────────────────────────────────────────────────
-
-/// Trigger protocol — armed conditions that fire when criteria are met.
-pub trait Trigger: crate::cell::Cell {
-    /// Arm the trigger to begin watching.
-    fn arm(&self) -> Result<()>;
-    /// Disarm the trigger, stopping all watches.
-    fn disarm(&self) -> Result<()>;
-}
-
-/// Substrate — legacy alias for the `Store` trait, used by `CellContext`.
-pub trait Substrate: Store {}
-impl<T: Store + ?Sized> Substrate for T {}

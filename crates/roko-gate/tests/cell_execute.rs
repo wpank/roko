@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
-use roko_core::traits::Substrate;
+use roko_core::traits::Store;
 use roko_core::{Body, BusErased, Cell, CellContext, Kind, MemoryBus, Signal, Verdict};
 use roko_gate::{ClippyGate, CompileGate, DiffGate, DiffPayload, GatePayload, TestGate};
 use roko_std::MemorySubstrate;
@@ -20,7 +20,7 @@ use tempfile::TempDir;
 
 fn cell_context() -> CellContext {
     let bus: Arc<dyn BusErased> = Arc::new(MemoryBus::new(16));
-    let store: Arc<dyn Substrate> = Arc::new(MemorySubstrate::new());
+    let store: Arc<dyn Store> = Arc::new(MemorySubstrate::new());
     CellContext::new(bus, store, CancellationToken::new())
 }
 

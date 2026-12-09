@@ -1,4 +1,4 @@
-//! `NoOp` implementations of all six traits.
+//! `NoOp` implementations of the kernel traits.
 //!
 //! These are the "do nothing sensibly" defaults. They let you build a full
 //! `RokoAgent` with placeholder impls, then swap in real ones incrementally.
@@ -9,8 +9,8 @@
 use async_trait::async_trait;
 use roko_core::traits::Score as ScoreFn;
 use roko_core::{
-    Body, Budget, Compose, Context, Kind, Outcome, ProtocolId, React, Route, Score, Selection,
-    Signal, Verdict, Verify, error::Result,
+    Body, Budget, Compose, Context, Kind, ProtocolId, React, Score, Signal, Verdict, Verify,
+    error::Result,
 };
 
 /// A scorer that returns `Score::NEUTRAL` for every signal.
@@ -60,33 +60,6 @@ impl Verify for NoOpGate {
     }
     fn name(&self) -> &'static str {
         "noop_gate"
-    }
-}
-
-/// A router that always selects the first candidate (if any).
-#[derive(Debug, Clone, Default)]
-pub struct NoOpRouter;
-impl roko_core::Cell for NoOpRouter {
-    fn cell_id(&self) -> &'static str {
-        "noop-router"
-    }
-    fn cell_name(&self) -> &'static str {
-        "NoOpRouter"
-    }
-    fn protocols(&self) -> Vec<roko_core::ProtocolId> {
-        vec![roko_core::ProtocolId::Route]
-    }
-}
-
-impl Route for NoOpRouter {
-    fn select(&self, candidates: &[Signal], _ctx: &Context) -> Option<Selection> {
-        candidates
-            .first()
-            .map(|s| Selection::new(s.id, "noop_router"))
-    }
-    fn feedback(&self, _outcome: &Outcome) {}
-    fn name(&self) -> &'static str {
-        "noop_router"
     }
 }
 
@@ -169,21 +142,6 @@ mod tests {
         let v = g.verify(&mk_signal(), &Context::at(0)).await;
         assert!(v.passed);
         assert_eq!(v.gate, "noop_gate");
-    }
-
-    #[test]
-    fn noop_router_picks_first() {
-        let r = NoOpRouter;
-        let s1 = mk_signal();
-        let s2 = Signal::builder(Kind::Task).body(Body::text("y")).build();
-        let sel = r.select(&[s1.clone(), s2], &Context::at(0)).unwrap();
-        assert_eq!(sel.chosen, s1.id);
-    }
-
-    #[test]
-    fn noop_router_no_candidates() {
-        let r = NoOpRouter;
-        assert!(r.select(&[], &Context::at(0)).is_none());
     }
 
     #[test]

@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::bus_backends::BusErased;
 use crate::error::{Result, RokoError};
-use crate::traits::Substrate;
+use crate::traits::Store;
 use crate::{Kind, Signal};
 
 // ─── ProtocolId ─────────────────────────────────────────────────────────────
@@ -21,23 +21,23 @@ use crate::{Kind, Signal};
 /// Matches the 9 protocols defined in 02-CELL.md section 2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProtocolId {
-    /// Persisted signal storage (Substrate trait).
+    /// Persisted signal storage (the [`Store`] trait).
     Store,
     /// Signal scoring (Score trait).
     Score,
     /// Gate / verification (Verify trait).
     Verify,
-    /// Signal routing (Route trait).
+    /// Signal routing: picks one candidate (a label; no kernel trait).
     Route,
     /// Prompt / signal composition (Compose trait).
     Compose,
     /// Reactive policy (React trait).
     React,
-    /// Passive observation emitter (Observe trait).
+    /// Passive observation emitter (a label; no kernel trait).
     Observe,
     /// External connection lifecycle (Connect trait).
     Connect,
-    /// Event-driven trigger (Trigger trait).
+    /// Event-driven trigger (a label; no kernel trait).
     Trigger,
 }
 
@@ -55,7 +55,7 @@ pub struct CellContext {
     /// Pub/sub transport for ephemeral Pulses (type-erased).
     pub bus: Arc<dyn BusErased>,
     /// Durable storage for Signals.
-    pub store: Arc<dyn Substrate>,
+    pub store: Arc<dyn Store>,
     /// Cancellation token for cooperative shutdown.
     pub cancel: CancellationToken,
     /// Trace context for observability.
@@ -80,11 +80,7 @@ pub struct CellContext {
 impl CellContext {
     /// Construct a new `CellContext` with the required infrastructure handles.
     #[must_use]
-    pub fn new(
-        bus: Arc<dyn BusErased>,
-        store: Arc<dyn Substrate>,
-        cancel: CancellationToken,
-    ) -> Self {
+    pub fn new(bus: Arc<dyn BusErased>, store: Arc<dyn Store>, cancel: CancellationToken) -> Self {
         Self {
             bus,
             store,

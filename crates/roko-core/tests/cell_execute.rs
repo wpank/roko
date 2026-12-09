@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 use roko_core::error::{Result, RokoError};
-use roko_core::traits::{Store, Substrate};
+use roko_core::traits::Store;
 use roko_core::{
     Body, BusErased, Cell, CellContext, CellVersion, ContentHash, Context, HdcVector, Kind,
     MemoryBus, ProtocolId, Query, Signal, TypeSchema,
@@ -99,7 +99,7 @@ impl Cell for DefaultOnlyCell {
 
 fn make_context() -> CellContext {
     let bus: Arc<dyn BusErased> = Arc::new(MemoryBus::new(16));
-    let store: Arc<dyn Substrate> = Arc::new(TestStore::default());
+    let store: Arc<dyn Store> = Arc::new(TestStore::default());
     let cancel = CancellationToken::new();
     CellContext::new(bus, store, cancel)
 }

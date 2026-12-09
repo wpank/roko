@@ -1,10 +1,5 @@
-//! Verify verdicts, router selections, and router feedback outcomes.
-//!
-//! These are the three "output" types of the verification and routing verbs:
-//!
-//! - [`Verdict`] — a [`Verify`](crate::Verify) passed or failed a signal
-//! - [`Selection`] — a [`Route`](crate::Route) chose one candidate
-//! - [`Outcome`] — feedback about what happened after a selection was acted on
+//! Verify verdicts: whether a [`Verify`](crate::Verify) passed or failed a
+//! signal, with its evidence, and the publish pipeline's stage results.
 
 use crate::{ArtifactRef, ContentHash};
 use serde::{Deserialize, Serialize};
@@ -218,110 +213,6 @@ pub struct PublishPipelineResult {
     pub total_duration_ms: u64,
 }
 
-/// The result of a [`Route`](crate::Route) picking one signal from candidates.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Selection {
-    /// The content hash of the chosen signal.
-    pub chosen: ContentHash,
-    /// Route's confidence in this choice, `[0..1]`.
-    pub confidence: f32,
-    /// Identifier of the router that made this selection.
-    pub router: String,
-    /// Optional reasoning trace (for debugging/observability).
-    pub reasoning: Option<String>,
-}
-
-impl Selection {
-    /// Construct a selection with full confidence.
-    #[must_use]
-    pub fn new(chosen: ContentHash, router: impl Into<String>) -> Self {
-        Self {
-            chosen,
-            confidence: 1.0,
-            router: router.into(),
-            reasoning: None,
-        }
-    }
-
-    /// Set the router's confidence in this selection (clamped to `[0..1]`).
-    #[must_use]
-    pub const fn with_confidence(mut self, c: f32) -> Self {
-        self.confidence = c.clamp(0.0, 1.0);
-        self
-    }
-
-    /// Attach a reasoning trace (for observability).
-    #[must_use]
-    pub fn with_reasoning(mut self, r: impl Into<String>) -> Self {
-        self.reasoning = Some(r.into());
-        self
-    }
-}
-
-/// Feedback about a prior router selection — did acting on it work out?
-///
-/// Routers use outcomes to learn (bandit algorithms, ELO updates, etc.).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Outcome {
-    /// Which selection does this outcome evaluate?
-    pub selection: Selection,
-    /// Did the downstream action succeed?
-    pub success: bool,
-    /// Numeric reward signal, typically `[0..1]` or `[-1..1]`.
-    pub reward: f32,
-    /// Optional cost incurred (for cost-aware bandits).
-    pub cost: Option<f32>,
-    /// Optional latency in milliseconds.
-    pub latency_ms: Option<u64>,
-}
-
-impl Outcome {
-    /// A successful outcome with full reward (1.0).
-    #[must_use]
-    pub const fn success(selection: Selection) -> Self {
-        Self {
-            selection,
-            success: true,
-            reward: 1.0,
-            cost: None,
-            latency_ms: None,
-        }
-    }
-
-    /// A failure outcome with zero reward.
-    #[must_use]
-    pub const fn failure(selection: Selection) -> Self {
-        Self {
-            selection,
-            success: false,
-            reward: 0.0,
-            cost: None,
-            latency_ms: None,
-        }
-    }
-
-    /// Set the reward value (scalar feedback for bandit learning).
-    #[must_use]
-    pub const fn with_reward(mut self, r: f32) -> Self {
-        self.reward = r;
-        self
-    }
-
-    /// Attach a cost metric (for cost-aware bandits).
-    #[must_use]
-    pub const fn with_cost(mut self, c: f32) -> Self {
-        self.cost = Some(c);
-        self
-    }
-
-    /// Attach observed latency in milliseconds.
-    #[must_use]
-    pub const fn with_latency(mut self, ms: u64) -> Self {
-        self.latency_ms = Some(ms);
-        self
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,22 +242,6 @@ mod tests {
         assert_eq!(v.score, 0.3);
         assert_eq!(v.duration_ms, 1500);
         assert_eq!(v.detail.as_deref(), Some("lots of warnings"));
-    }
-
-    #[test]
-    fn selection_clamps_confidence() {
-        let h = ContentHash::of(b"x");
-        let s = Selection::new(h, "r").with_confidence(1.5);
-        assert_eq!(s.confidence, 1.0);
-    }
-
-    #[test]
-    fn outcome_success_full_reward() {
-        let h = ContentHash::of(b"x");
-        let sel = Selection::new(h, "r");
-        let o = Outcome::success(sel);
-        assert!(o.success);
-        assert_eq!(o.reward, 1.0);
     }
 
     #[test]
@@ -454,18 +329,5 @@ mod tests {
     fn is_mostly_passing_false_on_passing_verdict() {
         let v = Verdict::pass("test").with_test_count(TestCount::new(100, 0, 0));
         assert!(!v.is_mostly_passing());
-    }
-
-    #[test]
-    fn outcome_captures_cost_latency() {
-        let h = ContentHash::of(b"x");
-        let sel = Selection::new(h, "r");
-        let o = Outcome::success(sel)
-            .with_reward(0.8)
-            .with_cost(0.05)
-            .with_latency(200);
-        assert_eq!(o.reward, 0.8);
-        assert_eq!(o.cost, Some(0.05));
-        assert_eq!(o.latency_ms, Some(200));
     }
 }

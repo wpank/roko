@@ -793,11 +793,11 @@ not go through it. Plan runs assemble their services in `plan_runner.rs`, serve 
 
 **The kernel.** The protocol noun is `Signal` (`crates/roko-core/src/signal.rs`), a content-addressed datum with
 provenance and lineage. `Engram` is a backward-compatible alias of it. Graph cells exchange Signals, and a verify step's
-gate reads its payload from one. `crates/roko-core/src/traits.rs` defines the kernel traits. Those with production
-implementations include `Store` (roko-fs `FileSubstrate`), `ColdStore` (roko-fs `ArchiveColdSubstrate`), `Verify`
-(roko-gate's gates), `React` (roko-conductor's watchers), `Compose` (roko-compose's `PromptComposer`), `Bus`
-(roko-runtime `PulseBus`) and `Connect` (roko-runtime `HttpJsonConnector`). The plan path uses these through concrete
-types, not through a generic loop over the traits.
+gate reads its payload from one. `crates/roko-core/src/traits.rs` defines the eight kernel traits, each with production
+implementations: `Store` (roko-fs `FileSubstrate`), `ColdStore` (roko-fs `ArchiveColdSubstrate`), `Score`
+(`PredictiveScorer`), `Verify` (roko-gate's gates), `React` (roko-conductor's watchers), `Compose` (roko-compose's
+`PromptComposer`), `Bus` (roko-runtime `PulseBus`) and `Connect` (roko-runtime `HttpJsonConnector`). The plan path uses
+these through concrete types, not through a generic loop over the traits.
 
 `default-members` in the workspace `Cargo.toml` is roko-cli, roko-mcp-code and roko-mcp-github, so a bare
 `cargo build` builds what ships. `--workspace` builds everything.

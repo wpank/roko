@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use indexmap::IndexMap;
-use roko_cli::orchestrator::detect_cycle_nodes;
 use roko_cli::orchestrator::plan_discovery::{PlanDir, find_plan_dirs};
 use roko_core::AgentRole;
 use roko_core::WorkspaceKind;
@@ -17,8 +16,8 @@ use serde::Serialize;
 use toml::Value;
 
 use roko_cli::task_parser::{
-    CONTEXT_KEYS, META_KEYS, TASK_KEYS, TaskDef, TasksFile, VERIFY_KEYS, normalize_model_alias,
-    suggest_field_correction,
+    CONTEXT_KEYS, META_KEYS, TASK_KEYS, TaskDef, TasksFile, VERIFY_KEYS, detect_cycle_nodes,
+    normalize_model_alias, suggest_field_correction,
 };
 use roko_gate::spec_quality::{HiddenRunnerOutput, ac_id, hidden_runner_output};
 

@@ -12,7 +12,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use crate::orchestrator::{ReplanStrategy, detect_cycle_nodes};
+use crate::orchestrator::ReplanStrategy;
 use crate::task_accept::TaskAccept;
 use anyhow::{Context as _, Result};
 use roko_agent::safety::contract::{AgentContract, ContractLoadMode, RoleCapabilities};
@@ -1628,6 +1628,71 @@ impl TasksFile {
 
         issues
     }
+}
+
+/// Detect every node that participates in a cycle.
+///
+/// Input edges are expressed as `node -> direct dependencies`.
+/// The returned node list is sorted for deterministic diagnostics.
+#[must_use]
+pub fn detect_cycle_nodes<N>(deps: &BTreeMap<N, BTreeSet<N>>) -> Vec<N>
+where
+    N: Clone + Ord,
+{
+    fn dfs<'a, N>(
+        node: &'a N,
+        deps: &'a BTreeMap<N, BTreeSet<N>>,
+        state: &mut BTreeMap<&'a N, u8>,
+        stack: &mut Vec<&'a N>,
+        positions: &mut BTreeMap<&'a N, usize>,
+        cycle_nodes: &mut BTreeSet<N>,
+    ) where
+        N: Clone + Ord,
+    {
+        state.insert(node, 1);
+        positions.insert(node, stack.len());
+        stack.push(node);
+
+        if let Some(children) = deps.get(node) {
+            for child in children {
+                match state.get(child).copied().unwrap_or(0) {
+                    0 => dfs(child, deps, state, stack, positions, cycle_nodes),
+                    1 => {
+                        if let Some(start) = positions.get(child).copied() {
+                            for entry in &stack[start..] {
+                                cycle_nodes.insert((*entry).clone());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        stack.pop();
+        positions.remove(node);
+        state.insert(node, 2);
+    }
+
+    let mut state: BTreeMap<&N, u8> = BTreeMap::new();
+    let mut stack: Vec<&N> = Vec::new();
+    let mut positions: BTreeMap<&N, usize> = BTreeMap::new();
+    let mut cycle_nodes: BTreeSet<N> = BTreeSet::new();
+
+    for node in deps.keys() {
+        if state.get(node).copied().unwrap_or(0) == 0 {
+            dfs(
+                node,
+                deps,
+                &mut state,
+                &mut stack,
+                &mut positions,
+                &mut cycle_nodes,
+            );
+        }
+    }
+
+    cycle_nodes.into_iter().collect()
 }
 
 // ─── Typed plan mutation protocol ────────────────────────────────────────────
@@ -4179,6 +4244,33 @@ files = ["README.md"]
                 "a key set lists a key twice: {set:?}"
             );
         }
+    }
+
+    /// Every node on a cycle, sorted, and only those: a node that merely
+    /// depends on a cycle, or that a cycle depends on, is not on it.
+    #[test]
+    fn detect_cycle_nodes_finds_every_node_on_a_cycle() {
+        let deps = |edges: Vec<(&'static str, Vec<&'static str>)>| {
+            edges
+                .into_iter()
+                .map(|(node, on)| (node, on.into_iter().collect::<BTreeSet<_>>()))
+                .collect::<BTreeMap<_, _>>()
+        };
+
+        assert!(detect_cycle_nodes(&deps(vec![("a", vec![]), ("b", vec!["a"])])).is_empty());
+        assert_eq!(detect_cycle_nodes(&deps(vec![("a", vec!["a"])])), ["a"]);
+        assert_eq!(
+            detect_cycle_nodes(&deps(vec![
+                ("root", vec![]),
+                ("x", vec!["root", "z"]),
+                ("y", vec!["x"]),
+                ("z", vec!["y"]),
+                ("after", vec!["z"]),
+                ("p", vec!["q"]),
+                ("q", vec!["p"]),
+            ])),
+            ["p", "q", "x", "y", "z"]
+        );
     }
 
     /// 3207: the TSS v1 fields parse into `TaskDef` and `VerifyStep`, and a

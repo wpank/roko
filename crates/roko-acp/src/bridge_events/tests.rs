@@ -991,6 +991,47 @@ async fn dispatch_failure_after_mark_settles_the_receipt_as_abandoned() {
     );
 }
 
+/// bug-0e081d: a prompt's learning writes have landed when it returns, so a
+/// caller can drop the workspace right after, as a test drops its temp
+/// directory. The efficiency row and the router observation of this failed
+/// dispatch used to be written on detached threads that outlived the prompt
+/// and created the deleted directory again.
+#[tokio::test]
+async fn a_returned_prompt_has_written_its_learning_records() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut transport = StdioTransport::from_io(empty(), tokio::io::sink());
+    let mut session = test_session("offline", "none");
+    let params = SessionPromptParams {
+        session_id: session.session_id.clone(),
+        prompt: vec![ContentBlock::Text {
+            text: "Keep the wiring small".to_owned(),
+        }],
+        include_context: false,
+    };
+
+    let _ = handle_session_prompt(
+        &mut transport,
+        &mut session,
+        params,
+        tmp.path(),
+        &unusable_model_config(false),
+    )
+    .await;
+
+    let learn = tmp.path().join(".roko").join("learn");
+    let efficiency = std::fs::read_to_string(learn.join("efficiency.jsonl")).unwrap_or_default();
+    assert_eq!(
+        efficiency.lines().count(),
+        1,
+        "efficiency rows: {efficiency:?}"
+    );
+    let router = CascadeRouter::load_or_new(
+        &learn.join("cascade-router.json"),
+        vec!["offline".to_string()],
+    );
+    assert_eq!(router.total_observations(), 1);
+}
+
 /// bug-897879: a prompt whose image fails validation returns before its
 /// dispatch, and the early return settles its experiment receipt as
 /// abandoned instead of leaving it `Prepared`.

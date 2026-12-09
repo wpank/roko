@@ -9,13 +9,13 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-acp"]
 created = 2026-11-19
-updated = 2026-11-19
-last_verified = 2026-11-19
+updated = 2026-12-09
+last_verified = 2026-12-09
 source = "roko-recovery's TMPDIR probe of roko-acp's lib tests at c4f45d4eb (round v8, 2026-11-19)"
 discovered_from = "agent:roko-recovery (round v8, 2026-11-19)"
-anchors = ["crates/roko-acp/src/bridge_events/tests.rs::dispatch_failure_after_mark_settles_the_receipt_as_abandoned"]
+anchors = ["crates/roko-acp/src/bridge_events/tests.rs::dispatch_failure_after_mark_settles_the_receipt_as_abandoned", "crates/roko-acp/src/bridge_events/mod.rs::handle_session_prompt", "crates/roko-acp/src/bridge_events/cost.rs::emit_acp_efficiency_event"]
 lane = "rust-cold"
-links = { depends_on = [], blocks = [], related = ["bug-234204"], supersedes = [], duplicate_of = "" }
+links = { depends_on = [], blocks = [], related = ["bug-234204", "bug-6f70e8", "gap-5f3c21"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "d=$(mktemp -d) && TMPDIR=$d cargo test -p roko-acp --lib -- --exact bridge_events::tests::dispatch_failure_after_mark_settles_the_receipt_as_abandoned && [ -z \"$(ls -A \"$d\")\" ]"
@@ -56,3 +56,14 @@ right away sees them land after the directory is gone.
 ## Done when
 
 The test, run alone with an empty TMPDIR, leaves nothing there, and the `[[verify]]` passes.
+
+## Notes
+
+2026-12-09 (W2, refactor round): fixed in production. The two writes that outlived the prompt were the efficiency
+row (`emit_acp_efficiency_event`, a fire-and-forget blocking task) and the cascade router observation
+(`record_cascade_observation`, whose handle was dropped). The test's runtime waited for them at shutdown, after the
+test had dropped its temp dir, so they created it again or raced its removal. `handle_session_prompt` now awaits both
+(still on blocking threads), and its doc says what a caller can rely on: the episode, experiment receipt, efficiency
+row and router observation have landed when it returns. The model-backed work a prompt starts, the episode's
+distillation and an opt-in dream, stays detached: plan step 2, filed as gap-5f3c21. roko-serve and roko-cli have the
+same class of late write: bug-6f70e8.

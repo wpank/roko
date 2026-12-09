@@ -2,14 +2,16 @@
 id = "find-17a9b7"
 kind = "finding"
 title = "About 5,300 lines of roko-agent had no caller anywhere in the workspace (ollama/, composition, session, the harness registry and its Claude parser, four dispatcher caches and monitors, streaming.rs's unified parsers), hidden by the crate-wide dead_code allow"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-agent"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "105c1609f"
 source = "audit agent-providers PROV-06 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RB1 (providers)"
 anchors = ["crates/roko-agent/src/lib.rs", "crates/roko-agent/src/harness/mod.rs", "crates/roko-agent/src/dispatcher/mod.rs", "crates/roko-agent/src/streaming.rs"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["find-9e9448"], supersedes = 
 
 [[verify]]
 command = "test ! -e crates/roko-agent/src/ollama && test ! -e crates/roko-agent/src/composition.rs && test ! -e crates/roko-agent/src/session.rs && test ! -e crates/roko-agent/src/harness/registry.rs && test ! -e crates/roko-agent/src/harness/claude_parser.rs && test ! -e crates/roko-agent/src/dispatcher/result_cache.rs && ! grep -rqw 'UnifiedStreamEvent' crates/roko-agent/src && cargo test -p roko-agent --lib streaming::"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T19:44:37Z"
+commit = "105c1609f"
+by = "commit trailer"
+executor = "unknown"
+forced = false
+evidence = "105c1609f on work/refactor-providers. Deleted ollama/ (OllamaAgent, OllamaLlmBackend, format), composition.rs, session.rs, harness/registry.rs (HarnessRegistry), harness/claude_parser.rs (ClaudeStreamJsonParser), dispatcher/dedup_cache.rs, result_cache.rs, alert.rs and emit_metric.rs, and streaming.rs's UnifiedStreamEvent, StreamJsonParser, OpenAiSseParser and ClaudeCliParser, with their tests, module declarations, lib.rs re-exports and doc mentions (lib.rs header, harness/mod.rs, harness/events.rs, provider/mod.rs, crate README, v3 extensibility docs); 24 files, -5373 lines. cargo test -p roko-agent passes (lib 2251, every integration target, doctests); clippy -p roko-agent clean; a grep over crates, apps and benchmarks finds no use of a deleted item. The rest of PROV-06 (OpenAiAgent, metamorphosis, task_runner, spawn_persistent, the dead_code allow) is find-9e9448."
 +++
 
 ## Problem

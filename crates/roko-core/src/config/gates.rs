@@ -929,10 +929,6 @@ where
     deserialize_pipeline_band_with_defaults(deserializer, PipelineBandConfig::architectural())
 }
 
-fn default_pipeline_template() -> String {
-    "standard".to_string()
-}
-
 /// Whether dispatch sets turn caps and attempt timeouts from each tier's
 /// history (`[pipeline] learned_limits`, gap-5a6e01).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -952,11 +948,6 @@ pub enum LearnedLimitsMode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PipelineConfig {
-    /// Workflow template used by `roko run` when no per-task band is resolved.
-    /// Valid values: "standard", "express", "focused", "integrative", "full", "architectural".
-    /// Defaults to "standard".
-    #[serde(default = "default_pipeline_template")]
-    pub default_template: String,
     /// Turn caps and attempt timeouts from the p95 of each tier's passed
     /// attempts (`roko_learn::tier_limits`): `off`, `shadow` (log them next
     /// to the configured limits; the default) or `on` (use them). An
@@ -1013,7 +1004,6 @@ impl PipelineConfig {
 impl Default for PipelineConfig {
     fn default() -> Self {
         Self {
-            default_template: default_pipeline_template(),
             learned_limits: LearnedLimitsMode::default(),
             mechanical: PipelineBandConfig::mechanical(),
             focused: PipelineBandConfig::focused(),

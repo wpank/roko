@@ -79,3 +79,7 @@ this item's list and its test. That makes nine, which the test should cover:
 
 The dream keys `dream_on_completion` and `[learning.dreams] trigger_on_plan_complete` are inert too, but they are
 gap-01fb50's.
+
+2026-12-10 (refactor round, CORE-15, find-3f4a85): `learning.knowledge_wave_context`, `learning.file_intel_max_entries`
+and `learning.warning_max_entries` were removed from the schema (`REMOVED_CONFIG_KEYS`: an old roko.toml still loads,
+with a "was removed" warning), so they leave this item's list; the other knobs still stand.

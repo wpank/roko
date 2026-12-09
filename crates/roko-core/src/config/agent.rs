@@ -249,38 +249,6 @@ pub struct AgentThresholds {
     pub gate_pass_rate_floor: Option<f64>,
 }
 
-/// Per-role routing overrides under `[agent.roles.<role>]`.
-///
-/// These are **config-file** overrides, distinct from the CLI flags:
-///
-/// - `force_backend` here is a **role-scoped** config override. It is
-///   consulted by the cascade router dispatch path and matches against
-///   known provider families (e.g. `"claude"`, `"openai"`).
-/// - The CLI flags `--model` / `--force-model` / `--force-backend` are
-///   **operator overrides** that bypass everything, including these config
-///   overrides, via `DispatchContext.force_backend`.
-///
-/// Priority (highest to lowest):
-/// 1. CLI `--force-backend` / `--model` / `--force-model`
-/// 2. Config `routing_overrides.force_backend` (this field)
-/// 3. Task `model_hint`
-/// 4. Cascade router
-/// 5. Default model
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RoutingOverrides {
-    /// Force routing to a specific backend/provider family for this role.
-    ///
-    /// This is a **config-file** role override, not the same as the CLI
-    /// `--force-backend` flag. The value is matched against provider
-    /// families (e.g. `"claude"`, `"openai"`), not model slugs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub force_backend: Option<String>,
-    /// Force routing to the configured model tier when possible.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub force_tier: Option<String>,
-}
-
 // ---- CaMeL dual-LLM configuration (SAFE-07) ────────────────────────────
 
 /// Configuration for the Data LLM in the CaMeL dual-LLM architecture
@@ -433,9 +401,6 @@ pub struct RoleOverride {
     /// Per-role adaptive-threshold overrides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thresholds: Option<AgentThresholds>,
-    /// Per-role routing overrides.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub routing_overrides: Option<RoutingOverrides>,
     /// Turn budget override (USD).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_budget_usd: Option<f32>,
@@ -468,7 +433,6 @@ impl Default for RoleOverride {
             tools: None,
             budget: None,
             thresholds: None,
-            routing_overrides: None,
             turn_budget_usd: None,
             capability_requirements: None,
             default_effort: None,

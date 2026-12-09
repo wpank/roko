@@ -124,8 +124,7 @@ cost_output_per_m = 0.1
 # available_model_slugs_for_cascade().into_iter().next(), and that helper SORTS slugs
 # alphabetically -- so the "cheapest available model" was resolving to claude-sonnet-4-6.
 # claude-haiku-4-5 sorts before claude-sonnet-4-6, which redirects the quality-judge and
-# error-enrichment calls to a genuinely cheap model. Also makes conductor.auto_fix_model
-# resolvable, which it previously was not.
+# error-enrichment calls to a genuinely cheap model.
 [models.claude-haiku]
 provider = "claude_cli"
 slug = "claude-haiku-4-5"
@@ -349,9 +348,6 @@ rungs = [
 ]
 start = { mechanical = "cheap", focused = "cheap", integrative = "mid", architectural = "top" }
 
-[pipeline]
-default_template = "standard"
-
 [pipeline.mechanical]
 # Turn cap per task dispatch (Claude CLI --max-turns). A guard against runaway sessions, not a working limit: the built-in defaults (10/10/20/30) made the CLI exit with error_max_turns mid-task (dogfood 2026-09-28).
 max_turns = 40
@@ -407,7 +403,6 @@ max_parallel_plans = 1
 parallel_enabled = false
 express_mode = false
 max_auto_fix_attempts = 3
-auto_fix_model = "claude-haiku-4-5"
 silence_timeout_secs = 180
 compile_fail_threshold = 3
 task_stall_secs = 300
@@ -423,11 +418,8 @@ context_pressure_lookback = 3
 auto_playbook_refresh = true
 knowledge_file_intel = true
 knowledge_warnings = true
-knowledge_wave_context = true
 knowledge_error_patterns = true
 learning_min_occurrences = 2
-file_intel_max_entries = 15
-warning_max_entries = 5
 dream_on_completion = false
 use_lookahead_router = false
 lookahead_threshold = 0.7
@@ -574,17 +566,9 @@ interval_secs = 21600
 [resources]
 min_free_disk_mb = 2048
 warn_disk_mb = 5120
-max_plan_disk_mb = 0
-gc_on_plan_start = true
-gc_on_plan_end = true
-gc_on_failure = true
-target_cleanup_enabled = true
 target_max_age_days = 3
 log_rotation_max_mb = 100
-worktree_cleanup_on_complete = true
-worktree_cleanup_on_failure = true
 worktree_max_age_secs = 86400
-auto_cleanup_on_complete = true
 
 [dreams]
 auto_dream = true

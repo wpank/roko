@@ -1501,7 +1501,8 @@ const LEGACY_REMOVED_SECTIONS: &[(&str, &str)] = &[
 /// Config keys removed from the schema because nothing read them, each with
 /// the reason. Validation reports one as removed rather than unknown.
 /// Loading, and a strict parse ([`RokoConfig::from_toml`]), drop it with that
-/// warning, so an old roko.toml that still sets one keeps working.
+/// warning, so an old roko.toml that still sets one keeps working. A `*`
+/// segment matches any one key: a role name, a routing tier.
 const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
     (
         "prd",
@@ -1577,6 +1578,97 @@ const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
         "prompt.context_budgets",
         "prompt.context_budgets was removed because nothing read it",
     ),
+    (
+        "prompt.vcg_warmup_observations",
+        "prompt.vcg_warmup_observations was removed: the VCG auction it warmed up is retired (4218)",
+    ),
+    (
+        "agent.roles.*.routing_overrides",
+        "a role's routing_overrides was removed because no dispatch read it; \
+         set the role's model or backend instead",
+    ),
+    (
+        "routing.weights.knowledge_bias",
+        "routing.weights.knowledge_bias was removed because the router never read it",
+    ),
+    (
+        "routing.weights.provider_pass_rate_weight",
+        "routing.weights.provider_pass_rate_weight was removed because the router never read it",
+    ),
+    (
+        "routing.weights.*.knowledge_bias",
+        "a routing tier's knowledge_bias was removed because the router never read it",
+    ),
+    (
+        "routing.weights.*.provider_pass_rate_weight",
+        "a routing tier's provider_pass_rate_weight was removed because the router never read it",
+    ),
+    (
+        "pipeline.default_template",
+        "pipeline.default_template was removed: it chose a workflow template for the retired \
+         workflow engine (#276), and plans run on the Graph engine",
+    ),
+    (
+        "conductor.auto_fix_model",
+        "conductor.auto_fix_model was removed because nothing read it",
+    ),
+    (
+        "conductor.watchers.cost_overrun.warn_usd",
+        "conductor.watchers.cost_overrun.warn_usd was removed because the watcher never read it; \
+         critical_usd is its threshold",
+    ),
+    (
+        "conductor.watchers.ghost_turn.min_output_tokens",
+        "conductor.watchers.ghost_turn.min_output_tokens was removed because the watcher never read it",
+    ),
+    (
+        "learning.knowledge_wave_context",
+        "learning.knowledge_wave_context was removed because nothing read it",
+    ),
+    (
+        "learning.file_intel_max_entries",
+        "learning.file_intel_max_entries was removed because nothing read it",
+    ),
+    (
+        "learning.warning_max_entries",
+        "learning.warning_max_entries was removed because nothing read it",
+    ),
+    (
+        "resources.per_plan_disk_budget_mb",
+        "resources.per_plan_disk_budget_mb was removed because no plan run read it",
+    ),
+    (
+        "resources.max_plan_disk_mb",
+        "resources.max_plan_disk_mb was removed because no plan run read it",
+    ),
+    (
+        "resources.gc_on_plan_start",
+        "resources.gc_on_plan_start was removed because no plan run read it",
+    ),
+    (
+        "resources.gc_on_plan_end",
+        "resources.gc_on_plan_end was removed because no plan run read it",
+    ),
+    (
+        "resources.gc_on_failure",
+        "resources.gc_on_failure was removed because no plan run read it",
+    ),
+    (
+        "resources.target_cleanup_enabled",
+        "resources.target_cleanup_enabled was removed because no plan run read it",
+    ),
+    (
+        "resources.worktree_cleanup_on_complete",
+        "resources.worktree_cleanup_on_complete was removed because no plan run read it",
+    ),
+    (
+        "resources.worktree_cleanup_on_failure",
+        "resources.worktree_cleanup_on_failure was removed because no plan run read it",
+    ),
+    (
+        "resources.auto_cleanup_on_complete",
+        "resources.auto_cleanup_on_complete was removed because no plan run read it",
+    ),
 ];
 
 /// Why the dotted `key` was removed, when [`REMOVED_CONFIG_KEYS`] lists it
@@ -1586,39 +1678,77 @@ const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
 pub fn removed_config_key_reason(key: &str) -> Option<&'static str> {
     REMOVED_CONFIG_KEYS
         .iter()
-        .find(|(removed, _)| {
-            key.strip_prefix(*removed)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-        })
+        .find(|(removed, _)| removed_key_covers(removed, key))
         .map(|(_, reason)| *reason)
+}
+
+/// Whether the [`REMOVED_CONFIG_KEYS`] entry `removed` names the dotted
+/// `key` or a table that holds it. A `*` segment matches any one key.
+fn removed_key_covers(removed: &str, key: &str) -> bool {
+    let mut keys = key.split('.');
+    removed
+        .split('.')
+        .all(|want| keys.next().is_some_and(|key| want == "*" || want == key))
+}
+
+/// Whether the [`REMOVED_CONFIG_KEYS`] entry `removed` names exactly the
+/// dotted `key`. A `*` segment matches any one key.
+fn removed_key_matches(removed: &str, key: &str) -> bool {
+    removed.split('.').count() == key.split('.').count() && removed_key_covers(removed, key)
 }
 
 /// Remove the [`REMOVED_CONFIG_KEYS`] that `value` sets, with a diagnostic
 /// for each key removed.
 pub fn drop_removed_config_keys(value: &mut toml::Value) -> Vec<ConfigDiagnostic> {
     let mut removed = Vec::new();
-    for (key, message) in REMOVED_CONFIG_KEYS {
-        if remove_dotted_key(value, key) {
-            removed.push(ConfigDiagnostic {
-                key: (*key).to_string(),
-                message: (*message).to_string(),
-            });
-        }
+    for (pattern, message) in REMOVED_CONFIG_KEYS {
+        let segments: Vec<&str> = pattern.split('.').collect();
+        let mut keys = Vec::new();
+        remove_dotted_keys(value, &segments, &mut Vec::new(), &mut keys);
+        removed.extend(keys.into_iter().map(|key| ConfigDiagnostic {
+            key,
+            message: (*message).to_string(),
+        }));
     }
     removed
 }
 
-/// Remove the dotted `path` from `tree`, and return whether the tree had it.
-fn remove_dotted_key(tree: &mut toml::Value, path: &str) -> bool {
-    let mut parents: Vec<&str> = path.split('.').collect();
-    let Some(leaf) = parents.pop() else {
-        return false;
+/// Remove from `tree` every key that the dotted `segments` name, a `*`
+/// segment matching any one key on the way, and add each removed key's
+/// dotted path to `removed`. `prefix` is the path of `tree` itself.
+fn remove_dotted_keys(
+    tree: &mut toml::Value,
+    segments: &[&str],
+    prefix: &mut Vec<String>,
+    removed: &mut Vec<String>,
+) {
+    let Some(table) = tree.as_table_mut() else {
+        return;
     };
-    parents
-        .into_iter()
-        .try_fold(tree, |node, key| node.get_mut(key))
-        .and_then(toml::Value::as_table_mut)
-        .is_some_and(|table| table.remove(leaf).is_some())
+    match segments {
+        [] => {}
+        [leaf] => {
+            if *leaf != "*" && table.remove(*leaf).is_some() {
+                let mut key = prefix.clone();
+                key.push((*leaf).to_string());
+                removed.push(key.join("."));
+            }
+        }
+        [first, rest @ ..] => {
+            let children: Vec<String> = if *first == "*" {
+                table.keys().cloned().collect()
+            } else {
+                vec![(*first).to_string()]
+            };
+            for child in children {
+                if let Some(node) = table.get_mut(&child) {
+                    prefix.push(child);
+                    remove_dotted_keys(node, rest, prefix, removed);
+                    prefix.pop();
+                }
+            }
+        }
+    }
 }
 
 /// Validate every path in the input TOML against the `RokoConfig` schema.
@@ -1679,7 +1809,7 @@ pub fn schema_value_for_path(path: &str) -> Option<toml::Value> {
 /// dropped from every roko.toml. `every_optional_config_key_survives_a_load`
 /// covers the fields that have one.
 fn build_schema_tree() -> toml::Value {
-    use super::agent::{AgentBudget, AgentThresholds, RoleOverride, RoutingOverrides};
+    use super::agent::{AgentBudget, AgentThresholds, RoleOverride};
     use super::provider::{
         ModelProfile, ProviderBilling, ProviderConfig, ProviderLimits, ProviderNetworkPolicy,
         ProviderRouting,
@@ -1809,10 +1939,6 @@ fn build_schema_tree() -> toml::Value {
         thresholds: Some(AgentThresholds {
             gate_pass_rate_floor: Some(0.0),
         }),
-        routing_overrides: Some(RoutingOverrides {
-            force_backend: Some(String::new()),
-            force_tier: Some(String::new()),
-        }),
         turn_budget_usd: Some(0.0),
         capability_requirements: Some(Vec::new()),
         default_effort: Some(String::new()),
@@ -1904,11 +2030,7 @@ fn build_schema_tree() -> toml::Value {
     );
     // `weights` flattens its default `RewardWeights` and may override them
     // per tier.
-    let sentinel_weights = RewardWeights {
-        knowledge_bias: Some(0.0),
-        provider_pass_rate_weight: Some(0.0),
-        ..RewardWeights::default()
-    };
+    let sentinel_weights = RewardWeights::default();
     let weights = &mut config.routing.weights;
     weights.default = sentinel_weights;
     weights.mechanical = Some(sentinel_weights);
@@ -1981,7 +2103,6 @@ fn build_schema_tree() -> toml::Value {
     relay.workspace_name = Some(String::new());
     relay.public_url = Some(String::new());
     config.runner.max_concurrent_tasks = Some(0);
-    config.resources.per_plan_disk_budget_mb = Some(0);
     config.dreams.scheduled_cron = Some(String::new());
     // `role_token_budgets` maps roles to budgets (a dynamic map section).
     config
@@ -2133,7 +2254,7 @@ fn walk_config_paths(
         if let Some((_, message)) = LEGACY_REMOVED_SECTIONS
             .iter()
             .chain(REMOVED_CONFIG_KEYS)
-            .find(|(section, _)| *section == dotted)
+            .find(|(section, _)| removed_key_matches(section, &dotted))
         {
             diagnostics.push(ConfigDiagnostic {
                 key: dotted,
@@ -4822,6 +4943,108 @@ plan_timeout_secs = 99
         assert_eq!(removed_config_key_reason("executors.max"), None);
         let current = removed_config_key_reason("prompt.composition_strategy");
         assert_eq!(current, None);
+    }
+
+    /// CORE-15: a roko.toml that still sets keys nothing read loads, strict
+    /// parse included; each such key is dropped and reported as removed, the
+    /// ones under a role or a routing tier (a `*` segment) as well, and the
+    /// keys beside it that roko reads keep their values.
+    #[test]
+    fn unread_keys_removed_from_the_schema_still_load_and_are_reported() {
+        let text = r#"
+[agent.roles.implementer]
+routing_overrides = { force_backend = "claude", force_tier = "focused" }
+
+[routing.weights]
+knowledge_bias = 0.1
+provider_pass_rate_weight = 0.2
+
+[routing.weights.focused]
+knowledge_bias = 0.3
+
+[pipeline]
+default_template = "standard"
+
+[conductor]
+auto_fix_model = "claude-haiku-4-5"
+max_auto_fix_attempts = 2
+
+[conductor.watchers.cost_overrun]
+warn_usd = 1.0
+critical_usd = 4.0
+
+[conductor.watchers.ghost_turn]
+min_output_tokens = 1
+
+[learning]
+knowledge_wave_context = true
+file_intel_max_entries = 15
+warning_max_entries = 5
+
+[prompt]
+vcg_warmup_observations = 10
+
+[resources]
+min_free_disk_mb = 1024
+per_plan_disk_budget_mb = 100
+max_plan_disk_mb = 0
+gc_on_plan_start = true
+gc_on_plan_end = true
+gc_on_failure = true
+target_cleanup_enabled = true
+worktree_cleanup_on_complete = true
+worktree_cleanup_on_failure = false
+auto_cleanup_on_complete = true
+"#;
+        let config = RokoConfig::from_toml(text).expect("a config setting removed keys loads");
+        assert_eq!(config.resources.min_free_disk_mb, 1024);
+        assert_eq!(config.conductor.max_auto_fix_attempts, 2);
+        let critical = config.conductor.watchers.cost_overrun.as_ref();
+        assert_eq!(critical.map(|watcher| watcher.critical_usd), Some(4.0));
+
+        let value: toml::Value = text.parse().expect("parse");
+        let diagnostics = validate_known_config_paths(&value);
+        let removed: Vec<&str> = diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.message.contains("was removed"))
+            .map(|diagnostic| diagnostic.key.as_str())
+            .collect();
+        let mut expected = vec![
+            "agent.roles.implementer.routing_overrides",
+            "routing.weights.knowledge_bias",
+            "routing.weights.provider_pass_rate_weight",
+            "routing.weights.focused.knowledge_bias",
+            "pipeline.default_template",
+            "conductor.auto_fix_model",
+            "conductor.watchers.cost_overrun.warn_usd",
+            "conductor.watchers.ghost_turn.min_output_tokens",
+            "learning.knowledge_wave_context",
+            "learning.file_intel_max_entries",
+            "learning.warning_max_entries",
+            "prompt.vcg_warmup_observations",
+            "resources.per_plan_disk_budget_mb",
+            "resources.max_plan_disk_mb",
+            "resources.gc_on_plan_start",
+            "resources.gc_on_plan_end",
+            "resources.gc_on_failure",
+            "resources.target_cleanup_enabled",
+            "resources.worktree_cleanup_on_complete",
+            "resources.worktree_cleanup_on_failure",
+            "resources.auto_cleanup_on_complete",
+        ];
+        let mut removed_sorted = removed.clone();
+        removed_sorted.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(removed_sorted, expected, "all diagnostics: {diagnostics:?}");
+        assert!(
+            removed_config_key_reason("agent.roles.reviewer.routing_overrides.force_backend")
+                .is_some(),
+            "a key inside a removed table under any role is refused"
+        );
+        assert_eq!(
+            removed_config_key_reason("agent.roles.reviewer.model"),
+            None
+        );
     }
 
     /// gap-e9660f: agents can read roko.toml, so a grep of the project would

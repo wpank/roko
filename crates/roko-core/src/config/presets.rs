@@ -93,18 +93,14 @@ fn minimal() -> RokoConfig {
             parallel_enabled: false,
             express_mode: true,
             max_auto_fix_attempts: 1,
-            auto_fix_model: MODEL_FAST.into(),
             ..ConductorConfig::default()
         },
         learning: LearningConfig {
             auto_playbook_refresh: false,
             knowledge_file_intel: false,
             knowledge_warnings: false,
-            knowledge_wave_context: false,
             knowledge_error_patterns: false,
             learning_min_occurrences: 5,
-            file_intel_max_entries: 5,
-            warning_max_entries: 2,
             dream_on_completion: false,
             dreams: Default::default(),
             use_lookahead_router: false,
@@ -167,18 +163,14 @@ fn thorough() -> RokoConfig {
             parallel_enabled: true,
             express_mode: false,
             max_auto_fix_attempts: 5,
-            auto_fix_model: MODEL_FOCUSED.into(),
             ..ConductorConfig::default()
         },
         learning: LearningConfig {
             auto_playbook_refresh: true,
             knowledge_file_intel: true,
             knowledge_warnings: true,
-            knowledge_wave_context: true,
             knowledge_error_patterns: true,
             learning_min_occurrences: 1,
-            file_intel_max_entries: 30,
-            warning_max_entries: 10,
             dream_on_completion: false,
             dreams: Default::default(),
             use_lookahead_router: true,
@@ -279,7 +271,6 @@ mod tests {
         assert!(t.learning.auto_playbook_refresh);
         assert!(t.learning.knowledge_file_intel);
         assert!(t.learning.knowledge_warnings);
-        assert!(t.learning.knowledge_wave_context);
         assert!(t.learning.knowledge_error_patterns);
     }
 

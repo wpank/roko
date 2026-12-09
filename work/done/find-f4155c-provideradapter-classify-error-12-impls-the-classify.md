@@ -2,14 +2,16 @@
 id = "find-f4155c"
 kind = "finding"
 title = "ProviderAdapter::classify_error (12 impls), the classify_http_status and classify_cli_error behind them, and provider::RetryAction/should_retry had no production caller: health tracking and failover classify failure text, and the HTTP backends classify_http_failure"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-agent/provider"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "c9a448844"
 source = "audit agent-providers PROV-01 and PROV-16 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RB1 (providers)"
 anchors = ["crates/roko-agent/src/provider/mod.rs::ProviderAdapter", "crates/roko-agent/src/provider/error_classify.rs::classify_http_failure"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqw 'fn classify_error' crates/roko-agent/src && ! grep -rqw 'RetryAction' crates/roko-agent/src && ! grep -rqw 'RetryAfterSource' crates/roko-agent && ! grep -rqw 'classify_cli_error' crates/roko-agent && ! grep -rqw 'classify_http_status' crates/roko-agent && grep -qw 'fn an_http_failure_is_classified_by_its_status_family' crates/roko-agent/src/provider/error_classify.rs && cargo test -p roko-agent --lib provider::error_classify"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T19:27:36Z"
+commit = "c9a448844"
+by = "commit trailer"
+executor = "unknown"
+forced = false
+evidence = "c9a448844 on work/refactor-providers. Deleted ProviderAdapter::classify_error (trait method and its 12 impls), error_classify::classify_http_status and classify_cli_error with RetryAfterSource, extract_retry_after, parse_duration_str and classify_bad_request, and provider::RetryAction and should_retry, with the tests that only exercised them (adapter unit tests; tests/anthropic, cerebras, gemini and perplexity integration, provider_parity, retry_chain, fixture_loading). The long Retry-After case moved onto classify_http_failure, which gained an_http_failure_is_classified_by_its_status_family; error_classify's module doc names the live entry points; two v2-depth docs drop the method. cargo test -p roko-agent passes (lib 2386, every integration target, doctests); clippy -p roko-agent clean; the verify's greps find none of the deleted names."
 +++
 
 ## Problem

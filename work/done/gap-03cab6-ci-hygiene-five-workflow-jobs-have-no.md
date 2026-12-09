@@ -2,7 +2,7 @@
 id = "gap-03cab6"
 kind = "gap"
 title = "CI hygiene: five workflow jobs have no timeout-minutes (GitHub's default is six hours), the Release check keeps the 60-minute limit CI raised to 120 for the same work (bug-623001), release.yml claims to use cargo-dist, and the deploy and image workflows still say to set ALLOW_PUBLIC_DEPLOY once bug-7eef96 is fixed, which it is"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "release"
@@ -11,7 +11,7 @@ subsystem = ["ci"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
-last_verified_rev = "f042f6fac"
+last_verified_rev = "515c6b654"
 source = "refactor round 2026-12-09, worker NB1 (repo audit REPO-05, REPO-15, REPO-21)"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/repo.md#REPO-05"
 anchors = [".github/workflows/release.yml", ".github/workflows/docs-lint.yml", ".github/workflows/deploy-fly.yml", ".github/workflows/docker-publish.yml"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["bug-623001", "gap-8636f8", "
 
 [[verify]]
 command = "python3 -c \"import glob,sys,yaml; bad=[f+':'+j for f in sorted(glob.glob('.github/workflows/*.yml')) for j,d in (yaml.safe_load(open(f)).get('jobs') or {}).items() if 'uses' not in d and 'timeout-minutes' not in d]; print(bad); sys.exit(1 if bad else 0)\" && ! grep -q 'cargo-dist' .github/workflows/release.yml && ! grep -q 'To re-enable after the fix' .github/workflows/deploy-fly.yml .github/workflows/docker-publish.yml && awk '/^  check:/{f=1} f && /timeout-minutes:/{print; exit}' .github/workflows/release.yml | grep -q 'timeout-minutes: 120'"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:36:01Z"
+commit = "515c6b654"
+forced = false
+evidence = "515c6b654: timeout-minutes on the five jobs that had none (docs-lint 10, release build 120 and release 15, Fly deploy 60, image publishing 90); release.yml check 60 to 120 as CI (bug-623001); release.yml header no longer claims cargo-dist; deploy-fly.yml and docker-publish.yml say ALLOW_PUBLIC_DEPLOY stays unset because publishing needs Will go (gap-8636f8), bug-7eef96 being fixed; the gate itself is unchanged. All workflows parse; a script finds every job with a limit and each required check on one unfiltered pull-request job. The verify fails at f042f6fac and passes at 515c6b654."
 +++
 
 ## Problem

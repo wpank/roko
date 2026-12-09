@@ -235,8 +235,7 @@ pub(crate) async fn cmd_init(
         .await
         .with_context(|| format!("create {}", target.display()))?;
     let roko_dir = target.join(".roko");
-    tokio::fs::create_dir_all(&roko_dir)
-        .await
+    roko_core::roko_dir::create_dir_all(&roko_dir)
         .with_context(|| format!("create {}", roko_dir.display()))?;
 
     // Create versioned filesystem layout directories for subsystems that
@@ -256,8 +255,7 @@ pub(crate) async fn cmd_init(
         roko_dir.join("subscriptions"),
         roko_dir.join("templates"),
     ] {
-        tokio::fs::create_dir_all(extra)
-            .await
+        roko_core::roko_dir::create_dir_all(extra)
             .with_context(|| format!("create {}", extra.display()))?;
     }
 

@@ -4,6 +4,10 @@
 //! is hashed and the digest is used as the only variable path component. This
 //! keeps the writer and read-only HTTP surfaces in agreement without exposing
 //! identifiers in directory listings or permitting traversal.
+//!
+//! An index is opened without following a link, in directories that
+//! [`roko_core::roko_dir`] judges: the global log's directory (`.roko`) and
+//! the index directory beside it.
 
 use std::fmt::Write as _;
 use std::fs::File;
@@ -101,37 +105,9 @@ fn open_index_file(global_log: &Path, path: &Path, create: bool) -> io::Result<F
     let file_name = path
         .file_name()
         .ok_or_else(|| io::Error::other("run index has no filename"))?;
-    let root_fd = rustix::fs::open(
-        global_parent,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(io::Error::from)?;
-    validate_secure_directory(&root_fd, "global log directory")?;
-    if create {
-        match rustix::fs::mkdirat(
-            &root_fd,
-            directory_name,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR | rustix::fs::Mode::XUSR,
-        ) {
-            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-            Err(error) => return Err(io::Error::from(error)),
-        }
-    }
-    let index_fd = rustix::fs::openat(
-        &root_fd,
-        directory_name,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(io::Error::from)?;
-    validate_secure_directory(&index_fd, "run index directory")?;
+    let root_fd = roko_core::roko_dir::open_dir(global_parent)?;
+    let index_fd =
+        roko_core::roko_dir::open_dir_at(&root_fd, global_parent, directory_name, create)?;
     let flags = if create {
         rustix::fs::OFlags::WRONLY
             | rustix::fs::OFlags::CREATE
@@ -148,41 +124,8 @@ fn open_index_file(global_log: &Path, path: &Path, create: bool) -> io::Result<F
         rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
     )
     .map_err(io::Error::from)?;
-    validate_secure_regular_file(&fd, "run index")?;
+    roko_core::roko_dir::check_file(&fd, path)?;
     Ok(File::from(fd))
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn validate_secure_directory(fd: &std::os::fd::OwnedFd, label: &str) -> io::Result<()> {
-    let stat = rustix::fs::fstat(fd).map_err(io::Error::from)?;
-    if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Directory
-        || stat.st_uid as u32 != rustix::process::geteuid().as_raw()
-        || (stat.st_mode as u32) & 0o022 != 0
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("{label} must be user-owned and not group/world writable"),
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn validate_secure_regular_file(fd: &std::os::fd::OwnedFd, label: &str) -> io::Result<()> {
-    let stat = rustix::fs::fstat(fd).map_err(io::Error::from)?;
-    if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile
-        || stat.st_uid as u32 != rustix::process::geteuid().as_raw()
-        || stat.st_nlink != 1
-        || (stat.st_mode as u32) & 0o022 != 0
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "{label} must be a single-link, user-owned regular file without group/world write access"
-            ),
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -263,5 +206,82 @@ mod tests {
         symlink(&outside_file, &path).unwrap();
         assert!(open_run_index_append(&global, "run-1").is_err());
         assert_eq!(std::fs::read(&outside_file).unwrap(), b"keep");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// bug-02f151: under umask 002 `create_dir_all` makes `.roko` and an
+    /// index directory 0775. The writer makes both private and appends;
+    /// it does not refuse roko's own directory.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn append_tightens_a_shared_roko_dir() {
+        use std::io::Write as _;
+        let workspace = tempfile::tempdir().unwrap();
+        let roko = workspace.path().join(".roko");
+        std::fs::create_dir_all(roko.join("events-by-run")).unwrap();
+        set_mode(&roko, 0o775);
+        set_mode(&roko.join("events-by-run"), 0o775);
+        let global = roko.join("events.jsonl");
+
+        let (path, mut file) = open_run_index_append(&global, "run-1").expect("append");
+        file.write_all(b"{}\n").unwrap();
+
+        assert_eq!(mode_of(&roko), 0o700);
+        assert_eq!(mode_of(&roko.join("events-by-run")), 0o700);
+        assert_eq!(std::fs::read(path).unwrap(), b"{}\n");
+    }
+
+    /// bug-02f151: serve's reader makes a shared `.roko` private too, so a
+    /// run indexed before it was tightened is still found.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn reader_tightens_a_shared_roko_dir() {
+        use std::io::Read as _;
+        let workspace = tempfile::tempdir().unwrap();
+        let roko = workspace.path().join(".roko");
+        let global = roko.join("events.jsonl");
+        std::fs::create_dir(&roko).unwrap();
+        let (path, mut file) = open_run_index_append(&global, "run-1").expect("append");
+        std::io::Write::write_all(&mut file, b"{}\n").unwrap();
+        set_mode(&roko, 0o775);
+        set_mode(path.parent().unwrap(), 0o777);
+
+        let mut text = String::new();
+        open_existing_run_index(&path)
+            .expect("the index")
+            .read_to_string(&mut text)
+            .unwrap();
+
+        assert_eq!(text, "{}\n");
+        assert_eq!(mode_of(&roko), 0o700);
+        assert_eq!(mode_of(path.parent().unwrap()), 0o700);
+    }
+
+    /// roko changes the mode of its own directory only: a shared directory
+    /// that is not `.roko` is refused, and left as it was.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn append_refuses_a_shared_directory_outside_roko() {
+        let workspace = tempfile::tempdir().unwrap();
+        let logs = workspace.path().join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        set_mode(&logs, 0o775);
+
+        let error = open_run_index_append(&logs.join("events.jsonl"), "run-1")
+            .expect_err("a shared directory outside .roko");
+
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(mode_of(&logs), 0o775);
     }
 }

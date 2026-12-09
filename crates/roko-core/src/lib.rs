@@ -230,6 +230,9 @@ pub mod recipe;
 pub mod recipe_store;
 /// Shared retention policy type for all data-management subsystems.
 pub mod retention;
+/// The security of roko's workspace directory, `.roko`: created private,
+/// tightened when others can write it, judged for the secure opens.
+pub mod roko_dir;
 /// ULID-based plan-scoped run identifier.
 pub mod run_id;
 pub use core_event::{CoreEvent, core_event_to_dashboard_events};

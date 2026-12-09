@@ -474,13 +474,17 @@ mod tests {
         let gone = exited_pid();
         write_open_run(dir.path(), "r-gone", gone, "2026-10-15T14:58:36.254Z");
         write_open_run(dir.path(), "r-live", std::process::id(), &rfc3339(now_ms()));
-        let index = roko_fs::run_index::run_index_path(&layout.events_jsonl_path(), "r-gone")
-            .expect("index path");
-        std::fs::create_dir_all(index.parent().unwrap()).expect("index dir");
-        // The writer was killed in the middle of a row.
+        // The writer was killed in the middle of a row. The index is written
+        // as roko's writer writes one: owner-only, whatever the umask.
         let started = json!({"type": "task_started", "run_id": "r-gone", "ts_millis": 1});
-        std::fs::write(&index, format!("{started}\n{{\"type\":\"agent_out"))
-            .expect("write the index");
+        let (index, mut file) =
+            roko_fs::run_index::open_run_index_append(&layout.events_jsonl_path(), "r-gone")
+                .expect("the run's index");
+        std::io::Write::write_all(
+            &mut file,
+            format!("{started}\n{{\"type\":\"agent_out").as_bytes(),
+        )
+        .expect("write the index");
 
         assert_eq!(settle_open_runs(dir.path()), ["r-gone"]);
         let ended = settle(dir.path(), "r-gone").expect("ended interrupted");

@@ -629,7 +629,7 @@ fn tui_log_path(workdir: &Path) -> PathBuf {
 
 fn tui_log_dispatch(workdir: &Path) -> Result<tracing::Dispatch> {
     let roko_dir = workdir.join(".roko");
-    std::fs::create_dir_all(&roko_dir)
+    roko_core::roko_dir::create_dir_all(&roko_dir)
         .with_context(|| format!("create TUI log directory {}", roko_dir.display()))?;
 
     let log_path = tui_log_path(workdir);

@@ -22,6 +22,12 @@
 //! The append functions are the shared boundary for roko's JSONL records, so
 //! they redact the process's known secrets from each record's strings
 //! ([`roko_core::obs::scrub_secrets_in_jsonl`]) before writing it.
+//!
+//! # Directories
+//!
+//! A log's missing directories are made by
+//! [`roko_core::roko_dir::create_dir_all`], so the first record of
+//! `.roko/events.jsonl` creates `.roko` private, whatever the umask.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -75,7 +81,7 @@ pub fn append_jsonl_line_sync(
     let line = scrub_record(line);
     let line = line.as_ref();
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        roko_core::roko_dir::create_dir_all(parent)?;
     }
 
     let _lock = lock_jsonl(path)?;
@@ -110,7 +116,7 @@ pub fn append_jsonl_line_relaxed_sync(
     let line = scrub_record(line);
     let line = line.as_ref();
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        roko_core::roko_dir::create_dir_all(parent)?;
     }
 
     let _lock = lock_jsonl(path)?;
@@ -183,7 +189,7 @@ pub fn compact_jsonl_to_latest_sync(path: &Path, max_lines: usize) -> std::io::R
 /// archive-aware read.
 pub fn replace_jsonl_generations_sync(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        roko_core::roko_dir::create_dir_all(parent)?;
     }
     let _lock = lock_jsonl(path)?;
     let tmp = path.with_extension("jsonl.compacting");
@@ -210,7 +216,7 @@ pub fn replace_jsonl_generations_sync(path: &Path, contents: &[u8]) -> std::io::
 
 fn rotate_if_needed_sync(path: &Path, max_mb: u64) -> std::io::Result<Option<RotationResult>> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        roko_core::roko_dir::create_dir_all(parent)?;
     }
     let _lock = lock_jsonl(path)?;
     rotate_if_needed_unlocked(path, max_mb)
@@ -619,6 +625,23 @@ mod tests {
         assert_eq!(results.len(), 2, "should rotate episodes and efficiency");
         assert!(episodes.exists(), "fresh episodes.jsonl should exist");
         assert!(efficiency.exists(), "fresh efficiency.jsonl should exist");
+    }
+
+    /// bug-02f151: the first append to `.roko/events.jsonl` creates `.roko`
+    /// private whatever the umask, so the per-run index beside it can open.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn append_creates_roko_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = TempDir::new().expect("tempdir");
+        let roko = tmp.path().join(".roko");
+        let live = roko.join("events.jsonl");
+
+        append_jsonl_line_sync(&live, br#"{"type":"run_started"}"#, 100).unwrap();
+
+        let mode = std::fs::metadata(&roko).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o700);
+        crate::run_index::open_run_index_append(&live, "run-1").expect("the run's index opens");
     }
 
     #[tokio::test]

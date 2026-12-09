@@ -28,7 +28,8 @@ pub(crate) async fn cmd_dev(cli: &Cli, no_frontend: bool) -> Result<i32> {
 
     // Ensure .roko/ exists.
     let roko_dir = wd.join(".roko");
-    std::fs::create_dir_all(&roko_dir).with_context(|| format!("create {}", roko_dir.display()))?;
+    roko_core::roko_dir::create_dir_all(&roko_dir)
+        .with_context(|| format!("create {}", roko_dir.display()))?;
 
     // 1. Check existing PID file and handle stale processes.
     handle_existing_pid_file(&wd)?;

@@ -607,7 +607,7 @@ impl StagingSet {
         if parent.exists() {
             reject_symlink(parent, "run index directory")?;
         } else {
-            std::fs::create_dir_all(parent)
+            roko_core::roko_dir::create_dir_all(parent)
                 .with_context(|| format!("create run index directory {}", parent.display()))?;
         }
         ensure_directory_inside(parent, &self.roko_dir)?;
@@ -750,7 +750,7 @@ impl RepairLocks {
             if runtime.exists() {
                 reject_symlink(&runtime, "runtime lock directory")?;
             } else {
-                std::fs::create_dir_all(&runtime)?;
+                roko_core::roko_dir::create_dir_all(&runtime)?;
             }
             ensure_directory_inside(&runtime, roko_dir)?;
         }

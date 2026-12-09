@@ -2,7 +2,7 @@
 id = "gap-9ef2f1"
 kind = "gap"
 title = "CI hygiene: the Portal browser check is still continue-on-error after 12 green runs on ubuntu-24.04, and deny.toml keeps four advisory ignores that cargo-deny 0.22 never matches, since it reports unmaintained advisories only for direct dependencies"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "release"
@@ -11,6 +11,7 @@ subsystem = ["ci"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "5fc77f7b6"
 source = "refactor round 2026-12-09, worker W3 (the lead's task)"
 discovered_from = "agent:W3 (refactor round 2026-12-09)"
 anchors = [".github/workflows/ci.yml", "deny.toml"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["bug-044a2d", "bug-37a893", "
 
 [[verify]]
 command = "J=\"$(awk '/^  portal-browser:/{f=1;next} /^  [a-z][a-z-]*:$/{f=0} f' .github/workflows/ci.yml)\" && test -n \"$J\" && ! printf '%s\\n' \"$J\" | grep -q 'continue-on-error' && ! grep -Eq 'RUSTSEC-2024-0436|RUSTSEC-2024-0449|RUSTSEC-2026-0173|RUSTSEC-2026-0441' deny.toml && grep -Eq '^unmaintained = \"workspace\"' deny.toml && cargo deny check"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T15:14:22Z"
+commit = "5fc77f7b6"
+by = "W3 (refactor round 2026-12-09)"
+executor = "claude-agent"
+via = "manual"
+model = "claude-opus-5-5"
+forced = false
+evidence = "5fc77f7b6: ci.yml's portal-browser job has no continue-on-error, after 12 of 12 green runs on ubuntu-24.04 since ed5325f43 (runs 44518589917 to 48122282751, 2026-11-19 to 2026-12-08). deny.toml sets unmaintained = workspace (cargo-deny 0.22's default) and drops the ignores RUSTSEC-2024-0436, RUSTSEC-2024-0449, RUSTSEC-2026-0173 and RUSTSEC-2026-0441. cargo deny --locked check passes with cargo-deny 0.20.2 and with 0.22.3 (CI's version), with no advisory-not-detected warning; 0.22.3 on the old deny.toml reproduces the four warnings of CI run 48122282711. The verify's static part fails at e440a3d02 and passes at 5fc77f7b6."
 +++
 
 ## Problem

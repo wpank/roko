@@ -2,14 +2,16 @@
 id = "bug-47539e"
 kind = "bug"
 title = "A release cargo build of roko-serve ran npm install and npm run build in demo/demo-app from its build script, fetching packages and possibly rewriting package-lock.json"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
 subsystem = ["roko-serve/build"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "072a1399e"
 source = "refactor round 2026-12-09, audit finding PORT-15 (tmp/refactor-2026-12-09/audit/portal.md)"
 discovered_from = "agent:audit-portal (refactor round 2026-12-09)"
 anchors = ["crates/roko-serve/build.rs::main", "crates/roko-serve/src/embedded.rs::EmbeddedDemoAssets"]
@@ -17,6 +19,16 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -q 'Command::new' crates/roko-serve/build.rs && ! grep -rq 'SKIP_FRONTEND_BUILD\\|ROKO_BUILD_FRONTEND\\|roko_frontend_fallback' crates/ dev.sh .github/workflows --include='*.rs' --include='*.sh' --include='*.yml' && cargo build -p roko-serve"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T19:49:56Z"
+commit = "072a1399e"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "072a1399e on work/refactor-serve. crates/roko-serve/build.rs runs no command: a missing demo dist embeds the fallback page (release warning; fails under ROKO_REQUIRE_EMBEDDED_UI), as a missing portal export does; the npm branch, ROKO_BUILD_FRONTEND and SKIP_FRONTEND_BUILD are gone (env registry, FAST gate env, dev.sh, ci.yml); roko_frontend_fallback is roko_demo_fallback; build.rs watches dist/index.html; the serve README documents both UI builds. Clippy (CI form) clean on roko-core, roko-serve, roko-cli; roko-core env_registry 29, roko-serve lib 1094, roko-cli gate_dispatch 51 pass; ci.yml parses."
 +++
 
 ## Problem

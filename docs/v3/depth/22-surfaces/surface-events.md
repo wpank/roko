@@ -193,9 +193,9 @@ Key variants relevant to surface rendering:
 | `CFactorTrendUpdated` | Minimap, Autonomy |
 | `ProjectionUpdated` | Routed to surfaces based on projection ID matching |
 
-The `projection_accepts_event()` function in `projection_contract.rs` implements
-the event-to-surface routing logic, ensuring each SSE stream only receives events
-relevant to its surface.
+Serve implemented this routing in `projection_accepts_event()` for its per-surface
+SSE streams; those streams had no client and were removed on 2026-12-09 (refactor
+round, SERVE-11), so no code routes events to surfaces today.
 
 ---
 

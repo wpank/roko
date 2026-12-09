@@ -1087,8 +1087,8 @@ Rate limits are enforced per API key using a token bucket algorithm.
 ### Real-time streaming
 
 ```
-GET    /projections/:name             # Query projection state
-GET    /projections/:name/stream      # SSE stream
+GET    /api/statehub/snapshot         # Current dashboard state
+GET    /api/events                    # SSE stream of dashboard events
 WS     /ws/*                          # Bidirectional WebSocket
 ```
 

@@ -2,6 +2,11 @@
 
 > Parent: [22-SURFACES](../../22-SURFACES.md) SS1, SS3
 
+> **Not served.** The surface projection types, the envelope and the catalog this file describes were
+> deleted from roko-serve on 2026-12-09 (refactor round, SERVE-11) with the routes that served them: no client
+> read them. What the status and learning routes still share is in `crates/roko-serve/src/runtime_projection.rs`.
+> This file is kept as the record of the design.
+
 This file documents the typed projection contract layer that backs all five named
 surfaces: the concrete Rust types, how they are constructed from live StateHub and
 durable feedback state, and the `ProjectionEnvelope<T>` metadata wrapper.

@@ -802,7 +802,7 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 | Agent groups (E28 8/8) | **Complete** | Membership, permissions, coordination, knowledge flows, privacy filtering |
 | Triggers (E31 8/8) | **Complete** | 7 sources, IANA/DST cron, EVM ABI/finality/reorg, CA-verified mTLS |
 | Tools/plugins (E32 8/8) | **Partial** | Signed deps, strict admission, verified relay/install. Corrected 2026-09-29: WASM hooks are validated at install but never run; their runtime was removed with Runner-v2 (19-TOOLS-PLUGINS) |
-| Named surfaces (E37 9/9) | **Complete** | Workbench/Inbox/Canvas/Minimap/Autonomy projections, StateHub routes |
+| Named surfaces (E37 9/9) | **Removed from serve** | The Workbench/Inbox/Canvas/Minimap/Autonomy projections and their routes had no client and were deleted on 2026-12-09 (SERVE-11); the core types and the TUI mapping remain |
 | Marketplace contracts (E38 9/9) | **Complete (contract/stub)** | Artifact/package/publish/economics tested; durable storage remains |
 | Payments (E36 8/8) | **Complete** | x402 batching, MPP sessions, reputation pricing, cost persistence |
 | Config evolution (E42 8/8) | **Complete** | Priority/provenance, 7 invariants, migrations, profiles, transactional reload |

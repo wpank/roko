@@ -309,23 +309,12 @@ data: {"type":"task_started","plan_id":"...","task_id":"..."}
 Each `data:` frame is a JSON-serialized `DashboardEvent`. Keep-alive pings are
 sent periodically. On reconnect, send `Last-Event-ID` to replay missed events.
 
-**`GET /api/workflow/events`** -- `RuntimeEvent`-typed SSE stream.
-
-```
-event: <kind>
-data: {"kind":"...","...event fields..."}
-```
-
 **`GET /api/bench/events`** -- Bench-only event SSE stream.
 
 **`GET /api/bench/runs/{id}/events`** -- Run-specific bench SSE stream.
 
 **`GET /api/runs/{run_id}/events/stream`** -- Run-filtered SSE with bounded
 durable replay and live frames.
-
-**`GET /api/projections/{name}/stream`** -- Projection delta SSE stream.
-
-**`GET /api/projections/telemetry/stream`** -- Telemetry projection SSE.
 
 ```bash
 # Example: watch events from curl
@@ -787,20 +776,10 @@ Declarative trigger bindings with seven source types.
 
 ### 8.18 Surfaces and Projections (Named Surfaces, E37)
 
-Five typed StateHub-backed projection routes.
-
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/api/projections/catalog` | Projection IDs, versions, invalidation policies |
-| GET | `/api/projections/telemetry` | Telemetry projection |
-| GET | `/api/projections/telemetry/stream` | Telemetry SSE stream |
-| GET | `/api/projections/workbench` | Typed Workbench projection |
-| GET | `/api/projections/inbox` | Typed unresolved-Inbox projection |
-| GET | `/api/projections/canvas` | Typed Canvas live-overlay projection |
-| GET | `/api/projections/minimap` | Typed Minimap projection |
-| GET | `/api/projections/autonomy` | Typed Autonomy projection |
-| GET | `/api/projections/{name}` | Get named projection |
-| GET | `/api/projections/{name}/stream` | Stream projection deltas over SSE |
+Serve has no surface or named-projection routes: the five typed surface projections (Workbench, Inbox,
+Canvas, Minimap, Autonomy), `/api/projections/*`, the per-Lens `/api/statehub/{projection_id}` reads and the
+`/api/statehub/lens-runtimes/*` controls had no client and were removed (refactor round 2026-12-09, SERVE-11).
+The StateHub reads a client uses are in 8.19.
 
 ### 8.19 Telemetry (StateHub and Lens)
 
@@ -808,12 +787,6 @@ Five typed StateHub-backed projection routes.
 |--------|------|-------------|
 | GET | `/api/statehub/snapshot` | Current StateHub projection snapshot |
 | GET | `/api/statehub/events` | Bounded replay from ring buffer (`?after_seq=&limit=&run_id=&type=`) |
-| GET | `/api/statehub/{projection_id}` | Versioned current Lens projection |
-| GET | `/api/statehub/{projection_id}/history` | Bounded restart-durable retained versions |
-| GET | `/api/statehub/lens-runtimes` | Lens runtime status |
-| GET | `/api/statehub/lens-runtimes/{id}` | Specific lens runtime |
-| POST | `/api/statehub/lens-runtimes/{id}/{lens}/reset` | Reset a lens runtime |
-| POST | `/api/statehub/lens-runtimes/{id}/{lens}/enable` | Enable a lens runtime |
 
 ### 8.20 Inference Gateway
 
@@ -1032,12 +1005,6 @@ State machine: `open -> assigned/in_progress -> submitted -> completed/failed`.
 | DELETE | `/api/subscriptions/{id}` | Delete subscription |
 | POST | `/api/subscriptions/{id}/enable` | Enable subscription |
 | POST | `/api/subscriptions/{id}/disable` | Disable subscription |
-| GET | `/api/workflows` | List workflows |
-| POST | `/api/workflows` | Create workflow |
-| GET | `/api/workflows/{id}` | Get workflow |
-| PUT | `/api/workflows/{id}` | Update workflow |
-| DELETE | `/api/workflows/{id}` | Delete workflow |
-| POST | `/api/workflows/{id}/trigger` | Trigger workflow |
 
 ### 8.35 Team
 

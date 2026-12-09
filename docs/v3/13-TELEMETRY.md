@@ -35,7 +35,7 @@ Agent publication into the E33 observation ingress remains separate product inte
 | StateHub (materialized snapshot + ring) | `crates/roko-runtime/src/state_hub.rs` |
 | DashboardSnapshot + DashboardEvent | `crates/roko-core/src/dashboard_snapshot.rs` |
 | Serve periodic observer (30s loop) | `crates/roko-serve/src/telemetry_observer.rs` |
-| Projection HTTP routes | `crates/roko-serve/src/routes/projections.rs` |
+| StateHub snapshot route | `crates/roko-serve/src/routes/status/health.rs` (`GET /api/statehub/snapshot`) |
 | SSE event stream | `crates/roko-serve/src/routes/sse.rs` |
 
 ---
@@ -72,7 +72,7 @@ flowchart LR
     AGG --> SH["StateHub<br/>(7 projections)"]
     SH --> SSE["SSE / WS"]
     SH --> TUI["TUI<br/>(F1-F10 tabs)"]
-    SH --> REST["REST<br/>(/api/projections)"]
+    SH --> REST["REST<br/>(/api/statehub/snapshot)"]
     SH --> RING["Ring Buffer<br/>(1,024 events)"]
 
     style E fill:#2d333b,stroke:#539bf5,color:#adbac7
@@ -1114,29 +1114,14 @@ Connection: keep-alive
 
 ### 12.2 Projection Routes
 
-```
-GET  /api/projections/catalog                 -- list all projection IDs
-GET  /api/projections/telemetry               -- read current telemetry projection
-GET  /api/projections/telemetry/stream        -- SSE stream of telemetry updates
-GET  /api/projections/workbench               -- Workbench surface projection
-GET  /api/projections/inbox                   -- Inbox surface projection
-GET  /api/projections/canvas                  -- Canvas surface projection
-GET  /api/projections/minimap                 -- Minimap surface projection
-GET  /api/projections/autonomy                -- Autonomy surface projection
-GET  /api/projections/{name}                  -- read any projection by name
-GET  /api/projections/{name}/stream           -- SSE stream of a named projection
-GET  /api/projections/{name}/history          -- bounded history with time/version filters
-```
+None. The projections are read in-process (the TUI, below) and through `GET /api/statehub/snapshot`; the
+named-projection routes (`/api/projections/*`, `/api/statehub/{projection_id}`) had no client and were removed
+(refactor round 2026-12-09, SERVE-11).
 
 ### 12.3 Lens Runtime Control Routes
 
-```
-GET  /api/statehub/lens-runtimes              -- list all Lens runtime statuses
-GET  /api/statehub/lens-runtimes/{runtime_id} -- single Lens runtime status
-POST /api/statehub/lens-runtimes/{runtime_id}/reset   -- reset breaker to Sampled
-POST /api/statehub/lens-runtimes/{runtime_id}/enable  -- permit invocations
-POST /api/statehub/lens-runtimes/{runtime_id}/disable -- block all invocations
-```
+None over HTTP: the `/api/statehub/lens-runtimes/*` status and breaker controls had no client and were removed
+with the projection routes. The StateHub keeps the Lens runtimes and their breakers.
 
 ### 12.4 WebSocket
 

@@ -1,6 +1,6 @@
 {
-  "total_registrations": 488,
-  "canonical_registrations": 427,
+  "total_registrations": 463,
+  "canonical_registrations": 402,
   "alias_count": 61,
   "conflict_count": 0,
   "unparsed_count": 0,
@@ -2127,15 +2127,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/mod.rs",
-      "line": 418,
-      "router_fn": "build_router",
-      "path": "/workflow/events",
-      "method": "GET",
-      "handler": "workflow_sse_handler"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/mod.rs",
-      "line": 530,
+      "line": 520,
       "router_fn": "build_router",
       "path": "/health",
       "method": "GET",
@@ -2143,7 +2135,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/mod.rs",
-      "line": 534,
+      "line": 524,
       "router_fn": "build_router",
       "path": "/ready",
       "method": "GET",
@@ -2151,7 +2143,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/mod.rs",
-      "line": 538,
+      "line": 528,
       "router_fn": "build_router",
       "path": "/metrics",
       "method": "GET",
@@ -2380,142 +2372,6 @@
       "path": "/platforms/{id}",
       "method": "GET",
       "handler": "get_platform"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 28,
-      "router_fn": "routes",
-      "path": "/projections/catalog",
-      "method": "GET",
-      "handler": "projections_catalog"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 29,
-      "router_fn": "routes",
-      "path": "/projections/telemetry",
-      "method": "GET",
-      "handler": "get_telemetry"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 30,
-      "router_fn": "routes",
-      "path": "/projections/telemetry/stream",
-      "method": "GET",
-      "handler": "stream_telemetry"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 31,
-      "router_fn": "routes",
-      "path": "/projections/workbench",
-      "method": "GET",
-      "handler": "get_workbench_surface"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 32,
-      "router_fn": "routes",
-      "path": "/projections/inbox",
-      "method": "GET",
-      "handler": "get_inbox_surface"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 33,
-      "router_fn": "routes",
-      "path": "/projections/canvas",
-      "method": "GET",
-      "handler": "get_canvas_surface"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 34,
-      "router_fn": "routes",
-      "path": "/projections/minimap",
-      "method": "GET",
-      "handler": "get_minimap_surface"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 35,
-      "router_fn": "routes",
-      "path": "/projections/autonomy",
-      "method": "GET",
-      "handler": "get_autonomy_surface"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 36,
-      "router_fn": "routes",
-      "path": "/projections/{name}",
-      "method": "GET",
-      "handler": "get_projection"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 37,
-      "router_fn": "routes",
-      "path": "/projections/{name}/stream",
-      "method": "GET",
-      "handler": "stream_projection"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 38,
-      "router_fn": "routes",
-      "path": "/statehub/lens-runtimes",
-      "method": "GET",
-      "handler": "get_lens_runtimes"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 39,
-      "router_fn": "routes",
-      "path": "/statehub/lens-runtimes/{runtime_id}",
-      "method": "GET",
-      "handler": "get_lens_runtime"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 43,
-      "router_fn": "routes",
-      "path": "/statehub/lens-runtimes/{runtime_id}/{lens}/reset",
-      "method": "POST",
-      "handler": "reset_lens_runtime"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 47,
-      "router_fn": "routes",
-      "path": "/statehub/lens-runtimes/{runtime_id}/{lens}/enable",
-      "method": "POST",
-      "handler": "enable_lens_runtime"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 51,
-      "router_fn": "routes",
-      "path": "/statehub/lens-runtimes/{runtime_id}/{lens}/disable",
-      "method": "POST",
-      "handler": "disable_lens_runtime"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 55,
-      "router_fn": "routes",
-      "path": "/statehub/{projection_id}",
-      "method": "GET",
-      "handler": "get_statehub_projection"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 56,
-      "router_fn": "routes",
-      "path": "/statehub/{projection_id}/history",
-      "method": "GET",
-      "handler": "get_statehub_projection_history"
     },
     {
       "source_file": "crates/roko-serve/src/routes/providers.rs",
@@ -3716,62 +3572,6 @@
       "path": "/webhooks/generic",
       "method": "POST",
       "handler": "generic_webhook"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/workflows.rs",
-      "line": 35,
-      "router_fn": "routes",
-      "path": "/workflows",
-      "method": "GET",
-      "handler": "list_workflows"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/workflows.rs",
-      "line": 36,
-      "router_fn": "routes",
-      "path": "/workflows/latest",
-      "method": "GET",
-      "handler": "get_latest_workflow"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/workflows.rs",
-      "line": 37,
-      "router_fn": "routes",
-      "path": "/workflows/latest/stream",
-      "method": "GET",
-      "handler": "stream_latest_workflow"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/workflows.rs",
-      "line": 38,
-      "router_fn": "routes",
-      "path": "/workflows/{id}",
-      "method": "GET",
-      "handler": "get_workflow"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/workflows.rs",
-      "line": 39,
-      "router_fn": "routes",
-      "path": "/workflows/{id}/tasks",
-      "method": "GET",
-      "handler": "get_workflow_tasks"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/workflows.rs",
-      "line": 40,
-      "router_fn": "routes",
-      "path": "/workflows/{id}/stream",
-      "method": "GET",
-      "handler": "stream_workflow"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/workflows.rs",
-      "line": 41,
-      "router_fn": "routes",
-      "path": "/workflow/ws",
-      "method": "GET",
-      "handler": "workflow_ws_upgrade"
     },
     {
       "source_file": "crates/roko-serve/src/routes/workspaces.rs",

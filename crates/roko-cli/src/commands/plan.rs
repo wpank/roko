@@ -520,9 +520,6 @@ Examples:
         #[arg(long)]
         workdir: Option<PathBuf>,
     },
-    /// Shorthand: `roko plan "add cursor support"` routes to plan generate.
-    #[command(external_subcommand)]
-    Shorthand(Vec<String>),
 }
 
 #[derive(Debug, Subcommand)]
@@ -1892,23 +1889,6 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
                 );
             }
             Ok(EXIT_SUCCESS)
-        }
-
-        PlanCmd::Shorthand(words) => {
-            // `roko plan "add cursor support"` → delegate to plan generate
-            Box::pin(cmd_plan(
-                cli,
-                PlanCmd::Generate {
-                    source: words,
-                    from_file: None,
-                    context: vec![],
-                    from_notes: false,
-                    tag: None,
-                    from_backlog: None,
-                    max_usd: None,
-                },
-            ))
-            .await
         }
     }
 }

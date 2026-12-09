@@ -1089,6 +1089,28 @@ fn cli_parses_plan_list() {
     ));
 }
 
+/// A word under `roko plan` that names no subcommand is a usage error, with
+/// clap's suggestion, never a plan generation: that calls the planner model
+/// and writes `plans/<slug>/`.
+#[test]
+fn plan_rejects_an_unknown_subcommand_instead_of_generating_a_plan() {
+    use clap::error::ErrorKind;
+
+    for args in [
+        &["roko", "plan", "lsit"][..],
+        &["roko", "plan", "stauts", "plans/x"],
+        &["roko", "--json", "plan", "lsit"],
+        &["roko", "plan", "add cursor support"],
+    ] {
+        let error = try_parse_cli(args).expect_err("not a plan subcommand");
+        assert_eq!(error.kind(), ErrorKind::InvalidSubcommand, "{args:?}");
+    }
+    let message = try_parse_cli(["roko", "plan", "lsit"])
+        .expect_err("a typo")
+        .to_string();
+    assert!(message.contains("'list'"), "{message}");
+}
+
 #[test]
 fn read_only_plan_commands_do_not_rebuild_indexes() {
     let commands = [

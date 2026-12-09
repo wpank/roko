@@ -1407,8 +1407,7 @@ impl PlanCmd {
             | Self::Generate { .. }
             | Self::Revise { .. }
             | Self::Prepare { .. }
-            | Self::Import { .. }
-            | Self::Shorthand(_) => true,
+            | Self::Import { .. } => true,
         }
     }
 

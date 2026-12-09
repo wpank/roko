@@ -618,7 +618,8 @@ roko plan generate <prompt...> [--from-file <path>] [--context <path>]...
 | `--from-backlog <ids>` | Write plans from `tmp/backlog/<id>-*.md` specs (one ID or comma-separated IDs), with deterministic slugs. |
 
 The planner model is `[authoring] planner_model`; the global `--model` overrides it.
-`roko plan "<prompt>"` is shorthand for `roko plan generate "<prompt>"`.
+A word after `roko plan` that names no subcommand is a usage error, not a prompt: write
+`roko plan generate "<prompt>"`.
 
 ```bash
 roko plan generate "Add OAuth2 login"            # writes plans/add-oauth2-login/

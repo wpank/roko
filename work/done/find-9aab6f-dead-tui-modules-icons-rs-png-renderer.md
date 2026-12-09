@@ -2,7 +2,7 @@
 id = "find-9aab6f"
 kind = "finding"
 title = "Dead TUI modules: icons.rs, png_renderer.rs with the tui-png feature, smoothing.rs and the source-dir index watcher had no caller"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/tui"]
 created = 2026-12-09
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "c611bc655"
 source = "audit cli-tui TUI-12 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD3 (tui)"
 anchors = ["crates/roko-cli/src/tui/mod.rs", "crates/roko-cli/src/tui/fs_watch.rs", "crates/roko-cli/Cargo.toml"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test ! -e crates/roko-cli/src/tui/icons.rs && test ! -e crates/roko-cli/src/tui/png_renderer.rs && test ! -e crates/roko-cli/src/tui/smoothing.rs && ! grep -rqE 'tui-png|watch_source_dirs_with_index_rebuild|task_progress_smooth' crates/roko-cli && cargo check -p roko-cli --tests"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:39:54Z"
+commit = "c611bc655"
+forced = false
+evidence = "c611bc655 on work/refactor-tui deletes tui/icons.rs, tui/png_renderer.rs with the tui-png feature, tui/smoothing.rs with TuiState.task_progress_smooth, and fs_watch.rs watch_source_dirs_with_index_rebuild and rebuild_index_from_workdir (about 950 lines, none with a caller); screenshot_diff.rs docs no longer name the feature and docs/v3/25-TUI.md no longer lists smoothing.rs. cargo check -p roko-cli --tests passes."
 +++
 
 ## Problem

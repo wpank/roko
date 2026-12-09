@@ -45,7 +45,10 @@ crate, and four pieces of PROV-06's dead code need more than a deletion:
    - `translate/openai.rs`: `parse_glm_response`
    - `safety/mod.rs::is_git_program` (the safety worker's area in the 2026-12-09 round)
    Some are deserialized fields serde fills: drop the field where the wire format allows, else read it or rename it
-   with a leading underscore and say why.
+   with a leading underscore and say why. The set depends on the platform: `process/limits.rs` builds
+   `NetworkConfinement::LinuxFirejail` only on Linux and `MacOsSeatbelt` only on macOS, so the list above (measured on
+   macOS) is not CI's (Linux). Run the clippy check on both, and mark a platform-only item with
+   `#[cfg_attr(not(target_os = "…"), allow(dead_code))]` rather than deleting it.
 2. **`openai_agent.rs` (`OpenAiAgent`)** has no production caller, but `tests/provider_proof_matrix.rs`
    (`hermetic_openai_compat_probe`, `hermetic_openai_compat_tool_probe`, `hermetic_cerebras_api_probe`,
    `hermetic_perplexity_api_probe`, `hermetic_full_proof_matrix`, and the ignored live probes), `provider_integration.rs`,

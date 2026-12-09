@@ -2,14 +2,16 @@
 id = "find-7c58e4"
 kind = "finding"
 title = "About 170 per-command --workdir and 14 per-command --json declarations duplicated the global flags, and five commands resolved the workspace from the cwd, ignoring --repo (plan generate wrote plans/ under the shell's cwd)"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "L"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "e0fcbb3fb"
 source = "audit agent-cmd CMD-13, CMD-06 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/main.rs::resolve_workdir", "crates/roko-cli/src/main.rs::Cli", "crates/roko-cli/src/commands/server.rs::ServeCmd", "crates/roko-cli/src/commands/graph.rs::cmd_graph"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqE 'current_dir\\(\\)\\.context\\(\"resolve cwd\"\\)' crates/roko-cli/src/commands/plan.rs && grep -rqw 'fn the_hermes_plugin_command_lines_parse' crates/roko-cli/src && grep -rqw 'fn the_global_workdir_is_read_wherever_it_is_written' crates/roko-cli/src && cargo test -p roko-cli --bin roko the_hermes_plugin_command_lines_parse && cargo test -p roko-cli --bin roko the_global_workdir_is_read_wherever_it_is_written"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T22:24:53Z"
+commit = "e0fcbb3fb"
+by = "commit trailer"
+executor = "unknown"
+forced = false
+evidence = "e0fcbb3fb on work/refactor-cmd. Cli has one global --workdir (as given, wins over --repo); resolve_workdir is --workdir, else --repo canonicalized, else cwd; every per-command workdir and json clap field is gone (acp included, via acp_workdir), handlers read resolve_workdir(cli) and cli.json, and the five current_dir resolutions (plan generate and regenerate, setup, graph run and inspection) use it. the_hermes_plugin_command_lines_parse pins the plugin spellings (serve --detach --json --workdir --idle-exit/--port, serve status/stop/restart --workdir --json, serve link, the launchd serve --workdir --port, --version, serve --help with --detach); the_global_workdir_is_read_wherever_it_is_written passes. cargo test -p roko-cli: 79 targets green, 5 lib safety tests fixed and re-run green; clippy -p roko-cli clean."
 +++
 
 ## Problem

@@ -2,7 +2,7 @@
 id = "bug-1cc02c"
 kind = "bug"
 title = "TUI panicked on a non-ASCII model, provider, path or task name: str slicing at byte offsets in the cost-by-model widget and ten other places"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/tui"]
 created = 2026-12-09
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "ffc64c1ad"
 source = "audit xcut XCUT-08 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD3 (tui)"
 anchors = ["crates/roko-cli/src/tui/widgets/cost_by_model.rs::truncate_model", "crates/roko-cli/src/tui/display_utils.rs::head_chars", "crates/roko-cli/src/tui/segment.rs::split_on_sentences"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn truncate_model_handles_multibyte' crates/roko-cli/src/tui && grep -rqw 'fn long_lines_split_between_characters' crates/roko-cli/src/tui && ! grep -q 's\\[\\.\\.max_len\\]' crates/roko-cli/src/tui/widgets/cost_by_model.rs && cargo test -p roko-cli --lib -- multibyte between_characters"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:33:59Z"
+commit = "ffc64c1ad"
+forced = false
+evidence = "ffc64c1ad on work/refactor-tui. display_utils::head_chars and tail_chars are the character-safe cuts; truncate_model (cost_by_model.rs), split_on_sentences (segment.rs), shorten_model_name (parallel_pool.rs), shorten_path (git_view.rs), plan_detail.rs, task_picker.rs, dashboard_model.rs, logs_view.rs and learning_view.rs use them and count characters, and the private truncate_str copies give way to display_utils::truncate. Red first: truncate_model_handles_multibyte, long_lines_split_between_characters, shorten_path_keeps_multibyte_characters_whole and shorten_model_name_keeps_multibyte_characters_whole panicked with byte index N is not a char boundary; they pass now with head_and_tail_chars_cut_between_characters and the 701 tests of cargo test -p roko-cli --lib tui::; clippy -p roko-cli clean."
 +++
 
 ## Problem

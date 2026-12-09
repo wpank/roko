@@ -2,9 +2,10 @@
 id = "bug-bd4039"
 kind = "bug"
 title = "Role tool restrictions are defined twice (contract YAML vs roko-std roles.rs) and disagree for reviewer, researcher, strategist, architect and scribe"
-status = "open"
+status = "done"
 triage = "verified"
 last_verified = 2026-12-09
+last_verified_rev = "534e76fd8"
 severity = "p2"
 size = "S"
 subsystem = ["roko-agent/safety"]
@@ -16,6 +17,15 @@ links = { depends_on = [], blocks = [], related = ["q-d5b61d"], supersedes = [],
 
 [[verify]]
 command = "grep -qw 'fn role_contracts_forbid_what_role_profiles_deny' crates/roko-agent/src/safety/contract.rs && cargo test -p roko-agent --lib role_contracts_forbid_what_role_profiles_deny"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T19:51:38Z"
+commit = "534e76fd8"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "534e76fd8: reviewer/researcher profiles deny every file mutator; reviewer contract forbids notebook_edit; strategist, architect and scribe contracts forbid run_tests. roko-agent role_contracts_forbid_what_role_profiles_deny (red first on architect) passes, implementer the one listed exception pending q-d5b61d; roko-agent lib 2384, roko-std roles 17, roko-cli task_parser 64 pass"
 +++
 
 ## Problem

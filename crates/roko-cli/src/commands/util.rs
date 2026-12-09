@@ -498,7 +498,6 @@ pub(crate) async fn cmd_run(
     share: bool,
     provider: Option<String>,
     max_retries: Option<u32>,
-    engine: Option<String>,
     domain: Option<roko_core::TaskDomain>,
     no_holdout: bool,
     no_audit: bool,
@@ -565,8 +564,6 @@ pub(crate) async fn cmd_run(
         roko_cli::scope_resolver::ScopeResolver::classify_prompt_complexity(&prompt),
     );
 
-    // #258: --engine flag is accepted but graph is now the only engine.
-    let _engine_label = roko_cli::run::resolve_engine_flag(engine.as_deref());
     let result = roko_cli::run::run_prompt(roko_cli::run::PromptRun {
         prompt: &prompt,
         workdir: &workdir,
@@ -794,7 +791,6 @@ pub(crate) async fn cmd_replay(
     hash: String,
     forensic: bool,
     from_event: Option<String>,
-    as_of: Option<String>,
     format: Option<String>,
 ) -> Result<i32> {
     use roko_cli::replay::{self, REPLAY_EXIT_SUCCESS, ReplayFormat, ReplayResult};
@@ -802,17 +798,7 @@ pub(crate) async fn cmd_replay(
     // Resolve workdir: subcommand --workdir takes precedence over global --repo.
     let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
 
-    // Resolve the event filter, preferring --from-event over --as-of.
-    // If --as-of is used, emit a deprecation warning on stderr.
-    let filter_value = if let Some(ref fe) = from_event {
-        Some(fe.as_str())
-    } else if let Some(ref ao) = as_of {
-        tracing::warn!("--as-of is deprecated; use --from-event instead");
-        Some(ao.as_str())
-    } else {
-        None
-    };
-    let event_filter = replay::parse_event_filter(filter_value);
+    let event_filter = replay::parse_event_filter(from_event.as_deref());
 
     // Resolve output format: global --json and --format must agree.
     let output_format =

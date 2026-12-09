@@ -32,7 +32,7 @@ use roko_core::config::schema::RokoConfig;
 use roko_gate::PlanComplexity;
 use std::path::{Path, PathBuf};
 
-use super::plan::{PlanCmd, PlanEngine};
+use super::plan::PlanCmd;
 
 // ─── Routing types ──────────────────────────────────────────────────────
 
@@ -236,7 +236,6 @@ pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
             args.share,
             args.provider,
             args.max_retries,
-            None,
             args.domain.as_deref().and_then(TaskDomain::from_label),
             args.no_holdout,
             args.no_audit,
@@ -417,7 +416,6 @@ async fn run_plan_dir(
     let (worktree_flag, no_worktree_flag) = (false, false);
     let plan_cmd = PlanCmd::Run {
         plans_dir,
-        engine: PlanEngine::default(),
         workdir: Some(workdir.to_path_buf()),
         resume_plan: args.resume_plan.clone(),
         approval: args.tui,

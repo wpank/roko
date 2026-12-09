@@ -200,38 +200,6 @@ fn cli_bench_swe_requires_agent_mode() {
 }
 
 #[test]
-fn cli_parses_learn_tune_deprecated_alias() {
-    let cli = Cli::try_parse_from(["roko", "learn", "tune", "routing"])
-        .expect("parse learn tune routing");
-    assert!(matches!(
-        cli.command,
-        Some(Command::Learn {
-            cmd: LearnCmd::Tune {
-                ref subsystem,
-                dry_run: false,
-                workdir: None,
-            },
-        }) if subsystem == "routing"
-    ));
-}
-
-#[test]
-fn cli_parses_learn_tune_dry_run_flag() {
-    let cli = Cli::try_parse_from(["roko", "learn", "tune", "--dry-run", "gates"])
-        .expect("parse learn tune --dry-run");
-    assert!(matches!(
-        cli.command,
-        Some(Command::Learn {
-            cmd: LearnCmd::Tune {
-                ref subsystem,
-                dry_run: true,
-                workdir: None,
-            },
-        }) if subsystem == "gates"
-    ));
-}
-
-#[test]
 fn cli_parses_config_preset_gates() {
     let cli = Cli::try_parse_from(["roko", "config", "preset", "gates"])
         .expect("parse config preset gates");
@@ -335,15 +303,6 @@ fn cli_parses_config_preset_budget_global() {
                 cmd: ConfigPresetCmd::Budget { global: true, .. },
             },
         })
-    ));
-}
-
-#[test]
-fn cli_parses_top_level_tune_deprecated() {
-    let cli = Cli::try_parse_from(["roko", "tune", "gates"]).expect("parse top-level tune gates");
-    assert!(matches!(
-        cli.command,
-        Some(Command::Tune(TuneCmd::Gates { workdir: None }))
     ));
 }
 
@@ -573,55 +532,27 @@ fn cli_parses_run_of_a_plan_directory() {
     ));
 }
 
+/// The commands and flags past their deprecation window are gone (`do` and
+/// `prd` since 2026-10-02, the hidden aliases since 2026-08-29 and
+/// 2026-09-04, `--engine` since the Runner-v2 removal): clap reports each one
+/// as a usage error, so nothing runs.
 #[test]
-fn removed_commands_still_parse_so_they_can_report_the_migration() {
-    // `roko do` keeps its old flags (and its `d` alias), so an old script
-    // reaches the removal error instead of a usage error.
-    let cli = Cli::try_parse_from([
-        "roko",
-        "do",
-        "--plan",
-        "--complexity",
-        "medium",
-        "--ghost",
-        "--compare",
-        "--continue",
-        "work-123",
-        "do",
-        "something",
-    ])
-    .unwrap();
-    assert!(matches!(cli.command, Some(Command::Do { .. })));
-    let cli = Cli::try_parse_from(["roko", "d", "fix it"]).unwrap();
-    assert!(matches!(cli.command, Some(Command::Do { .. })));
-    // `develop` printed its migration for a month (since 2026-09-04) and is
-    // now an unknown subcommand.
-    assert!(try_parse_cli(["roko", "develop", "build", "it"]).is_err());
+fn removed_commands_and_flags_are_usage_errors() {
     for args in [
-        vec!["roko", "prd"],
-        vec!["roko", "prd", "list"],
-        vec!["roko", "prd", "idea", "wire", "the", "runner"],
-        vec!["roko", "prd", "draft", "new", "a", "title"],
-        vec!["roko", "prd", "plan", "my-prd", "--dry-run"],
+        &["roko", "do", "fix it"][..],
+        &["roko", "d", "fix it"],
+        &["roko", "prd", "list"],
+        &["roko", "develop", "build", "it"],
+        &["roko", "tune", "gates"],
+        &["roko", "layer-check"],
+        &["roko", "dev"],
+        &["roko", "up"],
+        &["roko", "learn", "tune", "routing"],
+        &["roko", "plan", "run", "plans/x", "--engine", "graph"],
+        &["roko", "show", "--live"],
+        &["roko", "replay", "abcd1234", "--as-of", "5"],
     ] {
-        let cli = Cli::try_parse_from(args.clone()).unwrap();
-        assert!(
-            matches!(cli.command, Some(Command::Prd { .. })),
-            "{args:?} should parse as the removed prd command"
-        );
-    }
-}
-
-#[test]
-fn removed_commands_stay_out_of_help() {
-    let mut cmd = Cli::command();
-    cmd.build();
-    for name in ["do", "prd"] {
-        let sub = cmd
-            .get_subcommands()
-            .find(|sub| sub.get_name() == name)
-            .unwrap_or_else(|| panic!("{name} should still parse"));
-        assert!(sub.is_hide_set(), "{name} should be hidden from --help");
+        assert!(try_parse_cli(args).is_err(), "{args:?} should not parse");
     }
 }
 
@@ -1990,42 +1921,11 @@ fn cli_parses_replay_subcommand() {
 fn cli_parses_replay_from_event() {
     let cli = Cli::try_parse_from(["roko", "replay", "abcd1234", "--from-event", "3"]).unwrap();
     match cli.command {
-        Some(Command::Replay {
-            from_event, as_of, ..
-        }) => {
+        Some(Command::Replay { from_event, .. }) => {
             assert_eq!(from_event.as_deref(), Some("3"));
-            assert!(as_of.is_none());
         }
         other => panic!("expected Replay, got {other:?}"),
     }
-}
-
-#[test]
-fn cli_parses_replay_as_of_hidden() {
-    let cli = Cli::try_parse_from(["roko", "replay", "abcd1234", "--as-of", "5"]).unwrap();
-    match cli.command {
-        Some(Command::Replay {
-            from_event, as_of, ..
-        }) => {
-            assert!(from_event.is_none());
-            assert_eq!(as_of.as_deref(), Some("5"));
-        }
-        other => panic!("expected Replay, got {other:?}"),
-    }
-}
-
-#[test]
-fn cli_replay_from_event_conflicts_with_as_of() {
-    let result = Cli::try_parse_from([
-        "roko",
-        "replay",
-        "abcd1234",
-        "--from-event",
-        "3",
-        "--as-of",
-        "5",
-    ]);
-    assert!(result.is_err(), "--from-event and --as-of must conflict");
 }
 
 #[test]

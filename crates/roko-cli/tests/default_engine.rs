@@ -24,7 +24,7 @@ fn default_engine_does_real_work() {
     )
     .expect("disable retries for regression fixture");
 
-    // Intentionally omit `--engine`: this test protects the CLI default.
+    // A bare `plan run`: there is no engine to choose.
     let _run = run_roko_isolated(workdir, &["plan", "run", "plans"]);
 
     let events_path = workdir.join(".roko/events.jsonl");

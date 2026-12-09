@@ -262,19 +262,6 @@ pub(crate) enum LearnCmd {
         #[arg(long)]
         workdir: Option<PathBuf>,
     },
-    /// (deprecated: use `roko learn inspect`) Tune adaptive thresholds and model routing parameters.
-    #[command(hide = true)]
-    Tune {
-        /// Subsystem to tune: gates, routing, budget.
-        #[arg(default_value = "gates")]
-        subsystem: String,
-        /// Display current values without modifying.
-        #[arg(long)]
-        dry_run: bool,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
 }
 
 // -----------------------------------------------------------------------
@@ -521,7 +508,6 @@ pub(crate) async fn dispatch_learn(cli: &Cli, cmd: LearnCmd) -> Result<i32> {
         LearnCmd::Homeostasis { cmd: sub } => {
             commands::learn_homeostasis::homeostasis_workdir(cli, sub)
         }
-        LearnCmd::Tune { workdir, .. } => workdir.clone().unwrap_or_else(|| resolve_workdir(cli)),
     };
     // A view runs beside the roko serve that holds the workspace, as doctor
     // does (bug-808700): Hermes keeps serve up. A subcommand that writes keeps
@@ -733,18 +719,6 @@ pub(crate) async fn dispatch_learn(cli: &Cli, cmd: LearnCmd) -> Result<i32> {
         LearnCmd::Econ { cmd: sub } => commands::learn_self_model::cmd_econ(cli, sub, json),
         LearnCmd::Homeostasis { cmd: sub } => {
             commands::learn_homeostasis::cmd_homeostasis(cli, sub, json)
-        }
-        LearnCmd::Tune {
-            subsystem,
-            dry_run,
-            workdir,
-        } => {
-            tracing::warn!(%subsystem, "'roko learn tune' is deprecated; use 'roko learn inspect <subsystem>'");
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
-            if dry_run {
-                tracing::info!("note: inspection is always read-only; --dry-run has no effect");
-            }
-            cmd_learn_inspect_legacy(&wd, &subsystem, json).await
         }
     }
 }
@@ -1257,21 +1231,6 @@ async fn cmd_learn_inspect(
         InspectSubsystem::Gates { .. } => inspect_gates(workdir, json),
         InspectSubsystem::Routing { .. } => inspect_routing(workdir, json),
         InspectSubsystem::Budget { .. } => inspect_budget(workdir, json).await,
-    }
-}
-
-/// Legacy `roko learn tune <name>` now routes to the matching inspect handler.
-#[allow(clippy::cast_precision_loss)]
-async fn cmd_learn_inspect_legacy(
-    workdir: &std::path::Path,
-    subsystem: &str,
-    json: bool,
-) -> Result<i32> {
-    match subsystem {
-        "gates" => inspect_gates(workdir, json),
-        "routing" => inspect_routing(workdir, json),
-        "budget" => inspect_budget(workdir, json).await,
-        other => anyhow::bail!("unknown subsystem '{other}'. Available: gates, routing, budget"),
     }
 }
 

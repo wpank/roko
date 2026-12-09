@@ -194,7 +194,7 @@ phase_b_rate = 1.0
     let workdir = repo.display().to_string();
     let output = Command::new(cargo_bin("roko"))
         .current_dir(&repo)
-        .args(["--json", "plan", "run", "plans/drill", "--engine", "graph"])
+        .args(["--json", "plan", "run", "plans/drill"])
         .args(["--workdir", workdir.as_str()])
         .env("HOME", root.join("home"))
         .env("ROKO_AUDIT_HOME", &vault_home)

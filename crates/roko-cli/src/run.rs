@@ -180,28 +180,6 @@ fn format_duration(d: std::time::Duration) -> String {
     }
 }
 
-// WorkflowExecutionRoute removed by #276: all callers use graph templates.
-// resolve_engine_route is retained as a no-op adapter for the --engine CLI
-// flag (#258). The only accepted value is "graph" (already the default).
-
-/// Resolve the CLI `--engine` flag. After #276, graph is the only path.
-///
-/// Unknown values log a warning but do not change behavior. This function
-/// exists so the `--engine` flag continues to parse without error.
-#[must_use]
-pub fn resolve_engine_flag(engine: Option<&str>) -> &'static str {
-    match engine {
-        None | Some("graph") | Some("graph_canary") => "graph",
-        Some(other) => {
-            tracing::warn!(
-                engine = other,
-                "unknown --engine value; graph is the only available engine after #276"
-            );
-            "graph"
-        }
-    }
-}
-
 /// CLI overrides parsed from clap args, threaded through the call chain
 /// instead of re-parsing `std::env::args_os()`.
 #[derive(Debug, Default, Clone)]
@@ -2497,27 +2475,6 @@ enabled = false
             "secret leaked into shared transcript"
         );
         assert!(json.contains("[REDACTED]"), "no [REDACTED] marker found");
-    }
-
-    // ── resolve_engine_flag tests (#300) ──────────────────────────────
-
-    #[test]
-    fn resolve_engine_flag_default_is_graph() {
-        assert_eq!(resolve_engine_flag(None), "graph");
-    }
-
-    #[test]
-    fn resolve_engine_flag_accepts_graph_values() {
-        assert_eq!(resolve_engine_flag(Some("graph")), "graph");
-        assert_eq!(resolve_engine_flag(Some("graph_canary")), "graph");
-    }
-
-    #[test]
-    fn resolve_engine_flag_unknown_falls_back_to_graph() {
-        // Unknown values warn but do not fail.
-        assert_eq!(resolve_engine_flag(Some("runner-v2")), "graph");
-        assert_eq!(resolve_engine_flag(Some("legacy")), "graph");
-        assert_eq!(resolve_engine_flag(Some("unknown")), "graph");
     }
 
     #[test]

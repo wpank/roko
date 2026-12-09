@@ -122,7 +122,7 @@ const NESTED_COMMANDS: &[&[&str]] = &[
     &["learn", "experiments"],
     &["learn", "efficiency"],
     &["learn", "episodes"],
-    &["learn", "tune"],
+    &["learn", "inspect"],
     &["job", "list"],
     &["job", "create"],
     &["job", "show"],
@@ -566,18 +566,19 @@ max_retries = 0
     );
 }
 
-/// `roko prd` and `roko do` were folded into `roko run` (tmp/workflow-audit).
-/// They still parse, and each exits 1 with its replacement instead of a usage
-/// error, offline.
+/// `roko prd` and `roko do` (folded into `roko run` on 2026-10-02) and the
+/// deprecated aliases are gone after their release of grace: each is a usage
+/// error (exit 2) that names the unknown word, offline, and runs nothing.
 #[test]
-fn removed_commands_print_their_replacement() {
+fn removed_commands_are_usage_errors() {
     let tmp = TempDir::new().expect("tempdir");
     init_workspace(tmp.path());
 
-    for (args, replacement) in [
-        (&["prd", "list"][..], "roko plan generate"),
-        (&["prd", "idea", "add", "login"][..], "roko run --plan"),
-        (&["do", "fix the bug"][..], "roko run"),
+    for args in [
+        &["prd", "list"][..],
+        &["do", "fix the bug"][..],
+        &["tune", "gates"][..],
+        &["up"][..],
     ] {
         let assert = Command::cargo_bin("roko")
             .unwrap()
@@ -585,11 +586,11 @@ fn removed_commands_print_their_replacement() {
             .current_dir(tmp.path())
             .args(args)
             .assert()
-            .code(1);
+            .code(2);
         let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
         assert!(
-            stderr.contains("was removed") && stderr.contains(replacement),
-            "`roko {}` should name {replacement}:\n{stderr}",
+            stderr.contains(&format!("unrecognized subcommand '{}'", args[0])),
+            "`roko {}`:\n{stderr}",
             args.join(" ")
         );
     }

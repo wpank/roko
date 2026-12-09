@@ -399,18 +399,6 @@ roko doctor [--workdir <path>] [--serve-url <url>]
 
 ---
 
-### `roko layer-check`
-
-Deprecated. It checks workspace layer dependency rules (no crate depends on a crate of a higher
-`[package.metadata.roko] layer`) and a few architecture negative patterns. `roko doctor` does not run
-it; run the checker directly, as CI's Layer Check job does:
-
-```
-cargo run -p roko-layer-check
-```
-
----
-
 ## Planning
 
 ### `roko plan`
@@ -493,11 +481,10 @@ A plan from a real build:
 
 **The primary execution command**, with every plan-run option; `roko run plans/<slug>` is the
 same run. The Graph engine executes tasks through the complete
-agent/gate/replan/worktree/merge/persistence lifecycle. The legacy Runner-v2 engine was removed:
-`--engine legacy` (alias `runner-v2`) is still parsed but exits with an error.
+agent/gate/replan/worktree/merge/persistence lifecycle.
 
 ```
-roko plan run <plans-dir> [--engine graph] [--workdir <path>]
+roko plan run <plans-dir> [--workdir <path>]
              [--resume-plan [<snapshot>]] [--tui] [--no-serve]
              [--max-retries <n>] [--max-tasks <n>] [--dry-run]
              [--fresh] [--force-resume] [--budget-override <usd>] [--no-budget]
@@ -526,7 +513,6 @@ went, and the next command (`roko plan status` shows the same summary later).
 | Arg/Flag | Default | Description |
 |---|---|---|
 | `<plans-dir>` | required | Path to the plans directory. |
-| `--engine <engine>` | `graph` | `graph` is the only engine. `legacy` (alias `runner-v2`) is rejected with an error. |
 | `--workdir <path>` | cwd | Working directory (repo root). |
 | `--resume-plan [<path>]` | — | Graph accepts a checkpoint root (one directory per plan) or a manifest file for a single-plan run; its default is `.roko/state/graph/`. Alias: `--resume-state`. |
 | `--tui` | false | Open the full-screen dashboard instead of the live view; it closes when the run ends. Alias: `--approval`. A plan with `[meta] approval = "per_task"` opens it by itself, to approve or reject each verified task. |
@@ -639,14 +625,22 @@ roko plan regenerate <plan-dir> [--dry-run]
 ### Removed commands
 
 Plans come straight from a prompt, so the PRD pipeline and the extra entry points are gone.
-For one release `roko prd` and `roko do` still parse, print an error that names the
-replacement, and exit 1; `roko develop` is an unknown command.
+They are unknown commands now, as are the deprecated aliases that outlived their release
+(`roko tune`, `roko learn tune`, `roko layer-check`, `roko dev`, `roko up`, `plan run --engine`,
+`show --live`, `replay --as-of`).
 
 | Removed | Use instead |
 |---|---|
 | `roko prd idea`, `list`, `status`, `draft new/edit/promote/list`, `plan`, `consolidate` | `roko run --plan "<prompt>"`, or `roko plan generate "<prompt>"` then `roko run plans/<slug>` |
 | `roko do "<prompt>"` (alias `d`) | `roko run "<prompt>"`; `roko do --plan` becomes `roko run --plan` |
 | `roko develop "<prompt>"` | `roko run --plan "<prompt>"` |
+| `roko tune routing\|gates\|budget\|model` | `roko config preset routing\|gates\|budget\|model` |
+| `roko learn tune <subsystem>` | `roko learn inspect <subsystem>` |
+| `roko layer-check` | `cargo run -p roko-layer-check` (what CI's Layer Check job runs) |
+| `roko dev`, `roko up` | `roko serve` (start agents with `roko agent start`) |
+| `roko plan run --engine graph` | `roko plan run` (the Graph engine is the only one) |
+| `roko show --live` | `roko show --dashboard` |
+| `roko replay --as-of <step>` | `roko replay --from-event <step>` |
 | `roko research enhance-prd <slug>` | `roko research enhance-plan <slug>` |
 | `roko backlog import` | `roko plan generate --from-backlog <ids>` |
 
@@ -1393,7 +1387,7 @@ roko learn episodes [--workdir <path>]
 
 ### `roko learn inspect`
 
-Read-only inspection of one learning subsystem. `roko learn tune` is a deprecated alias.
+Read-only inspection of one learning subsystem.
 
 ```
 roko learn inspect <gates|routing|budget> [--workdir <path>]
@@ -1925,17 +1919,8 @@ automation, MCP setup, and webhook configuration.
 ## Server and deployment
 
 **When to use this:** `roko serve` starts the HTTP control plane that the TUI, external
-dashboards, and remote agent sidecars all connect to. `roko up` is the one-command
-equivalent when you want both the server and all configured agents running. Use the
-`roko deploy` commands to push to Railway, Fly.io, or Docker.
-
-### `roko up`
-
-Start roko serve + all configured `[[agents]]` in one command.
-
-```
-roko up [--workdir <path>]
-```
+dashboards, and remote agent sidecars all connect to. Use the `roko deploy` commands to push
+to Railway, Fly.io, or Docker.
 
 ### `roko serve`
 
@@ -2159,14 +2144,14 @@ Walk the lineage DAG rooted at a signal hash and print it. Useful for forensic i
 of how a particular piece of knowledge or output was produced.
 
 ```
-roko replay <hash> [--workdir <path>] [--forensic] [--as-of <step>] [--format tree|json]
+roko replay <hash> [--workdir <path>] [--forensic] [--from-event <step>] [--format tree|json]
 ```
 
 | Arg/Flag | Default | Description |
 |---|---|---|
 | `<hash>` | required | Signal hash (64 hex chars) to walk. |
 | `--forensic` | false | Show forensic detail: timestamps, full hashes, metadata. |
-| `--as-of <step>` | — | Filter replay to events from this step forward. |
+| `--from-event <step>` | — | Show only events at or after this traversal index (1-based). |
 | `--format tree\|json` | `tree` | Output format. |
 
 ### `roko inject`

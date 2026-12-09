@@ -5,28 +5,6 @@ use anyhow::Context as _;
 use roko_cli::plan_validate;
 use roko_fs::RokoLayout;
 
-/// Execution engine for `roko plan run`.
-///
-/// The Graph Engine is the sole execution engine. The `--engine legacy` and
-/// `--engine runner-v2` values are still accepted to avoid breaking existing
-/// scripts, but they print a deprecation error and exit.
-///
-/// **#336**: The legacy engine variant is scheduled for removal. Scripts using
-/// `--engine legacy` or `--engine runner-v2` should remove the flag entirely
-/// (the graph engine is the default and sole engine).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
-pub enum PlanEngine {
-    /// Graph Engine (default and sole engine).
-    #[default]
-    #[value(name = "graph")]
-    Graph,
-    /// Legacy Runner-v2 (REMOVED). Accepted for backward compatibility but
-    /// prints a deprecation error and exits. Use `--engine graph` (the default).
-    /// Scheduled for removal in the next release (#336).
-    #[value(name = "legacy", alias = "runner-v2", hide = true)]
-    RunnerV2,
-}
-
 #[derive(Debug, Subcommand)]
 pub(crate) enum PlanCmd {
     /// List all plans in the workspace.
@@ -193,19 +171,10 @@ Examples:
   roko plan run plans/ --resume-plan .roko/state/graph                              Resume Graph Activities
 
 A plan with [meta] approval = \"per_task\" holds each verified task until it is approved or
-rejected: in the inline TUI (y or n), with `roko plan review`, or with the portal's Review action.
-
-The legacy Runner-v2 engine has been removed. --engine legacy is accepted but exits with an error.")]
+rejected: in the inline TUI (y or n), with `roko plan review`, or with the portal's Review action.")]
     Run {
         /// Path to the plans directory.
         plans_dir: PathBuf,
-        /// Execution engine to use for plan execution.
-        ///
-        /// The Graph engine is the sole engine. `--engine legacy` and
-        /// `--engine runner-v2` are accepted for backward compatibility
-        /// but print a deprecation error and exit.
-        #[arg(long, default_value = "graph", value_enum)]
-        engine: PlanEngine,
         /// Working directory (repo root). Defaults to current directory.
         #[arg(long)]
         workdir: Option<PathBuf>,
@@ -1195,7 +1164,6 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
         }
         PlanCmd::Run {
             plans_dir,
-            engine,
             workdir,
             resume_plan,
             approval: tui,
@@ -1309,7 +1277,7 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             // `plan_loader` (one root plan, or the root's immediate plans),
             // not to the generic validator's recursive file discovery. Run
             // this preflight before both dry-run and workspace-lock mutation.
-            validate_graph_selected_plans_before_run(engine, &wd, &resolved_plans_dir)?;
+            validate_graph_selected_plans_before_run(&wd, &resolved_plans_dir)?;
 
             // ── Dry-run mode: parse plans + show summary without executing ──
             if dry_run {
@@ -1388,57 +1356,38 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
                 .await;
             }
 
-            // Both execution engines mutate shared workspace/runtime state.
-            // Use the runner-exclusive lock (roko.runner.lock) so that
-            // read-only commands holding a shared workspace lock (roko.lock)
-            // can coexist with an active plan run without being blocked.
+            // A plan run mutates shared workspace/runtime state. Use the
+            // runner-exclusive lock (roko.runner.lock) so that read-only
+            // commands holding a shared workspace lock (roko.lock) can
+            // coexist with an active plan run without being blocked.
             let _lock = roko_cli::workspace_lock::acquire_runner_lock(layout.root())?;
 
-            // ── Graph Engine path (explicit opt-in) ──
-            if matches!(engine, PlanEngine::Graph) {
-                return cmd_plan_run_engine(
-                    &resolved_plans_dir,
-                    &wd,
-                    cli,
-                    resume_plan.as_deref(),
-                    fresh,
-                    force_resume,
-                    max_retries,
-                    max_tasks,
-                    budget_override,
-                    no_budget,
-                    frozen_learning,
-                    no_holdout,
-                    no_audit,
-                    effective_model_override.clone(),
-                    dangerously_skip_permissions,
-                    log_file.as_deref(),
-                    worktree_flag,
-                    rich_topology,
-                    promote.clone(),
-                    no_tui,
-                    max_parallel_plans.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
-                    fail_fast,
-                    force,
-                )
-                .await;
-            }
-
-            // ── Runner v2 path (REMOVED) ──
-            //
-            // The legacy Runner-v2 event loop has been deleted. The Graph engine
-            // is the sole execution engine. The --engine legacy/runner-v2 flag
-            // is kept parseable so existing scripts do not hard-fail, but the
-            // engine itself is no longer available.
-            {
-                tracing::error!(
-                    "the legacy Runner-v2 engine has been removed; \
-                     the Graph engine is now the sole execution engine; \
-                     remove --engine legacy (or --engine runner-v2) from your command; \
-                     your plans will run with the Graph engine by default"
-                );
-                Ok(EXIT_FAILURE)
-            }
+            cmd_plan_run_engine(
+                &resolved_plans_dir,
+                &wd,
+                cli,
+                resume_plan.as_deref(),
+                fresh,
+                force_resume,
+                max_retries,
+                max_tasks,
+                budget_override,
+                no_budget,
+                frozen_learning,
+                no_holdout,
+                no_audit,
+                effective_model_override.clone(),
+                dangerously_skip_permissions,
+                log_file.as_deref(),
+                worktree_flag,
+                rich_topology,
+                promote.clone(),
+                no_tui,
+                max_parallel_plans.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
+                fail_fast,
+                force,
+            )
+            .await
         }
         PlanCmd::Generate {
             source,
@@ -2302,7 +2251,6 @@ pub(crate) async fn cmd_resume(
     }
     let plan_cmd = PlanCmd::Run {
         plans_dir: plan_dir,
-        engine: PlanEngine::default(),
         resume_plan: Some(snapshot),
         workdir: Some(workdir),
         approval: false,
@@ -2370,7 +2318,6 @@ async fn resume_graph_run(
     }
     let plan_cmd = PlanCmd::Run {
         plans_dir: plan.dir.clone(),
-        engine: PlanEngine::default(),
         resume_plan: Some(workdir.join(".roko/state/graph")),
         workdir: Some(workdir.to_path_buf()),
         approval: false,
@@ -3424,15 +3371,9 @@ fn print_parallel_schedule(schedule: &ParallelSchedule) {
 /// complete on disk. The engine validates the freshly loaded set again under
 /// its workspace lock to fail closed if plan files change between preflight
 /// and execution.
-fn validate_graph_selected_plans_before_run(
-    engine: PlanEngine,
-    workdir: &Path,
-    plans_dir: &Path,
-) -> Result<()> {
-    if matches!(engine, PlanEngine::Graph) {
-        let plans = roko_cli::runner::plan_loader::load_plans(plans_dir)?;
-        roko_cli::graph_execution::plan_set_order(workdir, plans_dir, &plans)?;
-    }
+fn validate_graph_selected_plans_before_run(workdir: &Path, plans_dir: &Path) -> Result<()> {
+    let plans = roko_cli::runner::plan_loader::load_plans(plans_dir)?;
+    roko_cli::graph_execution::plan_set_order(workdir, plans_dir, &plans)?;
     Ok(())
 }
 
@@ -3829,12 +3770,8 @@ depends_on_plan = ["missing-foundation"]
         .expect("write consumer plan");
         let lock_path = workspace.path().join(".roko/runtime/roko.lock");
 
-        let error = validate_graph_selected_plans_before_run(
-            PlanEngine::Graph,
-            workspace.path(),
-            &plans_dir,
-        )
-        .expect_err("unknown selected dependency");
+        let error = validate_graph_selected_plans_before_run(workspace.path(), &plans_dir)
+            .expect_err("unknown selected dependency");
 
         assert!(error.to_string().contains("missing-foundation"));
         assert!(

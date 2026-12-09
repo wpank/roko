@@ -185,7 +185,6 @@ pub mod init;
 pub mod inject;
 pub mod inline;
 pub(crate) mod knowledge_helpers;
-pub use roko_layer_check as layer_check;
 pub mod learn_view;
 pub mod learning_helpers;
 pub mod loop_canary;
@@ -262,7 +261,6 @@ pub use daemon::{DaemonConfig, DaemonMode, DaemonState, DaemonStatus};
 pub use deployment::SigstoreVerifier;
 pub use episode::EpisodePolicy;
 pub use inject::{InjectKind, InjectRequest};
-pub use layer_check::LayerViolation;
 // oneshot re-exports removed in #363 (module deleted).
 // orchestrate re-exports removed in E12-T07 (module deleted).
 pub use pipe::{PipeInput, PipeMode, stdin_is_tty};

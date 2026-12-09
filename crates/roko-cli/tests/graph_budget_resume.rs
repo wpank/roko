@@ -108,7 +108,7 @@ fn run_graph(workdir: &Path, resume: bool) -> Value {
     command
         .current_dir(workdir)
         .arg("--json")
-        .args(["plan", "run", "plans/resume-cost", "--engine", "graph"])
+        .args(["plan", "run", "plans/resume-cost"])
         .arg("--workdir")
         .arg(workdir);
     if resume {
@@ -161,8 +161,6 @@ fn cli_graph_resume_restores_actual_provider_cost_without_reinvocation() {
             "plan",
             "run",
             "plans/resume-cost",
-            "--engine",
-            "graph",
             "--resume-plan",
             ".roko/state/graph",
         ])

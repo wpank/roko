@@ -277,8 +277,6 @@ worktree_per_task = false
             "plan",
             "run",
             plan_dir.as_str(),
-            "--engine",
-            "graph",
             "--workdir",
             repo.as_str(),
         ];

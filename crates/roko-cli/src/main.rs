@@ -47,6 +47,7 @@ use commands::backlog::BacklogCmd;
 use commands::bench::BenchCmd;
 use commands::cache::CacheCmd;
 use commands::config_cmd::ConfigCmd;
+use commands::config_preset::ConfigPresetCmd;
 use commands::effects::EffectsCmd;
 use commands::experiment::{ExperimentCmd, dispatch_experiment};
 use commands::job::JobCmd;
@@ -59,7 +60,6 @@ use commands::run_index::RunIndexCmd;
 use commands::safety::SafetyCmd;
 use commands::server::{DaemonCmd, DeployCmd};
 use commands::showcase::ShowcaseCmd;
-use commands::tune::{ConfigPresetCmd, TuneCmd};
 use commands::util::{CompletionShell, IndexCmd};
 use octocrab::Octocrab;
 use octocrab::models::hooks::{Config as HookConfig, ContentType, Hook};
@@ -275,7 +275,7 @@ COMMAND GROUPS:
   Benchmarks:        bench
   Configuration:     config (providers, models, subscriptions, plugins, secrets, preset)
   Code intelligence: index
-  Server:            up, serve, acp, daemon, deploy, worker
+  Server:            serve, acp, daemon, deploy, worker
   Interactive:       dashboard
   Utilities:         cache, replay, history, inject, completions, new, explain"
 )]
@@ -618,37 +618,6 @@ Examples:
         #[arg(long)]
         tui: bool,
     },
-    /// (Removed) Use `roko run "<prompt>"`, or `roko run --plan "<prompt>"`.
-    ///
-    /// The arguments still parse, so an old script gets the migration error
-    /// instead of a usage error.
-    #[command(hide = true, alias = "d")]
-    Do {
-        #[arg(long)]
-        plan: bool,
-        #[arg(long, value_enum)]
-        complexity: Option<RunComplexity>,
-        #[arg(long)]
-        dry_run: bool,
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-        #[arg(long)]
-        provider: Option<String>,
-        #[arg(long)]
-        yes: bool,
-        #[arg(long)]
-        ghost: bool,
-        #[arg(long)]
-        compare: bool,
-        #[arg(long = "continue", value_name = "WORK_ID", num_args = 0..=1)]
-        r#continue: Option<Option<String>>,
-        #[arg(long)]
-        no_cascade: bool,
-        #[arg(long = "context", value_name = "PATH")]
-        context: Vec<PathBuf>,
-        #[arg(value_name = "PROMPT")]
-        prompt: Vec<String>,
-    },
     /// What is running, how the last runs ended and what they spent, and what to run next.
     #[command(
         visible_alias = "s",
@@ -696,16 +665,11 @@ Examples:
   roko show history                 Recent chronological state events
   roko show auth-redesign           Detail for a work item or plan id
   roko show --dashboard              Open the dashboard/TUI
-  roko show --live                  (deprecated alias for --dashboard)
   roko show --follow                Stream live events from roko serve")]
     Show {
         /// Open the interactive TUI dashboard.
         #[arg(long)]
         dashboard: bool,
-        /// Deprecated alias for --dashboard. Hidden in help; emits a
-        /// deprecation warning and delegates identically.
-        #[arg(long, hide = true)]
-        live: bool,
         /// Stream live events from a running roko serve instance via SSE.
         #[arg(long, short = 'f')]
         follow: bool,
@@ -841,9 +805,6 @@ Examples:
         #[arg(long)]
         workdir: Option<PathBuf>,
     },
-    /// (deprecated: use `roko doctor`) Check workspace layer dependency rules.
-    #[command(hide = true)]
-    LayerCheck,
 
     // ── Planning ────────────────────────────────────────────────────
     /// Manage plans (list, show, create, validate, run, generate).
@@ -852,17 +813,6 @@ Examples:
         #[command(subcommand)]
         cmd: PlanCmd,
     },
-    /// (Removed) Plans are the unit of work: `roko run --plan "<prompt>"`, or
-    /// `roko plan generate "<prompt>"` and then `roko run plans/<slug>`.
-    ///
-    /// Any arguments still parse, so an old script gets the migration error
-    /// instead of a usage error.
-    #[command(hide = true)]
-    Prd {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
-        args: Vec<String>,
-    },
-
     /// List and audit `tmp/backlog` items against the plan runs on record.
     Backlog {
         #[command(subcommand)]
@@ -910,19 +860,6 @@ Examples:
         /// Note text.
         text: Vec<String>,
     },
-    /// (deprecated: use `roko config preset`) Apply config presets by writing roko.toml.
-    #[command(
-        hide = true,
-        subcommand,
-        after_help = "\
-Examples (deprecated -- use `roko config preset` instead):
-  roko tune routing   ->  roko config preset routing
-  roko tune gates     ->  roko config preset gates
-  roko tune budget    ->  roko config preset budget
-  roko tune model X   ->  roko config preset model X"
-    )]
-    Tune(TuneCmd),
-
     // ── Knowledge (neuro + dreams + custody + archive) ──────────────
     /// Durable knowledge store, dream consolidation, custody chain, and archival.
     Knowledge {
@@ -995,32 +932,6 @@ Examples (deprecated -- use `roko config preset` instead):
     },
 
     // ── Server & deployment ─────────────────────────────────────────
-    /// (deprecated: use `roko serve`) Start the dev environment.
-    #[command(
-        hide = true,
-        after_help = "\
-Examples:
-  roko dev                          Start serve + demo frontend
-  roko dev --no-frontend            Start serve only (skip npm dev server)"
-    )]
-    Dev {
-        /// Skip the demo frontend dev server.
-        #[arg(long)]
-        no_frontend: bool,
-    },
-    /// (deprecated: use `roko serve`) Start roko serve + all agents.
-    #[command(
-        hide = true,
-        after_help = "\
-Examples:
-  roko up                           Start serve + all agents from roko.toml
-  roko up --workdir /path/to/proj   Start from a specific project directory"
-    )]
-    Up {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
     /// Start the HTTP API server, in the foreground or in the background
     /// (`--detach`), or report, stop or restart the servers that run.
     #[command(
@@ -1245,11 +1156,8 @@ Examples:
         #[arg(long)]
         forensic: bool,
         /// Include only events at or after this traversal index (1-based, inclusive).
-        #[arg(long, conflicts_with = "as_of")]
+        #[arg(long)]
         from_event: Option<String>,
-        /// Deprecated: use --from-event instead. Identical semantics.
-        #[arg(long, hide = true, conflicts_with = "from_event")]
-        as_of: Option<String>,
         /// Output format: tree (default) or json.
         #[arg(long)]
         format: Option<String>,
@@ -1425,23 +1333,6 @@ impl PlanCmd {
             _ => resolve_workdir(cli),
         }
     }
-}
-
-/// Report that `roko <command>` was removed, with its replacement, and return
-/// the failure exit code. With `--json`, stdout also gets the same facts as one
-/// JSON object.
-fn removed_command(cli: &Cli, command: &str, message: &str, migration: &str, since: &str) -> i32 {
-    eprintln!("error: `roko {command}` was removed. {message}");
-    if cli.json {
-        let msg = serde_json::json!({
-            "error": "command_removed",
-            "command": command,
-            "migration": migration,
-            "deprecated_since": since,
-        });
-        println!("{}", serde_json::to_string_pretty(&msg).unwrap_or_default());
-    }
-    EXIT_FAILURE
 }
 
 const fn should_rebuild_plan_indexes(command_can_mutate: bool, exit_code: Option<i32>) -> bool {
@@ -2007,27 +1898,6 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             )
             .await
         }
-        // `do` and `prd` were folded into `roko run` (tmp/workflow-audit). They
-        // still parse for one release and exit with the migration, without any
-        // provider, server or git effect. (`develop`, an error since 2026-09-04,
-        // is gone: clap reports it as an unknown subcommand.)
-        Command::Do { .. } => Ok(removed_command(
-            cli,
-            "do",
-            "Use `roko run \"<prompt>\"`, which sizes the prompt the same way; \
-             for a plan first, `roko run --plan \"<prompt>\"`.",
-            "roko run \"<prompt>\"",
-            "2026-10-02",
-        )),
-        Command::Prd { .. } => Ok(removed_command(
-            cli,
-            "prd",
-            "Plans are the unit of work: write one from a prompt with \
-             `roko run --plan --dry-run \"<idea>\"` or `roko plan generate \"<idea>\"`, \
-             then run it with `roko run plans/<slug>`.",
-            "roko plan generate \"<idea>\"",
-            "2026-10-02",
-        )),
         Command::Status {
             workdir,
             quick,
@@ -2043,28 +1913,14 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Github { cmd } => commands::github::cmd_github(cli, cmd).await,
         Command::Show {
             dashboard,
-            live,
             follow,
             serve_url,
             workdir,
             subject,
             since,
         } => {
-            // #363: --live is a deprecated alias for --dashboard.
-            let use_dashboard = dashboard || live;
-            if live && !dashboard {
-                eprintln!("warning: --live is deprecated; use --dashboard instead");
-            }
-            commands::show::cmd_show(
-                cli,
-                workdir,
-                use_dashboard,
-                follow,
-                serve_url,
-                subject,
-                since,
-            )
-            .await
+            commands::show::cmd_show(cli, workdir, dashboard, follow, serve_url, subject, since)
+                .await
         }
         Command::Doctor {
             subject,
@@ -2092,10 +1948,6 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         } => {
             let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
             commands::diagnose::cmd_diagnose(&wd, &plan_id, verbose, cli.json)
-        }
-        Command::LayerCheck => {
-            eprintln!("warning: 'roko layer-check' is deprecated, use 'roko doctor'");
-            roko_cli::layer_check::run_layer_check()
         }
         Command::Plan { cmd } => {
             let wd = cmd.index_rebuild_workdir(cli);
@@ -2134,10 +1986,6 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         } => {
             let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
             commands::note::cmd_note(&wd, text, tags, cli.json)
-        }
-        Command::Tune(cmd) => {
-            eprintln!("warning: 'roko tune' is deprecated, use 'roko config preset'");
-            commands::tune::cmd_tune(cli, cmd).await
         }
         Command::Knowledge { cmd } => commands::knowledge::dispatch_knowledge(cli, cmd).await,
         Command::Learn { cmd } => commands::learn::dispatch_learn(cli, cmd).await,
@@ -2180,7 +2028,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
                     return Ok(EXIT_SUCCESS);
                 }
                 ConfigCmd::Preset { cmd: preset_cmd } => {
-                    return commands::tune::cmd_config_preset(cli, preset_cmd).await;
+                    return commands::config_preset::cmd_config_preset(cli, preset_cmd).await;
                 }
                 other => {
                     commands::config_cmd::dispatch_config(cli, other).await?;
@@ -2193,15 +2041,6 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Feed { cmd } => commands::feed::cmd_feed(cli, cmd).await,
         Command::Recipe { cmd } => commands::recipe::cmd_recipe(cli, cmd),
         Command::Trigger { cmd } => commands::trigger::cmd_trigger(cli, cmd).await,
-        Command::Dev { no_frontend } => {
-            eprintln!("warning: 'roko dev' is deprecated, use 'roko serve'");
-            commands::dev::cmd_dev(cli, no_frontend).await
-        }
-        Command::Up { workdir } => {
-            eprintln!("warning: 'roko up' is deprecated, use 'roko serve'");
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
-            commands::server::cmd_up(cli, wd).await
-        }
         Command::Serve {
             action: Some(action),
             ..
@@ -2338,12 +2177,8 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             workdir,
             forensic,
             from_event,
-            as_of,
             format,
-        } => {
-            commands::util::cmd_replay(cli, workdir, hash, forensic, from_event, as_of, format)
-                .await
-        }
+        } => commands::util::cmd_replay(cli, workdir, hash, forensic, from_event, format).await,
         Command::History { id, workdir } => commands::history::cmd_history(cli, id, workdir),
         Command::Inject {
             session,

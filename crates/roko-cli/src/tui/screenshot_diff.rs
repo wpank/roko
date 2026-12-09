@@ -1,8 +1,7 @@
 //! Screenshot diff comparison for TUI visual regression testing.
 //!
-//! Compares two TUI snapshots -- either text-based `.txt` captures or (when
-//! the `tui-png` feature is enabled) pixel-level PNG images -- and produces a
-//! structured diff report.
+//! Compares two TUI snapshots -- text-based `.txt`/`.ansi` captures, or two
+//! `.png` files byte by byte -- and produces a structured diff report.
 //!
 //! The text-based backend works without any image dependencies and serves as
 //! the default comparison path. It compares ANSI-stripped character grids cell
@@ -91,7 +90,7 @@ impl ScreenshotDiff {
 ///
 /// The comparison mode is inferred from the file extensions:
 /// - `.txt` / `.ansi` files use text-based comparison.
-/// - `.png` files use pixel-based comparison (requires `tui-png` feature).
+/// - two `.png` files are compared byte by byte.
 ///
 /// If the extensions are mixed or unrecognized, text-based comparison is used
 /// as a fallback after reading the files as UTF-8.
@@ -129,8 +128,7 @@ pub fn compare(baseline: &Path, candidate: &Path) -> Result<ScreenshotDiff> {
 /// differences (e.g., a color change without a content change) do not register
 /// as diffs.
 ///
-/// This function is usable without the `tui-png` feature and serves as the
-/// baseline comparison backend.
+/// This is the default comparison backend.
 pub fn compare_text(baseline: &str, candidate: &str) -> ScreenshotDiff {
     let baseline_grid = strip_to_grid(baseline);
     let candidate_grid = strip_to_grid(candidate);
@@ -185,8 +183,8 @@ pub fn compare_text(baseline: &str, candidate: &str) -> ScreenshotDiff {
 /// Compare two PNG screenshots at the byte level.
 ///
 /// This is a coarse approximation: any metadata or compression difference
-/// counts as a diff. Full decoded-pixel comparison requires image
-/// dependencies (tracked as future work for the `tui-png` feature).
+/// counts as a diff. Comparing decoded pixels would need an image decoder,
+/// which roko does not depend on.
 fn compare_png(baseline: &Path, candidate: &Path) -> Result<ScreenshotDiff> {
     let baseline_bytes = std::fs::read(baseline)
         .with_context(|| format!("read baseline PNG: {}", baseline.display()))?;

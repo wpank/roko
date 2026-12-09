@@ -2,7 +2,7 @@
 id = "bug-562507"
 kind = "bug"
 title = "Plan authoring validates a temporary copy holding only tasks.toml, so a plan with a pinned acceptance test cannot be saved or revised"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "S"
@@ -10,6 +10,7 @@ subsystem = ["roko-cli/plan_authoring"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "c10ae5877"
 source = "tmp/refactor-2026-12-09/audit/cli-plan.md#PLAN-07"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/cli-plan.md"
 anchors = ["crates/roko-cli/src/plan_authoring.rs::validate_plan_source", "crates/roko-cli/src/plan_validate.rs::validate_plans_dir_impl"]
@@ -17,6 +18,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn a_plan_with_a_pinned_acceptance_test_saves' crates/roko-cli/src/ && cargo test -p roko-cli --lib a_plan_with_a_pinned_acceptance_test_saves"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:46:20Z"
+commit = "c10ae5877"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "validate_plan_source validates in the plan's own directory through plan_validate::validate_plan_text, the per-plan entry point (PlanChecks::plan) the dir lint shares; no temporary copy. Red first: a_plan_with_a_pinned_acceptance_test_saves failed with PLAN_038 src missing from <tmp>/my-plan; green: it passes and plan validate reports the same rule ids; lib tests 275/275, --test plan_validation 40/40."
 +++
 
 ## Problem

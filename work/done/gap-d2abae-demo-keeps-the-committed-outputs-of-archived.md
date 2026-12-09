@@ -2,7 +2,7 @@
 id = "gap-d2abae"
 kind = "gap"
 title = "demo/ keeps the committed outputs of archived plan runs (speed-*-output.txt and seven *-check/ marker dirs) and the root has an abandoned standalone hello-world crate, all unreferenced"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "release"
@@ -11,7 +11,7 @@ subsystem = ["repo"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
-last_verified_rev = "f042f6fac"
+last_verified_rev = "8987ace7b"
 source = "refactor round 2026-12-09, worker NB1 (repo audit REPO-14)"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/repo.md#REPO-14"
 anchors = ["demo/", "hello-world/"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test -z \"$(git ls-files demo/speed-zai-output.txt demo/speed-openai-output.txt demo/speed-moonshot-output.txt demo/speed-minimal-output.txt demo/speed-cerebras-output.txt demo/foundation-check demo/xl-check demo/safety-check demo/resilience-check demo/quality-check demo/dispatch-check demo/role-check hello-world)\" && test -n \"$(git ls-files demo/demo-app/package.json)\" && test -n \"$(git ls-files demo/e2e-test)\" && test -n \"$(git ls-files demo/demo-web)\" && test -n \"$(git ls-files demo/speed-test/Cargo.toml)\""
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:20:22Z"
+commit = "8987ace7b"
+forced = false
+evidence = "8987ace7b: git rm of demo/speed-{cerebras,minimal,moonshot,openai,zai}-output.txt (plans/archive/speed-* outputs), the 21 *-ok.txt markers in demo/{dispatch,foundation,quality,resilience,role,safety,xl}-check/ (plans/archive/validate-* outputs) and the root hello-world/ crate (9c6ec420c), 29 files; rg -F finds no reference outside plans/archive, tmp, work. Kept demo/e2e-test (written by the live plan plans/e2e-smoke-test) and demo/demo-research (authored research docs), which the audit had also listed, plus everything a plan, Dockerfile, roko demo setup or the workspace uses. The verify fails at f042f6fac and passes at 8987ace7b."
 +++
 
 ## Problem

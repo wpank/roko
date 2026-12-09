@@ -238,10 +238,10 @@ provider error waits with backoff before its retry (`wait_before`); any other fa
 retries at once.
 
 **Checkpoints.** Before the engine starts, `prepare_graph_checkpoint_for_run`
-(`crates/roko-cli/src/graph_checkpoint.rs`) starts a fresh checkpoint or resumes the existing one. The engine's `ActivityRecorder` appends each settled task's
-output to `activities.jsonl`. On resume, the `ActivityReplayer` uses the recorded outputs instead of running those
-tasks again. A task that has verify steps is replayed only from a record whose verdict passed. Section 2.7 describes
-the commit protocol.
+(`crates/roko-cli/src/graph_checkpoint.rs`) starts a fresh checkpoint or resumes the existing one. The engine's
+`ActivityRecorder` appends each settled task's output to `activities.jsonl`. On resume, the `ActivityReplayer` uses
+the recorded outputs instead of running those tasks again. A task that has verify steps is replayed only from a record
+whose verdict passed. Section 2.7 describes the commit protocol.
 
 ### 2.3 One try of a task
 
@@ -431,8 +431,8 @@ results.
 
 ### 2.6 Delivery
 
-Nothing in a plan run checks out, merges or commits in the operator's checkout (gap-4ec59f). `[runner]
-worktree_per_task` is on by default (`crates/roko-core/src/config/schema.rs`). `--worktree-per-task` and
+Nothing in a plan run checks out, merges or commits in the operator's checkout (gap-4ec59f). The setting
+`[runner] worktree_per_task` is on by default (`crates/roko-core/src/config/schema.rs`). `--worktree-per-task` and
 `--no-worktree-per-task` override it per run. A workdir that is not the top level of a git checkout with a commit
 falls back to the shared tree (`batch::resolve_worktree_per_task`). With worktrees on:
 

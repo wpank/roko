@@ -2,7 +2,7 @@
 id = "gap-5267da"
 kind = "gap"
 title = "orchestrator/event_log.rs is a hash-chained event log that nothing constructs"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
@@ -10,6 +10,7 @@ subsystem = ["roko-cli/orchestrator"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "7b0660e16"
 source = "tmp/refactor-2026-12-09/audit/cli-plan.md#PLAN-04"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/cli-plan.md"
 anchors = ["crates/roko-cli/src/orchestrator/event_log.rs::EventLog"]
@@ -17,6 +18,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! test -e crates/roko-cli/src/orchestrator/event_log.rs && ! grep -rqE 'orchestrator::(event_log|EventLog)' crates"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:49:37Z"
+commit = "36bc1164c"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "Deleted orchestrator/event_log.rs and its pub mod/pub use lines; nothing referenced it after the executor went. Checked: fmt --check clean; clippy -p roko-cli -p roko-execution --no-deps -D warnings clean; cargo test -p roko-execution 161 passed; cargo test -p roko-cli --no-fail-fast 0 failed (lib 3957 passed, all 72 integration test binaries and the doctests pass)."
 +++
 
 ## Problem

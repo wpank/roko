@@ -2,7 +2,7 @@
 id = "gap-9f073f"
 kind = "gap"
 title = "orchestrator/dag.rs is a second task-DAG implementation whose only live part is detect_cycle_nodes"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "S"
@@ -10,6 +10,7 @@ subsystem = ["roko-cli/orchestrator"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "a35bdde57"
 source = "tmp/refactor-2026-12-09/audit/cli-plan.md#PLAN-03"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/cli-plan.md"
 anchors = ["crates/roko-cli/src/orchestrator/dag.rs::UnifiedTaskDag", "crates/roko-cli/src/task_parser.rs::validate_structure"]
@@ -17,6 +18,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! test -e crates/roko-cli/src/orchestrator/dag.rs && ! grep -rqwE 'UnifiedTaskDag|IncrementalDag|CpmAnalysis' crates/roko-cli/src && grep -rqw 'fn detect_cycle_nodes_finds_every_node_on_a_cycle' crates/roko-cli/src/task_parser.rs && cargo test -p roko-cli --lib detect_cycle_nodes_finds_every_node_on_a_cycle"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:49:21Z"
+commit = "9a94c2b7c"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "Deleted orchestrator/dag.rs and its re-exports; detect_cycle_nodes moved verbatim to task_parser.rs with detect_cycle_nodes_finds_every_node_on_a_cycle. Checked: fmt --check clean; clippy -p roko-cli -p roko-execution --no-deps -D warnings clean; cargo test -p roko-execution 161 passed; cargo test -p roko-cli --no-fail-fast 0 failed (lib 3957 passed, all 72 integration test binaries and the doctests pass)."
 +++
 
 ## Problem

@@ -2,7 +2,7 @@
 id = "gap-f33a95"
 kind = "gap"
 title = "TaskDef.replan_strategy is an authored key nothing reads, typed by a dead ReplanStrategy enum"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
@@ -10,6 +10,7 @@ subsystem = ["roko-cli/task_parser"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "935761a73"
 source = "tmp/refactor-2026-12-09/audit/cli-plan.md#PLAN-13"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/cli-plan.md"
 anchors = ["crates/roko-cli/src/task_parser.rs::TaskDef", "crates/roko-cli/src/orchestrator/replan.rs::ReplanStrategy"]
@@ -17,6 +18,15 @@ links = { depends_on = [], blocks = [], related = ["gap-de1e18"], supersedes = [
 
 [[verify]]
 command = "! grep -rqwE 'replan_strategy:|ReplanStrategy' crates/roko-cli/src crates/roko-cli/tests && grep -rqw 'fn replan_strategy_parses_and_is_a_plan_043_warning' crates/roko-cli/src && cargo test -p roko-cli --lib replan_strategy_parses_and_is_a_plan_043_warning"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:50:19Z"
+commit = "d5538fe44"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "Dropped TaskDef/TaskDefSerde replan_strategy, its TASK_KEYS entry and 23 None literals; deleted ReplanStrategy and ReplanResult from orchestrator/replan.rs (the ledger's request types stay). The key still parses and plan validate warns once (PLAN_043): replan_strategy_parses_and_is_a_plan_043_warning. Checked: fmt --check clean; clippy -p roko-cli -p roko-execution --no-deps -D warnings clean; cargo test -p roko-execution 161 passed; cargo test -p roko-cli --no-fail-fast 0 failed (lib 3957 passed, all 72 integration test binaries and the doctests pass)."
 +++
 
 ## Problem

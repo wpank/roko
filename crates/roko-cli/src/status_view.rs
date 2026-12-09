@@ -2,9 +2,15 @@
 //! running, how the last runs ended, what they spent, and the one thing to do
 //! next, as a command to paste. roko's internals (signal counts, efficiency
 //! events, gate thresholds) are `roko status --details`.
+//!
+//! [`WorkspaceStatus`] is the one model of that report: [`lines`] renders it
+//! for a person, and [`StatusReport`] serializes the same values for
+//! `roko status --json`, so the two views can't disagree.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use serde::Serialize;
 
 use crate::graph_checkpoint::GraphCheckpointStatus;
 use crate::term_style::{self, Glyph, Role, Style};
@@ -13,7 +19,8 @@ use crate::term_style::{self, Glyph, Role, Style};
 pub const SHOWN_RUNS: usize = 5;
 
 /// How a run stands, in the design system's words.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RunState {
     /// roko is working on it.
     Running,
@@ -43,7 +50,7 @@ impl RunState {
 }
 
 /// One run, as its plan's checkpoint recorded it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RunEntry {
     /// The plan's id: what `roko diagnose` takes.
     pub plan_id: String,
@@ -53,7 +60,9 @@ pub struct RunEntry {
     pub state: RunState,
     /// When it last changed, as Unix milliseconds.
     pub at_ms: i64,
-    /// Tasks that passed, and all of them.
+    /// Tasks that passed, and all of them (`{"passed": .., "total": ..}` in
+    /// JSON).
+    #[serde(serialize_with = "serialize_tasks")]
     pub tasks: (usize, usize),
     /// What it spent.
     pub spent_usd: f64,
@@ -65,7 +74,7 @@ pub struct RunEntry {
 }
 
 /// What `roko status` reports.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct WorkspaceStatus {
     /// The project's name: its directory's.
     pub project: String,
@@ -79,6 +88,44 @@ pub struct WorkspaceStatus {
     pub month_usd: f64,
     /// Calls with no known price, which the spend leaves out (gap-2bec05).
     pub unpriced_calls: usize,
+}
+
+fn serialize_tasks<S: serde::Serializer>(
+    tasks: &(usize, usize),
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeStruct as _;
+    let mut out = serializer.serialize_struct("Tasks", 2)?;
+    out.serialize_field("passed", &tasks.0)?;
+    out.serialize_field("total", &tasks.1)?;
+    out.end()
+}
+
+/// What `roko status --json` prints: the [`WorkspaceStatus`] that [`lines`]
+/// renders, field for field, with the command its Next line shows, and the
+/// caller's internals under `details` when they were asked for.
+#[derive(Debug, Serialize)]
+pub struct StatusReport<'a, D> {
+    /// The report the text view renders.
+    #[serde(flatten)]
+    pub status: &'a WorkspaceStatus,
+    /// [`next_step`]: the command the Next line shows, if any.
+    pub next: Option<String>,
+    /// roko's internals (`roko status --details`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<&'a D>,
+}
+
+impl<'a, D> StatusReport<'a, D> {
+    /// The report for `status`, with `details` when they were asked for.
+    #[must_use]
+    pub fn new(status: &'a WorkspaceStatus, details: Option<&'a D>) -> Self {
+        Self {
+            status,
+            next: next_step(status),
+            details,
+        }
+    }
 }
 
 /// Read the workspace's runs from their plans' checkpoints, and its spend
@@ -455,6 +502,50 @@ mod tests {
             text.iter().any(|line| line.contains("No runs yet")),
             "{text:#?}"
         );
+    }
+
+    /// `roko status --json` carries what the text shows: each run the text
+    /// lists, in the same order and state, and the command of its Next line.
+    #[test]
+    fn the_json_report_is_what_the_text_shows() {
+        let mut greeting = run("greeting", RunState::Passed, 3, (3, 3), 0.4363);
+        greeting.merge_command = Some("git merge --ff-only roko/work/greeting".into());
+        let status = WorkspaceStatus {
+            project: "greeting-app".into(),
+            runs: vec![run("broken", RunState::Failed, 2, (0, 1), 0.302), greeting],
+            plans: 2,
+            today_usd: 0.74,
+            month_usd: 0.74,
+            unpriced_calls: 1,
+        };
+        let text = lines(&status, Style::plain(), NOW).join("\n");
+        let json = serde_json::to_value(StatusReport::<()>::new(&status, None)).expect("json");
+
+        assert_eq!(json["project"], "greeting-app", "{json}");
+        let runs = json["runs"].as_array().expect("runs");
+        assert_eq!(runs.len(), 2, "{json}");
+        for (shown, entry) in runs.iter().zip(&status.runs) {
+            assert_eq!(shown["plan_id"], entry.plan_id.as_str(), "{json}");
+            assert!(text.contains(&entry.name), "{text}");
+        }
+        assert_eq!(runs[0]["state"], "failed", "{json}");
+        assert_eq!(
+            runs[0]["tasks"],
+            serde_json::json!({"passed": 0, "total": 1})
+        );
+        assert_eq!(runs[1]["state"], "passed", "{json}");
+        assert_eq!(
+            runs[1]["merge_command"],
+            "git merge --ff-only roko/work/greeting"
+        );
+        assert_eq!(json["unpriced_calls"], 1, "{json}");
+        assert_eq!(json["next"], "roko diagnose broken", "{json}");
+        assert!(text.contains("roko diagnose broken"), "{text}");
+        assert!(json.get("details").is_none(), "{json}");
+
+        let details = serde_json::json!({"gates": {"pass": 1, "fail": 0}});
+        let json = serde_json::to_value(StatusReport::new(&status, Some(&details))).expect("json");
+        assert_eq!(json["details"], details, "{json}");
     }
 
     #[test]

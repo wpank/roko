@@ -388,6 +388,55 @@ fn roko_status(workdir: &std::path::Path, json: bool, details: bool) -> String {
     String::from_utf8_lossy(&assert.get_output().stdout).into_owned()
 }
 
+/// `roko status --json` is the report `roko status` prints, as typed JSON:
+/// the project, its runs, its plans and spend, and the one Next command,
+/// with roko's internals under `details` only when asked for. It carries no
+/// figure the text does not compute (a hard-coded `health` was one).
+#[test]
+fn status_json_is_the_report_the_text_prints() {
+    let tmp = TempDir::new().expect("tempdir");
+    init_workspace(tmp.path());
+    let plan = tmp.path().join("plans").join("demo");
+    fs::create_dir_all(&plan).expect("create plan dir");
+    fs::write(
+        plan.join("tasks.toml"),
+        "[meta]\nplan = \"demo\"\n\n[[tasks]]\nid = \"T1\"\ntitle = \"One task\"\n",
+    )
+    .expect("write tasks.toml");
+    let project = tmp
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a temp dir name")
+        .to_string();
+
+    let text = roko_status(tmp.path(), false, false);
+    assert!(text.contains(&format!("status {project}")), "{text}");
+    assert!(text.contains("1 plan"), "{text}");
+    assert!(text.contains("No runs yet"), "{text}");
+
+    let stdout = roko_status(tmp.path(), true, false);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|err| panic!("status --json is not JSON: {err}\n{stdout}"));
+    assert_eq!(parsed["project"], project.as_str(), "{parsed}");
+    assert_eq!(parsed["plans"], 1, "{parsed}");
+    assert_eq!(parsed["runs"], serde_json::json!([]), "{parsed}");
+    assert!(parsed["next"].is_null(), "{parsed}");
+    assert_eq!(parsed["today_usd"], 0.0, "{parsed}");
+    assert!(parsed.get("health").is_none(), "{parsed}");
+    assert!(parsed.get("details").is_none(), "{parsed}");
+
+    let stdout = roko_status(tmp.path(), true, true);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|err| panic!("status --json --details is not JSON: {err}\n{stdout}"));
+    assert_eq!(parsed["project"], project.as_str(), "{parsed}");
+    let details = &parsed["details"];
+    assert!(details["signal_counts"].is_object(), "{parsed}");
+    assert_eq!(details["gates"]["pass"], 0, "{parsed}");
+    assert!(details["costs"].is_object(), "{parsed}");
+    assert!(details.get("health").is_none(), "{parsed}");
+}
+
 /// gap-2bec05: `roko status --json` counts the recorded calls whose cost is
 /// unknown, which its total leaves out, and the text prints them beside the
 /// total. A call priced at $0 is free, not unpriced.
@@ -423,7 +472,7 @@ fn status_json_reports_unpriced_call_count() {
         row.to_string() + "\n"
     };
     let status_json = || -> serde_json::Value {
-        let stdout = roko_status(tmp.path(), true, false);
+        let stdout = roko_status(tmp.path(), true, true);
         serde_json::from_str(stdout.trim())
             .unwrap_or_else(|err| panic!("status --json is not JSON: {err}\n{stdout}"))
     };
@@ -432,7 +481,8 @@ fn status_json_reports_unpriced_call_count() {
     fs::write(&costs, &priced).expect("write costs");
     let parsed = status_json();
     assert_eq!(parsed["unpriced_calls"], 0, "{parsed}");
-    assert_eq!(parsed["total_cost_usd"], 0.25, "{parsed}");
+    assert_eq!(parsed["details"]["costs"]["unpriced_calls"], 0, "{parsed}");
+    assert_eq!(parsed["details"]["costs"]["total_usd"], 0.25, "{parsed}");
     let text = roko_status(tmp.path(), false, true);
     assert!(text.contains("  Total:    $0.2500\n"), "{text}");
     assert!(!text.contains("Unpriced"), "{text}");
@@ -443,7 +493,8 @@ fn status_json_reports_unpriced_call_count() {
     fs::write(&costs, priced + &unpriced).expect("write costs");
     let parsed = status_json();
     assert_eq!(parsed["unpriced_calls"], 2, "{parsed}");
-    assert_eq!(parsed["total_cost_usd"], 0.25, "{parsed}");
+    assert_eq!(parsed["details"]["costs"]["unpriced_calls"], 2, "{parsed}");
+    assert_eq!(parsed["details"]["costs"]["total_usd"], 0.25, "{parsed}");
     let text = roko_status(tmp.path(), false, true);
     let line = "  Unpriced: 2 calls, whose cost is unknown and not in the total\n";
     assert!(text.contains(line), "{text}");

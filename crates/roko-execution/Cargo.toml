@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Shared diagnostic, preflight, replan, and execution services for the roko workspace."
+description = "Shared diagnostic, preflight and execution services for the roko workspace."
 
 [package.metadata.roko]
 layer = 3
@@ -16,7 +16,6 @@ workspace = true
 [dependencies]
 roko-core = { path = "../roko-core" }
 roko-agent = { path = "../roko-agent" }
-roko-gate = { path = "../roko-gate" }
 roko-learn = { path = "../roko-learn" }
 roko-compose = { path = "../roko-compose" }
 roko-graph = { path = "../roko-graph" }
@@ -24,8 +23,6 @@ roko-runtime = { path = "../roko-runtime" }
 roko-neuro = { path = "../roko-neuro" }
 roko-fs = { path = "../roko-fs" }
 
-anyhow = { workspace = true }
-blake3 = { workspace = true }
 indexmap = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
@@ -34,7 +31,6 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
-parking_lot = { workspace = true }
 tokio-util = { workspace = true }
 
 [dev-dependencies]

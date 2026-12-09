@@ -6517,17 +6517,13 @@ dependencies = [
 name = "roko-execution"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "async-trait",
- "blake3",
  "indexmap 2.14.0",
  "insta",
- "parking_lot",
  "roko-agent",
  "roko-compose",
  "roko-core",
  "roko-fs",
- "roko-gate",
  "roko-graph",
  "roko-learn",
  "roko-neuro",

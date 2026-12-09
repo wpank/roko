@@ -2,7 +2,7 @@
 id = "bug-1861d8"
 kind = "bug"
 title = "plan regenerate keeps a task done by its id or a substring of its title, so new work reads done"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "S"
@@ -10,6 +10,7 @@ subsystem = ["roko-cli/plan_generate"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "73b5df129"
 source = "tmp/refactor-2026-12-09/audit/cli-plan.md#PLAN-12"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/cli-plan.md"
 anchors = ["crates/roko-cli/src/plan_generate/pipeline.rs::preserve_completed_task_status", "crates/roko-cli/src/plan_generate/pipeline.rs::write_regenerated_plan"]
@@ -17,6 +18,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn regenerated_done_keeps_an_unchanged_task_done' crates/roko-cli/src/plan_generate/ && cargo test -p roko-cli --lib regenerated_done_"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:45:11Z"
+commit = "73b5df129"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "same_task (id, normalized title, files, verify commands) decides which regenerated tasks keep done; a planner-written done that is not an unchanged old done task goes back to ready; kept tasks are printed and an unparseable old tasks.toml is a warning (plan_generate/pipeline.rs). Red first: 3 of 4 new regenerated_done_ tests failed on the old id/substring matcher; green: 6/6, and the plan_authoring plan_validate serve_runtime plan_generate lib tests 275/275."
 +++
 
 ## Problem

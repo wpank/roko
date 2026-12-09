@@ -93,91 +93,10 @@ pub struct VerdictsAggregator {
 impl VerdictsAggregator {
     /// Open the workspace substrate and prepare a verdict reader.
     ///
-    /// When called inside a Tokio runtime, offloads the blocking substrate
-    /// open to `tokio::task::spawn_blocking` (reuses the Tokio thread pool
-    /// instead of creating a fresh OS thread on every call). When no runtime
-    /// is active, creates a local current-thread runtime for the open.
-    pub async fn open(workdir: impl AsRef<Path>) -> Result<Self> {
-        let workdir = workdir.as_ref().to_path_buf();
-        let load = move || -> Result<(Runtime, Arc<FileSubstrate>)> {
-            let runtime = Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .context("build verdict reader runtime")?;
-            let substrate = runtime
-                .block_on(FileSubstrate::open(workdir.join(".roko")))
-                .context("open verdict substrate")?;
-            Ok((runtime, Arc::new(substrate)))
-        };
-
-        let (runtime, substrate) = if tokio::runtime::Handle::try_current().is_ok() {
-            tokio::task::spawn_blocking(load)
-                .await
-                .map_err(|e| anyhow::anyhow!("verdict loader task panicked: {e}"))??
-        } else {
-            load()?
-        };
-
-        Ok(Self {
-            runtime: Some(runtime),
-            substrate,
-            cursor: SubstrateCursor::default(),
-            per_gate: HashMap::new(),
-            recent_failures: VecDeque::new(),
-        })
-    }
-
-    /// Advance the reader and fold any newly observed verdict signals.
-    ///
-    /// When called inside a Tokio runtime, offloads the blocking substrate
-    /// query to `tokio::task::spawn_blocking` (reuses the Tokio thread pool
-    /// instead of creating a fresh OS thread on every tick). When no runtime
-    /// is active, uses the embedded current-thread runtime directly.
-    pub async fn tick(&mut self) -> Result<()> {
-        let now = Utc::now();
-        let ctx = Context::now();
-        let query = self.cursor.query();
-        let substrate = Arc::clone(&self.substrate);
-        let mut verdicts = if tokio::runtime::Handle::try_current().is_ok() {
-            // We're inside a tokio runtime — cannot call block_on on our
-            // current-thread runtime here, so offload to a blocking task.
-            let rt_handle = self.runtime().handle().clone();
-            tokio::task::spawn_blocking(move || rt_handle.block_on(substrate.query(&query, &ctx)))
-                .await
-                .map_err(|e| anyhow::anyhow!("verdict tick task panicked: {e}"))?
-                .context("query verdict substrate")?
-        } else {
-            self.runtime()
-                .block_on(substrate.query(&query, &ctx))
-                .context("query verdict substrate")?
-        };
-        verdicts.sort_by(|lhs, rhs| {
-            lhs.created_at_ms
-                .cmp(&rhs.created_at_ms)
-                .then_with(|| lhs.id.to_hex().cmp(&rhs.id.to_hex()))
-        });
-
-        for verdict in verdicts {
-            if !self.cursor.should_visit(&verdict) {
-                continue;
-            }
-            self.ingest(verdict, now);
-        }
-
-        for stats in self.per_gate.values_mut() {
-            stats.buckets.align_to(now);
-        }
-
-        Ok(())
-    }
-
-    /// Blocking wrapper for [`Self::open`] — for use in sync contexts where
-    /// no Tokio runtime is active (e.g. the standalone `main_loop`).
-    ///
-    /// Creates a current-thread runtime internally and blocks on substrate
-    /// open. Panics if called from inside a Tokio runtime (use the async
-    /// `open()` instead).
-    pub fn open_blocking(workdir: impl AsRef<Path>) -> Result<Self> {
+    /// The reader blocks on a current-thread runtime of its own, so call it
+    /// from a thread that is not driving async tasks: the TUI's loop runs on
+    /// a plain thread or in `spawn_blocking`.
+    pub fn open(workdir: impl AsRef<Path>) -> Result<Self> {
         let workdir = workdir.as_ref().to_path_buf();
         let runtime = Builder::new_current_thread()
             .enable_all()
@@ -195,12 +114,9 @@ impl VerdictsAggregator {
         })
     }
 
-    /// Blocking wrapper for [`Self::tick`] — for use in sync contexts where
-    /// no Tokio runtime is active (e.g. the standalone `main_loop`).
-    ///
-    /// Uses the embedded current-thread runtime directly. Panics if called
-    /// from inside a Tokio runtime (use the async `tick()` instead).
-    pub fn tick_blocking(&mut self) -> Result<()> {
+    /// Advance the reader and fold any newly observed verdict signals; it
+    /// blocks as [`Self::open`] does.
+    pub fn tick(&mut self) -> Result<()> {
         let now = Utc::now();
         let ctx = Context::now();
         let query = self.cursor.query();
@@ -411,24 +327,29 @@ mod tests {
         builder.build()
     }
 
-    #[tokio::test]
-    async fn aggregates_new_verdicts_once() {
+    #[test]
+    fn aggregates_new_verdicts_once() {
         let dir = tempdir().unwrap();
         let substrate_root = dir.path().join(".roko");
-        let substrate = FileSubstrate::open(&substrate_root).await.unwrap();
         let now_ms = Utc::now().timestamp_millis();
-        substrate
-            .put(verdict_signal(now_ms - 1_000, "compile", true, None))
-            .await
-            .unwrap();
-        substrate
-            .put(verdict_signal(now_ms, "compile", false, Some("task-1")))
-            .await
-            .unwrap();
-        drop(substrate);
+        Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let substrate = FileSubstrate::open(&substrate_root).await.unwrap();
+                substrate
+                    .put(verdict_signal(now_ms - 1_000, "compile", true, None))
+                    .await
+                    .unwrap();
+                substrate
+                    .put(verdict_signal(now_ms, "compile", false, Some("task-1")))
+                    .await
+                    .unwrap();
+            });
 
-        let mut aggregator = VerdictsAggregator::open(dir.path()).await.unwrap();
-        aggregator.tick().await.unwrap();
+        let mut aggregator = VerdictsAggregator::open(dir.path()).unwrap();
+        aggregator.tick().unwrap();
 
         let trend = aggregator
             .gate_trends()
@@ -450,7 +371,7 @@ mod tests {
             Some("/tmp/out.txt".to_string())
         );
 
-        aggregator.tick().await.unwrap();
+        aggregator.tick().unwrap();
         let trend = aggregator
             .gate_trends()
             .remove("compile")

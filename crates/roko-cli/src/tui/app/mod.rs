@@ -60,8 +60,6 @@ use super::verdicts::VerdictsAggregator;
 use super::views::{self, ViewState};
 use super::ws_client::AgentStreamClient;
 
-pub use event_loop::run;
-
 /// Why the TUI closed (bug-a362b8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TuiExit {
@@ -184,9 +182,8 @@ pub struct App {
     refresh_rate: Duration,
     /// Last known terminal size used for hit-testing.
     terminal_size: (u16, u16),
-    /// Flag set by sync methods to request an async refresh on next loop
-    /// iteration (verdicts open/tick are async and cannot be called from sync
-    /// dispatch_action).
+    /// Set by `dispatch_action` to have the loop run a full refresh once the
+    /// key that asked for it is handled.
     pending_refresh: bool,
     /// Accumulated dirty-frame reasons since the last draw. The render loop
     /// draws only when this is non-empty after coalescing all ready inputs.
@@ -1143,8 +1140,7 @@ impl App {
             surface_event_tx: tokio::sync::broadcast::channel(64).0,
         };
         app.fx_config = EffectsConfig::load_from_root(&app.workdir);
-        // Verdicts aggregator starts as None and is populated on the first
-        // async tick (open/tick are now async — cannot call from sync ctor).
+        // The verdicts aggregator opens when `main_loop` starts.
 
         // First-run detection: show welcome modal if roko.toml is absent
         // and .roko/ directory doesn't exist.
@@ -1189,7 +1185,6 @@ impl App {
             replay_disk_snapshots,
         );
         let snapshot_rx = state_hub.snapshot();
-        // Verdicts aggregator starts as None; populated on first async tick.
         if snapshot_has_content(&snapshot_rx.borrow()) {
             let snapshot = snapshot_rx.borrow();
             apply_dashboard_snapshot(

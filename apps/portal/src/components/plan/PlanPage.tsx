@@ -47,7 +47,7 @@ import { digestOutput } from '@/lib/checks';
 import { detailStamp, runFactsStamp, runFinishing, waitReason } from '@/lib/planSet';
 import { planProblems } from '@/lib/planProblems';
 import { failureReason } from '@/lib/reason';
-import { AWAITING_APPROVAL, becauseOf, buildCard, checkWord } from '@/lib/runCard';
+import { AWAITING_APPROVAL, becauseOf, buildCard, checkWord, planCheckVerdict } from '@/lib/runCard';
 import type { Card, NowLine } from '@/lib/runCard';
 import type { RunState } from '@/lib/runState';
 import { taskKey } from '@/lib/runState';
@@ -431,9 +431,9 @@ function sentence(card: Card, run: RunState, planId: string, errors: number, roo
     case 'running':
       return 'Finishing: checking the plan’s work and delivering it.';
     case 'passed': {
-      const check = run.plans[planId]?.planCheck;
+      const check = planCheckVerdict(run.plans[planId]?.planChecks);
       const tasks = total === 1 ? 'The task passed its checks' : `All ${count(total, 'task')} passed their checks`;
-      return `${tasks}${check?.passed ? ', and so did the plan’s own check' : ''}.`;
+      return `${tasks}${check === 'passed' ? ', and so did the plan’s own check' : ''}.`;
     }
     case 'not-checked': {
       const unchecked = card.rows.filter((r) => r.status === 'unverified').length;
@@ -499,7 +499,7 @@ function PlanFacts({ card, run, planId }: { card: Card; run: RunState; planId: s
       spent: row.costUsd ? money(row.costUsd) : '—',
     };
   });
-  const check = run.plans[planId]?.planCheck;
+  const check = planCheckVerdict(run.plans[planId]?.planChecks);
   const kilo = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}k`);
   return (
     <>
@@ -529,7 +529,7 @@ function PlanFacts({ card, run, planId }: { card: Card; run: RunState; planId: s
         {check && (
           <>
             <dt>plan check</dt>
-            <dd>{check.passed ? 'passed' : 'failed'}</dd>
+            <dd>{check}</dd>
           </>
         )}
         {tokensIn + tokensOut > 0 && (

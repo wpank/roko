@@ -118,10 +118,23 @@ export interface PlanRun {
   costUsd: number;
   /** Incremented each time a finished plan starts a new run. Absent/0 means generation 0. */
   generation?: number;
-  /** The plan's own check on its delivered work, once it ran. */
-  planCheck?: { passed: boolean; name: string | null } | null;
+  /**
+   * The plan's own check on this run: the latest result of each step that has ended, in step order. CHECKS counts
+   * each step once from these; a failed step ends the check, so the steps after it never report.
+   */
+  planChecks?: PlanCheckRun[];
   /** What earlier processes of a resumed run spent, which its SPENT counts with this process's (gap-c1726f). */
   carriedUsd?: number;
+}
+
+/** How one step of a plan's own check ended (`plan_check_finished`, or the snapshot's `plan_checks`). */
+export interface PlanCheckRun {
+  /** The step, from 1. */
+  step: number;
+  /** How many steps the check has. */
+  steps: number;
+  name: string | null;
+  passed: boolean;
 }
 
 export interface AgentRun {
@@ -418,7 +431,7 @@ function beginNewRun(
     etaMinutes: null,
     costUsd: 0,
     generation,
-    planCheck: null,
+    planChecks: [],
   };
 
   const planTaskKeys = Object.keys(allTasks).filter((k) => allTasks[k]!.planId === planId);
@@ -607,7 +620,7 @@ export function applyEvent(
       } else {
         const tasksTotal = Math.max(existing?.tasksTotal ?? 0, event.tasks_total ?? 0);
         plan = existing
-          ? { ...existing, phase: 'running', tasksTotal, startedAtMs: nowMs, planCheck: null }
+          ? { ...existing, phase: 'running', tasksTotal, startedAtMs: nowMs, planChecks: [] }
           : {
               planId: event.plan_id,
               title: null,
@@ -1290,10 +1303,16 @@ export function applyEvent(
 
     // ── plan_check_finished ────────────────────────────────────────────────────
     case 'plan_check_finished': {
+      // Each step keeps its own latest result, however late it reports: the delivery's regression check runs after
+      // the plan's own end. A server that names no step ran a one-step check.
       const plan = state.plans[event.plan_id];
       if (!plan) return state;
-      const planCheck = { passed: event.passed, name: event.name ?? null };
-      return { ...state, plans: { ...state.plans, [event.plan_id]: { ...plan, planCheck } } };
+      const step = event.step ?? 1;
+      const result: PlanCheckRun = { step, steps: event.steps ?? step, name: event.name ?? null, passed: event.passed };
+      const planChecks = [...(plan.planChecks ?? []).filter((c) => c.step !== step), result].sort(
+        (a, b) => a.step - b.step,
+      );
+      return { ...state, plans: { ...state.plans, [event.plan_id]: { ...plan, planChecks } } };
     }
 
     // ── call_cost ──────────────────────────────────────────────────────────────
@@ -1477,6 +1496,12 @@ export function fromSnapshot(snapshot: WireDashboardSnapshot, nowMs: number): Ru
       finishedAtMs: p.finished_at_ms ?? null,
       etaMinutes: null,
       costUsd: p.cost_usd ?? 0,
+      planChecks: (p.plan_checks ?? []).map((c) => ({
+        step: c.step,
+        steps: c.steps,
+        name: c.name || null,
+        passed: c.passed,
+      })),
     };
   }
 

@@ -1317,6 +1317,30 @@ pub struct PlanDisplayState {
     /// efficiency events that name the plan while it runs.
     #[serde(default)]
     pub cost_usd: f64,
+    /// The plan's own check on its latest run (gap-6b6ec1): the latest
+    /// result of each step that has ended, in step order, from
+    /// [`DashboardEvent::PlanCheckFinished`]. A failed step ends the check,
+    /// so no step after it reports. A client that loads the snapshot
+    /// counts each step once from these (the run card's CHECKS), as the
+    /// live events would have it. Empty until a step ends, and again when
+    /// the plan's next run starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan_checks: Vec<PlanCheckResult>,
+}
+
+/// How one step of a plan's own check ended, as
+/// [`PlanDisplayState::plan_checks`] keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanCheckResult {
+    /// The step, from 1.
+    pub step: u32,
+    /// How many steps the check has.
+    pub steps: u32,
+    /// What the step runs, in a word or two: `cargo test`, or the program
+    /// it starts.
+    pub name: String,
+    /// Whether the step passed. A step that was stopped did not pass.
+    pub passed: bool,
 }
 
 /// Backward-compatibility alias. Prefer `PlanDisplayState`.
@@ -2811,6 +2835,7 @@ impl DashboardSnapshot {
                     // running plan leaves it alone.
                     plan.started_at_ms = Some(ts);
                     plan.finished_at_ms = None;
+                    plan.plan_checks.clear();
                 }
                 plan.phase = "started".into();
                 plan.tasks_total = plan.tasks_total.max(*tasks_total);
@@ -2847,6 +2872,7 @@ impl DashboardSnapshot {
                     plan.started_at_ms = None;
                     plan.finished_at_ms = None;
                     plan.cost_usd = 0.0;
+                    plan.plan_checks.clear();
                 }
                 self.plan_set = Some(PlanSetState {
                     tasks_total: plans.iter().map(|entry| entry.tasks_total).sum(),
@@ -3552,6 +3578,19 @@ impl DashboardSnapshot {
                     (false, Some(_)) => "stopped",
                     (false, None) => "failed",
                 };
+                // The plan keeps each step's latest result, however late it
+                // reports: the delivery's regression check runs after the
+                // plan's own end.
+                if let Some(plan) = self.plans.get_mut(plan_id) {
+                    plan.plan_checks.retain(|result| result.step != *step);
+                    plan.plan_checks.push(PlanCheckResult {
+                        step: *step,
+                        steps: *steps,
+                        name: name.clone(),
+                        passed: *passed,
+                    });
+                    plan.plan_checks.sort_by_key(|result| result.step);
+                }
                 self.push_event_log(
                     ts,
                     "plan_check_finished".to_string(),
@@ -6453,6 +6492,95 @@ mod tests {
         assert_eq!((next.started_at_ms, next.finished_at_ms), (None, None));
         assert_eq!(next.cost_usd, 0.0);
         assert_eq!(next.tasks_accepted_with_failures, 0);
+    }
+
+    /// A plan's own check reports each step as it ends (gap-6b6ec1). The
+    /// snapshot keeps the latest result of each step on the plan, so a
+    /// client that reloads after the check ran counts each step once, as
+    /// the live events had it; the plan's next run starts with none.
+    #[test]
+    fn plan_check_results_are_kept_by_step_and_cleared_by_a_new_run() {
+        let finished = |step: u32, passed: bool| DashboardEvent::PlanCheckFinished {
+            plan_id: "p1".into(),
+            stage: "in_place".into(),
+            step,
+            steps: 3,
+            name: format!("step {step}"),
+            scope: "command".into(),
+            packages: Vec::new(),
+            passed,
+            exit_code: Some(i32::from(!passed)),
+            reason: None,
+            stopped_by: None,
+            elapsed_ms: 1_000,
+        };
+        let started = DashboardEvent::PlanStarted {
+            plan_id: "p1".into(),
+            tasks_total: 1,
+        };
+        let completed = |success: bool| DashboardEvent::PlanCompleted {
+            plan_id: "p1".into(),
+            success,
+        };
+        let result = |step: u32, passed: bool| PlanCheckResult {
+            step,
+            steps: 3,
+            name: format!("step {step}"),
+            passed,
+        };
+
+        let mut snap = DashboardSnapshot::default();
+        snap.apply_with_ts(&plan_set_event(&[("p1", 1)]), 1_000);
+        snap.apply_with_ts(&started, 2_000);
+        // Until a step ends the snapshot keeps the shape older clients read.
+        let wire = serde_json::to_value(&snap).expect("serialize snapshot");
+        assert!(wire["plans"]["p1"].get("plan_checks").is_none(), "{wire}");
+
+        snap.apply_with_ts(&finished(1, true), 3_000);
+        snap.apply_with_ts(&finished(2, true), 4_000);
+        // A step that reports again counts once, with its latest result.
+        snap.apply_with_ts(&finished(2, false), 4_500);
+        snap.apply_with_ts(&completed(false), 5_000);
+        assert_eq!(
+            snap.plans["p1"].plan_checks,
+            [result(1, true), result(2, false)]
+        );
+
+        // The snapshot a reloading client fetches carries them.
+        let wire = serde_json::to_value(&snap).expect("serialize snapshot");
+        assert_eq!(
+            wire["plans"]["p1"]["plan_checks"],
+            serde_json::json!([
+                {"step": 1, "steps": 3, "name": "step 1", "passed": true},
+                {"step": 2, "steps": 3, "name": "step 2", "passed": false},
+            ])
+        );
+        // A snapshot written before the field existed still loads.
+        let mut older = wire;
+        older["plans"]["p1"]
+            .as_object_mut()
+            .expect("a plan object")
+            .remove("plan_checks");
+        let loaded: DashboardSnapshot =
+            serde_json::from_value(older).expect("load an older snapshot");
+        assert!(loaded.plans["p1"].plan_checks.is_empty());
+
+        // The plan's next run starts with none, whether it starts the plan
+        // directly or announces a plan set first.
+        snap.apply_with_ts(&started, 6_000);
+        assert!(snap.plans["p1"].plan_checks.is_empty());
+        snap.apply_with_ts(&finished(1, true), 7_000);
+        snap.apply_with_ts(&completed(true), 8_000);
+        assert_eq!(snap.plans["p1"].plan_checks, [result(1, true)]);
+        snap.apply_with_ts(&plan_set_event(&[("p1", 1)]), 9_000);
+        assert!(snap.plans["p1"].plan_checks.is_empty());
+
+        // A check that reports after its plan ended (the delivery's
+        // regression check runs then) is the plan's too.
+        snap.apply_with_ts(&started, 10_000);
+        snap.apply_with_ts(&completed(true), 11_000);
+        snap.apply_with_ts(&finished(1, true), 12_000);
+        assert_eq!(snap.plans["p1"].plan_checks, [result(1, true)]);
     }
 
     /// gap-8a1fb3: the snapshot stamps when each task started and ended, so a

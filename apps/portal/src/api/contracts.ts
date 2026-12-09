@@ -237,6 +237,21 @@ export interface WirePlanDisplayState {
   finished_at_ms?: number | null;
   /** What the run has cost so far, in USD. */
   cost_usd?: number;
+  /**
+   * The plan's own check on the run: the latest result of each step that has ended, in step order. A failed step
+   * ends the check, so no step after it reports. Absent until a step ends, and on older servers.
+   */
+  plan_checks?: WirePlanCheckResult[];
+}
+
+/** How one step of a plan's own check ended (PlanCheckResult in Rust). */
+export interface WirePlanCheckResult {
+  /** The step, from 1. */
+  step: number;
+  /** How many steps the check has. */
+  steps: number;
+  name: string;
+  passed: boolean;
 }
 
 /** Live state of one task (TaskState in Rust). */

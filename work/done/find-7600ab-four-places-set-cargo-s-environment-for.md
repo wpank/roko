@@ -2,7 +2,7 @@
 id = "find-7600ab"
 kind = "finding"
 title = "Four places set cargo's environment for roko's children: gate_dispatch's own job count and an sccache RUSTC_WRAPPER forced whenever sccache is on PATH (against child_env's rule; bug-e7dd35's probe band-aid), and CARGO_BUILD_JOBS=2 hard-coded for agents"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-core/child_env"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "0ddfb8744"
 source = "audit cli-runner RUN-07 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC2 (runner)"
 anchors = ["crates/roko-core/src/child_env.rs::cargo_child_env", "crates/roko-cli/src/runner/gate_dispatch.rs::attempt_auto_fix"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-e7dd35"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn cargo_children_take_their_job_counts_from_one_rule' crates/roko-core/src/child_env.rs && ! grep -rqE 'sccache_available|env[(]\"RUSTC_WRAPPER\", \"sccache\"[)]' crates/ --include='*.rs' && ! grep -rqE 'env[(]\"CARGO_BUILD_JOBS\", \"2\"[)]|\"CARGO_BUILD_JOBS\"[.]into[(][)], \"2\"|env, \"CARGO_BUILD_JOBS\", \"2\"' crates/roko-agent/src crates/roko-cli/src && cargo test -p roko-core --lib child_env::tests::cargo_children_take_their_job_counts_from_one_rule && cargo test -p roko-cli --lib runner::gate_dispatch::tests::rung_and_fix_commands_get_the_check_environment"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T22:18:46Z"
+commit = "0ddfb8744"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "0ddfb8744 on work/refactor-runner. roko-core child_env::cargo_child_env(limits, CargoChild::{Check, Agent}) is the one rule (a check or fix command at the gate cap, nothing when it is off; an agent's own cargo at most AGENT_CARGO_JOBS = 2 jobs with CARGO_INCREMENTAL=0; no RUSTC_WRAPPER for either), applied by apply_cargo_child_policy in roko-gate's throttle, the roko-agent Claude CLI, Cursor CLI and ACP harness spawns, roko chat's CLI spawn and dispatch_v2's test-only builder; gate_dispatch's cargo_build_jobs and sccache_available are deleted. Red first: with the probe made strict (no rustc wrapper in a check's environment) and a stand-in sccache first on PATH, runner::gate_dispatch::tests::rung_and_fix_commands_get_the_check_environment failed (a rustc wrapper reached the rung's check) and passes after, with and without sccache on PATH. cargo_children_take_their_job_counts_from_one_rule passes; roko-core lib child_env (33), roko-gate lib gate_env/shell (41), roko-agent lib acp_client/claude_cli_agent/cursor_cli_agent (164), roko-cli lib check-environment probes and dispatch_v2::tests (48) pass; clippy -p roko-core -p roko-gate -p roko-agent -p roko-cli clean."
 +++
 
 ## Problem

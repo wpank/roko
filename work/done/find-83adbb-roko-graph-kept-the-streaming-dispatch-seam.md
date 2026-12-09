@@ -2,7 +2,7 @@
 id = "find-83adbb"
 kind = "finding"
 title = "roko-graph kept the streaming dispatch seam (StreamingTaskDispatcher, ProviderAttemptRecorder, NoopAttemptRecorder, TaskLease, ProviderAttemptReceipt) after its last implementor was deleted"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["roko-graph/cells"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "58fe696d2"
 source = "refactor round 2026-12-09 lead (engine task 4)"
 discovered_from = "find-f00f63"
 anchors = ["crates/roko-graph/src/cells/task_executor.rs"]
@@ -19,6 +20,16 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqwE 'StreamingTaskDispatcher|ProviderAttemptRecorder|NoopAttemptRecorder|TaskLease|ProviderAttemptReceipt' crates/roko-graph/src && cargo build -p roko-graph"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:46:49Z"
+commit = "58fe696d2"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "58fe696d2 on work/refactor-engine. StreamingTaskDispatcher, ProviderAttemptRecorder, NoopAttemptRecorder, TaskLease, ProviderAttemptReceipt and the TaskDispatchEvent/TaskDispatchStatus/AttemptReconcileDecision aliases deleted with their tests and cells re-exports (rg -w over crates and apps found no other user). roko-graph lib 497 passed plus integration tests; roko-cli, roko-serve, roko-acp check --tests; clippy -p roko-graph clean. The TaskDispatcher defaults agent_slots.rs forwards are filed as find-152ab6."
 +++
 
 ## Problem

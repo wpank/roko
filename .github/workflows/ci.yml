@@ -116,24 +116,16 @@ jobs:
             exit 1
           fi
       - name: Prove the explicit RPC feature remains buildable
-        env:
-          SKIP_FRONTEND_BUILD: "1"
         run: cargo check -p roko-cli --features alloy-backend,acp
       - name: Prove roko-serve builds without chain
-        env:
-          SKIP_FRONTEND_BUILD: "1"
         run: cargo check -p roko-serve --no-default-features --features hdc
       - name: Keep the parked chain code compiling
-        env:
-          SKIP_FRONTEND_BUILD: "1"
         run: |
           cargo check -p roko-cli --features chain
           cargo test -p roko-std --features chain chain_tools_have_handlers_when_feature_enabled
           cargo check -p roko-serve --features groups
           cargo check -p roko-serve --features relay
       - name: Keep the other parked features compiling
-        env:
-          SKIP_FRONTEND_BUILD: "1"
         run: |
           cargo check -p roko-runtime --features cognitive-clock
           cargo check -p roko-cli --features cognitive-clock

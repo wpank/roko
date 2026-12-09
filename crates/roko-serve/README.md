@@ -25,6 +25,18 @@ let server = RokoServer::new(ServerConfig {
 server.serve().await?;
 ```
 
+## Embedded UIs
+
+roko-serve embeds two front ends at compile time, and its build script never runs npm for either:
+
+- the portal (`/`): `npm ci && npm run build:export` in `apps/portal` writes `apps/portal/out/`;
+- the demo app (`/demo`): `npm ci && npm run build` in `demo/demo-app` writes `demo/demo-app/dist/`.
+
+When one is missing, the build embeds `assets/frontend-fallback/` in its place (cfg `roko_portal_fallback` or
+`roko_demo_fallback`), and a release build warns; with `ROKO_REQUIRE_EMBEDDED_UI=1`, which the release workflow
+and the Dockerfiles set, it fails instead. After building a UI into a tree compiled without it, rebuild
+roko-serve once (`touch crates/roko-serve/build.rs`).
+
 ## Route surface
 
 ### Health + metrics

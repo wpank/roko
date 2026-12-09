@@ -1889,11 +1889,8 @@ fn gate_signal(
         .with_env(sentinel_env, attempt_sentinel.to_string_lossy().to_string())
         .with_env("CARGO_BUILD_JOBS", cargo_build_jobs());
 
-    if fast_mode_enabled() {
-        payload = payload.with_env("SKIP_FRONTEND_BUILD", "1");
-        if cargo_profile_available(workdir, "dev-fast") {
-            payload = payload.with_cargo_profile("dev-fast");
-        }
+    if fast_mode_enabled() && cargo_profile_available(workdir, "dev-fast") {
+        payload = payload.with_cargo_profile("dev-fast");
     }
 
     if sccache_available() && !(fast_mode_enabled() && main_target_dir.is_some()) {

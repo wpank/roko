@@ -1,108 +1,18 @@
-//! Integration test wiring task_dag, projection, and contract together.
-//!
-//! Exercises the new runner modules end-to-end to prove the primitives
-//! compose correctly under realistic scheduling, observability, and safety
-//! scenarios.
+//! Integration tests for the runner's projection facade, its event
+//! categories and stderr classifier, and the bundled agent contracts.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use roko_agent::safety::contract::{AgentContract, ContractLoadMode};
 use roko_cli::runner::projection::{Projection, RawRuntimeEvent};
-use roko_cli::runner::task_dag::{DagConfig, SkippedReason, TaskDag};
 use roko_cli::runner::types::{AgentEvent, EventCategory, RunnerEvent, StderrSeverity};
-use roko_cli::task_parser::TaskDef;
 use roko_core::tool::ToolCall;
 
-fn task(id: &str, deps: &[&str]) -> TaskDef {
-    TaskDef {
-        id: id.into(),
-        title: id.into(),
-        description: None,
-        role: None,
-        status: "ready".into(),
-        tier: "focused".into(),
-        frequency: None,
-        model_hint: None,
-        max_loc: None,
-        files: vec![],
-        allowed_tools: None,
-        denied_tools: None,
-        mcp_servers: None,
-        depends_on: deps.iter().map(|s| s.to_string()).collect(),
-        depends_on_plan: vec![],
-        split_into: None,
-        context: None,
-        verify: vec![],
-        timeout_secs: 60,
-        max_retries: 1,
-        acceptance: vec![],
-        acceptance_contract: None,
-        accept: None,
-        domain: None,
-        estimated_minutes: None,
-        crates_touched: None,
-        sequence: 0,
-        spec: Default::default(),
-        hints: Default::default(),
-    }
-}
-
 #[tokio::test]
-async fn end_to_end_dag_projection_pipeline() {
+async fn projection_classifier_and_contract_pipeline() {
     // ────────────────────────────────────────────────────────────────────
-    // 1. DAG scheduling — A and B run in parallel; C waits for both.
-    //    Verify ready-task resolution + double-dispatch guard + cleanup.
-    // ────────────────────────────────────────────────────────────────────
-    let mut dag = TaskDag::new(DagConfig::default());
-    let a = task("A", &[]);
-    let b = task("B", &[]);
-    let c = task("C", &["A", "B"]);
-    let tasks: Vec<&TaskDef> = vec![&a, &b, &c];
-
-    let ready = dag.ready_tasks("p1", &tasks, &[], &[]);
-    let ids: Vec<&str> = ready.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, vec!["A", "B"], "A and B must be ready first");
-
-    assert!(dag.mark_running("p1", "A"));
-    assert!(dag.mark_running("p1", "B"));
-    assert!(
-        !dag.mark_running("p1", "A"),
-        "double-dispatch guard must reject re-running A"
-    );
-
-    let ready = dag.ready_tasks("p1", &tasks, &[], &[]);
-    assert!(ready.is_empty(), "C must wait for A,B");
-
-    dag.mark_complete("p1", "A");
-    dag.mark_complete("p1", "B");
-    let ready = dag.ready_tasks("p1", &tasks, &["A".into(), "B".into()], &[]);
-    let ids: Vec<&str> = ready.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, vec!["C"]);
-
-    // ────────────────────────────────────────────────────────────────────
-    // 2. Failure propagation — a terminal A failure cascades skip to B,C.
-    // ────────────────────────────────────────────────────────────────────
-    let mut dag2 = TaskDag::new(DagConfig::default());
-    let a2 = task("A", &[]);
-    let b2 = task("B", &["A"]);
-    let c2 = task("C", &["B"]);
-    let tasks2: Vec<&TaskDef> = vec![&a2, &b2, &c2];
-    let skipped = dag2.mark_failed_blocking_downstream("p1", "A", &tasks2);
-    let mut sorted = skipped.clone();
-    sorted.sort();
-    assert_eq!(
-        sorted,
-        vec!["B".to_string(), "C".to_string()],
-        "transitive skipped propagation must reach C"
-    );
-    assert!(matches!(
-        dag2.plan("p1").unwrap().skipped.get("B"),
-        Some(SkippedReason::PrerequisiteFailed { .. })
-    ));
-
-    // ────────────────────────────────────────────────────────────────────
-    // 3. Projection facade — runner event → ProjectionEvent on broadcast.
+    // 1. Projection facade — runner event → ProjectionEvent on broadcast.
     // ────────────────────────────────────────────────────────────────────
     let projection = Projection::new("test-run");
     let mut subscriber = projection.subscribe();
@@ -153,7 +63,7 @@ async fn end_to_end_dag_projection_pipeline() {
     );
 
     // ────────────────────────────────────────────────────────────────────
-    // 4. Safety contract — bundled architect contract enforces capability
+    // 2. Safety contract — bundled architect contract enforces capability
     //    intersection; restricted fallback denies every tool.
     // ────────────────────────────────────────────────────────────────────
     let architect = AgentContract::load_for_role_with_mode("architect", ContractLoadMode::Strict)
@@ -208,20 +118,6 @@ fn projection_event_categories_round_trip_serialization() {
         assert_eq!(back, cat, "round-trip for {cat:?}");
         assert!(!cat.as_str().is_empty());
     }
-}
-
-#[test]
-fn task_dag_exponential_backoff_caps_at_30s() {
-    let dag = TaskDag::new(DagConfig {
-        plan_timeout: Duration::from_secs(3600),
-        retry_base: Duration::from_secs(1),
-        retry_max: Duration::from_secs(30),
-    });
-    assert_eq!(dag.backoff_for_attempt(0), Duration::from_secs(1));
-    assert_eq!(dag.backoff_for_attempt(1), Duration::from_secs(2));
-    assert_eq!(dag.backoff_for_attempt(4), Duration::from_secs(16));
-    assert_eq!(dag.backoff_for_attempt(5), Duration::from_secs(30));
-    assert_eq!(dag.backoff_for_attempt(99), Duration::from_secs(30));
 }
 
 #[test]

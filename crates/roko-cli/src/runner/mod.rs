@@ -6,7 +6,9 @@
 //!
 //! This module retains the shared infrastructure that the Graph engine and
 //! other subsystems depend on: plan loading, gate dispatch, TUI bridging,
-//! state management, types, and various adapters.
+//! the run's record paths and event log writers, types, and various adapters.
+//! A run's resumable state is the Graph checkpoint
+//! (`.roko/state/graph/<plan>/checkpoint.json`), not a runner snapshot.
 //!
 //! # Config resolution
 //!
@@ -32,12 +34,9 @@ pub mod plan_loader;
 pub mod preflight;
 pub mod projection;
 pub mod queue_manifest;
-pub mod resume;
 pub mod sse_stream;
-pub mod state;
 pub mod status_file;
 pub mod structured_log;
-pub mod task_dag;
 pub mod tui_bridge;
 pub mod types;
 
@@ -55,4 +54,4 @@ pub(crate) mod promise_tracker;
 // Re-export primary entry points.
 pub use plan_loader::{Plan, load_plan, load_plan_lenient, load_plans, scaffold_missing_crates};
 pub use sse_stream::SseStreamClient;
-pub use types::{PlanReport, RunConfig, RunReport};
+pub use types::RunConfig;

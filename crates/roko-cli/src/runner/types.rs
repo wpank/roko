@@ -1100,7 +1100,7 @@ impl TaskPhaseDurations {
     }
 }
 
-/// Per-attempt projection maintained by [`RunState`](super::state::RunState).
+/// Per-attempt lifecycle projection of a task attempt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskAttemptLifecycle {
     #[serde(flatten)]
@@ -2832,107 +2832,6 @@ impl std::fmt::Debug for RunConfig {
 }
 
 // ── Report types (moved from event_loop.rs during Runner-v2 deletion) ────
-
-/// Per-run report produced by plan execution.
-///
-/// Previously returned by the Runner-v2 `run()` entry point. Retained so
-/// callers that depended on the report type can still compile. The Graph
-/// engine uses its own output types; these are kept for backward compatibility
-/// with `serve_runtime.rs` and other consumers.
-#[derive(Debug, Clone)]
-pub struct RunReport {
-    pub plans: Vec<PlanReport>,
-    pub total_tasks: usize,
-    pub tasks_completed: usize,
-    pub tasks_failed: usize,
-    pub tasks_blocked: usize,
-    pub tasks_skipped: usize,
-    pub tasks_active: usize,
-    pub tasks_pending: usize,
-    pub tasks_cancelled: usize,
-    pub tasks_orphaned: usize,
-    pub tasks_nonterminal: usize,
-    pub total_cost_usd: f64,
-    pub total_tokens_in: u64,
-    pub total_tokens_out: u64,
-    pub total_agent_calls: usize,
-    pub duration: Duration,
-    /// Per-task failure reasons keyed by "plan_id:task_id".
-    pub failure_reasons: std::collections::HashMap<String, String>,
-    /// Per-task cost breakdown.
-    pub task_costs: Vec<TaskCostReport>,
-    pub tasks: Vec<TaskRunSummary>,
-    /// Whether the run was halted because cumulative cost exceeded the
-    /// configured `max_plan_usd` budget ceiling.
-    pub budget_exhausted: bool,
-    /// Whether the run was halted because the daily cost ceiling
-    /// (`max_daily_usd`) was exceeded.
-    pub daily_budget_exhausted: bool,
-}
-
-/// Per-task cost report for the RunLedger.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct TaskCostReport {
-    pub plan_id: String,
-    pub task_id: String,
-    pub model: String,
-    pub provider: String,
-    pub tokens_in: u64,
-    pub tokens_out: u64,
-    pub cost_usd: f64,
-    pub budget_usd: f64,
-    pub budget_exhausted: bool,
-    pub agent_calls: u32,
-    pub outcome: String,
-}
-
-/// A gate verdict recorded against a plan.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GateResult {
-    /// Which gate ran (e.g. `"compile"`, `"test"`, `"clippy"`).
-    pub gate_name: String,
-    /// The rung index within the gate ladder.
-    pub rung: u32,
-    /// Whether the gate passed.
-    pub passed: bool,
-    /// Human-readable summary of the result.
-    pub summary: String,
-    /// Wall-clock milliseconds.
-    pub duration_ms: u64,
-    /// Structured test counts when this result came from a test gate.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub test_count: Option<roko_core::TestCount>,
-}
-
-/// Per-plan report.
-#[derive(Debug, Clone)]
-pub struct PlanReport {
-    pub plan_id: String,
-    pub completed: bool,
-    pub tasks_total: usize,
-    pub tasks_completed: usize,
-    pub tasks_failed: usize,
-    pub tasks_blocked: usize,
-    pub tasks_skipped: usize,
-    pub tasks_cancelled: usize,
-    pub tasks_orphaned: usize,
-    pub tasks_nonterminal: usize,
-    pub tasks: Vec<TaskRunSummary>,
-    pub gate_results: Vec<GateResult>,
-}
-
-impl RunReport {
-    pub fn all_succeeded(&self) -> bool {
-        !self.budget_exhausted
-            && !self.daily_budget_exhausted
-            && self.tasks_failed == 0
-            && self.tasks_blocked == 0
-            && self.tasks_cancelled == 0
-            && self.tasks_orphaned == 0
-            && self.tasks_nonterminal == 0
-            && self.plans.iter().all(|plan| plan.completed)
-    }
-}
 
 #[cfg(test)]
 mod tests {

@@ -2,7 +2,7 @@
 id = "bug-af9e4d"
 kind = "bug"
 title = "roko plan index took done tasks from Runner-v2's run-state.json, which nothing writes since 2026-09-06, so a stale local file changed the committed, CI-checked plans index"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/index"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "be39e9d47"
 source = "audit cli-runner RUN-10 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC2 (runner)"
 anchors = ["crates/roko-cli/src/index.rs::plan_index_entry"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-082a14"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn plans_index_counts_done_tasks_from_tasks_toml_alone' crates/roko-cli/src/index.rs && ! grep -q 'fn load_run_state_completed' crates/roko-cli/src/index.rs && cargo test -p roko-cli --lib index::tests::plans_index_counts_done_tasks_from_tasks_toml_alone"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T21:31:47Z"
+commit = "be39e9d47"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "be39e9d47 on work/refactor-runner. index.rs plan_index_entry counts done and ready tasks from each plan's tasks.toml alone; load_run_state_completed (the .roko/state/run-state.json overlay, written only by Runner-v2's test-only save_run_state) is deleted, so the committed, CI-checked plans/INDEX.md no longer depends on machine-local state. Red first: plans_index_counts_done_tasks_from_tasks_toml_alone (a run-state.json naming both tasks done and a Graph checkpoint must not change the render) failed before and passes after; roko-cli lib index::tests, runner:: and orchestrator:: (584) pass; clippy -p roko-cli clean. Finished plans showing done in the index is gap-082a14 (Graph runs write status back to tasks.toml)."
 +++
 
 ## Problem

@@ -609,22 +609,26 @@ pub(super) enum AttemptInterrupted {
     Stopped,
     /// The operator stopped its task ([`OperatorStops::stop`]).
     StoppedByOperator,
-    /// Its agent runs its own loop, and what it streamed reached what its
-    /// plan budget can pay for, for this reason (gap-ca1c92).
-    BudgetExhausted(String),
-    /// Its agent runs its own loop, and what it streamed spent its rung's
-    /// allowance for one try, for this reason (gap-3e770b).
-    AllowanceSpent(String),
-    /// It ran its rung's time, `secs` seconds, for this reason: an agent
-    /// that runs its own loop at the bound, roko's own loop
+    /// It reached a bound of its try: an agent that runs its own loop
+    /// streamed what its plan budget can pay for (gap-ca1c92) or its rung's
+    /// spend allowance (gap-3e770b); or it ran its rung's time, an agent that
+    /// runs its own loop at the bound, roko's own loop
     /// [`super::try_allowance::TRY_TIME_GRACE`] past it (bug-f0007b).
-    TimeBound { secs: u64, reason: String },
+    Bound(TryBound),
 }
 
 impl AttemptInterrupted {
+    /// The bound the attempt reached, when a bound ended it.
+    pub(super) const fn bound(&self) -> Option<&TryBound> {
+        match self {
+            Self::Bound(bound) => Some(bound),
+            _ => None,
+        }
+    }
+
     /// The error the attempt fails with. The Graph engine retries a stall's
     /// timeout under the task's `max_retries`, but not the cancellation of a
-    /// stopping run.
+    /// stopping run, nor a plan-budget stop ([`TryBound::error`]).
     pub(super) fn error(&self, attempt: &WatchedAttempt<'_>) -> RokoError {
         match self {
             Self::Stalled(silent_for) => RokoError::Timeout {
@@ -646,14 +650,7 @@ impl AttemptInterrupted {
                 "agent for {}/{} stopped by the operator",
                 attempt.plan_id, attempt.task_id
             )),
-            // No retry can pay for it (bug-4fabd0).
-            Self::BudgetExhausted(reason) => RokoError::gateway("budget", false, reason.clone()),
-            // A failed try on its rung, which the task retries (gap-3e770b,
-            // bug-f0007b).
-            Self::AllowanceSpent(reason) | Self::TimeBound { reason, .. } => RokoError::Agent {
-                backend: "graph-task-executor".to_string(),
-                message: format!("{}: {reason}", super::try_allowance::RUNG_ALLOWANCE),
-            },
+            Self::Bound(bound) => bound.error("graph-task-executor"),
         }
     }
 }
@@ -668,9 +665,10 @@ impl AttemptInterrupted {
 ///   before.
 /// - A cancellation, a stopping plan run's or the operator's included,
 ///   teaches nothing (bug-2b1ddc).
-/// - A stop for the plan budget is the harness's (gap-ca1c92).
-/// - A try that spent its rung's allowance (gap-3e770b), or ran its rung's
-///   time (bug-f0007b), failed on its rung.
+/// - A bound settles as its bound says ([`Settlement::bounded`]): a stop for
+///   the plan budget is the harness's (gap-ca1c92); a try that spent its
+///   rung's allowance (gap-3e770b), or ran its rung's time (bug-f0007b),
+///   failed on its rung.
 /// - Anything else, a conductor restart included, is a provider failure.
 pub(super) fn failed_call_settlement(
     interrupted: Option<&AttemptInterrupted>,
@@ -682,11 +680,7 @@ pub(super) fn failed_call_settlement(
             &error.to_string(),
             progress.is_some_and(AttemptProgress::reported_progress),
         ),
-        Some(AttemptInterrupted::BudgetExhausted(reason)) => Settlement::budget_exhausted(reason),
-        Some(
-            AttemptInterrupted::AllowanceSpent(reason)
-            | AttemptInterrupted::TimeBound { reason, .. },
-        ) => Settlement::allowance_spent(reason),
+        Some(AttemptInterrupted::Bound(bound)) => Settlement::bounded(bound),
         Some(
             AttemptInterrupted::Restarted(_)
             | AttemptInterrupted::Stopped
@@ -950,31 +944,24 @@ impl GraphTaskDispatcher {
                         self.streamed_spend_refusal(allowance, progress, &mut streamed_spend)
                     }) {
                         progress.interrupted();
-                        return Err(match stop {
-                            TryStop::Plan(reason) => {
-                                tracing::warn!(
-                                    plan_id = attempt.plan_id,
-                                    task_id = attempt.task_id,
-                                    attempt = attempt.attempt_key,
-                                    %reason,
-                                    "the plan budget stopped an agent that runs its own loop"
-                                );
-                                AttemptInterrupted::BudgetExhausted(reason)
-                            }
-                            TryStop::Rung(reason) => {
-                                tracing::info!(
-                                    plan_id = attempt.plan_id,
-                                    task_id = attempt.task_id,
-                                    attempt = attempt.attempt_key,
-                                    %reason,
-                                    "an agent that runs its own loop spent its rung's allowance"
-                                );
-                                AttemptInterrupted::AllowanceSpent(reason)
-                            }
-                            TryStop::Time { secs, reason } => {
-                                AttemptInterrupted::TimeBound { secs, reason }
-                            }
-                        });
+                        match &stop {
+                            TryBound::PlanBudget(reason) => tracing::warn!(
+                                plan_id = attempt.plan_id,
+                                task_id = attempt.task_id,
+                                attempt = attempt.attempt_key,
+                                %reason,
+                                "the plan budget stopped an agent that runs its own loop"
+                            ),
+                            TryBound::RungSpend(reason) => tracing::info!(
+                                plan_id = attempt.plan_id,
+                                task_id = attempt.task_id,
+                                attempt = attempt.attempt_key,
+                                %reason,
+                                "an agent that runs its own loop spent its rung's allowance"
+                            ),
+                            TryBound::RungTime { .. } | TryBound::Turns(_) => {}
+                        }
+                        return Err(AttemptInterrupted::Bound(stop));
                     }
                 }
             }
@@ -1055,7 +1042,7 @@ impl GraphTaskDispatcher {
         allowance: &TryAllowance,
         progress: &AttemptProgress,
         counted: &mut StreamedSpend,
-    ) -> Option<TryStop> {
+    ) -> Option<TryBound> {
         let StreamedCall {
             number,
             target,
@@ -1112,7 +1099,7 @@ impl GraphTaskDispatcher {
             return None;
         }
         let first = allowance.time_stop().is_none();
-        let TryStop::Time { secs, reason } = allowance.reach_time_bound()? else {
+        let TryBound::RungTime { secs, reason } = allowance.reach_time_bound()? else {
             return None;
         };
         let at_once = progress.call_runs_own_tools();
@@ -1154,7 +1141,10 @@ impl GraphTaskDispatcher {
             ran_secs = ran.as_secs(),
             "stopping the try's provider call at its time bound"
         );
-        Some(AttemptInterrupted::TimeBound { secs, reason })
+        Some(AttemptInterrupted::Bound(TryBound::RungTime {
+            secs,
+            reason,
+        }))
     }
 
     /// Check `watch` now and publish what it found: a warning for a silent
@@ -2567,7 +2557,10 @@ exec sleep 60
         assert!(
             matches!(
                 check(60 + TRY_TIME_GRACE.as_secs() + 1),
-                Some(AttemptInterrupted::TimeBound { secs: 60, .. })
+                Some(AttemptInterrupted::Bound(TryBound::RungTime {
+                    secs: 60,
+                    ..
+                }))
             ),
             "a call still running past the grace is stopped"
         );
@@ -2590,7 +2583,10 @@ exec sleep 60
         assert!(
             matches!(
                 dispatcher.try_time_stop(&own, &cli, ago(61), &attempt),
-                Some(AttemptInterrupted::TimeBound { secs: 60, .. })
+                Some(AttemptInterrupted::Bound(TryBound::RungTime {
+                    secs: 60,
+                    ..
+                }))
             ),
             "an agent that runs its own loop is stopped at the bound"
         );
@@ -2696,7 +2692,10 @@ exec sleep 60
         assert!(
             matches!(
                 check(60 + 301),
-                Some(AttemptInterrupted::TimeBound { secs: 60, .. })
+                Some(AttemptInterrupted::Bound(TryBound::RungTime {
+                    secs: 60,
+                    ..
+                }))
             ),
             "a call still running past its provider's timeout is stopped"
         );
@@ -2709,7 +2708,10 @@ exec sleep 60
                     ago(60 + TRY_TIME_GRACE.as_secs() + 1),
                     &attempt
                 ),
-                Some(AttemptInterrupted::TimeBound { secs: 60, .. })
+                Some(AttemptInterrupted::Bound(TryBound::RungTime {
+                    secs: 60,
+                    ..
+                }))
             ),
             "the default provider keeps the grace"
         );

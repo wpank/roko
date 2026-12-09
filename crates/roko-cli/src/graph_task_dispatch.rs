@@ -128,7 +128,7 @@ use routing_context::{
     select_cheap_model_key, upstream_outputs,
 };
 use supervision::SupervisedAttempt;
-use try_allowance::{BoundedStop, RUNG_ALLOWANCE, TryAllowance, TryStop};
+use try_allowance::{TryAllowance, TryBound};
 use tui_forward::forward_live_event_to_tui;
 use turn_policy::{
     TurnCapRetry, base_attempt_timeout_ms_with, is_express_task, provider_failure_outcome,
@@ -1941,30 +1941,29 @@ impl TaskDispatcher for GraphTaskDispatcher {
             supervised
                 .end(matches!(&dispatch_result, Ok((dispatch, _)) if dispatch.result.success));
         }
-        // A try that ended at its rung's bound, its turns or its spend used
-        // up, is judged by the task's checks on the work it left, as a
-        // finished try is (gap-2c9412), and so is one the plan's budget
-        // stopped, with no model call (bug-3e04a6), when the task has checks
-        // to judge it by. A stopping run still ends a try unchecked.
-        let checked = !self.verify_steps(spec, &task).is_empty();
-        let judged = |stop: &BoundedStop| checked || stop.budget_reason().is_none();
-        let mut bounded: Option<BoundedStop> = None;
+        // A try that ended at a bound (its rung's turns, spend or time, or
+        // the plan's budget) is judged by the task's checks on the work it
+        // left when they can judge it ([`TryBound::judged_by_checks`],
+        // gap-2c9412, bug-3e04a6). The watchdog says when it stopped the call
+        // at a bound; the call's end says so otherwise (`call_bound`, below).
+        // A stopping run still ends a try unchecked.
+        let has_checks = !self.verify_steps(spec, &task).is_empty();
+        let mut bounded: Option<TryBound> = None;
         let interrupted_at_bound = match &dispatch_result {
             Err(error) => self.interrupted_at_bound(
                 &spec.plan_id,
                 &task.id,
                 error,
-                ended_by.as_ref().filter(|ended| {
-                    checked || !matches!(ended, watchdog::AttemptInterrupted::BudgetExhausted(_))
-                }),
+                ended_by.as_ref(),
+                has_checks,
                 &progress,
                 u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
             ),
             Ok(_) => None,
         };
         let (mut dispatch, failover) = match (dispatch_result, interrupted_at_bound) {
-            (_, Some((dispatched, stop))) => {
-                bounded = Some(stop);
+            (_, Some((dispatched, bound))) => {
+                bounded = Some(bound);
                 dispatched
             }
             (Ok(dispatched), None) => dispatched,
@@ -1972,12 +1971,12 @@ impl TaskDispatcher for GraphTaskDispatcher {
                 // An agent that runs its own loop and spent its rung's
                 // allowance, or a try that ran its rung's time, resumes its
                 // work on its next try (gap-3e770b, bug-f0007b).
-                if let Some(
-                    watchdog::AttemptInterrupted::AllowanceSpent(reason)
-                    | watchdog::AttemptInterrupted::TimeBound { reason, .. },
-                ) = &ended_by
+                if let Some(bound) = ended_by
+                    .as_ref()
+                    .and_then(watchdog::AttemptInterrupted::bound)
+                    .filter(|bound| bound.budget_reason().is_none())
                 {
-                    self.keep_allowance_stop(&spec.plan_id, &task.id, reason);
+                    self.keep_bounded_stop(&spec.plan_id, &task.id, bound);
                 }
                 // A call that failed once the run began to stop, such as an
                 // agent that exited on the run's own SIGTERM, is a
@@ -2145,17 +2144,25 @@ impl TaskDispatcher for GraphTaskDispatcher {
             return Err(error);
         }
 
-        if bounded.is_none() && !dispatch.result.success {
-            bounded = self
-                .bounded_stop(
-                    &spec.plan_id,
-                    &task.id,
-                    &dispatch,
-                    allowance.as_deref(),
-                    rung_allowance.as_ref(),
-                    max_turns,
-                )
-                .filter(judged);
+        // The bound an unsuccessful call ended at, when the watchdog did not
+        // stop it at one: the plan's budget, the rung's spend or time, or the
+        // rung's turns.
+        let call_bound = if bounded.is_none() && !dispatch.result.success {
+            self.call_bound(
+                &spec.plan_id,
+                &task.id,
+                &dispatch,
+                allowance.as_deref(),
+                rung_allowance.as_ref(),
+                max_turns,
+            )
+        } else {
+            None
+        };
+        if let Some(bound) = &call_bound
+            && bound.judged_by_checks(has_checks)
+        {
+            bounded = Some(bound.clone());
         }
         if let Some(stop) = &bounded {
             tracing::info!(
@@ -2177,26 +2184,19 @@ impl TaskDispatcher for GraphTaskDispatcher {
             // An agent that exited on its run's SIGTERM was cancelled, not a
             // failed provider (bug-28b604).
             let stopped = self.stopped_call(&spec.plan_id, &task.id, &message);
-            // An agent its plan budget stopped before a model call the budget
-            // could not pay for (bug-4fabd0), or that stopped itself at the
-            // spend limit the attempt gave it (gap-e14344): the harness
-            // stopped it, and no retry can pay for that call either.
-            // A try that spent its rung's allowance stopped the same ways
-            // (gap-3e770b), as did one that ran its rung's time (bug-f0007b),
-            // and failed on its rung.
-            let budget_stop = match allowance.as_deref() {
-                Some(allowance) => allowance.stop(own_budget_stop(&dispatch)),
-                None => own_budget_stop(&dispatch).map(TryStop::Plan),
-            };
+            // A bound the task's checks do not judge: its plan budget stopped
+            // an agent before a model call the budget could not pay for
+            // (bug-4fabd0), or the agent stopped itself at the spend limit the
+            // attempt gave it (gap-e14344), and the task has no checks. The
+            // harness stopped it, and no retry can pay for that call either.
+            // (A rung's bound is always judged, a turn bound included.)
+            let unjudged = call_bound.filter(|bound| !matches!(bound, TryBound::Turns(_)));
             // A failed provider call is settled now; a successful one is
             // settled after its verify steps so learning sees the verified
             // outcome.
-            let settlement = match (&stopped, &budget_stop) {
+            let settlement = match (&stopped, &unjudged) {
                 (Some(cancelled), _) => Settlement::provider_call_error(cancelled),
-                (None, Some(TryStop::Plan(reason))) => Settlement::budget_exhausted(reason),
-                (None, Some(TryStop::Rung(reason) | TryStop::Time { reason, .. })) => {
-                    Settlement::allowance_spent(reason)
-                }
+                (None, Some(bound)) => Settlement::bounded(bound),
                 (None, None) => Settlement::provider_failure(&message, first_token_seen(&dispatch)),
             };
             let settled = attempt.settle(settlement, &dispatch_plan.model.slug, Some(&dispatch));
@@ -2222,8 +2222,8 @@ impl TaskDispatcher for GraphTaskDispatcher {
             if let Some(cancelled) = stopped {
                 return Err(cancelled);
             }
-            match budget_stop {
-                Some(TryStop::Plan(reason)) => {
+            if let Some(bound) = unjudged {
+                if let Some(reason) = bound.budget_reason() {
                     tracing::warn!(
                         plan_id = %spec.plan_id,
                         task_id = %task.id,
@@ -2231,23 +2231,17 @@ impl TaskDispatcher for GraphTaskDispatcher {
                         "the plan budget stopped the attempt before a model call; its work stays \
                          in its checkout"
                     );
-                    return Err(RokoError::gateway("budget", false, reason));
-                }
-                Some(TryStop::Rung(reason) | TryStop::Time { reason, .. }) => {
+                } else {
                     tracing::info!(
                         plan_id = %spec.plan_id,
                         task_id = %task.id,
-                        %reason,
+                        bound = %bound.describe(),
                         "the try used up its rung's allowance; it failed on the rung, and its \
                          work stays in its checkout"
                     );
-                    self.keep_allowance_stop(&spec.plan_id, &task.id, &reason);
-                    return Err(RokoError::Agent {
-                        backend: dispatch.target.provider_id,
-                        message: format!("{RUNG_ALLOWANCE}: {reason}"),
-                    });
+                    self.keep_bounded_stop(&spec.plan_id, &task.id, &bound);
                 }
-                None => {}
+                return Err(bound.error(&dispatch.target.provider_id));
             }
 
             // Detect billing/credit errors and log a clear warning so
@@ -2313,7 +2307,7 @@ impl TaskDispatcher for GraphTaskDispatcher {
         // (bug-3e04a6).
         let budget_bound = bounded
             .as_ref()
-            .and_then(BoundedStop::budget_reason)
+            .and_then(TryBound::budget_reason)
             .map(str::to_string);
         let helper_calls = if budget_bound.is_some() {
             HelperCalls::local_only()
@@ -2370,7 +2364,7 @@ impl TaskDispatcher for GraphTaskDispatcher {
             attempt.ended_at_bound(stop.kind());
         }
         let mut settled = attempt.settle(settlement, &dispatch_plan.model.slug, Some(&dispatch));
-        settled.bound = bounded.as_ref().map(BoundedStop::describe);
+        settled.bound = bounded.as_ref().map(TryBound::describe);
         self.emit_feedback(
             spec,
             &task,

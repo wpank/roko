@@ -1846,7 +1846,7 @@ fn error_hint(msg: &str) -> Option<&'static str> {
     // Authentication hint: match specific auth-related terms, not substrings
     // like "authoritative" or "authorization policy", and 401 only as an HTTP
     // status, never inside a path, an id or a longer number.
-    if roko_agent::provider::error_classify::mentions_http_401(&lower)
+    if roko_agent::provider::error_classify::mentions_http_status(&lower, 401)
         || lower.contains("unauthorized")
         || lower.contains("invalid_api_key")
         || lower.contains("authentication failed")

@@ -3415,6 +3415,13 @@ printf '%s\n' '{"type":"result","session_id":"s","model":"glm-4.7","total_cost_u
                 "timeout",
             ),
             ("upstream returned 503 service unavailable", "server_error"),
+            // A status number counts only as a status: a 504 is a server
+            // error, and digits inside an id decide nothing (bug-4cde49).
+            ("upstream returned 504", "server_error"),
+            (
+                "context length exceeded (request id req_5031)",
+                "context_overflow",
+            ),
             (
                 "Cannot reach provider 'local' at http://127.0.0.1:11434/v1. Is the server \
                  running?",
@@ -3509,15 +3516,8 @@ printf '%s\n' '{"type":"result","session_id":"s","model":"glm-4.7","total_cost_u
                 "unknown",
                 "timeout",
             ),
-            // A 504 has no class of its own, and digits inside a longer
-            // number or an id decide some classes (bug-4cde49).
-            ("upstream returned 504", "unknown", "server_error"),
+            // Digits inside a longer number are no status (bug-4cde49).
             ("wrote 15040 bytes", "unknown", "server_error"),
-            (
-                "context length exceeded (request id req_5031)",
-                "server_error",
-                "context_overflow",
-            ),
             // A class the shared classifier names wins over a context window.
             (
                 "server error: context window exceeded",

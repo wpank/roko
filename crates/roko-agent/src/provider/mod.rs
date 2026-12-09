@@ -1413,7 +1413,7 @@ pub fn map_provider_error(
         return format!("{err_text} (provider '{provider_name}')");
     }
 
-    if error_classify::mentions_http_401(&err_lower)
+    if error_classify::mentions_http_status(&err_lower, 401)
         || err_lower.contains("authentication_error")
         || err_lower.contains("unauthorized")
     {

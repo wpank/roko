@@ -250,13 +250,18 @@ pub fn is_billing_message(lower: &str) -> bool {
     false
 }
 
-/// Whether a lower-cased error message reports HTTP status 401: a standalone
-/// `401` within three words of `http`, `status`, `code`, `unauthorized`,
-/// `request` or `returned` (bug-e03f92, the shape of roko-cli's bug-28c193
-/// check). A 401 inside a path, an id or a longer number (`run-1401/`,
-/// `req_401`, `14015 tokens`) is not a status.
+/// Whether a lower-cased error message reports HTTP status `code`: the number
+/// as a word of its own within three words of `http`, `status`, `code`,
+/// `request`, `returned` or a word of the status's reason phrase
+/// (`unauthorized` for 401, `gateway` for 502 and 504, ...). The same digits
+/// inside a path, an id or a longer number (`run-1401/`, `req_5031`,
+/// `150234 tokens`) are not a status. Failure text carries paths, request ids
+/// and token counts routinely, so a bare substring match lets them decide a
+/// failure's class (bug-e03f92 for 401, bug-4cde49 for the rest; the shape of
+/// roko-cli's bug-28c193 check).
 #[must_use]
-pub fn mentions_http_401(lower: &str) -> bool {
+pub fn mentions_http_status(lower: &str, code: u16) -> bool {
+    let number = code.to_string();
     // Path and id characters stay inside a word, so `/tmp/run-1401/x.json`
     // is one word.
     let words: Vec<&str> = lower
@@ -265,20 +270,27 @@ pub fn mentions_http_401(lower: &str) -> bool {
         .filter(|word| !word.is_empty())
         .collect();
     words.iter().enumerate().any(|(at, &word)| {
-        word == "401"
+        word == number
             && words[at.saturating_sub(3)..words.len().min(at + 4)]
                 .iter()
-                .copied()
-                .any(is_http_status_word)
+                .any(|near| is_http_status_word(near) || reason_phrase_words(code).contains(near))
     })
 }
 
 fn is_http_status_word(word: &str) -> bool {
-    word.starts_with("http")
-        || matches!(
-            word,
-            "status" | "code" | "unauthorized" | "request" | "returned"
-        )
+    word.starts_with("http") || matches!(word, "status" | "code" | "request" | "returned")
+}
+
+/// The distinctive words of HTTP status `code`'s reason phrase, which name the
+/// number beside them as that status ("401 Unauthorized", "502 Bad Gateway").
+fn reason_phrase_words(code: u16) -> &'static [&'static str] {
+    match code {
+        401 => &["unauthorized"],
+        429 => &["many"],
+        502 | 504 => &["gateway"],
+        503 => &["unavailable"],
+        _ => &[],
+    }
 }
 
 /// Classify the lowercase text of a failed provider call into the class name
@@ -292,7 +304,9 @@ fn is_http_status_word(word: &str) -> bool {
 /// by its status ([`refusal_class`]) before its words can say a rate limit or a
 /// timeout (bug-35b190); a
 /// login failure comes before the rest, so a CLI that is not logged in is
-/// never retried as a transient error (backlog 1113).
+/// never retried as a transient error (backlog 1113). A status number counts
+/// only as a status ([`mentions_http_status`], bug-4cde49): a 429 is a rate
+/// limit, a 502, 503 or 504 a server error.
 #[must_use]
 pub fn classify_failure_text(lower: &str) -> &'static str {
     if detect_provider_exhaustion(lower).is_some() {
@@ -307,16 +321,19 @@ pub fn classify_failure_text(lower: &str) -> &'static str {
         "auth_failure"
     } else if lower.contains("rate limit")
         || lower.contains("rate_limit")
-        || lower.contains("429")
         || lower.contains("too many requests")
+        || mentions_http_status(lower, 429)
     {
         "rate_limit"
     } else if lower.contains("timeout") || lower.contains("timed out") {
         "timeout"
-    } else if lower.contains("503")
-        || lower.contains("502")
-        || lower.contains("server error")
+    } else if lower.contains("server error")
         || lower.contains("temporarily unavailable")
+        || lower.contains("service unavailable")
+        || lower.contains("bad gateway")
+        || [502, 503, 504]
+            .into_iter()
+            .any(|code| mentions_http_status(lower, code))
         || is_broken_stream(lower)
     {
         "server_error"
@@ -407,7 +424,7 @@ fn is_auth_failure_text(lower: &str) -> bool {
         || lower.contains("unauthorized")
         || lower.contains("authentication_error")
         || lower.contains(AUTH_FAILURE_MARKER)
-        || mentions_http_401(lower)
+        || mentions_http_status(lower, 401)
         || (lower.contains("403") && lower.contains("forbidden"))
 }
 
@@ -1772,6 +1789,38 @@ mod tests {
         assert!(detect_provider_exhaustion(&format!("provider error: {limited}")).is_none());
     }
 
+    /// bug-4cde49: 429, 502, 503 and 504 count only as HTTP statuses, as 401
+    /// does (bug-e03f92): the same digits inside a token count, a byte count,
+    /// a path or a request id decide no class, and a 504 is a server error.
+    #[test]
+    fn http_status_numbers_count_only_as_statuses() {
+        for (text, class) in [
+            ("http 429: slow down", "rate_limit"),
+            ("request returned status 429", "rate_limit"),
+            ("HTTP/1.1 502 Bad Gateway", "server_error"),
+            ("upstream returned 503", "server_error"),
+            ("error code 503.", "server_error"),
+            ("upstream returned 504", "server_error"),
+            ("504 Gateway Time-out", "server_error"),
+            (
+                "This model's maximum context length is 128000 tokens. However, your messages \
+                 resulted in 150234 tokens.",
+                "unknown",
+            ),
+            ("context length exceeded (request id req_5031)", "unknown"),
+            ("could not read /tmp/run-1502/x.json", "unknown"),
+            ("the turn used 14290 tokens", "unknown"),
+            ("wrote 15040 bytes", "unknown"),
+            ("request req_4291 failed verification", "unknown"),
+        ] {
+            assert_eq!(
+                classify_failure_text(&text.to_ascii_lowercase()),
+                class,
+                "{text}"
+            );
+        }
+    }
+
     /// bug-e03f92: 401 counts only as an HTTP status, never inside a path,
     /// an id or a longer number.
     #[test]
@@ -1782,7 +1831,10 @@ mod tests {
             "HTTP/1.1 401 Unauthorized",
             "error code 401.",
         ] {
-            assert!(mentions_http_401(&status.to_ascii_lowercase()), "{status}");
+            assert!(
+                mentions_http_status(&status.to_ascii_lowercase(), 401),
+                "{status}"
+            );
         }
         for other in [
             "wrote 14015 bytes",
@@ -1790,7 +1842,10 @@ mod tests {
             "task 401 of plan p1 failed verification",
             "the turn used 401 tokens",
         ] {
-            assert!(!mentions_http_401(&other.to_ascii_lowercase()), "{other}");
+            assert!(
+                !mentions_http_status(&other.to_ascii_lowercase(), 401),
+                "{other}"
+            );
         }
     }
 }

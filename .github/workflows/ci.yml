@@ -168,8 +168,9 @@ jobs:
         run: grep -q 'name="roko-portal"' out/index.html
 
   # The two-action flow in a real browser against `roko serve`, with the
-  # deterministic fake agent (no API keys, no spend). Non-blocking until it has
-  # a record on Linux runners; remove continue-on-error once it does.
+  # deterministic fake agent (no API keys, no spend). A failure fails the run,
+  # as any other job's does (gap-9ef2f1): on ubuntu-24.04 the job passed in all
+  # 12 runs from 2026-11-19 to 2026-12-08.
   portal-browser:
     name: Portal browser check (fake agent)
     # Not ubuntu-latest: that is ubuntu-26.04 now, and demo/demo-app's
@@ -179,7 +180,6 @@ jobs:
     runs-on: ubuntu-24.04
     # Without a Rust cache, building roko-cli takes about 15 minutes.
     timeout-minutes: 45
-    continue-on-error: true
     env:
       NEXT_TELEMETRY_DISABLED: "1"
     steps:

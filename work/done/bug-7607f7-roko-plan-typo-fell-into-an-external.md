@@ -2,14 +2,16 @@
 id = "bug-7607f7"
 kind = "bug"
 title = "roko plan <typo> fell into an external_subcommand catch-all and started a paid plan generation (roko plan lsit wrote plans/lsit/)"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "680b9e5a3"
 source = "audit agent-cmd CMD-05 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/plan.rs::PlanCmd", "crates/roko-cli/src/main.rs::PlanCmd::should_rebuild_indexes"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn plan_rejects_an_unknown_subcommand_instead_of_generating_a_plan' crates/roko-cli/src && ! grep -q 'external_subcommand' crates/roko-cli/src/commands/plan.rs && cargo test -p roko-cli --bin roko plan_rejects_an_unknown_subcommand_instead_of_generating_a_plan"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T20:32:54Z"
+commit = "680b9e5a3"
+by = "commit trailer"
+executor = "unknown"
+forced = false
+evidence = "680b9e5a3 on work/refactor-cmd. PlanCmd::Shorthand (external_subcommand) deleted with its cmd_plan arm and its should_rebuild_indexes entry; docs/v2/CLI-REFERENCE.md no longer documents the shorthand. Red first: plan_rejects_an_unknown_subcommand_instead_of_generating_a_plan failed with Plan { cmd: Shorthand([lsit]) }; it passes now (lsit, stauts plans/x, --json plan lsit and a quoted prompt are InvalidSubcommand, lsit suggests list), with the 30 plan_ tests of cargo test -p roko-cli --bin roko."
 +++
 
 ## Problem

@@ -1,7 +1,7 @@
 {
-  "total_registrations": 487,
-  "canonical_registrations": 427,
-  "alias_count": 60,
+  "total_registrations": 463,
+  "canonical_registrations": 402,
+  "alias_count": 61,
   "conflict_count": 0,
   "unparsed_count": 0,
   "registrations": [
@@ -2063,7 +2063,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/mcp.rs",
-      "line": 57,
+      "line": 59,
       "router_fn": "routes",
       "path": "/mcp",
       "method": "POST",
@@ -2127,15 +2127,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/mod.rs",
-      "line": 417,
-      "router_fn": "build_router",
-      "path": "/workflow/events",
-      "method": "GET",
-      "handler": "workflow_sse_handler"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/mod.rs",
-      "line": 529,
+      "line": 520,
       "router_fn": "build_router",
       "path": "/health",
       "method": "GET",
@@ -2143,7 +2135,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/mod.rs",
-      "line": 533,
+      "line": 524,
       "router_fn": "build_router",
       "path": "/ready",
       "method": "GET",
@@ -2151,7 +2143,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/mod.rs",
-      "line": 537,
+      "line": 528,
       "router_fn": "build_router",
       "path": "/metrics",
       "method": "GET",
@@ -2191,7 +2183,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 48,
+      "line": 51,
       "router_fn": "routes",
       "path": "/plans",
       "method": "GET",
@@ -2199,7 +2191,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 48,
+      "line": 51,
       "router_fn": "routes",
       "path": "/plans",
       "method": "POST",
@@ -2207,7 +2199,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 49,
+      "line": 52,
       "router_fn": "routes",
       "path": "/plans/{id}",
       "method": "GET",
@@ -2215,7 +2207,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 50,
+      "line": 53,
       "router_fn": "routes",
       "path": "/plans/{id}/tasks",
       "method": "GET",
@@ -2223,7 +2215,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 51,
+      "line": 54,
       "router_fn": "routes",
       "path": "/plans/{id}/execute",
       "method": "POST",
@@ -2231,7 +2223,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 52,
+      "line": 55,
       "router_fn": "routes",
       "path": "/plans/{id}/status",
       "method": "GET",
@@ -2239,7 +2231,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 53,
+      "line": 56,
       "router_fn": "routes",
       "path": "/plans/{id}/pause",
       "method": "POST",
@@ -2247,7 +2239,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 54,
+      "line": 57,
       "router_fn": "routes",
       "path": "/plans/{id}/resume",
       "method": "POST",
@@ -2255,15 +2247,15 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 55,
+      "line": 58,
       "router_fn": "routes",
       "path": "/plans/{id}/cancel",
       "method": "POST",
-      "handler": "cancel_plan"
+      "handler": "super::cancel::cancel_route"
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 56,
+      "line": 59,
       "router_fn": "routes",
       "path": "/plans/{id}/gates",
       "method": "GET",
@@ -2271,7 +2263,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 57,
+      "line": 60,
       "router_fn": "routes",
       "path": "/plans/{id}/costs",
       "method": "GET",
@@ -2279,7 +2271,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 58,
+      "line": 61,
       "router_fn": "routes",
       "path": "/plans/{id}/reviews",
       "method": "GET",
@@ -2287,7 +2279,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 59,
+      "line": 62,
       "router_fn": "routes",
       "path": "/plans/{id}/tasks/{task_id}/review",
       "method": "POST",
@@ -2295,7 +2287,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 60,
+      "line": 63,
       "router_fn": "routes",
       "path": "/plans/{id}/tasks/{task_id}/diff",
       "method": "GET",
@@ -2303,7 +2295,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 61,
+      "line": 64,
       "router_fn": "routes",
       "path": "/plans/{id}/chat",
       "method": "POST",
@@ -2311,7 +2303,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 62,
+      "line": 65,
       "router_fn": "routes",
       "path": "/plans/{id}/estimate",
       "method": "POST",
@@ -2319,7 +2311,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 63,
+      "line": 66,
       "router_fn": "routes",
       "path": "/plans/{id}/source",
       "method": "GET",
@@ -2327,7 +2319,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 63,
+      "line": 66,
       "router_fn": "routes",
       "path": "/plans/{id}/source",
       "method": "PUT",
@@ -2335,7 +2327,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 67,
+      "line": 70,
       "router_fn": "routes",
       "path": "/plans/{id}/validate",
       "method": "POST",
@@ -2343,7 +2335,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 68,
+      "line": 71,
       "router_fn": "routes",
       "path": "/plans/{id}/revise",
       "method": "POST",
@@ -2351,7 +2343,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 69,
+      "line": 72,
       "router_fn": "routes",
       "path": "/plans/generate",
       "method": "POST",
@@ -2359,7 +2351,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/plans.rs",
-      "line": 70,
+      "line": 73,
       "router_fn": "routes",
       "path": "/plans/execute",
       "method": "POST",
@@ -2380,142 +2372,6 @@
       "path": "/platforms/{id}",
       "method": "GET",
       "handler": "get_platform"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 28,
-      "router_fn": "routes",
-      "path": "/projections/catalog",
-      "method": "GET",
-      "handler": "projections_catalog"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 29,
-      "router_fn": "routes",
-      "path": "/projections/telemetry",
-      "method": "GET",
-      "handler": "get_telemetry"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 30,
-      "router_fn": "routes",
-      "path": "/projections/telemetry/stream",
-      "method": "GET",
-      "handler": "stream_telemetry"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 31,
-      "router_fn": "routes",
-      "path": "/projections/workbench",
-      "method": "GET",
-      "handler": "get_workbench_surface"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 32,
-      "router_fn": "routes",
-      "path": "/projections/inbox",
-      "method": "GET",
-      "handler": "get_inbox_surface"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 33,
-      "router_fn": "routes",
-      "path": "/projections/canvas",
-      "method": "GET",
-      "handler": "get_canvas_surface"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 34,
-      "router_fn": "routes",
-      "path": "/projections/minimap",
-      "method": "GET",
-      "handler": "get_minimap_surface"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 35,
-      "router_fn": "routes",
-      "path": "/projections/autonomy",
-      "method": "GET",
-      "handler": "get_autonomy_surface"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 36,
-      "router_fn": "routes",
-      "path": "/projections/{name}",
-      "method": "GET",
-      "handler": "get_projection"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 37,
-      "router_fn": "routes",
-      "path": "/projections/{name}/stream",
-      "method": "GET",
-      "handler": "stream_projection"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 38,
-      "router_fn": "routes",
-      "path": "/statehub/lens-runtimes",
-      "method": "GET",
-      "handler": "get_lens_runtimes"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 39,
-      "router_fn": "routes",
-      "path": "/statehub/lens-runtimes/{runtime_id}",
-      "method": "GET",
-      "handler": "get_lens_runtime"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 43,
-      "router_fn": "routes",
-      "path": "/statehub/lens-runtimes/{runtime_id}/{lens}/reset",
-      "method": "POST",
-      "handler": "reset_lens_runtime"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 47,
-      "router_fn": "routes",
-      "path": "/statehub/lens-runtimes/{runtime_id}/{lens}/enable",
-      "method": "POST",
-      "handler": "enable_lens_runtime"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 51,
-      "router_fn": "routes",
-      "path": "/statehub/lens-runtimes/{runtime_id}/{lens}/disable",
-      "method": "POST",
-      "handler": "disable_lens_runtime"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 55,
-      "router_fn": "routes",
-      "path": "/statehub/{projection_id}",
-      "method": "GET",
-      "handler": "get_statehub_projection"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/projections.rs",
-      "line": 56,
-      "router_fn": "routes",
-      "path": "/statehub/{projection_id}/history",
-      "method": "GET",
-      "handler": "get_statehub_projection_history"
     },
     {
       "source_file": "crates/roko-serve/src/routes/providers.rs",
@@ -2873,13 +2729,21 @@
       "source_file": "crates/roko-serve/src/routes/run.rs",
       "line": 29,
       "router_fn": "routes",
+      "path": "/run/{id}/cancel",
+      "method": "POST",
+      "handler": "super::cancel::cancel_route"
+    },
+    {
+      "source_file": "crates/roko-serve/src/routes/run.rs",
+      "line": 30,
+      "router_fn": "routes",
       "path": "/surface-events",
       "method": "POST",
       "handler": "handle_surface_event"
     },
     {
       "source_file": "crates/roko-serve/src/routes/runs.rs",
-      "line": 57,
+      "line": 58,
       "router_fn": "routes",
       "path": "/dashboard/runs",
       "method": "GET",
@@ -2887,7 +2751,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/runs.rs",
-      "line": 58,
+      "line": 59,
       "router_fn": "routes",
       "path": "/runs/{run_id}",
       "method": "GET",
@@ -2895,7 +2759,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/runs.rs",
-      "line": 59,
+      "line": 60,
       "router_fn": "routes",
       "path": "/runs/{run_id}/summary",
       "method": "GET",
@@ -2903,7 +2767,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/runs.rs",
-      "line": 60,
+      "line": 61,
       "router_fn": "routes",
       "path": "/runs/{run_id}/diff",
       "method": "GET",
@@ -2911,7 +2775,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/runs.rs",
-      "line": 61,
+      "line": 62,
       "router_fn": "routes",
       "path": "/runs/{run_id}/events",
       "method": "GET",
@@ -2919,7 +2783,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/runs.rs",
-      "line": 62,
+      "line": 63,
       "router_fn": "routes",
       "path": "/runs/{run_id}/events/stream",
       "method": "GET",
@@ -2927,7 +2791,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/runs.rs",
-      "line": 63,
+      "line": 64,
       "router_fn": "routes",
       "path": "/runs/{run_id}/tasks",
       "method": "GET",
@@ -2935,7 +2799,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/runs.rs",
-      "line": 64,
+      "line": 65,
       "router_fn": "routes",
       "path": "/runs/{run_id}/tasks/{task_id}/attempts",
       "method": "GET",
@@ -2943,7 +2807,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/runs.rs",
-      "line": 68,
+      "line": 69,
       "router_fn": "routes",
       "path": "/runs/{run_id}/gates",
       "method": "GET",
@@ -2951,7 +2815,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/runs.rs",
-      "line": 69,
+      "line": 70,
       "router_fn": "routes",
       "path": "/runs/{run_id}/logs",
       "method": "GET",
@@ -2959,7 +2823,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/runs.rs",
-      "line": 70,
+      "line": 71,
       "router_fn": "routes",
       "path": "/runs/{run_id}/metrics",
       "method": "GET",
@@ -2967,7 +2831,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/runs.rs",
-      "line": 71,
+      "line": 72,
       "router_fn": "routes",
       "path": "/runs/{run_id}/artifacts",
       "method": "GET",
@@ -2975,7 +2839,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/runs.rs",
-      "line": 72,
+      "line": 73,
       "router_fn": "routes",
       "path": "/runs/{run_id}/screenshots",
       "method": "GET",
@@ -2983,7 +2847,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/runs.rs",
-      "line": 73,
+      "line": 74,
       "router_fn": "routes",
       "path": "/runs/{run_id}/bundle",
       "method": "GET",
@@ -3055,7 +2919,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/shared_runs.rs",
-      "line": 843,
+      "line": 921,
       "router_fn": "auth_routes",
       "path": "/runs/{id}/share",
       "method": "POST",
@@ -3063,7 +2927,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/shared_runs.rs",
-      "line": 853,
+      "line": 931,
       "router_fn": "public_routes",
       "path": "/api/shared/{token}",
       "method": "GET",
@@ -3071,7 +2935,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/shared_runs.rs",
-      "line": 854,
+      "line": 932,
       "router_fn": "public_routes",
       "path": "/runs/{id}",
       "method": "GET",
@@ -3710,62 +3574,6 @@
       "handler": "generic_webhook"
     },
     {
-      "source_file": "crates/roko-serve/src/routes/workflows.rs",
-      "line": 35,
-      "router_fn": "routes",
-      "path": "/workflows",
-      "method": "GET",
-      "handler": "list_workflows"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/workflows.rs",
-      "line": 36,
-      "router_fn": "routes",
-      "path": "/workflows/latest",
-      "method": "GET",
-      "handler": "get_latest_workflow"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/workflows.rs",
-      "line": 37,
-      "router_fn": "routes",
-      "path": "/workflows/latest/stream",
-      "method": "GET",
-      "handler": "stream_latest_workflow"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/workflows.rs",
-      "line": 38,
-      "router_fn": "routes",
-      "path": "/workflows/{id}",
-      "method": "GET",
-      "handler": "get_workflow"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/workflows.rs",
-      "line": 39,
-      "router_fn": "routes",
-      "path": "/workflows/{id}/tasks",
-      "method": "GET",
-      "handler": "get_workflow_tasks"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/workflows.rs",
-      "line": 40,
-      "router_fn": "routes",
-      "path": "/workflows/{id}/stream",
-      "method": "GET",
-      "handler": "stream_workflow"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/workflows.rs",
-      "line": 41,
-      "router_fn": "routes",
-      "path": "/workflow/ws",
-      "method": "GET",
-      "handler": "workflow_ws_upgrade"
-    },
-    {
       "source_file": "crates/roko-serve/src/routes/workspaces.rs",
       "line": 96,
       "router_fn": "routes",
@@ -4238,6 +4046,13 @@
       "path": "/registries/events",
       "method": "GET",
       "handler": "list_events"
+    },
+    {
+      "source_file": "crates/roko-serve/src/routes/run.rs",
+      "line": 29,
+      "path": "/run/{id}/cancel",
+      "method": "POST",
+      "handler": "super::cancel::cancel_route"
     },
     {
       "source_file": "crates/roko-serve/src/routes/sse.rs",

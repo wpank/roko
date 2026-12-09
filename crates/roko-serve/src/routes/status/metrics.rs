@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::event_bus::Envelope;
-use crate::projection_contract::{DataQuality, ProjectionQuery, RuntimeProjectionSet};
+use crate::runtime_projection::{DataQuality, ProjectionQuery, RuntimeProjectionSet};
 use crate::state::AppState;
 use roko_learn::cascade_router::CascadeStage;
 use roko_learn::cfactor::{AgentDispatchBias, CFactor, CFactorComponents};

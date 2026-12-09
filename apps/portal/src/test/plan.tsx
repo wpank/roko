@@ -48,7 +48,7 @@ export function planTasks(planId: string, tasks: ReadonlyArray<readonly [string,
 
 /**
  * Render `plan`'s page with `events` folded into the store. `seed` adds or replaces answers; by default the plan
- * is valid, the project has a `compile` check and the cap is $3.00.
+ * is valid, its tasks run the project's `compile` rung (unless `tasks` names its own) and the cap is $3.00.
  */
 export function renderPlanPage(
   plan: WirePlanSummary,
@@ -66,9 +66,8 @@ export function renderPlanPage(
     />,
     {
       seed: [
-        [queryKeys.planTasks(plan.id), tasks],
+        [queryKeys.planTasks(plan.id), { workspace_rung_names: ['compile'], ...tasks }],
         [queryKeys.validation(plan.id), VALID],
-        [queryKeys.gateRungs, ['compile']],
         [queryKeys.planCosts(plan.id), 3],
         ...(opts.seed ?? []),
       ],

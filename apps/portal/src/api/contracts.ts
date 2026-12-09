@@ -590,6 +590,11 @@ export interface WirePlanTasks {
   plan_checks?: WireVerifyStep[];
   /** Whether the plan's tasks run the workspace's rungs after their own steps; absent on older servers. */
   workspace_rungs?: boolean;
+  /**
+   * The workspace rungs each task runs after its own steps, by name (`[[gates.rungs]]`: the required ones that run a
+   * command); empty when the plan opts out, absent on older servers.
+   */
+  workspace_rung_names?: string[];
 }
 
 // ---------------------------------------------------------------------------

@@ -66,6 +66,10 @@ immune control is a security action (find-d05b5e), so its scope should be a deci
 
 ## Current state
 
+2026-12-09: the three `POST /api/statehub/lens-runtimes/...` routes are gone (find-a47479, 6e7682b65, SERVE-11),
+so eight of the eleven remain. gap-fd6772 proposes one route-guard table with a test generated from the route
+inventory, which would close this item.
+
 Unchanged since the routes were added. `docs/v3/26-HTTP-API.md` §3.2 describes the runtime behaviour correctly
 ("else `write`: an unlisted route fails closed"); its §8.27 documents the release route's `config:edit`
 requirement (gap-fd9dfb).

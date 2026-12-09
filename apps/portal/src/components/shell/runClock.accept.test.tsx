@@ -76,7 +76,6 @@ function renderRun(events: readonly WireDashboardEvent[], tasksBeganMs: number, 
       [queryKeys.workspace, { name: 'undertow', path: '/tmp/undertow', branch: 'main' }],
       [queryKeys.planTasks('p7-2'), TASKS],
       [queryKeys.validation('p7-2'), VALID],
-      [queryKeys.gateRungs, []],
       [queryKeys.planCosts('p7-2'), 5],
     ],
   });

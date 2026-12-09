@@ -42,11 +42,11 @@ struct EmbeddedPortalAssets;
 
 /// Embedded demo app assets (`demo/demo-app/dist/`).
 ///
-/// Falls back to `assets/frontend-fallback/` when the dist directory is absent
-/// at compile time (controlled by the `roko_frontend_fallback` cfg).
+/// Falls back to `assets/frontend-fallback/` when `demo/demo-app/dist/index.html`
+/// is absent at compile time (controlled by the `roko_demo_fallback` cfg).
 #[derive(rust_embed::Embed)]
-#[cfg_attr(roko_frontend_fallback, folder = "assets/frontend-fallback/")]
-#[cfg_attr(not(roko_frontend_fallback), folder = "../../demo/demo-app/dist/")]
+#[cfg_attr(roko_demo_fallback, folder = "assets/frontend-fallback/")]
+#[cfg_attr(not(roko_demo_fallback), folder = "../../demo/demo-app/dist/")]
 struct EmbeddedDemoAssets;
 
 // ── Disk-root resolution (resolved once at startup) ───────────────────────────

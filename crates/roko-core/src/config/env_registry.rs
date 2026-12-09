@@ -1502,44 +1502,18 @@ fn fast_mode() -> Vec<EnvVarSpec> {
 }
 
 fn build_time() -> Vec<EnvVarSpec> {
-    vec![
-        EnvVarSpec {
-            name: "ROKO_BUILD_FRONTEND",
-            owner: "Build",
-            purpose: "Force frontend build during cargo build of roko-serve",
-            value_type: ValueType::Bool,
-            default: "false",
-            precedence: "env only (build.rs)",
-            scope: Scope::Build,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::BuildTime,
-            replacement: None,
-        },
-        EnvVarSpec {
-            name: "SKIP_FRONTEND_BUILD",
-            owner: "Build",
-            purpose: "Skip frontend build during cargo build of roko-serve",
-            value_type: ValueType::Presence,
-            default: "",
-            precedence: "env only (build.rs)",
-            scope: Scope::Build,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::BuildTime,
-            replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_REQUIRE_EMBEDDED_UI",
-            owner: "Build",
-            purpose: "Fail the roko-serve build rather than embed a UI fallback page",
-            value_type: ValueType::Bool,
-            default: "false",
-            precedence: "env only (build.rs)",
-            scope: Scope::Build,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::BuildTime,
-            replacement: None,
-        },
-    ]
+    vec![EnvVarSpec {
+        name: "ROKO_REQUIRE_EMBEDDED_UI",
+        owner: "Build",
+        purpose: "Fail the roko-serve build rather than embed a UI fallback page",
+        value_type: ValueType::Bool,
+        default: "false",
+        precedence: "env only (build.rs)",
+        scope: Scope::Build,
+        sensitivity: Sensitivity::Public,
+        stability: Stability::BuildTime,
+        replacement: None,
+    }]
 }
 
 fn system_standard() -> Vec<EnvVarSpec> {
@@ -2353,8 +2327,7 @@ mod tests {
             "ROKO_SCRIPTS_DIR",
             "ROKO_MCP_SCRIPTS_DIR",
             // Build
-            "ROKO_BUILD_FRONTEND",
-            "SKIP_FRONTEND_BUILD",
+            "ROKO_REQUIRE_EMBEDDED_UI",
             // System
             "HOME",
             "PATH",

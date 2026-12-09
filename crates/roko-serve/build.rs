@@ -1,38 +1,36 @@
 #![allow(missing_docs)]
 
+//! Chooses what roko-serve embeds for its two front ends: the portal export at `/` and the demo
+//! app at `/demo`. It never runs npm for either: each UI is built outside Cargo (see the crate
+//! README), and release automation builds both before `cargo build`. A UI that was not built is
+//! replaced by `assets/frontend-fallback/`, through a cfg the `embedded` module reads; with
+//! `ROKO_REQUIRE_EMBEDDED_UI` set, a missing UI fails the build instead.
+
 use std::env;
 use std::path::Path;
-use std::process::Command;
 
+const PORTAL_NOT_BUILT: &str = "apps/portal/out/index.html is missing, so `/` serves the fallback \
+                                page; run `npm ci && npm run build:export` in apps/portal first";
 const DEMO_NOT_BUILT: &str = "demo/demo-app/dist/index.html is missing, so `/demo` serves the \
                               fallback page; run `npm ci && npm run build` in demo/demo-app first";
 
-/// Frontend inputs whose changes rerun this script, relative to this package
-/// (Cargo runs build scripts there).
+/// The built UIs whose arrival or change reruns this script, relative to this package (Cargo runs
+/// build scripts there).
 ///
-/// Cargo treats a watched path that does not exist as always stale: it reruns
-/// the script and rebuilds roko-serve, and every crate that depends on it, on
-/// every build. So only the paths that exist are watched. The portal export
-/// is a gitignored build product, missing in fresh checkouts and git
-/// worktrees. After exporting it into a tree that was built without it,
-/// rebuild roko-serve once, for example with `touch crates/roko-serve/build.rs`.
-/// `apps/portal` itself is not watched: it holds `node_modules`.
+/// Cargo treats a watched path that does not exist as always stale: it reruns the script and
+/// rebuilds roko-serve, and every crate that depends on it, on every build. So only the paths
+/// that exist are watched. Both UIs are gitignored build products, missing in fresh checkouts and
+/// git worktrees. After building one into a tree that was compiled without it, rebuild roko-serve
+/// once, for example with `touch crates/roko-serve/build.rs`.
 const WATCHED_PATHS: &[&str] = &[
-    "../../demo/demo-app/src",
-    "../../demo/demo-app/index.html",
-    "../../demo/demo-app/package.json",
-    "../../demo/demo-app/vite.config.ts",
-    "../../demo/demo-app/tsconfig.json",
-    // The portal export (no npm is invoked for it).
     "../../apps/portal/out/index.html",
+    "../../demo/demo-app/dist/index.html",
     "assets/frontend-fallback/index.html",
 ];
 
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(roko_frontend_fallback)");
+    println!("cargo:rustc-check-cfg=cfg(roko_demo_fallback)");
     println!("cargo:rustc-check-cfg=cfg(roko_portal_fallback)");
-    println!("cargo:rerun-if-env-changed=SKIP_FRONTEND_BUILD");
-    println!("cargo:rerun-if-env-changed=ROKO_BUILD_FRONTEND");
     println!("cargo:rerun-if-env-changed=ROKO_REQUIRE_EMBEDDED_UI");
     for path in WATCHED_PATHS {
         if Path::new(path).exists() {
@@ -46,103 +44,24 @@ fn main() {
             "CARGO_MANIFEST_DIR is not set, so `/` serves the fallback page",
         );
         embed_fallback(
-            "roko_frontend_fallback",
+            "roko_demo_fallback",
             "CARGO_MANIFEST_DIR is not set, so `/demo` serves the fallback page",
         );
         return;
     };
-
-    // ── Portal embed ──────────────────────────────────────────────────────────
-    // Never run npm for the portal. The static export is produced by running
-    // `npm run build:export` in `apps/portal` outside of Cargo.
-    let portal_out = Path::new(&manifest_dir).join("../../apps/portal/out");
-    if !portal_out.join("index.html").is_file() {
-        embed_fallback(
-            "roko_portal_fallback",
-            "apps/portal/out/index.html is missing, so `/` serves the fallback page; \
-             run `npm ci && npm run build:export` in apps/portal first",
-        );
+    let root = Path::new(&manifest_dir).join("../..");
+    if !root.join("apps/portal/out/index.html").is_file() {
+        embed_fallback("roko_portal_fallback", PORTAL_NOT_BUILT);
     }
-
-    // ── Demo app embed ────────────────────────────────────────────────────────
-    let demo_app = Path::new(&manifest_dir).join("../../demo/demo-app");
-
-    // The real dist/ is intentionally ignored. Use a tracked placeholder when
-    // the frontend source is unavailable so rust-embed still has a directory.
-    if !demo_app.join("package.json").exists() {
-        embed_fallback(
-            "roko_frontend_fallback",
-            "demo/demo-app/package.json is missing, so `/demo` serves the fallback page",
-        );
-        return;
-    }
-
-    // Release/Docker automation builds the SPA explicitly before Cargo. Reuse
-    // that immutable output instead of invoking npm a second time from a Rust
-    // build script.
-    if demo_app.join("dist/index.html").is_file() {
-        return;
-    }
-
-    // Ordinary debug/check builds must never install packages or invoke the
-    // frontend toolchain. Production release builds retain the embedded SPA,
-    // and developers can explicitly request the same work with
-    // ROKO_BUILD_FRONTEND=1.
-    let force_build = env_flag("ROKO_BUILD_FRONTEND");
-    let release_build = env::var("PROFILE").is_ok_and(|profile| profile == "release");
-    if env::var("SKIP_FRONTEND_BUILD").is_ok() || (!release_build && !force_build) {
-        embed_fallback("roko_frontend_fallback", DEMO_NOT_BUILT);
-        return;
-    }
-
-    // Install deps if node_modules is missing
-    if !demo_app.join("node_modules").exists() {
-        let status = Command::new("npm")
-            .arg("install")
-            .current_dir(&demo_app)
-            .status();
-
-        let installed = match status {
-            Ok(status) if status.success() => true,
-            Ok(status) => {
-                println!("cargo:warning=npm install exited with {status}");
-                false
-            }
-            Err(error) => {
-                println!("cargo:warning=npm install failed (is Node.js installed?): {error}");
-                false
-            }
-        };
-        if !installed {
-            embed_fallback("roko_frontend_fallback", DEMO_NOT_BUILT);
-            return;
-        }
-    }
-
-    // Run the build
-    let status = Command::new("npm")
-        .args(["run", "build"])
-        .current_dir(&demo_app)
-        .status();
-
-    match status {
-        Ok(s) if s.success() => {}
-        Ok(s) => {
-            println!("cargo:warning=npm run build exited with {s}");
-            embed_fallback("roko_frontend_fallback", DEMO_NOT_BUILT);
-        }
-        Err(e) => {
-            println!("cargo:warning=npm run build failed: {e}");
-            embed_fallback("roko_frontend_fallback", DEMO_NOT_BUILT);
-        }
+    if !root.join("demo/demo-app/dist/index.html").is_file() {
+        embed_fallback("roko_demo_fallback", DEMO_NOT_BUILT);
     }
 }
 
 /// Embed `assets/frontend-fallback/` in place of a UI that was not built.
 ///
-/// Release builds warn. With `ROKO_REQUIRE_EMBEDDED_UI=1`, which the release
-/// workflow and the Dockerfiles set, the build fails instead, so a packaged
-/// binary never serves the fallback page.
+/// Release builds warn. With `ROKO_REQUIRE_EMBEDDED_UI=1`, which the release workflow and the
+/// Dockerfiles set, the build fails instead, so a packaged binary never serves the fallback page.
 fn embed_fallback(cfg: &str, why: &str) {
     assert!(
         !env_flag("ROKO_REQUIRE_EMBEDDED_UI"),

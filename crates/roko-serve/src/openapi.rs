@@ -62,12 +62,10 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         (name = "aggregator", description = "Aggregation and knowledge endpoints"),
         (name = "diagnosis", description = "Diagnosis endpoints"),
         (name = "extensions", description = "Loaded extension metadata and health"),
-        (name = "surfaces", description = "Typed StateHub-backed surface projections"),
         (name = "arenas", description = "Arena lifecycle, attempt execution, and settlement"),
         (name = "registries", description = "Passport and knowledge registry endpoints"),
         (name = "meta", description = "Meta-agent lineage proposal and activation"),
         (name = "connectors", description = "Authenticated connector transport lifecycle"),
-        (name = "projections", description = "StateHub-backed projection and telemetry routes"),
         (name = "feeds", description = "Feed descriptor CRUD and runtime status"),
         (name = "recipes", description = "Recipe persistence and pure evaluation"),
         (name = "triggers", description = "Trigger binding CRUD and manual fire"),
@@ -99,6 +97,7 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         update_plan_source,
         start_run,
         run_status,
+        cancel_run,
         run_observability_detail,
         run_observability_summary,
         run_observability_diff,
@@ -181,11 +180,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         get_task,
         list_extensions,
         get_extension,
-        workbench_surface,
-        inbox_surface,
-        canvas_surface,
-        minimap_surface,
-        autonomy_surface,
         list_arenas,
         create_arena,
         get_arena,
@@ -228,18 +222,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         restart_connector,
         query_connector,
         execute_connector,
-        projections_catalog,
-        get_telemetry,
-        stream_telemetry,
-        get_named_projection,
-        stream_named_projection,
-        get_lens_runtimes,
-        get_lens_runtime,
-        reset_lens_runtime,
-        enable_lens_runtime,
-        disable_lens_runtime,
-        get_statehub_projection,
-        get_statehub_projection_history,
         list_feeds,
         create_feed,
         get_feed_catalog,
@@ -513,14 +495,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         start_vision_loop,
         cancel_vision_loop,
         vision_loop_status,
-        workflow_sse_handler,
-        workflow_ws_upgrade,
-        list_workflows,
-        get_latest_workflow,
-        stream_latest_workflow,
-        get_workflow,
-        stream_workflow,
-        get_workflow_tasks,
         list_workspaces,
         create_workspace,
         get_default_workspace,
@@ -683,11 +657,6 @@ doc_get!(dashboard, "/dashboard", "status");
 doc_get!(episodes, "/episodes", "status");
 doc_get!(signals, "/signals", "status");
 doc_get_param!(operation_status, "/operations/{id}", "status", "id");
-doc_get!(workbench_surface, "/projections/workbench", "surfaces");
-doc_get!(inbox_surface, "/projections/inbox", "surfaces");
-doc_get!(canvas_surface, "/projections/canvas", "surfaces");
-doc_get!(minimap_surface, "/projections/minimap", "surfaces");
-doc_get!(autonomy_surface, "/projections/autonomy", "surfaces");
 
 doc_get!(list_plans, "/plans", "plans");
 doc_get_param!(get_plan, "/plans/{id}", "plans", "id");
@@ -704,6 +673,8 @@ doc_put_value!(update_plan_source, "/plans/{id}/source", "plans");
 
 doc_post_value!(start_run, "/run", "run");
 doc_get_param!(run_status, "/run/{id}/status", "run", "id");
+// One cancel answers this route, `/plans/{id}/cancel` and MCP `run_cancel` (routes::cancel).
+doc_post_value!(cancel_run, "/run/{id}/cancel", "run");
 doc_get_param!(
     run_observability_detail,
     "/runs/{run_id}",
@@ -1177,91 +1148,6 @@ doc_post_value!(
     execute_connector,
     "/connectors/{name}/execute",
     "connectors"
-);
-
-// ── Projections / StateHub ────────────────────────────────────────────────
-doc_get!(projections_catalog, "/projections/catalog", "projections");
-doc_get!(get_telemetry, "/projections/telemetry", "projections");
-doc_get!(
-    stream_telemetry,
-    "/projections/telemetry/stream",
-    "projections"
-);
-doc_get_param!(
-    get_named_projection,
-    "/projections/{name}",
-    "projections",
-    "name"
-);
-doc_get_param!(
-    stream_named_projection,
-    "/projections/{name}/stream",
-    "projections",
-    "name"
-);
-doc_get!(get_lens_runtimes, "/statehub/lens-runtimes", "projections");
-doc_get_param!(
-    get_lens_runtime,
-    "/statehub/lens-runtimes/{runtime_id}",
-    "projections",
-    "runtime_id"
-);
-#[utoipa::path(
-    post,
-    path = "/statehub/lens-runtimes/{runtime_id}/{lens}/reset",
-    tag = "projections",
-    params(
-        ("runtime_id" = String, Path, description = "Lens runtime identifier"),
-        ("lens" = String, Path, description = "Lens name")
-    ),
-    responses(
-        (status = 200, description = "Lens reset", body = Value),
-        (status = 404, description = "Runtime or lens not found", body = ApiErrorResponse),
-        (status = 500, description = "Internal error", body = ApiErrorResponse)
-    )
-)]
-fn reset_lens_runtime() {}
-#[utoipa::path(
-    post,
-    path = "/statehub/lens-runtimes/{runtime_id}/{lens}/enable",
-    tag = "projections",
-    params(
-        ("runtime_id" = String, Path, description = "Lens runtime identifier"),
-        ("lens" = String, Path, description = "Lens name")
-    ),
-    responses(
-        (status = 200, description = "Lens enabled", body = Value),
-        (status = 404, description = "Runtime or lens not found", body = ApiErrorResponse),
-        (status = 500, description = "Internal error", body = ApiErrorResponse)
-    )
-)]
-fn enable_lens_runtime() {}
-#[utoipa::path(
-    post,
-    path = "/statehub/lens-runtimes/{runtime_id}/{lens}/disable",
-    tag = "projections",
-    params(
-        ("runtime_id" = String, Path, description = "Lens runtime identifier"),
-        ("lens" = String, Path, description = "Lens name")
-    ),
-    responses(
-        (status = 200, description = "Lens disabled", body = Value),
-        (status = 404, description = "Runtime or lens not found", body = ApiErrorResponse),
-        (status = 500, description = "Internal error", body = ApiErrorResponse)
-    )
-)]
-fn disable_lens_runtime() {}
-doc_get_param!(
-    get_statehub_projection,
-    "/statehub/{projection_id}",
-    "projections",
-    "projection_id"
-);
-doc_get_param!(
-    get_statehub_projection_history,
-    "/statehub/{projection_id}/history",
-    "projections",
-    "projection_id"
 );
 
 // ── Feeds ─────────────────────────────────────────────────────────────────
@@ -1969,25 +1855,6 @@ doc_get_param!(
     "run_id"
 );
 
-// ── workflows (gap-c50b85) ─────────────────────────────────────────────────────────
-doc_get!(workflow_sse_handler, "/workflow/events", "workflows");
-doc_get!(workflow_ws_upgrade, "/workflow/ws", "workflows");
-doc_get!(list_workflows, "/workflows", "workflows");
-doc_get!(get_latest_workflow, "/workflows/latest", "workflows");
-doc_get!(
-    stream_latest_workflow,
-    "/workflows/latest/stream",
-    "workflows"
-);
-doc_get_param!(get_workflow, "/workflows/{id}", "workflows", "id");
-doc_get_param!(stream_workflow, "/workflows/{id}/stream", "workflows", "id");
-doc_get_param!(
-    get_workflow_tasks,
-    "/workflows/{id}/tasks",
-    "workflows",
-    "id"
-);
-
 // ── workspaces (gap-c50b85) ────────────────────────────────────────────────────────
 doc_get!(list_workspaces, "/workspaces", "workspaces");
 doc_post_value!(create_workspace, "/workspaces", "workspaces");
@@ -2212,12 +2079,7 @@ mod tests {
         assert!(payload["paths"]["/plans"].is_object());
         assert!(payload["paths"]["/agents/{id}/observation"]["post"].is_object());
         assert!(payload["paths"]["/subscriptions/relay/status"]["get"].is_object());
-        for surface in ["workbench", "inbox", "canvas", "minimap", "autonomy"] {
-            assert!(
-                payload["paths"][format!("/projections/{surface}")]["get"].is_object(),
-                "missing OpenAPI surface path {surface}"
-            );
-        }
+        assert!(payload["paths"]["/statehub/snapshot"]["get"].is_object());
         assert!(payload["components"]["schemas"]["AgentRuntimeObservation"].is_object());
         assert!(payload["components"]["schemas"]["AgentObservationCommit"].is_object());
         assert_eq!(

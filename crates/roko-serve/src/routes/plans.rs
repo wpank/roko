@@ -34,8 +34,9 @@ use self::merge::*;
 use self::reads::*;
 use self::run_control::*;
 
-// The MCP run tools (9115) start, generate and cancel what these routes do,
-// and `confirm_answer` (9137) records a decision as the review route does.
+// The MCP run tools (9115) start and generate what these routes do, the one
+// cancel (`super::cancel`) stops plan writes and plan runs through these, and
+// `confirm_answer` (9137) records a decision as the review route does.
 pub(super) use self::authoring::{
     GenerationCap, cancel_plan_write, plan_request_text, start_plan_generation,
 };
@@ -54,7 +55,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/plans/{id}/status", get(plan_status))
         .route("/plans/{id}/pause", post(pause_plan))
         .route("/plans/{id}/resume", post(resume_plan))
-        .route("/plans/{id}/cancel", post(cancel_plan))
+        .route("/plans/{id}/cancel", post(super::cancel::cancel_route))
         .route("/plans/{id}/gates", get(plan_gates))
         .route("/plans/{id}/costs", get(plan_costs))
         .route("/plans/{id}/reviews", get(list_reviews))

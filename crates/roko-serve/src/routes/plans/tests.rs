@@ -175,6 +175,7 @@ impl CliRuntime for RecordingRuntime {
             max_parallel: 1,
             plan_checks: Vec::new(),
             workspace_rungs: true,
+            workspace_rung_names: Vec::new(),
         }))
     }
 
@@ -910,7 +911,7 @@ async fn plan_detail_names_its_last_run() {
         let Json(body) = get_plan(State(state), Path("demo".into()))
             .await
             .expect("the plan's detail");
-        body
+        serde_json::to_value(body).expect("the detail serializes")
     };
 
     let passed = run("succeeded", &["T1", "T2"], &[]);
@@ -2241,10 +2242,12 @@ async fn second_plan_run_is_queued_not_refused() {
     assert_eq!(status["position"], 1, "{status}");
     assert_eq!(status["finished"], false, "{status}");
 
-    let Json(cancelled) = cancel_plan(State(Arc::clone(&state)), Path(third.run_id.clone()))
+    let cancelled = crate::routes::cancel::cancel_run(&state, &third.run_id)
         .await
         .expect("cancel the queued run");
     assert_eq!(cancelled["cancelled"], true, "{cancelled}");
+    assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
+    assert_eq!(cancelled["run_id"], third.run_id.as_str(), "{cancelled}");
     let status = ended_plan_status(&state, &third.run_id).await;
     assert_eq!(status["status"], "cancelled", "{status}");
 
@@ -2860,6 +2863,7 @@ async fn plan_list_and_detail_carry_the_summary_fields() {
                     max_parallel: 1,
                     plan_checks: Vec::new(),
                     workspace_rungs: true,
+                    workspace_rung_names: Vec::new(),
                 }))
             } else {
                 Ok(None)
@@ -4006,6 +4010,7 @@ impl CliRuntime for PlanChecksRuntime {
                 timeout_ms: None,
             }],
             workspace_rungs: false,
+            workspace_rung_names: Vec::new(),
         }))
     }
 
@@ -4041,4 +4046,80 @@ async fn plan_tasks_route_names_the_plans_own_checks() {
         "{body}"
     );
     assert_eq!(body["workspace_rungs"], false, "{body}");
+}
+
+/// SERVE-04: what `GET /api/plans/{id}/tasks` puts on the wire is the runtime's `PlanTasksDto`, key
+/// for key: every task as the DTO serializes it, and `title` present as null when the plan has
+/// none, as the portal, the CLI and the plugin read it.
+#[tokio::test]
+async fn plan_tasks_route_sends_the_dto_as_it_serializes() {
+    let runtime = recording_runtime_for_plan("demo");
+    let dto = runtime
+        .load_plan_tasks(std::path::Path::new("."), "demo")
+        .await
+        .expect("load")
+        .expect("the plan");
+    let (_dir, state) = test_state_with_runtime(runtime);
+    let (status, body) = route_json(&state, "GET", "/api/plans/demo/tasks").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+
+    assert_eq!(body["tasks"], json!(dto.tasks), "{body}");
+    assert_eq!(body["plan_id"], "demo", "{body}");
+    assert_eq!(body["task_count"], 1, "{body}");
+    assert_eq!(body["max_parallel"], 1, "{body}");
+    assert!(body["title"].is_null(), "{body}");
+    let mut keys: Vec<&str> = body
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "max_parallel",
+            "plan_checks",
+            "plan_id",
+            "task_count",
+            "tasks",
+            "title",
+            "workspace_rung_names",
+            "workspace_rungs"
+        ],
+        "{body}"
+    );
+}
+
+/// PORT-08: `GET /api/plans/{id}/tasks` names the workspace rungs each task runs after its own
+/// steps, the required `[[gates.rungs]]` that run a command, so a surface counts CHECKS from the
+/// tasks route alone (design system §4.8) instead of reading the whole config, which needs the
+/// config-edit permission. A plan that opts out of the rungs lists none.
+#[tokio::test]
+async fn plan_tasks_route_names_the_workspace_rungs() {
+    let config = roko_core::config::schema::RokoConfig::from_toml(
+        r#"
+[[gates.rungs]]
+name = "compile"
+command = "cargo check --workspace"
+
+[[gates.rungs]]
+name = "bench"
+command = "cargo bench"
+required = false
+"#,
+    )
+    .expect("config parses");
+
+    let (_dir, state) = test_state_with_runtime(recording_runtime_for_plan("demo"));
+    state.store_roko_config(config.clone());
+    let (status, body) = route_json(&state, "GET", "/api/plans/demo/tasks").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["workspace_rung_names"], json!(["compile"]), "{body}");
+
+    let (_dir, state) = test_state_with_runtime(Arc::new(PlanChecksRuntime));
+    state.store_roko_config(config);
+    let (status, body) = route_json(&state, "GET", "/api/plans/demo/tasks").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["workspace_rung_names"], json!([]), "{body}");
 }

@@ -2,6 +2,10 @@
 
 > Parent: [22-SURFACES](../../22-SURFACES.md) SS6
 
+> **Not served.** The routes this file describes (`/api/projections/*`, `/api/statehub/{projection_id}`,
+> `/api/statehub/lens-runtimes/*`) and `routes/projections.rs` were removed on 2026-12-09 (refactor round,
+> SERVE-11): no client read them. This file is kept as the record of their design.
+
 This file documents the five dedicated HTTP routes that serve typed surface
 projections, plus the supporting projection catalog, SSE streaming, and
 StateHub history endpoints.

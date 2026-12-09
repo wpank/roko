@@ -47,7 +47,6 @@ let api = Router::new()
     .merge(deployments::routes()) // /deployments CRUD + proxy
     .merge(diagnosis::routes())   // /diagnosis endpoints
     .merge(integrations::routes())
-    .merge(projections::routes()) // /projections telemetry + lens
     .merge(neuro::routes())       // /neuro knowledge query
     .merge(dream::routes())       // /dream consolidation
     .merge(event_ingest::routes())// /events/ingest
@@ -65,7 +64,6 @@ let api = Router::new()
     .merge(bench::routes())       // /bench evaluation
     .merge(swe_bench::routes())   // /swe-bench
     .merge(triggers::routes())    // /triggers CRUD + fire
-    .merge(workflows::routes())   // /workflows
     .merge(workspaces::routes())  // /workspaces
     .merge(history::routes())     // /history
     .merge(cache::routes())       // /cache
@@ -78,8 +76,7 @@ let api = Router::new()
     .nest("/models", providers::models_router())
     .nest("/routing", providers::routing_router())
     .merge(sse::routes())         // /events, /sse
-    .merge(rpc_proxy::routes())   // /rpc proxy
-    .route("/workflow/events", get(workflow_sse_handler));
+    .merge(rpc_proxy::routes());  // /rpc proxy
 ```
 
 ### Routes by Domain

@@ -11,6 +11,7 @@ mod aggregator;
 pub(crate) mod arenas;
 pub(crate) mod auth;
 mod bench;
+mod cancel;
 #[cfg(feature = "alloy-backend")]
 mod chain;
 #[cfg(any(
@@ -45,7 +46,6 @@ mod metrics;
 pub(crate) mod middleware;
 mod neuro;
 mod plans;
-mod projections;
 mod providers;
 mod rbac_middleware;
 mod recipes;
@@ -69,7 +69,6 @@ mod templates;
 mod triggers;
 mod vision_loop;
 mod webhooks;
-mod workflows;
 mod workspaces;
 mod ws;
 
@@ -92,22 +91,18 @@ use self::chain_disabled::chain_family_routes;
 use self::chain_disabled::group_routes;
 #[cfg(not(feature = "relay"))]
 use self::chain_disabled::relay_routes;
-use std::convert::Infallible;
 use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use super::state::AppState;
-use crate::adapters::SseAdapter;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
-use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use futures::stream::{self, Stream};
 use governor::clock::{Clock as _, DefaultClock};
 use governor::middleware::NoOpMiddleware;
 use governor::state::keyed::DefaultKeyedStateStore;
@@ -115,7 +110,6 @@ use governor::state::{InMemoryState, NotKeyed};
 use governor::{Quota, RateLimiter};
 use roko_core::config::ServeAuthConfig;
 use serde_json::{Value, json};
-use tokio::sync::broadcast;
 use tower_http::trace::TraceLayer;
 
 /// Global request-body cap. Axum's default is 2 MiB; we raise it to 4 MiB so
@@ -375,7 +369,6 @@ pub fn build_router(
         .merge(deployments::routes())
         .merge(diagnosis::routes())
         .merge(integrations::routes())
-        .merge(projections::routes())
         .merge(neuro::routes())
         .merge(dream::routes())
         .merge(event_ingest::routes())
@@ -399,7 +392,6 @@ pub fn build_router(
         .merge(bench::routes())
         .merge(swe_bench::routes())
         .merge(triggers::routes())
-        .merge(workflows::routes())
         .merge(workspaces::routes())
         .merge(history::routes())
         .merge(cache::routes())
@@ -413,8 +405,7 @@ pub fn build_router(
         .nest("/providers", providers::router())
         .nest("/models", providers::models_router())
         .nest("/routing", providers::routing_router())
-        .merge(sse::routes())
-        .route("/workflow/events", get(workflow_sse_handler));
+        .merge(sse::routes());
 
     let api = if api_auth.enabled {
         api.layer(axum::middleware::from_fn_with_state(
@@ -731,44 +722,6 @@ async fn top_level_ready(State(state): State<Arc<AppState>>) -> (StatusCode, Jso
             "version": env!("CARGO_PKG_VERSION"),
             "uptime_secs": state.started_at.elapsed().as_secs(),
         })),
-    )
-}
-
-/// `GET /api/workflow/events` — RuntimeEvent-typed SSE stream for WorkflowEngine.
-async fn workflow_sse_handler(
-    State(state): State<Arc<AppState>>,
-) -> impl axum::response::IntoResponse {
-    let adapter: &Arc<SseAdapter> = &state.sse_adapter;
-    let rx = adapter.subscribe();
-    let sse = workflow_sse_from_adapter(rx, state.cancel.clone());
-    (sse::sse_response_headers(), sse)
-}
-
-fn workflow_sse_from_adapter(
-    rx: broadcast::Receiver<crate::adapters::SseEvent>,
-    shutdown: roko_runtime::cancel::CancelToken,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let stream = stream::unfold(rx, |mut rx| async move {
-        loop {
-            match rx.recv().await {
-                Ok(sse_event) => {
-                    let data = serde_json::to_string(&sse_event).unwrap_or_default();
-                    let event = Event::default().event(sse_event.kind.clone()).data(data);
-                    return Some((Ok(event), rx));
-                }
-                Err(broadcast::error::RecvError::Lagged(n)) => {
-                    tracing::warn!(n, "workflow SSE client lagged");
-                    continue;
-                }
-                Err(broadcast::error::RecvError::Closed) => return None,
-            }
-        }
-    });
-
-    Sse::new(sse::until_shutdown(stream, shutdown)).keep_alive(
-        KeepAlive::new()
-            .interval(std::time::Duration::from_secs(8))
-            .text("keepalive"),
     )
 }
 

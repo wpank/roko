@@ -25,6 +25,18 @@ let server = RokoServer::new(ServerConfig {
 server.serve().await?;
 ```
 
+## Embedded UIs
+
+roko-serve embeds two front ends at compile time, and its build script never runs npm for either:
+
+- the portal (`/`): `npm ci && npm run build:export` in `apps/portal` writes `apps/portal/out/`;
+- the demo app (`/demo`): `npm ci && npm run build` in `demo/demo-app` writes `demo/demo-app/dist/`.
+
+When one is missing, the build embeds `assets/frontend-fallback/` in its place (cfg `roko_portal_fallback` or
+`roko_demo_fallback`), and a release build warns; with `ROKO_REQUIRE_EMBEDDED_UI=1`, which the release workflow
+and the Dockerfiles set, it fails instead. After building a UI into a tree compiled without it, rebuild
+roko-serve once (`touch crates/roko-serve/build.rs`).
+
 ## Route surface
 
 ### Health + metrics
@@ -111,24 +123,15 @@ all Agent credentials are bound to the `{id}` in the request path.
 | `GET` | `/api/learn/experiments` | A/B variants + win rates |
 | `GET` | `/api/learn/adaptive-thresholds`, `/gate-thresholds` | EMA gate thresholds |
 
-### Dashboard projections
+### Dashboard state
 
-Dashboard and product surfaces should prefer StateHub projections over private
-runtime internals. Each projection response includes `name`, `version`,
-`cursor`, `computed_at`, `recovered`, `freshness`, and a stable `state` object.
-Use `GET /api/projections/catalog` for versions and invalidation triggers.
-
-| Method | Path | What |
-|--------|------|------|
-| `GET` | `/api/projections/agent_state` | agent roster, active state, output/cost counters |
-| `GET` | `/api/projections/plan_state` | plan and task execution state |
-| `GET` | `/api/projections/gate_state` | gate verdicts, trends, failures, threshold availability |
-| `GET` | `/api/projections/learning_policy_state` | learning and policy summaries available through StateHub |
-| `GET` | `/api/projections/{name}/stream` | SSE initial state plus projection deltas |
-
-Missing projection data is represented as `{"state":"missing", ...}` or
-`{"state":"empty", ...}` with a reason and, when applicable, the stable
-endpoint that owns the data.
+Dashboards read the StateHub through `GET /api/statehub/snapshot` (the
+materialized dashboard state in a frame with `name`, `version`, `cursor`,
+`computed_at`, `recovered`, `freshness` and `state`) and `GET /api/statehub/events`
+(bounded replay). The status and learning routes build their answers from the
+same runtime projection inputs (`src/runtime_projection.rs`). Missing data is
+represented as `{"state":"missing", ...}` or `{"state":"empty", ...}` with a
+reason and, when applicable, the endpoint that owns the data.
 
 ### Subscriptions / templates / deployments / config / providers
 

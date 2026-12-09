@@ -1314,46 +1314,22 @@ pub(super) async fn resume_plan(
     Ok((axum::http::StatusCode::ACCEPTED, Json(body)).into_response())
 }
 
-/// `POST /api/plans/:id/cancel` — permanently cancel a running plan execution.
+/// Stop the live or queued plan run `id` names, the last kind of work the
+/// one cancel (`routes::cancel::cancel_run`) looks for. `id` may be the run
+/// key, the run id or any member plan id of an active or queued run.
 ///
-/// Unlike `/pause`, which holds the run, this handler stops it. It signals
-/// the cancel token for ordered shutdown, waits a short grace window, aborts
-/// the task if still running, and then records the run as `cancelled`: the
-/// handle stays, ended, so `GET /api/plans/{id}/status` reports it (G43).
-///
-/// A queued run (decision 9105) leaves the queue without starting and ends
-/// `cancelled`.
-///
-/// Returns 200 `{ "cancelled": true }` on success, or 404 when the plan is not
-/// actively executing or queued.
+/// Unlike `/pause`, which holds the run, this stops it. It signals the cancel
+/// token for ordered shutdown, waits a short grace window, aborts the task if
+/// still running, and then records the run as `cancelled`: the handle stays,
+/// ended, so `GET /api/plans/{id}/status` reports it (G43). A queued run
+/// (decision 9105) leaves the queue without starting and ends `cancelled`.
+/// Either answers `{ cancelled: true, run_id, state: "cancelled" }`.
 ///
 /// A run whose roko process stopped while it ran (a machine restart or a
-/// crash) is already over: its cancel answers 200 with `"state":
-/// "interrupted"`, `"already_ended": true` and the `reason`, every time
-/// (bug-dceafd).
-///
-/// `{id}` may be the run key, the run id **or** any member plan id of an
-/// active or queued run.
-///
-/// It also stops a plan write (bug-36ce72), named by its operation id (the
-/// `id` `POST /api/plans/generate` answers) or its plan's id: 200 `{
-/// "cancelled": true, "run_id", "plan_id", "state": "cancelled", "cost_usd"
-/// }`, or 409 when the write had already written its plan or failed.
-pub(super) async fn cancel_plan(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    cancel_plan_run(&state, &id).await.map(Json)
-}
-
-/// Cancel the live or queued plan run `id` names, as `POST
-/// /api/plans/{id}/cancel` does: the route and the MCP `run_cancel` tool
-/// (9115) share it. A plan write, named by its operation id or its plan's
-/// id, is stopped first ([`cancel_plan_write`], bug-36ce72).
+/// crash) is already over: its cancel answers `"state": "interrupted"`,
+/// `"already_ended": true` and the `reason`, every time (bug-dceafd). 404
+/// when no run has the id.
 pub(crate) async fn cancel_plan_run(state: &Arc<AppState>, id: &str) -> Result<Value, ApiError> {
-    if let Some(cancelled) = cancel_plan_write(state, id).await {
-        return cancelled;
-    }
     let mut active = state.active_plans.write().await;
     // Resolve by key, run id or member plan id; else look in the queue, then
     // for a run whose process is gone.
@@ -1425,7 +1401,7 @@ pub(crate) async fn cancel_plan_run(state: &Arc<AppState>, id: &str) -> Result<V
         publish_plan_run_completed(&state.event_bus, &run_id, RunState::Cancelled);
     }
 
-    Ok(json!({ "cancelled": true }))
+    Ok(crate::routes::cancel::stopped_now(&run_id))
 }
 
 /// The answer to a cancel of run `id` when it is a run whose roko process
@@ -1481,5 +1457,5 @@ fn cancel_queued_run(
     active.insert(spec.run_id.clone(), plan_handle);
     // The run never started, so nothing else will say it ended.
     publish_plan_run_completed(&state.event_bus, &spec.run_id, RunState::Cancelled);
-    Ok(json!({ "cancelled": true, "run_id": spec.run_id }))
+    Ok(crate::routes::cancel::stopped_now(&spec.run_id))
 }

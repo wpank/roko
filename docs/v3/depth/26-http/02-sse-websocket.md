@@ -20,18 +20,6 @@ GET /api/sse
 The handler streams `DashboardEvent` payloads as SSE `data:` frames. Each event
 carries a monotonic `id:` field for reconnection.
 
-### `/api/workflow/events`
-
-A separate SSE endpoint for workflow-specific `RuntimeEvent` payloads, defined
-directly in `mod.rs`:
-
-```
-GET /api/workflow/events
-```
-
-This streams `SseEvent` payloads from the `SseAdapter`, which bridges the
-`StateHub` push-based event system.
-
 ## Event Wire Format
 
 Each SSE frame follows the standard format:

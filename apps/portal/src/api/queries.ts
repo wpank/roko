@@ -53,7 +53,6 @@ export const queryKeys = {
   runDiff: (runId: string) => ['runs', runId, 'diff'] as const,
   planCosts: (id: string) => ['plans', id, 'costs'] as const,
   runFacts: (id: string, stamp: string) => ['plans', id, 'run-facts', stamp] as const,
-  gateRungs: ['config', 'gates', 'rungs'] as const,
   workspace: ['workspace'] as const,
 };
 
@@ -127,25 +126,6 @@ export function useValidation(id: string | undefined) {
     queryFn: () =>
       api.post<WireValidation>(`/api/plans/${encodeURIComponent(id!)}/validate`),
     enabled: Boolean(id),
-  });
-}
-
-/**
- * The project's own checks, which roko runs on every task (`[[gates.rungs]]` in roko.toml), by name. An older or
- * locked-down server that does not say gives none: the check count then shows each task's own checks only.
- */
-export function useGateRungs() {
-  return useQuery<string[]>({
-    queryKey: queryKeys.gateRungs,
-    queryFn: async () => {
-      try {
-        const config = await api.get<{ gates?: { rungs?: { name?: string }[] } }>('/api/config');
-        return (config.gates?.rungs ?? []).map((r) => r.name ?? '').filter(Boolean);
-      } catch {
-        return [];
-      }
-    },
-    staleTime: 60_000,
   });
 }
 

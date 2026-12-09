@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::error::ApiError;
-use crate::projection_contract::{DataQuality, ProjectionQuery, RuntimeProjectionSet};
+use crate::runtime_projection::{DataQuality, ProjectionQuery, RuntimeProjectionSet};
 use crate::state::AppState;
 use roko_gate::adaptive_threshold::AdaptiveThresholds;
 use roko_learn::efficiency::AgentEfficiencyEvent;

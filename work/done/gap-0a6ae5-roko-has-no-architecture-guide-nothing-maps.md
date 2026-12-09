@@ -2,7 +2,7 @@
 id = "gap-0a6ae5"
 kind = "gap"
 title = "roko has no architecture guide: nothing maps the loop from request to merged work onto its code or records why it is shaped this way"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "be75da577"
 source = "audit:tmp/refactor-2026-12-09/audit/repo.md#docs-plan-2"
 discovered_from = "audit:refactor-2026-12-09 repo (Docs plan, item 2)"
 anchors = ["docs/ARCHITECTURE.md"]
@@ -22,6 +23,17 @@ command = "test -f docs/ARCHITECTURE.md && grep -q 'run_graph_plan' docs/ARCHITE
 
 [[verify]]
 command = "python3 -c \"import re,os,sys; t=open('docs/ARCHITECTURE.md').read(); m=sorted(p for p in set(re.findall(r'\\x60((?:crates|apps|scripts|tools|work|docs)/[^\\x60\\s<*]+)\\x60', t)) if not os.path.exists(p.split('::')[0].rstrip('/'))); print('missing:', m); sys.exit(1 if m else 0)\""
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:24:25Z"
+commit = "be75da577"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+size = "M"
+forced = false
+evidence = "be75da577 on work/refactor-arch adds docs/ARCHITECTURE.md: a one-page overview with a diagram of the loop, one section per hop (run sizing and plan generation, the plan run and the Graph engine, one try of a task, agent dispatch and providers, verification, delivery, persistence under .roko/, feedback and learning), the cross-cutting concerns (fail-closed safety, supervision and control, configuration, surfaces and external contracts, crate layering, parked features), a 'Why it is like this' list with ids, and how to resolve the ids the code cites. Every claim names its file and was checked against local main; where an audit note disagreed with the code, the guide follows the code. Both verify commands pass under sh and bash and fail without the file: the repository's Markdown path and anchor checker passes, and all 97 repository paths the guide cites in backticks exist; all 201 cited symbol names occur in crates/."
 +++
 
 ## Problem

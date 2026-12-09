@@ -21,12 +21,12 @@
 mod common;
 
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 
+use common::fake_openai::{bash_call, spawn_chat_server, tool_results, use_fake_openai};
 use common::scripted_provider::{Script, ScriptedProvider, Turn};
 use common::{ScriptedPlanWorkspace, describe_leak, files_containing, mask_secret};
 use serde_json::Value;
@@ -314,19 +314,6 @@ fn secrets_and_git_guard_canary() {
 /// provider may receive it; a tool shell may not.
 const PROVIDER_KEY: (&str, &str) = ("C2_FAKE_OPENAI_KEY", "c2-canary-provider-key-0b8c3d");
 
-/// A tool call a fake model makes: its id, the tool's name and the JSON
-/// arguments.
-type FakeToolCall = (&'static str, &'static str, String);
-
-/// A fake model's `bash` call that runs `command`.
-fn bash_call(id: &'static str, command: &str) -> FakeToolCall {
-    (
-        id,
-        "bash",
-        serde_json::json!({ "command": command }).to_string(),
-    )
-}
-
 /// An OpenAI-compatible chat server on a free local port. A request without
 /// a tool result gets calls to `run_tests` (a Makefile target) and `bash`;
 /// any other gets a final answer.
@@ -346,139 +333,6 @@ fn spawn_tool_calling_server(fixtures: &Path) -> String {
     spawn_chat_server(vec![calls], Arc::default())
 }
 
-/// An OpenAI-compatible chat server on a free local port that plays `turns`,
-/// one per model reply: a request gets the calls of the first turn that its
-/// tool results do not answer yet, and a final answer once they answer every
-/// turn. A streaming request is answered with server-sent events, one tool
-/// call per chunk as the providers send them. Each request is appended to
-/// `requests`. Returns the base URL; the server thread lives as long as the
-/// test.
-fn spawn_chat_server(turns: Vec<Vec<FakeToolCall>>, requests: Arc<Mutex<Vec<String>>>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake provider");
-    let base_url = format!("http://{}", listener.local_addr().expect("address"));
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let request = read_http_request(&mut stream);
-            let streaming = request.contains("\"stream\":true");
-            // The tool results not yet matched to a turn.
-            let mut results = request.matches("\"role\":\"tool\"").count();
-            let tool_calls: &[FakeToolCall] = turns
-                .iter()
-                .find(|calls| {
-                    let unanswered = results == 0;
-                    results = results.saturating_sub(calls.len());
-                    unanswered
-                })
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            requests.lock().expect("request log").push(request);
-            let answered = tool_calls.is_empty();
-            let finish_reason = if answered { "stop" } else { "tool_calls" };
-            let usage = serde_json::json!({ "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 });
-            let (content_type, body) = if streaming {
-                let mut chunks = Vec::new();
-                if answered {
-                    chunks.push(serde_json::json!({ "choices": [{ "index": 0, "delta": { "role": "assistant", "content": "done" } }] }));
-                } else {
-                    for (index, (id, name, arguments)) in tool_calls.iter().enumerate() {
-                        chunks.push(serde_json::json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [{
-                            "index": index, "id": id, "type": "function",
-                            "function": { "name": name, "arguments": arguments }
-                        }] } }] }));
-                    }
-                }
-                chunks.push(serde_json::json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": finish_reason }] }));
-                chunks.push(serde_json::json!({ "choices": [], "usage": usage }));
-                let mut body: String = chunks
-                    .iter()
-                    .map(|chunk| format!("data: {chunk}\n\n"))
-                    .collect();
-                body.push_str("data: [DONE]\n\n");
-                ("text/event-stream", body)
-            } else {
-                let message = if answered {
-                    serde_json::json!({ "role": "assistant", "content": "done" })
-                } else {
-                    let calls: Vec<Value> = tool_calls
-                        .iter()
-                        .map(|(id, name, arguments)| {
-                            serde_json::json!({ "id": id, "type": "function",
-                                "function": { "name": name, "arguments": arguments } })
-                        })
-                        .collect();
-                    serde_json::json!({ "role": "assistant", "content": null, "tool_calls": calls })
-                };
-                let body = serde_json::json!({
-                    "id": "chatcmpl-c2",
-                    "object": "chat.completion",
-                    "choices": [{ "index": 0, "message": message, "finish_reason": finish_reason }],
-                    "usage": usage,
-                });
-                ("application/json", body.to_string())
-            };
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-        }
-    });
-    base_url
-}
-
-/// One HTTP request's head and body, read up to its `Content-Length`.
-fn read_http_request(stream: &mut std::net::TcpStream) -> String {
-    let mut buffer = Vec::new();
-    let mut chunk = [0_u8; 8192];
-    loop {
-        let Ok(read) = stream.read(&mut chunk) else {
-            break;
-        };
-        if read == 0 {
-            break;
-        }
-        buffer.extend_from_slice(&chunk[..read]);
-        let text = String::from_utf8_lossy(&buffer);
-        if let Some(head_end) = text.find("\r\n\r\n") {
-            let length = text[..head_end]
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().ok())?
-                })
-                .unwrap_or(0);
-            if buffer.len() >= head_end + 4 + length {
-                break;
-            }
-        }
-    }
-    String::from_utf8_lossy(&buffer).into_owned()
-}
-
-/// Point `workspace`'s agent at the fake OpenAI-compatible server at
-/// `base_url`, whose key is [`PROVIDER_KEY`]. The caller commits the change.
-fn use_fake_openai(workspace: &ScriptedPlanWorkspace, base_url: &str) {
-    let config_path = workspace.repo.join("roko.toml");
-    let mut config = fs::read_to_string(&config_path).expect("read roko.toml");
-    config = config.replace(
-        "agent.default_model = \"scripted\"",
-        "agent.default_model = \"fake-openai\"",
-    );
-    config.push_str(&format!(
-        "providers.fake-openai.kind = \"openai_compat\"\n\
-         providers.fake-openai.base_url = \"{base_url}/v1\"\n\
-         providers.fake-openai.api_key_env = \"{}\"\n\
-         models.fake-openai.provider = \"fake-openai\"\n\
-         models.fake-openai.slug = \"fake-model\"\n\
-         models.fake-openai.context_window = 128000\n\
-         models.fake-openai.supports_tools = true\n",
-        PROVIDER_KEY.0
-    ));
-    fs::write(&config_path, config).expect("write roko.toml");
-}
-
 /// roko's own tool shells (`run_tests` and `bash`, which OpenAI-compatible
 /// models reach through roko's tool loop) see no provider key either, the
 /// provider's own included.
@@ -496,7 +350,7 @@ fn agent_tool_shells_exclude_provider_keys() {
     // The fake provider's config is set once its port is known.
     let (workspace, _provider) = workspace(TOOLS_PLAN, &tasks, "");
     let base_url = spawn_tool_calling_server(&workspace.fixtures);
-    use_fake_openai(&workspace, &base_url);
+    use_fake_openai(&workspace, &base_url, PROVIDER_KEY.0);
     fs::write(
         workspace.repo.join("Makefile"),
         format!(
@@ -530,29 +384,6 @@ fn agent_tool_shells_exclude_provider_keys() {
         leaky_tools.is_empty(),
         "a provider key reached the shells of {leaky_tools:?}"
     );
-}
-
-/// The contents of the tool results in `requests`, the HTTP requests a fake
-/// chat server received.
-fn tool_results(requests: &[String]) -> Vec<String> {
-    let mut results = Vec::new();
-    for request in requests {
-        let Some((_, body)) = request.split_once("\r\n\r\n") else {
-            continue;
-        };
-        let Ok(body) = serde_json::from_str::<Value>(body) else {
-            continue;
-        };
-        for message in body["messages"].as_array().into_iter().flatten() {
-            if message["role"] == "tool" {
-                results.push(match &message["content"] {
-                    Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                });
-            }
-        }
-    }
-    results
 }
 
 /// `git <args>`'s standard output in `workspace`'s repository, run with the
@@ -594,7 +425,7 @@ fn agent_tool_loop_refuses_git_stash() {
         ],
         Arc::clone(&requests),
     );
-    use_fake_openai(&workspace, &base_url);
+    use_fake_openai(&workspace, &base_url, PROVIDER_KEY.0);
     let edited = workspace.repo.join("operator.txt");
     fs::write(&edited, "committed\n").expect("write operator.txt");
     workspace.git(&["add", "--all"]);

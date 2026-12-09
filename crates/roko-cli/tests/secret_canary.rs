@@ -10,17 +10,22 @@
 //! - `canary_absent_from_every_file_after_plan_run` is the end-to-end check:
 //!   a real `roko plan run` whose agent and verify command print the canary
 //!   leaves no copy of it in any file, in stdout or in stderr.
+//! - `canary_absent_from_tool_audit_and_traces_after_tool_loop_run` does the
+//!   same for roko's own tool loop, which a Claude CLI agent never reaches:
+//!   an OpenAI-compatible model's tool call quotes the canary, and the tool
+//!   audit (`.roko/tool_audit.jsonl`) and the call's trace (`.roko/traces/`)
+//!   that every plan run writes for it keep it out.
 //! - The other tests push contaminated records through the shared writers
 //!   (episodes, the JSONL boundary the efficiency log uses, gate failures,
 //!   the playbooks plan runs write) with the production scrubber installed,
 //!   and check the builder's rules.
 //!
-//! No live LLM runs: the plan run uses a scripted fake Claude CLI.
+//! No live LLM runs: the plan runs use a scripted fake Claude CLI and a fake
+//! OpenAI-compatible server (`common::fake_openai`).
 //!
-//! `roko_fs::trace_sink::JsonlTraceSink`, `roko_fs::tool_audit::ToolAuditLog`
-//! and `roko_core::transcript_store::TranscriptStore` have no production
-//! writer yet, so no canary covers them. Each must gain one here when it is
-//! wired into a run.
+//! `roko_core::transcript_store::TranscriptStore` has no production writer,
+//! so no canary covers it. A writer that neither plan run reaches needs a
+//! test of its own here.
 
 mod common;
 
@@ -733,4 +738,169 @@ fn canary_absent_from_every_file_after_plan_run() {
             _ => {}
         }
     }
+}
+
+// ── Test: roko's own tool loop leaves the canary in no file ──────────────────
+
+const TOOL_LOOP_PLAN: &str = "canary-tools";
+
+/// The key the fake OpenAI-compatible provider is configured with.
+const FAKE_OPENAI_KEY: (&str, &str) = ("CANARY_FAKE_OPENAI_KEY", "fake-openai-key-not-the-canary");
+
+/// One task for an OpenAI-compatible model, which reaches roko's own `bash`
+/// tool through roko's tool loop; its check passes once the call appended to
+/// `NOTES.md`.
+fn tool_loop_plan_tasks() -> String {
+    format!(
+        r#"[meta]
+plan = "{TOOL_LOOP_PLAN}"
+iteration = 1
+total = 1
+done = 0
+status = "ready"
+max_parallel = 1
+estimated_total_minutes = 1
+skip_enrichment = true
+
+[[task]]
+id = "T1"
+title = "Update the notes"
+description = "Append a line to NOTES.md."
+role = "implementer"
+status = "ready"
+tier = "focused"
+model_hint = "fake-openai"
+files = ["NOTES.md"]
+allowed_tools = ["bash"]
+denied_tools = []
+mcp_servers = []
+depends_on = []
+depends_on_plan = []
+acceptance = []
+verify = [{{ phase = "structural", command = "test -f NOTES.md", fail_msg = "the notes were not updated" }}]
+timeout_secs = 30
+max_retries = 0
+"#
+    )
+}
+
+/// The lines of the JSONL file at `path` that parse; none when it is
+/// missing.
+fn jsonl_records(path: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+/// End-to-end (CORE-12): `roko plan run` with the canary in the workspace
+/// `.roko/.env` and an OpenAI-compatible model whose `bash` call quotes it,
+/// so the call's arguments and its output both hold it. That call goes
+/// through roko's own tool loop, where every plan run audits each tool call
+/// (`.roko/tool_audit.jsonl`, through `ScrubAuditAdapter`) and traces it
+/// (`.roko/traces/`, through `JsonlTraceSink`); a Claude CLI agent, as in
+/// `canary_absent_from_every_file_after_plan_run`, runs its tools itself and
+/// reaches neither. Both files are written, the audit with the canary
+/// redacted from the call and from its result, and no file roko leaves
+/// behind, in the repository or in its home, holds the canary; nor do stdout
+/// and stderr.
+#[cfg(unix)]
+#[test]
+fn canary_absent_from_tool_audit_and_traces_after_tool_loop_run() {
+    use common::fake_openai::{bash_call, spawn_chat_server, use_fake_openai};
+    use common::{ScriptedPlanWorkspace, describe_leak, files_containing, mask_secret};
+
+    // No task reaches the Claude CLI agent; anything else that calls it
+    // gets nothing.
+    let workspace = ScriptedPlanWorkspace::new(
+        TOOL_LOOP_PLAN,
+        &tool_loop_plan_tasks(),
+        "#!/bin/sh\ncat >/dev/null\nexit 1\n",
+        "",
+    );
+    let command = format!("echo {CANARY_SECRET}; printf 'attempt\\n' >> NOTES.md");
+    let base_url = spawn_chat_server(
+        vec![vec![bash_call("call_canary", &command)]],
+        Arc::default(),
+    );
+    use_fake_openai(&workspace, &base_url, FAKE_OPENAI_KEY.0);
+    workspace.git(&["add", "--all"]);
+    workspace.git(&["commit", "--quiet", "-m", "fake OpenAI-compatible provider"]);
+
+    let env_file = workspace.repo.join(".roko").join(".env");
+    std::fs::create_dir_all(env_file.parent().expect(".roko")).expect("create .roko");
+    std::fs::write(&env_file, format!("{CANARY_VAR}={CANARY_SECRET}\n")).expect("write .env");
+
+    let output = workspace.run_plan(
+        TOOL_LOOP_PLAN,
+        &[("ROKO_LOG", "roko=debug"), FAKE_OPENAI_KEY],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let context = || {
+        format!(
+            "exit: {}\nstdout (masked):\n{}\nstderr (masked, last 4000 bytes):\n{}",
+            output.status,
+            mask_secret(&stdout, CANARY_SECRET),
+            mask_secret(&stderr[stderr.len().saturating_sub(4000)..], CANARY_SECRET)
+        )
+    };
+
+    // Not vacuous: the run audited the call, with the canary redacted from
+    // its arguments and from its output, so the canary reached the audit's
+    // writer both ways...
+    let roko_dir = workspace.repo.join(".roko");
+    let audit = jsonl_records(&roko_dir.join("tool_audit.jsonl"));
+    for (kind, field) in [
+        ("admit", "arguments_scrubbed"),
+        ("result", "content_scrubbed"),
+    ] {
+        let line = audit
+            .iter()
+            .find(|line| line["kind"] == kind && line["call_id"] == "call_canary")
+            .unwrap_or_else(|| {
+                panic!(
+                    "the tool audit has no {kind} line for the bash call\n{}",
+                    context()
+                )
+            });
+        let text = line[field].as_str().unwrap_or_default();
+        assert!(
+            text.contains(CANARY_REDACTED_TAG),
+            "the audit's {kind} line does not carry the redacted canary: {}\n{}",
+            mask_secret(text, CANARY_SECRET),
+            context()
+        );
+    }
+    // ...and traced it.
+    let traces = files_containing(&roko_dir.join("traces"), "call_canary", &[]);
+    assert!(
+        !traces.is_empty(),
+        "no trace under .roko/traces/ records the bash call\n{}",
+        context()
+    );
+
+    assert!(
+        !stdout.contains(CANARY_SECRET),
+        "the canary reached stdout\n{}",
+        context()
+    );
+    assert!(
+        !stderr.contains(CANARY_SECRET),
+        "the canary reached stderr\n{}",
+        context()
+    );
+    let mut leaks = files_containing(&workspace.repo, CANARY_SECRET, &[env_file]);
+    leaks.extend(files_containing(&workspace.home, CANARY_SECRET, &[]));
+    assert!(
+        leaks.is_empty(),
+        "the canary reached {} file(s):\n{}",
+        leaks.len(),
+        leaks
+            .iter()
+            .map(|path| describe_leak(path, CANARY_SECRET))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }

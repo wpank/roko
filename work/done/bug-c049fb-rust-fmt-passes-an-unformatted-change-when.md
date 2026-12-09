@@ -2,7 +2,7 @@
 id = "bug-c049fb"
 kind = "bug"
 title = "rust:fmt passes an unformatted change when the working directory's path isn't canonical: rustfmt names files by their canonical path (/private/var/... for /var/...), which fmt_diff_paths can't make relative to the directory as given, so no changed file reads unformatted"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/graph_task_dispatch"]
 created = 2026-11-19
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "8b2988e12"
 source = "round v8 roko-recovery, while fixing bug-eab239 (2026-11-19)"
 discovered_from = "agent:roko-recovery (round v8, 2026-11-19)"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/rust_checks.rs::fmt_diff_paths", "crates/roko-cli/src/graph_task_dispatch/sibling_settle.rs::workspace_path", "crates/roko-cli/src/graph_task_dispatch/sibling_settle.rs::relative_to"]
@@ -19,6 +20,19 @@ links = { depends_on = [], blocks = [], related = ["bug-eab239"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn rust_fmt_refuses_an_unformatted_change_through_a_symlink' crates/roko-cli/src/graph_task_dispatch/rust_checks.rs && grep -qw 'fn locates_a_canonical_path_through_a_symlink' crates/roko-cli/src/graph_task_dispatch/sibling_settle.rs && cargo test -p roko-cli --lib through_a_symlink"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T15:26:15Z"
+commit = "8b2988e12"
+by = "W3 (refactor round 2026-12-09)"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-09T14:24:27Z"
+model = "claude-opus-5-5"
+forced = false
+evidence = "8b2988e12: fmt_diff_paths (rust_checks.rs) and workspace_path (sibling_settle.rs) read a tool's paths with sibling_settle::relative_to, moved from red_flags.rs: an absolute path relative to the tree, compared as given, then with the root canonical, then both canonical. Red first at e440a3d02 with tests that make their own symlink: fmt_reads_a_canonical_path_through_a_symlink, locates_a_canonical_path_through_a_symlink and rust_fmt_refuses_an_unformatted_change_through_a_symlink (a real cargo fmt --check in a working tree under the link passed the unformatted change) fail before and pass after, with relative_to_compares_canonical_paths_through_a_symlink. The verify passes (4 tests); cargo test -p roko-cli: 5,055 passed, 0 failed; clippy -D warnings and nightly fmt clean."
 +++
 
 ## Problem

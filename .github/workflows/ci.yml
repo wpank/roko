@@ -264,3 +264,27 @@ jobs:
       # own, so the runner, which has none (bug-37a893), needs nothing else.
       - name: Test the tools (work graph, paperlint, route scanner)
         run: python -m unittest discover -s tools -p 'test_*.py'
+      # Agent runs that committed in a checkout have left debris here before:
+      # empty files named after the words of a mis-split shell command (`-p`,
+      # `build`, `cargo`), a src/ that nothing compiles (the root Cargo.toml is
+      # a workspace with no package), and a no-op `cargo` script that, put on
+      # PATH, would make every cargo check pass.
+      - name: No agent-run debris in the repository
+        run: |
+          status=0
+          while IFS= read -r -d '' f; do
+            case "$f" in */*) continue ;; esac
+            if [ ! -s "$f" ]; then
+              echo "::error::empty tracked file at the repository root: $f"
+              status=1
+            fi
+          done < <(git ls-files -z)
+          if [ -n "$(git ls-files -- src)" ]; then
+            echo "::error::src/ at the repository root is tracked, but nothing builds it"
+            status=1
+          fi
+          if git ls-files | grep -E '(^|/)cargo$'; then
+            echo "::error::a tracked file named cargo would stand in for the real one on PATH"
+            status=1
+          fi
+          exit $status

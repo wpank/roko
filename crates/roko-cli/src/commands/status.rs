@@ -17,13 +17,12 @@ use serde::Serialize;
 
 pub(crate) async fn cmd_status(
     cli: &Cli,
-    workdir: Option<PathBuf>,
     quick: bool,
     cfactor: bool,
     surfaces: bool,
     details: bool,
 ) -> Result<i32> {
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
 
     // A shared lock: status reads beside other readers, and waits or fails while an
     // exclusive writer holds the workspace.

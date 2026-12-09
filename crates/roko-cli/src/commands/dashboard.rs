@@ -5,13 +5,12 @@ use roko_fs::RokoLayout;
 
 pub(crate) async fn cmd_dashboard(
     cli: &Cli,
-    workdir: Option<PathBuf>,
     page: Option<String>,
     list_pages: bool,
     text: bool,
     state_hub: Option<roko_cli::state_hub::SharedStateHub>,
 ) -> Result<i32> {
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
     prepare_runtime_hooks(&workdir, cli.quiet);
 
     // Skip the shared lock when a server owns the workspace (it is the only
@@ -68,12 +67,8 @@ async fn dashboard_hub(
     }
 }
 
-pub(crate) async fn cmd_dashboard_snapshot(
-    cli: &Cli,
-    workdir: Option<PathBuf>,
-    snapshot_dir: &Path,
-) -> Result<i32> {
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+pub(crate) async fn cmd_dashboard_snapshot(cli: &Cli, snapshot_dir: &Path) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
     prepare_runtime_hooks(&workdir, cli.quiet);
 
     let width: u16 = 240;

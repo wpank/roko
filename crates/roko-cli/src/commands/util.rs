@@ -492,7 +492,6 @@ fn print_project(gates: &roko_cli::init::ProjectGates) {
 
 pub(crate) async fn cmd_run(
     cli: &Cli,
-    workdir: Option<PathBuf>,
     prompt: String,
     serve: bool,
     share: bool,
@@ -512,7 +511,7 @@ pub(crate) async fn cmd_run(
         effort: cli.effort.map(|e| e.to_string()),
     };
 
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
     prepare_runtime_hooks(&workdir, cli.quiet);
     let _lock = roko_cli::workspace_lock::acquire_workspace_lock(&workdir.join(".roko"))?;
     let mut config = resolve_config_for_workdir(cli, &workdir)?;
@@ -655,14 +654,13 @@ pub(crate) async fn cmd_run(
 pub(crate) async fn cmd_doctor(
     cli: &Cli,
     subject: Option<DoctorSubject>,
-    workdir: Option<PathBuf>,
     serve_url: Option<String>,
     fix: bool,
 ) -> Result<i32> {
     if fix && !matches!(subject, Some(DoctorSubject::Disk)) {
         anyhow::bail!("--fix applies only to `roko doctor disk`");
     }
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
     // `doctor clean` removes orphaned files and `doctor disk --fix` leftover
     // attempt checkouts (exclusive); all other doctor variants are read-only
     // and use a shared lock so they can coexist with an active plan runner.
@@ -787,7 +785,6 @@ pub(crate) async fn cmd_doctor(
 
 pub(crate) async fn cmd_replay(
     cli: &Cli,
-    workdir: Option<PathBuf>,
     hash: String,
     forensic: bool,
     from_event: Option<String>,
@@ -796,7 +793,7 @@ pub(crate) async fn cmd_replay(
     use roko_cli::replay::{self, REPLAY_EXIT_SUCCESS, ReplayFormat, ReplayResult};
 
     // Resolve workdir: subcommand --workdir takes precedence over global --repo.
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
 
     let event_filter = replay::parse_event_filter(from_event.as_deref());
 
@@ -880,10 +877,9 @@ pub(crate) async fn cmd_inject(
     session: String,
     kind_str: &str,
     payload: String,
-    workdir: Option<PathBuf>,
 ) -> Result<i32> {
     let inject_kind = InjectKind::parse(kind_str).map_err(|e| anyhow!("{e}"))?;
-    let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let wd = resolve_workdir(cli);
     let request = InjectRequest::new(session.clone(), inject_kind.clone(), payload, wd);
 
     // Validation errors (empty session, empty payload for directive/context) remain

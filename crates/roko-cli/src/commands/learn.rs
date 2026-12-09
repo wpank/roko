@@ -11,32 +11,18 @@ use std::collections::HashSet;
 #[derive(Debug, Subcommand)]
 pub(crate) enum LearnCmd {
     /// Show all learning state (router, experiments, efficiency, episodes, reflexes).
-    All {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    All,
     /// Show cascade router state.
     #[command(alias = "router")]
-    Route {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Route,
     /// Manage prompt A/B experiments (list, create, conclude, report).
     Experiments {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Subcommand: list | create | conclude | report. Defaults to list.
         #[command(subcommand)]
         cmd: Option<ExperimentsSubCmd>,
     },
     /// Show efficiency metrics.
     Efficiency {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Show at most N matching rows from the start (mutually exclusive with --tail).
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10_000), conflicts_with = "tail")]
         limit: Option<u32>,
@@ -58,9 +44,6 @@ pub(crate) enum LearnCmd {
     },
     /// Show episode summary.
     Episodes {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Show at most N matching rows from the start (mutually exclusive with --tail).
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10_000), conflicts_with = "tail")]
         limit: Option<u32>,
@@ -84,36 +67,16 @@ pub(crate) enum LearnCmd {
         status: Option<String>,
     },
     /// Show T0 reflex rules (count, top five by hits, and recent demotions).
-    Reflexes {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Reflexes,
     /// Show adaptive gate threshold state.
-    Gates {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Gates,
     /// Show durable knowledge entry counts.
     #[command(alias = "knowledge")]
-    KnowledgeStats {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    KnowledgeStats,
     /// Show learned playbook store contents (name, trigger pattern, success/failure counts).
-    Playbooks {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Playbooks,
     /// Show per-section prompt pass-rate statistics (worst sections first).
-    Sections {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Sections,
     /// Show how each rung of the model ladder did over the workspace's runs
     /// (gap-3217a0): tries, verified passes, time per try and per verified
     /// pass, model-time share and cost, and whether a higher rung beats a
@@ -122,25 +85,16 @@ pub(crate) enum LearnCmd {
         /// Read only the newest N runs (default: every run).
         #[arg(long)]
         runs: Option<usize>,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// The ladder's rung probe verdicts: list them, or clear one or all so
     /// the next run probes those rungs again (gap-d2ad57).
     Probes {
-        /// Working directory (default: cwd).
-        #[arg(long, global = true)]
-        workdir: Option<PathBuf>,
         /// `list` (the default) or `clear`.
         #[command(subcommand)]
         cmd: Option<ProbesCmd>,
     },
     /// Show failure patterns, most frequent first (read-only).
     Patterns {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Only the patterns ready to graduate into a lint or a verify step:
         /// seen 3 or more times across 2 or more plans, with a verified fix.
         /// Each comes with a suggested check, which a person writes
@@ -150,9 +104,6 @@ pub(crate) enum LearnCmd {
     },
     /// Show recent post-gate reflection records.
     Reflections {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Maximum number of recent reflections to display.
         #[arg(long, default_value_t = 20)]
         limit: usize,
@@ -163,35 +114,16 @@ pub(crate) enum LearnCmd {
         subsystem: InspectSubsystem,
     },
     /// Show tool usage statistics from the tool audit log.
-    Tools {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Tools,
     /// Trace an end-to-end feedback loop: knowledge ingested -> injected -> gate pass -> confirmation.
-    FeedbackProof {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    FeedbackProof,
     /// Show per-role cost profiles (average cost, token budget, pass rate).
-    RoleCosts {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    RoleCosts,
     /// Show graduation policy state (configured policies, counters, and evaluation preview).
-    Graduation {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Graduation,
     /// First-try verified pass rate by task tier and size, with the size
     /// limits it supports (decision 3203).
     Sizing {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// The first-try pass rate a size bucket must reach.
         #[arg(long, default_value_t = commands::learn_sizing::TARGET)]
         target: f64,
@@ -204,9 +136,6 @@ pub(crate) enum LearnCmd {
     /// rows measure of it: exposure ε, influence ι and benefit β (S03;
     /// read-only, $0).
     Loops {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// The census, which is what this command always prints: the flag
         /// is kept so that scripts which pass it still parse.
         #[arg(long)]
@@ -245,9 +174,6 @@ pub(crate) enum LearnCmd {
         /// Only this store.
         #[arg(long, value_enum)]
         store: Option<commands::learn_commits::StoreName>,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Restore a guarded store to a version it keeps, with a `restored` row by `human`
     /// (P21). Refused while a plan run holds the workspace.
@@ -258,9 +184,6 @@ pub(crate) enum LearnCmd {
         /// The version to restore.
         #[arg(long)]
         to: u64,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
@@ -290,9 +213,6 @@ pub(crate) enum ProbesCmd {
 pub(crate) enum ExperimentsSubCmd {
     /// List all experiments as a table (Name | Status | Variants | Observations | Best Variant | Win Rate).
     List {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Show at most N experiments.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10_000))]
         limit: Option<u32>,
@@ -308,25 +228,16 @@ pub(crate) enum ExperimentsSubCmd {
         /// Comma-separated variant ids (e.g. "control,concise-v2").
         #[arg(long)]
         variants: String,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Conclude an experiment by auto-picking the best-performing variant as winner.
     Conclude {
         /// Experiment identifier to conclude.
         name: String,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Print a detailed statistical report for one experiment.
     Report {
         /// Experiment identifier to report on.
         name: String,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
@@ -337,23 +248,11 @@ pub(crate) enum ExperimentsSubCmd {
 #[derive(Debug, Subcommand)]
 pub(crate) enum InspectSubsystem {
     /// Inspect adaptive gate threshold state.
-    Gates {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Gates,
     /// Inspect cascade routing state and model statistics.
-    Routing {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Routing,
     /// Inspect configured budget limits and spend history.
-    Budget {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Budget,
 }
 
 /// Format a cost value for human display.
@@ -465,40 +364,28 @@ pub(crate) async fn dispatch_learn(cli: &Cli, cmd: LearnCmd) -> Result<i32> {
     // other readers, and beside the roko serve that holds the workspace (see
     // below).
     let wd_for_lock = match &cmd {
-        LearnCmd::All { workdir }
-        | LearnCmd::Route { workdir }
-        | LearnCmd::Efficiency { workdir, .. }
-        | LearnCmd::Episodes { workdir, .. }
-        | LearnCmd::Reflexes { workdir }
-        | LearnCmd::Gates { workdir }
-        | LearnCmd::KnowledgeStats { workdir }
-        | LearnCmd::Playbooks { workdir }
-        | LearnCmd::Sections { workdir }
-        | LearnCmd::Patterns { workdir, .. }
-        | LearnCmd::Rungs { workdir, .. }
-        | LearnCmd::Probes { workdir, .. }
-        | LearnCmd::Reflections { workdir, .. }
-        | LearnCmd::Tools { workdir }
-        | LearnCmd::FeedbackProof { workdir }
-        | LearnCmd::RoleCosts { workdir }
-        | LearnCmd::Graduation { workdir }
-        | LearnCmd::Loops { workdir, .. }
-        | LearnCmd::Commits { workdir, .. }
-        | LearnCmd::Rollback { workdir, .. }
-        | LearnCmd::Sizing { workdir, .. } => {
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli))
-        }
-        LearnCmd::Experiments { workdir, cmd: sub } => {
-            // Use workdir from outer flag, or from the inner subcommand, or cwd.
-            let outer = workdir.clone();
-            let inner = sub.as_ref().and_then(|s| match s {
-                ExperimentsSubCmd::List { workdir, .. }
-                | ExperimentsSubCmd::Create { workdir, .. }
-                | ExperimentsSubCmd::Conclude { workdir, .. }
-                | ExperimentsSubCmd::Report { workdir, .. } => workdir.clone(),
-            });
-            outer.or(inner).unwrap_or_else(|| resolve_workdir(cli))
-        }
+        LearnCmd::All
+        | LearnCmd::Route
+        | LearnCmd::Efficiency { .. }
+        | LearnCmd::Episodes { .. }
+        | LearnCmd::Reflexes
+        | LearnCmd::Gates
+        | LearnCmd::KnowledgeStats
+        | LearnCmd::Playbooks
+        | LearnCmd::Sections
+        | LearnCmd::Patterns { .. }
+        | LearnCmd::Rungs { .. }
+        | LearnCmd::Probes { .. }
+        | LearnCmd::Reflections { .. }
+        | LearnCmd::Tools
+        | LearnCmd::FeedbackProof
+        | LearnCmd::RoleCosts
+        | LearnCmd::Graduation
+        | LearnCmd::Loops { .. }
+        | LearnCmd::Commits { .. }
+        | LearnCmd::Rollback { .. }
+        | LearnCmd::Sizing { .. } => resolve_workdir(cli),
+        LearnCmd::Experiments { .. } => resolve_workdir(cli),
         LearnCmd::Inspect { subsystem } => inspect_workdir(cli, subsystem),
         LearnCmd::Telemetry { cmd: sub } => telemetry_workdir(cli, sub),
         LearnCmd::SelfModel { cmd: sub } => {
@@ -533,150 +420,132 @@ pub(crate) async fn dispatch_learn(cli: &Cli, cmd: LearnCmd) -> Result<i32> {
     };
 
     match cmd {
-        LearnCmd::All { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::All => {
+            let wd = resolve_workdir(cli);
             if json {
                 cmd_learn_json(&wd, "all").await
             } else {
                 cmd_learn(&wd, "all").await
             }
         }
-        LearnCmd::Route { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Route => {
+            let wd = resolve_workdir(cli);
             if json {
                 cmd_learn_json(&wd, "router").await
             } else {
                 cmd_learn(&wd, "router").await
             }
         }
-        LearnCmd::Experiments { workdir, cmd: sub } => {
-            let outer_wd = workdir;
+        LearnCmd::Experiments { cmd: sub } => {
+            let wd = resolve_workdir(cli);
             match sub {
                 // No subcommand → default to list (backward-compatible).
                 None => {
-                    let wd = outer_wd.unwrap_or_else(|| resolve_workdir(cli));
                     if json {
                         cmd_learn_json(&wd, "experiments").await
                     } else {
                         cmd_experiments_list(&wd, None).await
                     }
                 }
-                Some(ExperimentsSubCmd::List { workdir, limit }) => {
-                    let wd = outer_wd.or(workdir).unwrap_or_else(|| resolve_workdir(cli));
-                    cmd_experiments_list(&wd, limit).await
-                }
+                Some(ExperimentsSubCmd::List { limit }) => cmd_experiments_list(&wd, limit).await,
                 Some(ExperimentsSubCmd::Create {
-                    workdir,
                     name,
                     section,
                     variants,
-                }) => {
-                    let wd = outer_wd.or(workdir).unwrap_or_else(|| resolve_workdir(cli));
-                    cmd_experiments_create(&wd, &name, &section, &variants)
-                }
-                Some(ExperimentsSubCmd::Conclude { workdir, name }) => {
-                    let wd = outer_wd.or(workdir).unwrap_or_else(|| resolve_workdir(cli));
-                    cmd_experiments_conclude(&wd, &name)
-                }
-                Some(ExperimentsSubCmd::Report { workdir, name }) => {
-                    let wd = outer_wd.or(workdir).unwrap_or_else(|| resolve_workdir(cli));
-                    cmd_experiments_report(&wd, &name)
-                }
+                }) => cmd_experiments_create(&wd, &name, &section, &variants),
+                Some(ExperimentsSubCmd::Conclude { name }) => cmd_experiments_conclude(&wd, &name),
+                Some(ExperimentsSubCmd::Report { name }) => cmd_experiments_report(&wd, &name),
             }
         }
-        LearnCmd::Efficiency { workdir, .. } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Efficiency { .. } => {
+            let wd = resolve_workdir(cli);
             if json {
                 cmd_learn_json(&wd, "efficiency").await
             } else {
                 cmd_learn(&wd, "efficiency").await
             }
         }
-        LearnCmd::Episodes { workdir, .. } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Episodes { .. } => {
+            let wd = resolve_workdir(cli);
             if json {
                 cmd_learn_json(&wd, "episodes").await
             } else {
                 cmd_learn(&wd, "episodes").await
             }
         }
-        LearnCmd::Reflexes { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Reflexes => {
+            let wd = resolve_workdir(cli);
             if json {
                 cmd_learn_json(&wd, "reflexes").await
             } else {
                 cmd_learn_reflexes(&wd).await
             }
         }
-        LearnCmd::Gates { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Gates => {
+            let wd = resolve_workdir(cli);
             // Route directly to inspect_gates so the output includes
             // per-rung EMA pass rates and observation counts, not just
             // the entry count printed by print_learn_gate_thresholds.
             inspect_gates(&wd, json)
         }
-        LearnCmd::KnowledgeStats { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::KnowledgeStats => {
+            let wd = resolve_workdir(cli);
             if json {
                 cmd_learn_json(&wd, "knowledge").await
             } else {
                 cmd_learn(&wd, "knowledge").await
             }
         }
-        LearnCmd::Playbooks { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Playbooks => {
+            let wd = resolve_workdir(cli);
             cmd_learn_playbooks(&wd).await
         }
-        LearnCmd::Sections { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Sections => {
+            let wd = resolve_workdir(cli);
             cmd_learn_sections(&wd).await
         }
-        LearnCmd::Patterns { workdir, graduate } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Patterns { graduate } => {
+            let wd = resolve_workdir(cli);
             cmd_learn_patterns(&wd, graduate, json)
         }
-        LearnCmd::Rungs { runs, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Rungs { runs } => {
+            let wd = resolve_workdir(cli);
             cmd_learn_rungs(&wd, runs, json)
         }
-        LearnCmd::Probes { workdir, cmd } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Probes { cmd } => {
+            let wd = resolve_workdir(cli);
             cmd_learn_probes(&wd, cmd.unwrap_or(ProbesCmd::List), json)
         }
-        LearnCmd::Reflections { workdir, limit } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Reflections { limit } => {
+            let wd = resolve_workdir(cli);
             cmd_learn_reflections(&wd, limit).await
         }
-        LearnCmd::Tools { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Tools => {
+            let wd = resolve_workdir(cli);
             cmd_learn_tools(&wd, json).await
         }
-        LearnCmd::FeedbackProof { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::FeedbackProof => {
+            let wd = resolve_workdir(cli);
             cmd_learn_feedback_proof(&wd, json).await
         }
-        LearnCmd::RoleCosts { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::RoleCosts => {
+            let wd = resolve_workdir(cli);
             cmd_learn_role_costs(&wd, json).await
         }
-        LearnCmd::Graduation { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Graduation => {
+            let wd = resolve_workdir(cli);
             cmd_learn_graduation(&wd, json).await
         }
-        LearnCmd::Commits { store, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Commits { store } => {
+            let wd = resolve_workdir(cli);
             commands::learn_commits::cmd_commits(&wd, store, json)
         }
-        LearnCmd::Rollback { store, to, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Rollback { store, to } => {
+            let wd = resolve_workdir(cli);
             commands::learn_commits::cmd_rollback(&wd, store, to, json)
         }
-        LearnCmd::Sizing {
-            workdir,
-            target,
-            min_sample,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Sizing { target, min_sample } => {
+            let wd = resolve_workdir(cli);
             let (rows, excluded) = commands::learn_sizing::load_rows(&wd);
             let report = commands::learn_sizing::sizing_report(&rows, excluded, target, min_sample);
             if json {
@@ -686,12 +555,8 @@ pub(crate) async fn dispatch_learn(cli: &Cli, cmd: LearnCmd) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
-        LearnCmd::Loops {
-            workdir,
-            census: _,
-            cmd,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        LearnCmd::Loops { census: _, cmd } => {
+            let wd = resolve_workdir(cli);
             if let Some(cmd) = cmd {
                 let (printed, code) =
                     roko_cli::commands::learn_loops::loops_cmd_output(&wd, &cmd, json)?;
@@ -746,9 +611,6 @@ pub(crate) enum TelemetryCmd {
         /// With `--srm`: pool these runs (comma-separated) instead of one.
         #[arg(long, value_delimiter = ',', requires = "srm", conflicts_with = "run")]
         runs: Vec<String>,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<std::path::PathBuf>,
     },
     /// Report routing outcomes per decision source: settled attempts, pass
     /// rate (label 1), labels 0 and null, and how often the served model
@@ -764,18 +626,13 @@ pub(crate) enum TelemetryCmd {
         /// List the attempt keys behind each number.
         #[arg(long)]
         explain: bool,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<std::path::PathBuf>,
     },
 }
 
 /// Working directory of a `roko learn telemetry` subcommand.
 fn telemetry_workdir(cli: &Cli, cmd: &TelemetryCmd) -> PathBuf {
     match cmd {
-        TelemetryCmd::Check { workdir, .. } | TelemetryCmd::RouteReport { workdir, .. } => {
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli))
-        }
+        TelemetryCmd::Check { .. } | TelemetryCmd::RouteReport { .. } => resolve_workdir(cli),
     }
 }
 
@@ -1212,10 +1069,8 @@ fn render_route_report(
 /// Extract workdir from an `InspectSubsystem` variant.
 fn inspect_workdir(cli: &Cli, subsystem: &InspectSubsystem) -> PathBuf {
     match subsystem {
-        InspectSubsystem::Gates { workdir }
-        | InspectSubsystem::Routing { workdir }
-        | InspectSubsystem::Budget { workdir } => {
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli))
+        InspectSubsystem::Gates | InspectSubsystem::Routing | InspectSubsystem::Budget => {
+            resolve_workdir(cli)
         }
     }
 }
@@ -1228,9 +1083,9 @@ async fn cmd_learn_inspect(
     json: bool,
 ) -> Result<i32> {
     match subsystem {
-        InspectSubsystem::Gates { .. } => inspect_gates(workdir, json),
-        InspectSubsystem::Routing { .. } => inspect_routing(workdir, json),
-        InspectSubsystem::Budget { .. } => inspect_budget(workdir, json).await,
+        InspectSubsystem::Gates => inspect_gates(workdir, json),
+        InspectSubsystem::Routing => inspect_routing(workdir, json),
+        InspectSubsystem::Budget => inspect_budget(workdir, json).await,
     }
 }
 
@@ -4121,7 +3976,6 @@ mod tests {
             cli.command,
             Some(Command::Learn {
                 cmd: LearnCmd::Loops {
-                    workdir: None,
                     census: true,
                     cmd: None,
                 },
@@ -4154,7 +4008,6 @@ mod tests {
                         run: Some(ref run),
                         since: None,
                         explain: true,
-                        workdir: None,
                     },
                 },
             }) if run == "graph-a-1"
@@ -4169,7 +4022,6 @@ mod tests {
                         run: None,
                         srm: false,
                         ref runs,
-                        workdir: None,
                     },
                 },
             }) if runs.is_empty()
@@ -4194,7 +4046,6 @@ mod tests {
                         run: None,
                         srm: true,
                         ref runs,
-                        workdir: None,
                     },
                 },
             }) if *runs == ["graph-a-1", "graph-b-2"]

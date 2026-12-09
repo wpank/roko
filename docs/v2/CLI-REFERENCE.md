@@ -178,7 +178,8 @@ resume-on-interrupt, and automatic replan-on-gate-failure.
 
 ## Global flags
 
-These flags are `global = true` and can be placed before any subcommand.
+These flags are `global = true`: each is accepted before the subcommand or after it
+(`roko --json status` and `roko status --json` are the same).
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
@@ -186,6 +187,7 @@ These flags are `global = true` and can be placed before any subcommand.
 | `--role <string>` | string | from config | Set the agent role / persona. |
 | `--model <string>`, `--force-model <string>` | string | from config | Force the model for this invocation; explicit selection has highest routing precedence. |
 | `--repo <path>` | path | cwd | Set the repository / working directory root. |
+| `--workdir <path>` | path | `--repo`, else cwd | The workspace to work in (the directory with `roko.toml` and `.roko/`), used as given; it wins over `--repo`. No subcommand declares its own. |
 | `--resume <id>` | string | — | Resume a previous session by ID. |
 | `--effort low\|medium\|high\|max` | enum | from config | Reasoning effort level passed to the agent backend. |
 | `--json` | flag | false | Emit JSON output instead of human-readable text. Supported by most commands. |

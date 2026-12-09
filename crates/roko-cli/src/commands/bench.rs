@@ -14,9 +14,6 @@ Examples:
         /// Use real LLM dispatch instead of simulated results.
         #[arg(long)]
         real: bool,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Run a native SWE-bench-style proxy batch.
     #[command(after_help = "\
@@ -56,9 +53,6 @@ Examples:
         /// Keep per-instance benchmark workdirs for debugging.
         #[arg(long)]
         keep_workdirs: bool,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Run the ViabilityBench driver (benchmarks/viabilitybench/driver/vb.py) with the
     /// arguments after `--`, from the repository root, and exit with its exit code.
@@ -71,9 +65,6 @@ Examples:
 The driver runs under the benchmark's venv (benchmarks/viabilitybench/.venv/bin/python), or the
 interpreter $VB_PYTHON names. benchmarks/viabilitybench/README.md describes its commands.")]
     Viability {
-        /// Repository root that holds benchmarks/viabilitybench (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Arguments passed to the driver unchanged.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -126,8 +117,8 @@ fn run_viability(
 
 pub(crate) async fn cmd_bench(cli: &Cli, cmd: BenchCmd) -> Result<i32> {
     match cmd {
-        BenchCmd::Demo { real, workdir } => {
-            let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        BenchCmd::Demo { real } => {
+            let workdir = resolve_workdir(cli);
             roko_cli::bench_demo::run_bench_demo(&workdir, real).await?;
             Ok(EXIT_SUCCESS)
         }
@@ -142,9 +133,8 @@ pub(crate) async fn cmd_bench(cli: &Cli, cmd: BenchCmd) -> Result<i32> {
             export_predictions,
             no_learning,
             keep_workdirs,
-            workdir,
         } => {
-            let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            let workdir = resolve_workdir(cli);
             let report = roko_cli::bench::run_swe_bench(roko_cli::bench::SweBenchOptions {
                 workdir,
                 dataset,
@@ -171,8 +161,8 @@ pub(crate) async fn cmd_bench(cli: &Cli, cmd: BenchCmd) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
-        BenchCmd::Viability { workdir, args } => {
-            let root = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        BenchCmd::Viability { args } => {
+            let root = resolve_workdir(cli);
             run_viability(&root, &args, std::env::var_os("VB_PYTHON"))
         }
     }
@@ -201,12 +191,12 @@ mod tests {
         ])
         .expect("parse bench viability");
         let Some(Command::Bench {
-            cmd: BenchCmd::Viability { workdir, args },
+            cmd: BenchCmd::Viability { args },
         }) = cli.command
         else {
             panic!("expected bench viability");
         };
-        assert_eq!(workdir, None);
+        assert_eq!(cli.workdir, None);
         assert_eq!(args, ["report", "--experiment", "PILOT-A"]);
 
         let root = tempfile::tempdir().expect("tempdir");

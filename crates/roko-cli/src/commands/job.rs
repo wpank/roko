@@ -6,9 +6,6 @@ use crate::*;
 pub(crate) enum JobCmd {
     /// List all marketplace jobs.
     List {
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Filter by status (open, assigned, in_progress, submitted, completed, failed, cancelled).
         #[arg(long)]
         status: Option<String>,
@@ -41,9 +38,6 @@ pub(crate) enum JobCmd {
         /// Identity of the poster.
         #[arg(long)]
         posted_by: Option<String>,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Match a proposed job against registered agents via roko-serve.
     Match {
@@ -67,17 +61,11 @@ pub(crate) enum JobCmd {
         /// Required skills, comma-separated.
         #[arg(long, value_delimiter = ',')]
         skills: Vec<String>,
-        /// Working directory (default: cwd / --repo), used for auth config.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Show details for a specific job.
     Show {
         /// Job ID.
         id: String,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Execute a job (locally or via roko-serve).
     Execute {
@@ -86,17 +74,11 @@ pub(crate) enum JobCmd {
         /// roko-serve base URL. If set, POST to /api/jobs/{id}/execute.
         #[arg(long)]
         serve_url: Option<String>,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Cancel a job.
     Cancel {
         /// Job ID.
         id: String,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Recover an interrupted in_progress job.
     ///
@@ -105,9 +87,6 @@ pub(crate) enum JobCmd {
     Recover {
         /// Job ID.
         id: String,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
@@ -115,8 +94,8 @@ pub(crate) async fn cmd_job(cli: &Cli, cmd: JobCmd) -> Result<i32> {
     let jobs_dir = |wd: &Path| wd.join(".roko").join("jobs");
 
     match cmd {
-        JobCmd::List { workdir, status } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        JobCmd::List { status } => {
+            let wd = resolve_workdir(cli);
             let store = roko_core::FileJobStore::new(jobs_dir(&wd));
 
             // Build a typed filter from the optional status string.
@@ -189,9 +168,8 @@ pub(crate) async fn cmd_job(cli: &Cli, cmd: JobCmd) -> Result<i32> {
             tag,
             reward,
             posted_by,
-            workdir,
         } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            let wd = resolve_workdir(cli);
             let store = roko_core::FileJobStore::new(jobs_dir(&wd));
 
             let req = roko_core::CreateJobRequest {
@@ -250,10 +228,8 @@ pub(crate) async fn cmd_job(cli: &Cli, cmd: JobCmd) -> Result<i32> {
             min_tier,
             reward,
             skills,
-            workdir,
         } => {
-            let default_wd = resolve_workdir(cli);
-            let wd = workdir.as_deref().unwrap_or(&default_wd);
+            let wd = &resolve_workdir(cli);
             let auth_cfg = load_resolved_config(wd)
                 .map(|r| r.config.serve.auth)
                 .unwrap_or_default();
@@ -360,8 +336,8 @@ pub(crate) async fn cmd_job(cli: &Cli, cmd: JobCmd) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
-        JobCmd::Show { id, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        JobCmd::Show { id } => {
+            let wd = resolve_workdir(cli);
             let store = roko_core::FileJobStore::new(jobs_dir(&wd));
 
             let resolved_id = store
@@ -420,11 +396,7 @@ pub(crate) async fn cmd_job(cli: &Cli, cmd: JobCmd) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
-        JobCmd::Execute {
-            id,
-            serve_url,
-            workdir,
-        } => {
+        JobCmd::Execute { id, serve_url } => {
             let mode = if serve_url.is_some() {
                 roko_core::JobExecutionMode::Serve
             } else {
@@ -433,8 +405,7 @@ pub(crate) async fn cmd_job(cli: &Cli, cmd: JobCmd) -> Result<i32> {
 
             if let Some(url) = serve_url {
                 // Delegate to roko-serve via the authenticated HTTP adapter.
-                let default_wd = resolve_workdir(cli);
-                let wd = workdir.as_deref().unwrap_or(&default_wd);
+                let wd = &resolve_workdir(cli);
                 let auth_cfg = load_resolved_config(wd)
                     .map(|r| r.config.serve.auth)
                     .unwrap_or_default();
@@ -473,7 +444,7 @@ pub(crate) async fn cmd_job(cli: &Cli, cmd: JobCmd) -> Result<i32> {
                 }
             } else {
                 // Local inline execution via JobExecutionService.
-                let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+                let wd = resolve_workdir(cli);
                 let svc = roko_core::JobExecutionService::new(jobs_dir(&wd));
 
                 // Start: acquires lease, transitions open -> in_progress.
@@ -580,8 +551,8 @@ pub(crate) async fn cmd_job(cli: &Cli, cmd: JobCmd) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
-        JobCmd::Cancel { id, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        JobCmd::Cancel { id } => {
+            let wd = resolve_workdir(cli);
             let store = roko_core::FileJobStore::new(jobs_dir(&wd));
 
             match store.cancel_inactive(&id).await {
@@ -616,8 +587,8 @@ pub(crate) async fn cmd_job(cli: &Cli, cmd: JobCmd) -> Result<i32> {
                 Err(e) => Err(anyhow::anyhow!("{e}")),
             }
         }
-        JobCmd::Recover { id, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        JobCmd::Recover { id } => {
+            let wd = resolve_workdir(cli);
             let svc = roko_core::JobExecutionService::new(jobs_dir(&wd));
 
             let receipt = svc

@@ -46,9 +46,6 @@ pub enum AgentCmd {
         /// Natural-language prompt describing what the agent should do.
         #[arg(long)]
         prompt: Option<String>,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Comma-separated skill tags (e.g. "rust,p2p,networking").
         #[arg(long, value_delimiter = ',')]
         skills: Vec<String>,
@@ -79,18 +76,9 @@ pub enum AgentCmd {
         /// Skip ordered shutdown and remove immediately.
         #[arg(long)]
         force: bool,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// List all agents with their status.
     List {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-        /// Output as JSON for scripting.
-        #[arg(long)]
-        json: bool,
         /// Filter by agent name.
         #[arg(long)]
         name: Option<String>,
@@ -103,9 +91,6 @@ pub enum AgentCmd {
         /// Socket address to bind (default: 127.0.0.1:0 for auto-port).
         #[arg(long, default_value = "127.0.0.1:0")]
         bind: String,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Stop a running agent.
     Stop {
@@ -115,21 +100,12 @@ pub enum AgentCmd {
         /// Force kill (SIGKILL instead of SIGTERM).
         #[arg(long)]
         force: bool,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Show detailed status for one agent.
     Status {
         /// Agent name.
         #[arg(long)]
         name: String,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-        /// Output as JSON for scripting.
-        #[arg(long)]
-        json: bool,
     },
     /// Start a per-agent HTTP runtime.
     Serve(AgentServeArgs),
@@ -1004,17 +980,22 @@ async fn run_chat_with_launch(launch: ChatLaunchConfig) -> Result<()> {
     Ok(())
 }
 
-/// Run `roko agent ...`. `global_model` is the global `--model`, which
-/// `agent serve` and `agent chat` use when they have no `--model` of their
-/// own.
-pub async fn run(cmd: AgentCmd, global_model: Option<String>) -> Result<()> {
+/// Run `roko agent ...` in `workdir` (the global `--workdir`, else
+/// `--repo`). `global_model` is the global `--model`, which `agent serve`
+/// and `agent chat` use when they have no `--model` of their own; `json` is
+/// the global `--json`, which `agent list` and `agent status` print with.
+pub async fn run(
+    cmd: AgentCmd,
+    workdir: &Path,
+    global_model: Option<String>,
+    json: bool,
+) -> Result<()> {
     match cmd {
         AgentCmd::Create {
             name,
             domain,
             template,
             prompt,
-            workdir,
             skills,
             tier,
             reputation,
@@ -1026,7 +1007,7 @@ pub async fn run(cmd: AgentCmd, global_model: Option<String>) -> Result<()> {
                 &domain,
                 template.as_deref(),
                 prompt.as_deref(),
-                workdir.as_deref(),
+                Some(workdir),
                 skills.clone(),
                 tier.clone(),
                 reputation,
@@ -1080,31 +1061,11 @@ pub async fn run(cmd: AgentCmd, global_model: Option<String>) -> Result<()> {
             }
             Ok(())
         }
-        AgentCmd::Delete {
-            name,
-            force,
-            workdir,
-        } => run_agent_delete(&name, force, workdir.as_deref()).await,
-        AgentCmd::List {
-            workdir,
-            json,
-            name,
-        } => run_agent_list(workdir.as_deref(), json, name.as_deref()),
-        AgentCmd::Start {
-            name,
-            bind,
-            workdir,
-        } => run_agent_start(&name, &bind, workdir.as_deref()),
-        AgentCmd::Stop {
-            name,
-            force,
-            workdir,
-        } => run_agent_stop(&name, force, workdir.as_deref()),
-        AgentCmd::Status {
-            name,
-            workdir,
-            json,
-        } => run_agent_status(&name, workdir.as_deref(), json),
+        AgentCmd::Delete { name, force } => run_agent_delete(&name, force, Some(workdir)).await,
+        AgentCmd::List { name } => run_agent_list(Some(workdir), json, name.as_deref()),
+        AgentCmd::Start { name, bind } => run_agent_start(&name, &bind, Some(workdir)),
+        AgentCmd::Stop { name, force } => run_agent_stop(&name, force, Some(workdir)),
+        AgentCmd::Status { name } => run_agent_status(&name, Some(workdir), json),
         AgentCmd::Serve(args) => {
             reject_unsupported_serve_flags(&args)?;
             AgentServeRuntimeConfig::from_args(args, global_model)?

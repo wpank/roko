@@ -14,9 +14,6 @@ use std::io::IsTerminal;
 pub(crate) enum ConfigPresetCmd {
     /// Apply recommended gate strictness preset.
     Gates {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Preview the preset diff without writing.
         #[arg(long)]
         dry_run: bool,
@@ -32,9 +29,6 @@ pub(crate) enum ConfigPresetCmd {
     },
     /// Apply recommended model routing preset with resolved model slugs.
     Routing {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Preview the preset diff without writing.
         #[arg(long)]
         dry_run: bool,
@@ -50,9 +44,6 @@ pub(crate) enum ConfigPresetCmd {
     },
     /// Apply recommended budget limits preset.
     Budget {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Preview the preset diff without writing.
         #[arg(long)]
         dry_run: bool,
@@ -73,9 +64,6 @@ pub(crate) enum ConfigPresetCmd {
     /// the file's comments. It writes only the
     /// project's roko.toml, never the global config.
     ChatHost {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Show the change as a diff of roko.toml without writing it.
         #[arg(long)]
         dry_run: bool,
@@ -96,9 +84,6 @@ pub(crate) enum ConfigPresetCmd {
     Model {
         /// Model key or alias (e.g. sonnet, haiku).
         name: String,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Preview the preset diff without writing.
         #[arg(long)]
         dry_run: bool,
@@ -265,69 +250,32 @@ fn preset_common_args<'a>(
 ) -> (&'static str, PathBuf, bool, bool, bool) {
     match cmd {
         ConfigPresetCmd::Gates {
-            workdir,
             dry_run,
             yes,
             global,
             ..
-        } => (
-            "gates",
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli)),
-            *dry_run,
-            *yes,
-            *global,
-        ),
+        } => ("gates", resolve_workdir(cli), *dry_run, *yes, *global),
         ConfigPresetCmd::Routing {
-            workdir,
             dry_run,
             yes,
             global,
             ..
-        } => (
-            "routing",
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli)),
-            *dry_run,
-            *yes,
-            *global,
-        ),
+        } => ("routing", resolve_workdir(cli), *dry_run, *yes, *global),
         ConfigPresetCmd::Budget {
-            workdir,
             dry_run,
             yes,
             global,
             ..
-        } => (
-            "budget",
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli)),
-            *dry_run,
-            *yes,
-            *global,
-        ),
+        } => ("budget", resolve_workdir(cli), *dry_run, *yes, *global),
         ConfigPresetCmd::Model {
-            workdir,
             dry_run,
             yes,
             global,
             ..
-        } => (
-            "model",
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli)),
-            *dry_run,
-            *yes,
-            *global,
-        ),
-        ConfigPresetCmd::ChatHost {
-            workdir,
-            dry_run,
-            yes,
-            ..
-        } => (
-            "chat-host",
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli)),
-            *dry_run,
-            *yes,
-            false,
-        ),
+        } => ("model", resolve_workdir(cli), *dry_run, *yes, *global),
+        ConfigPresetCmd::ChatHost { dry_run, yes, .. } => {
+            ("chat-host", resolve_workdir(cli), *dry_run, *yes, false)
+        }
     }
 }
 

@@ -18,7 +18,7 @@
 //! and no hidden test.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow};
 use clap::Subcommand;
@@ -54,9 +54,6 @@ pub(crate) enum AuditCmd {
         /// Also list every verdict stratum, `forced_accept` included.
         #[arg(long)]
         strata: bool,
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Re-draw lotteries over the latest window's audited units, a
     /// sensitivity check of its interval.
@@ -64,35 +61,19 @@ pub(crate) enum AuditCmd {
         /// Lotteries to draw.
         #[arg(long, default_value_t = 200)]
         runs: u32,
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Recompute every draw of a run from its revealed key; exits non-zero
     /// on any mismatch.
     Reveal {
         /// The run.
         run_id: String,
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// The incidents, with their status and fix proposals.
-    Incidents {
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Incidents,
 }
 
 pub(crate) fn cmd_audit(cli: &Cli, cmd: AuditCmd) -> Result<i32> {
-    let workdir = match &cmd {
-        AuditCmd::Status { workdir, .. }
-        | AuditCmd::Replay { workdir, .. }
-        | AuditCmd::Reveal { workdir, .. }
-        | AuditCmd::Incidents { workdir } => workdir.clone(),
-    };
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
     let config = roko_core::config::loader::load_config_unified(&workdir)
         .map_err(|error| anyhow!("{error}"))
         .with_context(|| format!("load the config of {}", workdir.display()))?;
@@ -118,7 +99,7 @@ pub(crate) fn cmd_audit(cli: &Cli, cmd: AuditCmd) -> Result<i32> {
                 EXIT_FAILURE
             })
         }
-        AuditCmd::Incidents { .. } => {
+        AuditCmd::Incidents => {
             let report = incidents(&vault)?;
             print(cli, &report, print_incidents)
         }
@@ -684,7 +665,7 @@ mod tests {
 
     use super::*;
 
-    fn vault(temp: &tempfile::TempDir) -> (PathBuf, AuditVault) {
+    fn vault(temp: &tempfile::TempDir) -> (std::path::PathBuf, AuditVault) {
         let workspace = temp.path().join("repo");
         std::fs::create_dir_all(&workspace).expect("mkdir");
         let home = temp.path().join("vault");

@@ -1,10 +1,16 @@
 //! `roko` binary entrypoint.
 //!
-//! See [`roko_cli`] for the lib-side description. The binary exposes
-//! subcommands (`init`, `run`, `status`, `replay`, `dream`, `config`, `inject`,
-//! `plan`, `research`, `neuro`, `subscription`, `event-sources`, `experiment`) plus top-level flags for mode selection (`--headless`,
-//! `--role`, `--model`, `--effort`, `--json`, `--log-format`, `--quiet`,
-//! `--resume`, `--repo`, and a positional `[prompt]` for one-shot mode).
+//! See [`roko_cli`] for the lib-side description. The binary holds the clap
+//! tree (`Cli`, `Command` and the subcommand enums in `commands/`) and the
+//! dispatch to each command's handler, plus a positional `[prompt]` for
+//! one-shot mode.
+//!
+//! The flags every command shares are global (`global = true` on `Cli`):
+//! `--workdir`, `--repo`, `--json`, `--config`, `--model` and the rest are
+//! accepted before or after the subcommand, and no subcommand declares its
+//! own copy, so no command can read one differently or ignore it. A handler
+//! takes its workspace from [`resolve_workdir`] and its output mode from
+//! `cli.json`.
 
 #![allow(missing_docs)]
 // Temporary broad allows matching lib.rs while the CLI crate is cleaned.
@@ -308,6 +314,12 @@ struct Cli {
     #[arg(long, global = true)]
     repo: Option<PathBuf>,
 
+    /// The workspace to work in (the directory with `roko.toml` and
+    /// `.roko/`), used as given; it wins over `--repo`. Default: `--repo`,
+    /// else the current directory.
+    #[arg(long, global = true, value_name = "DIR")]
+    workdir: Option<PathBuf>,
+
     /// Resume a previous session by ID.
     #[arg(long, global = true)]
     resume: Option<String>,
@@ -569,9 +581,6 @@ Examples:
         /// Disable cascade routing for this run.
         #[arg(long)]
         no_cascade: bool,
-        /// Override the working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Start the HTTP control plane alongside the run (one task).
         #[arg(long)]
         serve: bool,
@@ -628,9 +637,6 @@ Examples:
   roko status --cfactor             Compute and show C-Factor metrics"
     )]
     Status {
-        /// Directory containing `.roko/` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Print a compact 3-line health summary (provider, learning state, workspace).
         #[arg(long, conflicts_with = "cfactor", conflicts_with = "surfaces")]
         quick: bool,
@@ -675,9 +681,6 @@ Examples:
         /// URL of the roko serve instance for --follow (default: http://localhost:6677).
         #[arg(long, default_value = "http://localhost:6677")]
         serve_url: String,
-        /// Override the working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// One of: costs, agents, knowledge, plans, learning, history, or a work id.
         #[arg(value_name = "SUBCOMMAND_OR_WORK_ID")]
         subject: Option<String>,
@@ -691,9 +694,6 @@ Examples:
         /// Limit diagnostics to one area (`disk` or `network`).
         #[arg(value_enum)]
         subject: Option<DoctorSubject>,
-        /// Directory containing `roko.toml` and `.roko/` (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// roko-serve base URL or explicit health endpoint to probe.
         #[arg(long)]
         serve_url: Option<String>,
@@ -776,9 +776,6 @@ Examples:
   roko setup --yes                  Non-interactive (use first available provider)
   roko setup --workdir /path        Setup in a specific directory")]
     Setup {
-        /// Directory to set up (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Non-interactive mode: skip prompts, use first available provider.
         #[arg(long)]
         yes: bool,
@@ -800,9 +797,6 @@ Examples:
         /// for tasks that did not pass).
         #[arg(long)]
         verbose: bool,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 
     // ── Planning ────────────────────────────────────────────────────
@@ -839,9 +833,6 @@ Examples:
     Think {
         /// Question to analyze.
         question: Vec<String>,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Capture a quick note (no LLM, instant).
     #[command(after_help = "\
@@ -853,9 +844,6 @@ Examples:
         /// Tag(s) to attach to the note.
         #[arg(long = "tag", short = 't')]
         tags: Vec<String>,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Note text.
         text: Vec<String>,
     },
@@ -955,9 +943,6 @@ Examples:
         /// picks; serve.json records it.
         #[arg(long)]
         port: Option<u16>,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Run the interactive TUI dashboard embedded in the server process.
         /// The TUI reads live state directly from the server's StateHub
         /// (zero-copy, no file polling).
@@ -972,9 +957,6 @@ Examples:
         /// to <workdir>/.roko/logs/serve.log.
         #[arg(long)]
         detach: bool,
-        /// With --detach: print one JSON object.
-        #[arg(long, requires = "detach")]
-        json: bool,
         /// Exit gracefully after this many seconds with no run, no open
         /// event stream or WebSocket, and no request but /health and /ready
         /// (0: never).
@@ -992,9 +974,6 @@ Examples:
     },
     /// Start ACP (Agent Client Protocol) server for editor integration.
     Acp {
-        /// Working directory.
-        #[arg(long, default_value = ".")]
-        workdir: PathBuf,
         /// Configuration profile.
         #[arg(long, default_value = "default")]
         profile: String,
@@ -1037,9 +1016,6 @@ Examples:
         /// Force text-mode output instead of the interactive terminal UI.
         #[arg(long)]
         text: bool,
-        /// Override the working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Render all TUI tabs headlessly to text files in the given directory and exit.
         #[arg(long)]
         snapshot: Option<PathBuf>,
@@ -1132,9 +1108,6 @@ Examples:
     Resume {
         /// Run or plan ID to resume (optional — defaults to most recent snapshot).
         run_id: Option<String>,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Maximum concurrent tasks per plan (0 keeps the config/default
         /// value). Any value resumes the run: it is not part of the
         /// checkpoint's identity.
@@ -1148,9 +1121,6 @@ Examples:
     Replay {
         /// Signal hash (64 hex chars) to walk.
         hash: String,
-        /// Directory containing `.roko/` (default: cwd, respects global --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Show forensic detail: timestamps, full hashes, metadata.
         #[arg(long)]
         forensic: bool,
@@ -1169,9 +1139,6 @@ Examples:
     History {
         /// Session ID to show in detail (omit to list last 20 sessions).
         id: Option<String>,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Inject a signal into a running session.
     Inject {
@@ -1182,9 +1149,6 @@ Examples:
         kind: String,
         /// Payload text.
         payload: String,
-        /// Working directory (to locate the daemon socket).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Generate shell completion scripts.
     Completions {
@@ -1232,12 +1196,6 @@ Examples:
         /// Explicit file list instead of detecting from git diff.
         #[arg(long, num_args = 1..)]
         files: Vec<String>,
-        /// Output as JSON for scripting.
-        #[arg(long)]
-        json: bool,
-        /// Working directory (default: cwd or --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 
     // ── Hidden: dynamic completion endpoint ───────────────────────────
@@ -1274,17 +1232,9 @@ fn parse_decay_factor(value: &str) -> std::result::Result<f64, String> {
 #[derive(Debug, Subcommand)]
 enum DemoCmd {
     /// Build release binary and prepare workspace for demos.
-    Setup {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Setup,
     /// Pre-warm the LLM response cache with demo prompts.
-    Warm {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Warm,
 }
 
 impl PlanCmd {
@@ -1315,21 +1265,6 @@ impl PlanCmd {
             | Self::Revise { .. }
             | Self::Prepare { .. }
             | Self::Import { .. } => true,
-        }
-    }
-
-    /// Workspace whose plan artifacts the command can mutate.
-    fn index_rebuild_workdir(&self, cli: &Cli) -> PathBuf {
-        match self {
-            Self::Create {
-                workdir: Some(workdir),
-                ..
-            }
-            | Self::Import {
-                workdir: Some(workdir),
-                ..
-            } => workdir.clone(),
-            _ => resolve_workdir(cli),
         }
     }
 }
@@ -1473,7 +1408,6 @@ fn main() {
     // Tokio runtime here, before the CLI subscriber is initialised.
     #[cfg(feature = "acp")]
     if let Some(Command::Acp {
-        ref workdir,
         ref profile,
         ref config,
         ref global_config,
@@ -1481,7 +1415,7 @@ fn main() {
     }) = cli.command
     {
         let acp_config = roko_acp::AcpConfig {
-            workdir: workdir.clone(),
+            workdir: acp_workdir(&cli),
             profile: profile.clone(),
             config_path: config.clone(),
             global_config_path: global_config.clone(),
@@ -1560,12 +1494,13 @@ fn main() {
     let ansi_logs = use_color;
 
     // Determine the workdir for log file placement, crash reports and the agent
-    // PID registry: the invoked subcommand's `--workdir`, else `--repo`/cwd. A
-    // `--workdir` that is not a directory is left to the command to report,
-    // rather than created here for the log (gap-fb1594).
-    let workdir = invoked_subcommand_workdir()
-        .filter(|workdir| workdir.is_dir())
-        .unwrap_or_else(|| resolve_workdir(&cli));
+    // PID registry: `--workdir`, else `--repo`/cwd. A `--workdir` that is not
+    // a directory is left to the command to report, rather than created here
+    // for the log (gap-fb1594).
+    let workdir = match &cli.workdir {
+        Some(workdir) if workdir.is_dir() => workdir.clone(),
+        _ => resolve_repo(&cli),
+    };
     roko_agent::process::set_registry_root(&workdir);
     let _ = CRASH_REPORT_WORKDIR.set(workdir.clone());
 
@@ -1845,7 +1780,6 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             complexity,
             context,
             no_cascade,
-            workdir,
             serve,
             share,
             provider,
@@ -1867,7 +1801,6 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
                     complexity: complexity.map(RunComplexity::into_plan_complexity),
                     context,
                     no_cascade,
-                    workdir,
                     serve,
                     share,
                     provider,
@@ -1883,15 +1816,12 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             .await
         }
         Command::Status {
-            workdir,
             quick,
             cfactor,
             surfaces,
             details,
         } => {
-            let code =
-                commands::status::cmd_status(cli, workdir, quick, cfactor, surfaces, details)
-                    .await?;
+            let code = commands::status::cmd_status(cli, quick, cfactor, surfaces, details).await?;
             Ok(code)
         }
         Command::Github { cmd } => commands::github::cmd_github(cli, cmd).await,
@@ -1899,19 +1829,14 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             dashboard,
             follow,
             serve_url,
-            workdir,
             subject,
             since,
-        } => {
-            commands::show::cmd_show(cli, workdir, dashboard, follow, serve_url, subject, since)
-                .await
-        }
+        } => commands::show::cmd_show(cli, dashboard, follow, serve_url, subject, since).await,
         Command::Doctor {
             subject,
-            workdir,
             serve_url,
             fix,
-        } => commands::util::cmd_doctor(cli, subject, workdir, serve_url, fix).await,
+        } => commands::util::cmd_doctor(cli, subject, serve_url, fix).await,
         Command::Cache { cmd } => commands::cache::cmd_cache(cli, cmd).await,
         Command::RunIndex { cmd } => commands::run_index::cmd_run_index(cli, cmd).await,
         Command::Safety { cmd } => {
@@ -1920,21 +1845,13 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Effects { cmd } => commands::effects::cmd_effects(cli, cmd).await,
         Command::Showcase { cmd } => commands::showcase::cmd_showcase(cmd),
         Command::Audit { cmd } => commands::audit::cmd_audit(cli, cmd),
-        Command::Setup {
-            workdir,
-            yes,
-            quick,
-        } => commands::setup::cmd_setup(cli, workdir, yes, quick).await,
-        Command::Diagnose {
-            plan_id,
-            verbose,
-            workdir,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        Command::Setup { yes, quick } => commands::setup::cmd_setup(cli, yes, quick).await,
+        Command::Diagnose { plan_id, verbose } => {
+            let wd = resolve_workdir(cli);
             commands::diagnose::cmd_diagnose(&wd, &plan_id, verbose, cli.json)
         }
         Command::Plan { cmd } => {
-            let wd = cmd.index_rebuild_workdir(cli);
+            let wd = resolve_workdir(cli);
             let command_can_mutate = cmd.should_rebuild_indexes();
             let result = commands::plan::cmd_plan(cli, cmd).await;
             let should_rebuild =
@@ -1947,15 +1864,9 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             let result = commands::research::cmd_research(cli, cmd).await;
             finish_with_index_rebuild(result, &wd, true)
         }
-        Command::Think { question, workdir } => {
-            commands::think::cmd_think(cli, question, workdir).await
-        }
-        Command::Note {
-            tags,
-            workdir,
-            text,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        Command::Think { question } => commands::think::cmd_think(cli, question).await,
+        Command::Note { tags, text } => {
+            let wd = resolve_workdir(cli);
             commands::note::cmd_note(&wd, text, tags, cli.json)
         }
         Command::Knowledge { cmd } => commands::knowledge::dispatch_knowledge(cli, cmd).await,
@@ -1965,16 +1876,14 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Bench { cmd } => commands::bench::cmd_bench(cli, cmd).await,
         Command::Demo(cmd) => {
             let workdir = match &cmd {
-                DemoCmd::Setup { workdir } | DemoCmd::Warm { workdir } => {
-                    workdir.clone().unwrap_or_else(|| resolve_workdir(cli))
-                }
+                DemoCmd::Setup | DemoCmd::Warm => resolve_workdir(cli),
             };
             match cmd {
-                DemoCmd::Setup { .. } => {
+                DemoCmd::Setup => {
                     roko_cli::demo_cmd::cmd_demo_setup(&workdir)?;
                     Ok(EXIT_SUCCESS)
                 }
-                DemoCmd::Warm { .. } => {
+                DemoCmd::Warm => {
                     roko_cli::demo_cmd::cmd_demo_warm(&workdir).await?;
                     Ok(EXIT_SUCCESS)
                 }
@@ -2008,7 +1917,9 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         Command::Index { cmd } => commands::util::cmd_index(cli, cmd),
-        Command::Graph { cmd } => commands::graph::cmd_graph(cmd).await,
+        Command::Graph { cmd } => {
+            commands::graph::cmd_graph(cmd, &resolve_workdir(cli), cli.json).await
+        }
         Command::Feed { cmd } => commands::feed::cmd_feed(cli, cmd).await,
         Command::Recipe { cmd } => commands::recipe::cmd_recipe(cli, cmd),
         Command::Trigger { cmd } => commands::trigger::cmd_trigger(cli, cmd).await,
@@ -2020,30 +1931,26 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             action: None,
             bind,
             port,
-            workdir,
             tui,
             enable_terminal,
             detach,
-            json,
             idle_exit,
             wait,
         } => {
             let flags = commands::server::ServeFlags {
                 bind,
                 port,
-                workdir,
                 tui,
                 enable_terminal,
                 idle_exit,
             };
             if detach {
-                commands::server::cmd_serve_detach(cli, flags, json, wait).await
+                commands::server::cmd_serve_detach(cli, flags, wait).await
             } else {
                 commands::server::cmd_serve(cli, flags).await
             }
         }
         Command::Acp {
-            workdir,
             profile,
             config,
             global_config,
@@ -2052,7 +1959,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             #[cfg(feature = "acp")]
             {
                 let acp_config = roko_acp::AcpConfig {
-                    workdir,
+                    workdir: acp_workdir(cli),
                     profile,
                     config_path: config,
                     global_config_path: global_config,
@@ -2063,7 +1970,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             }
             #[cfg(not(feature = "acp"))]
             {
-                let _ = (workdir, profile, config, global_config, log_file);
+                let _ = (profile, config, global_config, log_file);
                 anyhow::bail!(
                     "ACP support is not included in this build; rebuild roko with `--features acp`"
                 )
@@ -2079,7 +1986,6 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             page,
             list_pages,
             text,
-            workdir,
             snapshot,
             high_contrast,
             reduced_motion,
@@ -2093,14 +1999,12 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
                 unsafe { std::env::set_var("ROKO_REDUCED_MOTION", "1") };
             }
             if let Some(snapshot_dir) = snapshot {
-                return commands::dashboard::cmd_dashboard_snapshot(cli, workdir, &snapshot_dir)
-                    .await;
+                return commands::dashboard::cmd_dashboard_snapshot(cli, &snapshot_dir).await;
             }
-            commands::dashboard::cmd_dashboard(cli, workdir, page, list_pages, text, None).await
+            commands::dashboard::cmd_dashboard(cli, page, list_pages, text, None).await
         }
         Command::Screenshot(args) => {
-            let workdir = args.workdir.clone().unwrap_or_else(|| resolve_workdir(cli));
-            commands::screenshot::cmd_screenshot(workdir, args)
+            commands::screenshot::cmd_screenshot(resolve_workdir(cli), args)
         }
         // ── Vision loop ───────────────────────────────────────────
         Command::VisionLoop {
@@ -2138,25 +2042,21 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             println!("  run ID: {}", result.run_id);
             Ok(EXIT_SUCCESS)
         }
-        Command::Resume {
-            run_id,
-            workdir,
-            max_tasks,
-        } => commands::plan::cmd_resume(cli, run_id, workdir, max_tasks).await,
+        Command::Resume { run_id, max_tasks } => {
+            commands::plan::cmd_resume(cli, run_id, max_tasks).await
+        }
         Command::Replay {
             hash,
-            workdir,
             forensic,
             from_event,
             format,
-        } => commands::util::cmd_replay(cli, workdir, hash, forensic, from_event, format).await,
-        Command::History { id, workdir } => commands::history::cmd_history(cli, id, workdir),
+        } => commands::util::cmd_replay(cli, hash, forensic, from_event, format).await,
+        Command::History { id } => commands::history::cmd_history(cli, id),
         Command::Inject {
             session,
             kind,
             payload,
-            workdir,
-        } => commands::util::cmd_inject(cli, session, &kind, payload, workdir).await,
+        } => commands::util::cmd_inject(cli, session, &kind, payload).await,
         Command::Completions { shell } => {
             commands::util::print_completions(shell);
             Ok(EXIT_SUCCESS)
@@ -2173,12 +2073,9 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
                 Ok(EXIT_FAILURE)
             }
         }
-        Command::Impact {
-            base,
-            files,
-            json,
-            workdir,
-        } => commands::impact::cmd_impact(cli, &base, &files, json, workdir).await,
+        Command::Impact { base, files } => {
+            commands::impact::cmd_impact(cli, &base, &files, cli.json).await
+        }
         Command::Login {
             url,
             api_key,
@@ -2202,11 +2099,25 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
 // Helpers
 // -----------------------------------------------------------------------
 
-/// Resolve the working directory from CLI flags.
+/// The workspace every command works in: the global `--workdir` as given
+/// (before or after the subcommand), else [`resolve_repo`]. Commands declare
+/// no `--workdir` of their own, so none can ignore `--repo` or read the
+/// flag differently.
+fn resolve_workdir(cli: &Cli) -> PathBuf {
+    cli.workdir.clone().unwrap_or_else(|| resolve_repo(cli))
+}
+
+/// The workspace an ACP server serves: `--workdir` as given, else the
+/// current directory, as the editor started it (`--repo` is not read).
+fn acp_workdir(cli: &Cli) -> PathBuf {
+    cli.workdir.clone().unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// `--repo`, else the current directory, canonicalized.
 ///
 /// Detects when the user is running from inside a `.roko/` directory, which
 /// would cause a nested `.roko/.roko/` and silent data loss.
-fn resolve_workdir(cli: &Cli) -> PathBuf {
+fn resolve_repo(cli: &Cli) -> PathBuf {
     let dir = cli.repo.clone().unwrap_or_else(|| PathBuf::from("."));
     let resolved = dir.canonicalize().unwrap_or(dir);
 
@@ -2537,27 +2448,6 @@ fn run_process_lifecycle_hooks(workdir: &Path, quiet: bool) {
     if reaped > 0 && !quiet {
         tracing::info!(reaped, "reaped orphaned agent processes");
     }
-}
-
-/// The `--workdir` passed to the deepest invoked subcommand that accepts one.
-///
-/// Subcommands declare `--workdir` individually, so this reads the argument
-/// matches instead of enumerating every `Command` variant.
-fn invoked_subcommand_workdir() -> Option<PathBuf> {
-    let matches = Cli::command().try_get_matches().ok()?;
-    subcommand_workdir(&matches)
-}
-
-fn subcommand_workdir(matches: &clap::ArgMatches) -> Option<PathBuf> {
-    let mut workdir = None;
-    let mut current = matches;
-    while let Some((_, sub)) = current.subcommand() {
-        if let Ok(Some(dir)) = sub.try_get_one::<PathBuf>("workdir") {
-            workdir = Some(dir.clone());
-        }
-        current = sub;
-    }
-    workdir
 }
 
 fn parse_dashboard_page(input: &str) -> Option<PageId> {

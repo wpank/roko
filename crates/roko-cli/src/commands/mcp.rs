@@ -8,11 +8,7 @@ use std::time::Duration;
 #[derive(Debug, Subcommand)]
 pub(crate) enum ConfigMcpCmd {
     /// List configured MCP servers.
-    List {
-        /// Directory containing `roko.toml` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    List,
     /// Test an MCP server by performing a real initialize + tools/list handshake.
     Test {
         /// MCP server name from the config.
@@ -20,9 +16,6 @@ pub(crate) enum ConfigMcpCmd {
         /// Per-stage timeout in seconds (applies to initialize, tools/list, and shutdown).
         #[arg(long, default_value_t = roko_core::defaults::DEFAULT_MCP_DISCOVERY_TIMEOUT_SECS, value_parser = clap::value_parser!(u64).range(1..=60))]
         timeout_secs: u64,
-        /// Directory containing `.roko/mcp-config.json` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Add an MCP server entry to `.roko/mcp-config.json`.
     Add {
@@ -33,19 +26,14 @@ pub(crate) enum ConfigMcpCmd {
         /// Optional arguments.
         #[arg(last = true)]
         args: Vec<String>,
-        /// Directory containing `.roko/` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
 /// Dispatch `roko config mcp` subcommands.
 pub(crate) async fn dispatch_mcp_cmd(cmd: &ConfigMcpCmd, workdir: &Path) -> Result<()> {
     match cmd {
-        ConfigMcpCmd::List {
-            workdir: wd_override,
-        } => {
-            let wd = wd_override.as_deref().unwrap_or(workdir);
+        ConfigMcpCmd::List => {
+            let wd = workdir;
             let resolved = resolve_mcp_config_path(None, wd);
             let path = resolved.ok_or_else(|| {
                 anyhow!("no MCP config found; set agent.mcp_config in roko.toml or create .roko/mcp.json")
@@ -63,12 +51,8 @@ pub(crate) async fn dispatch_mcp_cmd(cmd: &ConfigMcpCmd, workdir: &Path) -> Resu
             }
             Ok(())
         }
-        ConfigMcpCmd::Test {
-            name,
-            workdir: wd_override,
-            timeout_secs,
-        } => {
-            let wd = wd_override.as_deref().unwrap_or(workdir);
+        ConfigMcpCmd::Test { name, timeout_secs } => {
+            let wd = workdir;
             let resolved = resolve_mcp_config_path(None, wd);
             let path = resolved.ok_or_else(|| {
                 anyhow!("no MCP config found; set agent.mcp_config in roko.toml or create .roko/mcp.json")
@@ -102,9 +86,8 @@ pub(crate) async fn dispatch_mcp_cmd(cmd: &ConfigMcpCmd, workdir: &Path) -> Resu
             name,
             command,
             args,
-            workdir: wd_override,
         } => {
-            let wd = wd_override.as_deref().unwrap_or(workdir);
+            let wd = workdir;
             let path = {
                 let roko_dir = wd.join(".roko");
                 roko_core::roko_dir::create_dir_all(&roko_dir)

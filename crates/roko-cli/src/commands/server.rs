@@ -36,28 +36,16 @@ pub(crate) enum ServeCmd {
     /// uptime and runs. Files a dead serve left are removed. Exits 0 when
     /// every serve asked about runs, 1 when one does not.
     Status {
-        /// The project (default: cwd).
-        #[arg(long, conflicts_with = "all")]
-        workdir: Option<PathBuf>,
         /// Every roko serve on this machine (~/.roko/runtime/serves).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "workdir")]
         all: bool,
-        /// Print one JSON object.
-        #[arg(long)]
-        json: bool,
     },
     /// Stop a project's roko serve: SIGTERM, then SIGKILL after --timeout. A
     /// serve with runs going is left alone unless --force is given.
     Stop {
-        /// The project (default: cwd).
-        #[arg(long, conflicts_with = "all")]
-        workdir: Option<PathBuf>,
         /// Every roko serve on this machine; busy ones are skipped.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "workdir")]
         all: bool,
-        /// Print one JSON object.
-        #[arg(long)]
-        json: bool,
         /// Stop it even while runs are going; they stop too.
         #[arg(long)]
         force: bool,
@@ -69,15 +57,9 @@ pub(crate) enum ServeCmd {
     /// was started with and its port when that is free again. A serve with
     /// runs going is left alone unless --force is given.
     Restart {
-        /// The project (default: cwd).
-        #[arg(long, conflicts_with = "all")]
-        workdir: Option<PathBuf>,
         /// Every roko serve on this machine; busy ones are skipped.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "workdir")]
         all: bool,
-        /// Print one JSON object.
-        #[arg(long)]
-        json: bool,
         /// Restart it even while runs are going; they stop.
         #[arg(long)]
         force: bool,
@@ -86,9 +68,6 @@ pub(crate) enum ServeCmd {
     /// URL with the launch token only you can read. Exits 1 when no serve runs
     /// there.
     Link {
-        /// The project (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Open the link in the browser too.
         #[arg(long)]
         open: bool,
@@ -101,7 +80,6 @@ pub(crate) enum ServeCmd {
 pub(crate) struct ServeFlags {
     pub(crate) bind: Option<String>,
     pub(crate) port: Option<u16>,
-    pub(crate) workdir: Option<PathBuf>,
     pub(crate) tui: bool,
     pub(crate) enable_terminal: bool,
     pub(crate) idle_exit: Option<u64>,
@@ -115,9 +93,6 @@ pub(crate) enum DeployCmd {
     /// Use --with-mirage to also deploy the chain relay, and --workers to
     /// deploy agent workers from the template registry.
     Railway {
-        /// Working directory / repository root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Also deploy the mirage chain relay service.
         #[arg(long)]
         with_mirage: bool,
@@ -135,9 +110,6 @@ pub(crate) enum DeployCmd {
     ///
     /// Note: --with-mirage and --workers are not supported on Fly.io.
     Fly {
-        /// Working directory / repository root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Skip the security posture check (WARNING: server will be public without auth).
         #[arg(long)]
         unsafe_public: bool,
@@ -178,9 +150,6 @@ pub(crate) enum DeployCmd {
     },
     /// Build the local Docker image and tag it for the configured registry.
     Docker {
-        /// Working directory / repository root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Registry namespace to tag the image under.
         #[arg(long)]
         registry: Option<String>,
@@ -218,12 +187,11 @@ pub(crate) async fn cmd_serve(cli: &Cli, flags: ServeFlags) -> Result<i32> {
     let ServeFlags {
         bind,
         port,
-        workdir,
         tui,
         enable_terminal,
         idle_exit,
     } = flags;
-    let wd = workdir.clone().unwrap_or_else(|| resolve_workdir(cli));
+    let wd = resolve_workdir(cli);
     // serve.json, the registry and /health name the workspace by its
     // canonical path (gap-fb1594).
     let wd = wd.canonicalize().unwrap_or(wd);
@@ -345,15 +313,9 @@ pub(crate) async fn cmd_serve(cli: &Cli, flags: ServeFlags) -> Result<i32> {
         } else {
             println!("portal: {}", portal_base);
         }
-        let tui_result = super::dashboard::cmd_dashboard(
-            cli,
-            Some(wd),
-            None,
-            false,
-            false,
-            Some(state.state_hub.clone()),
-        )
-        .await;
+        let tui_result =
+            super::dashboard::cmd_dashboard(cli, None, false, false, Some(state.state_hub.clone()))
+                .await;
         state.cancel.cancel();
         match server_handle.await {
             Ok(Ok(())) => {}
@@ -507,13 +469,13 @@ async fn exit_on_second_signal(mut signals: ServeSignals, workdir: PathBuf) {
 pub(crate) async fn cmd_serve_detach(
     cli: &Cli,
     flags: ServeFlags,
-    json: bool,
     wait: Option<u64>,
 ) -> Result<i32> {
+    let json = cli.json;
     use roko_cli::serve_lifecycle::{DEFAULT_DETACH_WAIT, DetachOptions, detach};
 
     let options = DetachOptions {
-        workdir: flags.workdir.unwrap_or_else(|| resolve_workdir(cli)),
+        workdir: resolve_workdir(cli),
         port: flags.port,
         port_fallback: false,
         bind: flags.bind,
@@ -574,23 +536,19 @@ fn print_lifecycle_error(error: &roko_cli::serve_lifecycle::LifecycleError, json
 pub(crate) async fn cmd_serve_action(cli: &Cli, action: ServeCmd) -> Result<i32> {
     use roko_cli::serve_lifecycle as lifecycle;
 
-    let (workdir, all, json) = match &action {
-        ServeCmd::Status { workdir, all, json }
-        | ServeCmd::Stop {
-            workdir, all, json, ..
+    let json = cli.json;
+    let all = match &action {
+        ServeCmd::Status { all } | ServeCmd::Stop { all, .. } | ServeCmd::Restart { all, .. } => {
+            *all
         }
-        | ServeCmd::Restart {
-            workdir, all, json, ..
-        } => (workdir.clone(), *all, *json),
-        ServeCmd::Link { workdir, .. } => (workdir.clone(), false, false),
+        ServeCmd::Link { .. } => false,
     };
     let targets = if all {
         tokio::task::spawn_blocking(lifecycle::registry_workdirs)
             .await
             .context("read the serve registry")?
     } else {
-        let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
-        match lifecycle::canonical_workdir(&workdir) {
+        match lifecycle::canonical_workdir(&resolve_workdir(cli)) {
             Ok(workdir) => vec![workdir],
             Err(error) => return Ok(print_lifecycle_error(&error, json)),
         }
@@ -997,14 +955,12 @@ fn posture_checks(config: &roko_core::config::schema::RokoConfig) -> Vec<Posture
 pub(crate) async fn cmd_deploy(cli: &Cli, cmd: DeployCmd) -> Result<i32> {
     match cmd {
         DeployCmd::Railway {
-            workdir,
             with_mirage,
             workers,
             unsafe_public,
             ..
-        } => cmd_deploy_railway(cli, workdir, with_mirage, workers, unsafe_public).await,
+        } => cmd_deploy_railway(cli, with_mirage, workers, unsafe_public).await,
         DeployCmd::Fly {
-            workdir,
             unsafe_public,
             dry_run,
             app,
@@ -1019,7 +975,6 @@ pub(crate) async fn cmd_deploy(cli: &Cli, cmd: DeployCmd) -> Result<i32> {
         } => {
             cmd_deploy_fly(
                 cli,
-                workdir,
                 unsafe_public,
                 dry_run,
                 app.as_deref(),
@@ -1035,23 +990,21 @@ pub(crate) async fn cmd_deploy(cli: &Cli, cmd: DeployCmd) -> Result<i32> {
             .await
         }
         DeployCmd::Docker {
-            workdir,
             registry,
             push,
             unsafe_public,
             ..
-        } => cmd_deploy_docker(cli, workdir, registry, push, unsafe_public).await,
+        } => cmd_deploy_docker(cli, registry, push, unsafe_public).await,
     }
 }
 
 pub(crate) async fn cmd_deploy_railway(
     cli: &Cli,
-    workdir: Option<PathBuf>,
     with_mirage: bool,
     workers: Vec<String>,
     unsafe_public: bool,
 ) -> Result<i32> {
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
     run_release_build(&workdir).await?;
 
     let config = roko_core::config::loader::load_config_unified(&workdir)
@@ -1214,7 +1167,6 @@ pub(crate) async fn cmd_deploy_railway(
 
 pub(crate) async fn cmd_deploy_fly(
     cli: &Cli,
-    workdir: Option<PathBuf>,
     unsafe_public: bool,
     dry_run: bool,
     app: Option<&str>,
@@ -1227,7 +1179,7 @@ pub(crate) async fn cmd_deploy_fly(
     volume_destination: &str,
     force: bool,
 ) -> Result<i32> {
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
     let config = roko_core::config::loader::load_config_unified(&workdir)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("Checking security posture...");
@@ -1384,12 +1336,11 @@ fn print_fly_plan(plan: &FlyPlan) {
 
 pub(crate) async fn cmd_deploy_docker(
     cli: &Cli,
-    workdir: Option<PathBuf>,
     registry: Option<String>,
     push: bool,
     unsafe_public: bool,
 ) -> Result<i32> {
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
     let config = roko_core::config::loader::load_config_unified(&workdir)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("Checking security posture...");
@@ -1872,10 +1823,10 @@ mod tests {
         assert_eq!(staging.app, "roko-staging");
         assert_eq!(staging.region, "iad");
 
-        let cli = crate::Cli::try_parse_from(["roko"]).expect("parse");
+        let workdir = dir.path().to_str().expect("a UTF-8 path");
+        let cli = crate::Cli::try_parse_from(["roko", "--workdir", workdir]).expect("parse");
         let code = cmd_deploy_fly(
             &cli,
-            Some(dir.path().to_path_buf()),
             true,
             true,
             None,

@@ -36,9 +36,6 @@ pub(crate) enum BacklogCmd {
     List {
         /// Backlog directory (default: tmp/backlog); its archive/ is listed too.
         path: Option<PathBuf>,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Reconcile plan TOML status against the Graph runs on record.
     ///
@@ -47,12 +44,6 @@ pub(crate) enum BacklogCmd {
     /// .roko/state/graph/. Reports each mismatch with a stable code, such as
     /// AUDIT_RUN_SUCCEEDED_TOML_READY, and exits 1 when any is an error.
     Audit {
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-        /// Emit machine-readable JSON instead of text.
-        #[arg(long)]
-        json: bool,
         /// Apply deterministic mechanical repairs: remove broken plan
         /// references from the index, deduplicate IDs, and fix spec counts.
         /// Never changes semantic status (use `mark-done` for that).
@@ -68,33 +59,22 @@ pub(crate) enum BacklogCmd {
         id: u32,
         /// Evidence string (run-id, commit hash, PR number, etc.).
         evidence: String,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
 /// Dispatch backlog subcommands.
 pub(crate) async fn cmd_backlog(cli: &Cli, cmd: BacklogCmd) -> Result<i32> {
     match cmd {
-        BacklogCmd::List { path, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        BacklogCmd::List { path } => {
+            let wd = resolve_workdir(cli);
             cmd_backlog_list(&wd, path.as_deref())
         }
-        BacklogCmd::Audit {
-            workdir,
-            json,
-            fix_safe,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
-            cmd_backlog_audit(&wd, json, fix_safe)
+        BacklogCmd::Audit { fix_safe } => {
+            let wd = resolve_workdir(cli);
+            cmd_backlog_audit(&wd, cli.json, fix_safe)
         }
-        BacklogCmd::MarkDone {
-            id,
-            evidence,
-            workdir,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        BacklogCmd::MarkDone { id, evidence } => {
+            let wd = resolve_workdir(cli);
             cmd_backlog_mark_done(&wd, id, &evidence)
         }
     }

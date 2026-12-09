@@ -53,9 +53,6 @@ pub(crate) enum ResearchCmd {
     Analyze,
     /// List all research artifacts.
     List {
-        /// Output as JSON.
-        #[arg(long)]
-        json: bool,
         /// Include generated INDEX.md in listing (excluded by default).
         #[arg(long)]
         include_generated: bool,
@@ -572,10 +569,8 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
             .await;
             Ok(exit_code)
         }
-        ResearchCmd::List {
-            json,
-            include_generated,
-        } => {
+        ResearchCmd::List { include_generated } => {
+            let json = cli.json;
             let files = roko_cli::research::list_research(&workdir)?;
             let files: Vec<_> = if include_generated {
                 files

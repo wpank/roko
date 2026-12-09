@@ -49,11 +49,7 @@ use crate::runner::gate_dispatch::GATE_RUNG_ENV;
 pub enum SafetyCmd {
     /// List the immune controls in force: agents denied before dispatch, and
     /// tools refused in this workspace.
-    Controls {
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Controls,
     /// Release one agent's isolation control, or one tool's control (--tool
     /// and --scope), and record who did it, how and why. Only a person
     /// releases a control: the command refuses to run in a process roko
@@ -76,28 +72,21 @@ pub enum SafetyCmd {
         /// records which).
         #[arg(long)]
         by: Option<String>,
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
-/// Run `roko safety <cmd>`, in `--workdir` when given, else in
-/// `default_workdir()`; `json` prints JSON.
+/// Run `roko safety <cmd>` in the workspace `workdir()` names (the global
+/// `--workdir`, else `--repo`); `json` prints JSON.
 ///
 /// # Errors
 ///
 /// Fails on a control ledger that cannot be read or written (it fails
 /// closed), or on an invalid agent id, tool, scope, `--by` or `--reason`.
-pub fn cmd_safety(
-    cmd: SafetyCmd,
-    json: bool,
-    default_workdir: impl FnOnce() -> PathBuf,
-) -> Result<i32> {
+pub fn cmd_safety(cmd: SafetyCmd, json: bool, workdir: impl FnOnce() -> PathBuf) -> Result<i32> {
     run(
         cmd,
         json,
-        default_workdir,
+        workdir,
         &Caller::current(),
         &mut std::io::stdout().lock(),
         &mut std::io::stderr().lock(),
@@ -145,29 +134,26 @@ impl Caller {
 fn run(
     cmd: SafetyCmd,
     json: bool,
-    default_workdir: impl FnOnce() -> PathBuf,
+    workdir: impl FnOnce() -> PathBuf,
     caller: &Caller,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<i32> {
     match cmd {
-        SafetyCmd::Controls { workdir } => {
-            controls(&workdir.unwrap_or_else(default_workdir), json, out)
-        }
+        SafetyCmd::Controls => controls(&workdir(), json, out),
         SafetyCmd::Release {
             agent_id,
             tool,
             scope,
             reason,
             by,
-            workdir,
         } => {
             // find-d05b5e: refuse before anything is read or written.
             if let Some(marker) = roko_started_markers(&caller.env).into_iter().next() {
                 refuse_release(&marker, json, out, err)?;
                 return Ok(EXIT_FAILURE);
             }
-            let workdir = workdir.unwrap_or_else(default_workdir);
+            let workdir = workdir();
             let (by, by_source) = caller.principal(by);
             let via = ReleaseOrigin {
                 channel: ReleaseChannel::Cli,
@@ -490,9 +476,11 @@ mod tests {
 
     use super::*;
 
-    /// `roko safety …` as clap parses it.
+    /// `roko safety …` as clap parses it, with roko's global `--workdir`.
     #[derive(Debug, Parser)]
     struct Safety {
+        #[arg(long, global = true)]
+        workdir: Option<PathBuf>,
         #[command(subcommand)]
         cmd: SafetyCmd,
     }
@@ -522,14 +510,14 @@ mod tests {
     /// Run `roko safety <args>` as `caller`: its exit code, stdout and
     /// stderr.
     fn safety_as(caller: &Caller, args: &[&str], json: bool) -> (i32, String, String) {
-        let cmd = Safety::try_parse_from(std::iter::once("safety").chain(args.iter().copied()))
-            .unwrap_or_else(|error| panic!("{args:?}: {error}"))
-            .cmd;
+        let Safety { workdir, cmd } =
+            Safety::try_parse_from(std::iter::once("safety").chain(args.iter().copied()))
+                .unwrap_or_else(|error| panic!("{args:?}: {error}"));
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = run(
             cmd,
             json,
-            || panic!("the test passes --workdir"),
+            || workdir.expect("the test passes --workdir"),
             caller,
             &mut out,
             &mut err,

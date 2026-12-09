@@ -190,7 +190,6 @@ impl CostAggregate {
 
 pub(crate) async fn cmd_show(
     cli: &Cli,
-    workdir: Option<PathBuf>,
     live: bool,
     follow: bool,
     serve_url: String,
@@ -198,7 +197,7 @@ pub(crate) async fn cmd_show(
     since: Option<String>,
 ) -> Result<i32> {
     if live {
-        return super::dashboard::cmd_dashboard(cli, workdir, None, false, false, None).await;
+        return super::dashboard::cmd_dashboard(cli, None, false, false, None).await;
     }
 
     // --follow: stream live SSE events from a running roko serve instance.
@@ -222,7 +221,7 @@ pub(crate) async fn cmd_show(
         };
     }
 
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
     let window = ActivityWindow::parse(since.as_deref(), Utc::now())?;
     // Read-only state inspection: shared lock allows coexistence with an
     // active plan runner (which holds only the runner lock, not the workspace

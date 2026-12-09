@@ -2,7 +2,7 @@
 id = "gap-c4906e"
 kind = "gap"
 title = "Coverage runs on every pull request, uncached, for 31-39 of its 45 minutes, on whatever stable is that day (rustup override set stable beats rust-toolchain.toml), though it gates nothing; Plan Validate installs stable that rust-toolchain.toml then replaces"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "release"
@@ -11,7 +11,7 @@ subsystem = ["ci"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
-last_verified_rev = "f042f6fac"
+last_verified_rev = "286e7598f"
 source = "refactor round 2026-12-09, worker NB1 (repo audit REPO-06, REPO-04)"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/repo.md#REPO-06"
 anchors = [".github/workflows/coverage.yml", ".github/workflows/plan-validate.yml"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["find-8cc7ac"], supersedes = 
 
 [[verify]]
 command = "! grep -q 'pull_request' .github/workflows/coverage.yml && grep -q 'workflow_dispatch' .github/workflows/coverage.yml && ! grep -q 'rustup override' .github/workflows/coverage.yml && ! grep -rq 'rust-toolchain@stable' .github/workflows"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:37:32Z"
+commit = "286e7598f"
+forced = false
+evidence = "286e7598f: coverage.yml runs on push to main and workflow_dispatch (not on pull requests, where it cost 31.2-38.7 uncached minutes of its 45 in runs 48122282841, 47811538444, 45043181883), installs dtolnay/rust-toolchain@1.96.1 with llvm-tools-preview, drops rustup override set stable, and gets 60 minutes; still no Rust cache on purpose. plan-validate.yml installs @1.96.1 instead of @stable. All workflows parse and every required check is still one unfiltered pull-request job. The verify fails at f042f6fac and passes at 286e7598f."
 +++
 
 ## Problem

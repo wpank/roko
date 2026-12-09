@@ -19,7 +19,6 @@
 //! [`RokoConfig`]: roko_core::config::schema::RokoConfig
 
 // ── Public modules ──────────────────────────────────────────────────────
-pub mod agent_stream;
 pub mod conductor_adapter;
 pub mod eta;
 pub mod extension_loader;

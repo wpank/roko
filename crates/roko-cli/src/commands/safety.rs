@@ -40,9 +40,9 @@ use roko_graph::cells::shell_exec::CELL_INPUT_ENV;
 
 use crate::effects_apply::EFFECT_FILE_ENV;
 use crate::exit_codes::{EXIT_FAILURE, EXIT_SUCCESS};
-use crate::runner::agent_stream::PROVIDER_CONFIG_DIR_PREFIX;
 use crate::runner::extension_loader::TOOL_ARGS_ENV;
 use crate::runner::gate_dispatch::GATE_RUNG_ENV;
+use roko_agent::provider::gemini_cli::SYSTEM_SETTINGS_FILE_PREFIX;
 
 /// Immune isolation controls.
 #[derive(Debug, Subcommand)]
@@ -375,9 +375,9 @@ const ROKO_PROCESS_VARIABLES: [(&[&str], &str); 5] = [
 ///   agents roko runs (plan runs, `roko run`, `roko chat`), and so on each
 ///   command their Bash tool runs; one of the two alone, as a person may set
 ///   in their own shell, is no sign;
-/// - a variable naming a file in a `roko-cli-provider-*` directory, the
-///   provider config roko writes for one CLI agent's run (Gemini's
-///   `GEMINI_CLI_SYSTEM_SETTINGS_PATH`);
+/// - a variable naming a `roko-gemini-settings-*` file, the provider config
+///   roko writes for one CLI agent's run (Gemini's
+///   `GEMINI_CLI_SYSTEM_SETTINGS_PATH`, on a turn-capped run);
 /// - [`AGENT_ID_ENV`] (`ROKO_AGENT_ID`), whatever its value, on every agent
 ///   roko runs (the Claude, Codex, Gemini, Cursor, Hermes and OpenClaw CLI
 ///   agents) and on every command its own tools run for one (`bash`,
@@ -419,13 +419,11 @@ pub fn roko_started_markers(env: &[(String, OsString)]) -> Vec<RokoMarker> {
         });
     }
     for (name, path) in env {
-        let in_provider_config_dir = Path::new(path).components().any(|component| {
-            component
-                .as_os_str()
-                .to_string_lossy()
-                .starts_with(PROVIDER_CONFIG_DIR_PREFIX)
+        let names_provider_config = Path::new(path).file_name().is_some_and(|name| {
+            name.to_string_lossy()
+                .starts_with(SYSTEM_SETTINGS_FILE_PREFIX)
         });
-        if in_provider_config_dir {
+        if names_provider_config {
             markers.push(RokoMarker {
                 variables: vec![name.clone()],
                 set_on: "a CLI agent whose provider config roko writes for its run",
@@ -960,9 +958,8 @@ mod tests {
         let workdir = workspace.path().to_str().expect("utf-8 path");
         roko_agent::isolate_agent(workspace.path(), "live-a/cli", "operator_isolation")
             .expect("seed an isolation control");
-        let provider_config = std::env::temp_dir()
-            .join(format!("{PROVIDER_CONFIG_DIR_PREFIX}a1b2c3"))
-            .join("settings.json");
+        let provider_config =
+            std::env::temp_dir().join(format!("{SYSTEM_SETTINGS_FILE_PREFIX}a1b2c3.json"));
         let provider_config = provider_config.to_str().expect("utf-8 path");
         let cases: [(&[(&str, &str)], &str); 7] = [
             (

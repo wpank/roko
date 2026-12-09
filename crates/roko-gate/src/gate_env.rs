@@ -106,7 +106,7 @@ pub fn throttle(cmd: &mut Command, limits: &GateLimits) {
 
 /// [`throttle`] for a [`std::process::Command`].
 pub fn throttle_std(cmd: &mut std::process::Command, limits: &GateLimits) {
-    child_env::apply_gate_job_cap(cmd, limits);
+    child_env::apply_cargo_child_policy(cmd, limits, child_env::CargoChild::Check);
     lower_priority(cmd, limits.nice);
 }
 

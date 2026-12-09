@@ -928,13 +928,18 @@ impl CliInvocation {
         stdin: String,
     ) -> Self {
         let mut env = request.env.clone();
-        let fast_shared_target = shared_target_dir(request).is_some();
-        upsert_env(
-            &mut env,
-            "CARGO_INCREMENTAL",
-            if fast_shared_target { "1" } else { "0" },
+        let agent_cargo = roko_core::child_env::cargo_child_env(
+            &roko_core::child_env::gate_limits(),
+            roko_core::child_env::CargoChild::Agent,
         );
-        upsert_env(&mut env, "CARGO_BUILD_JOBS", "2");
+        for (name, value) in agent_cargo {
+            upsert_env(&mut env, name, &value);
+        }
+        // A FAST attempt that builds in the shared target keeps its
+        // incremental artifacts: they outlive the attempt there.
+        if shared_target_dir(request).is_some() {
+            upsert_env(&mut env, "CARGO_INCREMENTAL", "1");
+        }
         let mut secret_env = CliSecretEnv::default();
         if let Some(plugin_mcp) = &request.plugin_mcp {
             env.retain(|(key, _)| key != "ROKO_PLUGIN_MCP_TOKEN");

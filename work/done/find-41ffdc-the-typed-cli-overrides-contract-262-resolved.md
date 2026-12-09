@@ -2,14 +2,16 @@
 id = "find-41ffdc"
 kind = "finding"
 title = "The typed CLI-overrides contract (#262, resolved_overrides.rs) was computed and thrown away by roko run and test-only for plan run, a second model of the command line beside CliOverrides"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "370be42a2"
 source = "audit agent-cmd CMD-12 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/run.rs::CliOverrides", "crates/roko-cli/src/commands/research.rs::cmd_research", "crates/roko-cli/src/agent_serve.rs::run", "crates/roko-cli/src/commands/config_cmd.rs::config_set_target"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test ! -e crates/roko-cli/src/resolved_overrides.rs && ! grep -rqE 'ResolvedExecutionOverrides|GlobalCliFlags|global_cli_flags' crates/roko-cli/src && grep -rqw 'fn config_set_edits_the_global_config_unless_project_is_given' crates/roko-cli/src && cargo test -p roko-cli --bin roko config_set_edits_the_global_config_unless_project_is_given && cargo test -p roko-cli --bin roko serve_runtime_config_from_args"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T21:31:25Z"
+commit = "370be42a2"
+by = "commit trailer"
+executor = "unknown"
+forced = false
+evidence = "370be42a2 on work/refactor-cmd. resolved_overrides.rs deleted with its tests and lib re-export, global_cli_flags and the _resolved/for_research calls in main.rs; research reads cli.model/resume/role/effort, agent_serve::run takes the global model, config set maps --project with config_set_target; CliOverrides documents that it is the one typed form of the overrides. cargo test -p roko-cli --bin roko 456 passed (config_set_edits_the_global_config_unless_project_is_given and serve_runtime_config_from_args included), --lib run:: 30 passed; clippy -p roko-cli -p roko-execution clean."
 +++
 
 ## Problem

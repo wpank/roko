@@ -114,8 +114,8 @@ While you iterate, you can test one crate (`cargo test -p roko-gate`), one test 
 A filter that matches nothing still passes, with "0 passed", so read the count. `./dev.sh check` runs all three
 checks in one go. It uses `cargo-nextest` when that is installed, and nextest skips doctests.
 
-If you change a tool in `tools/`, run its tests directly, for example `python3 tools/test_work.py`. CI runs only
-`tools/test_http_route_inventory.py` and the `tools/docs_integrity` tests.
+If you change a tool in `tools/`, run its tests. `python3 -m unittest discover -s tools -p 'test_*.py'` runs every
+suite, as CI's Repository checks job does, and `python3 tools/test_work.py` runs one.
 
 ### Run the suite the way CI does
 
@@ -157,7 +157,7 @@ Each part has a reason:
 | `plans/` | Plans, each a `tasks.toml` and a `plan.md`: roko's own work, `plans/demos/` (examples) and `plans/archive/` (finished plans, which broad runs don't load) |
 | `work/` | The work tracker ([`work/README.md`](work/README.md)) |
 | `tools/` | Python tooling (`work.py`, `http_route_inventory.py`, `docs_integrity/`, `paperlint.py`) and its tests (`test_*.py`) |
-| `scripts/` | Helper scripts, and `layer_check.rs`, the layering checker that roko-cli compiles in |
+| `scripts/` | Helper scripts |
 | `docs/` | Design documents and the whitepaper; [`docs/README.md`](docs/README.md) describes each one |
 | `examples/` | Sample provider configs (`roko-*.toml`), graph definitions (`examples/graphs/`) and walkthroughs |
 | `benchmarks/` | ViabilityBench and other benchmark harnesses |
@@ -189,9 +189,11 @@ A crate may depend only on crates in its own layer or a lower one:
 crate needs something from a higher layer, move that code down. For example, `roko_core::roko_dir` lives in
 roko-core because roko-runtime needs it and sits below roko-fs (`6c0113045`).
 
-The checker is `scripts/layer_check.rs`. CI's Layer Check job runs it with `cargo run -p roko-cli -- layer-check`.
-The command is hidden and prints a deprecation notice, but it still runs the check. It ignores dev- and
-build-dependencies and crates that declare no layer. It also fails on a few code patterns:
+The checker is the `roko-layer-check` crate; the module docs of `crates/roko-layer-check/src/lib.rs` list its
+rules. Run it with `cargo run -p roko-layer-check`, as CI's Layer Check job does; that builds only the checker.
+The deprecated `roko layer-check` runs the same check but builds all of roko-cli first, and `roko doctor` doesn't
+run it. The checker ignores dev- and build-dependencies, and crates that declare no layer, itself included. It
+also fails on a few code patterns:
 
 - spawning a model CLI directly (`Command::new("claude")` or `Command::new("codex")`, version probes aside)
   instead of going through `ModelCallService`
@@ -465,19 +467,20 @@ The workflows live in [`.github/workflows/`](.github/workflows/). CI runs on Lin
 | CI (`ci.yml`) | Test + Clippy | every pull request, every push to `main` | 120 min | `cargo clippy --workspace --no-deps -- -D warnings`, then `cargo test --workspace --no-fail-fast`, so one run shows every failing test binary (bug-eeadbb). The limit is large because a cancelled job saves no cache, which would leave every later run cold (bug-623001). |
 | | Golden-path canaries (C1-C8) | same | 45 min | The canary test targets in `crates/roko-cli/tests/` (C3 and C4 share one), then `golden_path_acceptance`: a whole plan on the scripted provider. `golden_path_suite.rs` keeps this job's list in step with the canaries. |
 | | Formatting | same | 10 min | `cargo +nightly fmt --all --check` |
-| | Layer Check | same | 30 min | The crate layers and code patterns in [Crate layers](#crate-layers) |
+| | Layer Check | same | 10 min | The crate layers and code patterns in [Crate layers](#crate-layers), with `cargo run -p roko-layer-check`, which builds only the checker |
 | | Lean CLI + Alloy opt-in | same | 30 min | The default `roko-cli` pulls in no alloy provider crates and no roko-chain; `--features alloy-backend,acp` builds; roko-serve builds without chain; every parked feature still compiles. |
 | | Portal (types, tests, export) | same | 15 min | `npm ci`, the type check, the tests, no unreachable source files (`scripts/orphans.mjs`), and a static export that is the portal |
 | | Portal browser check (fake agent) | same | 45 min | The portal's two-action flow in a real browser against `roko serve` and the fake agent (`plans/portal-programme/09-acceptance/portal-check.sh`). It runs on ubuntu-24.04 because the demo app's Playwright has no Chromium for newer Ubuntu (bug-044a2d), and a failure fails the run (gap-9ef2f1). |
 | | HTTP route inventory | same | 5 min | The route scanner's own tests, then a check that roko-serve's routes match `tools/http_route_inventory.snapshot.json` |
+| | Repository checks | same | 10 min | Every `tools/test_*.py` suite (`python -m unittest discover -s tools -p 'test_*.py'`): the work tool, paperlint and the route scanner. Then no agent-run debris is tracked: no empty file at the repository root, no root `src/`, and no file named `cargo`. |
 | MSRV (`msrv.yml`) | Minimum Supported Rust Version | same | 30 min | `cargo +1.91 check --workspace` |
 | cargo-deny (`deny.yml`) | Supply-chain audit | same | 15 min | `cargo deny check` against `deny.toml`: advisories (each ignored one has a written reason), licences, bans and sources. It can fail when RustSec publishes a new advisory, whatever your change. |
-| coverage (`coverage.yml`) | coverage | same | 45 min | For information only: `cargo llvm-cov` on stable, uploaded as the `coverage-html` and `coverage-summary` artifacts |
-| Docs Lint (`docs-lint.yml`) | Reject stale operator documentation | changes to `README.md`, `CLAUDE.md`, `docs/v1`, `docs/v2`, `docs/v2-depth`, `docs/v3`, `docker/README.md` or `tools/docs_integrity/` | none set | Local links and anchors in `README.md`, `CLAUDE.md`, `docker/README.md` and `docs/v2`; a list of stale phrases; the citation errata in `docs/v3` and `docs/v1` |
+| coverage (`coverage.yml`) | coverage | pushes to `main`, manual runs | 60 min | For information only: `cargo llvm-cov` on the pinned toolchain, uploaded as the `coverage-html` and `coverage-summary` artifacts |
+| Docs Lint (`docs-lint.yml`) | Reject stale operator documentation | changes to `README.md`, `CLAUDE.md`, `docs/v1`, `docs/v2`, `docs/v2-depth`, `docs/v3`, `docker/README.md` or `tools/docs_integrity/` | 10 min | Local links and anchors in `README.md`, `CLAUDE.md`, `docker/README.md` and `docs/v2`; a list of stale phrases; the citation errata in `docs/v3` and `docs/v1` |
 | Plan Validate (`plan-validate.yml`) | Validate plan files | changes to any `tasks.toml`, `plans/INDEX.md` or the plan-validation sources | 30 min | `roko plan validate` on every tracked plan outside `fixtures/` and `plans/archive/`, then `roko plan index --check` |
 | ViabilityBench verifier CI (`viabilitybench-ci.yml`) | three jobs | changes under `benchmarks/viabilitybench/` | 20 min each | The benchmark's verifiers judge known solutions correctly, offline |
-| Release (`release.yml`) | Test + Clippy, then the builds | `v*` tags, manual | 60 min for the check | Builds and publishes release binaries. No release has been published: publishing waits for the maintainer (gap-8636f8). |
-| Docker Publish, Deploy to Fly.io | | pushes to `main` (plus tags or manual runs) | | Skipped unless the repository variable `ALLOW_PUBLIC_DEPLOY` is `true`. It stays unset until the maintainer approves publishing (gap-8636f8). |
+| Release (`release.yml`) | Test + Clippy, then the builds | `v*` tags, manual | 120 min for the check | Builds and publishes release binaries. No release has been published: publishing waits for the maintainer (gap-8636f8). |
+| Docker Publish, Deploy to Fly.io | | pushes to `main` (plus tags or manual runs) | 90 min, 60 min | Skipped unless the repository variable `ALLOW_PUBLIC_DEPLOY` is `true`. It stays unset until the maintainer approves publishing (gap-8636f8). |
 
 **Required checks.** `main` has no branch protection and no required checks yet. find-8cc7ac recommends
 requiring the jobs that always run, and never the path-filtered ones: a required check that never starts would

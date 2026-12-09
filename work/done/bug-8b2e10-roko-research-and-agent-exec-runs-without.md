@@ -2,7 +2,7 @@
 id = "bug-8b2e10"
 kind = "bug"
 title = "roko research and agent_exec runs without a model ran on the first 'model =' line anywhere in roko.toml (here the data-screen model gpt-4o-mini), not on [agent] default_model"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p1"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/agent_exec"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "da06876c8"
 source = "audit cli-runner RUN-04 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC2 (runner)"
 anchors = ["crates/roko-cli/src/agent_exec.rs::exec_model", "crates/roko-cli/src/commands/research.rs::cmd_research"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn exec_model_without_a_request_is_the_agent_default_model' crates/roko-cli/src/agent_exec.rs && ! grep -rqw 'model_from_config' crates/roko-cli/src && cargo test -p roko-cli --lib agent_exec::tests::exec_model_without_a_request_is_the_agent_default_model"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T20:43:28Z"
+commit = "da06876c8"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "da06876c8 on work/refactor-runner. agent_exec::exec_model resolves a direct agent run's model from the loaded config: the caller's model, else [agent] default_model (user, project and ROKO_CONFIG layers). agent_config.rs (the roko.toml line scanners model_from_config, command_from_config and load_gateway_env, and its unused synthesize_* helpers) is deleted; cmd_research propagates a config load error and takes [agent] command and [agent] env from the loaded config. Red first: exec_model_without_a_request_is_the_agent_default_model (roko.toml with [agent] default_model = model-a and [agent.data_llm] model = model-b, with and without providers) resolved model-b before and model-a after; roko-cli lib agent_exec::tests (14) pass; clippy -p roko-cli --no-deps -D warnings clean."
 +++
 
 ## Problem

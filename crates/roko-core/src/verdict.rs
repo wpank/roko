@@ -1,7 +1,7 @@
 //! Verify verdicts: whether a [`Verify`](crate::Verify) passed or failed a
 //! signal, with its evidence, and the publish pipeline's stage results.
 
-use crate::{ArtifactRef, ContentHash};
+use crate::ArtifactRef;
 use serde::{Deserialize, Serialize};
 
 /// Structured test counts from a test gate (passed/failed/ignored).
@@ -216,7 +216,6 @@ pub struct PublishPipelineResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ContentHash;
 
     #[test]
     fn pass_verdict_has_score_1() {

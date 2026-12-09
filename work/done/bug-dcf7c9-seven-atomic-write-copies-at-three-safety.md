@@ -2,7 +2,7 @@
 id = "bug-dcf7c9"
 kind = "bug"
 title = "Seven atomic-write copies at three safety levels; the secrets file's copy reused a fixed staging name, so two writers of secrets.toml could publish a mixed file or fail"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -10,6 +10,8 @@ size = "M"
 subsystem = ["roko-fs"]
 created = 2026-12-10
 updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "fd2b5966c"
 source = "audit xcut XCUT-06 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD1 (core)"
 anchors = ["crates/roko-core/src/io.rs::atomic_write_bytes", "crates/roko-core/src/io.rs::atomic_write_owner_only", "crates/roko-fs/src/atomic.rs", "crates/roko-core/src/secrets/file.rs::FileStore"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn concurrent_stores_never_publish_a_mixed_secrets_file' crates/roko-core/src/secrets/file.rs && ! grep -rqE 'fn (write_atomic_restricted|atomic_replace_json_sync)' crates/roko-core/src crates/roko-cli/src crates/roko-serve/src && test -z \"$(grep -rlE 'fn atomic_write(_str|_async)?\\(' crates/roko-core/src crates/roko-cli/src crates/roko-serve/src crates/roko-fs/src)\" && cargo test -p roko-core --lib secrets::file::tests::concurrent_stores_never_publish_a_mixed_secrets_file"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:41:38Z"
+commit = "fd2b5966c"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "fd2b5966c on work/refactor-core. roko-fs's atomic_write_bytes (unique create_new staging, file and parent-dir fsync) moved into roko_core::io with atomic_write_owner_only (0600 staging), atomic_write_json and atomic_write_bytes_async; roko_fs::atomic re-exports it. Deleted the private copies: roko_core::io::atomic_write and its _str/_async variants, write_atomic_restricted in roko-core secrets/file.rs and roko-cli config_cmd.rs, roko-serve auth.rs atomic_replace_json_sync, runner/status_file.rs and runner/persist.rs atomic_write. Red first: concurrent_stores_never_publish_a_mixed_secrets_file failed on the old fixed staging name (NotFound on rename) and passes now; roko-core io/secrets tests (27) and roko-fs atomic tests (6) pass. roko-runtime run_registry.rs's copy is left to XCUT-04 (that module is deleted there)."
 +++
 
 ## Problem

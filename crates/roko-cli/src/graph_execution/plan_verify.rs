@@ -17,15 +17,21 @@
 //! lints and tests over the crates it affects: the ones its tasks write, and
 //! every workspace crate that depends on them. That default never runs
 //! `cargo test --workspace`. Other projects get no default.
+//!
+//! Both places a plan's check runs, the shared working tree
+//! ([`run_plan_verify`]) and the delivery's regression checkout
+//! ([`super::delivery`]), run its steps through one runner, [`run_steps`]: the
+//! check environment, a process group per step, the step's timeout, the run's
+//! stop request and the check's events are decided there once (bug-f72838).
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 use super::plan_check_events::PlanCheckEvents;
-use super::plan_runner::PlanRunInterruptHandle;
+use super::plan_runner::{PlanRunInterrupt, PlanRunInterruptHandle};
 use super::plan_set::{Area, PlanFootprint};
 use crate::runner::plan_loader::Plan;
 use crate::task_parser::VerifyStep;
@@ -77,7 +83,9 @@ pub fn default_plan_verify(footprint: &PlanFootprint) -> Vec<VerifyStep> {
     ]
 }
 
-fn step(phase: &str, command: impl Into<String>) -> VerifyStep {
+/// A whole-plan check step `phase` that runs `command` within the default
+/// verify step timeout.
+pub(super) fn step(phase: &str, command: impl Into<String>) -> VerifyStep {
     VerifyStep {
         phase: phase.to_string(),
         command: command.into(),
@@ -161,75 +169,206 @@ async fn run_plan_verify_from(
     events: &PlanCheckEvents,
     stop: &PlanRunInterruptHandle,
 ) -> Result<(), PlanVerifyFailure> {
-    for (index, step) in steps.iter().enumerate() {
-        let failure = |output: String| PlanVerifyFailure {
+    let check = CheckRun {
+        dir,
+        parent_env,
+        passthrough,
+        cargo_target_dir: None,
+        events,
+        stop,
+    };
+    let runs = run_steps(steps, &check).await;
+    match runs.last() {
+        Some(run) if !run.passed() => Err(PlanVerifyFailure::of(&steps[runs.len() - 1], run)),
+        _ => Ok(()),
+    }
+}
+
+impl PlanVerifyFailure {
+    /// Why `step`, which `run` ran and which did not pass, failed or was
+    /// stopped. The step's `fail_msg` leads the reason of a step that failed
+    /// or ran out of time.
+    fn of(step: &VerifyStep, run: &StepRun) -> Self {
+        let failure = |output: String| Self {
             phase: step.phase.clone(),
             command: step.command.clone(),
             output,
             stopped_by: None,
             text: String::new(),
         };
-        let mut command = tokio::process::Command::new("sh");
-        command.arg("-c").arg(&step.command).current_dir(dir);
-        let prepared =
-            roko_gate::inherit_gate_env_from(&mut command, parent_env.iter().cloned(), passthrough);
-        let watched = events.start(index, steps.len(), &step.command);
-        if let Err(error) = prepared {
-            let reason = roko_gate::check_env_error(&error);
-            watched.finish(false, None, Some(reason.clone()));
-            return Err(failure(reason));
-        }
-        let run = watched.watch(roko_gate::output_in_own_group(command));
-        let timeout = Duration::from_millis(step.timeout_ms.max(1));
-        // A stop drops the step, which kills its process group.
-        let ran = tokio::select! {
-            ran = tokio::time::timeout(timeout, run) => ran,
-            interrupt = stop.stopped() => {
-                let reason = watched.stopped(interrupt);
-                return Err(PlanVerifyFailure {
-                    stopped_by: Some(interrupt.label().to_string()),
-                    ..failure(reason)
-                });
+        match &run.end {
+            StepEnd::Exited(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let wrote = format!("{stdout}{stderr}");
+                let text = if stderr.trim().is_empty() {
+                    stdout
+                } else {
+                    stderr
+                };
+                let lines: Vec<&str> = text
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .collect();
+                let tail = lines[lines.len().saturating_sub(5)..].join(" | ");
+                Self {
+                    text: wrote,
+                    ..failure(with_fail_msg(step, tail))
+                }
             }
-        };
-        let output = match ran {
-            Ok(Ok(output)) => output,
-            Ok(Err(error)) => {
-                let reason = format!("could not start: {error}");
-                watched.finish(false, None, Some(reason.clone()));
-                return Err(failure(reason));
-            }
-            Err(_) => {
-                let reason = format!("timed out after {}s", timeout.as_secs());
-                watched.finish(false, None, Some(reason.clone()));
-                return Err(failure(reason));
-            }
-        };
-        watched.finish(output.status.success(), output.status.code(), None);
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let wrote = format!("{stdout}{stderr}");
-            let text = if stderr.trim().is_empty() {
-                stdout
-            } else {
-                stderr
-            };
-            let lines: Vec<&str> = text
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .collect();
-            let tail = lines[lines.len().saturating_sub(5)..].join(" | ");
-            return Err(PlanVerifyFailure {
-                text: wrote,
-                ..failure(match step.fail_msg.as_deref() {
-                    Some(message) => format!("{message}: {tail}"),
-                    None => tail,
-                })
-            });
+            StepEnd::TimedOut(timeout) => failure(with_fail_msg(step, timed_out(*timeout))),
+            StepEnd::Stopped(interrupt, reason) => Self {
+                stopped_by: Some(interrupt.label().to_string()),
+                ..failure(reason.clone())
+            },
+            StepEnd::NotRun(reason) => failure(reason.clone()),
         }
     }
-    Ok(())
+}
+
+/// `reason`, led by `step`'s `fail_msg` when it has one.
+pub(super) fn with_fail_msg(step: &VerifyStep, reason: String) -> String {
+    match step.fail_msg.as_deref() {
+        Some(message) => format!("{message}: {reason}"),
+        None => reason,
+    }
+}
+
+/// How a step that ran past `timeout` is described.
+pub(super) fn timed_out(timeout: Duration) -> String {
+    format!("timed out after {}s", timeout.as_secs())
+}
+
+/// Where [`run_steps`] runs a plan's check, and who hears it.
+pub(super) struct CheckRun<'a> {
+    /// The directory each step runs in.
+    pub dir: &'a Path,
+    /// The environment the gate policy filters for each step: roko's own, or
+    /// a stand-in in tests.
+    pub parent_env: &'a [(String, OsString)],
+    /// The names `[gates] env_passthrough` lets through beyond the policy.
+    pub passthrough: &'a [String],
+    /// The `CARGO_TARGET_DIR` each step builds in, when the check has one of
+    /// its own (the regression checkout's, bug-be2a53).
+    pub cargo_target_dir: Option<&'a Path>,
+    /// Publishes each step's start, heartbeats and end (gap-6b6ec1).
+    pub events: &'a PlanCheckEvents,
+    /// The run's stop request (bug-7b62ff).
+    pub stop: &'a PlanRunInterruptHandle,
+}
+
+/// How one step of a plan's check ended ([`run_steps`]).
+#[derive(Debug)]
+pub(super) enum StepEnd {
+    /// It ran to its end: its exit status and everything it wrote.
+    Exited(std::process::Output),
+    /// It ran past its timeout and was killed with everything it started.
+    TimedOut(Duration),
+    /// A stop request killed it with everything it started: what stopped
+    /// it, and the reason its end event gave (bug-7b62ff).
+    Stopped(PlanRunInterrupt, String),
+    /// It did not run: its environment could not be set up (G09), or it
+    /// could not start. The reason says which.
+    NotRun(String),
+}
+
+/// One step of a plan's check, as [`run_steps`] ran it.
+#[derive(Debug)]
+pub(super) struct StepRun {
+    /// How long it ran.
+    pub elapsed: Duration,
+    /// How it ended.
+    pub end: StepEnd,
+}
+
+impl StepRun {
+    /// Whether the step passed: it ran to its end and exited 0.
+    pub(super) fn passed(&self) -> bool {
+        matches!(&self.end, StepEnd::Exited(output) if output.status.success())
+    }
+}
+
+/// Run `steps` in order (`sh -c`) as `check` says, each within its timeout,
+/// and stop after the first that does not pass. Returns how each step that
+/// ran ended, in order: every one but the last passed.
+///
+/// Each step starts from the environment a task's verify steps get
+/// ([`roko_gate::inherit_gate_env_from`]); one whose environment cannot be set
+/// up does not run. Each step leads a process group of its own, so a step
+/// that runs out of time, or is still running when the run is asked to stop,
+/// is killed with everything it started, such as cargo and its test binaries.
+pub(super) async fn run_steps(steps: &[VerifyStep], check: &CheckRun<'_>) -> Vec<StepRun> {
+    let mut runs = Vec::with_capacity(steps.len());
+    for (index, step) in steps.iter().enumerate() {
+        let run = run_step(index, steps.len(), step, check).await;
+        let passed = run.passed();
+        runs.push(run);
+        if !passed {
+            break;
+        }
+    }
+    runs
+}
+
+/// Run `step`, step `index` (from 0) of `count`, as `check` says.
+async fn run_step(index: usize, count: usize, step: &VerifyStep, check: &CheckRun<'_>) -> StepRun {
+    let mut command = tokio::process::Command::new("sh");
+    command.arg("-c").arg(&step.command).current_dir(check.dir);
+    let prepared = roko_gate::inherit_gate_env_from(
+        &mut command,
+        check.parent_env.iter().cloned(),
+        check.passthrough,
+    );
+    if let Some(target_dir) = check.cargo_target_dir {
+        command.env("CARGO_TARGET_DIR", target_dir);
+    }
+    let started = Instant::now();
+    let watched = check.events.start(index, count, &step.command);
+    let not_run = |reason: String| {
+        watched.finish(false, None, Some(reason.clone()));
+        StepRun {
+            elapsed: started.elapsed(),
+            end: StepEnd::NotRun(reason),
+        }
+    };
+    if let Err(error) = prepared {
+        return not_run(roko_gate::check_env_error(&error));
+    }
+    let timeout = Duration::from_millis(step.timeout_ms.max(1));
+    let run = watched.watch(roko_gate::output_in_own_group(command));
+    // A stop, or the timeout, drops the step, which kills its process group.
+    let end = tokio::select! {
+        ran = tokio::time::timeout(timeout, run) => match ran {
+            Ok(Ok(output)) => {
+                watched.finish(output.status.success(), output.status.code(), None);
+                StepEnd::Exited(output)
+            }
+            Ok(Err(error)) => return not_run(format!("could not start: {error}")),
+            Err(_) => {
+                watched.finish(false, None, Some(timed_out(timeout)));
+                StepEnd::TimedOut(timeout)
+            }
+        },
+        interrupt = check.stop.stopped() => {
+            let reason = watched.stopped(interrupt);
+            StepEnd::Stopped(interrupt, reason)
+        }
+    };
+    StepRun {
+        elapsed: started.elapsed(),
+        end,
+    }
+}
+
+/// `commands` as whole-plan check steps, each within the default timeout.
+#[cfg(test)]
+pub(super) fn shell_steps<S: Into<String>>(
+    commands: impl IntoIterator<Item = S>,
+) -> Vec<VerifyStep> {
+    commands
+        .into_iter()
+        .map(|command| step("plan", command))
+        .collect()
 }
 
 #[cfg(test)]

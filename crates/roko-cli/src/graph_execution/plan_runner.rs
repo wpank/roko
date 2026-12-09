@@ -5240,10 +5240,11 @@ async fn deliver_plan_to_batch(
         return Ok(PlanCheckResult::ended(PlanOutcome::Succeeded));
     };
     // The regression check is the plan's whole-plan check (gap-60233f), with
-    // the environment verify steps get. Its receipt says where the steps came
-    // from (backlog 3111).
+    // the environment verify steps get and each step's timeout and
+    // `fail_msg` (bug-f72838). Its receipt says where the steps came from
+    // (backlog 3111).
     let backend = super::delivery::GitDeliveryBackend::new(batch.repo().to_path_buf())
-        .with_regression_steps(checks.iter().map(|step| step.command.clone()).collect())
+        .with_regression_steps(checks.to_vec())
         .with_regression_source(plan_check_source(plan))
         .with_env_passthrough(env_passthrough.to_vec())
         // Warm by default, cold for a plan that asks (gap-dc24dd).
@@ -5495,8 +5496,8 @@ async fn deliver_partial_to_batch(
     tasks: &[String],
     checkpoint: &mut crate::graph_checkpoint::PreparedGraphCheckpoint,
 ) -> anyhow::Result<bool> {
-    let backend = super::delivery::GitDeliveryBackend::new(batch.repo().to_path_buf())
-        .with_regression_steps(Vec::new());
+    // A merge only: the backend runs no regression check unless given one.
+    let backend = super::delivery::GitDeliveryBackend::new(batch.repo().to_path_buf());
     let service = super::delivery::CliCompletionDeliveryService::with_store(
         batch.store().clone(),
         Arc::new(backend),
@@ -11402,6 +11403,52 @@ printf '%s\n' '{"type":"result","session_id":"sess-batch","model":"claude-sonnet
                     "the batch moved to the failed plan's merge"
                 );
             }
+        }
+    }
+
+    /// bug-f72838: a whole-plan check step that runs past its `timeout_ms`
+    /// fails the plan, saying so with the step's `fail_msg`, whether the
+    /// check runs in the shared working tree or as the regression of the
+    /// plan's delivery into the batch branch, where it used to run untimed
+    /// (and pass once it ended).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_plan_check_step_past_its_timeout_fails_the_plan() {
+        for worktree_per_task in [true, false] {
+            let dir = repo_with_file_plans(&["alpha"], Some("sleep 8"));
+            let repo = dir.path();
+            let tasks = repo.join("plans/01-alpha/tasks.toml");
+            let text = std::fs::read_to_string(&tasks)
+                .expect("tasks.toml")
+                .replace(
+                    "command = \"sleep 8\"\n",
+                    "command = \"sleep 8\"\ntimeout_ms = 1000\nfail_msg = \"the plan check hung\"\n",
+                );
+            std::fs::write(&tasks, text).expect("tasks.toml");
+            git_in(repo, &["commit", "-qam", "a plan check that hangs"]);
+            let params = GraphPlanRunParams {
+                worktree_per_task,
+                ..worktree_run_params(repo)
+            };
+
+            let exit_code = run_graph_plan_in_run(params, Some("run-hung-check".into()))
+                .await
+                .expect("run the plan");
+
+            let mode = if worktree_per_task {
+                "worktree"
+            } else {
+                "shared tree"
+            };
+            assert_ne!(
+                exit_code, EXIT_SUCCESS,
+                "{mode}: a check step past its timeout passed the plan"
+            );
+            let failure = crate::graph_checkpoint::recorded_plan_check_failure(repo, "01-alpha")
+                .unwrap_or_else(|| panic!("{mode}: no recorded plan check failure"));
+            assert!(
+                failure.contains("the plan check hung: timed out after 1s"),
+                "{mode}: {failure}"
+            );
         }
     }
 

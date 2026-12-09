@@ -41,8 +41,10 @@ use tracing::{debug, info, warn};
 
 use super::plan_check_events::PlanCheckEvents;
 use super::plan_runner::PlanRunInterruptHandle;
+use super::plan_verify::{CheckRun, StepEnd, run_steps, timed_out, with_fail_msg};
 use crate::runner::merge::{MergeTree, git_command, git_merge_tree, git_output};
 use crate::runner::tui_bridge::TuiBridge;
+use crate::task_parser::VerifyStep;
 
 // ---------------------------------------------------------------------------
 // Merge backend port (subset of runner::merge for this service)
@@ -128,14 +130,14 @@ const CHECK_TAIL_LINES: usize = 40;
 /// (backlog 3111).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeliveryCheck {
-    /// The command as it ran: a step's shell text, else its program and
-    /// arguments.
+    /// The step's shell command, as it ran.
     pub command: String,
     /// Where it came from: `authored` (the plan's `[meta] verify`),
     /// `cargo-default` (the default whole-plan check of a Cargo workspace),
-    /// or `default` (the backend's own).
+    /// or `default` when the backend was not told.
     pub source: String,
-    /// Its exit code; `None` when a signal ended it.
+    /// Its exit code; `None` when a signal ended it, its timeout among them
+    /// (its `output_tail` then says `timed out after Ns`).
     pub exit_code: Option<i32>,
     /// How long it ran, in milliseconds.
     pub duration_ms: u64,
@@ -223,9 +225,10 @@ pub trait DeliveryBackend: Send + Sync + std::fmt::Debug {
 #[derive(Debug)]
 pub struct GitDeliveryBackend {
     workdir: PathBuf,
-    /// The regression check: commands (program and arguments) run in order.
-    /// Empty when no check is configured.
-    regression: Vec<Vec<String>>,
+    /// The regression check: the plan's whole-plan check steps, run in order
+    /// through [`run_steps`], each within its own timeout. Empty when no
+    /// check is configured.
+    regression: Vec<VerifyStep>,
     /// Where the regression's cargo builds (`CARGO_TARGET_DIR`): outside its
     /// checkout, which it outlives, so the next delivery starts warm, and
     /// used by no other checkout ([`regression_target_dir`], bug-be2a53). A
@@ -256,7 +259,9 @@ pub struct GitDeliveryBackend {
 }
 
 impl GitDeliveryBackend {
-    /// Create a git-backed delivery backend for the repository at `workdir`.
+    /// Create a git-backed delivery backend for the repository at `workdir`,
+    /// with no regression check until [`Self::with_regression_steps`] gives
+    /// it one.
     ///
     /// The regression builds in a target dir of its own,
     /// [`regression_target_dir`], whatever `CARGO_TARGET_DIR` says
@@ -266,11 +271,7 @@ impl GitDeliveryBackend {
         let regression_target_dir = regression_target_dir(&workdir);
         Self {
             workdir,
-            regression: vec![
-                ["cargo", "check", "--workspace", "--quiet"]
-                    .map(String::from)
-                    .into(),
-            ],
+            regression: Vec::new(),
             regression_target_dir,
             regression_source: "default".to_string(),
             env_passthrough: Vec::new(),
@@ -325,25 +326,14 @@ impl GitDeliveryBackend {
         self
     }
 
-    /// Replace the post-merge regression with one command (by default
-    /// `cargo check --workspace --quiet`). It runs in the regression checkout,
-    /// at the merge commit.
+    /// Give the post-merge regression `steps`, a plan's whole-plan check
+    /// (its `[meta] verify`, or the Cargo default): run in order (`sh -c`) in
+    /// the regression checkout, at the merge commit, each within its timeout
+    /// and with its `fail_msg` in the receipt's error (bug-f72838). With
+    /// none, the delivery runs no regression check, and its summary says so.
     #[must_use]
-    pub fn with_regression_command(mut self, command: Vec<String>) -> Self {
-        self.regression = vec![command];
-        self
-    }
-
-    /// Replace the post-merge regression with shell commands (`sh -c`) run in
-    /// order in the regression checkout, at the merge commit, such as a plan's
-    /// `[meta] verify` steps. With none, the delivery runs no regression
-    /// check, and its summary says so.
-    #[must_use]
-    pub fn with_regression_steps(mut self, steps: Vec<String>) -> Self {
-        self.regression = steps
-            .into_iter()
-            .map(|step| vec!["sh".to_string(), "-c".to_string(), step])
-            .collect();
+    pub fn with_regression_steps(mut self, steps: Vec<VerifyStep>) -> Self {
+        self.regression = steps;
         self
     }
 
@@ -546,14 +536,15 @@ impl GitDeliveryBackend {
         }
     }
 
-    /// Run the regression commands, in order, in the repository's
-    /// regression checkout ([`regression_checkout_path`]) reset to `commit`,
-    /// never in `workdir`. Returns a [`DeliveryCheck`] for each command that
-    /// ran, stopping after the first that fails, and the full text of their
-    /// output for the evidence log. The commands run the merged code the
-    /// agents wrote, so they start from the environment verify steps get,
-    /// without provider keys or the person's GitHub login. One whose
-    /// environment cannot be set up does not run, and the delivery fails.
+    /// Run the regression steps, in order, in the repository's regression
+    /// checkout ([`regression_checkout_path`]) reset to `commit`, never in
+    /// `workdir`, through the plan check's step runner ([`run_steps`]).
+    /// Returns a [`DeliveryCheck`] for each step that ran, stopping after the
+    /// first that fails or runs out of time, and the full text of their
+    /// output for the evidence log. The steps run the merged code the agents
+    /// wrote, so they start from the environment verify steps get, without
+    /// provider keys or the person's GitHub login. One whose environment
+    /// cannot be set up does not run, and the delivery fails.
     ///
     /// The checkout stays for the next delivery (bug-8cf581): Cargo keys
     /// workspace crates by path, so at a stable path the next build reuses
@@ -564,10 +555,12 @@ impl GitDeliveryBackend {
     /// gates or the person's checkout build in too, cargo would take their
     /// build of a crate for the merge's whenever the checkout's copy is older.
     ///
-    /// Each command leads a process group of its own. A stop request
-    /// (`with_stop`) kills the running command's group and ends the check
-    /// with a [`DeliveryCheck`] that says what stopped it; one that comes
-    /// while another delivery holds the checkout ends the wait (bug-7b62ff).
+    /// Each step leads a process group of its own. A stop request
+    /// (`with_stop`) kills the running step's group and ends the check with a
+    /// [`DeliveryCheck`] that says what stopped it; one that comes while
+    /// another delivery holds the checkout ends the wait (bug-7b62ff). A step
+    /// that runs past its timeout is killed the same way and fails the check
+    /// (bug-f72838).
     async fn regression_output(
         &self,
         commit: &str,
@@ -589,74 +582,54 @@ impl GitDeliveryBackend {
             .parent_env
             .clone()
             .unwrap_or_else(roko_core::child_env::process_env);
+        // The build output of earlier deliveries carries over, never that of
+        // another checkout (bug-be2a53).
+        let check = CheckRun {
+            dir: &checkout,
+            parent_env: &parent_env,
+            passthrough: &self.env_passthrough,
+            cargo_target_dir: Some(&self.regression_target_dir),
+            events: &self.check_events,
+            stop: &self.stop,
+        };
+        let runs = run_steps(&self.regression, &check).await;
         let mut checks = Vec::new();
         // The evidence log says which build trees the check started from
         // (gap-dc24dd).
         let mut log = format!("[{build_trees}]\n\n");
-        for (index, command) in self.regression.iter().enumerate() {
-            let Some((program, args)) = command.split_first() else {
-                return Err("the regression command is empty".to_string());
-            };
-            let mut regression = tokio::process::Command::new(program);
-            let env = parent_env.iter().cloned();
-            let prepared =
-                roko_gate::inherit_gate_env_from(&mut regression, env, &self.env_passthrough);
-            // The build output of earlier deliveries carries over, never that
-            // of another checkout (bug-be2a53).
-            let started = std::time::Instant::now();
-            let watched =
-                self.check_events
-                    .start(index, self.regression.len(), &check_command(command));
-            if let Err(error) = prepared {
-                let reason = roko_gate::check_env_error(&error);
-                watched.finish(false, None, Some(reason.clone()));
-                return Err(reason);
-            }
-            regression
-                .args(args)
-                .current_dir(&checkout)
-                .env("CARGO_TARGET_DIR", &self.regression_target_dir);
-            let run = watched.watch(roko_gate::output_in_own_group(regression));
-            // A stop drops the command, which kills its process group.
-            let ran = tokio::select! {
-                ran = run => ran,
-                interrupt = self.stop.stopped() => {
-                    let reason = watched.stopped(interrupt);
-                    let check = DeliveryCheck {
-                        command: check_command(command),
-                        source: self.regression_source.clone(),
-                        exit_code: None,
-                        duration_ms: started.elapsed().as_millis() as u64,
-                        output_tail: reason.clone(),
-                        stopped_by: Some(interrupt.label().to_string()),
-                    };
-                    log.push_str(&format!("$ {}\n[{reason}]\n\n", check.command));
-                    checks.push(check);
-                    break;
-                }
-            };
-            let output = match ran {
-                Ok(output) => output,
-                Err(e) => {
-                    let reason = format!("failed to spawn regression gate: {e}");
-                    watched.finish(false, None, Some(reason.clone()));
-                    return Err(reason);
-                }
-            };
-            watched.finish(output.status.success(), output.status.code(), None);
-            let check = DeliveryCheck {
-                command: check_command(command),
+        for (step, run) in self.regression.iter().zip(&runs) {
+            let ran = |exit_code, output_tail, stopped_by| DeliveryCheck {
+                command: step.command.clone(),
                 source: self.regression_source.clone(),
-                exit_code: output.status.code(),
-                duration_ms: started.elapsed().as_millis() as u64,
-                output_tail: check_tail(&output),
-                stopped_by: None,
+                exit_code,
+                duration_ms: u64::try_from(run.elapsed.as_millis()).unwrap_or(u64::MAX),
+                output_tail,
+                stopped_by,
             };
-            log.push_str(&check_log(&check, &output));
+            let (check, entry) = match &run.end {
+                StepEnd::Exited(output) => {
+                    let check = ran(output.status.code(), check_tail(output), None);
+                    let entry = check_log(&check, output);
+                    (check, entry)
+                }
+                // Its log entry reads as printing nothing, so it is not
+                // handed back: it wrote nothing a try could go on.
+                StepEnd::TimedOut(timeout) => (
+                    ran(None, timed_out(*timeout), None),
+                    format!(
+                        "$ {}\n[timed out after {} ms]\n\n",
+                        step.command,
+                        timeout.as_millis()
+                    ),
+                ),
+                StepEnd::Stopped(interrupt, reason) => (
+                    ran(None, reason.clone(), Some(interrupt.label().to_string())),
+                    format!("$ {}\n[{reason}]\n\n", step.command),
+                ),
+                StepEnd::NotRun(reason) => return Err(reason.clone()),
+            };
+            log.push_str(&entry);
             checks.push(check);
-            if !output.status.success() {
-                break;
-            }
         }
         let build_trees = DeliveryBuildTrees {
             cold: self.cold,
@@ -859,15 +832,6 @@ async fn resolve_commit(workdir: &Path, rev: &str) -> Result<String, String> {
     )
     .await
     .map(|oid| oid.trim().to_string())
-}
-
-/// How a [`DeliveryCheck`] names `command`: a `sh -c` step by its script,
-/// anything else by its program and arguments.
-fn check_command(command: &[String]) -> String {
-    match command {
-        [shell, flag, script] if shell == "sh" && flag == "-c" => script.clone(),
-        _ => command.join(" "),
-    }
 }
 
 /// The last [`CHECK_TAIL_LINES`] lines `output` holds, stdout then stderr.
@@ -1088,16 +1052,20 @@ impl DeliveryBackend for GitDeliveryBackend {
                 None
             }
         };
-        let summary = match checks.iter().find(|check| check.exit_code != Some(0)) {
+        let not_passed = checks
+            .iter()
+            .position(|check| check.exit_code != Some(0))
+            .map(|index| (&checks[index], &self.regression[index]));
+        let summary = match not_passed {
             None if self.cold => format!(
                 "post-merge regression passed for {plan_id}, from no build trees (a cold check)"
             ),
             None => format!("post-merge regression passed for {plan_id}"),
-            Some(stopped) if stopped.stopped_by.is_some() => format!(
+            Some((stopped, _)) if stopped.stopped_by.is_some() => format!(
                 "post-merge regression stopped for {plan_id}: `{}`: {}",
                 stopped.command, stopped.output_tail
             ),
-            Some(failed) => {
+            Some((failed, step)) => {
                 let lines: Vec<&str> = failed
                     .output_tail
                     .lines()
@@ -1110,8 +1078,9 @@ impl DeliveryBackend for GitDeliveryBackend {
                     ""
                 };
                 format!(
-                    "post-merge regression failed for {plan_id}{cold}: `{}`: {tail}",
-                    failed.command
+                    "post-merge regression failed for {plan_id}{cold}: `{}`: {}",
+                    failed.command,
+                    with_fail_msg(step, tail)
                 )
             }
         };
@@ -1711,6 +1680,7 @@ pub const DELIVERY_CHECKPOINT_KEY: &str = DELIVERY_EXTENSION_KEY;
 
 #[cfg(test)]
 mod tests {
+    use super::super::plan_verify::shell_steps;
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -2605,11 +2575,8 @@ mod tests {
             "pwd -P > '{}' && test -f plan.txt && test -f main.txt",
             ran_in.display()
         );
-        let backend = GitDeliveryBackend::new(path.to_path_buf()).with_regression_command(vec![
-            "sh".into(),
-            "-c".into(),
-            script,
-        ]);
+        let backend = GitDeliveryBackend::new(path.to_path_buf())
+            .with_regression_steps(shell_steps([script]));
         let service = CliCompletionDeliveryService::new(Arc::new(backend));
 
         let request = CompletionDeliveryRequest {
@@ -2658,7 +2625,7 @@ mod tests {
         .map(|(name, value)| (name.to_string(), value))
         .to_vec();
         let backend = GitDeliveryBackend::new(path.to_path_buf())
-            .with_regression_steps(vec![format!("env > '{}'", env_file.display())])
+            .with_regression_steps(shell_steps([format!("env > '{}'", env_file.display())]))
             .with_env_passthrough(vec!["REGRESSION_PROBE".to_string()])
             .with_parent_env(parent_env);
         let service = CliCompletionDeliveryService::new(Arc::new(backend));
@@ -2704,10 +2671,7 @@ mod tests {
             "cargo-default",
         );
         let backend = GitDeliveryBackend::new(path.to_path_buf())
-            .with_regression_steps(vec![
-                "true cargo test -p plan-a".to_string(),
-                "exit 4".to_string(),
-            ])
+            .with_regression_steps(shell_steps(["true cargo test -p plan-a", "exit 4"]))
             .with_check_events(events);
         let commit = git(path, &["rev-parse", "roko/plan-a"]);
 
@@ -2791,7 +2755,10 @@ mod tests {
         let pids = scratch.path().join("pids");
         let stop = PlanRunInterruptHandle::default();
         let backend = GitDeliveryBackend::new(path.clone())
-            .with_regression_steps(vec![sleeping_step(&pids), "touch never".to_string()])
+            .with_regression_steps(shell_steps([
+                sleeping_step(&pids),
+                "touch never".to_string(),
+            ]))
             .with_stop(stop.clone());
         let commit = git(&path, &["rev-parse", "roko/plan-a"]);
         let request = git_request("d-git-cancel", &path);
@@ -2857,7 +2824,7 @@ mod tests {
         let dumps = tempfile::tempdir().expect("tempdir");
         let out = dumps.path().join("regression.env");
         let backend = GitDeliveryBackend::new(path.to_path_buf())
-            .with_regression_steps(vec![dump_env_command(&out)])
+            .with_regression_steps(shell_steps([dump_env_command(&out)]))
             .with_env_passthrough(vec![PASSED.to_string()]);
         let commit = git(path, &["rev-parse", "roko/plan-a"]);
 
@@ -2878,10 +2845,7 @@ mod tests {
         let repo = diverged_repo();
         let path = repo.path();
         git(path, &["checkout", "--quiet", "-b", "work"]);
-        let steps = vec![
-            "echo first check".to_string(),
-            "echo second check".to_string(),
-        ];
+        let steps = shell_steps(["echo first check", "echo second check"]);
         let backend = GitDeliveryBackend::new(path.to_path_buf())
             .with_regression_steps(steps)
             .with_regression_source("authored");
@@ -2926,7 +2890,7 @@ mod tests {
 
         // A failing check records its exit code and the end of its output.
         let backend = GitDeliveryBackend::new(path.to_path_buf())
-            .with_regression_steps(vec!["echo broke >&2; exit 3".to_string()]);
+            .with_regression_steps(shell_steps(["echo broke >&2; exit 3"]));
         let commit = git(path, &["rev-parse", "roko/plan-a"]);
         let outcome = backend
             .run_regression(&git_request("d-git-checks-fail", path), &commit)
@@ -2943,6 +2907,58 @@ mod tests {
             "{}",
             outcome.summary
         );
+    }
+
+    /// bug-f72838: a regression step that runs past its `timeout_ms` is
+    /// killed, fails the check saying so after its `fail_msg`, and the steps
+    /// after it do not run. The regression used to await every step with no
+    /// bound, so a hung `[meta] verify` step held the delivery and the run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_regression_step_past_its_timeout_fails_the_delivery() {
+        use crate::check_process_probe::{sleeping_step, wait_for_exit, wait_for_pids};
+
+        let repo = diverged_repo();
+        let path = repo.path();
+        git(path, &["checkout", "--quiet", "-b", "work"]);
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let pids = scratch.path().join("pids");
+        // Long enough for the step to write its PIDs on a loaded machine.
+        let hung = VerifyStep {
+            timeout_ms: 3_000,
+            fail_msg: Some("the check hung".to_string()),
+            ..shell_steps([sleeping_step(&pids)]).remove(0)
+        };
+        let backend = GitDeliveryBackend::new(path.to_path_buf())
+            .with_regression_steps(vec![hung, shell_steps(["touch never"]).remove(0)]);
+        let commit = git(path, &["rev-parse", "roko/plan-a"]);
+        let request = git_request("d-git-timeout", path);
+
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            backend.run_regression(&request, &commit),
+        )
+        .await
+        .expect("a step past its timeout ends the check");
+
+        assert!(!outcome.passed, "{}", outcome.summary);
+        assert_eq!(outcome.stopped_by, None, "a timeout is no stop request");
+        let [timed_out] = outcome.checks.as_slice() else {
+            panic!("the step after the hung one ran: {:?}", outcome.checks);
+        };
+        assert_eq!(timed_out.exit_code, None);
+        assert_eq!(timed_out.output_tail, "timed out after 3s");
+        assert!(
+            outcome
+                .summary
+                .ends_with("`: the check hung: timed out after 3s"),
+            "{}",
+            outcome.summary
+        );
+        for pid in wait_for_pids(&pids).await {
+            wait_for_exit(pid).await;
+        }
+        assert!(!regression_checkout_path(path).join("never").exists());
     }
 
     /// bug-8cf581: consecutive deliveries run their regression in one
@@ -2964,7 +2980,7 @@ mod tests {
             log = log.display()
         );
         let backend = GitDeliveryBackend::new(path.to_path_buf())
-            .with_regression_steps(vec![script])
+            .with_regression_steps(shell_steps([script]))
             .with_regression_target_dir(record.path().join("target"));
         let request = git_request("d-git-stable", path);
         let commits = [
@@ -3077,7 +3093,7 @@ mod tests {
         );
         let shared = record.path().join("shared-target");
         let backend = GitDeliveryBackend::new(path.to_path_buf())
-            .with_regression_command(vec!["sh".into(), "-c".into(), script])
+            .with_regression_steps(shell_steps([script]))
             .with_regression_target_dir(shared.clone());
         let merge = git(path, &["rev-parse", "roko/plan-a"]);
         let request = git_request("d-git-warm", path);
@@ -3144,7 +3160,7 @@ mod tests {
             ),
         ];
         let backend = GitDeliveryBackend::new(path.to_path_buf())
-            .with_regression_steps(vec![format!("env > '{}'", env_file.display())])
+            .with_regression_steps(shell_steps([format!("env > '{}'", env_file.display())]))
             .with_parent_env(parent_env);
         let merge = git(path, &["rev-parse", "roko/plan-a"]);
 
@@ -3209,9 +3225,10 @@ mod tests {
         let path = repo.path();
         let root = with_build_tree(path);
         // The check needs the person's build, and builds on it.
-        let backend = GitDeliveryBackend::new(path.to_path_buf()).with_regression_steps(vec![
-            "test -f build/built && echo again >> build/built".to_string(),
-        ]);
+        let backend =
+            GitDeliveryBackend::new(path.to_path_buf()).with_regression_steps(shell_steps([
+                "test -f build/built && echo again >> build/built",
+            ]));
         let request = git_request("d-git-warm-trees", path);
         let merge = git(path, &["rev-parse", "roko/plan-a"]);
 
@@ -3262,19 +3279,18 @@ mod tests {
         let merge = git(path, &["rev-parse", "roko/plan-a"]);
         // An earlier delivery built in the checkout and in the target dir.
         let earlier = GitDeliveryBackend::new(path.to_path_buf())
-            .with_regression_steps(vec![
-                "mkdir -p build \"$CARGO_TARGET_DIR\" && touch build/left \"$CARGO_TARGET_DIR/left\""
-                    .to_string(),
-            ])
+            .with_regression_steps(shell_steps([
+                "mkdir -p build \"$CARGO_TARGET_DIR\" && touch build/left \"$CARGO_TARGET_DIR/left\"",
+            ]))
             .with_regression_target_dir(target.clone());
         let outcome = earlier.run_regression(&request, &merge).await;
         assert!(outcome.passed, "{}", outcome.summary);
         assert!(target.join("left").exists());
 
         let cold = GitDeliveryBackend::new(path.to_path_buf())
-            .with_regression_steps(vec![
-                "test ! -e build && test ! -e \"$CARGO_TARGET_DIR/left\"".to_string(),
-            ])
+            .with_regression_steps(shell_steps([
+                "test ! -e build && test ! -e \"$CARGO_TARGET_DIR/left\"",
+            ]))
             .with_regression_target_dir(target)
             .with_cold_check(true);
         let outcome = cold.run_regression(&request, &merge).await;
@@ -3308,7 +3324,7 @@ mod tests {
             let path = repo.path();
             git(path, &["checkout", "--quiet", "-b", "work"]);
             let backend = GitDeliveryBackend::new(path.to_path_buf())
-                .with_regression_steps(vec![step.to_string()])
+                .with_regression_steps(shell_steps([step]))
                 .with_regression_target_dir(record.path().join(format!("target-{cold}")))
                 .with_cold_check(cold);
             let service = CliCompletionDeliveryService::new(Arc::new(backend));

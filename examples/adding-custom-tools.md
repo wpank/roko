@@ -6,10 +6,9 @@ This is the right path when you want to add new agent tools without changing Rok
 
 Examples in this repo:
 
-- `crates/roko-mcp-scripts`
-- `crates/roko-mcp-github`
-- `crates/roko-mcp-slack`
-- `crates/roko-mcp-stdio`
+- `crates/roko-mcp-github`: a stateless server, `main` and `handle_request` in `src/main.rs`
+- `crates/roko-mcp-code`: a server that loads the workspace's code index at start and answers from it (`run` and `handle_request` in `src/lib.rs`)
+- `crates/roko-mcp-stdio`: the shared stdio JSON-RPC transport both of them use (`serve_stdio`)
 
 ## Critical rules
 
@@ -99,7 +98,7 @@ fn handle_request(request: JsonRpcRequest) -> Result<Value, JsonRpcError> {
 }
 ```
 
-If you want a fuller example, use `crates/roko-mcp-scripts/src/main.rs` as the template.
+If you want a fuller example, use `crates/roko-mcp-github/src/main.rs` as the template: its `main` and `handle_request` have this shape.
 
 ## Step 2: Advertise tools with `tools/list`
 

@@ -2,7 +2,7 @@
 id = "gap-02ec9c"
 kind = "gap"
 title = "CI's Layer Check builds all of roko-cli (11-21 minutes, a 712 MB cache per ref) to run the layer checker through the deprecated roko layer-check, whose deprecation points at roko doctor, which never runs it; the checker's source sits in scripts/ and roko-cli compiles it twice"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "release"
@@ -11,7 +11,7 @@ subsystem = ["ci", "roko-layer-check"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
-last_verified_rev = "f042f6fac"
+last_verified_rev = "ffd3a77d7"
 source = "refactor round 2026-12-09, worker NB1 (repo audit REPO-02, REPO-03)"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/repo.md#REPO-02"
 anchors = [".github/workflows/ci.yml", "crates/roko-layer-check/src/lib.rs::run_layer_check", "crates/roko-cli/src/lib.rs", "crates/roko-cli/Cargo.toml"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["find-8cc7ac", "bug-623001"],
 
 [[verify]]
 command = "J=\"$(awk '/^  layer-check:/{f=1;next} /^  [a-z][a-z-]*:$/{f=0} f' .github/workflows/ci.yml)\" && printf '%s\\n' \"$J\" | grep -q 'name: Layer Check' && printf '%s\\n' \"$J\" | grep -q 'run: cargo run -p roko-layer-check' && ! printf '%s\\n' \"$J\" | grep -q -- '-p roko-cli' && test ! -e scripts/layer_check.rs && ! grep -q 'layer_check' crates/roko-cli/Cargo.toml && grep -rqw 'fn scans_skip_the_checkers_own_sources' crates/roko-layer-check/src && cargo test -p roko-layer-check scans_skip_the_checkers_own_sources && cargo run -p roko-layer-check"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:19:23Z"
+commit = "ffd3a77d7"
+forced = false
+evidence = "ffd3a77d7: the layer checker is crates/roko-layer-check (moved from scripts/layer_check.rs, which roko-cli compiled twice); CI job Layer Check runs cargo run -p roko-layer-check with no roko-cli build and no rust-cache (it built roko-cli for 11-21 minutes and kept a 712 MB cache per ref); roko-cli re-exports the crate so the deprecated roko layer-check prints the same report. The checker skips its own crate in its crate-wide scans (new test scans_skip_the_checkers_own_sources, red then green). cargo run -p roko-layer-check exits 0 (30/37 labeled), cargo test -p roko-layer-check 11 passed, clippy -D warnings clean for roko-cli and roko-layer-check, nightly fmt clean; the verify static part fails at f042f6fac and passes at ffd3a77d7. Folding the canaries into Test + Clippy and one shared rust-cache key were not done: cargo tree shows 34 packages with different features for -p roko-cli and --workspace, so they are different builds."
 +++
 
 ## Problem

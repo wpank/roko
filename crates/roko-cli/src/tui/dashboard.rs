@@ -4,12 +4,10 @@
 //! best-effort learning snapshot on top so the health and trends pages
 //! can render real stats when the memory JSONL files are present.
 
-use std::collections::{BTreeMap, HashMap, HashSet, hash_map::DefaultHasher};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write as _};
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
@@ -37,7 +35,6 @@ use roko_runtime::{
 };
 
 use super::cursors::{EpisodeCursor, EventLogCursor, SignalCursor};
-use super::dashboard_gen::DurableDashboardGenerationCounter;
 use super::display_utils::truncate as truncate_str;
 use super::pages::{PageId, PageScaffold, efficiency, operations};
 use super::state::{PlanPhase, TaskStatus};
@@ -118,32 +115,6 @@ impl FileStamp {
         })
     }
 }
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-struct DashboardDataStamps {
-    executor_state: RunnerProjectionStamp,
-    efficiency: FileStamp,
-    experiments: FileStamp,
-    gate_thresholds: FileStamp,
-    signals: FileStamp,
-    episodes: FileStamp,
-    cfactor: FileStamp,
-    cascade_router: FileStamp,
-    task_outputs: u64,
-    event_log: FileStamp,
-}
-
-impl DashboardDataStamps {
-    fn fingerprint(self) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        self.hash(&mut hasher);
-        hasher.finish()
-    }
-}
-
-static DASHBOARD_GENERATION_COUNTERS: OnceLock<
-    Mutex<HashMap<PathBuf, Arc<DurableDashboardGenerationCounter>>>,
-> = OnceLock::new();
 
 /// In-memory scaffold of all placeholder dashboard pages.
 #[derive(Debug, Clone)]
@@ -352,7 +323,8 @@ pub struct EventLogEntry {
 pub struct DashboardData {
     /// Workspace root used for refreshes.
     root: PathBuf,
-    /// Monotonic token advanced when tracked dashboard source files change.
+    /// Bumped by each `tick` that finds a tracked source changed. It lives
+    /// in memory only: a view that reads the workspace writes nothing to it.
     pub generation: u64,
     /// Effective spend configuration used by HTTP/runner/TUI projections.
     pub budget: roko_core::config::BudgetConfig,
@@ -515,9 +487,6 @@ impl DashboardData {
             .as_ref()
             .map(|projection| projection.generation.clone());
         let state_stamp = runner_projection_stamp(&root);
-        let signals_stamp = file_stamp(&signals_path);
-        let episodes_stamp = file_stamp(&episodes_path);
-        let event_log_stamp = file_stamp(&events_path);
 
         let mut signal_cursor = SignalCursor::new(&signals_path);
         let _ = signal_cursor.tick();
@@ -610,21 +579,6 @@ impl DashboardData {
             backfill_agent_output_tail(current_plan_execution, &mut task_output_cursors);
 
         let (git_diff, git_diff_is_staged) = load_dashboard_git_diff(&root);
-        let generation = next_dashboard_data_generation(
-            &root,
-            DashboardDataStamps {
-                executor_state: state_stamp,
-                efficiency: efficiency_stamp,
-                experiments: experiments_stamp,
-                gate_thresholds: gate_thresholds_stamp,
-                signals: signals_stamp,
-                episodes: episodes_stamp,
-                cfactor: cfactor_stamp,
-                cascade_router: cascade_router_stamp,
-                task_outputs: task_output_cursors.revision(),
-                event_log: event_log_stamp,
-            },
-        );
 
         let knowledge_entries = load_knowledge_browse_entries(&root);
 
@@ -638,7 +592,7 @@ impl DashboardData {
 
         Self {
             root,
-            generation,
+            generation: 0,
             budget,
             gates,
             executor_state: state,
@@ -2949,21 +2903,6 @@ fn runner_projection_stamp(root: &Path) -> RunnerProjectionStamp {
     }
 }
 
-fn next_dashboard_data_generation(root: &Path, stamps: DashboardDataStamps) -> u64 {
-    let counters = DASHBOARD_GENERATION_COUNTERS.get_or_init(|| Mutex::new(HashMap::new()));
-    let counter = {
-        let mut counters = counters
-            .lock()
-            .expect("dashboard generation counter registry lock poisoned");
-        counters
-            .entry(root.to_path_buf())
-            .or_insert_with(|| Arc::new(DurableDashboardGenerationCounter::load(root)))
-            .clone()
-    };
-
-    counter.next(root, stamps.fingerprint())
-}
-
 pub(crate) fn signal_gate_result_from_value(value: &Value) -> Option<GateResultSummary> {
     if !value
         .get("kind")
@@ -4859,6 +4798,56 @@ files = ["src/dashboard.rs"]
         fs::remove_file(&path).expect("remove task output");
         assert!(cursors.reconcile().expect("reconcile stale file"));
         assert!(cursors.tail_for("task-1").is_none());
+    }
+
+    /// Every file under `dir`, with its size, in path order.
+    fn files_under(dir: &Path) -> Vec<(PathBuf, u64)> {
+        let mut files = Vec::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(next) = pending.pop() {
+            for entry in fs::read_dir(&next).expect("read dir").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    let len = entry.metadata().map_or(0, |meta| meta.len());
+                    files.push((path, len));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// Loading and ticking dashboard data only reads the workspace: `roko
+    /// show`, `roko dashboard --text` and the TUI are views (bug-af1ec3: a
+    /// durable generation counter used to write a file under `.roko/state`).
+    #[test]
+    fn loading_dashboard_data_writes_nothing_under_roko() {
+        let tmpdir = tempdir().expect("tempdir");
+        let root = tmpdir.path();
+        let learn_dir = root.join(".roko").join("learn");
+        write_jsonl(
+            &learn_dir.join(EFFICIENCY_FILE),
+            &[r#"{"cost_usd":0.5,"input_tokens":10,"output_tokens":5}"#.to_string()],
+        );
+        fs::create_dir_all(root.join(".roko").join("state")).expect("state dir");
+        let before = files_under(&root.join(".roko"));
+
+        let mut data = DashboardData::load_best_effort(root);
+        append_raw(
+            &learn_dir.join(EFFICIENCY_FILE),
+            "{\"cost_usd\":0.25,\"input_tokens\":1,\"output_tokens\":1}\n",
+        );
+        data.tick().expect("tick");
+
+        let mut expected = before;
+        for (path, len) in &mut expected {
+            if path.ends_with(EFFICIENCY_FILE) {
+                *len = fs::metadata(&*path).expect("efficiency file").len();
+            }
+        }
+        assert_eq!(files_under(&root.join(".roko")), expected);
     }
 
     #[test]

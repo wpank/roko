@@ -13,7 +13,6 @@ pub mod atmosphere;
 pub mod config_meta;
 mod cursors;
 pub mod dashboard;
-pub mod dashboard_gen;
 pub(crate) mod dashboard_model;
 pub(crate) mod dashboard_types;
 pub mod display_utils;
@@ -50,7 +49,6 @@ pub use app::{App, TuiExit};
 pub use approval_ipc::{ApprovalChannel, ApprovalRequest};
 pub use atmosphere::Atmosphere;
 pub use dashboard::{DashboardData, DashboardScaffold, DashboardSummary};
-pub use dashboard_gen::{DashboardGenerationState, DurableDashboardGenerationCounter};
 pub use effects_config::EffectsConfig;
 pub use event::{Event, EventHandler, FrameStats, RenderDirty, TickPolicy};
 pub use hit_test::{

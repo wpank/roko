@@ -541,7 +541,6 @@ impl App {
         if self.replay_disk_snapshots || self._state_hub.is_none() {
             self.data = DashboardData::load_best_effort(&self.workdir);
             self.scaffold = DashboardScaffold::new_in(&self.workdir);
-            self.last_data_gen = self.data.generation;
             self.tui_state.update_from_snapshot(&self.data);
             if let Some(state_hub) = &self._state_hub {
                 let _ = state_hub.bootstrap_from_workdir(&self.workdir);
@@ -587,7 +586,6 @@ impl App {
             return;
         }
 
-        self.last_data_gen = self.data.generation;
         self.tui_state.update_from_snapshot(&self.data);
         self.refresh_verdicts_from_aggregator();
         self.last_refresh = Instant::now();

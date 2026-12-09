@@ -104,8 +104,6 @@ pub struct App {
     pub data: DashboardData,
     /// Static page scaffold used by the legacy renderer.
     scaffold: DashboardScaffold,
-    /// Last seen dashboard data generation used to avoid redundant scaffold rebuilds.
-    last_data_gen: u64,
     /// Incremental substrate reader for gate verdict trends.
     verdicts_aggregator: Option<VerdictsAggregator>,
 
@@ -1071,7 +1069,6 @@ impl App {
         } else {
             DashboardData::load_best_effort(&workdir)
         };
-        let last_data_gen = data.generation;
         let mut tui_state = TuiState::new();
         tui_state.update_from_snapshot(&data);
         tui_state.workdir = workdir.clone();
@@ -1092,7 +1089,6 @@ impl App {
             current_page: scaffold.active_page(),
             data,
             scaffold,
-            last_data_gen,
             verdicts_aggregator: None,
             running: true,
             exit: TuiExit::Quit,

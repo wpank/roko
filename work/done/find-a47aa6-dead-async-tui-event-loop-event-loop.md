@@ -2,7 +2,7 @@
 id = "find-a47aa6"
 kind = "finding"
 title = "Dead async TUI event loop: event_loop::run, refresh_snapshot_async and the async VerdictsAggregator twins duplicated the sync loop every caller uses"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/tui"]
 created = 2026-12-09
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "a87ffcd31"
 source = "audit cli-tui TUI-07 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD3 (tui)"
 anchors = ["crates/roko-cli/src/tui/app/event_loop.rs::App::main_loop", "crates/roko-cli/src/tui/verdicts.rs::VerdictsAggregator"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqE 'refresh_snapshot_async|open_blocking|tick_blocking|pub use event_loop::run' crates/roko-cli/src && ! grep -q 'async fn' crates/roko-cli/src/tui/app/event_loop.rs && cargo test -p roko-cli --lib tui::verdicts"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:50:13Z"
+commit = "35f1f4803"
+forced = false
+evidence = "35f1f4803 on work/refactor-tui deletes the async event loop (event_loop::run and its tui::app::run re-export), refresh_snapshot_async, the async verdict-aggregator twins and the async VerdictsAggregator::open/tick; the blocking pair takes the plain names, and main_loop takes its tick from current_tick_duration. cargo check -p roko-cli --tests is clean, and cargo test -p roko-cli --lib tui::verdicts tui::app::tests::tui_event_loop passes (11 tests)."
 +++
 
 ## Problem

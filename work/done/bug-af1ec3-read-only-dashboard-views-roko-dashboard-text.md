@@ -2,7 +2,7 @@
 id = "bug-af1ec3"
 kind = "bug"
 title = "Read-only dashboard views (roko dashboard, --text, roko show) wrote .roko/state/dashboard-gen.json for a generation number nothing read"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/tui"]
 created = 2026-12-09
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "a87ffcd31"
 source = "audit cli-tui TUI-05 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD3 (tui)"
 anchors = ["crates/roko-cli/src/tui/dashboard.rs::DashboardData::load_best_effort", "crates/roko-cli/src/tui/app/mod.rs::App"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test ! -e crates/roko-cli/src/tui/dashboard_gen.rs && ! grep -rqE 'last_data_gen|DurableDashboardGenerationCounter|dashboard-gen\\.json' crates/roko-cli/src && grep -rqw 'fn loading_dashboard_data_writes_nothing_under_roko' crates/roko-cli/src && cargo test -p roko-cli --lib loading_dashboard_data_writes_nothing_under_roko"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:50:15Z"
+commit = "a87ffcd31"
+forced = false
+evidence = "a87ffcd31 on work/refactor-tui deletes tui/dashboard_gen.rs, the process-global counter registry, next_dashboard_data_generation, DashboardDataStamps, App.last_data_gen and the re-exports, so DashboardData::load_best_effort no longer writes .roko/state/dashboard-gen.json; generation stays an in-memory counter tick bumps. loading_dashboard_data_writes_nothing_under_roko (a load and a tick leave every file under .roko as it was, but the appended efficiency row) passes with dashboard_data_tick_updates_* in cargo test -p roko-cli --lib."
 +++
 
 ## Problem

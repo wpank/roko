@@ -321,18 +321,20 @@ fn collect_plan_index_entries(workdir: &Path) -> Result<Option<Vec<PlanIndexEntr
         }
     };
 
-    let run_state_completed = load_run_state_completed(workdir)?;
     plan_dirs
         .iter()
-        .map(|plan_dir| plan_index_entry(plan_dir, &run_state_completed))
+        .map(plan_index_entry)
         .collect::<Result<Vec<_>>>()
         .map(Some)
 }
 
-fn plan_index_entry(
-    plan_dir: &PlanDir,
-    run_state_completed: &std::collections::HashMap<String, Vec<String>>,
-) -> Result<PlanIndexEntry> {
+/// One plan's row. Its done and ready counts come from the task statuses in
+/// its `tasks.toml` alone: the committed `plans/INDEX.md` must render the same
+/// on every machine, and CI checks it (`roko plan index --check`). How a run
+/// of the plan went lives in the machine-local Graph checkpoint
+/// (`.roko/state/graph/<plan>/checkpoint.json`), which `roko plan status`
+/// shows.
+fn plan_index_entry(plan_dir: &PlanDir) -> Result<PlanIndexEntry> {
     let name = plan_dir.group.as_deref().map_or_else(
         || plan_dir.id.clone(),
         |group| format!("{group}/{}", plan_dir.id),
@@ -357,16 +359,8 @@ fn plan_index_entry(
     let parsed = toml::from_str::<toml::Value>(&content)
         .context("invalid TOML")
         .with_context(|| format!("parse plan tasks input {}", tasks_path.display()))?;
-    let mut counts = count_top_level_tasks(&parsed)
+    let counts = count_top_level_tasks(&parsed)
         .with_context(|| format!("parse plan tasks input {}", tasks_path.display()))?;
-
-    // Overlay real completion data from run-state.json if available.
-    if let Some(completed_ids) = run_state_completed.get(&plan_dir.id) {
-        if !completed_ids.is_empty() {
-            counts.1 = completed_ids.len() as u32;
-            counts.2 = counts.0.saturating_sub(counts.1);
-        }
-    }
 
     Ok(PlanIndexEntry {
         name,
@@ -417,31 +411,6 @@ fn not_runnable_reason(parsed: &toml::Value, content: &str) -> Option<String> {
             (issues > 0).then(|| format!("{issues} schema issue(s); run `roko plan validate`"))
         }
     }
-}
-
-fn load_run_state_completed(
-    workdir: &Path,
-) -> Result<std::collections::HashMap<String, Vec<String>>> {
-    // tasks.toml is never updated by plan run; completion state lives in
-    // run-state.json. This is RunStateSnapshot, not executor.json.
-    let run_state_path = workdir.join(".roko/state/run-state.json");
-    let content = match std::fs::read_to_string(&run_state_path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(std::collections::HashMap::new());
-        }
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("read run-state input {}", run_state_path.display()));
-        }
-    };
-    let value: serde_json::Value = serde_json::from_str(&content)
-        .with_context(|| format!("parse run-state input {}", run_state_path.display()))?;
-    let completed = value
-        .get("completed_tasks")
-        .context("run-state input is missing completed_tasks")?;
-    serde_json::from_value(completed.clone())
-        .with_context(|| format!("parse completed_tasks in {}", run_state_path.display()))
 }
 
 /// Count a plan's tasks, done tasks and ready tasks. Tasks written as
@@ -998,23 +967,38 @@ mod tests {
         assert!(error.to_string().contains("parse plan tasks input"));
     }
 
+    /// RUN-10: the index counts done tasks from the plans' `tasks.toml`
+    /// alone, so it renders the same on every machine and CI can check the
+    /// committed `plans/INDEX.md`. Neither an older binary's
+    /// `.roko/state/run-state.json` nor a Graph run's checkpoint, both local
+    /// to the machine that ran the plan, changes it.
     #[test]
-    fn plans_index_render_fails_closed_on_malformed_run_state() {
+    fn plans_index_counts_done_tasks_from_tasks_toml_alone() {
         let tmp = tempfile::tempdir().unwrap();
-        let plan = plans_dir(tmp.path()).join("valid-plan");
+        let plan = plans_dir(tmp.path()).join("ran-plan");
         std::fs::create_dir_all(&plan).unwrap();
         std::fs::write(
             plan.join("tasks.toml"),
-            "[meta]\nstatus = \"ready\"\n\n[[task]]\nid = \"T1\"\n",
+            runnable_tasks("plan = \"ran-plan\"", &["ready", "ready"]),
         )
         .unwrap();
+        let clean = render_plans_index(tmp.path()).unwrap();
+        assert!(clean.contains("| `ran-plan` | 2 | 0 | 2 |"), "{clean}");
+
         let state = tmp.path().join(".roko/state");
-        std::fs::create_dir_all(&state).unwrap();
-        std::fs::write(state.join("run-state.json"), b"{not-json").unwrap();
+        std::fs::create_dir_all(state.join("graph/ran-plan")).unwrap();
+        std::fs::write(
+            state.join("run-state.json"),
+            r#"{"completed_tasks":{"ran-plan":["T1","T2"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            state.join("graph/ran-plan/checkpoint.json"),
+            r#"{"plan_id":"ran-plan"}"#,
+        )
+        .unwrap();
 
-        let error = render_plans_index(tmp.path()).unwrap_err();
-
-        assert!(error.to_string().contains("parse run-state input"));
+        assert_eq!(render_plans_index(tmp.path()).unwrap(), clean);
     }
 
     #[test]

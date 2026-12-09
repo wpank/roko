@@ -1330,8 +1330,11 @@ fn build_streaming_command(session: &ChatAgentSession, program: &Path) -> TokioC
     }
     // Marked as an agent's process (gap-31e8a7).
     roko_core::child_env::mark_agent_process(cmd.as_std_mut(), CHAT_AGENT_ID);
-    cmd.env("CARGO_INCREMENTAL", "0");
-    cmd.env("CARGO_BUILD_JOBS", "2");
+    roko_core::child_env::apply_cargo_child_policy(
+        cmd.as_std_mut(),
+        &roko_core::child_env::gate_limits(),
+        roko_core::child_env::CargoChild::Agent,
+    );
     cmd.env_remove("CLAUDECODE");
     tracing::debug!(
         isolation = ?isolation.tags(),

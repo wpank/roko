@@ -516,9 +516,13 @@ impl AcpStdioClient {
         }
         args.push("acp".into());
 
-        let mut env = HashMap::new();
-        env.insert("CARGO_INCREMENTAL".into(), "0".into());
-        env.insert("CARGO_BUILD_JOBS".into(), "2".into());
+        let env: HashMap<String, String> = roko_core::child_env::cargo_child_env(
+            &roko_core::child_env::gate_limits(),
+            roko_core::child_env::CargoChild::Agent,
+        )
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value))
+        .collect();
 
         Self::new(AcpStdioConfig {
             command: binary,

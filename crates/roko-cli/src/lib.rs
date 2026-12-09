@@ -116,7 +116,6 @@ pub mod state_hub {
     pub use roko_runtime::state_hub::*;
 }
 
-pub mod agent_config;
 pub mod agent_episode;
 pub mod agent_exec;
 pub mod agent_spawn;

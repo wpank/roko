@@ -2,7 +2,7 @@
 id = "find-4cc978"
 kind = "finding"
 title = "runner/agent_stream.rs, Runner-v2's CLI subprocess spawn path, was dead (its only callers were two Dispatcher wrappers nothing called), and the safety sign that shared its prefix never matched a live agent"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/dispatch"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "3d2f215ea"
 source = "audit cli-runner RUN-11 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC2 (runner)"
 anchors = ["crates/roko-cli/src/dispatch/mod.rs::Dispatcher", "crates/roko-agent/src/provider/gemini_cli.rs::SYSTEM_SETTINGS_FILE_PREFIX"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test ! -e crates/roko-cli/src/runner/agent_stream.rs && ! grep -rqE 'agent_stream::|from_legacy_runner_program|PROVIDER_CONFIG_DIR_PREFIX' crates/ && grep -q 'SYSTEM_SETTINGS_FILE_PREFIX' crates/roko-cli/src/commands/safety.rs && cargo test -p roko-cli --lib commands::safety::tests::release_refuses_in_an_agent_environment"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T22:01:11Z"
+commit = "3d2f215ea"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "3d2f215ea on work/refactor-runner. runner/agent_stream.rs, Dispatcher::spawn_streaming_cli_agent(_controlled) and CliProviderConfig::from_legacy_runner_program are deleted; roko-agent's GeminiCliAdapter names its settings file prefix (SYSTEM_SETTINGS_FILE_PREFIX) and roko safety release recognises a variable naming such a file instead of the roko-cli-provider-* directories only the dead path made. roko-cli lib commands::safety (6, release_refuses_in_an_agent_environment among them), dispatch_v2::, dispatch:: and chat_session:: (787) pass; roko-agent lib provider::gemini_cli (9) passes; clippy -p roko-cli -p roko-agent clean. The test-only CLI invocation builder is find-30598f."
 +++
 
 ## Problem

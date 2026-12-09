@@ -2,14 +2,16 @@
 id = "gap-d4c763"
 kind = "gap"
 title = "examples/adding-custom-tools.md lists roko-mcp-scripts and roko-mcp-slack as example crates; neither exists"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["docs/examples"]
 created = 2026-10-16
-updated = 2026-10-16
+updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "a50a9fec6"
 source = "found while closing gap-2eea20, 2026-10-16"
 discovered_from = "gap-2eea20"
 anchors = ["examples/adding-custom-tools.md"]
@@ -18,6 +20,17 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -q 'roko-mcp-scripts\\|roko-mcp-slack' examples/adding-custom-tools.md"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:13:56Z"
+commit = "a50a9fec6"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+size = "S"
+forced = false
+evidence = "a50a9fec6 on work/refactor-contrib. examples/adding-custom-tools.md names crates that exist: roko-mcp-github (its src/main.rs is the template, serve_stdio with handle_request), roko-mcp-code and roko-mcp-stdio, instead of roko-mcp-scripts and roko-mcp-slack, which were deleted on 2026-09-21 (244f564e1). The verify passes; the link checker passes on the file."
 +++
 
 ## Problem

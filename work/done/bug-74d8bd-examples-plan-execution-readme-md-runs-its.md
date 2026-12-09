@@ -2,7 +2,7 @@
 id = "bug-74d8bd"
 kind = "bug"
 title = "examples/plan-execution/README.md runs its plan with --engine runner-v2, which exits with an error, and says state lives in .roko/state/state-snapshot.json"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs/examples"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
+last_verified_rev = "a50a9fec6"
 source = "audit:tmp/refactor-2026-12-09/audit/repo.md#REPO-17"
 discovered_from = "audit:refactor-2026-12-09 repo (REPO-17)"
 anchors = ["examples/plan-execution/README.md"]
@@ -19,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["gap-d4c763"], supersedes = [
 
 [[verify]]
 command = "! grep -nE 'runner-v2|state-snapshot[.]json' examples/plan-execution/README.md"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:13:56Z"
+commit = "a50a9fec6"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+size = "S"
+forced = false
+evidence = "a50a9fec6 on work/refactor-contrib. examples/plan-execution/README.md runs its plan with roko run plans/my-first-plan and resumes with plan run --resume-plan; its execution list follows a Graph run (checks in order, retries and the ladder climb, delivery to roko/work/<plan>, the checkpoint under .roko/state/graph/<plan>/); troubleshooting uses roko doctor, roko diagnose and --fresh; its curl calls send the serve launch token; the invented validate transcript and error string are gone; the resume demo path is plans/demos/_cli/demo-resume-recovery. The verify passes; the link checker passes on the example and on plan-workflow's README."
 +++
 
 ## Problem

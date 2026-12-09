@@ -18,7 +18,6 @@ pub mod roles;
 pub mod router;
 pub mod scorer;
 pub mod tool;
-pub mod trace_sink;
 
 pub use memory::MemorySubstrate;
 pub use noop::{NoOpComposer, NoOpGate, NoOpPolicy, NoOpRouter, NoOpScorer};
@@ -32,4 +31,3 @@ pub use tool::{
     DynamicToolRegistry, MockToolDispatcher, ROKO_BUILTIN_TOOLS, SandboxConfig,
     SandboxValidationError, StaticToolRegistry, TOOL_COUNT,
 };
-pub use trace_sink::InMemoryTraceSink;

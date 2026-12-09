@@ -18,7 +18,6 @@ roko-core = { path = "../roko-core" }
 | `NoOpScorer`, `NoOpGate`, `NoOpRouter`, `NoOpComposer`, `NoOpPolicy` | Identity defaults for the six traits |
 | `SumScorer`, `MulScorer`, `ConstScorer` | Compose other scorers linearly or multiplicatively |
 | `FirstRouter`, `HighestScoreRouter`, `RoundRobinRouter` | Simple `Router` impls |
-| `InMemoryTraceSink` | Swallowable trace buffer for tests |
 | `StaticToolRegistry`, `ROKO_BUILTIN_TOOLS` | Read-only tool registry |
 
 ## Example

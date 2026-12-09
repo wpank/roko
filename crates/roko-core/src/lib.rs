@@ -239,8 +239,6 @@ pub mod temperament;
 pub mod todo_dag;
 pub mod tool;
 pub mod traits;
-/// Bounded in-memory transcript store with lossless control events.
-pub mod transcript_store;
 /// Trigger protocol types — TriggerProtocol, TriggerBinding, TriggerEvent, TriggerHandle,
 /// TriggerState, TriggerSource, and related configuration types.
 pub mod trigger;
@@ -460,10 +458,6 @@ pub use tool::{
 };
 pub use traits::{
     Bus, ColdStore, Compose, Connect, Observe, React, Route, Store, Substrate, Trigger, Verify,
-};
-pub use transcript_store::{
-    ChannelDropReport, PriorityEventChannel, ReplayMismatch, StoreError, StoreStats,
-    TranscriptFilter, TranscriptPage, TranscriptReplayContract, TranscriptStore,
 };
 pub use trigger::{
     Author, BusTrigger, ChainEventTrigger, ConcurrencyPolicy, CronTrigger, Expr, FileWatchEvent,

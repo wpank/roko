@@ -23,9 +23,7 @@
 //! No live LLM runs: the plan runs use a scripted fake Claude CLI and a fake
 //! OpenAI-compatible server (`common::fake_openai`).
 //!
-//! `roko_core::transcript_store::TranscriptStore` has no production writer,
-//! so no canary covers it. A writer that neither plan run reaches needs a
-//! test of its own here.
+//! A writer that neither plan run reaches needs a test of its own here.
 
 mod common;
 

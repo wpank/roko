@@ -1,17 +1,28 @@
 //! `roko-runtime` -- shared async runtime primitives for Roko.
 //!
-//! This crate extracts the foundational runtime concerns that Mori (and other Roko
-//! applications) depend on:
+//! - **[`process`]**: process lifecycle management (spawn, track, kill, reap)
+//!   behind `ProcessSupervisor`.
+//! - **[`event_bus`]** and **[`pulse_bus`]**: typed, bounded broadcast
+//!   channels with replay.
+//! - **[`cancel`]**: cooperative cancellation tokens and shutdown
+//!   coordination.
+//! - **[`state_hub`]**: the push dashboard state (`DashboardEvent` in, a
+//!   `watch` snapshot out) the TUI, SSE and WebSocket read, and
+//!   [`state_snapshot`], the checksummed orchestration state snapshot.
+//! - **[`run_registry`]**: each plan's runs under `.roko/runs/` and the
+//!   new, resume or rerun decision.
+//! - **[`run_report`]**: the report of a one-task `roko run`.
+//! - **[`jsonl_logger`]**: serve's runtime-event log
+//!   (`.roko/runtime-events.jsonl`); [`http_event_sink`] forwards events.
+//! - **[`lens_executor`]** and the built-in lenses: the telemetry projections
+//!   a graph's lenses compute, with [`telemetry_projection_aggregator`].
+//! - **[`connector_runtime`]**: supervised HTTP JSON connectors.
 //!
-//! - **[`event_bus`]**: A typed, bounded broadcast channel with replay support.
-//!   Generalises the ad-hoc `mpsc` channels scattered through `apps/mori`.
-//!
-//! - **[`process`]**: Process lifecycle management — spawn, track, kill, reap.
-//!   Extracts the core supervision patterns from `agent/connection.rs`.
-//!
-//! - **[`cancel`]**: Cooperative cancellation tokens and shutdown coordination.
-//!
-//! - **[`metrics`]**: Append-only structured metric recording (JSONL).
+//! Parked behind cargo features (decision 9201, decision 12): the cognitive
+//! clock (`cognitive-clock`: `heartbeat`, `heartbeat_attention`,
+//! `heartbeat_probes`, `theta_consumer`, `delta_consumer`) and the channel
+//! layer (`channels`: `platforms`, `adapters`, `channel_binding` and the
+//! `reactive_agent` supervisor it runs on).
 //!
 //! # Design principles
 //!
@@ -33,8 +44,6 @@ pub mod connector_runtime;
 #[cfg(feature = "cognitive-clock")]
 pub mod delta_consumer;
 pub mod demurrage_consumer;
-/// Cognitive energy model -- metabolic costs for cognitive operations.
-pub mod energy;
 pub mod event_bus;
 #[cfg(feature = "cognitive-clock")]
 pub mod heartbeat;
@@ -47,25 +56,24 @@ pub mod http_event_sink;
 pub mod jsonl_logger;
 pub mod lens_executor;
 pub mod lifecycle;
-pub mod metrics;
 #[cfg(feature = "channels")]
 pub mod platforms;
 pub mod process;
 pub mod projection;
 pub mod pulse_bus;
 /// Reactive agent lifecycle supervisor -- trigger-based wake/sleep loop.
+/// Only the parked channel layer (`channel_binding`) runs on it.
+#[cfg(feature = "channels")]
 pub mod reactive_agent;
-pub mod resource;
-pub mod run_ledger;
 /// Plan-scoped run registry: tracks all runs for a plan with state.
 pub mod run_registry;
+pub mod run_report;
 pub mod runtime_event_dashboard;
 pub mod state_hub;
 pub mod state_snapshot;
 pub mod telemetry_projection_aggregator;
 #[cfg(feature = "cognitive-clock")]
 pub mod theta_consumer;
-pub mod workflow_contract;
 
 pub use builtin_lenses_derived::{
     AnomalyLens, CFactorLens, CollectiveIntelligenceLens, TrendLens, UsageLens,
@@ -102,6 +110,7 @@ pub use lifecycle::{
 };
 pub use projection::{RunSummary, RuntimeProjection};
 pub use pulse_bus::{PulseBus, PulseBusReceiver};
+#[cfg(feature = "channels")]
 pub use reactive_agent::{
     ReactiveAgentConfig, ReactiveAgentHandle, ReactiveAgentStatus, ReactiveAgentSupervisor,
     ReactiveHandler, ReactiveWakeEvent, TriggerCondition, WakeError, condition_for_any_trigger,
@@ -113,15 +122,12 @@ pub use roko_core::foundation::{
     GateVerdict, MessageRole, ModelCallRequest, ModelCallResponse, ModelCaller, PromptAssembler,
     PromptSpec, ShellGateCommand, TokenUsage,
 };
-pub use run_ledger::{
-    AgentOutcome, ArtifactOutcome, CancellationOutcome, EffectErrorKind, EventPersistenceHealth,
-    GateRunOutcome, PhaseTransitionRecord, RunLedger, TaskTerminalOutcome,
-};
 pub use run_registry::{
     ExecutionRunContext, RunIndex, RunIndexEntry, RunIntent, RunManifest, RunRegistry,
     RunRegistryError, RunScope, RunStartDecision, RunStatus, compute_plan_fingerprint,
     compute_task_graph_fingerprint, migrate_legacy_singleton,
 };
+pub use run_report::{GateOutcome, WorkflowOutcome, WorkflowRunReport};
 pub use runtime_event_dashboard::{ProjectionResult, RuntimeEventDashboardProjector};
 pub use state_hub::{
     DEFAULT_PROJECTION_HISTORY_CAPACITY, DEFAULT_PROJECTION_HISTORY_RETENTION, LensOperatorStatus,
@@ -134,10 +140,6 @@ pub use state_snapshot::{
     MAX_DURABLE_RUNNER_PROJECTION_BYTES, RunnerProjectionSource, STATE_SNAPSHOT_RELATIVE_PATH,
     STATE_SNAPSHOT_VERSION, StateSnapshot, load_durable_dashboard_projection,
     load_durable_runner_projection, validate_state_snapshot,
-};
-pub use workflow_contract::{
-    CommitOutcome, GateOutcome, Phase, WorkflowConfig, WorkflowOutcome, WorkflowResult,
-    WorkflowRunConfig, WorkflowRunReport,
 };
 // task_scheduler retired with WorkflowEngine
 pub use telemetry_projection_aggregator::{

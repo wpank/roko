@@ -1046,6 +1046,9 @@ pub(crate) async fn run_graph_plan_observed(
     // another terminal, serve and `roko doctor` (bug-230de6).
     let completed_run_id = observed_run_id.clone();
     let events = super::event_log::WorkspaceEventLog::spawn(&hub, &params.workdir, observed_run_id);
+    // An editor that runs this command over ACP reads the run's task
+    // progress on stdout (`ROKO_ACP_PROGRESS=1`).
+    let acp_progress = super::acp_progress::AcpProgress::spawn_if_requested(&hub);
 
     // Ensure a consistent interrupt handle: if the caller passed None, create
     // one now and put it back so the body and this wrapper share the same
@@ -1080,6 +1083,9 @@ pub(crate) async fn run_graph_plan_observed(
     status.finish(outcome).await;
     if let Some(events) = events {
         events.finish().await;
+    }
+    if let Some(progress) = acp_progress {
+        progress.finish().await;
     }
 
     result.map(|exit| exit.code)

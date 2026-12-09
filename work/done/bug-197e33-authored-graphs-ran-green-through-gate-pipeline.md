@@ -2,7 +2,7 @@
 id = "bug-197e33"
 kind = "bug"
 title = "Authored graphs ran green through gate-pipeline/verify and persist/store-writer cells that check and write nothing, because the registry did not mark them as stubs"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["roko-graph/cells"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "9acf31a2c"
 source = "audit engine ENG-02 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD4 (engine)"
 anchors = ["crates/roko-graph/src/engine.rs::default_registry", "crates/roko-graph/src/engine.rs::stub_refusal", "crates/roko-graph/src/cells/cognitive.rs::VerifyCell"]
@@ -19,6 +20,16 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn passthrough_verify_and_persist_cells_are_refused_by_production_starts' crates/roko-graph/src/engine.rs && cargo test -p roko-graph --lib engine::tests::graph_validation::passthrough_verify_and_persist_cells_are_refused_by_production_starts"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:28:22Z"
+commit = "9acf31a2c"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "9acf31a2c on work/refactor-engine. default_registry marks verify, gate-pipeline, persist and store-writer as stubs and VerifyCell/PersistCell return is_stub true, so a production start refuses the graph (stub_refusal names each node and cell type) and roko graph validate reports it. Red first: passthrough_verify_and_persist_cells_are_refused_by_production_starts failed before (a production start ran a passthrough cell) and passes after; default_registry_descriptors_and_cells_agree_on_stubs guards the descriptor/cell agreement; roko-graph lib 500 passed plus integration tests; clippy -p roko-graph clean."
 +++
 
 ## Problem

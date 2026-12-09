@@ -2,7 +2,7 @@
 id = "find-0c68be"
 kind = "finding"
 title = "The portal wire contracts claim to mirror roko-serve exactly, hold a dead WireInvalidPlan, and type the SSE gap payload twice (WireGapPayload unused beside a local GapPayload in sse-client.ts)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,7 +11,7 @@ subsystem = ["apps/portal"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
-last_verified_rev = "f042f6fac"
+last_verified_rev = "405adaff0"
 source = "tmp/refactor-2026-12-09/audit/portal.md PORT-05 (portal audit, refactor round 2026-12-09)"
 discovered_from = "agent:audit-portal (refactor round 2026-12-09)"
 anchors = ["apps/portal/src/api/contracts.ts::WireGapPayload", "apps/portal/src/api/sse-client.ts::SseClient"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqE \"WireInvalidPlan|interface GapPayload\" apps/portal/src && grep -q \"WireGapPayload\" apps/portal/src/api/sse-client.ts && (cd apps/portal && npx tsc --noEmit && npx vitest run src/api/sse-client.test.ts)"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:17:48Z"
+commit = "405adaff0"
+forced = false
+evidence = "405adaff0 on work/refactor-portal. WireInvalidPlan and the local GapPayload of sse-client.ts are deleted; gap frames are read as WireGapPayload, the shape of roko-serve GapPayload in routes/sse.rs; the contracts.ts header says it is the subset the portal reads and that the fold ignores unknown events. tsc clean, vitest 736 of 736, all 35 tracked plans validate."
 +++
 
 ## Problem

@@ -2,14 +2,16 @@
 id = "bug-6c6119"
 kind = "bug"
 title = "The portal's CHECKS total took the workspace rungs from GET /api/config, which needs config-edit, so a viewer saw 3/3 where the terminal said 3/9"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
 subsystem = ["roko-serve/plans"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "17d7a15d6"
 source = "refactor round 2026-12-09, audit finding PORT-08 (tmp/refactor-2026-12-09/audit/portal.md)"
 discovered_from = "agent:audit-portal (refactor round 2026-12-09)"
 anchors = ["crates/roko-serve/src/routes/plans/reads.rs::plan_tasks", "crates/roko-serve/src/plan_types.rs::PlanTasksDto", "apps/portal/src/components/plan/PlanPage.tsx"]
@@ -17,6 +19,16 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn plan_tasks_route_names_the_workspace_rungs' crates/roko-serve/src/routes/plans/tests.rs && ! grep -rq 'useGateRungs' apps/portal/src && cargo test -p roko-serve --lib -- plan_tasks_route_names_the_workspace_rungs"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T19:01:23Z"
+commit = "17d7a15d6"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "17d7a15d6 on work/refactor-serve. PlanTasksDto.workspace_rung_names (the required [[gates.rungs]] that run a command, empty when the plan opts out) is filled by the tasks route from the workspace config; PlanPage reads it for the card and the task detail; useGateRungs and its query key are deleted and apps/portal/src no longer reads /api/config for rungs. Red first: plan_tasks_route_names_the_workspace_rungs failed (field absent); after: it passes, roko-serve passes in full, roko-cli run::tests and serve_runtime 53, the portal typechecks and passes 753 of 753 tests (node 22)."
 +++
 
 ## Problem

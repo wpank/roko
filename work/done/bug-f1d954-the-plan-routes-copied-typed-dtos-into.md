@@ -2,14 +2,16 @@
 id = "bug-f1d954"
 kind = "bug"
 title = "The plan routes copied typed DTOs into json! field by field (the bug-35c1f3 pattern), so the next DTO field would be dropped from the wire"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
 subsystem = ["roko-serve/plans"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "17d7a15d6"
 source = "refactor round 2026-12-09, audit finding SERVE-04 (tmp/refactor-2026-12-09/audit/serve.md)"
 discovered_from = "agent:audit-serve (refactor round 2026-12-09)"
 anchors = ["crates/roko-serve/src/routes/plans/reads.rs::plan_tasks", "crates/roko-serve/src/routes/plans/reads.rs::get_plan", "crates/roko-serve/src/routes/plans/reads.rs::list_plans", "crates/roko-serve/src/plan_types.rs::PlanDetailDto"]
@@ -17,6 +19,16 @@ links = { depends_on = [], blocks = [], related = ["bug-35c1f3"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn plan_tasks_route_sends_the_dto_as_it_serializes' crates/roko-serve/src/routes/plans/tests.rs && ! grep -q 'v\\[\"completed_task_count\"\\]' crates/roko-serve/src/routes/plans/reads.rs && cargo test -p roko-serve --lib -- routes::plans::tests::plan_"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T19:01:23Z"
+commit = "17d7a15d6"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "17d7a15d6 on work/refactor-serve. plan_tasks returns Json(PlanTasksDto) (title stays on the wire as null); list_plans returns PlanSummaryRow (flattened summary, completed_task_count, writing) and writing_rows builds typed rows; get_plan returns PlanDetailDto with LastRunDto (flattened CheckpointRun, max_usd, started_at). plan_tasks_route_sends_the_dto_as_it_serializes passed on the old code and the new (wire shape unchanged); roko-serve passes in full (lib 1113 and every integration test, including the plan list, writing-row and plan-detail tests); clippy (CI form) clean."
 +++
 
 ## Problem

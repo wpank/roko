@@ -65,36 +65,24 @@ pub fn shared_rate_limiter() -> Arc<ProviderRateLimiter> {
     )
 }
 
-/// Classify an [`HttpPostError`] from `provider` into the appropriate
-/// [`LlmError`] variant.
-///
-/// Status codes are mapped as follows:
-/// - 429 / 529 -> `LlmError::Provider(ProviderError::RateLimit { .. })`, or
-///   `ProviderExhausted` when the body names a billing or usage-window problem
-///   or `Retry-After` spans a usage window
-/// - 500..=599 -> `LlmError::Provider(ProviderError::ServerError(status))`
-/// - 401       -> `LlmError::Provider(ProviderError::AuthFailure)`
-/// - any other 4xx -> the provider refused the request, in its own words
-///   ([`classify_http_refusal`](crate::provider::error_classify::classify_http_refusal)):
-///   `ProviderExhausted` for a 402 or a can't-pay answer (bug-390e4b),
-///   `ContextOverflow`, `Timeout` for a 408, else `RequestRefused`
-///   (bug-35b190)
-/// - Everything else (transport errors with no status) -> `LlmError::Network`
+/// The turn error an [`HttpPostError`] from `provider` becomes: an error
+/// answer is classified by its status and words
+/// ([`classify_http_failure`](crate::provider::error_classify::classify_http_failure):
+/// rate limit, billing or usage-window exhaustion, server error, auth failure,
+/// context overflow or a refusal in the provider's words); a failure with no
+/// error status (the request got no answer) is `LlmError::Network`.
 fn classify_http_error(e: crate::http::HttpPostError, provider: &str) -> LlmError {
-    use crate::provider::ProviderError;
-    match e.status {
-        Some(429 | 529) => {
-            LlmError::Provider(crate::provider::error_classify::classify_rate_limited(
-                &e.message,
-                e.retry_after_secs.map(|sec| sec * 1000),
-            ))
-        }
-        Some(s @ 500..=599) => LlmError::Provider(ProviderError::ServerError(s)),
-        Some(401) => LlmError::Provider(ProviderError::AuthFailure),
-        Some(status @ 400..=499) => LlmError::Provider(
-            crate::provider::error_classify::classify_http_refusal(provider, status, &e.message),
-        ),
-        _ => LlmError::Network(e.to_string()),
+    let retry_after_ms = e.retry_after_secs.map(|secs| secs * 1000);
+    match e.status.and_then(|status| {
+        crate::provider::error_classify::classify_http_failure(
+            provider,
+            status,
+            &e.message,
+            retry_after_ms,
+        )
+    }) {
+        Some(error) => LlmError::Provider(error),
+        None => LlmError::Network(e.to_string()),
     }
 }
 

@@ -508,6 +508,29 @@ pub const REQUEST_REFUSED_MARKER: &str = "refused the request (HTTP";
 /// keeps, from their start.
 const REFUSAL_MESSAGE_MAX_CHARS: usize = 400;
 
+/// What an HTTP error answer from `provider` is, from its `status`, its
+/// response `body` (JSON or text) and the `Retry-After` it sent: the one rule
+/// every HTTP backend applies to a refused call. A 429 or 529 is a rate limit
+/// unless its words say the account can't pay or a usage window is spent
+/// ([`classify_rate_limited`]); a 5xx is a server error; a 401 an auth
+/// failure; any other 4xx a refusal in the provider's own words
+/// ([`classify_http_refusal`]). `None` for a status that is not an error.
+#[must_use]
+pub fn classify_http_failure(
+    provider: &str,
+    status: u16,
+    body: &str,
+    retry_after_ms: Option<u64>,
+) -> Option<ProviderError> {
+    match status {
+        429 | 529 => Some(classify_rate_limited(body, retry_after_ms)),
+        500..=599 => Some(ProviderError::ServerError(status)),
+        401 => Some(ProviderError::AuthFailure),
+        400..=499 => Some(classify_http_refusal(provider, status, body)),
+        _ => None,
+    }
+}
+
 /// What an HTTP 4xx from `provider` with response `body` (JSON or text) is,
 /// besides a rate limit (429) and an auth failure (401) (bug-35b190): a
 /// billing refusal when it is a 402 or its words say the account can't pay
@@ -912,10 +935,13 @@ fn classify_bad_request(body: &Value) -> ProviderError {
     }
 }
 
-/// Whether a 400's lowercase words say the request's context is too long.
+/// Whether a 400's lowercase words say the request's context is too long:
+/// OpenAI's `context_length_exceeded`, Anthropic's "prompt is too long: N
+/// tokens > M maximum", and the wordings other providers share.
 fn is_context_overflow_text(lower: &str) -> bool {
     lower.contains("context_length_exceeded")
         || lower.contains("maximum context length")
+        || lower.contains("prompt is too long")
         || lower.contains("token limit")
         || (lower.contains("context") && (lower.contains("token") || lower.contains("length")))
 }

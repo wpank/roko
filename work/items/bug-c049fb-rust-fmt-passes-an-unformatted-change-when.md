@@ -9,13 +9,16 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/graph_task_dispatch"]
 created = 2026-11-19
-updated = 2026-11-19
-last_verified = 2026-11-19
+updated = 2026-12-09
+last_verified = 2026-12-09
 source = "round v8 roko-recovery, while fixing bug-eab239 (2026-11-19)"
 discovered_from = "agent:roko-recovery (round v8, 2026-11-19)"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/rust_checks.rs::fmt_diff_paths"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/rust_checks.rs::fmt_diff_paths", "crates/roko-cli/src/graph_task_dispatch/sibling_settle.rs::workspace_path", "crates/roko-cli/src/graph_task_dispatch/sibling_settle.rs::relative_to"]
 lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["bug-eab239"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qw 'fn rust_fmt_refuses_an_unformatted_change_through_a_symlink' crates/roko-cli/src/graph_task_dispatch/rust_checks.rs && grep -qw 'fn locates_a_canonical_path_through_a_symlink' crates/roko-cli/src/graph_task_dispatch/sibling_settle.rs && cargo test -p roko-cli --lib through_a_symlink"
 +++
 
 ## Problem
@@ -43,13 +46,36 @@ set out to stop.
 ## Where
 
 - `crates/roko-cli/src/graph_task_dispatch/rust_checks.rs::fmt_diff_paths`.
+- The same assumption, in the sibling parser of the task's checks:
+  `crates/roko-cli/src/graph_task_dispatch/sibling_settle.rs::workspace_path`, which makes the error locations a
+  failed verify step prints (rustc's `-->`, tsc, eslint, vitest, panics) relative to the working tree, to tell
+  whether a sibling task's `files` hold them. A canonical absolute path stayed absolute, so a sibling or the task
+  that declares a directory (`src/sibling/`) never held it, and a failure a sibling caused stayed the task's own.
+
+## Current state
+
+Checked 2026-12-09 at `e440a3d02` (refactor round, W3). Of the other places in the checks code that read paths
+from a tool's output: `red_flags.rs::relative_to` already compared canonical paths as well, `plan_handback.rs`
+matches a file as the end of a longer path (so a canonical prefix does not matter), `commands/diagnose.rs` keeps
+the path as printed, and `baseline_verify.rs` and `pack_rungs.rs` walk the tree from the root they are given.
+`sibling_settle/verify_scope.rs::place` compares an authored command's absolute paths with the working tree as
+given; that reads command text, not tool output, and is left as it is.
 
 ## Plan
 
-1. `fmt_diff_paths` strips the working directory as given or its canonical form, whichever the header starts with.
-2. Test: a header with the canonical path of a working directory given through a symlink names the changed file.
+1. One helper, `sibling_settle.rs::relative_to` (moved from `red_flags.rs`, beside `declares`): an absolute path
+   relative to the tree, compared as given, then with the root canonical, then both canonical. `fmt_diff_paths`,
+   `workspace_path` and the red-flag screen use it.
+2. Tests that create their own `real/` and a `link` to it, so they fail on any machine: `fmt_diff_paths` and
+   `workspace_path`/`blocking_siblings` given the canonical path, `relative_to` from both sides, and a dispatch whose
+   working tree is reached through the link, where a real `cargo fmt --check` prints canonical paths.
 
 ## Done when
 
 An unformatted change fails `rust:fmt` in a working directory reached through a symlink, and the `[[verify]]`
 passes.
+
+## Notes
+
+- `relative_to` returns `None` for a relative path rather than canonicalizing it: a relative path is relative to
+  the directory the tool ran in, not to roko's own working directory.

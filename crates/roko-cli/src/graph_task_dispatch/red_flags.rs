@@ -73,7 +73,7 @@ use roko_learn::telemetry::{AttemptVerdictRecord, ScopeFinding, VerifyStepVerdic
 
 use super::diff_snapshot::AttemptDiff;
 use super::retry_feedback::RetryNotice;
-use super::sibling_settle::declares;
+use super::sibling_settle::{declares, relative_to};
 use super::*;
 
 /// Prefix of the gate name, and so of the verdict's `failure_class.rung`,
@@ -817,17 +817,6 @@ pub(super) fn finding_list(findings: &[DiffFinding]) -> String {
         lines.push(format!("- and {} more", findings.len() - LISTED_FINDINGS));
     }
     lines.join("\n")
-}
-
-/// `path` relative to `root` when it lies inside it, comparing canonical
-/// paths as well.
-fn relative_to(path: &Path, root: &Path) -> Option<PathBuf> {
-    if let Ok(relative) = path.strip_prefix(root) {
-        return Some(relative.to_path_buf());
-    }
-    let path = path.canonicalize().ok()?;
-    let root = root.canonicalize().ok()?;
-    path.strip_prefix(root).ok().map(Path::to_path_buf)
 }
 
 /// `path` as the working tree names it: `/`-separated, with `.` and `..`

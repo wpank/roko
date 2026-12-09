@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use roko_learn::telemetry::VerifyStepVerdict;
 
+use super::sibling_settle::relative_to;
 use super::verify_depth::{Checked, RustScope, rust_scope, tail};
 use super::*;
 
@@ -284,10 +285,10 @@ fn fmt_judged(command: &str, output: &str, changed: &[String], workdir: &Path) -
 }
 
 /// The files a `cargo fmt --check` `output` shows a diff of, relative to
-/// `workdir`: its `Diff in <path>:<line>:` and older `Diff in <path> at line
-/// <n>:` headers.
+/// `workdir` when inside it: its `Diff in <path>:<line>:` and older `Diff in
+/// <path> at line <n>:` headers. rustfmt names each file by its canonical
+/// path, so the headers are read with [`relative_to`].
 fn fmt_diff_paths(output: &str, workdir: &Path) -> BTreeSet<String> {
-    let root = workdir.to_string_lossy();
     output
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("Diff in "))
@@ -300,8 +301,10 @@ fn fmt_diff_paths(output: &str, workdir: &Path) -> BTreeSet<String> {
                     .filter(|(_, line)| line.chars().all(|c| c.is_ascii_digit()))
                     .map_or(rest, |(path, _)| path),
             };
-            let path = path.strip_prefix(root.as_ref()).unwrap_or(path);
-            path.trim_start_matches('/').to_string()
+            relative_to(Path::new(path), workdir).map_or_else(
+                || path.to_string(),
+                |relative| relative.to_string_lossy().into_owned(),
+            )
         })
         .collect()
 }
@@ -327,6 +330,7 @@ fn rust_row(check: RustCheck, checked: &Checked, took: Option<Duration>) -> Veri
 mod tests {
     use super::*;
     use crate::graph_task_dispatch::diff_snapshot::tests::commit_repo;
+    use crate::graph_task_dispatch::sibling_settle::tests::linked_dir;
     use crate::graph_task_dispatch::tests::{
         VERIFY_PROVIDER, jsonl_rows_where, make_spec, make_test_dispatcher, no_auto_fix,
         verify_step,
@@ -438,6 +442,30 @@ mod tests {
         assert!(message.contains("qualify the names"), "{message}");
     }
 
+    /// bug-c049fb: rustfmt names a file by its canonical path, which a
+    /// working directory reached through a symlink is not a prefix of; the
+    /// header still names the changed file, and fmt refuses it.
+    #[test]
+    fn fmt_reads_a_canonical_path_through_a_symlink() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let workdir = linked_dir(temp.path());
+        let canonical = workdir.canonicalize().expect("the canonical workdir");
+        let output = format!(
+            "Diff in {}:6:\n",
+            canonical.join("crates/beta/src/lib.rs").display()
+        );
+        assert_eq!(
+            fmt_diff_paths(&output, &workdir),
+            BTreeSet::from(["crates/beta/src/lib.rs".to_string()])
+        );
+        let command = "cargo fmt --check -p beta";
+        let mine = changed(&["crates/beta/src/lib.rs"]);
+        assert!(matches!(
+            judged(RustCheck::Fmt, command, &failed(&output), &mine, &workdir),
+            Checked::Failed(_)
+        ));
+    }
+
     /// The `rust:` rows of a verdict, as `rung passed`.
     fn rust_rows(verdict: &serde_json::Value) -> String {
         let steps = verdict["steps"].as_array().cloned().unwrap_or_default();
@@ -496,6 +524,23 @@ mod tests {
         (result, verdicts.first().map(rust_rows).unwrap_or_default())
     }
 
+    /// The workspace, committed to a new Git repository in `dir`.
+    fn commit_workspace(dir: &Path) {
+        commit_repo(
+            dir,
+            &[
+                ("Cargo.toml", MANIFEST),
+                ("crates/beta/Cargo.toml", BETA),
+                ("crates/beta/src/lib.rs", LIB),
+            ],
+        );
+    }
+
+    /// `beta`'s library with a `wave` added, unformatted.
+    fn unformatted_wave() -> String {
+        format!("{LIB}\n/// A wave.\npub fn wave() -> &'static str {{   \"o/\" }}\n")
+    }
+
     /// find-fc5cdd: an attempt that passes its own check but leaves its crate
     /// unformatted is refused by `rust:fmt` at its own task; the same change
     /// formatted passes fmt, clippy and the doc tests; and with `[gates]
@@ -503,16 +548,8 @@ mod tests {
     #[tokio::test]
     async fn rust_task_checks_refuse_an_unformatted_change() {
         let temp = tempfile::tempdir().expect("tempdir");
-        commit_repo(
-            temp.path(),
-            &[
-                ("Cargo.toml", MANIFEST),
-                ("crates/beta/Cargo.toml", BETA),
-                ("crates/beta/src/lib.rs", LIB),
-            ],
-        );
-        let unformatted =
-            format!("{LIB}\n/// A wave.\npub fn wave() -> &'static str {{   \"o/\" }}\n");
+        commit_workspace(temp.path());
+        let unformatted = unformatted_wave();
         let formatted =
             format!("{LIB}\n/// A wave.\npub fn wave() -> &'static str {{\n    \"o/\"\n}}\n");
 
@@ -535,5 +572,25 @@ mod tests {
         let (result, rows) = attempt_writing(&temp, &unformatted, "run-off", off).await;
         result.expect("with clippy_enabled = false the Rust checks do not run");
         assert_eq!(rows, "");
+    }
+
+    /// bug-c049fb: in a working directory reached through a symlink, where
+    /// `cargo fmt --check` names each file by its canonical path, `rust:fmt`
+    /// still refuses an unformatted change.
+    #[tokio::test]
+    async fn rust_fmt_refuses_an_unformatted_change_through_a_symlink() {
+        let outer = tempfile::tempdir().expect("tempdir");
+        let temp = tempfile::tempdir_in(linked_dir(outer.path())).expect("a workdir through it");
+        commit_workspace(temp.path());
+
+        let (result, rows) = attempt_writing(&temp, &unformatted_wave(), "run-link", |_| {}).await;
+        let message = result
+            .expect_err("rust:fmt refuses the unformatted change")
+            .to_string();
+        assert!(
+            message.contains("left crates/beta/src/lib.rs unformatted"),
+            "{message}"
+        );
+        assert_eq!(rows, "rust:fmt false, rust:clippy null, rust:doc null");
     }
 }

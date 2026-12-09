@@ -33,10 +33,6 @@ Examples:
     Run {
         /// Path to a graph TOML file.
         path: PathBuf,
-        /// Emit canonical JSON events and a final JSON summary instead of
-        /// human-readable output.
-        #[arg(long)]
-        json: bool,
         /// Suppress human-readable progress output. Errors are still printed.
         #[arg(long, short = 'q')]
         quiet: bool,
@@ -60,13 +56,14 @@ Examples:
     },
 }
 
-/// Dispatch a `roko graph` subcommand.
+/// Dispatch a `roko graph` subcommand in `workdir` (the workspace the global
+/// `--workdir`/`--repo` name), printing JSON with `json`.
 #[allow(dead_code)] // entry point from binary (main.rs); unreachable from lib
-pub async fn cmd_graph(cmd: GraphCmd) -> Result<i32> {
+pub async fn cmd_graph(cmd: GraphCmd, workdir: &Path, json: bool) -> Result<i32> {
     match cmd {
-        GraphCmd::Run { path, json, quiet } => cmd_graph_run(&path, json, quiet).await,
-        GraphCmd::Validate { path } => cmd_graph_validate(&path),
-        GraphCmd::Show { path } => cmd_graph_show(&path),
+        GraphCmd::Run { path, quiet } => cmd_graph_run(&path, workdir, json, quiet).await,
+        GraphCmd::Validate { path } => cmd_graph_validate(&path, workdir),
+        GraphCmd::Show { path } => cmd_graph_show(&path, workdir),
     }
 }
 
@@ -78,7 +75,7 @@ pub async fn cmd_graph(cmd: GraphCmd) -> Result<i32> {
 /// capability validation and the `AuthoredGraphProfile` for capability
 /// scoping. RuntimeServices are constructed via `RuntimeServicesBuilder`
 /// with the `AuthoredGraph` profile.
-async fn cmd_graph_run(path: &Path, json: bool, quiet: bool) -> Result<i32> {
+async fn cmd_graph_run(path: &Path, workdir: &Path, json: bool, quiet: bool) -> Result<i32> {
     use roko_execution::authored_graph::{AuthoredGraphConfig, AuthoredGraphController};
 
     // Load the graph to inspect its policy and metadata before building the
@@ -154,18 +151,17 @@ async fn cmd_graph_run(path: &Path, json: bool, quiet: bool) -> Result<i32> {
     // Construct RuntimeServices via the builder with AuthoredGraph profile.
     // This ensures the graph gets dispatch, prompt, observation, and guards
     // bundles but does NOT inherit plan-level feedback or extensions.
-    let workdir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let _services = roko_execution::RuntimeServicesBuilder::for_test(
         roko_execution::RuntimeProfile::AuthoredGraph,
     )
     .with_budget_ceiling_usd(config.budget_usd.unwrap_or(0.0))
-    .build(&workdir)
+    .build(workdir)
     .map_err(|e| anyhow!("failed to build runtime services: {e}"))?;
 
     let telemetry_hub = SharedStateHub::new_in_process();
     let output = execute_graph(
         path,
-        &workdir,
+        workdir,
         &telemetry_hub,
         None,
         Some(profile.effective()),
@@ -352,20 +348,22 @@ fn trigger_input_signal(event: &TriggerEvent) -> Signal {
 /// The cells `roko graph validate` and `roko graph show` resolve a graph's
 /// node types against: the ones [`execute_graph`] registers, the entry cells
 /// among them (9129). Nothing runs here.
-fn inspection_registry() -> CellRegistry {
-    let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    roko_cli::graph_entry_cells::graph_registry(workdir, SharedStateHub::new_in_process())
+fn inspection_registry(workdir: &Path) -> CellRegistry {
+    roko_cli::graph_entry_cells::graph_registry(
+        workdir.to_path_buf(),
+        SharedStateHub::new_in_process(),
+    )
 }
 
 /// Validate a graph definition without executing it.
 ///
 /// This command is side-effect free: it loads and validates only.
 /// No runtime services are started.
-fn cmd_graph_validate(path: &Path) -> Result<i32> {
+fn cmd_graph_validate(path: &Path, workdir: &Path) -> Result<i32> {
     let graph = loader::load_from_file(path)
         .map_err(|e| anyhow!("failed to load graph '{}': {}", path.display(), e))?;
 
-    let registry = inspection_registry();
+    let registry = inspection_registry(workdir);
     let engine = GraphEngine::new(graph, registry);
     let issues = engine.validate();
 
@@ -385,10 +383,10 @@ fn cmd_graph_validate(path: &Path) -> Result<i32> {
 ///
 /// This command is side-effect free: it loads and displays only.
 /// No runtime services are started.
-fn cmd_graph_show(path: &Path) -> Result<i32> {
+fn cmd_graph_show(path: &Path, workdir: &Path) -> Result<i32> {
     let graph = loader::load_from_file(path)
         .map_err(|e| anyhow!("failed to load graph '{}': {}", path.display(), e))?;
-    let registry = inspection_registry();
+    let registry = inspection_registry(workdir);
 
     println!("Graph: {}", graph.metadata.name);
     if let Some(desc) = &graph.metadata.description {
@@ -526,7 +524,7 @@ cell_type = "noop"
         .expect("write graph");
 
         // Verify the run succeeds with --json flag
-        let result = cmd_graph_run(&graph_path, true, false).await;
+        let result = cmd_graph_run(&graph_path, directory.path(), true, false).await;
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), EXIT_SUCCESS);
     }
@@ -548,7 +546,7 @@ cell_type = "noop"
         )
         .expect("write graph");
 
-        let result = cmd_graph_run(&graph_path, false, true).await;
+        let result = cmd_graph_run(&graph_path, directory.path(), false, true).await;
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), EXIT_SUCCESS);
     }
@@ -575,7 +573,7 @@ config = { prompt = "summarise the inbox", max_usd = 0.5 }
         )
         .expect("write graph");
 
-        let error = cmd_graph_run(&graph_path, false, true)
+        let error = cmd_graph_run(&graph_path, directory.path(), false, true)
             .await
             .expect_err("agent work needs llm");
         let message = error.to_string();

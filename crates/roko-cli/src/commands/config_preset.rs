@@ -1,42 +1,10 @@
-//! tune command handler.
-//!
-//! This module handles both the legacy top-level `roko tune` command (deprecated,
-//! now forwarding to `roko config preset`) and the new `roko config preset`
-//! command that writes validated, resolved configuration presets.
+//! `roko config preset`: write a validated, resolved configuration preset (gates, routing,
+//! budget, model, chat-host) into the project's `roko.toml` or, with `--global`, the global
+//! config, after showing the diff (`--dry-run` stops there, `--yes` skips the question).
 
 use crate::*;
 use std::collections::HashMap;
 use std::io::IsTerminal;
-
-#[derive(Debug, Subcommand)]
-pub(crate) enum TuneCmd {
-    /// Tune model routing preferences.
-    Routing {
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
-    /// Tune validation gate strictness.
-    Gates {
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
-    /// Tune cost and prompt budget limits.
-    Budget {
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
-    /// Tune the default model.
-    Model {
-        /// Model key or alias, for example sonnet or haiku.
-        name: String,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
-}
 
 // -----------------------------------------------------------------------
 // ConfigPresetCmd — preset mutation targets
@@ -46,9 +14,6 @@ pub(crate) enum TuneCmd {
 pub(crate) enum ConfigPresetCmd {
     /// Apply recommended gate strictness preset.
     Gates {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Preview the preset diff without writing.
         #[arg(long)]
         dry_run: bool,
@@ -64,9 +29,6 @@ pub(crate) enum ConfigPresetCmd {
     },
     /// Apply recommended model routing preset with resolved model slugs.
     Routing {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Preview the preset diff without writing.
         #[arg(long)]
         dry_run: bool,
@@ -82,9 +44,6 @@ pub(crate) enum ConfigPresetCmd {
     },
     /// Apply recommended budget limits preset.
     Budget {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Preview the preset diff without writing.
         #[arg(long)]
         dry_run: bool,
@@ -105,9 +64,6 @@ pub(crate) enum ConfigPresetCmd {
     /// the file's comments. It writes only the
     /// project's roko.toml, never the global config.
     ChatHost {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Show the change as a diff of roko.toml without writing it.
         #[arg(long)]
         dry_run: bool,
@@ -128,9 +84,6 @@ pub(crate) enum ConfigPresetCmd {
     Model {
         /// Model key or alias (e.g. sonnet, haiku).
         name: String,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Preview the preset diff without writing.
         #[arg(long)]
         dry_run: bool,
@@ -144,57 +97,6 @@ pub(crate) enum ConfigPresetCmd {
         #[arg(long, conflicts_with = "global")]
         project: bool,
     },
-}
-
-// ── Legacy top-level `roko tune` (deprecated) ───────────────────────
-
-/// `roko tune ...` — legacy preset writer, preserved for backward compatibility.
-///
-/// This command is deprecated. Users should migrate to `roko config preset`.
-/// The deprecation warning is printed in main.rs dispatch.
-///
-/// Forwards to [`cmd_config_preset`] so that all writes go through the same
-/// validated, resolved, consent-aware path.
-pub(crate) async fn cmd_tune(cli: &Cli, cmd: TuneCmd) -> Result<i32> {
-    let preset_cmd = tune_to_preset(cmd);
-    cmd_config_preset(cli, preset_cmd).await
-}
-
-/// Convert a legacy `TuneCmd` to the canonical `ConfigPresetCmd`.
-///
-/// Uses `--yes` to preserve the legacy non-interactive behavior.
-fn tune_to_preset(cmd: TuneCmd) -> ConfigPresetCmd {
-    match cmd {
-        TuneCmd::Routing { workdir } => ConfigPresetCmd::Routing {
-            workdir,
-            dry_run: false,
-            yes: true,
-            global: false,
-            project: false,
-        },
-        TuneCmd::Gates { workdir } => ConfigPresetCmd::Gates {
-            workdir,
-            dry_run: false,
-            yes: true,
-            global: false,
-            project: false,
-        },
-        TuneCmd::Budget { workdir } => ConfigPresetCmd::Budget {
-            workdir,
-            dry_run: false,
-            yes: true,
-            global: false,
-            project: false,
-        },
-        TuneCmd::Model { name, workdir } => ConfigPresetCmd::Model {
-            name,
-            workdir,
-            dry_run: false,
-            yes: true,
-            global: false,
-            project: false,
-        },
-    }
 }
 
 // ── New `roko config preset` command ─────────────────────────────────
@@ -348,69 +250,32 @@ fn preset_common_args<'a>(
 ) -> (&'static str, PathBuf, bool, bool, bool) {
     match cmd {
         ConfigPresetCmd::Gates {
-            workdir,
             dry_run,
             yes,
             global,
             ..
-        } => (
-            "gates",
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli)),
-            *dry_run,
-            *yes,
-            *global,
-        ),
+        } => ("gates", resolve_workdir(cli), *dry_run, *yes, *global),
         ConfigPresetCmd::Routing {
-            workdir,
             dry_run,
             yes,
             global,
             ..
-        } => (
-            "routing",
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli)),
-            *dry_run,
-            *yes,
-            *global,
-        ),
+        } => ("routing", resolve_workdir(cli), *dry_run, *yes, *global),
         ConfigPresetCmd::Budget {
-            workdir,
             dry_run,
             yes,
             global,
             ..
-        } => (
-            "budget",
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli)),
-            *dry_run,
-            *yes,
-            *global,
-        ),
+        } => ("budget", resolve_workdir(cli), *dry_run, *yes, *global),
         ConfigPresetCmd::Model {
-            workdir,
             dry_run,
             yes,
             global,
             ..
-        } => (
-            "model",
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli)),
-            *dry_run,
-            *yes,
-            *global,
-        ),
-        ConfigPresetCmd::ChatHost {
-            workdir,
-            dry_run,
-            yes,
-            ..
-        } => (
-            "chat-host",
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli)),
-            *dry_run,
-            *yes,
-            false,
-        ),
+        } => ("model", resolve_workdir(cli), *dry_run, *yes, *global),
+        ConfigPresetCmd::ChatHost { dry_run, yes, .. } => {
+            ("chat-host", resolve_workdir(cli), *dry_run, *yes, false)
+        }
     }
 }
 
@@ -777,103 +642,5 @@ mod tests {
         assert!(json.contains("\"preset\": \"gates\""));
         assert!(json.contains("\"dry_run\": true"));
         assert!(json.contains("gates.clippy_enabled"));
-    }
-
-    // ── tune_compat: legacy TuneCmd → ConfigPresetCmd forwarding ──
-
-    #[test]
-    fn tune_compat_routing_forwards_to_preset() {
-        let cmd = TuneCmd::Routing { workdir: None };
-        let preset = tune_to_preset(cmd);
-        assert!(
-            matches!(
-                preset,
-                ConfigPresetCmd::Routing {
-                    yes: true,
-                    dry_run: false,
-                    global: false,
-                    ..
-                }
-            ),
-            "legacy tune routing must forward to config preset routing with --yes"
-        );
-    }
-
-    #[test]
-    fn tune_compat_gates_forwards_to_preset() {
-        let cmd = TuneCmd::Gates { workdir: None };
-        let preset = tune_to_preset(cmd);
-        assert!(
-            matches!(
-                preset,
-                ConfigPresetCmd::Gates {
-                    yes: true,
-                    dry_run: false,
-                    global: false,
-                    ..
-                }
-            ),
-            "legacy tune gates must forward to config preset gates with --yes"
-        );
-    }
-
-    #[test]
-    fn tune_compat_budget_forwards_to_preset() {
-        let cmd = TuneCmd::Budget {
-            workdir: Some(PathBuf::from("/tmp/proj")),
-        };
-        let preset = tune_to_preset(cmd);
-        assert!(
-            matches!(
-                preset,
-                ConfigPresetCmd::Budget { workdir: Some(ref wd), yes: true, global: false, .. }
-                if wd == std::path::Path::new("/tmp/proj")
-            ),
-            "legacy tune budget must forward workdir and set --yes"
-        );
-    }
-
-    #[test]
-    fn tune_compat_model_forwards_name_and_workdir() {
-        let cmd = TuneCmd::Model {
-            name: "sonnet".into(),
-            workdir: None,
-        };
-        let preset = tune_to_preset(cmd);
-        assert!(
-            matches!(
-                preset,
-                ConfigPresetCmd::Model { ref name, yes: true, dry_run: false, global: false, .. }
-                if name == "sonnet"
-            ),
-            "legacy tune model must forward name and set --yes"
-        );
-    }
-
-    #[test]
-    fn tune_compat_no_hardcoded_model_slugs() {
-        // Verify no hardcoded model slugs appear anywhere in the legacy path.
-        // The legacy cmd_tune now forwards to cmd_config_preset which uses
-        // build_routing_preset (resolves from config) instead of hardcoded values.
-        let source = include_str!("tune.rs");
-        // The only model references should be in build_routing_preset which
-        // reads from config, not in cmd_tune.
-        let cmd_tune_section = source
-            .split("pub(crate) async fn cmd_tune")
-            .nth(1)
-            .and_then(|s| s.split("pub(crate) async fn cmd_config_preset").next())
-            .unwrap_or("");
-        assert!(
-            !cmd_tune_section.contains("claude-haiku"),
-            "cmd_tune must not contain hardcoded claude-haiku slug"
-        );
-        assert!(
-            !cmd_tune_section.contains("claude-sonnet"),
-            "cmd_tune must not contain hardcoded claude-sonnet slug"
-        );
-        assert!(
-            !cmd_tune_section.contains("claude-opus"),
-            "cmd_tune must not contain hardcoded claude-opus slug"
-        );
     }
 }

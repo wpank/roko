@@ -28,7 +28,6 @@
 //! | [`run_view`] | What `roko run` and `roko plan run` show while a run goes, and its summary |
 //! | [`runtime_event_adapter`] | Graph event to canonical runtime event conversion |
 //! | [`view_state`] | TUI/HTTP graph status projection |
-//! | [`workflow_caller`] | Legacy workflow facade marker |
 //! | [`workspaces`] | Worktree-backed execution workspace provider |
 
 pub mod acp_progress;
@@ -53,7 +52,6 @@ pub mod run_view;
 pub mod runtime_event_adapter;
 pub mod time_limit;
 pub mod view_state;
-pub mod workflow_caller;
 pub mod workspaces;
 
 // Re-export primary public types for convenient access.
@@ -72,5 +70,4 @@ pub use view_state::{
     GraphNodeRow, GraphNodeStatus, GraphStatusSummary, GraphViewState, GraphViewStateProjector,
     HotGraphStatus, SharedGraphViewState, populate_dependencies,
 };
-pub use workflow_caller::LEGACY_WORKFLOW_ENGINE_FROZEN;
 pub use workspaces::WorktreeExecutionWorkspaceProvider;

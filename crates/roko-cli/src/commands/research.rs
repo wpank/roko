@@ -53,9 +53,6 @@ pub(crate) enum ResearchCmd {
     Analyze,
     /// List all research artifacts.
     List {
-        /// Output as JSON.
-        #[arg(long)]
-        json: bool,
         /// Include generated INDEX.md in listing (excluded by default).
         #[arg(long)]
         include_generated: bool,
@@ -169,11 +166,7 @@ fn tail_lines_bounded(path: &Path, max_lines: usize) -> Result<(String, usize, u
 }
 
 #[allow(clippy::too_many_lines)]
-pub(crate) async fn cmd_research(
-    cli: &Cli,
-    cmd: ResearchCmd,
-    resolved: &roko_cli::resolved_overrides::ResolvedExecutionOverrides,
-) -> Result<i32> {
+pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
     use roko_cli::agent_exec::{AgentExecOpts, run_agent_capture_silent_recorded};
     use roko_cli::plan_authoring::AuthoringSpend;
     use roko_cli::research::{ResearchMode, build_research_prompt};
@@ -192,21 +185,22 @@ pub(crate) async fn cmd_research(
     roko_cli::research::ensure_dirs(&workdir)?;
     let config = roko_core::config::loader::load_config_unified(&workdir)
         .with_context(|| format!("load config from {}", workdir.display()))?;
-    // The research agent runs on --model, else `[agent] default_model`.
-    let model = roko_cli::agent_exec::exec_model(resolved.model.as_deref(), &config);
+    // The global flags win over the config: --model (else `[agent]
+    // default_model`), --resume, --role (a research agent is a researcher
+    // unless it says otherwise), --effort.
+    let model = roko_cli::agent_exec::exec_model(cli.model.as_deref(), &config);
     let model_ref = Some(model.as_str());
-    let resume_session = resolved.resume.as_deref();
+    let resume_session = cli.resume.as_deref();
     let agent_command = config
         .agent
         .command
         .clone()
         .unwrap_or_else(|| "claude".to_string());
     let agent_env = config.agent.env.clone().unwrap_or_default();
-    // Use resolved role (defaults to "researcher" via for_research); honor explicit --role.
-    let resolved_role = resolved.role.as_deref().unwrap_or("researcher");
-    // #181: resolve per-role effort; CLI --effort (via resolved) wins.
-    let researcher_effort = resolved
-        .effort
+    let resolved_role = cli.role.as_deref().unwrap_or("researcher");
+    // #181: the role's effort, unless --effort says otherwise.
+    let cli_effort = cli.effort.map(|effort| effort.to_string());
+    let researcher_effort = cli_effort
         .as_deref()
         .unwrap_or_else(|| config.agent.effort_for_role(resolved_role));
 
@@ -580,10 +574,8 @@ pub(crate) async fn cmd_research(
             .await;
             Ok(exit_code)
         }
-        ResearchCmd::List {
-            json,
-            include_generated,
-        } => {
+        ResearchCmd::List { include_generated } => {
+            let json = cli.json;
             let files = roko_cli::research::list_research(&workdir)?;
             let files: Vec<_> = if include_generated {
                 files

@@ -1705,8 +1705,8 @@ pipeline_research() {
     'learn all' \
     30 || true
 
-  run_step 7 $total "Tune routing" \
-    'learn tune routing' \
+  run_step 7 $total "Routing state" \
+    'learn inspect routing' \
     30 || true
 
   run_step 8 $total "Status + efficiency" \
@@ -1767,8 +1767,8 @@ pipeline_gate_retry() {
     'run "Build a small Rust async HTTP client with exponential backoff, JSON config loading, and focused tests. Keep compile, test, and clippy green." --max-retries 2' \
     360 || failed=1
 
-  run_step 2 $total "Gate tuning state" \
-    'learn tune gates' \
+  run_step 2 $total "Gate threshold state" \
+    'learn inspect gates' \
     30 || true
 
   run_step 3 $total "Full learning state" \

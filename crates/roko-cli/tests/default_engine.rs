@@ -25,7 +25,7 @@ fn default_engine_does_real_work() {
     )
     .expect("disable retries for regression fixture");
 
-    // Intentionally omit `--engine`: this test protects the CLI default.
+    // A bare `plan run`: there is no engine to choose.
     let run = run_roko_isolated(workdir, &["plan", "run", "plans"]);
     // Without `ROKO_ACP_PROGRESS=1`, stdout carries no ACP progress line.
     let stdout = String::from_utf8_lossy(&run.get_output().stdout);

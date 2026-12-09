@@ -2,7 +2,6 @@
 
 use crate::*;
 use indexmap::IndexMap;
-use roko_cli::resolved_overrides::{ConfigEditTarget, ConfigSetInput, ResolvedExecutionOverrides};
 use roko_core::config::model_registry::cheapest_builtin_model;
 use roko_core::tool::{ToolRegistry, ToolSource};
 use roko_fs::RokoLayout;
@@ -15,21 +14,11 @@ use serde::Serialize;
 #[derive(Debug, Subcommand)]
 pub(crate) enum PluginCmd {
     /// List available and installed plugins.
-    List {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-        /// Emit JSON output instead of human-readable text.
-        #[arg(long)]
-        json: bool,
-    },
+    List,
     /// Install a plugin from a local path or registry.
     Install {
         /// Path to the plugin manifest (plugin.toml) or directory.
         source: String,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Sign and publish a WASM extension directory to the relay registry.
     Publish {
@@ -41,24 +30,14 @@ pub(crate) enum PluginCmd {
         /// Registry base URL. Defaults to relay.url or ROKO_EXTENSION_REGISTRY_URL.
         #[arg(long)]
         registry: Option<String>,
-        /// Working directory used to resolve Roko configuration.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Remove an installed plugin by name.
     Remove {
         /// Name of the plugin to remove.
         name: String,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Audit installed plugins and report capabilities.
-    Audit {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Audit,
 }
 
 #[derive(Debug, Subcommand)]
@@ -97,25 +76,14 @@ pub(crate) enum ConfigCmd {
         /// Print only this section of the fully-resolved config, as TOML: a
         /// top-level table such as `agent` or a dotted path such as `providers.anthropic`.
         section: Option<String>,
-        /// Directory to resolve project config from (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Show the fully-resolved config after global merge and env var overrides.
         #[arg(long)]
         effective: bool,
     },
     /// Print the resolved global + project + env config paths.
-    Path {
-        /// Directory to resolve project config from (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Path,
     /// Print basic config health without modifying files.
-    Doctor {
-        /// Directory to resolve project config from (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Doctor,
     /// Open $EDITOR on the chosen config file.
     Edit {
         /// Open the global config file.
@@ -124,9 +92,6 @@ pub(crate) enum ConfigCmd {
         /// Open (or create) the project `roko.toml`.
         #[arg(long, conflicts_with = "global")]
         project: bool,
-        /// Directory to resolve project config from (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Set a dotted key (e.g. `agent.command = ollama`) in the global or
     /// project config.
@@ -146,9 +111,6 @@ pub(crate) enum ConfigCmd {
         /// Write to global config (default).
         #[arg(long, conflicts_with = "project")]
         global: bool,
-        /// Directory to resolve project config from (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Store a secret in `~/.roko/.env` as `NAME=VALUE`.
     SetSecret {
@@ -158,22 +120,11 @@ pub(crate) enum ConfigCmd {
         value: String,
     },
     /// Check `${VAR}` references in config and validate referenced secrets.
-    CheckSecrets {
-        /// Directory to resolve project config from (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    CheckSecrets,
     /// Validate `roko.toml` syntax, schema, and semantic references.
-    Validate {
-        /// Directory to resolve project config from (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Validate,
     /// Migrate a legacy project `roko.toml` into explicit provider/model tables.
     Migrate {
-        /// Directory to resolve project config from (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Print the proposed migration without writing changes.
         #[arg(long)]
         dry_run: bool,
@@ -185,9 +136,6 @@ pub(crate) enum ConfigCmd {
     // ── Export ─────────────────────────────────────────────────────
     /// Export config as environment variables for a deployment target.
     Export {
-        /// Working directory (default: current directory).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Deployment target: railway, docker, or fly.
         #[arg(long)]
         env: Option<String>,
@@ -198,11 +146,7 @@ pub(crate) enum ConfigCmd {
 
     // ── Environment variables ─────────────────────────────────────
     /// List all recognized environment variables with descriptions.
-    Env {
-        /// Emit JSON instead of a formatted table.
-        #[arg(long)]
-        json: bool,
-    },
+    Env,
 
     // ── Providers ───────────────────────────────────────────────────
     /// Inspect configured LLM providers.
@@ -224,11 +168,7 @@ pub(crate) enum ConfigCmd {
     },
     // ── Event sources ───────────────────────────────────────────────
     /// Inspect configured event sources (cron, file watchers).
-    Events {
-        /// Directory containing `roko.toml` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Events,
     // ── Experiments ─────────────────────────────────────────────────
     /// Manage model A/B experiments.
     Experiments {
@@ -264,16 +204,9 @@ pub(crate) enum ConfigCmd {
 #[derive(Debug, Subcommand)]
 pub(crate) enum ConfigProviderCmd {
     /// List configured providers and their current connection status.
-    List {
-        /// Directory containing `roko.toml` (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    List,
     /// Show persisted provider circuit-breaker health and latency.
     Health {
-        /// Directory containing `.roko/` (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Make a minimal API call to each provider to verify the account has credits.
         #[arg(long)]
         check_credits: bool,
@@ -284,9 +217,6 @@ pub(crate) enum ConfigProviderCmd {
     ResetHealth {
         /// Provider name from `[providers.*]`; omit to clear every held provider.
         provider: Option<String>,
-        /// Directory containing `.roko/` (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Send a minimal request to verify provider connectivity.
     Test {
@@ -295,18 +225,11 @@ pub(crate) enum ConfigProviderCmd {
         /// Test every configured provider and print a summary table.
         #[arg(long)]
         all: bool,
-        /// Directory containing `roko.toml` (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// List all supported provider kinds with required credentials and setup instructions.
     Available,
     /// Scan environment for API keys and report available providers.
-    Discover {
-        /// Directory containing `roko.toml` (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Discover,
     /// Interactive provider setup with pre-filled defaults from the catalog.
     Add {
         /// Provider catalog ID (e.g. deepseek, openai, anthropic).
@@ -314,22 +237,11 @@ pub(crate) enum ConfigProviderCmd {
         /// Print the generated TOML without writing to config.
         #[arg(long)]
         dry_run: bool,
-        /// Directory containing `roko.toml` (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Show all known providers from the built-in catalog with availability status.
-    Catalog {
-        /// Directory containing `roko.toml` (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Catalog,
     /// Validate provider and model config semantics (early failure checks).
-    Validate {
-        /// Directory containing `roko.toml` (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Validate,
 }
 
 #[derive(Debug, Subcommand)]
@@ -340,9 +252,6 @@ pub(crate) enum ConfigModelCmd {
         /// Print only model names, one per line (for shell completion scripts).
         #[arg(long)]
         names_only: bool,
-        /// Directory containing `roko.toml` (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Show the current routing decision and optionally explain why it won.
     Route {
@@ -354,9 +263,6 @@ pub(crate) enum ConfigModelCmd {
         /// Complexity tier (`mechanical`, `focused`, `integrative`, `architectural`).
         #[arg(long)]
         complexity: Option<String>,
-        /// Directory containing `roko.toml` (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
@@ -438,12 +344,8 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
             let _ = run_init_wizard(path, &inputs)?;
             Ok(())
         }
-        ConfigCmd::Show {
-            section,
-            workdir,
-            effective,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        ConfigCmd::Show { section, effective } => {
+            let wd = resolve_workdir(cli);
             if let Some(section) = section {
                 config_cmd::cmd_show_section(&wd, &section)
             } else if effective {
@@ -452,93 +354,64 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
                 config_cmd::cmd_show(&wd)
             }
         }
-        ConfigCmd::Path { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        ConfigCmd::Path => {
+            let wd = resolve_workdir(cli);
             config_cmd::cmd_path(&wd)
         }
-        ConfigCmd::Doctor { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        ConfigCmd::Doctor => {
+            let wd = resolve_workdir(cli);
             config_cmd::cmd_doctor(&wd)
         }
-        ConfigCmd::Edit {
-            global,
-            project,
-            workdir,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        ConfigCmd::Edit { global, project } => {
+            let wd = resolve_workdir(cli);
             let target = edit_target(global, project);
             config_cmd::cmd_edit(&wd, target)
         }
         ConfigCmd::Set {
             key,
             value,
-            global,
+            global: _,
             project,
-            workdir,
         } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
-            let resolved =
-                ResolvedExecutionOverrides::resolve_config_edit_target(&ConfigSetInput {
-                    global,
-                    project,
-                });
-            let target = match resolved {
-                ConfigEditTarget::Global => EditTarget::Global,
-                ConfigEditTarget::Project => EditTarget::Project,
-            };
-            config_cmd::cmd_set(&wd, target, &key, &value)
+            let wd = resolve_workdir(cli);
+            config_cmd::cmd_set(&wd, config_set_target(project), &key, &value)
         }
         ConfigCmd::SetSecret { name, value } => config_cmd::cmd_set_secret(&name, &value),
-        ConfigCmd::CheckSecrets { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        ConfigCmd::CheckSecrets => {
+            let wd = resolve_workdir(cli);
             config_cmd::cmd_check_secrets(&wd)
         }
-        ConfigCmd::Export {
-            workdir,
-            env,
-            output,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        ConfigCmd::Export { env, output } => {
+            let wd = resolve_workdir(cli);
             cmd_export(&wd, env.as_deref(), output.as_deref())?;
             Ok(())
         }
-        ConfigCmd::Validate { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        ConfigCmd::Validate => {
+            let wd = resolve_workdir(cli);
             config_cmd::cmd_validate(&wd).await
         }
-        ConfigCmd::Migrate {
-            workdir,
-            dry_run,
-            yes,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        ConfigCmd::Migrate { dry_run, yes } => {
+            let wd = resolve_workdir(cli);
             config_cmd::cmd_migrate(&wd, dry_run, yes)
         }
         // ── Providers ───────────────────────────────────────────────
         ConfigCmd::Providers { cmd } => match cmd {
-            ConfigProviderCmd::List { workdir } => {
-                let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            ConfigProviderCmd::List => {
+                let wd = resolve_workdir(cli);
                 cmd_provider_list(&wd).await?;
                 Ok(())
             }
-            ConfigProviderCmd::Health {
-                workdir,
-                check_credits,
-            } => {
-                let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            ConfigProviderCmd::Health { check_credits } => {
+                let wd = resolve_workdir(cli);
                 cmd_provider_health(&wd, check_credits).await?;
                 Ok(())
             }
-            ConfigProviderCmd::ResetHealth { provider, workdir } => {
-                let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            ConfigProviderCmd::ResetHealth { provider } => {
+                let wd = resolve_workdir(cli);
                 cmd_provider_reset_health(&wd, provider.as_deref())
             }
-            ConfigProviderCmd::Test {
-                provider,
-                all,
-                workdir,
-            } => {
-                let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            ConfigProviderCmd::Test { provider, all } => {
+                let wd = resolve_workdir(cli);
                 if all {
                     cmd_provider_test_all(&wd, cli.json).await?;
                 } else if provider.is_some() || cli.model.is_some() {
@@ -559,37 +432,30 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
                 cmd_provider_available();
                 Ok(())
             }
-            ConfigProviderCmd::Discover { workdir } => {
-                let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            ConfigProviderCmd::Discover => {
+                let wd = resolve_workdir(cli);
                 cmd_provider_discover(&wd);
                 Ok(())
             }
-            ConfigProviderCmd::Add {
-                name,
-                dry_run,
-                workdir,
-            } => {
-                let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            ConfigProviderCmd::Add { name, dry_run } => {
+                let wd = resolve_workdir(cli);
                 cmd_provider_add(&wd, &name, dry_run)?;
                 Ok(())
             }
-            ConfigProviderCmd::Catalog { workdir } => {
-                let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            ConfigProviderCmd::Catalog => {
+                let wd = resolve_workdir(cli);
                 cmd_provider_catalog(&wd);
                 Ok(())
             }
-            ConfigProviderCmd::Validate { workdir } => {
-                let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            ConfigProviderCmd::Validate => {
+                let wd = resolve_workdir(cli);
                 config_cmd::cmd_validate(&wd).await
             }
         },
         // ── Models ──────────────────────────────────────────────────
         ConfigCmd::Models { cmd } => match cmd {
-            ConfigModelCmd::List {
-                names_only,
-                workdir,
-            } => {
-                let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            ConfigModelCmd::List { names_only } => {
+                let wd = resolve_workdir(cli);
                 cmd_model_list(&wd, names_only)?;
                 Ok(())
             }
@@ -597,9 +463,8 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
                 model,
                 explain,
                 complexity,
-                workdir,
             } => {
-                let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+                let wd = resolve_workdir(cli);
                 cmd_model_route(
                     &wd,
                     cli.model.as_deref(),
@@ -634,8 +499,8 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
             Ok(())
         }
         // ── Event sources ───────────────────────────────────────────
-        ConfigCmd::Events { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        ConfigCmd::Events => {
+            let wd = resolve_workdir(cli);
             roko_cli::event_sources::cmd_list(&wd, cli.json)?;
             Ok(())
         }
@@ -656,8 +521,8 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
             unreachable!("mcp dispatched in dispatch_subcommand")
         }
         // ── Environment variables ──────────────────────────────────────
-        ConfigCmd::Env { json } => {
-            roko_core::config::env_registry::print_env_list(json);
+        ConfigCmd::Env => {
+            roko_core::config::env_registry::print_env_list(cli.json);
             Ok(())
         }
         ConfigCmd::Preset { .. } => {
@@ -2042,17 +1907,10 @@ struct PluginSandboxSummary {
 }
 
 pub(crate) async fn cmd_plugin(cli: &Cli, cmd: PluginCmd) -> Result<i32> {
-    let workdir = match &cmd {
-        PluginCmd::List { workdir, .. } => workdir.clone(),
-        PluginCmd::Install { workdir, .. } => workdir.clone(),
-        PluginCmd::Publish { workdir, .. } => workdir.clone(),
-        PluginCmd::Remove { workdir, .. } => workdir.clone(),
-        PluginCmd::Audit { workdir } => workdir.clone(),
-    }
-    .unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
 
     match cmd {
-        PluginCmd::List { json, .. } => {
+        PluginCmd::List => {
             let extensions_dir = RokoLayout::for_project(&workdir).extensions_dir();
             let plugins_dir = workdir.join("plugins");
             let roko_plugins = workdir.join(".roko").join("plugins");
@@ -2063,8 +1921,7 @@ pub(crate) async fn cmd_plugin(cli: &Cli, cmd: PluginCmd) -> Result<i32> {
             )?;
             let all_plugins = catalog.plugins();
 
-            // Also honour the global --json flag.
-            let emit_json = json || cli.json;
+            let emit_json = cli.json;
 
             if emit_json {
                 let entries: Vec<PluginListEntry> = all_plugins
@@ -2330,7 +2187,7 @@ pub(crate) async fn cmd_plugin(cli: &Cli, cmd: PluginCmd) -> Result<i32> {
             println!("removed plugin `{name}` from {}", install_dir.display());
             Ok(EXIT_SUCCESS)
         }
-        PluginCmd::Audit { .. } => {
+        PluginCmd::Audit => {
             let catalog = match roko_cli::runner::extension_loader::resolve_plugin_tool_catalog(
                 &workdir,
                 &[],
@@ -4187,51 +4044,31 @@ pub(crate) struct ProviderHealthRow {
     pub(crate) last_check: String,
 }
 
+/// The file `roko config set` edits: the workspace's `roko.toml` with
+/// `--project`, else the global config (`--global` says so explicitly; the
+/// default stays global, bug-9f4bb6).
+fn config_set_target(project: bool) -> EditTarget {
+    if project {
+        EditTarget::Project
+    } else {
+        EditTarget::Global
+    }
+}
+
 // ── #312: Config flag scope honesty tests ──────────────────────────────
 
 #[cfg(test)]
 mod config_scope_tests {
     use super::*;
 
-    // ── config set: typed resolver is used ──────────────────────────
+    // ── config set: which file it edits ────────────────────────────
 
     #[test]
-    fn config_set_no_flags_resolves_global_via_typed_resolver() {
-        let resolved = ResolvedExecutionOverrides::resolve_config_edit_target(&ConfigSetInput {
-            global: false,
-            project: false,
-        });
-        let target = match resolved {
-            ConfigEditTarget::Global => EditTarget::Global,
-            ConfigEditTarget::Project => EditTarget::Project,
-        };
-        assert_eq!(target, EditTarget::Global);
-    }
-
-    #[test]
-    fn config_set_global_flag_resolves_global() {
-        let resolved = ResolvedExecutionOverrides::resolve_config_edit_target(&ConfigSetInput {
-            global: true,
-            project: false,
-        });
-        let target = match resolved {
-            ConfigEditTarget::Global => EditTarget::Global,
-            ConfigEditTarget::Project => EditTarget::Project,
-        };
-        assert_eq!(target, EditTarget::Global);
-    }
-
-    #[test]
-    fn config_set_project_flag_resolves_project() {
-        let resolved = ResolvedExecutionOverrides::resolve_config_edit_target(&ConfigSetInput {
-            global: false,
-            project: true,
-        });
-        let target = match resolved {
-            ConfigEditTarget::Global => EditTarget::Global,
-            ConfigEditTarget::Project => EditTarget::Project,
-        };
-        assert_eq!(target, EditTarget::Project);
+    fn config_set_edits_the_global_config_unless_project_is_given() {
+        // No flag and --global both edit the global config (bug-9f4bb6 kept
+        // that default); --project edits the workspace's roko.toml.
+        assert_eq!(config_set_target(false), EditTarget::Global);
+        assert_eq!(config_set_target(true), EditTarget::Project);
     }
 
     // ── config set: writes to the correct file ─────────────────────

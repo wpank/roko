@@ -4,26 +4,19 @@ use crate::{Cli, EXIT_FAILURE, EXIT_SUCCESS, resolve_workdir};
 use anyhow::{Context as _, Result};
 use clap::Subcommand;
 use roko_fs::{CacheCleanupPolicy, CacheCleanupReport, cleanup_workspace_caches};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// Workspace-local build and evidence cache lifecycle.
 #[derive(Debug, Subcommand)]
 pub(crate) enum CacheCmd {
     /// Report cache pressure and protected/eligible entries without deleting.
-    Status {
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Status,
     /// Plan a safe prune; pass --apply to perform it.
     Prune {
         /// Perform deletion. Without this flag the command is read-only.
         #[arg(long)]
         apply: bool,
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Combined target budget across linked worktrees.
         #[arg(long, default_value_t = 96)]
         target_budget_gb: u64,
@@ -50,14 +43,9 @@ const GIB: u64 = 1024 * MIB;
 
 pub(crate) async fn cmd_cache(cli: &Cli, cmd: CacheCmd) -> Result<i32> {
     let (workdir, policy, apply) = match cmd {
-        CacheCmd::Status { workdir } => (
-            workdir.unwrap_or_else(|| resolve_workdir(cli)),
-            CacheCleanupPolicy::default(),
-            false,
-        ),
+        CacheCmd::Status => (resolve_workdir(cli), CacheCleanupPolicy::default(), false),
         CacheCmd::Prune {
             apply,
-            workdir,
             target_budget_gb,
             evidence_budget_mb,
             context_budget_mb,
@@ -74,11 +62,7 @@ pub(crate) async fn cmd_cache(cli: &Cli, cmd: CacheCmd) -> Result<i32> {
                 preserve_evidence_runs: keep_runs,
                 ..CacheCleanupPolicy::default()
             };
-            (
-                workdir.unwrap_or_else(|| resolve_workdir(cli)),
-                policy,
-                apply,
-            )
+            (resolve_workdir(cli), policy, apply)
         }
     };
 

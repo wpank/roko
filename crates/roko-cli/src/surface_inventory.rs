@@ -567,10 +567,10 @@ pub fn full_inventory() -> Vec<SurfaceEntry> {
         "Shows index statistics",
     ));
     v.push(SurfaceEntry::cli(
-        "tune",
+        "config preset",
         SurfaceStatus::Wired,
         "roko-learn, roko-gate",
-        "Tunes adaptive gate thresholds, routing, budget parameters",
+        "Writes a validated gates, routing, budget or model preset into roko.toml",
     ));
     v.push(SurfaceEntry::cli(
         "learn / ask",

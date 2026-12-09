@@ -43,10 +43,6 @@ pub struct ScreenshotArgs {
     #[arg(long)]
     pub label: Option<String>,
 
-    /// Working directory (default: cwd or --repo).
-    #[arg(long)]
-    pub workdir: Option<PathBuf>,
-
     /// Output format: `text` writes `<tab>.txt`; `ansi` also writes `<tab>.ansi` with colours.
     #[arg(long, value_enum, default_value_t = ScreenshotFormat::Text)]
     pub format: ScreenshotFormat,

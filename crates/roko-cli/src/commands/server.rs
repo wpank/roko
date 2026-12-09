@@ -36,28 +36,16 @@ pub(crate) enum ServeCmd {
     /// uptime and runs. Files a dead serve left are removed. Exits 0 when
     /// every serve asked about runs, 1 when one does not.
     Status {
-        /// The project (default: cwd).
-        #[arg(long, conflicts_with = "all")]
-        workdir: Option<PathBuf>,
         /// Every roko serve on this machine (~/.roko/runtime/serves).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "workdir")]
         all: bool,
-        /// Print one JSON object.
-        #[arg(long)]
-        json: bool,
     },
     /// Stop a project's roko serve: SIGTERM, then SIGKILL after --timeout. A
     /// serve with runs going is left alone unless --force is given.
     Stop {
-        /// The project (default: cwd).
-        #[arg(long, conflicts_with = "all")]
-        workdir: Option<PathBuf>,
         /// Every roko serve on this machine; busy ones are skipped.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "workdir")]
         all: bool,
-        /// Print one JSON object.
-        #[arg(long)]
-        json: bool,
         /// Stop it even while runs are going; they stop too.
         #[arg(long)]
         force: bool,
@@ -69,15 +57,9 @@ pub(crate) enum ServeCmd {
     /// was started with and its port when that is free again. A serve with
     /// runs going is left alone unless --force is given.
     Restart {
-        /// The project (default: cwd).
-        #[arg(long, conflicts_with = "all")]
-        workdir: Option<PathBuf>,
         /// Every roko serve on this machine; busy ones are skipped.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "workdir")]
         all: bool,
-        /// Print one JSON object.
-        #[arg(long)]
-        json: bool,
         /// Restart it even while runs are going; they stop.
         #[arg(long)]
         force: bool,
@@ -86,9 +68,6 @@ pub(crate) enum ServeCmd {
     /// URL with the launch token only you can read. Exits 1 when no serve runs
     /// there.
     Link {
-        /// The project (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Open the link in the browser too.
         #[arg(long)]
         open: bool,
@@ -101,7 +80,6 @@ pub(crate) enum ServeCmd {
 pub(crate) struct ServeFlags {
     pub(crate) bind: Option<String>,
     pub(crate) port: Option<u16>,
-    pub(crate) workdir: Option<PathBuf>,
     pub(crate) tui: bool,
     pub(crate) enable_terminal: bool,
     pub(crate) idle_exit: Option<u64>,
@@ -115,9 +93,6 @@ pub(crate) enum DeployCmd {
     /// Use --with-mirage to also deploy the chain relay, and --workers to
     /// deploy agent workers from the template registry.
     Railway {
-        /// Working directory / repository root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Also deploy the mirage chain relay service.
         #[arg(long)]
         with_mirage: bool,
@@ -135,9 +110,6 @@ pub(crate) enum DeployCmd {
     ///
     /// Note: --with-mirage and --workers are not supported on Fly.io.
     Fly {
-        /// Working directory / repository root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Skip the security posture check (WARNING: server will be public without auth).
         #[arg(long)]
         unsafe_public: bool,
@@ -178,9 +150,6 @@ pub(crate) enum DeployCmd {
     },
     /// Build the local Docker image and tag it for the configured registry.
     Docker {
-        /// Working directory / repository root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Registry namespace to tag the image under.
         #[arg(long)]
         registry: Option<String>,
@@ -206,215 +175,6 @@ pub(crate) enum DeployCmd {
     },
 }
 
-pub(crate) async fn cmd_up(cli: &Cli, workdir: PathBuf) -> Result<i32> {
-    use agent_serve::{run_agent_create, run_agent_start, run_agent_stop};
-
-    prepare_runtime_hooks(&workdir, cli.quiet);
-
-    let _workspace_lock = roko_cli::workspace_lock::acquire_workspace_lock(&workdir.join(".roko"))?;
-    // Ensure the remaining runtime directories exist only after this process
-    // owns the workspace mutation guard. Lock acquisition bootstraps
-    // `.roko/runtime/` itself.
-    let _ = bootstrap_observability_dirs(&workdir);
-
-    // Load RokoConfig to get [[agents]] definitions.
-    let roko_toml_path = workdir.join("roko.toml");
-    let roko_config: RokoConfig = if roko_toml_path.exists() {
-        let text = std::fs::read_to_string(&roko_toml_path)
-            .with_context(|| format!("read {}", roko_toml_path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parse {}", roko_toml_path.display()))?
-    } else {
-        RokoConfig::default()
-    };
-
-    let agents = roko_config.agents.clone();
-    let port = roko_config.server.port;
-    let bind = roko_config.server.bind.clone();
-
-    // Start serve in background.
-    let config = resolve_config_for_workdir(cli, &workdir)?;
-    let repo_registry = RepoRegistry::load(&config, &workdir).unwrap_or_default();
-    let state_hub = roko_serve::state::AppState::state_hub_for_workdir(&workdir);
-    // Create a shared MetricRegistry so the runtime and the HTTP server
-    // expose the same counters on /metrics (E09-T03).
-    let metrics = std::sync::Arc::new(roko_core::obs::metrics::MetricRegistry::new());
-    let runtime = RokoCliRuntime::new_with_state_hub_and_metrics(
-        config,
-        repo_registry,
-        state_hub.clone(),
-        Some(std::sync::Arc::clone(&metrics)),
-    );
-    runtime.prepare_workspace_extensions(&workdir).await?;
-    let runtime = runtime.into_arc();
-    let roko_config = roko_core::config::loader::load_config_unified(&workdir)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    // Mint an ephemeral launch token when auth is enabled, the bind is
-    // loopback-only, and no API key is pre-configured.  The token is delivered
-    // via URL fragment — it never reaches a server log.
-    let launch_token: Option<String> = {
-        let auth = &roko_config.serve.auth;
-        if auth.enabled
-            && is_loopback_bind(&bind)
-            && auth.api_key.is_empty()
-            && auth.api_keys.is_empty()
-        {
-            Some(format!(
-                "{}{}",
-                uuid::Uuid::new_v4().as_simple(),
-                uuid::Uuid::new_v4().as_simple()
-            ))
-        } else {
-            None
-        }
-    };
-    #[cfg(unix)]
-    let ipc_hub = state_hub.clone();
-    let server_config =
-        roko_serve::ServerBuildConfig::new(workdir.clone(), runtime, roko_config, None, None)
-            .with_state_hub(state_hub)
-            .with_metrics(metrics)
-            .with_advertised_endpoint()
-            .with_build_info(build_info());
-    let server_config = if let Some(ref tok) = launch_token {
-        server_config.with_launch_token(tok.clone())
-    } else {
-        server_config
-    };
-    let (serve_state, serve_handle) = roko_serve::ServerBuilder::new(server_config)
-        .start_background()
-        .await?;
-    install_loop_canary(&serve_state, &workdir);
-
-    // Start the StateHub IPC server so `roko dashboard` in another terminal
-    // can connect to the live event stream.  A bind failure (e.g. socket path
-    // too long on some systems) is non-fatal and must never prevent the HTTP
-    // server from starting.
-    #[cfg(unix)]
-    let ipc_token = {
-        let token = tokio_util::sync::CancellationToken::new();
-        if let Err(e) =
-            roko_cli::state_hub_ipc::start_hub_ipc_server(ipc_hub, &workdir, token.clone())
-        {
-            tracing::warn!(error = %e, "StateHub IPC server failed to bind; dashboard IPC unavailable");
-        }
-        token
-    };
-
-    // `start_background` binds before returning; this short pause keeps the
-    // existing startup output order stable while background tasks settle.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    println!("  roko-serve     http://{}:{}  \u{2713}", bind, port);
-    // Print the portal URL.  Use the advertised endpoint for the real port;
-    // fall back to the configured address when the file is absent.
-    let portal_base = roko_serve::endpoint::read_endpoint(&workdir)
-        .map(|ep| ep.url)
-        .unwrap_or_else(|| format!("http://{}:{}", bind, port));
-    if let Some(ref tok) = launch_token {
-        println!("  portal:        {}/#token={}", portal_base, tok);
-    } else {
-        println!("  portal:        {}", portal_base);
-    }
-
-    // Create and start each configured agent.
-    let mut started_agents: Vec<String> = Vec::new();
-    for agent_def in &agents {
-        if !agent_def.enabled {
-            continue;
-        }
-        // Create manifest if it doesn't already exist.
-        let manifest_path = workdir
-            .join(".roko")
-            .join("agents")
-            .join(&agent_def.name)
-            .join("manifest.toml");
-        if !manifest_path.exists() {
-            let prompt = if agent_def.prompt.is_empty() {
-                None
-            } else {
-                Some(agent_def.prompt.as_str())
-            };
-            if let Err(e) = run_agent_create(
-                &agent_def.name,
-                &agent_def.domain,
-                None,
-                prompt,
-                Some(&workdir),
-                Vec::new(),
-                None,
-                0,
-                0,
-            )
-            .await
-            {
-                tracing::error!(
-                    agent = %agent_def.name,
-                    domain = %agent_def.domain,
-                    error = %e,
-                    "failed to prepare agent runtime"
-                );
-                continue;
-            }
-        }
-
-        // Start the agent.
-        match run_agent_start(&agent_def.name, "127.0.0.1:0", Some(&workdir)) {
-            Ok(()) => {
-                println!(
-                    "  {:<14}  {:<10} {:10}  \u{2713}",
-                    agent_def.name, agent_def.domain, ":auto"
-                );
-                started_agents.push(agent_def.name.clone());
-            }
-            Err(e) => {
-                tracing::error!(
-                    agent = %agent_def.name,
-                    domain = %agent_def.domain,
-                    error = %e,
-                    "failed to start agent"
-                );
-            }
-        }
-    }
-
-    println!();
-    if started_agents.is_empty() && agents.is_empty() {
-        println!("  No [[agents]] configured in roko.toml.");
-        println!("  Serve is running. Add [[agents]] blocks to start agents.");
-    } else {
-        println!(
-            "  {} agent(s) registered. Dashboard: roko dashboard",
-            started_agents.len()
-        );
-    }
-    println!("  Press Ctrl+C to stop all.");
-    println!();
-
-    // Wait for Ctrl+C.
-    tokio::signal::ctrl_c().await.context("listen for ctrl+c")?;
-
-    println!("\nShutting down...");
-
-    // Stop all started agents.
-    for name in &started_agents {
-        if let Err(e) = run_agent_stop(name, false, Some(&workdir)) {
-            tracing::warn!(agent = %name, %e, "failed to stop agent");
-        }
-    }
-
-    // Stop serve through the same cancellation path used by `roko serve`.
-    serve_state.cancel.cancel();
-    match serve_handle.await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => tracing::warn!(%e, "roko-serve shutdown error"),
-        Err(e) => tracing::error!(%e, "roko-serve task panicked"),
-    }
-    #[cfg(unix)]
-    ipc_token.cancel();
-
-    println!("All services stopped.");
-    Ok(EXIT_SUCCESS)
-}
-
 /// Give serve's admin canary route (5133) roko-cli's canary writers and
 /// dry-run planner, which roko-serve cannot reach.
 fn install_loop_canary(state: &roko_serve::state::AppState, workdir: &std::path::Path) {
@@ -427,12 +187,11 @@ pub(crate) async fn cmd_serve(cli: &Cli, flags: ServeFlags) -> Result<i32> {
     let ServeFlags {
         bind,
         port,
-        workdir,
         tui,
         enable_terminal,
         idle_exit,
     } = flags;
-    let wd = workdir.clone().unwrap_or_else(|| resolve_workdir(cli));
+    let wd = resolve_workdir(cli);
     // serve.json, the registry and /health name the workspace by its
     // canonical path (gap-fb1594).
     let wd = wd.canonicalize().unwrap_or(wd);
@@ -554,15 +313,9 @@ pub(crate) async fn cmd_serve(cli: &Cli, flags: ServeFlags) -> Result<i32> {
         } else {
             println!("portal: {}", portal_base);
         }
-        let tui_result = super::dashboard::cmd_dashboard(
-            cli,
-            Some(wd),
-            None,
-            false,
-            false,
-            Some(state.state_hub.clone()),
-        )
-        .await;
+        let tui_result =
+            super::dashboard::cmd_dashboard(cli, None, false, false, Some(state.state_hub.clone()))
+                .await;
         state.cancel.cancel();
         match server_handle.await {
             Ok(Ok(())) => {}
@@ -716,13 +469,13 @@ async fn exit_on_second_signal(mut signals: ServeSignals, workdir: PathBuf) {
 pub(crate) async fn cmd_serve_detach(
     cli: &Cli,
     flags: ServeFlags,
-    json: bool,
     wait: Option<u64>,
 ) -> Result<i32> {
+    let json = cli.json;
     use roko_cli::serve_lifecycle::{DEFAULT_DETACH_WAIT, DetachOptions, detach};
 
     let options = DetachOptions {
-        workdir: flags.workdir.unwrap_or_else(|| resolve_workdir(cli)),
+        workdir: resolve_workdir(cli),
         port: flags.port,
         port_fallback: false,
         bind: flags.bind,
@@ -783,23 +536,19 @@ fn print_lifecycle_error(error: &roko_cli::serve_lifecycle::LifecycleError, json
 pub(crate) async fn cmd_serve_action(cli: &Cli, action: ServeCmd) -> Result<i32> {
     use roko_cli::serve_lifecycle as lifecycle;
 
-    let (workdir, all, json) = match &action {
-        ServeCmd::Status { workdir, all, json }
-        | ServeCmd::Stop {
-            workdir, all, json, ..
+    let json = cli.json;
+    let all = match &action {
+        ServeCmd::Status { all } | ServeCmd::Stop { all, .. } | ServeCmd::Restart { all, .. } => {
+            *all
         }
-        | ServeCmd::Restart {
-            workdir, all, json, ..
-        } => (workdir.clone(), *all, *json),
-        ServeCmd::Link { workdir, .. } => (workdir.clone(), false, false),
+        ServeCmd::Link { .. } => false,
     };
     let targets = if all {
         tokio::task::spawn_blocking(lifecycle::registry_workdirs)
             .await
             .context("read the serve registry")?
     } else {
-        let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
-        match lifecycle::canonical_workdir(&workdir) {
+        match lifecycle::canonical_workdir(&resolve_workdir(cli)) {
             Ok(workdir) => vec![workdir],
             Err(error) => return Ok(print_lifecycle_error(&error, json)),
         }
@@ -1206,14 +955,12 @@ fn posture_checks(config: &roko_core::config::schema::RokoConfig) -> Vec<Posture
 pub(crate) async fn cmd_deploy(cli: &Cli, cmd: DeployCmd) -> Result<i32> {
     match cmd {
         DeployCmd::Railway {
-            workdir,
             with_mirage,
             workers,
             unsafe_public,
             ..
-        } => cmd_deploy_railway(cli, workdir, with_mirage, workers, unsafe_public).await,
+        } => cmd_deploy_railway(cli, with_mirage, workers, unsafe_public).await,
         DeployCmd::Fly {
-            workdir,
             unsafe_public,
             dry_run,
             app,
@@ -1228,7 +975,6 @@ pub(crate) async fn cmd_deploy(cli: &Cli, cmd: DeployCmd) -> Result<i32> {
         } => {
             cmd_deploy_fly(
                 cli,
-                workdir,
                 unsafe_public,
                 dry_run,
                 app.as_deref(),
@@ -1244,23 +990,21 @@ pub(crate) async fn cmd_deploy(cli: &Cli, cmd: DeployCmd) -> Result<i32> {
             .await
         }
         DeployCmd::Docker {
-            workdir,
             registry,
             push,
             unsafe_public,
             ..
-        } => cmd_deploy_docker(cli, workdir, registry, push, unsafe_public).await,
+        } => cmd_deploy_docker(cli, registry, push, unsafe_public).await,
     }
 }
 
 pub(crate) async fn cmd_deploy_railway(
     cli: &Cli,
-    workdir: Option<PathBuf>,
     with_mirage: bool,
     workers: Vec<String>,
     unsafe_public: bool,
 ) -> Result<i32> {
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
     run_release_build(&workdir).await?;
 
     let config = roko_core::config::loader::load_config_unified(&workdir)
@@ -1423,7 +1167,6 @@ pub(crate) async fn cmd_deploy_railway(
 
 pub(crate) async fn cmd_deploy_fly(
     cli: &Cli,
-    workdir: Option<PathBuf>,
     unsafe_public: bool,
     dry_run: bool,
     app: Option<&str>,
@@ -1436,7 +1179,7 @@ pub(crate) async fn cmd_deploy_fly(
     volume_destination: &str,
     force: bool,
 ) -> Result<i32> {
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
     let config = roko_core::config::loader::load_config_unified(&workdir)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("Checking security posture...");
@@ -1593,12 +1336,11 @@ fn print_fly_plan(plan: &FlyPlan) {
 
 pub(crate) async fn cmd_deploy_docker(
     cli: &Cli,
-    workdir: Option<PathBuf>,
     registry: Option<String>,
     push: bool,
     unsafe_public: bool,
 ) -> Result<i32> {
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
     let config = roko_core::config::loader::load_config_unified(&workdir)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     println!("Checking security posture...");
@@ -2081,10 +1823,10 @@ mod tests {
         assert_eq!(staging.app, "roko-staging");
         assert_eq!(staging.region, "iad");
 
-        let cli = crate::Cli::try_parse_from(["roko"]).expect("parse");
+        let workdir = dir.path().to_str().expect("a UTF-8 path");
+        let cli = crate::Cli::try_parse_from(["roko", "--workdir", workdir]).expect("parse");
         let code = cmd_deploy_fly(
             &cli,
-            Some(dir.path().to_path_buf()),
             true,
             true,
             None,

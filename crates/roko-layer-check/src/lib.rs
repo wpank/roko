@@ -17,8 +17,7 @@
 //!
 //! It is its own crate, depending on no other roko crate, so that CI's `Layer Check` job can run it with
 //! `cargo run -p roko-layer-check` after compiling three small dependencies, instead of building all of
-//! `roko-cli` first. The deprecated `roko layer-check` command calls the same [`run_layer_check`] through
-//! `roko_cli::layer_check`.
+//! `roko-cli` first.
 
 use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};

@@ -56,9 +56,6 @@ pub(crate) enum SelfModelCmd {
         /// The `.roko` directory to read (default: the working directory's).
         #[arg(long)]
         from: Option<PathBuf>,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Replay routing policies over a matrix of `vb.run_record/1` rows (S09 R-H4), writing
     /// `traces.jsonl` and `summary.json` under `--out`.
@@ -79,9 +76,6 @@ pub(crate) enum SelfModelCmd {
         /// Directory the traces and the summary go to.
         #[arg(long)]
         out: PathBuf,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
@@ -89,26 +83,20 @@ pub(crate) enum SelfModelCmd {
 #[derive(Debug, Subcommand)]
 pub(crate) enum EconCmd {
     /// List the price snapshot's rows with their source URLs (S04 §4.8).
-    Prices {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Prices,
 }
 
 /// Working directory of a `roko learn self-model` subcommand.
 pub(crate) fn self_model_workdir(cli: &Cli, cmd: &SelfModelCmd) -> PathBuf {
     match cmd {
-        SelfModelCmd::Fit { workdir, .. } | SelfModelCmd::Replay { workdir, .. } => {
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli))
-        }
+        SelfModelCmd::Fit { .. } | SelfModelCmd::Replay { .. } => resolve_workdir(cli),
     }
 }
 
 /// Working directory of a `roko learn econ` subcommand.
 pub(crate) fn econ_workdir(cli: &Cli, cmd: &EconCmd) -> PathBuf {
     match cmd {
-        EconCmd::Prices { workdir } => workdir.clone().unwrap_or_else(|| resolve_workdir(cli)),
+        EconCmd::Prices => resolve_workdir(cli),
     }
 }
 
@@ -158,7 +146,7 @@ pub(crate) fn cmd_econ(cli: &Cli, cmd: EconCmd, json: bool) -> Result<i32> {
     let snapshot = PriceSnapshot::for_workspace(&config.pricing, &workdir)
         .context("load the price snapshot")?;
     match cmd {
-        EconCmd::Prices { .. } => {
+        EconCmd::Prices => {
             if json {
                 println!("{}", serde_json::to_string_pretty(&prices_json(&snapshot))?);
             } else {
@@ -1262,7 +1250,6 @@ mod tests {
                     cmd: SelfModelCmd::Fit {
                         offline: true,
                         from: None,
-                        workdir: None,
                     },
                 },
             })
@@ -1299,7 +1286,7 @@ mod tests {
             cli.command,
             Some(Command::Learn {
                 cmd: LearnCmd::Econ {
-                    cmd: EconCmd::Prices { workdir: None },
+                    cmd: EconCmd::Prices,
                 },
             })
         ));

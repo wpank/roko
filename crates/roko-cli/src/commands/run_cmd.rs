@@ -32,7 +32,7 @@ use roko_core::config::schema::RokoConfig;
 use roko_gate::PlanComplexity;
 use std::path::{Path, PathBuf};
 
-use super::plan::{PlanCmd, PlanEngine};
+use super::plan::PlanCmd;
 
 // ─── Routing types ──────────────────────────────────────────────────────
 
@@ -141,8 +141,6 @@ pub(crate) struct RunArgs {
     pub(crate) context: Vec<PathBuf>,
     /// `--no-cascade`.
     pub(crate) no_cascade: bool,
-    /// `--workdir`.
-    pub(crate) workdir: Option<PathBuf>,
     /// `--serve`: one task with the HTTP control plane.
     pub(crate) serve: bool,
     /// `--share`: one task with a share URL.
@@ -167,7 +165,7 @@ pub(crate) struct RunArgs {
 
 /// Main entry point for `roko run`.
 pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
-    let workdir = args.workdir.clone().unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
     let input = args.input.join(" ").trim().to_string();
     let out = roko_cli::cli_output::CliOutput::new(cli.quiet);
 
@@ -182,7 +180,7 @@ pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
 
     match plan_argument(&workdir, &input) {
         PlanArgument::Plan(plans_dir) => {
-            return run_plan_dir(cli, &workdir, plans_dir, &args).await;
+            return run_plan_dir(cli, plans_dir, &args).await;
         }
         PlanArgument::NoPlans(dir) => {
             out.error(&format!(
@@ -230,13 +228,11 @@ pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
         }
         return super::util::cmd_run(
             cli,
-            Some(workdir),
             input,
             args.serve,
             args.share,
             args.provider,
             args.max_retries,
-            None,
             args.domain.as_deref().and_then(TaskDomain::from_label),
             args.no_holdout,
             args.no_audit,
@@ -380,12 +376,7 @@ fn display_path(workdir: &Path, path: &Path) -> String {
 /// options `roko run` shares (`--dry-run`, `--fresh`, `--resume-plan`,
 /// `--max-retries`). The options that only mean something for a prompt are
 /// refused.
-async fn run_plan_dir(
-    cli: &Cli,
-    workdir: &Path,
-    plans_dir: PathBuf,
-    args: &RunArgs,
-) -> Result<i32> {
+async fn run_plan_dir(cli: &Cli, plans_dir: PathBuf, args: &RunArgs) -> Result<i32> {
     let prompt_only: Vec<&str> = [
         (args.plan, "--plan"),
         (args.yes, "--yes"),
@@ -417,8 +408,6 @@ async fn run_plan_dir(
     let (worktree_flag, no_worktree_flag) = (false, false);
     let plan_cmd = PlanCmd::Run {
         plans_dir,
-        engine: PlanEngine::default(),
-        workdir: Some(workdir.to_path_buf()),
         resume_plan: args.resume_plan.clone(),
         approval: args.tui,
         no_tui: false,

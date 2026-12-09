@@ -191,8 +191,7 @@ roko-core because roko-runtime needs it and sits below roko-fs (`6c0113045`).
 
 The checker is the `roko-layer-check` crate; the module docs of `crates/roko-layer-check/src/lib.rs` list its
 rules. Run it with `cargo run -p roko-layer-check`, as CI's Layer Check job does; that builds only the checker.
-The deprecated `roko layer-check` runs the same check but builds all of roko-cli first, and `roko doctor` doesn't
-run it. The checker ignores dev- and build-dependencies, and crates that declare no layer, itself included. It
+The checker ignores dev- and build-dependencies, and crates that declare no layer, itself included. It
 also fails on a few code patterns:
 
 - spawning a model CLI directly (`Command::new("claude")` or `Command::new("codex")`, version probes aside)

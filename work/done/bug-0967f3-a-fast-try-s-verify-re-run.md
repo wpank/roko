@@ -2,19 +2,30 @@
 id = "bug-0967f3"
 kind = "bug"
 title = "A FAST try's verify re-run on its best checked tree drops the dev-fast rewrite: the re-run is a second, drifted copy of the step loop"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "M"
 subsystem = ["roko-cli/graph_task_dispatch"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "53c31e267"
 source = "tmp/refactor-2026-12-09/audit/cli-task.md#TASK-06"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/verification.rs::run_verify_steps", "crates/roko-cli/src/graph_task_dispatch/fast.rs::verify_command"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rq 'ShellGate::verify_step(&step.command' crates/roko-cli/src/graph_task_dispatch/ && grep -rqw 'fn a_fast_try_rerun_on_its_best_checked_tree_builds_in_the_fast_profile' crates/roko-cli/src/ && cargo test -p roko-cli --lib a_fast_try_rerun_on_its_best_checked_tree_builds_in_the_fast_profile"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T21:32:07Z"
+commit = "53c31e267"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "53c31e267: run_steps is the one verify step loop for the first run and both re-runs (auto-fix, best checked tree), building every gate from verify_command; StepsRun replaces StepsRerun. Red first: a_fast_try_rerun_on_its_best_checked_tree_builds_in_the_fast_profile passed the FAST try on the old loop and fails it on the new one (exit 101 on the undefined dev-fast profile). rcargo test -p roko-cli --lib graph_task_dispatch 512 passed; clippy clean"
 +++
 
 ## Problem

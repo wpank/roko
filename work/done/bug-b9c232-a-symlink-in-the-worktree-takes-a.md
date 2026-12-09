@@ -2,9 +2,10 @@
 id = "bug-b9c232"
 kind = "bug"
 title = "A symlink in the worktree takes a file tool's write or read out of it: write_file's fixed roko-tmp staging name, dangling links, three resolvers"
-status = "open"
+status = "done"
 triage = "verified"
 last_verified = 2026-12-09
+last_verified_rev = "fc9192317"
 severity = "p1"
 size = "M"
 subsystem = ["roko-agent/safety"]
@@ -16,6 +17,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -q 'roko-tmp\")' crates/roko-std/src/tool/builtin/write_file.rs && grep -qw 'fn write_file_staging_ignores_a_planted_link' crates/roko-std/tests/builtin_handlers.rs && grep -qw 'fn a_dangling_symlink_out_of_the_worktree_is_an_escape' crates/roko-agent/src/safety/path.rs && cargo test -p roko-std --test builtin_handlers -- write_file_staging_ignores_a_planted_link file_tools_refuse_a_symlink_out_of_the_worktree && cargo test -p roko-agent --lib -- safety::path::tests::a_dangling_symlink_out_of_the_worktree_is_an_escape && cargo test -p roko-acp --lib -- acp_file_tools_refuse_a_symlink_out_of_the_workdir"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:46:28Z"
+commit = "fc9192317"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "fc9192317: roko_std sandbox::resolve_path resolves every symlink, dangling ones included, and is the one resolver of roko-std file tools, SafetyLayer (safety/path.rs) and roko-acp builtin tools; write_file stages through roko_fs atomic_write_bytes (unique O_EXCL sibling). Red-first tests pass: roko-std write_file_staging_ignores_a_planted_link and file_tools_refuse_a_symlink_out_of_the_worktree, roko-agent a_dangling_symlink_out_of_the_worktree_is_an_escape, roko-acp acp_file_tools_refuse_a_symlink_out_of_the_workdir"
 +++
 
 ## Problem

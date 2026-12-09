@@ -226,8 +226,6 @@ pub mod scaffold;
 pub mod scope_resolver;
 pub mod secrets;
 pub mod share;
-pub mod snapshot_migrate;
-pub mod snapshot_reconcile;
 pub mod spec_gate;
 pub mod spec_red_on_base;
 pub mod spinner;

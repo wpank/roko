@@ -8,7 +8,7 @@ use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use crate::orchestrator::{ExecutorSnapshot, PlanRevisionRequest};
+use crate::orchestrator::PlanRevisionRequest;
 use anyhow::{Context, Result};
 use roko_fs::RokoLayout;
 use roko_runtime::StateSnapshot;
@@ -87,10 +87,9 @@ impl PersistPaths {
 
 /// Runner-owned snapshot persisted alongside `executor.json`.
 ///
-/// Captures the cost, token, and completed-task state the orchestrator-level
-/// `ExecutorSnapshot` does not retain. This is the structure written to
-/// `.roko/state/run-state.json` and consumed by [`super::resume`] when
-/// validating a resume.
+/// Captures a run's cost, token, and completed-task state. This is the
+/// structure written to `.roko/state/run-state.json` and consumed by
+/// [`super::resume`] when validating a resume.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RunStateSnapshot {
     /// On-disk schema version. See [`RUN_STATE_SCHEMA_VERSION`].
@@ -824,12 +823,6 @@ pub fn append_runner_event(paths: &PersistPaths, event: &RunnerEvent) -> Result<
         EventDurability::Durable,
         flush_index,
     )
-}
-
-/// Save the executor snapshot atomically.
-pub fn save_executor_snapshot(paths: &PersistPaths, snapshot: &ExecutorSnapshot) -> Result<()> {
-    let json = serde_json::to_string_pretty(snapshot).context("serializing executor snapshot")?;
-    atomic_write(&paths.executor_json, json.as_bytes())
 }
 
 /// Atomically write the runner-owned [`RunStateSnapshot`].

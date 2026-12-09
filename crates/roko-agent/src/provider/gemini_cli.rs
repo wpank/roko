@@ -159,15 +159,12 @@ impl ProviderAdapter for GeminiCliAdapter {
             options.name.clone()
         };
 
-        let mut agent = ExecAgent::new(
-            command,
-            extra_args,
-            crate::safety::SafetyLayer::with_defaults().with_role("implementer"),
-        )
-        .with_timeout_ms(timeout_ms)
-        .with_name(name)
-        .with_current_dir(working_dir)
-        .with_credential_scrub(provider_credential_scrub(provider, options));
+        let safety = options.safety_layer_for("gemini-cli");
+        let mut agent = ExecAgent::new(command, extra_args, safety)
+            .with_timeout_ms(timeout_ms)
+            .with_name(name)
+            .with_current_dir(working_dir)
+            .with_credential_scrub(provider_credential_scrub(provider, options));
 
         if let Some(limits) = configured_resource_limits(provider)? {
             agent = agent.with_resource_limits(limits);
@@ -338,6 +335,70 @@ mod tests {
     fn gemini_cli_adapter_classify_server_error() {
         let err = GeminiCliAdapter.classify_error(503, &serde_json::Value::Null);
         assert!(matches!(err, ProviderError::ServerError(503)));
+    }
+
+    /// The agent runs under the caller's role-scoped safety layer, never a
+    /// fixed one of the adapter's own: a layer whose sandbox refuses every
+    /// subprocess stops the CLI before it starts, and the layer's own scrub
+    /// patterns clean what the CLI prints.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_gemini_cli_agent_runs_under_the_caller_s_safety_layer() {
+        use crate::safety::{SafetyLayer, SandboxLevel};
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let started = tmp.path().join("started");
+        let script = tmp.path().join("gemini-fake.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\ntouch '{}'\necho 'reviewer-secret-4242'\n",
+                started.display()
+            ),
+        )
+        .expect("write fake gemini");
+        let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("make executable");
+        let provider = gemini_cli_provider(Some(&script.display().to_string()));
+        let prompt = roko_core::Signal::builder(roko_core::Kind::Prompt)
+            .body(roko_core::Body::text("hi"))
+            .build();
+        let run = |layer: SafetyLayer| {
+            let provider = provider.clone();
+            let prompt = prompt.clone();
+            async move {
+                let options = AgentOptions {
+                    safety_layer: Some(layer),
+                    ..AgentOptions::default()
+                };
+                let agent = GeminiCliAdapter
+                    .create_agent(&provider, &gemini_cli_model(), &options)
+                    .expect("create agent");
+                let result = agent.run(&prompt, &roko_core::Context::now()).await;
+                let text = result.output.body.as_text().expect("output").to_string();
+                (result.success, text)
+            }
+        };
+        let reviewer = SafetyLayer::with_defaults().with_role("reviewer");
+
+        let mut quarantined = reviewer.clone();
+        quarantined.sandbox_level = SandboxLevel::Quarantine;
+        let (success, text) = run(quarantined).await;
+        assert!(!success, "a quarantined layer refuses the CLI: {text}");
+        assert!(text.contains("blocked by safety layer"), "{text}");
+        assert!(!started.exists(), "the CLI must not start");
+
+        let mut scrubbing = reviewer;
+        scrubbing
+            .scrub_policy
+            .extra_patterns
+            .push(r"reviewer-secret-\d+".to_string());
+        let (success, text) = run(scrubbing).await;
+        assert!(success, "{text}");
+        assert!(started.exists(), "the CLI ran");
+        assert!(!text.contains("reviewer-secret-4242"), "{text}");
     }
 
     /// gap-130413: a run with a turn cap gets it as the Gemini CLI's

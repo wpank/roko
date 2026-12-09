@@ -1337,6 +1337,27 @@ impl AgentOptions {
             .unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS)
     }
 
+    /// The safety layer an adapter builds `agent` under: the caller's
+    /// ([`Self::safety_layer`], which `create_agent_for_model` always sets),
+    /// else the scoped one, else [`SafetyLayer::with_defaults`] with a
+    /// warning. An adapter never substitutes a layer of its own: that would
+    /// drop the caller's role, contract, sandbox level, warrant and budget.
+    #[must_use]
+    pub fn safety_layer_for(&self, agent: &str) -> SafetyLayer {
+        self.safety_layer
+            .clone()
+            .or_else(current_safety_layer)
+            .unwrap_or_else(|| {
+                tracing::warn!(
+                    agent,
+                    "no safety layer in the agent options or scope: applying \
+                     SafetyLayer::with_defaults; pass a role-scoped layer in \
+                     AgentOptions::safety_layer"
+                );
+                SafetyLayer::with_defaults()
+            })
+    }
+
     /// Append Perplexity search options as a structured `extra_args` payload.
     #[must_use]
     pub fn with_perplexity_search_options(mut self, search_options: SearchOptions) -> Self {

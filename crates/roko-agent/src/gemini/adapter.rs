@@ -11,10 +11,8 @@ use crate::http::ReqwestPoster;
 use crate::provider::openai_compat::{max_tokens_for_model, tool_registry_for_options};
 use crate::provider::{
     AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
-    build_provider_tool_dispatcher, current_safety_layer, tool_loop_max_iterations_for_options,
-    with_tool_observability,
+    build_provider_tool_dispatcher, tool_loop_max_iterations_for_options, with_tool_observability,
 };
-use crate::safety::SafetyLayer;
 use crate::tool_loop::backends::create_tool_loop_backend;
 use crate::tool_loop::{MultimodalInputFormat, OpenAiCompatBackend, ToolLoop, ToolLoopAgent};
 use crate::translate::{GeminiTranslator, OpenAiTranslator, Translator};
@@ -215,24 +213,7 @@ impl ProviderAdapter for GeminiAdapter {
         let needs_native = model.supports_grounding || model.supports_code_execution;
 
         if needs_native {
-            let safety = options
-                .safety_layer
-                .clone()
-                .or_else(current_safety_layer)
-                .unwrap_or_else(|| {
-                    // GeminiNativeAgent requires an explicit SafetyLayer at construction time.
-                    // No scoped layer was found in AgentOptions or the thread-local — this
-                    // usually means the adapter is being called outside a `with_safety_layer`
-                    // scope. The conservative `with_defaults` posture is used. Production callers
-                    // should pass a role-specific layer via `AgentOptions::safety_layer`.
-                    tracing::warn!(
-                        model = %model.slug,
-                        "GeminiNativeAgent: no safety layer in options or scope; \
-                         applying SafetyLayer::with_defaults — attach a role-scoped \
-                         layer via AgentOptions::safety_layer for explicit enforcement"
-                    );
-                    SafetyLayer::with_defaults()
-                });
+            let safety = options.safety_layer_for("gemini-native");
             Ok(Box::new(GeminiNativeAgent::new(
                 api_key,
                 base_url,

@@ -2,7 +2,7 @@
 id = "bug-89117a"
 kind = "bug"
 title = "Standalone roko dashboard replayed .roko/events.jsonl from byte 0 on its first filesystem event, doubling SPENT, tokens, gate counts and episodes"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p1"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/tui"]
 created = 2026-12-09
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "c4dcc499c"
 source = "audit cli-tui TUI-01 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD3 (tui)"
 anchors = ["crates/roko-cli/src/tui/event_log_follow.rs::EventLogFollower", "crates/roko-cli/src/tui/app/mod.rs::App::new_with_page", "crates/roko-cli/src/tui/app/channels.rs::App::drain_background_channels"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn standalone_dashboard_applies_each_logged_event_once' crates/roko-cli/src/tui && grep -rqw 'fn standalone_dashboard_follows_a_compacted_or_rotated_log' crates/roko-cli/src/tui && ! grep -q 'last_events_offset' crates/roko-cli/src/tui/app/mod.rs && cargo test -p roko-cli --lib tui::app::tests::standalone_dashboard"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:33:17Z"
+commit = "c4dcc499c"
+forced = false
+evidence = "c4dcc499c on work/refactor-tui. EventLogFollower (crates/roko-cli/src/tui/event_log_follow.rs) is the one reader of .roko/events.jsonl for a standalone dashboard: it folds the log in once when the dashboard opens, then each refresh applies only complete lines appended since, and a compacted or rotated log is found again by its last 16 lines; last_events_offset and the hand-rolled seek code are gone. Red first: after one refresh standalone_dashboard_applies_each_logged_event_once read (2.0, 2, 2) for spend, gates passed and episodes instead of (1.0, 1, 1); the half-written-line test read (0.0, 0, 0); the compacted-or-rotated test read (4.0, 3, 3) instead of (3.0, 2, 2). All three pass, with the 701 tests of cargo test -p roko-cli --lib tui::; clippy -p roko-cli clean."
 +++
 
 ## Problem

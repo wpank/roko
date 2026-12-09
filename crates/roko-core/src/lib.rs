@@ -83,7 +83,6 @@ pub mod build;
 /// Additional Bus backend implementations: BroadcastBus, MemoryBus, MultiBus.
 pub mod bus_backends;
 pub mod capabilities;
-pub mod catalyst;
 /// The Cell trait — universal computation unit for all protocol implementations.
 pub mod cell;
 /// Typed cell payload contracts for graph-level inter-cell communication (#250).
@@ -93,7 +92,6 @@ pub mod cfactor;
 pub mod chat_types;
 /// Environment policies for gate commands and provider CLI subprocesses.
 pub mod child_env;
-pub mod cognitive_registry;
 pub mod cognitive_workspace;
 pub mod conductor;
 pub mod config;
@@ -118,8 +116,6 @@ pub mod duration;
 /// Backward-compatible re-export module — canonical definitions live in [`signal`].
 pub mod engram;
 pub mod error;
-/// Payload contracts carried by MCP, A2A, and x402 transports.
-pub mod exoskeleton;
 pub mod extension;
 /// Feed trait for agent-produced data streams (Raw, Derived, Composite, Meta).
 pub mod feed;
@@ -131,8 +127,6 @@ pub mod feed_cell;
 pub mod feed_runtime;
 /// Built-in and derived feed implementations.
 pub mod feeds;
-/// Forensic replay engine for causal decision reconstruction (SAFE-12).
-pub mod forensic;
 pub mod foundation;
 /// Shared GitOps types: `GitOpsConfig`, `GitOpsRetryPolicy`, `ConfigDrift`.
 pub mod gitops;
@@ -200,7 +194,6 @@ pub mod phase;
 pub mod plan_mutation;
 pub mod plugin;
 pub mod policy_manifest;
-pub mod polyglot;
 pub mod prediction;
 /// Dated price snapshots (`config/prices/`) and API-equivalent costs priced from them.
 pub mod pricing_snapshot;
@@ -209,8 +202,6 @@ pub mod provenance;
 pub mod provider_catalog;
 pub mod pulse;
 pub mod query;
-/// P4-22: Quorum sensing for agent group coordination.
-pub mod quorum;
 /// Pure-data DAGs of score operations.
 pub mod recipe;
 /// Atomic TOML recipe persistence.
@@ -269,7 +260,6 @@ pub use capabilities::{
     CachedCapabilityChecker, Capability, CapabilityCheck, CapabilitySet, CellCapabilities,
     GraphAllowList, SpaceGrant, capabilities_for_taint, effective_capabilities,
 };
-pub use catalyst::{CatalystImpactSummary, CatalystScorer, CatalystSignalSource};
 pub use cell::*;
 pub use cell_payloads::{GateResult, RungResult};
 pub use cfactor::{CFactorPolicy, CFactorSource, CFactorSummary};
@@ -278,7 +268,6 @@ pub use chat_types::{
     RequestOptions, ResponseFormat, ResponseMetadata, SessionState, ToolCallFunction,
     ToolCallMessage, ToolChoice, Usage,
 };
-pub use cognitive_registry::CognitiveRegistry;
 pub use cognitive_workspace::{
     COGNITIVE_WORKSPACE_SCHEMA_VERSION, CapabilityGrant, CognitiveWorkspace, ContextPolicyAuditRef,
     ContextRejectionAudit, ContextRejectionAuditReason, ContextScopeAudit, ContextSectionAudit,
@@ -320,10 +309,6 @@ pub use feed_runtime::{FeedHandle, ReconnectPolicy, RuntimeRegistry};
 pub use feeds::{
     DerivedFeedCell, EpisodeOutcomeFeed, EpisodeOutcomeFeedConfig, FeedTransform, FileWatchFeed,
     ProviderHealthFeed, ProviderHealthSample, ProviderHealthSnapshot,
-};
-pub use forensic::{
-    ForensicReplay, ForensicReplayLogger, GateVerdictRecord, PolicyDecisionRecord, PolicyOutcome,
-    ReconstructionStep, RouterAlternative, RouterDecisionRecord, ScoredReference, StepStatus,
 };
 pub use foundation::{
     BoxModelStream, ChatMessage as FoundationChatMessage, Effect, EffectExecutor, EffectOutcome,
@@ -375,7 +360,6 @@ pub use policy_manifest::{
     PromptPolicySection, PromptSectionSource, RolePolicyManifest, RoleProfile, RoleSafetyPolicy,
     SectionBudget, ToolCapabilityPolicy, intersect_capabilities,
 };
-pub use polyglot::{PolyglotProject, detect_polyglot};
 pub use prediction::{
     AccuracyStats, CalibrationStats, CalibrationTracker, ChainCondition, ChainMetric,
     ChainQueryPayload, ChainTarget, ChangeContext, CodingMetric, CodingQueryPayload, CodingScope,

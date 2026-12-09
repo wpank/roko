@@ -12,7 +12,6 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use crate::orchestrator::ReplanStrategy;
 use crate::task_accept::TaskAccept;
 use anyhow::{Context as _, Result};
 use roko_agent::safety::contract::{AgentContract, ContractLoadMode, RoleCapabilities};
@@ -158,9 +157,6 @@ pub struct TaskDef {
     pub frequency: Option<OperatingFrequency>,
     /// Suggested model for this task.
     pub model_hint: Option<String>,
-    /// Explicit replan strategy override for this task.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replan_strategy: Option<ReplanStrategy>,
     /// Maximum lines of change.
     pub max_loc: Option<u32>,
     /// Files this task modifies.
@@ -361,8 +357,6 @@ struct TaskDefSerde {
     pub frequency: Option<OperatingFrequency>,
     #[serde(default)]
     pub model_hint: Option<String>,
-    #[serde(default)]
-    pub replan_strategy: Option<ReplanStrategy>,
     #[serde(default, deserialize_with = "normalize_max_loc")]
     pub max_loc: Option<u32>,
     #[serde(default, alias = "write_files")]
@@ -417,7 +411,6 @@ impl From<TaskDefSerde> for TaskDef {
             tier: raw.tier,
             frequency: raw.frequency,
             model_hint: raw.model_hint,
-            replan_strategy: raw.replan_strategy,
             max_loc: raw.max_loc,
             files: raw.files,
             allowed_tools: raw.allowed_tools,
@@ -1032,7 +1025,6 @@ pub const TASK_KEYS: &[&str] = &[
     "tier",
     "frequency",
     "model_hint",
-    "replan_strategy",
     "max_loc",
     "files",
     "write_files",
@@ -2437,7 +2429,6 @@ command = "cargo check -p roko-cli"
         assert_eq!(task.tier, "focused");
         assert_eq!(task.frequency, Some(OperatingFrequency::Delta));
         assert_eq!(task.model_hint.as_deref(), Some("claude-sonnet-4-6"));
-        assert_eq!(task.replan_strategy, Some(ReplanStrategy::Decompose));
         assert_eq!(task.max_loc, Some(50));
         assert_eq!(task.files, vec!["src/main.rs"]);
         assert_eq!(
@@ -2465,7 +2456,9 @@ command = "cargo check -p roko-cli"
         assert_eq!(task.verify[0].timeout_ms, 900_000);
         let rendered = toml::to_string(&parsed).unwrap();
         assert!(rendered.contains("frequency = \"delta\""));
-        assert!(rendered.contains("replan_strategy = \"decompose\""));
+        // `replan_strategy`, which nothing reads, still parses; a rewrite
+        // drops it.
+        assert!(!rendered.contains("replan_strategy"), "{rendered}");
     }
 
     /// gap-0f3980: every field of `roko_core::Task` parses from `tasks.toml`
@@ -2623,7 +2616,6 @@ test_invariants = ["an empty task sets no hint"]
             tier: "mechanical".into(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: vec![],
             allowed_tools: None,
@@ -2657,7 +2649,6 @@ test_invariants = ["an empty task sets no hint"]
         let t3 = TaskDef {
             tier: "focused".into(),
             model_hint: Some("custom-model".into()),
-            replan_strategy: None,
             ..task.clone()
         };
         assert_eq!(t3.effective_model("fallback", None), "custom-model");
@@ -2688,7 +2679,6 @@ test_invariants = ["an empty task sets no hint"]
             tier: "mechanical".into(),
             frequency: Some(OperatingFrequency::Gamma),
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: vec![],
             allowed_tools: None,
@@ -2725,7 +2715,6 @@ test_invariants = ["an empty task sets no hint"]
             tier: "mechanical".into(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: vec![],
             allowed_tools: None,
@@ -2759,7 +2748,6 @@ test_invariants = ["an empty task sets no hint"]
             tier: "focused".into(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: vec![],
             allowed_tools: None,
@@ -2793,7 +2781,6 @@ test_invariants = ["an empty task sets no hint"]
             tier: "architectural".into(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: vec![],
             allowed_tools: None,
@@ -3152,7 +3139,6 @@ depends_on = []
                 tier: "focused".into(),
                 frequency: None,
                 model_hint: None,
-                replan_strategy: None,
                 max_loc: None,
                 files: vec![],
                 allowed_tools: None,
@@ -4164,7 +4150,6 @@ files = ["README.md"]
             tier: "focused".into(),
             frequency: Some(OperatingFrequency::Theta),
             model_hint: Some("x".into()),
-            replan_strategy: Some(ReplanStrategy::Decompose),
             max_loc: Some(10),
             files: vec!["x".into()],
             allowed_tools: some(),

@@ -3391,7 +3391,6 @@ mod tests {
             tier: "focused".into(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: vec!["src/lib.rs".into()],
             allowed_tools: Some(vec!["read_file".into(), "edit_file".into()]),

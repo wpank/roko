@@ -3577,6 +3577,48 @@ verify = [{ phase = "structural", command = "grep -q limit docs/retry.md" }]
         assert_eq!(files, [plans.join("demo/tasks.toml")]);
     }
 
+    /// `replan_strategy`, a key no run reads, still parses, and `plan
+    /// validate` says once that plan run ignores it (PLAN_043).
+    #[test]
+    fn replan_strategy_parses_and_is_a_plan_043_warning() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("plans/demo")).unwrap();
+        let toml = r#"
+[meta]
+plan = "demo"
+
+[[task]]
+id = "T1"
+title = "Write the code"
+role = "implementer"
+files = ["src/lib.rs"]
+depends_on = []
+replan_strategy = "decompose"
+verify = [{ phase = "compile", command = "cargo check -p roko-cli" }]
+"#;
+        fs::write(root.join("plans/demo/tasks.toml"), toml).unwrap();
+        assert!(roko_cli::task_parser::TasksFile::parse_str(toml).is_ok());
+
+        let report = validate_plans_dir(root.join("plans").as_path(), None).unwrap();
+
+        let ignored: Vec<&str> = report
+            .plans
+            .iter()
+            .flat_map(|plan| &plan.diagnostics)
+            .filter(|diag| diag.rule_id == "PLAN_043")
+            .map(|diag| diag.message.as_str())
+            .collect();
+        assert_eq!(ignored.len(), 1, "{report:?}");
+        assert!(
+            ignored[0].starts_with(
+                "task 'T1' [[task]] has unknown key `replan_strategy`, which plan run ignores"
+            ),
+            "{report:?}"
+        );
+        assert_eq!(report.totals.errors, 0, "{report:?}");
+    }
+
     /// gap-0f3980: a hint that `plan run` parses but ignores is a PLAN_039
     /// warning naming it; a hint it acts on is not.
     #[test]

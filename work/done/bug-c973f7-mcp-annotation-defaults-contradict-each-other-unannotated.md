@@ -2,9 +2,10 @@
 id = "bug-c973f7"
 kind = "bug"
 title = "MCP annotation defaults contradict each other: unannotated tools are offline for the sandbox but open-world for effects, and every GitHub read is an outbound effect"
-status = "open"
+status = "done"
 triage = "verified"
 last_verified = 2026-12-09
+last_verified_rev = "7d4f86d06"
 severity = "p2"
 size = "S"
 subsystem = ["roko-agent/mcp"]
@@ -16,6 +17,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn mcp_hints_mean_the_same_to_the_sandbox_and_to_effects' crates/roko-agent/src/safety/effects.rs && grep -qw 'fn tools_list_declares_each_tools_hints' crates/roko-mcp-github/src/main.rs && cargo test -p roko-agent --lib -- safety::effects::tests::mcp_hints_mean_the_same_to_the_sandbox_and_to_effects safety::effects::tests::github_reads_are_not_outbound_and_its_writes_are && cargo test -p roko-mcp-github tools_list_declares_each_tools_hints"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T19:33:29Z"
+commit = "7d4f86d06"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "7d4f86d06: McpToolAnnotations::effective (spec defaults) is the one reader for mcp_to_tool_def permission bits and effects::mcp_outbound; roko-mcp-github declares hints per tool and roko-std GitHub catalog carries them plus the network bit. Red-first tests pass: roko-agent mcp_hints_mean_the_same_to_the_sandbox_and_to_effects, github_reads_are_not_outbound_and_its_writes_are; roko-mcp-github tools_list_declares_each_tools_hints"
 +++
 
 ## Problem

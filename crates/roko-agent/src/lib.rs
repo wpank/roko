@@ -188,9 +188,9 @@ pub use roko_core::{
 };
 pub use runtime_events::{AgentEventStream, AgentRuntimeEvent};
 pub use safety::{
-    AgentWarrant, Capability, CapabilityError, DataSink, HookDecision, SafetyAuditRecord,
-    SafetyHook, SafetyLayer, SafetyViolation, TaintLabel, TaintedString, ToolPermissionPolicy,
-    ViolationSeverity, ViolationType, check_capability, check_tool_permission, delegate,
+    Capability, DataSink, HookDecision, SafetyAuditRecord, SafetyHook, SafetyLayer,
+    SafetyViolation, TaintLabel, TaintedString, ToolPermissionPolicy, ViolationSeverity,
+    ViolationType, check_tool_permission,
 };
 pub use session::{
     AgentInvocationSession, InvocationState, ResumeValidationError, ReuseScope, WarmReusePolicy,

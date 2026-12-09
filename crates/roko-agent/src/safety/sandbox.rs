@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use roko_core::audit_home::{is_under_root, vault_roots};
 use roko_core::config::schema::RunnerSandboxLevel;
-use roko_core::plugin::PluginTier;
 use roko_core::tool::{ToolCall, ToolContext, ToolDef, ToolError, ToolPermission};
 use roko_std::tool::SandboxConfig;
 use serde::{Deserialize, Serialize};
@@ -113,18 +112,6 @@ impl SandboxLevel {
     #[must_use]
     pub const fn allows_sandbox_bypass(self) -> bool {
         matches!(self, Self::None | Self::Observe)
-    }
-}
-
-impl From<PluginTier> for SandboxLevel {
-    fn from(tier: PluginTier) -> Self {
-        match tier {
-            PluginTier::Kernel => Self::None,
-            PluginTier::Trusted => Self::Observe,
-            PluginTier::Standard => Self::Restrict,
-            PluginTier::Sandboxed => Self::Isolate,
-            PluginTier::Untrusted => Self::Quarantine,
-        }
     }
 }
 
@@ -320,15 +307,6 @@ fn path_pattern_matches(pattern: &str, path: &str) -> bool {
 mod tests {
     use super::*;
     use roko_core::tool::{ToolCategory, ToolPermission};
-
-    #[test]
-    fn plugin_tiers_map_monotonically_to_sandbox_levels() {
-        assert_eq!(SandboxLevel::from(PluginTier::Kernel), SandboxLevel::None);
-        assert_eq!(
-            SandboxLevel::from(PluginTier::Untrusted),
-            SandboxLevel::Quarantine
-        );
-    }
 
     #[test]
     fn only_none_and_observe_switch_a_cli_sandbox_off() {

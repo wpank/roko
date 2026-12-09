@@ -93,8 +93,9 @@ variants and `Custom(String)` escape hatch).
 ## 2. Graph Engine as Sole Executor
 
 **Decision**: All plan execution runs through a single DAG-based Graph engine.
-The older WorkflowEngine was retired (PR #276) and Runner-v2 is retained only as
-`--engine legacy` for one deprecation cycle.
+The older WorkflowEngine was retired (PR #276) and Runner-v2 was deleted on
+2026-09-06 (`6b5da8616`); `--engine legacy` and `--engine runner-v2` still parse and
+exit with an error.
 
 **Why**: Multiple execution engines meant multiple code paths for the same operation.
 Each engine had different bug profiles, different checkpoint formats, and different
@@ -115,6 +116,8 @@ The convergence to one engine was a hard-won lesson. Here is the timeline:
    explicitly opt out.
 5. **PR #276** retired WorkflowEngine entirely. Runner-v2 kept as `--engine legacy`
    for one release cycle to allow migration.
+6. **2026-09-06** (`6b5da8616`): the Runner-v2 event loop was deleted. `--engine legacy`
+   and `--engine runner-v2` still parse and exit with an error.
 
 **Alternatives considered**:
 - **Keep all three engines.** Rejected because the maintenance burden was unsustainable.
@@ -132,8 +135,9 @@ The convergence to one engine was a hard-won lesson. Here is the timeline:
   simpler wave-based model rather than full event sourcing.
 
 **Trade-offs accepted**:
-- Plans that relied on Runner-v2-specific checkpoint format need migration or the
-  `--engine legacy` flag. This affects very few users since the system is pre-release.
+- A run checkpointed in Runner-v2's format cannot be resumed: `--engine legacy` no longer
+  runs anything, so such a plan runs again on Graph. This affects very few users since the
+  system is pre-release.
 - The Graph engine is more complex than a simple sequential loop. Topological sort,
   wave scheduling, parallel dispatch, and the immune decision graph add code that
   would not exist in a simpler system. This complexity is justified by the capability

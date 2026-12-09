@@ -10,8 +10,7 @@
 
 The execution engine went through three phases of convergence. Understanding
 this history is important for interpreting code comments, git blame, and the
-remaining `--engine legacy` flag that exists only for backward compatibility
-during the final deprecation cycle.
+`--engine legacy` value, which still parses and exits with an error.
 
 ---
 
@@ -75,16 +74,17 @@ absorbed by the Graph engine.
 **After #276:**
 
 - `GraphEngine` is the sole execution engine
-- Runner-v2 retained as `--engine legacy` for one release cycle
+- Runner-v2 kept as `--engine legacy` until its deletion (phase 4)
 - `ProductionPlanTopology` builds the canonical per-task subgraph (5 nodes since 9206)
 - A `GuaranteedFinallyController` was drafted but never compiled; it was deleted on
   2026-10-01 (gap-ff6e83)
 
-### Phase 4: Runner-v2 removal (current)
+### Phase 4: Runner-v2 deleted (2026-09-06)
 
-Runner-v2 is being removed. The `--engine legacy` flag and `FullPlan`
-profile exist only for backward compatibility during this final transition.
-All new execution uses `GraphPlan` exclusively.
+The Runner-v2 event loop was deleted on 2026-09-06 (`6b5da8616`).
+`--engine legacy` and `--engine runner-v2` still parse and exit with an
+error (`crates/roko-cli/src/commands/plan.rs`). All execution uses
+`GraphPlan`.
 
 ---
 
@@ -175,16 +175,21 @@ Code that references Runner-v2 concepts should be updated:
 
 ## Remaining Runner-v2 Code
 
-The following Runner-v2 artifacts still exist for the deprecation cycle:
+None of these runs a plan; they outlived the event loop's deletion:
 
-- `RuntimeProfile::FullPlan` -- profile for Runner-v2 plan execution
-- `--engine legacy` CLI flag -- selects Runner-v2 instead of Graph
-- Runner-v2 snapshot path (`.roko/state/state-snapshot.json`)
-- `PlanStateMachine` in `roko-core` -- phase transition logic
-- Legacy snapshot deserialization compat in `ExecutorSnapshot::from_json()`
+- `RuntimeProfile::FullPlan` (`crates/roko-execution/src/profiles.rs`) -- the
+  profile Runner-v2 runs used
+- `--engine legacy` and `--engine runner-v2` -- still parsed, and exit with an
+  error
+- the reader of Runner-v2's snapshot, `.roko/state/state-snapshot.json`
+  (`crates/roko-runtime/src/state_snapshot.rs`), which `roko diagnose` and the
+  dashboard still read when an older run left one
+- `PlanStateMachine` (`crates/roko-cli/src/orchestrator/executor/state_machine.rs`)
+  -- phase transition logic
+- `ExecutorSnapshot::from_json()` (`crates/roko-cli/src/orchestrator/executor/snapshot.rs`)
+  -- legacy snapshot deserialization
 
-These will be removed once the deprecation cycle completes. New features
-should not target Runner-v2.
+New features should not target them.
 
 ---
 
@@ -195,7 +200,7 @@ should not target Runner-v2.
 cargo run -p roko-cli -- plan run plans/<dir>
 # This uses GraphPlan profile and GraphEngine
 
-# Confirm legacy flag still works (during deprecation)
+# Confirm the legacy value is rejected
 cargo run -p roko-cli -- plan run plans/<dir> --engine legacy
-# This uses FullPlan profile and Runner-v2
+# Exits 1: the Runner-v2 engine has been removed
 ```

@@ -260,7 +260,7 @@ graph TB
 | **T4: Learning** | roko-learn, roko-neuro, roko-dreams, roko-daimon | Episodes, knowledge, offline consolidation, affect | Wired |
 | **T5: Interfaces** | roko-cli, roko-serve, roko-acp, roko-agent-server | CLI (85+ cmds), HTTP (REST routes), editor protocol, sidecar | Wired |
 | **T6: Code Intel** | roko-index, roko-mcp-code, roko-lang-{rust,typescript,go} | Parsing, symbol graphs, language providers | Built |
-| **T7: Ecosystem** | roko-mcp-{github,stdio,slack,scripts}, roko-plugin, roko-gateway, roko-eval | MCP servers, plugin SDK, inference gateway | Mixed |
+| **T7: Ecosystem** | roko-mcp-{github,stdio}, roko-plugin, roko-gateway, roko-eval | MCP servers, plugin SDK, inference gateway | Mixed |
 | **T8: Chain** | roko-chain | Registry, marketplace, arena, DeFi state machines | Partial |
 | **T9: Apps** | agent-relay, mirage-rs, roko-chain-watcher, roko-demo, tests | Standalone binaries, integration tests | Mixed |
 
@@ -317,8 +317,9 @@ sorted by dependency count (most dependent first):
    12 kernel trait contracts.
 
 3. **roko-graph is the sole engine.** Since #260/#276, all plan execution
-   flows through the Graph DAG engine. Runner-v2 is retained as
-   `--engine legacy` for one deprecation cycle.
+   flows through the Graph DAG engine. Runner-v2 was deleted on 2026-09-06
+   (`6b5da8616`); `--engine legacy` and `--engine runner-v2` still parse and
+   exit with an error.
 
 4. **Three entry points.** roko-cli, roko-serve, and roko-acp are the only
    user-facing surfaces. They share a common RuntimeServices layer

@@ -995,10 +995,10 @@ The execution engine went through three phases of convergence:
    was deleted entirely. Graph became the sole engine. Runner-v2 was
    retained only for one deprecation cycle.
 
-4. **Runner-v2 removal** (2026-09-15): Runner-v2 is being removed. The
-   `--engine legacy` flag and `FullPlan` profile exist only for backward
-   compatibility during this transition. All new execution uses
-   `GraphPlan` exclusively.
+4. **Runner-v2 deleted** (2026-09-06, `6b5da8616`): the event loop is
+   gone. `--engine legacy` and `--engine runner-v2` still parse and exit
+   with an error; the `FullPlan` profile remains in `roko-execution`. All
+   execution uses `GraphPlan`.
 
 The `roko-execution` crate (#243) provides the shared `RuntimeServices`
 builder that both engines consumed during the transition period, ensuring

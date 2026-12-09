@@ -107,7 +107,8 @@ User input / plan / CLI command
 ### 3.2 Plan Execution Flow
 
 The Graph engine is the sole executor (since #260, confirmed by #276 WorkflowEngine
-retirement). Runner-v2 is retained as `--engine legacy` for one release cycle.
+retirement). Runner-v2 was deleted on 2026-09-06 (`6b5da8616`); `--engine legacy` exits
+with an error.
 
 ```
 roko plan run <dir>

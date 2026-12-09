@@ -338,8 +338,9 @@ If the process crashes, the next run recovers via:
 
 1. **Graph checkpoints**: load from `.roko/state/graph/` (atomic-write protected,
    schema-v2 cost state, graph-fingerprinted Activity resume)
-2. **Legacy executor state**: load from `.roko/state/state-snapshot.json` (Runner-v2
-   snapshot, used with `--engine legacy`)
+2. **Legacy executor state**: `.roko/state/state-snapshot.json`, the Runner-v2
+   snapshot. Runner-v2 was deleted on 2026-09-06 (`6b5da8616`), so only a run from
+   before then leaves one; `roko diagnose` and the dashboard still read it
 3. **Episode log**: read from `.roko/episodes.jsonl` (append-only, skip corrupt lines)
 4. **Signal log**: read from `.roko/engrams.jsonl` (append-only, skip corrupt lines)
 5. **Learning state**: load from `.roko/learn/*.json` files. Missing files initialize

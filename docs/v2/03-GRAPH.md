@@ -2,7 +2,8 @@
 
 > The universal composition primitive. Cells wired by typed edges into a directed acyclic (or cyclic) graph. TOML-defined, serializable, runtime-interpreted. **Hot Graphs** stay resident and re-fire per tick. The **Workflow/Activity split** separates deterministic orchestration from non-deterministic execution for replay.
 > **Implementation status:** CONVERGED — **Graph is the sole production engine** (default
-> `PlanEngine::Graph`); WorkflowEngine deleted (#276); Runner-v2 retained as `--engine legacy`.
+> `PlanEngine::Graph`); WorkflowEngine deleted (#276); Runner-v2 deleted on 2026-09-06
+> (`6b5da8616`), and `--engine legacy` exits with an error.
 > Graph struct, Node, Edge, NodeKind, ExecutionClass, GraphPolicy, Workflow/Activity
 > snapshot/replay, and restart-durable Hot Graph mode are implemented. Production execution
 > honors bounded parallel topological waves and preserves tick outputs plus cumulative budgets

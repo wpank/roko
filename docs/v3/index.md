@@ -3,7 +3,7 @@ layout: home
 hero:
   name: ROKO
   text: Agents That Build Themselves
-  tagline: A Rust toolkit for self-improving AI agents. 39 crates, 10,300+ tests, 694 citations, one self-hosting loop.
+  tagline: A Rust toolkit for self-improving AI agents, with one self-hosting loop.
   actions:
     - theme: brand
       text: Architecture Guide

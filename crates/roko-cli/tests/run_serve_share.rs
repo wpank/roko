@@ -89,8 +89,11 @@ fn roko_run_share_serves_shares_and_keeps_its_effort() {
         .map(|entry| entry.expect("shared transcript").path())
         .collect();
     assert_eq!(shared.len(), 1, "{shared:?}");
-    let bytes = std::fs::read(&shared[0]).expect("read the transcript");
-    let transcript: Value = serde_json::from_slice(&bytes).expect("parse the transcript");
+    let bytes = std::fs::read(&shared[0]).expect("read the share record");
+    let record: Value = serde_json::from_slice(&bytes).expect("parse the share record");
+    // The record keeps the token's verifier hashed, never the token (CORE-04).
+    assert!(record["verifier_sha256"].is_string(), "{record}");
+    let transcript = &record["transcript"];
     assert_eq!(transcript["success"], true, "{transcript}");
     assert!(
         transcript["episode_id"]

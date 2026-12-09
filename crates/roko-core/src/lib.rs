@@ -69,19 +69,6 @@
     clippy::use_self
 )]
 
-/// Generate a short share token: `<unix_millis_hex>-<rand_hex>`.
-#[must_use]
-pub fn generate_share_token() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let rand_part: u16 = (millis as u16) ^ (std::process::id() as u16);
-    format!("{millis:x}-{rand_part:04x}")
-}
-
 pub mod affect;
 pub mod agent;
 /// Cross-cut arbitration protocol for resolving Daimon/Neuro/Dreams conflicts (INT-21).
@@ -496,32 +483,3 @@ pub use verdict::{
 };
 #[allow(deprecated)]
 pub use workspace::Workspace;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn share_token_format() {
-        let token = generate_share_token();
-        // Token must be non-empty and contain a hyphen separator.
-        assert!(!token.is_empty(), "token should not be empty");
-        assert!(
-            token.contains('-'),
-            "token should contain a hyphen: {token}"
-        );
-        // Both parts should be valid hex.
-        let parts: Vec<&str> = token.splitn(2, '-').collect();
-        assert_eq!(parts.len(), 2, "token should have two parts: {token}");
-        assert!(
-            u128::from_str_radix(parts[0], 16).is_ok(),
-            "first part should be hex: {}",
-            parts[0]
-        );
-        assert!(
-            u16::from_str_radix(parts[1], 16).is_ok(),
-            "second part should be 4-char hex: {}",
-            parts[1]
-        );
-    }
-}

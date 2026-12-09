@@ -74,10 +74,10 @@ pub fn write_shared_workflow_run(
     let scrubbed_prompt = crate::share::scrub_share_text(prompt);
     let scrubbed_output = crate::share::scrub_share_text(&report.output);
 
-    let token = roko_core::generate_share_token();
+    let token = roko_serve::routes::shared_runs::ShareToken::generate();
     let (report_agent, report_role) = workflow_report_agent_role(report);
     let transcript = roko_serve::routes::shared_runs::RunTranscript {
-        id: token.clone(),
+        id: token.selector().to_string(),
         agent: non_empty(agent)
             .map(ToOwned::to_owned)
             .or(report_agent)
@@ -111,20 +111,14 @@ pub fn write_shared_workflow_run(
             .map(|event| event.ts.to_rfc3339())
             .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
     };
-    write_shared_transcript(workdir, &transcript)
-}
-
-fn write_shared_transcript(
-    workdir: &std::path::Path,
-    transcript: &roko_serve::routes::shared_runs::RunTranscript,
-) -> anyhow::Result<String> {
-    let token = transcript.id.clone();
-    let dir = workdir.join(".roko").join("shared");
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(
-        dir.join(format!("{token}.json")),
-        serde_json::to_string_pretty(&transcript)?,
-    )?;
+    // A share from the CLI resolves locally and never expires.
+    let metadata = roko_serve::routes::shared_runs::ShareMetadata {
+        scrubbed: true,
+        public: false,
+        expires_at: None,
+    };
+    roko_serve::routes::shared_runs::write_share(workdir, &token, metadata, &transcript)?;
+    let token = token.to_string();
 
     output_format::divider();
     output_format::step("Shared", "");

@@ -579,7 +579,7 @@ merge it.
 `result` is absent while the run is active, and for a run with no batch branch
 in this workspace, such as one whose tasks ran in the shared working tree.
 | POST | `/api/runs/{run_id}/share` | Mint a share link for the run (`admin` scope, see 3.2). Body: `{"public": bool, "no_expire": bool, "prompt": "…"}`, the prompt run once when the run does not exist. A link expires after `serve.share_ttl_days` (7); `no_expire` asks for one that never does, and only a server bound to loopback grants it (400 on any other bind) |
-| GET | `/api/shared/{token}` | Public shared transcript (opaque token) |
+| GET | `/api/shared/{token}` | Public shared transcript. The token, `<selector>-<verifier>` from the OS CSPRNG, is the only credential: the record under `.roko/shared/<selector>.json` keeps the verifier's SHA-256, and a read compares it in constant time |
 | GET | `/runs/{token}` (no `/api/` prefix) | Self-contained shareable run page |
 
 ### 8.5 Plan Authoring

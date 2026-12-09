@@ -2,7 +2,7 @@
 id = "gap-4f26d6"
 kind = "gap"
 title = "tools/ keeps four one-off scripts with no caller: two diverged mori-parity-check entry points with verify.py, mori-paths-rewrite.sh, and run-status-quo-remediation.sh, which drives a July checklist with 30 parallel codex agents by default"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "release"
@@ -11,7 +11,7 @@ subsystem = ["tools"]
 created = 2026-12-09
 updated = 2026-12-09
 last_verified = 2026-12-09
-last_verified_rev = "f042f6fac"
+last_verified_rev = "9f98c3fed"
 source = "refactor round 2026-12-09, worker NB1 (repo audit REPO-23)"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/repo.md#REPO-23"
 anchors = ["tools/"]
@@ -19,6 +19,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test -z \"$(git ls-files tools/mori-parity-check.sh tools/mori-parity-check tools/mori-paths-rewrite.sh tools/run-status-quo-remediation.sh)\" && test -n \"$(git ls-files tools/work.py)\""
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T18:39:41Z"
+commit = "9f98c3fed"
+forced = false
+evidence = "9f98c3fed: git rm of tools/mori-parity-check.sh, tools/mori-parity-check/ (mori-parity-check.sh, verify.py, README.md), tools/mori-paths-rewrite.sh and tools/run-status-quo-remediation.sh (30 parallel codex agents by default); rg -F finds no caller outside tmp, work, docs/v1 and the files themselves. tools/coverage.sh, scripts/coverage.sh and scripts/demo-knowledge-feedback.sh stay (task-runner cleanup; IMPLEMENTATION_ORDER.md describes the last). The verify fails at f042f6fac and passes at 9f98c3fed."
 +++
 
 ## Problem

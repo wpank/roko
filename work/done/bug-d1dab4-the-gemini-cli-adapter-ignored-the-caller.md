@@ -2,14 +2,16 @@
 id = "bug-d1dab4"
 kind = "bug"
 title = "The Gemini CLI adapter ignored the caller's role-scoped safety layer and ran every Gemini CLI agent as implementer under the default posture (sandbox level, contract, warrant and budget dropped)"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p1"
 goal = "truth"
 size = "S"
 subsystem = ["roko-agent/provider"]
 created = 2026-12-09
 updated = 2026-12-09
+last_verified = 2026-12-09
+last_verified_rev = "209af05ea"
 source = "audit agent-providers PROV-05 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RB1 (providers)"
 anchors = ["crates/roko-agent/src/provider/gemini_cli.rs::GeminiCliAdapter", "crates/roko-agent/src/provider/mod.rs::AgentOptions"]
@@ -18,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -qw 'fn a_gemini_cli_agent_runs_under_the_caller_s_safety_layer' crates/roko-agent/src/provider/gemini_cli.rs && ! grep -q 'with_defaults().with_role(\"implementer\")' crates/roko-agent/src/provider/gemini_cli.rs && cargo test -p roko-agent --lib provider::gemini_cli::tests::a_gemini_cli_agent_runs_under_the_caller_s_safety_layer"
+
+[closed]
+at = 2026-12-09
+at_ts = "2026-12-09T17:48:36Z"
+commit = "209af05ea"
+forced = false
+evidence = "209af05ea on work/refactor-providers. GeminiCliAdapter takes its safety layer from AgentOptions::safety_layer_for (the caller layer, else the scoped one, else SafetyLayer::with_defaults with a warning) instead of building with_defaults().with_role(\"implementer\"); the Codex CLI and Gemini native adapters use the same helper. Red first: a_gemini_cli_agent_runs_under_the_caller_s_safety_layer (fake gemini script: a quarantined reviewer layer must refuse the spawn, and the layer scrub pattern must clean the output) failed before and passes after; roko-agent lib provider:: gemini:: 316 passed; clippy -p roko-agent clean."
 +++
 
 ## Problem

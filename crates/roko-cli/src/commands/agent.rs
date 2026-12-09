@@ -1,7 +1,6 @@
 //! agent command handlers.
 
 use crate::*;
-use roko_cli::resolved_overrides::{AgentChatInput, AgentServeInput, ResolvedExecutionOverrides};
 
 pub(crate) async fn cmd_agent(cli: &Cli, cmd: AgentCmd) -> Result<i32> {
     let workdir = resolve_workdir(cli);
@@ -19,25 +18,6 @@ pub(crate) async fn cmd_agent(cli: &Cli, cmd: AgentCmd) -> Result<i32> {
                 &workdir.join(".roko"),
             )?)
         }
-        _ => None,
-    };
-
-    // Build resolved overrides for serve/chat surfaces (#305).
-    let flags = global_cli_flags(cli);
-    let overrides = match &cmd {
-        AgentCmd::Serve(args) => Some(ResolvedExecutionOverrides::for_agent_serve(
-            &flags,
-            &AgentServeInput {
-                allow_stub_cognitive_loop: args.allow_stub_cognitive_loop,
-            },
-        )),
-        AgentCmd::Chat { provider, text, .. } => Some(ResolvedExecutionOverrides::for_agent_chat(
-            &flags,
-            &AgentChatInput {
-                provider: provider.clone(),
-                text: *text,
-            },
-        )),
         _ => None,
     };
 
@@ -61,6 +41,8 @@ pub(crate) async fn cmd_agent(cli: &Cli, cmd: AgentCmd) -> Result<i32> {
         cmd
     };
 
-    agent_serve::run(cmd, overrides.as_ref()).await?;
+    // `agent serve` and `agent chat` take the global --model when they have
+    // no --model of their own.
+    agent_serve::run(cmd, cli.model.clone()).await?;
     Ok(EXIT_SUCCESS)
 }

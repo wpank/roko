@@ -67,7 +67,6 @@ use octocrab::models::webhook_events::WebhookEventType;
 use roko_agent::process::{cleanup_orphaned_agents, reap_orphaned_children};
 use roko_agent::translate::BackendResponse;
 use roko_cli::agent_spawn::{SpawnAgentSpec, spawn_agent_scoped};
-use roko_cli::resolved_overrides::{GlobalCliFlags, ResolvedExecutionOverrides, RunInput};
 use roko_cli::serve_runtime::RokoCliRuntime;
 use roko_cli::tui::App;
 use roko_cli::{
@@ -1858,21 +1857,6 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             no_audit,
             tui,
         } => {
-            // Resolve typed overrides before any side effects (#262).
-            let _resolved = ResolvedExecutionOverrides::for_run(
-                &global_cli_flags(cli),
-                &RunInput {
-                    dry_run,
-                    yes,
-                    no_cascade,
-                    provider: provider.clone(),
-                    context: context.clone(),
-                    serve_required: serve || share,
-                    max_retries,
-                },
-            );
-            tracing::debug!(?_resolved, "resolved execution overrides for `run`");
-
             commands::run_cmd::cmd_run(
                 cli,
                 commands::run_cmd::RunArgs {
@@ -1960,20 +1944,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Agent { cmd } => commands::agent::cmd_agent(cli, cmd).await,
         Command::Research { cmd } => {
             let wd = resolve_workdir(cli);
-            // Resolve typed overrides before any side effects (#306).
-            let research_input = match &cmd {
-                ResearchCmd::Topic { deep, backend, .. } => {
-                    roko_cli::resolved_overrides::ResearchInput {
-                        backend: Some(backend.to_string()),
-                        deep: *deep,
-                    }
-                }
-                _ => roko_cli::resolved_overrides::ResearchInput::default(),
-            };
-            let resolved =
-                ResolvedExecutionOverrides::for_research(&global_cli_flags(cli), &research_input);
-            tracing::debug!(?resolved, "resolved execution overrides for `research`");
-            let result = commands::research::cmd_research(cli, cmd, &resolved).await;
+            let result = commands::research::cmd_research(cli, cmd).await;
             finish_with_index_rebuild(result, &wd, true)
         }
         Command::Think { question, workdir } => {
@@ -2278,30 +2249,6 @@ fn enclosing_project_of_data_dir(dir: &Path) -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// Extract typed global CLI flags for resolved override construction.
-///
-/// This borrows from the parsed `Cli` struct to avoid requiring downstream
-/// callers to depend on the full clap type. Used by
-/// [`ResolvedExecutionOverrides`] constructors.
-pub(crate) fn global_cli_flags(cli: &Cli) -> GlobalCliFlags<'_> {
-    GlobalCliFlags {
-        model: cli.model.as_deref(),
-        role: cli.role.as_deref(),
-        effort: cli.effort.as_ref().map(|e| match e {
-            Effort::Low => "low",
-            Effort::Medium => "medium",
-            Effort::High => "high",
-            Effort::Max => "max",
-        }),
-        resume: cli.resume.as_deref(),
-        json: cli.json,
-        quiet: cli.quiet,
-        headless: cli.headless,
-        no_serve: cli.no_serve,
-        color_enabled: cli.color.should_color(),
-    }
 }
 
 /// Resolve the plans directory: an explicit path wins, otherwise the workspace

@@ -1,8 +1,8 @@
 //! Layer-safe execution overrides value object.
 //!
 //! [`ExecutionOverrides`] carries the resolved, typed flags that runtime
-//! service construction needs. It is the layer-3 counterpart of the
-//! CLI-specific `ResolvedExecutionOverrides` defined in `roko-cli`.
+//! service construction needs. On the CLI side, `roko run` collects its
+//! flags as `roko_cli::run::CliOverrides`.
 //!
 //! # Boundary
 //!

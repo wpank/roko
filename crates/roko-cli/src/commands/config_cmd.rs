@@ -2,7 +2,6 @@
 
 use crate::*;
 use indexmap::IndexMap;
-use roko_cli::resolved_overrides::{ConfigEditTarget, ConfigSetInput, ResolvedExecutionOverrides};
 use roko_core::config::model_registry::cheapest_builtin_model;
 use roko_core::tool::{ToolRegistry, ToolSource};
 use roko_fs::RokoLayout;
@@ -472,21 +471,12 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
         ConfigCmd::Set {
             key,
             value,
-            global,
+            global: _,
             project,
             workdir,
         } => {
             let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
-            let resolved =
-                ResolvedExecutionOverrides::resolve_config_edit_target(&ConfigSetInput {
-                    global,
-                    project,
-                });
-            let target = match resolved {
-                ConfigEditTarget::Global => EditTarget::Global,
-                ConfigEditTarget::Project => EditTarget::Project,
-            };
-            config_cmd::cmd_set(&wd, target, &key, &value)
+            config_cmd::cmd_set(&wd, config_set_target(project), &key, &value)
         }
         ConfigCmd::SetSecret { name, value } => config_cmd::cmd_set_secret(&name, &value),
         ConfigCmd::CheckSecrets { workdir } => {
@@ -4187,51 +4177,31 @@ pub(crate) struct ProviderHealthRow {
     pub(crate) last_check: String,
 }
 
+/// The file `roko config set` edits: the workspace's `roko.toml` with
+/// `--project`, else the global config (`--global` says so explicitly; the
+/// default stays global, bug-9f4bb6).
+fn config_set_target(project: bool) -> EditTarget {
+    if project {
+        EditTarget::Project
+    } else {
+        EditTarget::Global
+    }
+}
+
 // ── #312: Config flag scope honesty tests ──────────────────────────────
 
 #[cfg(test)]
 mod config_scope_tests {
     use super::*;
 
-    // ── config set: typed resolver is used ──────────────────────────
+    // ── config set: which file it edits ────────────────────────────
 
     #[test]
-    fn config_set_no_flags_resolves_global_via_typed_resolver() {
-        let resolved = ResolvedExecutionOverrides::resolve_config_edit_target(&ConfigSetInput {
-            global: false,
-            project: false,
-        });
-        let target = match resolved {
-            ConfigEditTarget::Global => EditTarget::Global,
-            ConfigEditTarget::Project => EditTarget::Project,
-        };
-        assert_eq!(target, EditTarget::Global);
-    }
-
-    #[test]
-    fn config_set_global_flag_resolves_global() {
-        let resolved = ResolvedExecutionOverrides::resolve_config_edit_target(&ConfigSetInput {
-            global: true,
-            project: false,
-        });
-        let target = match resolved {
-            ConfigEditTarget::Global => EditTarget::Global,
-            ConfigEditTarget::Project => EditTarget::Project,
-        };
-        assert_eq!(target, EditTarget::Global);
-    }
-
-    #[test]
-    fn config_set_project_flag_resolves_project() {
-        let resolved = ResolvedExecutionOverrides::resolve_config_edit_target(&ConfigSetInput {
-            global: false,
-            project: true,
-        });
-        let target = match resolved {
-            ConfigEditTarget::Global => EditTarget::Global,
-            ConfigEditTarget::Project => EditTarget::Project,
-        };
-        assert_eq!(target, EditTarget::Project);
+    fn config_set_edits_the_global_config_unless_project_is_given() {
+        // No flag and --global both edit the global config (bug-9f4bb6 kept
+        // that default); --project edits the workspace's roko.toml.
+        assert_eq!(config_set_target(false), EditTarget::Global);
+        assert_eq!(config_set_target(true), EditTarget::Project);
     }
 
     // ── config set: writes to the correct file ─────────────────────

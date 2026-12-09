@@ -169,11 +169,7 @@ fn tail_lines_bounded(path: &Path, max_lines: usize) -> Result<(String, usize, u
 }
 
 #[allow(clippy::too_many_lines)]
-pub(crate) async fn cmd_research(
-    cli: &Cli,
-    cmd: ResearchCmd,
-    resolved: &roko_cli::resolved_overrides::ResolvedExecutionOverrides,
-) -> Result<i32> {
+pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
     use roko_cli::agent_config::{command_from_config, load_gateway_env, model_from_config};
     use roko_cli::agent_exec::{AgentExecOpts, run_agent_capture_silent_recorded};
     use roko_cli::plan_authoring::AuthoringSpend;
@@ -192,20 +188,17 @@ pub(crate) async fn cmd_research(
 
     roko_cli::research::ensure_dirs(&workdir)?;
     let gw = load_gateway_env(&workdir);
-    // Use resolved overrides for model/effort/role instead of re-reading from cli.
-    let model = resolved
-        .model
-        .clone()
-        .or_else(|| model_from_config(&workdir));
+    // The global flags win over the config: --model, --resume, --role (a
+    // research agent is a researcher unless it says otherwise), --effort.
+    let model = cli.model.clone().or_else(|| model_from_config(&workdir));
     let model_ref = model.as_deref();
-    let resume_session = resolved.resume.as_deref();
+    let resume_session = cli.resume.as_deref();
     let agent_command = command_from_config(&workdir).unwrap_or_else(|| "claude".to_string());
     let config = roko_core::config::loader::load_config_unified(&workdir).unwrap_or_default();
-    // Use resolved role (defaults to "researcher" via for_research); honor explicit --role.
-    let resolved_role = resolved.role.as_deref().unwrap_or("researcher");
-    // #181: resolve per-role effort; CLI --effort (via resolved) wins.
-    let researcher_effort = resolved
-        .effort
+    let resolved_role = cli.role.as_deref().unwrap_or("researcher");
+    // #181: the role's effort, unless --effort says otherwise.
+    let cli_effort = cli.effort.map(|effort| effort.to_string());
+    let researcher_effort = cli_effort
         .as_deref()
         .unwrap_or_else(|| config.agent.effort_for_role(resolved_role));
 

@@ -490,17 +490,14 @@ fn resolve_bearer_auth(args: &AgentServeArgs) -> Result<Option<BearerAuth>> {
 }
 
 impl AgentServeRuntimeConfig {
-    fn from_args(
-        args: AgentServeArgs,
-        overrides: &roko_cli::resolved_overrides::ResolvedExecutionOverrides,
-    ) -> Result<Self> {
+    fn from_args(args: AgentServeArgs, model_override: Option<String>) -> Result<Self> {
         let auth = resolve_bearer_auth(&args)?;
         Ok(Self {
             agent_id: args.agent_id,
             bind: args.bind,
             serve_url: args.serve_url,
             allow_stub_cognitive_loop: args.allow_stub_cognitive_loop,
-            model_override: overrides.model.clone(),
+            model_override,
             auth,
         })
     }
@@ -1007,15 +1004,10 @@ async fn run_chat_with_launch(launch: ChatLaunchConfig) -> Result<()> {
     Ok(())
 }
 
-/// Run `roko agent ...`.
-///
-/// The optional `overrides` parameter provides resolved CLI flags for the
-/// serve and chat surfaces. When `None`, defaults are used (backward compat
-/// for lifecycle commands that don't need resolved overrides).
-pub async fn run(
-    cmd: AgentCmd,
-    overrides: Option<&roko_cli::resolved_overrides::ResolvedExecutionOverrides>,
-) -> Result<()> {
+/// Run `roko agent ...`. `global_model` is the global `--model`, which
+/// `agent serve` and `agent chat` use when they have no `--model` of their
+/// own.
+pub async fn run(cmd: AgentCmd, global_model: Option<String>) -> Result<()> {
     match cmd {
         AgentCmd::Create {
             name,
@@ -1115,25 +1107,7 @@ pub async fn run(
         } => run_agent_status(&name, workdir.as_deref(), json),
         AgentCmd::Serve(args) => {
             reject_unsupported_serve_flags(&args)?;
-            let default_overrides =
-                roko_cli::resolved_overrides::ResolvedExecutionOverrides::for_agent_serve(
-                    &roko_cli::resolved_overrides::GlobalCliFlags {
-                        model: None,
-                        role: None,
-                        effort: None,
-                        resume: None,
-                        json: false,
-                        quiet: false,
-                        headless: false,
-                        no_serve: false,
-                        color_enabled: true,
-                    },
-                    &roko_cli::resolved_overrides::AgentServeInput {
-                        allow_stub_cognitive_loop: args.allow_stub_cognitive_loop,
-                    },
-                );
-            let resolved = overrides.unwrap_or(&default_overrides);
-            AgentServeRuntimeConfig::from_args(args, resolved)?
+            AgentServeRuntimeConfig::from_args(args, global_model)?
                 .run()
                 .await
         }
@@ -1145,14 +1119,10 @@ pub async fn run(
             text,
         } => {
             let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            // Use model from resolved overrides if no command-local --model.
-            let effective_model = model.or_else(|| overrides.and_then(|o| o.model.clone()));
-            let effective_provider =
-                provider.or_else(|| overrides.and_then(|o| o.provider.clone()));
             let launch = resolve_chat_launch(
                 agent.as_deref(),
-                effective_provider,
-                effective_model,
+                provider,
+                model.or(global_model),
                 text,
                 serve_url,
                 &workdir,
@@ -2765,49 +2735,20 @@ generation = 0
         assert!(manifest.creation_metadata.is_none());
     }
 
-    // ── Resolved overrides integration (#305) ─────────────────────────
+    // ── The global --model ────────────────────────────────────────────
 
     #[test]
     fn serve_runtime_config_from_args_picks_up_model_override() {
         let args = minimal_serve_args();
-        let overrides = roko_cli::resolved_overrides::ResolvedExecutionOverrides::for_agent_serve(
-            &roko_cli::resolved_overrides::GlobalCliFlags {
-                model: Some("custom-model"),
-                role: None,
-                effort: None,
-                resume: None,
-                json: false,
-                quiet: false,
-                headless: false,
-                no_serve: false,
-                color_enabled: true,
-            },
-            &roko_cli::resolved_overrides::AgentServeInput {
-                allow_stub_cognitive_loop: false,
-            },
-        );
-        let config = AgentServeRuntimeConfig::from_args(args, &overrides).unwrap();
+        let config =
+            AgentServeRuntimeConfig::from_args(args, Some("custom-model".to_string())).unwrap();
         assert_eq!(config.model_override.as_deref(), Some("custom-model"));
     }
 
     #[test]
     fn serve_runtime_config_from_args_no_model_override() {
         let args = minimal_serve_args();
-        let overrides = roko_cli::resolved_overrides::ResolvedExecutionOverrides::for_agent_serve(
-            &roko_cli::resolved_overrides::GlobalCliFlags {
-                model: None,
-                role: None,
-                effort: None,
-                resume: None,
-                json: false,
-                quiet: false,
-                headless: false,
-                no_serve: false,
-                color_enabled: true,
-            },
-            &roko_cli::resolved_overrides::AgentServeInput::default(),
-        );
-        let config = AgentServeRuntimeConfig::from_args(args, &overrides).unwrap();
+        let config = AgentServeRuntimeConfig::from_args(args, None).unwrap();
         assert!(config.model_override.is_none());
     }
 

@@ -180,8 +180,11 @@ fn format_duration(d: std::time::Duration) -> String {
     }
 }
 
-/// CLI overrides parsed from clap args, threaded through the call chain
-/// instead of re-parsing `std::env::args_os()`.
+/// The command line's overrides of a prompt run: the global `--model`,
+/// `--role` and `--effort` and `roko run`'s `--provider`, as clap parsed
+/// them, threaded through the call chain. This is the one typed form the CLI
+/// gives its flags; every other command reads the parsed `Cli` itself, and
+/// `roko plan run` takes its flags as parameters.
 #[derive(Debug, Default, Clone)]
 pub struct CliOverrides {
     pub model: Option<String>,

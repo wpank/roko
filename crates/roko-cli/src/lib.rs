@@ -214,7 +214,6 @@ pub mod repl;
 pub mod replay;
 pub mod repo_context;
 pub mod research;
-pub mod resolved_overrides;
 pub mod run;
 pub mod run_inline;
 pub mod runner;

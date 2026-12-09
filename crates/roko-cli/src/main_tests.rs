@@ -3993,12 +3993,7 @@ fn cli_parses_trigger_fire_default_payload() {
     }
 }
 
-// ── #262: CLI flag resolution contract tests ────────────────────
-
-use roko_cli::resolved_overrides::{
-    CascadePolicy, ConfigEditTarget, ConfigSetInput, DryRunPolicy, InteractionMode, LearnTuneInput,
-    PlanRunInput, PresentationMode, ResolvedExecutionOverrides, RunInput, ServePolicy,
-};
+// ── Global flags ────────────────────────────────────────────────
 
 #[test]
 fn cli_flags_model_alias_equivalence() {
@@ -4009,14 +4004,6 @@ fn cli_flags_model_alias_equivalence() {
 }
 
 #[test]
-fn cli_flags_headless_resolves() {
-    let cli = Cli::try_parse_from(["roko", "--headless", "status"]).unwrap();
-    let flags = global_cli_flags(&cli);
-    let overrides = ResolvedExecutionOverrides::for_run(&flags, &RunInput::default());
-    assert_eq!(overrides.interaction_mode, InteractionMode::Headless);
-}
-
-#[test]
 fn cli_flags_force_backend_alias_resolves_to_model() {
     let cli = Cli::try_parse_from(["roko", "--force-backend", "sonnet", "status"]).unwrap();
     assert_eq!(
@@ -4024,138 +4011,6 @@ fn cli_flags_force_backend_alias_resolves_to_model() {
         Some("sonnet"),
         "--force-backend must resolve to the unified model field"
     );
-}
-
-#[test]
-fn cli_flags_no_cascade_resolves() {
-    let cli = Cli::try_parse_from(["roko", "status"]).unwrap();
-    let flags = global_cli_flags(&cli);
-    let input = RunInput {
-        no_cascade: true,
-        ..RunInput::default()
-    };
-    let overrides = ResolvedExecutionOverrides::for_run(&flags, &input);
-    assert_eq!(overrides.cascade_policy, CascadePolicy::DisabledByUser);
-}
-
-#[test]
-fn cli_flags_serve_required() {
-    let cli = Cli::try_parse_from(["roko", "status"]).unwrap();
-    let flags = global_cli_flags(&cli);
-    let input = RunInput {
-        serve_required: true,
-        ..RunInput::default()
-    };
-    let overrides = ResolvedExecutionOverrides::for_run(&flags, &input);
-    assert_eq!(overrides.serve_policy, ServePolicy::Required);
-}
-
-#[test]
-fn cli_flags_no_serve_disabled() {
-    let cli = Cli::try_parse_from(["roko", "--no-serve", "status"]).unwrap();
-    let flags = global_cli_flags(&cli);
-    let overrides = ResolvedExecutionOverrides::for_run(&flags, &RunInput::default());
-    assert_eq!(overrides.serve_policy, ServePolicy::Disabled);
-}
-
-#[test]
-fn cli_flags_plan_run_tui_presentation() {
-    let cli = Cli::try_parse_from(["roko", "status"]).unwrap();
-    let flags = global_cli_flags(&cli);
-    let plan_tui = PlanRunInput {
-        approval: true,
-        ..PlanRunInput::default()
-    };
-    let plan_no_tui = PlanRunInput {
-        no_tui: true,
-        ..PlanRunInput::default()
-    };
-    let plan_auto = PlanRunInput::default();
-
-    assert_eq!(
-        ResolvedExecutionOverrides::for_plan_run(&flags, &plan_tui).presentation,
-        PresentationMode::Tui,
-    );
-    assert_eq!(
-        ResolvedExecutionOverrides::for_plan_run(&flags, &plan_no_tui).presentation,
-        PresentationMode::Text,
-    );
-    assert_eq!(
-        ResolvedExecutionOverrides::for_plan_run(&flags, &plan_auto).presentation,
-        PresentationMode::Auto,
-    );
-}
-
-#[test]
-fn cli_flags_config_set_targets() {
-    assert_eq!(
-        ResolvedExecutionOverrides::resolve_config_edit_target(&ConfigSetInput {
-            global: false,
-            project: false,
-        }),
-        ConfigEditTarget::Global,
-        "no flags defaults to Global for config set"
-    );
-    assert_eq!(
-        ResolvedExecutionOverrides::resolve_config_edit_target(&ConfigSetInput {
-            global: false,
-            project: true,
-        }),
-        ConfigEditTarget::Project,
-    );
-}
-
-#[test]
-fn cli_flags_learn_tune_dry_run() {
-    assert_eq!(
-        ResolvedExecutionOverrides::resolve_tune_dry_run(&LearnTuneInput { dry_run: true }),
-        DryRunPolicy::ReadOnlyNoMutation,
-    );
-    assert_eq!(
-        ResolvedExecutionOverrides::resolve_tune_dry_run(&LearnTuneInput { dry_run: false }),
-        DryRunPolicy::Execute,
-    );
-}
-
-#[test]
-fn cli_flags_global_flags_helper_roundtrip() {
-    let cli = Cli::try_parse_from([
-        "roko",
-        "--model",
-        "opus",
-        "--role",
-        "architect",
-        "--effort",
-        "high",
-        "--json",
-        "--quiet",
-        "--headless",
-        "--no-serve",
-        "status",
-    ])
-    .unwrap();
-    let flags = global_cli_flags(&cli);
-    assert_eq!(flags.model, Some("opus"));
-    assert_eq!(flags.role, Some("architect"));
-    assert_eq!(flags.effort, Some("high"));
-    assert!(flags.json);
-    assert!(flags.quiet);
-    assert!(flags.headless);
-    assert!(flags.no_serve);
-}
-
-#[test]
-fn cli_flags_plan_run_fresh_and_force_resume() {
-    let cli = Cli::try_parse_from(["roko", "status"]).unwrap();
-    let flags = global_cli_flags(&cli);
-    let plan = PlanRunInput {
-        fresh: true,
-        force_resume: true,
-        ..PlanRunInput::default()
-    };
-    let overrides = ResolvedExecutionOverrides::for_plan_run(&flags, &plan);
-    assert!(overrides.fresh);
-    assert!(overrides.force_resume);
 }
 
 // ── P2-FLG-1: global --json wires through to subcommands ────────

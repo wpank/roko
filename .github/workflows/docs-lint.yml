@@ -31,6 +31,9 @@ jobs:
   docs-lint:
     name: Reject stale operator documentation
     runs-on: ubuntu-latest
+    # Python and grep over Markdown: seconds. Without a limit a hung step
+    # would hold a runner for GitHub's default of six hours.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Test the bounded Markdown checker

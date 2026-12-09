@@ -205,8 +205,8 @@ let output = tool_loop.run(
 ).await;
 ```
 
-The existing `OllamaLlmBackend` at
-`crates/roko-agent/src/ollama_backend.rs` is a working reference
+`OpenAiCompatLlmBackend` in
+`crates/roko-agent/src/openai_compat_backend.rs` is the reference
 implementation.
 
 ---

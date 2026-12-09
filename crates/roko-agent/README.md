@@ -63,4 +63,4 @@ The prompt's text body is piped to the subprocess's stdin; stdout is captured as
 
 ## Future backends
 
-`ClaudeAgent`, `CodexAgent`, `CursorAgent`, `OllamaAgent` — wrappers with backend-specific retries, tool-use protocols, and streaming. `ExecAgent` covers every stdin/stdout-compatible CLI in the meantime.
+`ClaudeAgent`, `CodexAgent`, `CursorAgent` — wrappers with backend-specific retries, tool-use protocols, and streaming. `ExecAgent` covers every stdin/stdout-compatible CLI in the meantime.

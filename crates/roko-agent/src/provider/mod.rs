@@ -7,7 +7,7 @@
 //! ## Relationship to `Agent`
 //!
 //! The concrete backends in this crate, such as `ClaudeCliAgent`,
-//! `CodexAgent`, `CursorAgent`, and `OllamaAgent`, still implement
+//! `CodexAgent`, `CursorAgent` and `ToolLoopAgent`, still implement
 //! [`Agent`](crate::Agent). The provider layer does not replace that trait.
 //! Instead, it chooses and configures one of those implementations from
 //! `RokoConfig` plus a model key, then returns `Box<dyn Agent>` to the

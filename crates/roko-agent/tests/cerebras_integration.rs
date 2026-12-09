@@ -3,9 +3,7 @@
 //! Tests the Cerebras adapter using mock HTTP servers. Covers:
 //! - Basic chat completion
 //! - Tool call response handling
-//! - 429 → RateLimit with retry_after extraction
 //! - Cerebras-specific `disable_parallel_tool_calls` workaround
-//! - Error classification for various HTTP status codes
 
 #![allow(missing_docs)]
 

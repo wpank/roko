@@ -1,198 +1,11 @@
-//! Typed streaming events for provider adapters and tool loops.
+//! What every streamed model call shares: the SSE frame parser, the finish
+//! reasons roko gives a stream it cut or could not read, and the time limits
+//! of a streamed call (each chunk's wait and the stream's total).
 
 use crate::tool_loop::{LlmError, StreamEvent, StreamEventKind};
 use crate::translate::{normalize_finish_reason, openai::parse_usage};
 use serde_json::Value;
 use std::time::{Duration, Instant};
-
-/// Provider-neutral stream event covering both OpenAI SSE and Claude CLI protocols.
-#[derive(Debug, Clone)]
-pub enum UnifiedStreamEvent {
-    /// Incremental content text.
-    ContentDelta(String),
-    /// Incremental reasoning/thinking text.
-    ReasoningDelta(String),
-    /// Tool call information.
-    ToolCall {
-        /// Provider-assigned tool call identifier.
-        id: String,
-        /// Tool/function name.
-        name: String,
-        /// JSON argument text.
-        arguments: String,
-    },
-    /// Token usage accounting.
-    Usage {
-        /// Input/prompt tokens.
-        input_tokens: u64,
-        /// Output/completion tokens.
-        output_tokens: u64,
-    },
-    /// Stream completed successfully.
-    Done,
-    /// Stream error.
-    Error(String),
-    /// System/init event (session info, model announcement).
-    SystemInit {
-        /// Provider session id.
-        session_id: String,
-        /// Effective model name.
-        model: String,
-    },
-    /// The output of a completed tool call (correlates with a `ToolCallEnd`).
-    ///
-    /// Produced when a provider surfaces tool results on the stream.
-    /// Most providers do not emit this; the ToolLoop injects results directly.
-    ToolOutput {
-        /// Provider-assigned tool call identifier.
-        id: String,
-        /// The text output returned by the tool.
-        output: String,
-    },
-}
-
-impl UnifiedStreamEvent {
-    /// Try to convert an [`AgentRuntimeEvent`](crate::runtime_events::AgentRuntimeEvent)
-    /// into a [`UnifiedStreamEvent`].
-    ///
-    /// Returns `None` for events that do not map to provider-neutral stream
-    /// output, such as tool results or lifecycle start events.
-    #[must_use]
-    pub fn try_from_runtime_event(event: crate::runtime_events::AgentRuntimeEvent) -> Option<Self> {
-        use crate::runtime_events::AgentRuntimeEvent;
-
-        match event {
-            AgentRuntimeEvent::SystemInit { session_id, model } => {
-                Some(Self::SystemInit { session_id, model })
-            }
-            AgentRuntimeEvent::MessageDelta { text } => Some(Self::ContentDelta(text)),
-            AgentRuntimeEvent::ToolCall { id, name } => Some(Self::ToolCall {
-                id,
-                name,
-                arguments: String::new(),
-            }),
-            AgentRuntimeEvent::TokenUsage {
-                input_tokens,
-                output_tokens,
-                ..
-            } => Some(Self::Usage {
-                input_tokens,
-                output_tokens,
-            }),
-            AgentRuntimeEvent::TurnCompleted { is_error, .. } => {
-                if is_error {
-                    Some(Self::Error("agent turn completed with error".to_string()))
-                } else {
-                    Some(Self::Done)
-                }
-            }
-            AgentRuntimeEvent::Error { message } => Some(Self::Error(message)),
-            AgentRuntimeEvent::Started { .. }
-            | AgentRuntimeEvent::ToolOutput { .. }
-            | AgentRuntimeEvent::Exited { .. } => None,
-        }
-    }
-
-    /// Convert a [`StreamEvent`] into a [`UnifiedStreamEvent`].
-    #[must_use]
-    pub fn from_stream_event(event: StreamEvent) -> Option<Self> {
-        match event.kind {
-            StreamEventKind::TextDelta(text) => Some(Self::ContentDelta(text)),
-            StreamEventKind::ReasoningDelta(text) => Some(Self::ReasoningDelta(text)),
-            StreamEventKind::ToolCallStart { id, name } => {
-                // Strip the index-key prefix if present (format: "__idx_N\0real_id").
-                let clean_id = id
-                    .find('\0')
-                    .map(|sep| id[sep + 1..].to_string())
-                    .unwrap_or(id);
-                Some(Self::ToolCall {
-                    id: clean_id,
-                    name,
-                    arguments: String::new(),
-                })
-            }
-            StreamEventKind::ToolCallDelta {
-                id: _,
-                json_fragment,
-            } => {
-                // Deltas carry partial arguments; map to an empty-named ToolCall
-                // for accumulators that need argument fragments.
-                Some(Self::ToolCall {
-                    id: String::new(),
-                    name: String::new(),
-                    arguments: json_fragment,
-                })
-            }
-            StreamEventKind::ToolCallEnd { id, name, args } => Some(Self::ToolCall {
-                id,
-                name,
-                arguments: args.to_string(),
-            }),
-            StreamEventKind::ToolResult { id, output, .. } => Some(Self::ToolOutput { id, output }),
-            StreamEventKind::Usage(usage) => Some(Self::Usage {
-                input_tokens: u64::from(usage.input_tokens),
-                output_tokens: u64::from(usage.output_tokens),
-            }),
-            StreamEventKind::Done { .. } => Some(Self::Done),
-        }
-    }
-}
-
-/// Unified trait for parsing streaming JSON lines from any LLM provider.
-///
-/// Each provider's wire format is different (OpenAI uses SSE `data:` prefixed
-/// lines, Claude CLI uses bare JSON-Lines), but both produce sequences of
-/// typed events. This trait normalizes the parsing interface.
-pub trait StreamJsonParser: Send + Sync {
-    /// Parse a single line of streaming output into zero or more events.
-    ///
-    /// Returns an empty vec for keep-alive lines, comment lines, or
-    /// lines that don't produce actionable events.
-    fn parse_line(&self, line: &str) -> Vec<UnifiedStreamEvent>;
-
-    /// Human-readable name of this parser (for diagnostics).
-    fn parser_name(&self) -> &str;
-}
-
-/// Parser for OpenAI-compatible SSE streams (`data: {...}` lines).
-///
-/// Wraps the existing [`parse_sse_line`] function and converts
-/// [`StreamEvent`] values into [`UnifiedStreamEvent`].
-pub struct OpenAiSseParser;
-
-impl StreamJsonParser for OpenAiSseParser {
-    fn parse_line(&self, line: &str) -> Vec<UnifiedStreamEvent> {
-        parse_sse_line(line)
-            .into_iter()
-            .filter_map(UnifiedStreamEvent::from_stream_event)
-            .collect()
-    }
-
-    fn parser_name(&self) -> &str {
-        "openai-sse"
-    }
-}
-
-/// Parser for Claude CLI `--output-format stream-json` lines.
-///
-/// Wraps the existing `parse_stream_line()` function and translates
-/// `AgentRuntimeEvent` variants into [`UnifiedStreamEvent`].
-pub struct ClaudeCliParser;
-
-impl StreamJsonParser for ClaudeCliParser {
-    fn parse_line(&self, line: &str) -> Vec<UnifiedStreamEvent> {
-        use crate::provider::claude_cli::stream::parse_stream_line;
-
-        parse_stream_line(line)
-            .into_iter()
-            .filter_map(UnifiedStreamEvent::try_from_runtime_event)
-            .collect()
-    }
-
-    fn parser_name(&self) -> &str {
-        "claude-cli"
-    }
-}
 
 /// The longest one streamed model call may run while its stream keeps
 /// delivering (bug-91796d).
@@ -484,9 +297,7 @@ fn tool_call_event(tc: &Value) -> StreamEvent {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        MAX_STREAM_DURATION, UnifiedStreamEvent, chunk_timeout, chunk_wait, parse_sse_line,
-    };
+    use super::{MAX_STREAM_DURATION, chunk_timeout, chunk_wait, parse_sse_line};
     use crate::tool_loop::{StreamEvent, StreamEventKind};
     use std::time::{Duration, Instant};
 
@@ -770,27 +581,6 @@ mod tests {
     #[test]
     fn sse_parser_ignores_non_data_lines() {
         assert!(first_event("event: message").is_none());
-    }
-
-    #[test]
-    fn tool_result_stream_events_map_to_tool_output() {
-        // A ToolResult stream event should surface as UnifiedStreamEvent::ToolOutput,
-        // which is the UnifiedStreamEvent counterpart of AgentRuntimeEvent::ToolOutput.
-        let event = StreamEvent::now(StreamEventKind::ToolResult {
-            id: "call-1".to_string(),
-            output: "hello".to_string(),
-            is_error: false,
-        });
-        let unified = UnifiedStreamEvent::from_stream_event(event)
-            .expect("ToolResult should produce a UnifiedStreamEvent");
-        assert!(
-            matches!(
-                unified,
-                UnifiedStreamEvent::ToolOutput { ref id, ref output }
-                if id == "call-1" && output == "hello"
-            ),
-            "expected ToolOutput(call-1, hello), got {unified:?}"
-        );
     }
 
     #[test]

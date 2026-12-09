@@ -55,18 +55,10 @@ use crate::tool_immune::{
     check_tool_control, is_untrusted_source, screen_tool_result, validate_tool_call_identity,
 };
 
-pub mod alert;
 pub mod cancel;
-/// Dispatch-level dedup cache for idempotent agent dispatch (DEPLOY-09).
-pub mod dedup_cache;
-pub mod emit_metric;
 pub mod hook_chain;
 pub mod parallel;
 pub mod production_safety_chain;
-/// Cache primitives for explicit higher-level use. The dispatcher itself does
-/// not cache: every call must reach current authorization, durable immune
-/// control, screening, finalization, and terminal audit state.
-pub mod result_cache;
 pub mod timeout;
 pub mod truncate;
 pub mod validate;

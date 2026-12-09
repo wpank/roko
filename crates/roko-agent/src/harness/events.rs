@@ -38,8 +38,8 @@ pub enum HarnessEvent {
 
 /// Trait for parsing raw subprocess output lines into [`HarnessEvent`]s.
 ///
-/// Implementations are protocol-specific: `ClaudeStreamJsonParser` for
-/// Claude CLI, a future `AcpParser` for ACP, etc.
+/// Implementations are protocol-specific: the Hermes one-shot parsers
+/// (`hermes/oneshot_agent.rs`) and OpenClaw's `InferEventParser`.
 pub trait EventParser: Send {
     /// Parse a line from stdout. Returns zero or more events.
     fn parse_stdout_line(&mut self, line: &str) -> Vec<HarnessEvent>;

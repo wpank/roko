@@ -96,7 +96,8 @@ meaningful composition, coarse enough for human reasoning.
 ### 3.1 Dependency Audit
 
 The five-tier dependency model (T0 Leaf -> T1 Foundation -> T2 Service -> T3
-Integration -> T4 Application) is enforced across all 39 workspace members.
+Integration -> T4 Application) is enforced by CI's layer check for every workspace
+member that declares a `[package.metadata.roko] layer`.
 
 **Clean layers (no violations)**:
 

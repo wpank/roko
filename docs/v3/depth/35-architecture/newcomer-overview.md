@@ -313,7 +313,8 @@ Key properties:
   propagate downstream.
 
 The Graph engine is the **sole executor** since PR #260/#276. The older WorkflowEngine
-was retired. Runner-v2 is retained as `--engine legacy` for one deprecation cycle.
+was retired. Runner-v2 was deleted on 2026-09-06 (`6b5da8616`); `--engine legacy` and
+`--engine runner-v2` still parse and exit with an error.
 
 ---
 
@@ -841,7 +842,7 @@ Each project is self-contained. Copy the directory and you bring the full histor
 
 The sole execution engine for plans. It runs task DAGs as parallel waves of cells with
 cost enforcement, conditional routing, and durable checkpoints. The older Runner-v2
-is retained as `--engine legacy` for one deprecation cycle.
+was deleted on 2026-09-06 (`6b5da8616`); `--engine legacy` exits with an error.
 
 ### How does the cascade router cold-start?
 

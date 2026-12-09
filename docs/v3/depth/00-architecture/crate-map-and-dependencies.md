@@ -243,8 +243,8 @@ Others              ~380   (3.7%)  ██
    define new kernel types. They inject behavior through the E44 functor model.
 
 7. **Graph is the sole engine**: `roko-graph` is the only execution engine since
-   #260 (default) and #276 (retired WorkflowEngine). Runner-v2 retained as
-   `--engine legacy` for one release cycle.
+   #260 (default) and #276 (retired WorkflowEngine). Runner-v2 was deleted on
+   2026-09-06 (`6b5da8616`); `--engine legacy` exits with an error.
 
 ---
 

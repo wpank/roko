@@ -28,9 +28,9 @@ restarts.
 Three converging facts define the current architecture:
 
 1. **Graph is the sole engine.** PR #260 made `PlanEngine::Graph` the default.
-   PR #276 deleted `WorkflowEngine` entirely. Runner-v2 was retained as
-   `--engine legacy` for one deprecation cycle; as of 2026-09-15 that
-   deprecation is complete and Runner-v2 is being removed.
+   PR #276 deleted `WorkflowEngine` entirely. Runner-v2's event loop was
+   deleted on 2026-09-06 (`6b5da8616`); `--engine legacy` and
+   `--engine runner-v2` still parse and exit with an error.
 
 2. **Everything is a Graph of Cells.** Plan execution, the cognitive loop,
    immune screening, authored graph definitions, and single-prompt templates

@@ -264,7 +264,8 @@ Three user-facing entry points sit at the top. Everything below is internal.
 - **roko-core** defines the vocabulary (types and trait contracts) but performs no I/O.
   Every other crate depends on it.
 - **roko-graph** is the sole execution engine. It runs task DAGs as parallel waves of
-  cells. The older Runner-v2 is retained as `--engine legacy` for one deprecation cycle.
+  cells. The older Runner-v2 was deleted on 2026-09-06 (`6b5da8616`); `--engine legacy` and
+  `--engine runner-v2` still parse and exit with an error.
 - **roko-cli**, **roko-serve**, and **roko-acp** are the three entry points. They wire
   the internal crates together and expose them to users via CLI, HTTP, and editor
   protocol respectively.
@@ -717,7 +718,7 @@ Tool ecosystem and inference pipeline.
 | **roko-mcp-stdio** | Shared JSON-RPC 2.0 transport for all MCP servers. | Wired |
 | **roko-plugin** | Plugin SDK: signed dependency graphs, WASM hooks, strict admission, kernel confinement. | Wired (E32 8/8) |
 | **roko-gateway** | Nine-stage inference gateway: routing/fallback, caching, tool controls, cost accounting, key rotation, backpressure. | Wired (E26 12/12) |
-| **roko-eval** | Evaluation framework: evidence collector, criterion, profile traits. | Wired |
+| **roko-eval** | Evaluation framework: evidence collector, criterion, profile traits. | Unused: no workspace crate depends on it |
 
 ### Tier 8: Chain and Economy
 
@@ -837,8 +838,8 @@ it enables.
 ### Graph engine as sole executor
 
 **Decision**: All execution runs through a single DAG-based Graph engine. The older
-WorkflowEngine and Runner-v2 were retired (Runner-v2 kept as `--engine legacy` for one
-deprecation cycle).
+WorkflowEngine was retired (#276) and Runner-v2 deleted on 2026-09-06 (`6b5da8616`);
+`--engine legacy` and `--engine runner-v2` still parse and exit with an error.
 
 **Why**: Multiple execution engines meant multiple code paths for the same operation,
 with different bug profiles, different checkpoint formats, and different feature sets.

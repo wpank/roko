@@ -2,8 +2,9 @@
 
 > **Verified against codebase: 2026-09-15.**
 > Generated from `cargo metadata --no-deps`. Shows only intra-workspace
-> dependencies (external crates like tokio, serde, axum are omitted).
-> 39 workspace members. 9 tiers. ~130 intra-workspace edges.
+> dependencies (external crates like tokio, serde, axum are omitted), in 9 tiers.
+> It is a snapshot of that date: crates added or removed since are not reflected,
+> and `cargo metadata --no-deps` lists today's members.
 
 ---
 

@@ -45,10 +45,9 @@
 Coding agents powered by large language models face a fundamental constraint:
 the context window is finite, but codebases are not. A 200,000-token window
 sounds generous until the math is done for a real workspace. The Roko
-codebase itself at ~1M lines across 39 workspace members exceeds that budget
-as raw text by an order of magnitude. Agents must work with partial views,
-and the quality of those partial views determines the quality of the agent's
-output.
+codebase itself exceeds that budget as raw text many times over. Agents must
+work with partial views, and the quality of those partial views determines the
+quality of the agent's output.
 
 Code intelligence is the subsystem that makes those partial views excellent.
 Rather than dumping files into the context window and hoping the relevant code

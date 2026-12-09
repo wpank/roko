@@ -136,12 +136,11 @@ item IDs.
 
 ### 2.4 Runner-v2 Removal
 
-Runner-v2 is retained as `--engine legacy` for one release cycle after Graph became the
-sole engine (#260/#276, 2026-09-05). The decision to remove it has been made. Implementation
-should be combined with event_loop.rs decomposition (backlog #20) to extract reusable
-subsystems (gate dispatch, persist, snapshot writer, merge, branch cleanup) before
-deleting the legacy code path. The remaining ~23K lines of `event_loop.rs` become a thin
-orchestrator over extracted modules.
+Done. Runner-v2's event loop was deleted on 2026-09-06 (`6b5da8616`), a day after Graph
+became the sole engine (#260/#276, 2026-09-05). The subsystems worth keeping (gate dispatch,
+persistence, output sinks, preflight, merge, resume, plan loading) stayed as the runner
+support modules in `crates/roko-cli/src/runner/`. `--engine legacy` and `--engine runner-v2`
+still parse and exit with an error.
 
 ---
 
@@ -457,12 +456,12 @@ artifact-bound acceptance. What remains as product work:
 
 ## 8. Crate Lifecycle
 
-Two workspace crates are scheduled for removal and one for exclusion:
+The two never-wired MCP servers this section scheduled for removal, the Slack server and the
+scripts server (which duplicated the bash and shell tools), were deleted on 2026-09-21
+(`244f564e1`). One crate is scheduled for exclusion:
 
 | Crate | LOC | Decision | Reason |
 |-------|-----|----------|--------|
-| `roko-mcp-slack` | 1,948 | Remove | Never wired |
-| `roko-mcp-scripts` | 766 | Remove | Never wired, duplicates bash/shell tools |
 | `roko-demo` | 5,838 | Exclude from default builds | Zero callers, depends on alloy |
 
 `roko-chain` lifecycle is covered in Section 4.

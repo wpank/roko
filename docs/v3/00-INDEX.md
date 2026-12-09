@@ -4,7 +4,8 @@
 > **Date**: 2026-09-15
 > **Scope**: Complete protocol specification for the Roko agent toolkit -- a Rust system
 > where agents build themselves. Defines the vocabulary, composition rules, behavioral
-> contracts, and implementation state for 39 workspace members (~1M LOC, 10,300+ tests).
+> contracts, and implementation state of the workspace's crates (`cargo metadata --no-deps`
+> lists the members).
 > **Implementation status** (corrected 2026-09-29 at `7c556bc0a`): WIRED -- The
 > plan-execute-verify-persist loop works end-to-end. Its largest recorded use is Roko's
 > portal build: 16 plans and 173 tasks, 168 of them gate-verified, run under a supervising
@@ -172,8 +173,8 @@ another Graph (DOCS-ONLY at `7c556bc0a`).
 | **Cost enforcement** | Atomic USD budget reservations, paid-failure-aware cost tracking |
 
 The Graph engine is the **sole execution engine** since PR #260 (made default) and #276
-(retired `WorkflowEngine`). Runner-v2 is retained as `--engine legacy` for one release
-cycle.
+(retired `WorkflowEngine`). Runner-v2 was deleted on 2026-09-06 (`6b5da8616`);
+`--engine legacy` and `--engine runner-v2` still parse and exit with an error.
 
 **Rust location**: `crates/roko-graph/` -- DAG cells, topology, cost state,
 `ProductionPlanTopology`
@@ -411,7 +412,7 @@ Concrete implementations of the 9 protocol traits.
 |---|---|---|---|
 | `roko-std` | `crates/roko-std/` | 35 default tool definitions (16 executable local + 19 GitHub MCP); 52 with typed optional-chain placeholders | Stable |
 | `roko-gate` | `crates/roko-gate/` | 19 gates, 7-rung pipeline, adaptive thresholds | Partial: plan runs use `ShellGate` for authored verify commands; the rung pipeline runs only in tests; the SPC ensemble is parked (`spc`) |
-| `roko-eval` | `crates/roko-eval/` | Unified evaluation framework: EvidenceCollector, Criterion, Profile traits | Wired |
+| `roko-eval` | `crates/roko-eval/` | Unified evaluation framework: EvidenceCollector, Criterion, Profile traits | Unused: no workspace crate depends on it |
 | `roko-fs` | `crates/roko-fs/` | FileSubstrate (JSONL), GC, layout | Stable |
 | `roko-compose` | `crates/roko-compose/` | Prompt assembly, 11 role templates, 9-layer SystemPromptBuilder, enrichment | Wired; the cross-cut functors are parked (`cross-cut-functors`) |
 
@@ -812,7 +813,7 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 | Registries/identity | **Local tranche complete** | Transferable identity, TraceRank, gossip, passport/knowledge routes |
 | Arenas/evals (E40 + R03) | **Scoped complete** | Arena registry, attempt submission, settlement, leaderboard/prize/reputation |
 | Meta-agent lineage (R04) | **Scoped complete** | Owner-scoped lifecycle, non-widening authority, 5-head evidence |
-| Engine convergence | **Done** | Graph sole engine (#260/#276); Runner-v2 retained as --engine legacy |
+| Engine convergence | **Done** | Graph sole engine (#260/#276); Runner-v2 deleted 2026-09-06 (`6b5da8616`) |
 
 > **Correction (2026-09-29, at `7c556bc0a`).** The 48 epics were accepted as programme
 > manifests; accepting them did not mean running this workflow. The frozen status table lists

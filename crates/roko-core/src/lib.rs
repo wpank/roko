@@ -79,7 +79,6 @@ pub mod audit_home;
 /// Plain audit data shared across crates (S05 §4.1, §4.6, §5).
 pub mod audit_types;
 pub mod body;
-pub mod build;
 /// Additional Bus backend implementations: BroadcastBus, MemoryBus, MultiBus.
 pub mod bus_backends;
 pub mod capabilities;
@@ -252,7 +251,6 @@ pub use arbitration::{
 };
 pub use attestation::{Attestation, ChainAttestation, Ed25519Signature, PublicKey};
 pub use body::Body;
-pub use build::{BuildCommand, BuildSystem};
 pub use bus_backends::{
     BroadcastBus, BroadcastBusReceiver, BusErased, MemoryBus, MemoryBusReceiver, MultiBus,
 };

@@ -9,7 +9,7 @@ goal = "core"
 size = "M"
 subsystem = ["roko-cli/tui"]
 created = 2026-12-09
-updated = 2026-12-10
+updated = 2026-12-11
 last_verified = 2026-12-10
 source = "audit cli-tui TUI-14 part 2 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD3 (tui)"
@@ -59,3 +59,10 @@ unchanged.
 ## Notes
 
 Do it together with, or after, TUI-06 (one writer for SPENT and tokens), which changes the cost block.
+
+- 2026-12-11 (refactor round 2026-12-09, RF3): not started; TUI-03 (find-f5669e) and TUI-06 (bug-81bde3) are done, so
+  nothing blocks it. The interactive TUI no longer calls `update_from_snapshot`: a standalone refresh applies only
+  `TuiState::apply_learning_files` (split out of it), and its run-state half is left only for states built without a
+  hub, through `TuiState::from_dashboard_data`, which about 25 widget and state tests use as a fixture builder (step 3:
+  move those fixtures to hub snapshots, then delete the run-state half). The SPENT writer is now
+  `snap.run_spent_usd()` (gap-ae2586).

@@ -2,7 +2,7 @@
 id = "bug-3413ba"
 kind = "bug"
 title = "docs/v3 presents what the 2026-12-09/10 refactors removed as current: --engine 'still parses', 12 kernel traits with Route/Observe/Trigger/Substrate, RuntimeServices as the shared service facade, roko-eval, schema-v2 cost state"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "39d72b179"
 source = "lead request (RE6, refactor round 2026-12-09); audit:tmp/refactor-2026-12-09/audit/repo.md#REPO-16"
 discovered_from = "audit:refactor-2026-12-09 repo (REPO-16) and the round's own removals"
 anchors = ["docs/v3/00-INDEX.md", "docs/v3/04-EXECUTION.md", "docs/v3/35-ARCHITECTURE.md", "docs/v3/depth/00-architecture/synapse-traits-12.md", "crates/roko-core/src/traits.rs"]
@@ -19,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["bug-fff436", "gap-f33b7c"], 
 
 [[verify]]
 command = "! git grep -q -E -e 'still parse and exit|Signal \\+ 12 traits|12 kernel traits|RuntimeServices builder|roko-eval|[Ss]chema-v2 cost state|dyn Substrate' -- docs/v3 ':!docs/v3/depth/04-execution/runtime-services-builder.md' ':!docs/v3/depth/00-architecture/synapse-traits-12.md' ':!docs/v3/depth/00-architecture/substrate-trait.md'"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:15:50Z"
+commit = "39d72b179"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+size = "M"
+forced = false
+evidence = "39d72b179 on work/refactor-docs, 56 docs/v3 files: --engine is described as removed on 2026-12-09 (fa909619c); crate rows, diagrams, protocol tables and CellContext give the 8 kernel traits, mark Route/Observe/Trigger as ProtocolId labels and show Arc<dyn Store>; synapse-traits-12.md, substrate-trait.md and the 12-trait decision record carry dated status notes; RuntimeServices is no longer called the shared facade (04-EXECUTION section 2 says where each surface assembles its services, as docs/ARCHITECTURE.md does); roko-eval rows and nodes are gone; schema v5 spend replaces schema-v2 cost state; the newcomer path points at run_graph_plan and the work graph. The verify passes (its pattern matched 36 lines before); link check, stale-phrase step and citation errata check pass."
 +++
 
 ## Problem

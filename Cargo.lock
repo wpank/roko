@@ -6168,7 +6168,6 @@ dependencies = [
  "roko-learn",
  "roko-neuro",
  "roko-runtime",
- "roko-serve",
  "roko-std",
  "serde",
  "serde_json",

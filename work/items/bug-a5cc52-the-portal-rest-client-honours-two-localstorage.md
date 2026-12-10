@@ -7,16 +7,18 @@ triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
-hold = "The fix reverses a recorded decision: gap-eb4a65 (decision 9 of 2026-10-15) keeps the Bearer API key path for cross-origin portal profiles. Will or the lead picks an option in Plan first."
 subsystem = ["apps/portal"]
 created = 2026-12-09
-updated = 2026-12-09
-last_verified = 2026-12-09
+updated = 2026-12-10
+last_verified = 2026-12-10
 last_verified_rev = "f042f6fac"
 source = "tmp/refactor-2026-12-09/audit/portal.md PORT-01 (portal audit, refactor round 2026-12-09)"
 discovered_from = "agent:audit-portal (refactor round 2026-12-09)"
-anchors = ["apps/portal/src/lib/env.ts::getRokoServeUrl", "apps/portal/src/api/client.ts::RokoApiClient", "apps/portal/src/hooks/useStateHubSSE.ts::useStateHubSSE"]
+anchors = ["apps/portal/src/api/client.ts::RokoApiClient", "apps/portal/src/hooks/useStateHubSSE.ts::useStateHubSSE", "apps/portal/next.config.ts"]
 links = { depends_on = [], blocks = [], related = ["gap-eb4a65"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "test ! -e apps/portal/src/lib/env.ts && ! grep -rqE 'roko-connection-url|roko-api-key|Authorization' apps/portal/src --exclude='*.test.ts' --exclude='*.test.tsx' && grep -q 'change nothing: the request goes to the page origin' apps/portal/src/api/client.test.ts && cd apps/portal && npm ci --no-audit --no-fund && npx vitest run src/api/client.test.ts src/lib/bootstrap.test.ts src/lib/bootstrap.signIn.test.tsx"
 +++
 
 ## Problem
@@ -64,16 +66,18 @@ always use the page's origin, so a cross-origin profile never had a coherent liv
 
 ## Plan
 
-Needs a decision first (Will, or the lead under decision 9's veto clause):
+Will chose option 1 on 2026-12-10 (refactor round 2026-12-10, worker RE5), reversing decision 9 of 2026-10-15
+(gap-eb4a65): the portal uses one same-origin base URL for everything.
 
-1. Reverse it: delete `ROKO_CONNECTION_URL_KEY` and the localStorage branch of `getRokoServeUrl`, delete
-   `STORAGE_KEY_API_KEY`/`apiKey`/the `Authorization` header, keep one base-URL rule for everything (same origin;
-   the Next proxy in dev and under `next start`) and pass it to `SseClient` and the two bare `fetch` calls;
-   optionally clear the two stale keys once at startup. About -30/+5 lines.
-2. Keep the cross-origin profile, and make it coherent: the stream, the sign-in and the probe follow the same base
-   URL as REST. A cross-origin stream then reads `unauthorized` (no cookie, and EventSource cannot send Bearer)
-   unless serve accepts another credential for it.
-3. Keep it as it is.
+1. Delete `apps/portal/src/lib/env.ts` (`ROKO_CONNECTION_URL_KEY`, `getRokoServeUrl`): its only reader was the
+   REST client.
+2. `RokoApiClient` keeps no base URL and no API key: every request goes to `path` on the page's own origin with
+   the session cookie, as the session exchange, the probe and the stream already do. No `Authorization` header.
+3. Keep `NEXT_PUBLIC_ROKO_SERVE_URL` in `next.config.ts` only: it is the target `next dev` (and `next start`)
+   proxies `/api/*` to, which is how the page's origin reaches roko serve outside the embedded build. The browser
+   never reads it.
+4. A browser that still holds either key from an older build is unaffected: nothing reads them, so they are not
+   cleared.
 
 ## Done when
 
@@ -83,3 +87,5 @@ keeps; `npx vitest run src/lib/bootstrap.test.ts src/lib/bootstrap.signIn.test.t
 ## Notes
 
 Reverses a recorded decision (gap-eb4a65 / decision 9 of 2026-10-15): take it to the lead or Will before any code.
+
+- 2026-12-10: Will picked option 1 (reverse decision 9 of 2026-10-15); gap-eb4a65's record notes the reversal.

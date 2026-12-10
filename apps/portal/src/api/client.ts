@@ -2,12 +2,12 @@
  * Roko Portal — Base HTTP Client
  *
  * Thin wrapper around `fetch` that:
- *  - Automatically prefixes all paths with `/api`
- *  - Attaches a Bearer token from localStorage when present
+ *  - Sends every request to the page's own origin, as the sign-in exchange, the probe and the event
+ *    stream do (`hooks/useStateHubSSE.ts`): roko serve hosts the exported portal, and `next dev`
+ *    proxies `/api/*` to roko serve (`next.config.ts`). The session cookie goes with each request;
+ *    there is no other credential and no other server to talk to (bug-a5cc52).
  *  - Deserialises JSON responses and throws typed `ApiError` on non-2xx
  */
-
-import { getRokoServeUrl } from '@/lib/env';
 
 // ---------------------------------------------------------------------------
 // Error type
@@ -28,55 +28,14 @@ export class ApiError extends Error {
 // Client
 // ---------------------------------------------------------------------------
 
-const STORAGE_KEY_API_KEY = 'roko-api-key';
-
 class RokoApiClient {
-  /** The base URL of the roko-serve instance, as `getRokoServeUrl` resolves it. */
-  private readonly baseUrl: string;
-
-  /**
-   * Optional Bearer token sent as `Authorization: Bearer <key>`.
-   * Read from `localStorage["roko-api-key"]` on construction.
-   */
-  private readonly apiKey: string | null;
-
-  constructor() {
-    this.baseUrl = getRokoServeUrl();
-    this.apiKey =
-      typeof window !== 'undefined'
-        ? localStorage.getItem(STORAGE_KEY_API_KEY)
-        : null;
-  }
-
-  // -------------------------------------------------------------------------
-  // Internal helpers
-  // -------------------------------------------------------------------------
-
-  private headers(): HeadersInit {
-    const h: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (this.apiKey) {
-      h['Authorization'] = `Bearer ${this.apiKey}`;
-    }
-    return h;
-  }
-
-  /**
-   * Build the full URL for a given path.  When `baseUrl` is an empty string
-   * (the Next.js dev-proxy case) the path is used as-is so requests go to the
-   * current origin and the Next rewrite rule forwards them to roko-serve.
-   */
+  /** `path` (absolute, such as `/api/plans`) with `params` set in its query, as a same-origin URL. */
   private url(path: string, params?: Record<string, string>): string {
-    const base = this.baseUrl ? this.baseUrl : '';
-    const url = new URL(`${base}${path}`, typeof window !== 'undefined' ? window.location.href : 'http://localhost');
-    if (params) {
-      for (const [key, value] of Object.entries(params)) {
-        url.searchParams.set(key, value);
-      }
+    const url = new URL(path, 'http://same-origin.invalid');
+    for (const [key, value] of Object.entries(params ?? {})) {
+      url.searchParams.set(key, value);
     }
-    // When baseUrl is empty the URL was constructed relative to the current
-    // origin, which is what we want — return the pathname+search only so we
-    // don't accidentally hard-code the dev host.
-    return this.baseUrl ? url.toString() : `${url.pathname}${url.search}`;
+    return `${url.pathname}${url.search}`;
   }
 
   private async request<T>(
@@ -90,7 +49,7 @@ class RokoApiClient {
     const { params, body } = options;
     const response = await fetch(this.url(path, params), {
       method,
-      headers: this.headers(),
+      headers: { 'Content-Type': 'application/json' },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
 

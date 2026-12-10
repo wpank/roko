@@ -2,19 +2,30 @@
 id = "find-cd9cad"
 kind = "finding"
 title = "roko serve's gateway refined its model pick with a UcbBandit loaded from .roko/learn/model-bandit.json, which nothing writes, so the branch never ran; UcbBandit, BanditBank and ThompsonSampler had no other caller"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "S"
 subsystem = ["roko-learn/bandits"]
 created = 2026-12-10
 updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "9f00ef686"
 source = "tmp/refactor-2026-12-09/audit/learn.md#LEARN-03"
 anchors = ["crates/roko-serve/src/routes/gateway.rs::select_model_via_router", "crates/roko-learn/src/bandits.rs::EwcRegularizer"]
 links = { depends_on = [], blocks = [], related = ["find-3d8bd4", "gap-47356e"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rqE 'UcbBandit|BanditBank|ThompsonSampler|model-bandit' crates/ && grep -q 'pub struct EwcRegularizer' crates/roko-learn/src/bandits.rs && cargo test -p roko-learn --lib bandits"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:40:49Z"
+commit = "9f00ef686"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "9f00ef686: the gateway's A4 bandit block and UcbBandit, BanditArm, BanditBank and ThompsonSampler are deleted; bandits.rs keeps the held EwcRegularizer. The grep in [[verify]] is empty; roko-serve and roko-learn tests pass."
 +++
 
 ## Problem

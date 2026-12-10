@@ -2,19 +2,30 @@
 id = "find-b7ad0e"
 kind = "finding"
 title = "roko-learn's crate doc listed 9 of about 60 modules, highlighting internal helpers and none of what Graph runs use; the README described a nonexistent event_subscriber and dead modules"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-learn"]
 created = 2026-12-10
 updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "ad6508cc5"
 source = "tmp/refactor-2026-12-09/audit/learn.md#LEARN-14"
 anchors = ["crates/roko-learn/src/lib.rs", "crates/roko-learn/README.md"]
 links = { depends_on = [], blocks = [], related = ["find-e6f156"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -q 'Modules, by who uses them' crates/roko-learn/src/lib.rs && ! grep -q 'Size-based rotation helper' crates/roko-learn/src/lib.rs && ! grep -q 'event_subscriber' crates/roko-learn/README.md && ! grep -q 'roko-runtime has a .RunManifest' crates/roko-learn/src/telemetry/mod.rs"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T21:21:56Z"
+commit = "ad6508cc5"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "the roko-learn crate doc maps every module by who uses it; the README follows; the stray latency doc line and the RunManifest mentions are gone. The static [[verify]] passes."
 +++
 
 ## Problem

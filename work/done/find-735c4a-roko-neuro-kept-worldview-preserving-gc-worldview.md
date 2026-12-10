@@ -2,19 +2,30 @@
 id = "find-735c4a"
 kind = "finding"
 title = "roko-neuro kept worldview-preserving GC, worldview and HDC clustering and lib.rs's falsification records that only its own tests called (about 400 lines)"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-neuro"]
 created = 2026-12-10
 updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "9579c4366"
 source = "tmp/refactor-2026-12-09/audit/learn.md#LEARN-11"
 anchors = ["crates/roko-neuro/src/lib.rs", "crates/roko-neuro/src/knowledge_store/gc.rs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rqE 'gc_preserving_worldviews|gc_with_worldview_preservation|hdc_cluster\\b|HdcCluster|record_falsification|falsification_warning|cluster_worldviews|WorldviewCluster' crates/roko-neuro/ && cargo test -p roko-neuro --lib knowledge_tier_multiplier_matches_spec"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:41:17Z"
+commit = "9579c4366"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "9579c4366: roko-neuro's worldview GC, worldview and HDC clustering and lib.rs falsification records deleted with their tests. The grep in [[verify]] is empty; roko-neuro lib 254 passed."
 +++
 
 ## Problem

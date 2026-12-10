@@ -2,19 +2,30 @@
 id = "find-7574ec"
 kind = "finding"
 title = "gate-thresholds.json had two unlocked whole-file writers next to GateThresholds::update_locked (LearningRuntime's snapshot flush and runner/persist.rs's save wrappers), which only tests reached"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "S"
 subsystem = ["roko-cli/runner"]
 created = 2026-12-10
 updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "fdf07ba5a"
 source = "tmp/refactor-2026-12-09/audit/learn.md#LEARN-13"
 anchors = ["crates/roko-cli/src/runner/persist.rs::GateThresholds::update_locked", "crates/roko-learn/src/runtime_feedback/records.rs::UpdateFrequency", "crates/roko-learn/src/wal.rs::WalEntry"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rqE 'flush_gate_thresholds_json|with_gate_thresholds|save_gate_thresholds|gate_thresholds_due|wal_append_gate_threshold|gate_thresholds_every_n' crates/ && cargo test -p roko-learn --lib runtime_feedback"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:39:39Z"
+commit = "fdf07ba5a"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "fdf07ba5a: the snapshot flush, its cadence and input field, the WAL append and the persist.rs save wrappers are deleted; GateThresholds::save, load and load_or_default are test-only, so update_locked is the one writer. A demonstration test showed the lost update first (left 1, right 2). The grep in [[verify]] is empty; roko-learn lib 1302 passed."
 +++
 
 ## Problem

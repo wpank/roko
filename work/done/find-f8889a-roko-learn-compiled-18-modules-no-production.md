@@ -2,13 +2,15 @@
 id = "find-f8889a"
 kind = "finding"
 title = "roko-learn compiled 18 modules no production path calls (about 5,900 lines: 15 with no caller at all, holdout behind an unused re-export, curriculum and task_metric used only by other modules' tests) and an orphan regret_tracker.rs nothing compiles"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "S"
 subsystem = ["roko-learn"]
 created = 2026-12-10
 updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "0403958e0"
 source = "tmp/refactor-2026-12-09/audit/learn.md#LEARN-01"
 anchors = ["crates/roko-learn/src/lib.rs", "crates/roko-learn/src/loop_audit/loops.toml", "crates/roko-learn/src/baseline.rs::make_rich_metric"]
 parent = "spec-9a3131"
@@ -16,6 +18,15 @@ links = { depends_on = [], blocks = [], related = ["gap-17e67c"], supersedes = [
 
 [[verify]]
 command = "test ! -e crates/roko-learn/src/holdout.rs && test ! -e crates/roko-learn/src/regret_tracker.rs && test ! -e crates/roko-learn/src/task_metric.rs && ! grep -qE '^pub mod (experiment_receipt|quality_judge|routing_extras|attention_fit|cross_session_cost|cross_workspace_transfer|experiment_cli|generational_metrics|hdc_search|meta_metrics|plasticity|prompt_compiler|tool_cap_learner|trigger_outcome|verbal_reflection|holdout|curriculum|task_metric);' crates/roko-learn/src/lib.rs && cargo test -p roko-learn --lib loop_audit"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:40:09Z"
+commit = "0403958e0"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "0403958e0: 18 roko-learn modules and regret_tracker.rs deleted (about 6,100 lines); L-holdout's census findings point at census.rs::HOLDOUT_STATE; docs/v3 sections on the deleted modules removed. roko-learn lib 1302 passed, learning_wiring_census 4 passed."
 +++
 
 ## Problem

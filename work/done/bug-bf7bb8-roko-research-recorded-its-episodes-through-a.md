@@ -23,9 +23,9 @@ at = 2026-12-10
 at_ts = "2026-12-10T20:36:41Z"
 commit = "a87c31719"
 by = "commit trailer"
-executor = "unknown"
+executor = "claude-agent"
 forced = false
-evidence = "Closed by a87c31719: research: a research call's episode starts when the call began and lasts its wall time, through the one capture path agent exec and plan writing use"
+evidence = "a87c31719 and its follow-up: commands/util.rs's copy of the capture helpers is gone; research.rs reads Utc::now() beside each of its 8 timers and records all 11 calls through agent_exec::persist_capture_episode (record_research_episode), and a capture with no model names none and credits no provider. Red first: the research test failed with 'lasted 0 ms' and capture_without_a_model_credits_no_model with the default model glm-5.1; both pass (roko-cli lib 3723 passed, bin 457 passed)."
 +++
 
 ## Problem

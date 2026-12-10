@@ -198,25 +198,18 @@ pub fn render_modal(
             scroll_offset,
         } => {
             if let Some(task) = tui_state.current_task_checklist.get(*task_idx) {
-                let mut assigned_agents = data
-                    .active_tasks
+                // Who works the task is run state: the hub's agents say.
+                let mut assigned_agents: Vec<String> = tui_state
+                    .agents
                     .iter()
-                    .find(|active_task| active_task.task_id == task.id)
-                    .map(|active_task| active_task.assigned_agents.clone())
-                    .unwrap_or_default();
+                    .filter(|agent| agent.current_task == task.id)
+                    .map(|agent| agent.id.clone())
+                    .collect();
+                assigned_agents.sort();
+                assigned_agents.dedup();
 
-                if assigned_agents.is_empty() {
-                    assigned_agents.extend(
-                        tui_state
-                            .agents
-                            .iter()
-                            .filter(|agent| agent.current_task == task.id)
-                            .map(|agent| agent.id.clone()),
-                    );
-                    assigned_agents.sort();
-                    assigned_agents.dedup();
-                }
-
+                // The signal log's verdicts for it, loaded with the learning
+                // files: decoration beside the hub's gate results.
                 let gate_results = data.gate_signals_for_task(&task.id);
                 render_task_detail_modal(
                     frame,

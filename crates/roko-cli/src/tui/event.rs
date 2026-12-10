@@ -30,7 +30,7 @@ impl RenderDirty {
     pub const NONE: Self = Self(0);
     /// Keyboard or mouse input was received.
     pub const INPUT: Self = Self(1 << 0);
-    /// Dashboard snapshot changed (StateHub, disk reload).
+    /// Dashboard snapshot changed (the StateHub, or a refresh).
     pub const SNAPSHOT: Self = Self(1 << 1);
     /// System metrics (CPU/MEM/disk/net) updated.
     pub const METRICS: Self = Self(1 << 2);
@@ -42,9 +42,6 @@ impl RenderDirty {
     pub const ANIMATION: Self = Self(1 << 5);
     /// Terminal was resized.
     pub const RESIZE: Self = Self(1 << 6);
-    /// Periodic health fallback (ensures the TUI draws at least once
-    /// every 250 ms even when fully dormant).
-    pub const FORCED_HEALTH: Self = Self(1 << 7);
 
     /// Returns `true` when no dirty bits are set.
     #[must_use]
@@ -134,7 +131,6 @@ impl fmt::Debug for RenderDirty {
             (Self::NOTIFICATION, "NOTIFICATION"),
             (Self::ANIMATION, "ANIMATION"),
             (Self::RESIZE, "RESIZE"),
-            (Self::FORCED_HEALTH, "FORCED_HEALTH"),
         ];
         write!(f, "RenderDirty(")?;
         for (flag, name) in flags {

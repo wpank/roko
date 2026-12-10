@@ -1,8 +1,11 @@
 //! Dashboard snapshot application.
 //!
-//! Contains `update_from_snapshot` (offline file-based data loading) and
-//! `update_from_dashboard_snapshot` (live push-based snapshot protocol),
-//! plus all the helper functions they call.
+//! `update_from_dashboard_snapshot` writes the run state (plans, tasks,
+//! agents, gates, SPENT) from the hub's `DashboardSnapshot`: the interactive
+//! TUI's one source of run state (TUI-03). `apply_learning_files` writes what
+//! the hub does not carry from a disk-loaded `DashboardData`.
+//! `update_from_snapshot` builds a whole state from `DashboardData` alone,
+//! for states made without a hub.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -28,6 +31,11 @@ use crate::plan::{PlanSummary, plans_dir};
 use crate::task_parser::{TaskDef, TasksFile};
 
 impl TuiState {
+    /// Populate the whole state, run state included, from a disk-loaded
+    /// [`DashboardData`], for a state built without a hub
+    /// ([`TuiState::from_dashboard_data`]). The interactive TUI never calls
+    /// this: its run state comes from the hub alone, and it takes only
+    /// [`Self::apply_learning_files`] from disk.
     pub fn update_from_snapshot(&mut self, data: &DashboardData) {
         let executor_summary = data.executor_summary();
         if executor_summary.orchestrator_state.is_empty() {
@@ -67,7 +75,6 @@ impl TuiState {
         self.current_phase = executor_summary.current_phase;
         let latest_events = latest_agent_events(&data.efficiency_events);
         let latest_route_metrics = latest_route_metrics(&data.efficiency_events, data);
-        self.experiment_winners = data.experiment_winners.clone();
         self.gate_trends.clear();
         self.gate_recent_failures.clear();
 
@@ -324,7 +331,6 @@ impl TuiState {
         // SPENT and the token totals come from the hub snapshot alone
         // (`update_from_dashboard_snapshot`): the efficiency summary loaded
         // here is every run's, ever.
-        self.max_plan_budget_usd = f64::from(data.budget.max_plan_usd);
         self.gate_results = data
             .gate_results
             .iter()
@@ -399,32 +405,13 @@ impl TuiState {
 
         // -- view data (migrated from DashboardData) --
         self.workdir = data.root().to_path_buf();
-        self.efficiency_summary = data.efficiency.clone();
-        self.efficiency_events = data.efficiency_events.clone();
-        self.rev_efficiency.bump();
-        self.efficiency_trend = data.efficiency_trend.clone();
-        self.cfactor_trend_buckets = data.cfactor_trend.clone();
-        self.cascade_router = data.cascade_router.clone();
-        self.recent_signals = data.recent_signals.clone();
-        self.rev_signals.bump();
         self.current_plan_execution = data.current_plan_execution.clone();
-        self.conductor_alerts = data.conductor_alerts.clone();
-        self.cfactor = data.cfactor.clone();
-        self.gate_results_page = data.gate_results_page.clone();
-        self.rev_gate_results.bump();
-        self.experiments = data.experiments.clone();
         self.task_output_tails = data.task_outputs().clone();
         self.git_diff = data.git_diff.clone();
         self.plan_summaries = data.plans.clone();
         self.agent_summaries = data.agents.clone();
         self.active_task_summaries = data.active_tasks.clone();
         self.gate_result_summaries = data.gate_results.clone();
-        self.episodes_cache = data.episodes().to_vec();
-        self.rev_episodes.bump();
-        self.refresh_cached_unified_log();
-
-        // -- knowledge browse --
-        self.knowledge_entries = data.knowledge_entries.clone();
 
         // -- network stats --
         self.agents_online = if data.agents.is_empty() {
@@ -436,6 +423,39 @@ impl TuiState {
                 .count()
         };
         self.gate_pass_rate = gate_pass_rate(&data.gate_results);
+
+        self.apply_learning_files(data);
+    }
+
+    /// Take from a disk-loaded [`DashboardData`] what the hub's snapshot does
+    /// not carry: the learning files (efficiency, c-factor, cascade router,
+    /// experiments, episodes), the signal log's conductor alerts and gate
+    /// verdict rows, the knowledge and marketplace stores, and the budget
+    /// config. Never run state: plans, tasks, agents, gates and spend come
+    /// from the hub alone (TUI-03), so this can run at any time without
+    /// putting a stale run on screen.
+    pub(crate) fn apply_learning_files(&mut self, data: &DashboardData) {
+        self.max_plan_budget_usd = f64::from(data.budget.max_plan_usd);
+        self.experiment_winners = data.experiment_winners.clone();
+        self.efficiency_summary = data.efficiency.clone();
+        self.efficiency_events = data.efficiency_events.clone();
+        self.rev_efficiency.bump();
+        self.efficiency_trend = data.efficiency_trend.clone();
+        self.cfactor_trend_buckets = data.cfactor_trend.clone();
+        self.cascade_router = data.cascade_router.clone();
+        self.recent_signals = data.recent_signals.clone();
+        self.rev_signals.bump();
+        self.conductor_alerts = data.conductor_alerts.clone();
+        self.cfactor = data.cfactor.clone();
+        self.gate_results_page = data.gate_results_page.clone();
+        self.rev_gate_results.bump();
+        self.experiments = data.experiments.clone();
+        self.episodes_cache = data.episodes().to_vec();
+        self.rev_episodes.bump();
+        self.refresh_cached_unified_log();
+
+        // -- knowledge browse --
+        self.knowledge_entries = data.knowledge_entries.clone();
 
         // -- marketplace --
         self.marketplace_jobs = data.marketplace_jobs.clone();

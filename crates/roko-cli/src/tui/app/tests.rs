@@ -187,11 +187,11 @@ fn tui_standalone_pause_toggle_shows_notification() {
 }
 
 #[test]
-fn app_new_connected_installs_snapshot_receiver() {
+fn app_new_connected_follows_no_event_log() {
     let dir = tempdir().unwrap();
     let hub = crate::state_hub::shared_state_hub();
     let app = App::new_connected(dir.path(), &hub);
-    assert!(app.snapshot_rx.is_some());
+    assert!(app.event_log.is_none(), "its caller's hub feeds it");
 }
 
 #[test]
@@ -449,11 +449,10 @@ fn connected_topology_update_preserves_published_plan_state() {
 }
 
 #[test]
-fn app_new_standalone_installs_snapshot_receiver() {
+fn app_new_standalone_follows_the_event_log() {
     let dir = tempdir().unwrap();
     let app = App::new(dir.path());
-    assert!(app._state_hub.is_some());
-    assert!(app.snapshot_rx.is_some());
+    assert!(app.event_log.is_some(), "the event log feeds its own hub");
 }
 
 #[test]
@@ -1825,7 +1824,7 @@ fn full_refresh_keeps_the_plan_set() {
     )
     .unwrap();
     let mut app = App::new(dir.path());
-    let hub = app._state_hub.clone().expect("hub");
+    let hub = app.state_hub.clone();
     publish_plan_set(&hub, &["01-first", "02-second"]);
     app.drain_snapshot_channel();
     let plan_ids = |app: &App| -> Vec<String> {
@@ -1837,10 +1836,43 @@ fn full_refresh_keeps_the_plan_set() {
     };
     assert_eq!(plan_ids(&app), ["01-first", "02-second"]);
 
-    // An explicit full refresh reloads `DashboardData` from disk, which lists
-    // every workspace plan; the hub's plan set must still be what is shown.
+    // An explicit full refresh reloads the learning files from disk, where
+    // every workspace plan is listed; the hub's plan set is still what is
+    // shown.
     app.refresh_snapshot();
     assert_eq!(plan_ids(&app), ["01-first", "02-second"]);
+}
+
+/// TUI-03: a standalone dashboard's refresh takes run state from its hub
+/// alone. It loads the learning files and config from disk (here the plan
+/// budget), but not a run's state: the status file of a run in another
+/// process, which the hub has not heard of, does not reach the header.
+#[test]
+fn standalone_refresh_takes_run_state_from_the_hub_alone() {
+    let dir = tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("roko.toml"),
+        "[budget]\nmax_plan_usd = 5.0\n",
+    )
+    .unwrap();
+    let state_dir = dir.path().join(".roko").join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let status = crate::runner::status_file::RunnerStatusFile {
+        run_id: "elsewhere".to_string(),
+        phase: "executing".to_string(),
+        current_phase: "dispatch".to_string(),
+        pid: std::process::id(),
+        ..Default::default()
+    };
+    crate::runner::status_file::write_status_immediate(&state_dir, &status);
+
+    let mut app = App::new(dir.path());
+    app.refresh_snapshot();
+    assert_eq!(app.tui_state.max_plan_budget_usd, 5.0, "the config loads");
+    assert_eq!(
+        app.tui_state.orchestrator_state, "idle",
+        "a run the hub has not heard of is not on screen"
+    );
 }
 
 /// gap-633184: a consumer far behind a long, fast stream loses no event
@@ -2114,7 +2146,7 @@ fn logged_run_events() -> Vec<roko_core::DashboardEvent> {
 /// What the standalone dashboard's hub totals: spend, gates passed and
 /// episodes.
 fn hub_totals(app: &App) -> (f64, usize, usize) {
-    let snapshot = app._state_hub.as_ref().expect("hub").current_snapshot();
+    let snapshot = app.state_hub.current_snapshot();
     (
         snapshot.stats.cost_usd_total,
         snapshot.stats.gates_passed,
@@ -2217,4 +2249,71 @@ fn standalone_dashboard_follows_a_compacted_or_rotated_log() {
     std::fs::write(&log, event_lines(&events[1..])).unwrap();
     wake(&mut app);
     assert_eq!(hub_totals(&app), (3.0, 3, 3), "the new file's events count");
+}
+
+/// A Runner-v2 durable projection (`.roko/state/state-snapshot.json`) as an
+/// older workspace holds it, of one plan, `plan_id`, implementing.
+fn seed_projection(plan_id: &str) -> roko_runtime::StateSnapshot {
+    let executor = serde_json::json!({
+        "schema_version": 1,
+        "plan_states": {(plan_id): {"plan_id": plan_id, "current_phase": {"kind": "implementing"}}},
+        "queue_order": [plan_id],
+        "speculative_executions": {},
+        "timestamp_ms": 42
+    });
+    roko_runtime::StateSnapshot::new(
+        42,
+        executor.to_string(),
+        serde_json::json!({"schema_version": 1, "executor": executor, "timestamp_ms": 42})
+            .to_string(),
+        serde_json::json!({
+            "schema_version": 1,
+            "run_id": "run-1",
+            "timestamp_ms": 42,
+            "tasks_total": 0,
+            "tasks_completed": 0,
+            "tasks_failed": 0,
+            "total_tokens_in": 0,
+            "total_tokens_out": 0,
+            "total_cost_usd": 0.0,
+            "total_agent_calls": 0,
+            "replan_ledger": {}
+        })
+        .to_string(),
+        serde_json::json!({"rungs": {}}).to_string(),
+    )
+}
+
+/// A hub seeded from a durable projection holds what the event log said up
+/// to then, so the follower passes over the log's lines when the dashboard
+/// opens and applies only those appended after.
+#[test]
+fn standalone_dashboard_passes_over_the_log_its_seed_already_holds() {
+    let dir = tempdir().unwrap();
+    let state_dir = dir.path().join(".roko").join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::write(
+        state_dir.join("state-snapshot.json"),
+        serde_json::to_vec(&seed_projection("p1")).unwrap(),
+    )
+    .unwrap();
+    let log = dir.path().join(".roko").join("events.jsonl");
+    std::fs::write(&log, event_lines(&logged_run_events())).unwrap();
+
+    let mut app = App::new(dir.path());
+    let snapshot = app.state_hub.current_snapshot();
+    assert!(snapshot.plans.contains_key("p1"), "the seed loaded");
+    assert_eq!(
+        hub_totals(&app),
+        (0.0, 0, 0),
+        "the seed holds the logged run"
+    );
+
+    append_text(&log, &event_lines(&logged_run_events()));
+    wake(&mut app);
+    assert_eq!(
+        hub_totals(&app),
+        (1.0, 1, 1),
+        "the appended run counts once"
+    );
 }

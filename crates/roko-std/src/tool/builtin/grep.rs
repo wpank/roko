@@ -146,6 +146,16 @@ fn search(
                 stack.push(path);
                 continue;
             }
+            // `std::fs::read` follows a symlink, so a link is read only when
+            // it resolves inside the worktree, as the file tools judge a path
+            // by where it resolves (bug-83f399).
+            if meta.file_type().is_symlink()
+                && resolve_path(worktree_root, &path)
+                    .and_then(|resolved| resolved.within(worktree_root))
+                    .is_err()
+            {
+                continue;
+            }
             // Skip provider key files, and symlinks to them, unread.
             if refuse_key_file(&path).is_err() {
                 continue;

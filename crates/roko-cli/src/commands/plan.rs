@@ -447,7 +447,7 @@ Examples:
 #[derive(Debug, Subcommand)]
 pub(crate) enum PlanBudgetCmd {
     /// Raise the budget ceiling of a running plan for the rest of its run.
-    /// The run keeps the new ceiling in the plan's costs.json, so a resume
+    /// The run keeps the new ceiling in the plan's checkpoint, so a resume
     /// keeps it, and arms the plan's budget alerts again against it. Refused
     /// when the amount is not above the plan's ceiling and its spend. Prints
     /// the run's answer; fails when no run is listening or it refuses.

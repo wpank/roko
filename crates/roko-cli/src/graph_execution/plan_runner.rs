@@ -2162,7 +2162,7 @@ async fn run_graph_plan_body(
             reran_plans = true;
         }
         // The event log and the plan's run manifest say who raised a plan's
-        // ceiling, and to what (backlog 2118); its costs.json keeps it.
+        // ceiling, and to what (backlog 2118); its checkpoint keeps it.
         for raised in routed.budget_raises {
             graph_tui_bridge.log_event("graph.plan_budget_raised", &raised.describe());
             if let Some(run_id) = graph_task_dispatcher.plan_run_id(&raised.plan_id) {
@@ -7421,19 +7421,22 @@ max_retries = 0
             "c's attempt has no learning label, so only the plan-end save puts affect back"
         );
         for completion in &heard {
-            let ledger_path = dir
+            // The checkpoint's committed generation holds the plan's spend.
+            let checkpoint_path = dir
                 .path()
                 .join(".roko/state/graph")
                 .join(&completion.plan_id)
-                .join("costs.json");
-            let ledger: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&ledger_path).expect("the plan's ledger"))
-                    .expect("ledger json");
-            let spent = ledger["spent_micro_usd"].as_u64().expect("spent") as f64 / 1e6;
-            assert!(spent > 0.0, "{ledger}");
+                .join("checkpoint.json");
+            let checkpoint: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(&checkpoint_path).expect("the plan's checkpoint"),
+            )
+            .expect("checkpoint json");
+            let committed = &checkpoint["committed"];
+            let spent = committed["spent_micro_usd"].as_u64().expect("spent") as f64 / 1e6;
+            assert!(spent > 0.0, "{committed}");
             assert!(
                 (completion.total_cost_usd - spent).abs() < 1e-9,
-                "{completion:?} carries the plan's settled spend: {ledger}"
+                "{completion:?} carries the plan's settled spend: {committed}"
             );
             assert!(
                 completion.affect_saved,
@@ -9054,13 +9057,15 @@ exec sleep 60
         // Sonnet per million: $3 in, $15 out, $0.30 cache read, $6 for a cache
         // write with no TTL split (1-hour, as print mode writes, bug-acfced).
         let expected = (1_000.0 * 3.0 + 200.0 * 15.0 + 4_000.0 * 0.30 + 3_000.0 * 6.0) / 1e6;
-        let ledger: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(dir.path().join(".roko/state/graph/interrupted/costs.json"))
-                .expect("the plan's cost ledger"),
+        // The checkpoint's committed generation holds the plan's spend.
+        let checkpoint: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join(".roko/state/graph/interrupted/checkpoint.json"))
+                .expect("the plan's checkpoint"),
         )
-        .expect("ledger json");
-        let spent = ledger["spent_micro_usd"].as_u64().expect("spent") as f64 / 1e6;
-        assert!((spent - expected).abs() < 1e-5, "{ledger}");
+        .expect("checkpoint json");
+        let committed = &checkpoint["committed"];
+        let spent = committed["spent_micro_usd"].as_u64().expect("spent") as f64 / 1e6;
+        assert!((spent - expected).abs() < 1e-5, "{committed}");
         let costs = std::fs::read_to_string(dir.path().join(".roko/learn/costs.jsonl"))
             .expect("costs.jsonl");
         let row: serde_json::Value = costs

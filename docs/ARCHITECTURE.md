@@ -460,12 +460,14 @@ the crates its tasks write, and every workspace crate that depends on them. That
 ### 2.7 Persistence: the files under `.roko/`
 
 **The checkpoint commit protocol** (`GraphCheckpointManifest` in `crates/roko-cli/src/graph_checkpoint.rs`,
-gap-dc1d16). `checkpoint.json` is a plan's only commit point. A durable change first appends and syncs its Activity
-record, or writes `costs.json`. Then it writes the manifest, which names the next generation together with the length
-and BLAKE3 of the log's committed prefix and the spend. A crash between the two leaves the change uncommitted. A
-resume uses exactly the committed generation. It sets aside bytes past the committed prefix, and it fails closed when
-committed bytes changed. It never rewrites committed bytes: it refuses a bad record by its line number instead.
-Manifests from older schema versions (v2, v3) resume as generation 0. Any other version fails closed.
+gap-dc1d16). `checkpoint.json` is a plan's only commit point. A durable change to the Activity log first appends and
+syncs its record. Then it writes the manifest, which names the next generation together with the length and BLAKE3 of
+the log's committed prefix and the plan's cost (spend, reservation, holds and raised ceiling), which the manifest alone
+holds (schema v5). A crash between the two leaves the change uncommitted. A resume uses exactly the committed
+generation. It sets aside bytes past the committed prefix, and it fails closed when committed bytes changed. It never
+rewrites committed bytes: it refuses a bad record by its line number instead. Manifests from older schema versions
+resume too: v2 and v3 as generation 0 with the cost their `costs.json` holds, v4 with the raised ceiling of its
+`costs.json`. Any other version fails closed.
 
 **Crash recovery.** On resume, the budget holds of attempts that a dead process left in flight are charged as spent.
 Attempts that have an open line but no verdict get an `abandoned` verdict (bug-b7f6a8). A forced exit marks running
@@ -473,7 +475,7 @@ checkpoints `interrupted` through their open commit point (bug-4641e3).
 
 | Path | Written by | Holds |
 |---|---|---|
-| `.roko/state/graph/<plan>/checkpoint.json`, `activities.jsonl`, `costs.json` | `graph_checkpoint.rs`, roko-graph's `ActivityRecorder` | The manifest, settled task outputs, and the plan's cost ledger |
+| `.roko/state/graph/<plan>/checkpoint.json`, `activities.jsonl` | `graph_checkpoint.rs`, roko-graph's `ActivityRecorder` | The manifest with the plan's cost, and settled task outputs (a checkpoint before schema v5 also has a `costs.json`) |
 | `.roko/state/graph/<plan>/retry-feedback.json` | `graph_task_dispatch/retry_feedback.rs` | Feedback and ladder standing for the next try |
 | `.roko/runs/<run>/attempts.jsonl` | roko-learn `telemetry::TelemetryWriter` | One open line and one settled verdict per attempt |
 | `.roko/runs/<run>/manifest.json`, `census.json` | `graph_execution/run_manifest.rs` | Harness build, redacted config fingerprint, price snapshot, invocations; which learning components the run had |

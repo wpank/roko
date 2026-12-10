@@ -174,7 +174,7 @@ struct PlanBudgetState {
     reserved_micro_usd: u64,
     /// Calls of the plan whose cost was never priced (backlog 2111).
     unpriced_calls: usize,
-    /// The spend a resumed run restored from the plan's `costs.json`: an
+    /// The spend a resumed run restored from the plan's checkpoint: an
     /// earlier process of the run announced the alerts it passed.
     restored_micro_usd: u64,
     /// The same spend, which a raised ceiling keeps: what earlier processes
@@ -184,7 +184,7 @@ struct PlanBudgetState {
     /// 2116).
     alerted_percent: Vec<u8>,
     /// The ceiling the operator raised the plan's to during its run (`roko
-    /// plan budget raise`, backlog 2118), kept in its `costs.json`.
+    /// plan budget raise`, backlog 2118), kept in its checkpoint.
     raised_ceiling_micro_usd: Option<u64>,
     /// The attempts in flight, by hold id: what each holds of
     /// `reserved_micro_usd` under a ceiling (bug-4fabd0), nothing without
@@ -470,7 +470,7 @@ pub struct PlanBudgetControl {
 
 impl PlanBudgetControl {
     /// Raise `plan_id`'s ceiling to `ceiling_micro_usd` for the rest of its
-    /// run, and keep it in the plan's `costs.json`, so a resume keeps it.
+    /// run, and keep it in the plan's checkpoint, so a resume keeps it.
     /// The plan's alerts are armed again against the new ceiling.
     ///
     /// # Errors
@@ -889,7 +889,7 @@ impl GraphPlanBudgetLedger {
     }
 
     /// Raise `plan_id`'s ceiling under `policy` to `ceiling_micro_usd` for
-    /// the rest of its run, keeping it in the plan's `costs.json`, so a
+    /// the rest of its run, keeping it in the plan's checkpoint, so a
     /// resume keeps it, and arm the plan's alerts again against it (backlog
     /// 2118). See [`PlanBudgetControl::raise`]. A raise that cannot be kept
     /// leaves the ledger unavailable, as any write it cannot persist does.

@@ -2,7 +2,7 @@
 id = "find-7d4430"
 kind = "finding"
 title = "Two runners and an untyped record for the same whole-plan check: plan_verify and the delivery each looped the steps, and the shared-tree record is read back by JSON indexing"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "S"
@@ -10,12 +10,22 @@ subsystem = ["roko-cli/graph_execution"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "9b1504a19"
 source = "tmp/refactor-2026-12-09/audit/cli-exec.md#EXEC-09"
 anchors = ["crates/roko-cli/src/graph_execution/plan_verify.rs::PlanVerifyRecord", "crates/roko-cli/src/graph_checkpoint.rs::recorded_plan_check_failure"]
 links = { depends_on = [], blocks = [], related = ["bug-f72838"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rq 'value\"\\]\\[\"failure\"\\]' crates/ && grep -rqw 'fn the_plan_check_record_keeps_its_on_disk_shape' crates/roko-cli/src/ && cargo test -p roko-cli --lib the_plan_check_record_keeps_its_on_disk_shape"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T00:14:41Z"
+commit = "9b1504a19"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "9b1504a19 with 583a2bc99: one step runner (plan_verify::run_steps) for both places; PlanVerifyRecord is written by check_plan_in_place and read by recorded_plan_check_failure through serde (on-disk JSON unchanged). the_plan_check_record_keeps_its_on_disk_shape passes; rcargo test -p roko-cli --lib plan_verify/graph_checkpoint/meta_verify/plan_check/diagnose/plan_status 145 passed; golden_path_acceptance, pause_canary, plan_branch_integration, operator_checkout_clean pass"
 +++
 
 ## Problem

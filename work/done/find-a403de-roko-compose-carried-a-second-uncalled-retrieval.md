@@ -2,7 +2,7 @@
 id = "find-a403de"
 kind = "finding"
 title = "roko-compose carried a second, uncalled retrieval design: the bidding context provider, its Graph cells, the unified retrieval bidder, reranker and dense embeddings, and five more modules with no caller (about 11,000 lines)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-compose"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "55353028b"
 source = "audit compose-acp COMP-10 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE2 (compose)"
 anchors = ["crates/roko-compose/src/lib.rs", "crates/roko-compose/src/context_assembler.rs", "crates/roko-execution/src/prompt/mod.rs"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["gap-ff152d", "gap-7e2039", "
 
 [[verify]]
 command = "test ! -e crates/roko-compose/src/graph_cells && test ! -e crates/roko-compose/src/context_provider.rs && test ! -e crates/roko-cli/tests/rag_demo_proof.rs && ! grep -rqE 'register_compose_cells|UnifiedRetrievalContextBidder|build_cognitive_workspace|compress_section|ContextBidderRegistry|TaskBriefGenerator|SymbolResolver|reranker_for_config|dense_embedding_adapter_for_config' crates --include='*.rs' && cargo check -p roko-cli --features cognitive-clock && cargo check -p roko-compose -p roko-execution --tests"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:14:34Z"
+commit = "55353028b"
+forced = false
+evidence = "55353028b on work/refactor-compose. Deleted graph_cells/, roko-execution prompt/graph_registry.rs, context_provider.rs with task_brief.rs and symbol_resolver.rs, unified_retrieval_bidder.rs, reranker.rs, dense_embedding.rs, cognitive_workspace.rs, section_compressor.rs, prompt_hints.rs, group_context_bidder.rs and roko-cli tests/rag_demo_proof.rs (about 11,000 lines); context_assembler.rs re-exports roko-neuro ContextSource and TaskInput beside ContextChunk. No slim context.rs was needed: task_brief.rs was only used by ContextProvider, and roko-runtime heartbeat_attention.rs (cognitive-clock) has its own ContextBidder and ContextCandidate. cargo test -p roko-compose -p roko-execution pass (391+16, 107); cargo check -p roko-cli -p roko-runtime with cognitive-clock builds."
 +++
 
 ## Problem

@@ -282,6 +282,20 @@ class MarkdownLinkCheckerTests(unittest.TestCase):
                 # Once under push, once under pull_request.
                 self.assertEqual(docs_workflow.count(f'      - "{pattern}"\n'), 2)
 
+    def test_docs_lint_stale_phrases_cover_every_default_input(self) -> None:
+        # The stale-phrase step greps the same maintained corpus the link check reads.
+        docs_workflow = (REPO_ROOT / ".github/workflows/docs-lint.yml").read_text(
+            encoding="utf-8"
+        )
+        scope = docs_workflow.split("docs=(", 1)[1].split(")", 1)[0].split()
+        self.assertEqual(sorted(scope), sorted(checker.DEFAULT_INPUTS))
+        for phrase in (
+            "retained as .--engine legacy",
+            "roko-mcp-(slack|scripts)",
+            "39 workspace members",
+        ):
+            self.assertIn(phrase, docs_workflow)
+
 
 if __name__ == "__main__":
     unittest.main()

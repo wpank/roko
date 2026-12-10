@@ -190,7 +190,7 @@ Production deployments use the same observability contract in every shape:
 - Structured logs to stderr by default (via `tracing`)
 - Prometheus-compatible metrics on `/metrics`
 - OpenTelemetry traces around the orchestration pipeline
-- Readiness (`/readyz`) and liveness (`/healthz`) probes
+- Readiness (`/ready`) and liveness (`/health`) probes
 
 ### Roko-Specific Metrics
 
@@ -220,13 +220,13 @@ These metrics carry shape and tenant labels where cardinality is safe.
 
 ## 9. Health Check Patterns
 
-`/healthz` and `/readyz` mean the same thing across Docker, Compose,
+`/health` and `/ready` mean the same thing across Docker, Compose,
 Fly.io, systemd, and clustered orchestrators.
 
 ### Readiness vs Liveness
 
-- **Readiness** (`/readyz`): "Should traffic be sent here now?"
-- **Liveness** (`/healthz`): "Is the process still healthy enough to stay up?"
+- **Readiness** (`/ready`): "Should traffic be sent here now?" It returns 503 once shutdown starts.
+- **Liveness** (`/health`): "Is the process still healthy enough to stay up?"
 
 During shutdown or upgrade, readiness fails before liveness so traffic
 drains cleanly.
@@ -282,7 +282,7 @@ through tenant-qualified keys.
 > jitter, and the RetryAction enum are implemented in roko-agent.
 > Per-provider concurrency semaphores are scaffolded. Graceful shutdown
 > is partial (ProcessSupervisor handles agents). Health check endpoints
-> (`/readyz`, `/healthz`) are wired in roko-serve. The inference gateway
+> (`/ready`, `/health`) are wired in roko-serve. The inference gateway
 > manages L1/L2 dedup caches. Hedged requests are designed but not
 > implemented. Multi-tenant safety is designed. Context overflow handling
 > is wired in the Composer. The PeriodicObserver provides telemetry

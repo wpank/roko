@@ -57,7 +57,7 @@ primary_region = "iad"
   grace_period = "10s"
   interval = "30s"
   method = "GET"
-  path = "/readyz"
+  path = "/health"
   timeout = "5s"
 
 [[vm]]
@@ -154,7 +154,7 @@ in fly.toml, Docker images, or logs.
 
 ### fly-status.sh
 
-Checks health of all deployed services by calling `/readyz`.
+Checks health of all deployed services by calling `/health`.
 
 ---
 
@@ -225,7 +225,7 @@ Plans can include deployment as a verification step:
 ### Verification
 - Deploy to staging: `roko deploy --target fly --env staging`
 - Health check passes within 30 seconds
-- Smoke test: `/readyz` returns 200
+- Smoke test: `/health` returns 200
 ```
 
 If the deploy fails or health check does not pass, the plan does not

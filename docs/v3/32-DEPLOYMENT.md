@@ -431,7 +431,7 @@ testing:
 
 - Service containers reuse the same profile logic as production
 - Shared volume gives durable state directory
-- Health checks use `/readyz` (same contract as Fly.io, Kubernetes)
+- Health checks use `/health`, as the shipped Fly.io and Railway configs do
 - Port mapping avoids conflicts when running multiple services locally
 
 ### State and observability
@@ -444,7 +444,7 @@ Container deployments rely on a mounted state directory, usually
 - `roko state import <archive>` restores the same bundle elsewhere
 - Structured logs go to stderr by default
 - `/metrics` exposes Prometheus-compatible metrics (target-state)
-- `/healthz` and `/readyz` match orchestrator probes
+- `/health` (liveness) and `/ready` (readiness) answer orchestrator probes
 - OpenTelemetry can be enabled through standard environment variables
 
 ### Build strategy
@@ -1222,8 +1222,8 @@ state.
 
 ### Health check patterns
 
-- `/healthz` -- liveness (is the process healthy enough to stay up?)
-- `/readyz` -- readiness (should traffic be sent here now?)
+- `/health` -- liveness (is the process healthy enough to stay up?)
+- `/ready` -- readiness (should traffic be sent here now?); it returns 503 once shutdown starts
 - During shutdown, readiness fails before liveness for clean traffic
   drain
 - SSE endpoints must disable proxy buffering

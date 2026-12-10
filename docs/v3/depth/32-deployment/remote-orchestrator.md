@@ -57,7 +57,8 @@ plus SSE and WebSocket endpoints on a single port (6677 by default).
 ### Core REST Endpoints
 
 ```
-GET    /readyz                         Health/readiness check
+GET    /health                         Liveness check
+GET    /ready                          Readiness check
 GET    /v1/status                      Server status
 
 GET    /v1/plans                       List plans

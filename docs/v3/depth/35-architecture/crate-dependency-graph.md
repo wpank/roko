@@ -477,29 +477,31 @@ To run tests for a single crate: `cargo test -p roko-gate`.
 
 ### Highest fan-in (most depended-upon)
 
-These crates are depended on by the most other workspace crates. Changes to these
-trigger the widest recompilation.
+These crates are depended on by the most other workspace crates, most first. Changes
+to these trigger the widest recompilation. The counts change with the manifests, so
+the tables leave them out: `cargo metadata --no-deps --format-version 1` lists each
+crate's dependencies.
 
-| Crate | Depended on by | Impact |
-|-------|---------------|--------|
-| **roko-core** | ~36 crates | Nearly universal. Any change recompiles almost everything. |
-| **roko-primitives** | ~12 crates | Wide but less than core. HDC/PAD math. |
-| **roko-agent** | ~10 crates | All interface crates + compose + gate + learn. |
-| **roko-learn** | ~9 crates | Compose, conductor, runtime, execution, plus interfaces. |
-| **roko-fs** | ~7 crates | Agent, learn, neuro, execution, agent-server, CLI, serve. |
-| **roko-core** | ~36 crates | |
+| Crate | Impact |
+|-------|--------|
+| **roko-core** | Nearly universal. Any change recompiles almost everything. |
+| **roko-agent** | All interface crates + compose + gate + learn. |
+| **roko-learn** | Compose, conductor, runtime, execution, plus interfaces. |
+| **roko-primitives** | Wide but less than core. HDC and PAD vectors, tier routing. |
+| **roko-fs** | Agent, learn, neuro, execution, agent-server, CLI, serve. |
 
 ### Highest fan-out (most dependencies)
 
-These crates depend on the most other workspace crates. They are integration points.
+These crates depend on the most other workspace crates, most first. They are
+integration points.
 
-| Crate | Depends on | Role |
-|-------|-----------|------|
-| **roko-cli** | 22 crates | Main binary. Wires everything together. |
-| **roko-serve** | 18 crates | HTTP control plane. |
-| **roko-acp** | 10 crates | Editor integration. |
-| **roko-execution** | 9 crates | Shared service facade. |
-| **roko-compose** | 9 crates | Prompt assembly (needs learn, neuro, daimon, dreams). |
+| Crate | Role |
+|-------|------|
+| **roko-cli** | Main binary. Wires everything together. |
+| **roko-serve** | HTTP control plane. |
+| **roko-acp** | Editor integration. |
+| **roko-execution** | Diagnostics (`roko doctor`, preflight) and the authored-graph controller behind `roko graph run`. |
+| **roko-compose** | Prompt assembly (needs learn, neuro, daimon, dreams). |
 
 ---
 

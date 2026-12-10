@@ -60,8 +60,9 @@ The Docs Lint workflow (`.github/workflows/docs-lint.yml`) runs only when a chan
   `CONTRIBUTING.md`, this page, `docs/ARCHITECTURE.md`, `docker/README.md`, `docs/v2` and `docs/v3`. Give it
   paths to check other files. It doesn't check the archive: links that leave an archived tree were written for
   its old place.
-- **A list of stale phrases**, written in the workflow file, searched for in `README.md`, `CLAUDE.md`, `docs/v2`
-  and `docker/README.md`.
+- **A list of stale phrases**, written in the workflow file, searched for in the Markdown of the same files.
+  A dated version-history row (`| 3.2 | 2026-09-05 | ... |`) may name something removed later; nothing else
+  may.
 - **Citation errata** (`tools/docs_integrity/check_citation_errata.py --prose`): whether `docs/v3` and
   `docs/archive/v1` describe the papers they cite the way the reviewed errata list (`tools/docs_integrity/citation_errata.json`)
   says.

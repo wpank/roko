@@ -51,7 +51,7 @@ roko deploy railway
   2. Create project if it does not exist
   3. Create roko-serve service
   4. Set secrets (ANTHROPIC_API_KEY, etc.)
-  5. Configure health check (/readyz on port 6677)
+  5. Configure health check (/health on port 6677)
   6. Trigger deployment from Dockerfile
   7. Wait for health check to pass
   8. Print public URL
@@ -89,7 +89,7 @@ async fn create_service(
 Railway Project: roko-workspace
   +-- Service: roko-serve
   |     Port: 6677
-  |     Health: /readyz
+  |     Health: /health
   |     Secrets: ANTHROPIC_API_KEY, RUST_LOG
   |
   +-- Service: worker-1 (optional, via --workers)
@@ -105,7 +105,7 @@ Railway Project: roko-workspace
 | Setting | Value |
 |---------|-------|
 | Port | 6677 |
-| Health check path | `/readyz` |
+| Health check path | `/health` |
 | Health check interval | 30s |
 | Restart policy | On failure |
 | Build | Dockerfile (`docker/roko-serve.Dockerfile`) |
@@ -192,7 +192,7 @@ $ roko deploy railway
 [2/7] Creating project "roko-workspace"...
 [3/7] Creating service "roko-serve"...
 [4/7] Setting secrets (3 variables)...
-[5/7] Configuring health check (/readyz)...
+[5/7] Configuring health check (/health)...
 [6/7] Triggering deployment...
 [7/7] Waiting for health check...
 
@@ -229,7 +229,7 @@ Removes the Railway project and all associated services.
 | Deploy CLI | `roko deploy railway` | `roko deploy fly` |
 
 Both targets produce the same observable behavior: roko-serve on port
-6677 with health checks on `/readyz`. The deployment interface is
+6677 with health checks on `/health`. The deployment interface is
 designed as a trait; adding a target means implementing `deploy()`,
 `teardown()`, `status()`, and `logs()`.
 

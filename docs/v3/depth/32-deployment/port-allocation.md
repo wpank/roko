@@ -194,7 +194,7 @@ All configuration paths used by deployment:
 | `docker compose up --wait` | Local stack healthy |
 | `roko doctor` | Installation health |
 | `roko daemon install && roko daemon status` | Daemon runs |
-| `curl https://.../readyz` | Remote health |
+| `curl https://.../health` | Remote health |
 
 ---
 

@@ -23,7 +23,6 @@ clustering for worldview preservation during garbage collection.
 - `tier_progression` -- automatic tier promotion based on validation history
 - `EmotionalProvenance` -- PAD-based emotional reliability metadata
 - `ValidationArc` -- narrative arc (Redemptive/Contaminating/Stable/Progressive)
-- `WorldviewCluster` / `HdcCluster` -- HDC-based clustering for GC preservation
 - `apply_demurrage` / `freeze_entry` / `thaw_entry` -- entry lifecycle management
 
 ## Half-life defaults

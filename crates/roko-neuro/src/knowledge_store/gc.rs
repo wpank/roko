@@ -463,30 +463,6 @@ impl KnowledgeStore {
         Ok(thawed)
     }
 
-    /// NEURO-08: Garbage-collect entries while preserving the last
-    /// representative of each worldview cluster.
-    ///
-    /// Uses tag-overlap clustering to group related entries. If all entries
-    /// in a cluster would be removed, the highest-confidence entry is kept.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the store cannot be read or rewritten.
-    pub fn gc_preserving_worldviews(
-        &self,
-        min_confidence: f64,
-        min_tag_overlap: usize,
-    ) -> Result<usize> {
-        let _guard = self.lock_writes();
-        let before = self.read_all()?;
-        let before_len = before.len();
-        let entries =
-            crate::gc_with_worldview_preservation(before, min_confidence, min_tag_overlap);
-        let removed = before_len.saturating_sub(entries.len());
-        self.rewrite_all(&entries)?;
-        Ok(removed)
-    }
-
     /// Backfill HDC vectors for existing knowledge entries that lack them.
     ///
     /// Reads all entries, computes HDC vectors for any entry whose

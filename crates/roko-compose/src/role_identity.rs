@@ -14,6 +14,13 @@
 //!
 //! Roles without an identity of their own (the generic fallback in
 //! [`role_identity_for`]) get a one-line identity naming their label.
+//!
+//! These identities address an autonomous agent working one task of a plan.
+//! An editor session (`roko acp`) and `roko chat` have a person in the loop,
+//! so they open with their own identities ([`EDITOR_PLAN`],
+//! [`EDITOR_RESEARCH`], [`EDITOR_CODE`], [`CHAT`]); [`PromptSurface`] picks
+//! between them, and [`surface_identity_for`] resolves one. Every system
+//! prompt's identity is defined here, whatever surface sends it.
 
 use roko_core::AgentRole;
 
@@ -494,5 +501,52 @@ pub fn role_identity_for(role: AgentRole) -> String {
             "You are an AI agent in the {} role. Complete your assigned task.",
             other.label()
         ),
+    }
+}
+
+/// Where a system prompt is used, which picks the identity text for its role.
+///
+/// A plan task's identity addresses an autonomous agent working one task of a
+/// plan (it names the plan, the task's `files` and its verify steps), while an
+/// editor or chat session has a person in the loop who asks for one thing at a
+/// time. `RoleSystemPromptSpec::with_surface` sets it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PromptSurface {
+    /// A plan task (`roko run`, Graph plan runs): [`role_identity_for`].
+    #[default]
+    PlanTask,
+    /// An editor session over ACP (`roko acp`): [`EDITOR_PLAN`],
+    /// [`EDITOR_RESEARCH`] or [`EDITOR_CODE`], by the role of the session's
+    /// mode.
+    Editor,
+    /// A `roko chat` session: [`CHAT`].
+    Chat,
+}
+
+/// An editor session in plan mode (the Strategist role).
+pub const EDITOR_PLAN: &str = "You are a software architect and strategist. Your role is to plan, not implement. Decompose tasks into clear actionable steps, identify files that need changes, and produce structured plans with numbered steps. Do NOT write implementation code directly.";
+
+/// An editor session in research mode (the Researcher role).
+pub const EDITOR_RESEARCH: &str = "You are a technical researcher. Your role is to gather context and analyze options. Search broadly, cite specific files and line numbers, compare alternatives with tradeoffs. Do NOT make changes. Report what you find.";
+
+/// An editor session in code mode (the Implementer role), and in any other
+/// mode.
+pub const EDITOR_CODE: &str = "You are an expert code implementer. Your role is to write and edit code directly. Make minimal targeted changes, read existing code before modifying it, follow existing patterns, and write correct working code.";
+
+/// A `roko chat` session.
+pub const CHAT: &str = "You are an expert software engineer working in an interactive chat session. You help inspect, understand, and edit the current repository. Stay concise, grounded in the workspace, and prefer existing code over inventing new abstractions.";
+
+/// The identity text for `role` on `surface`.
+#[must_use]
+pub fn surface_identity_for(surface: PromptSurface, role: AgentRole) -> String {
+    match surface {
+        PromptSurface::PlanTask => role_identity_for(role),
+        PromptSurface::Editor => match role {
+            AgentRole::Strategist => EDITOR_PLAN,
+            AgentRole::Researcher => EDITOR_RESEARCH,
+            _ => EDITOR_CODE,
+        }
+        .to_string(),
+        PromptSurface::Chat => CHAT.to_string(),
     }
 }

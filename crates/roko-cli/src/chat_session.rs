@@ -23,8 +23,10 @@ use roko_agent::process::{
 };
 use roko_agent::provider::claude_cli::stream::parse_stream_line;
 use roko_agent::safety::contract::AgentContract;
-use roko_compose::system_prompt_builder::SystemPromptBuilder;
-use roko_compose::{ProjectConventions, TokenCounter, detect_conventions};
+use roko_compose::{
+    ProjectConventions, PromptSurface, RoleSystemPromptSpec, TaskContext, TokenCounter,
+    detect_conventions,
+};
 use roko_core::agent::ProviderKind;
 use roko_core::child_env::CredentialScrub;
 use roko_core::config::DEFAULT_TTFT_TIMEOUT_MS;
@@ -34,7 +36,7 @@ use roko_core::foundation::{
     CachePolicy, ChatMessage, FeedbackSink, MessageRole, ModelCallRequest, ModelCaller,
     ModelStreamEvent, TokenUsage, caller,
 };
-use roko_core::{Body, Context, Kind, OperatingFrequency, Signal};
+use roko_core::{AgentRole, Body, Context, Kind, OperatingFrequency, Signal};
 use roko_learn::cascade_router::CascadeRouter;
 use roko_learn::feedback_service::FeedbackService;
 use roko_learn::model_call_feedback::{ModelCallJournal, load_recovered_router};
@@ -1662,46 +1664,45 @@ pub async fn send_turn_streaming_inline(
     result
 }
 
-/// Build a system prompt for interactive and one-shot chat using the shared
-/// `SystemPromptBuilder`.
+/// The system prompt for interactive and one-shot chat, built like every
+/// roko system prompt through `RoleSystemPromptSpec`, for the chat surface:
+/// the chat identity, the workspace's conventions, the working directory and
+/// project as the domain layer, and the git branch and language hints as the
+/// context layer, fitted to the chat token budget.
 ///
-/// Workspace context is inferred from the working directory. If the composed
-/// prompt ends up empty for any reason, fall back to a minimal role identity.
+/// If the composed prompt ends up empty for any reason, it falls back to the
+/// chat identity alone.
 fn build_chat_system_prompt(workdir: &Path, config: &Config) -> String {
-    let role_identity = "You are an expert software engineer working in an interactive chat session. You help inspect, understand, and edit the current repository. Stay concise, grounded in the workspace, and prefer existing code over inventing new abstractions.";
-
-    let mut builder = SystemPromptBuilder::new(role_identity);
-
-    if let Some(conventions) = gather_workspace_conventions(workdir) {
-        builder = builder.with_conventions(conventions);
-    }
-
-    let project_name = project_name_for(workdir);
-    builder = builder.with_domain(format!(
+    let mut task_context = TaskContext::new("").with_domain_notes(format!(
         "Working directory: {}\nProject: {}",
         workdir.display(),
-        project_name
+        project_name_for(workdir)
     ));
+    if let Ok(context) = gather_workspace_context(workdir)
+        && !context.trim().is_empty()
+    {
+        task_context = task_context.with_context(context);
+    }
 
-    if let Ok(context) = gather_workspace_context(workdir) {
-        if !context.trim().is_empty() {
-            builder = builder.with_context(context);
-        }
+    let mut spec = RoleSystemPromptSpec::new(AgentRole::Implementer, task_context, "")
+        .with_surface(PromptSurface::Chat);
+    if let Some(conventions) = gather_workspace_conventions(workdir) {
+        spec = spec.with_extra_conventions(conventions);
     }
 
     let token_budget = config
         .prompt
         .token_budget
         .clamp(1, CHAT_SYSTEM_PROMPT_TOKEN_BUDGET);
-    let prompt =
-        builder
-            .with_token_budget(token_budget)
-            .build_with_counter(&TokenCounter::Heuristic {
-                chars_per_token: 4.0,
-            });
+    let prompt = spec.build_with_token_budget(
+        token_budget,
+        &TokenCounter::Heuristic {
+            chars_per_token: 4.0,
+        },
+    );
 
     if prompt.trim().is_empty() {
-        role_identity.to_string()
+        roko_compose::role_identity::CHAT.to_string()
     } else {
         prompt
     }
@@ -3108,6 +3109,19 @@ sleep 5
             }
             other => panic!("expected Display, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn chat_system_prompt_is_the_chat_surface_of_the_role_prompt() {
+        let workdir = tempfile::tempdir().expect("tempdir");
+        let prompt = build_chat_system_prompt(workdir.path(), &Config::default());
+        assert!(
+            prompt.starts_with(roko_compose::role_identity::CHAT),
+            "{prompt}"
+        );
+        assert!(prompt.contains("Working directory:"), "{prompt}");
+        assert!(prompt.contains("## Project Conventions"), "{prompt}");
+        assert!(!prompt.contains("tool allowlist"), "{prompt}");
     }
 
     #[test]

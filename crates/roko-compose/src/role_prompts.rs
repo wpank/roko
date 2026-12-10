@@ -1,5 +1,6 @@
 //! The role system prompt: [`RoleSystemPromptSpec`], the one typed constructor
-//! of the system prompt a plan task's agent runs with.
+//! of the system prompts roko sends: a plan task's, an editor session's
+//! (`roko acp`) and `roko chat`'s.
 //!
 //! The spec drives [`SystemPromptBuilder`] layer by layer: the role's identity
 //! ([`crate::role_identity`]), the project conventions, the tool allowlist, the
@@ -8,7 +9,9 @@
 //! affect guidance). [`RoleSystemPromptSpec::compose_build_with_budget`] and
 //! its variants then fit the sections to a token budget with
 //! [`PromptComposer`]. roko-cli's `dispatch/prompt_builder.rs` builds the spec
-//! for every plan task. The module also holds the built-in role policies
+//! for every plan task; roko-acp's `AcpSession::build_system_prompt` and
+//! roko-cli's chat session build it for their surfaces
+//! ([`PromptSurface`]). The module also holds the built-in role policies
 //! (`RoleProfile`, `PromptPolicy`) loaded from the bundled manifest.
 
 use crate::ContextChunk;
@@ -21,8 +24,10 @@ use crate::prompt::{
     PromptSection, SectionPriority,
 };
 pub use crate::role_identity::role_identity_for;
+use crate::role_identity::{PromptSurface, surface_identity_for};
 use crate::scorer::{GoalDirectedHeuristicScorer, SectionScorer};
 use crate::system_prompt_builder::SystemPromptBuilder;
+use crate::token_counter::TokenCounter;
 use roko_core::error::{Result, RokoError};
 use roko_core::traits::Score as ScoreFn;
 use roko_core::{AgentRole, Budget, Compose, Context, ManifestError};
@@ -313,6 +318,11 @@ impl TaskContext {
 pub struct RoleSystemPromptSpec {
     /// Role/persona that will run the task.
     pub role: AgentRole,
+    /// Where the prompt is used: it picks the identity text, and an
+    /// interactive surface (an editor or chat session) keeps its sections
+    /// whole and names no tools when no allowlist is supplied (see
+    /// [`RoleSystemPromptSpec::with_surface`]).
+    pub surface: PromptSurface,
     /// Task/domain context.
     pub task_context: TaskContext,
     /// Comma-separated runtime tool allowlist.
@@ -353,6 +363,7 @@ impl RoleSystemPromptSpec {
     pub fn new(role: AgentRole, task_context: TaskContext, tool_csv: impl Into<String>) -> Self {
         Self {
             role,
+            surface: PromptSurface::PlanTask,
             task_context,
             tool_allowlist_csv: tool_csv.into(),
             model_hint: None,
@@ -368,6 +379,22 @@ impl RoleSystemPromptSpec {
             cache_markers: false,
             has_mcp_tools: false,
         }
+    }
+
+    /// Build the prompt for `surface` instead of a plan task.
+    ///
+    /// An editor or chat session differs from a plan task in three ways:
+    /// its identity ([`surface_identity_for`]); no per-role section caps,
+    /// since those are tuned for plan inputs (plan, brief, workspace map)
+    /// and the session bounds its own (ACP caps each pinned file, chat fits
+    /// the whole prompt to its token budget); and no tool section when no
+    /// allowlist is supplied, since the session's provider request carries
+    /// its tool definitions, while a plan task always states its allowlist
+    /// because CLI providers read it from the prompt.
+    #[must_use]
+    pub const fn with_surface(mut self, surface: PromptSurface) -> Self {
+        self.surface = surface;
+        self
     }
 
     /// Append extra conventions text.
@@ -506,19 +533,27 @@ impl RoleSystemPromptSpec {
         &self,
         section_effectiveness: Option<&SectionEffectivenessRegistry>,
     ) -> SystemPromptBuilder {
-        let mut builder = SystemPromptBuilder::new(role_identity_for(self.role))
+        let plan_task = self.surface == PromptSurface::PlanTask;
+        let mut builder = SystemPromptBuilder::new(surface_identity_for(self.surface, self.role))
             .with_conventions(self.conventions_text())
-            .with_tools(tool_allowlist_instructions(
-                &self.tool_allowlist_csv,
-                self.has_mcp_tools,
-            ))
             .with_anti_patterns(self.anti_patterns())
             .with_affect_state(self.affect_state);
-
-        builder = builder.with_budget_profile(
-            adjusted_adaptive_budget_for(self.role, self.complexity, self.context_window_tokens)
+        if plan_task || self.has_mcp_tools || !self.tool_allowlist_csv.trim().is_empty() {
+            builder = builder.with_tools(tool_allowlist_instructions(
+                &self.tool_allowlist_csv,
+                self.has_mcp_tools,
+            ));
+        }
+        if plan_task {
+            builder = builder.with_budget_profile(
+                adjusted_adaptive_budget_for(
+                    self.role,
+                    self.complexity,
+                    self.context_window_tokens,
+                )
                 .budget,
-        );
+            );
+        }
 
         if let Some(ref hint) = self.model_hint {
             builder = builder.with_model_hint(hint);
@@ -569,6 +604,16 @@ impl RoleSystemPromptSpec {
     #[must_use]
     pub fn build(&self) -> String {
         self.builder_with_section_effectiveness(None).build()
+    }
+
+    /// Build the prompt text fitted to `token_budget` tokens as `counter`
+    /// counts them: whole sections are kept by priority, and a Critical one
+    /// that does not fit is cut (`SystemPromptBuilder::build_with_counter`).
+    #[must_use]
+    pub fn build_with_token_budget(&self, token_budget: usize, counter: &TokenCounter) -> String {
+        self.builder_with_section_effectiveness(None)
+            .with_token_budget(token_budget)
+            .build_with_counter(counter)
     }
 
     /// Build the raw prompt text with learned section-effectiveness applied.
@@ -1000,6 +1045,53 @@ mod tests {
     use roko_learn::playbook::Playbook;
     use roko_learn::skill_library::Skill;
     use std::collections::HashSet;
+
+    fn surface_prompt(surface: PromptSurface, role: AgentRole, tools: &str) -> String {
+        RoleSystemPromptSpec::new(role, TaskContext::new(""), tools)
+            .with_surface(surface)
+            .build()
+    }
+
+    #[test]
+    fn each_surface_opens_with_its_identity() {
+        use crate::role_identity::{CHAT, EDITOR_CODE, EDITOR_PLAN, EDITOR_RESEARCH, IMPLEMENTER};
+        let first_line = |text: &str| text.lines().next().unwrap_or_default().to_owned();
+        let cases = [
+            (PromptSurface::PlanTask, AgentRole::Implementer, IMPLEMENTER),
+            (PromptSurface::Editor, AgentRole::Strategist, EDITOR_PLAN),
+            (
+                PromptSurface::Editor,
+                AgentRole::Researcher,
+                EDITOR_RESEARCH,
+            ),
+            (PromptSurface::Editor, AgentRole::Implementer, EDITOR_CODE),
+            (PromptSurface::Editor, AgentRole::Refactorer, EDITOR_CODE),
+            (PromptSurface::Chat, AgentRole::Implementer, CHAT),
+        ];
+        for (surface, role, identity) in cases {
+            let prompt = surface_prompt(surface, role, "read_file");
+            assert!(
+                prompt.starts_with(&first_line(identity)),
+                "{surface:?}/{role:?} opens with:\n{prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_interactive_surface_with_no_allowlist_names_no_tools() {
+        let editor = surface_prompt(PromptSurface::Editor, AgentRole::Implementer, "");
+        assert!(!editor.contains("tool allowlist"), "{editor}");
+        let editor = surface_prompt(PromptSurface::Editor, AgentRole::Implementer, "read_file");
+        assert!(
+            editor.contains("Runtime tool allowlist: read_file"),
+            "{editor}"
+        );
+        let task = surface_prompt(PromptSurface::PlanTask, AgentRole::Implementer, "");
+        assert!(
+            task.contains("No runtime tool allowlist was supplied"),
+            "{task}"
+        );
+    }
 
     #[test]
     fn mcp_tools_stanza_mentions_mcp() {

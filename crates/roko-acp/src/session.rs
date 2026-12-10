@@ -11,7 +11,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use roko_agent::rate_limit::{ProviderHealthChecker, ProviderRateLimiter};
-use roko_compose::SystemPromptBuilder;
+use roko_compose::{PromptSurface, RoleSystemPromptSpec, TaskContext};
 use roko_learn::{
     budget::{BudgetAction, BudgetGuardrail},
     provider_health::ProviderHealthRegistry,
@@ -21,6 +21,7 @@ use thiserror::Error;
 use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
+use crate::bridge_events::cost::acp_role_for_mode;
 use crate::types::{
     ClientCapabilities, CommandInput, ConfigOption, ConfigOptionType, ConfigOptionValue,
     McpServerConfig, ModeInfo, ModesInfo, ResolvedToolCapabilities, SESSION_NOT_FOUND,
@@ -751,28 +752,42 @@ impl AcpSession {
         self.config_state.agent_mode = mode_id;
     }
 
-    /// Build a context-rich system prompt using the 9-layer prompt builder.
+    /// The session's system prompt, built like every roko system prompt
+    /// through `RoleSystemPromptSpec`, for the editor surface: the editor
+    /// identity of the role of the session's mode ([`acp_role_for_mode`]), the
+    /// project conventions (`conventions`, else the cached ones), the working
+    /// directory and session line as the domain layer, and the pinned files as
+    /// the declared-files layer.
     #[must_use]
     pub fn build_system_prompt(
         &self,
         workdir: &std::path::Path,
-        gate_feedback_text: &[String],
         conventions: Option<&str>,
     ) -> String {
-        let role_identity = match self.config_state.agent_mode.as_str() {
-            "plan" => {
-                "You are a software architect and strategist. Your role is to plan, not implement. Decompose tasks into clear actionable steps, identify files that need changes, and produce structured plans with numbered steps. Do NOT write implementation code directly."
-            }
-            "research" => {
-                "You are a technical researcher. Your role is to gather context and analyze options. Search broadly, cite specific files and line numbers, compare alternatives with tradeoffs. Do NOT make changes. Report what you find."
-            }
-            _ => {
-                "You are an expert code implementer. Your role is to write and edit code directly. Make minimal targeted changes, read existing code before modifying it, follow existing patterns, and write correct working code."
-            }
-        };
+        let session_line = format!(
+            "Working directory: {}\nSession: {} (mode: {}, model: {})",
+            workdir.display(),
+            self.session_id,
+            self.config_state.agent_mode,
+            self.config_state.model,
+        );
+        let mut task_context = TaskContext::new("").with_domain_notes(session_line);
+        if !self.pinned_context.is_empty() {
+            let pinned = self
+                .pinned_context
+                .iter()
+                .map(|file| format!("### {}\n```\n{}\n```", file.uri, file.content))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            task_context = task_context.with_file_context(pinned);
+        }
 
-        let mut builder = SystemPromptBuilder::new(role_identity);
-
+        let mut spec = RoleSystemPromptSpec::new(
+            acp_role_for_mode(&self.config_state.agent_mode),
+            task_context,
+            "",
+        )
+        .with_surface(PromptSurface::Editor);
         let conventions = conventions
             .filter(|value| !value.trim().is_empty())
             .or_else(|| {
@@ -781,38 +796,9 @@ impl AcpSession {
                     .filter(|value| !value.trim().is_empty())
             });
         if let Some(conventions) = conventions {
-            builder = builder.with_conventions(conventions);
+            spec = spec.with_extra_conventions(conventions);
         }
-
-        let domain = format!(
-            "Working directory: {}\nSession: {} (mode: {}, model: {})",
-            workdir.display(),
-            self.session_id,
-            self.config_state.agent_mode,
-            self.config_state.model,
-        );
-        builder = builder.with_domain(domain);
-
-        for feedback in gate_feedback_text
-            .iter()
-            .filter(|text| !text.trim().is_empty())
-        {
-            builder = builder.with_gate_feedback_text(feedback.as_str());
-        }
-
-        // Inject pinned files after the base prompt layers.
-        if !self.pinned_context.is_empty() {
-            let mut pinned_section = String::from("\n## Pinned Context\n");
-            for pinned in &self.pinned_context {
-                pinned_section.push_str(&format!(
-                    "\n### {}\n```\n{}\n```\n",
-                    pinned.uri, pinned.content,
-                ));
-            }
-            builder = builder.with_domain(pinned_section);
-        }
-
-        builder.build()
+        spec.build()
     }
 
     /// Pushes a user turn onto conversation history, then trims.
@@ -2757,37 +2743,54 @@ context_window = 8192
         let workdir = tmp.path();
 
         let session = AcpSession::new(session_params("prompts"));
-        let code_prompt = session.build_system_prompt(workdir, &[], None);
+        let code_prompt = session.build_system_prompt(workdir, None);
         assert!(code_prompt.contains("expert code implementer"));
 
         let mut plan_session = session.clone();
         plan_session.set_mode("plan".into());
-        let plan_prompt = plan_session.build_system_prompt(workdir, &[], None);
+        let plan_prompt = plan_session.build_system_prompt(workdir, None);
         assert!(plan_prompt.contains("software architect and strategist"));
 
         let mut research_session = session;
         research_session.set_mode("research".into());
-        let research_prompt = research_session.build_system_prompt(workdir, &[], None);
+        let research_prompt = research_session.build_system_prompt(workdir, None);
         assert!(research_prompt.contains("technical researcher"));
 
         assert_ne!(code_prompt, plan_prompt);
         assert_ne!(plan_prompt, research_prompt);
     }
 
+    /// Pinned files are a layer of their own: pinning one keeps the working
+    /// directory and session line beside it.
     #[test]
-    fn build_system_prompt_includes_conventions_and_gate_feedback() {
+    fn build_system_prompt_keeps_the_workdir_when_a_file_is_pinned() {
+        let tmp = tempfile::tempdir().expect("create tmpdir");
+        let workdir = tmp.path();
+        let mut session = AcpSession::new(session_params("prompts"));
+        session.pin_file(
+            "file:///repo/src/lib.rs".into(),
+            "pub fn pinned() {}".into(),
+        );
+
+        let prompt = session.build_system_prompt(workdir, None);
+
+        assert!(prompt.contains("Working directory:"), "{prompt}");
+        assert!(prompt.contains("Session:"), "{prompt}");
+        assert!(prompt.contains("file:///repo/src/lib.rs"), "{prompt}");
+        assert!(prompt.contains("pub fn pinned() {}"), "{prompt}");
+    }
+
+    #[test]
+    fn build_system_prompt_includes_conventions_and_the_session_line() {
         let tmp = tempfile::tempdir().expect("create tmpdir");
         let workdir = tmp.path();
         let mut session = AcpSession::new(session_params("prompts"));
         session.cached_conventions = Some("Use snake_case.\nKeep changes minimal.".to_string());
 
-        let prompt =
-            session.build_system_prompt(workdir, &["Prior gate failed on tests".to_string()], None);
+        let prompt = session.build_system_prompt(workdir, None);
 
         assert!(prompt.contains("## Project Conventions"));
         assert!(prompt.contains("Use snake_case."));
-        assert!(prompt.contains("## Gate Feedback"));
-        assert!(prompt.contains("Prior gate failed on tests"));
         assert!(prompt.contains("Working directory:"));
         assert!(prompt.contains("Session:"));
     }

@@ -735,8 +735,10 @@ it starts (`crates/roko-serve/src/state.rs`).
 **ACP is its own path.** roko-acp (`crates/roko-acp/`) answers an editor's prompt in `handle_session_prompt`
 (`bridge_events/mod.rs`). It does not use the Graph engine. It dispatches a single agent with provider failover, or
 runs its own workflow pipeline (`runner.rs`), whose checks are Cargo's compile, test and clippy gates. It builds its
-own provider health registry and rate limiter (`session.rs`), and does its own prompt assembly, tools and learning
-writes.
+own provider health registry and rate limiter (`session.rs`), and has its own tools and learning writes. Its system
+prompt comes from the same constructor as a plan task's, `RoleSystemPromptSpec`, for the editor surface
+(`AcpSession::build_system_prompt`; `roko chat` uses the chat surface): the identity is the editor one for the role
+of the session's mode, and the sections are not capped per role.
 
 **Contracts that must stay compatible.** Other programs depend on these:
 

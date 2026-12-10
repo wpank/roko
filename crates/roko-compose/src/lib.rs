@@ -109,6 +109,7 @@ pub use prompt::{
     PromptBuild, PromptComposer, PromptSection, ScoredSignalMeta, SectionPriority, estimate_tokens,
 };
 pub use prompt_assembly_service::PromptAssemblyService;
+pub use role_identity::{PromptSurface, surface_identity_for};
 pub use role_prompts::{
     BuiltinRolePolicy, DEFAULT_CONVENTIONS_SUFFIX, MANIFEST_BACKED_CORE_ROLES, RolePromptSource,
     RoleSystemPromptSpec, TaskContext, builtin_prompt_policy_for,

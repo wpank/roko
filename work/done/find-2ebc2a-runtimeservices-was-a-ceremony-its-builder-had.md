@@ -2,7 +2,7 @@
 id = "find-2ebc2a"
 kind = "finding"
 title = "RuntimeServices was a ceremony: its builder had no production caller, the non-plan entry point only validated and logged, roko graph run built it with for_test and dropped it, and serve's build_with_runtime_services had no caller (about 3,000 lines)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["roko-execution"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "fcce1cf84"
 source = "audit engine ENG-08 (refactor round 2026-12-09), option (a) approved by Will 2026-12-10"
 discovered_from = "agent:refactor-2026-12-09 RE3 (services)"
 anchors = ["crates/roko-execution/src/lib.rs", "crates/roko-serve/src/service_factory.rs", "crates/roko-cli/src/commands/graph.rs"]
@@ -19,6 +20,16 @@ links = { depends_on = [], blocks = [], related = ["gap-8dae52"], supersedes = [
 
 [[verify]]
 command = "! grep -rqE 'RuntimeServicesBuilder|build_non_plan_services|build_with_runtime_services|NonPlanServiceRequest|validate_service_request|overrides_for_(chat|acp|workflow)' crates --include='*.rs' && cargo check -p roko-execution -p roko-acp -p roko-serve"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:44:35Z"
+commit = "fcce1cf84"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "fcce1cf84 on work/refactor-services. Deleted RuntimeServicesBuilder and its bundles, RuntimeServices, build_non_plan_services, NonPlanServiceRequest/Handle, validate_service_request, ExecutionOverrides and overrides_for_*, the profile matrix and RuntimeProfile, serve's build_with_runtime_services, ChatSessionServiceAdapter, the ceremonial call sites in graph.rs, chat.rs, chat_session.rs and roko-acp session.rs, the #245 tests in run.rs and roko-execution's unused dependencies; roko-execution keeps diagnostics and authored_graph. roko-execution tests 48 passed; roko-cli lib tests build; clippy -D warnings clean on roko-execution, roko-serve, roko-acp and roko-cli."
 +++
 
 ## Problem

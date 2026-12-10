@@ -29,7 +29,7 @@ use crate::mcp::{DynamicToolRegistry as McpDynamicToolRegistry, McpConfig, disco
 use crate::provider::{
     AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     build_provider_tool_dispatcher, tool_limit_for_temperament,
-    tool_loop_max_iterations_for_options, with_tool_observability,
+    tool_loop_max_iterations_for_options, with_tool_call_settings,
 };
 use crate::tool_loop::backends::create_observed_openai_compat_backend;
 use crate::tool_loop::{MultimodalInputFormat, ToolLoop, ToolLoopAgent};
@@ -768,7 +768,7 @@ impl ProviderAdapter for OpenAiCompatAdapter {
             if let Some(ref token) = options.cancel_token {
                 agent = agent.with_cancel_token(Arc::clone(token));
             }
-            agent = with_tool_observability(agent, options);
+            agent = with_tool_call_settings(agent, options);
             if let Some(max_turns) = options.max_turns {
                 agent = agent.with_turn_cap(max_turns);
             }

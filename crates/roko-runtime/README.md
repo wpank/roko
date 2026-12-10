@@ -7,11 +7,10 @@ the infrastructure the higher layers use.
 
 | Module | What it is | Who uses it |
 | --- | --- | --- |
-| `process` | `ProcessSupervisor`: spawn, track, kill and reap child processes | roko-cli, roko-serve, roko-execution |
+| `process` | `ProcessSupervisor`: spawn, track, kill and reap child processes | roko-cli, roko-serve |
 | `event_bus`, `pulse_bus` | Typed, bounded broadcast channels with replay | roko-serve, mirage-rs |
 | `cancel` | Cooperative cancellation tokens and shutdown coordination | roko-cli, roko-serve |
 | `state_hub`, `state_snapshot` | The push dashboard state (`DashboardEvent` in, a `watch` snapshot out) that the TUI, SSE and WebSocket read; the checksummed orchestration state snapshot | roko-cli, roko-serve |
-| `run_registry` | Each plan's runs under `.roko/runs/` and the new, resume or rerun decision | roko-cli, roko-serve |
 | `run_report` | `WorkflowRunReport`, the report of a one-task `roko run` | roko-cli |
 | `jsonl_logger`, `http_event_sink` | serve's runtime-event log (`.roko/runtime-events.jsonl`); HTTP forwarding of runtime events | roko-serve; roko-cli, roko-acp |
 | `lens_executor`, `builtin_lenses_*`, `telemetry_projection_aggregator` | The telemetry projections a graph's lenses compute | roko-cli, roko-serve |

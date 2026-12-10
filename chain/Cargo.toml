@@ -1,0 +1,84 @@
+# The chain workspace: the chain-only binaries decision 9201 parked, kept out of
+# the default workspace so `cargo build/test/clippy --workspace`, CI's test job
+# and the MSRV check never compile alloy's "full" feature set or revm.
+#
+#   cargo check --manifest-path chain/Cargo.toml --workspace --all-targets --target-dir target
+#   cargo build --manifest-path chain/Cargo.toml --release -p mirage-rs --features binary,roko --target-dir target
+#
+# `--target-dir target` shares the default workspace's build of their common
+# dependencies; without it they build in chain/target. CI's "Lean CLI + Alloy
+# opt-in" job checks this workspace.
+#
+# The members stay where they were and name this workspace with
+# `package.workspace`: roko-demo (contract deploy, fixtures and agent spawning
+# for the demo environment), mirage-rs (an in-process EVM fork simulator) and
+# roko-chain-watcher (an agent that watches a mirage chain). mirage-rs's path
+# dependencies on roko-core, roko-runtime and roko-primitives build from the
+# default workspace's sources. Keep the tables below in step with the root
+# Cargo.toml's: [workspace.package], the dependency specs, the rustc lints and
+# the build profiles are the root's.
+[workspace]
+resolver = "2"
+members = ["../crates/roko-demo", "../apps/mirage-rs", "../apps/roko-chain-watcher"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+authors = ["Roko <engineering@roko.dev>"]
+repository = "https://github.com/nunchi/roko"
+homepage = "https://github.com/nunchi/roko"
+
+[workspace.dependencies]
+tokio = { version = "1.50", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+toml = "0.8"
+thiserror = "2.0"
+anyhow = "1.0"
+async-trait = "0.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+proptest = "1.10"
+tempfile = "3"
+alloy-primitives = "1"
+revm = { version = "36.0", features = ["std"] }
+jsonrpsee = { version = "0.26", features = ["server", "http-client"] }
+axum = { version = "0.8", features = ["ws"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "stream"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
+tower = { version = "0.5", features = ["limit", "load-shed"] }
+tower-http = { version = "0.6", features = ["cors", "fs", "limit", "trace"] }
+parking_lot = "0.12"
+dashmap = "6"
+clap = { version = "4", features = ["derive"] }
+futures = "0.3"
+futures-util = "0.3"
+bytes = "1"
+k256 = { version = "0.13", features = ["ecdsa"] }
+sysinfo = "0.33"
+lru = "0.12"
+rand = "0.8"
+
+# The root's rustc lints. Clippy's pedantic set is the default workspace's:
+# CI checks this workspace with `cargo check`, not clippy.
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev]
+debug = true
+opt-level = 1
+split-debuginfo = "unpacked"
+
+[profile.dev.package."*"]
+opt-level = 2

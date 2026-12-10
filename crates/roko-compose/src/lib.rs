@@ -53,7 +53,6 @@ pub mod memory_functor;
 #[cfg(feature = "cross-cut-functors")]
 pub mod natural_transforms;
 pub mod prompt;
-pub mod prompt_assembly_service;
 pub mod role_identity;
 pub mod role_prompts;
 #[cfg(feature = "cross-cut-functors")]
@@ -108,7 +107,6 @@ pub use prompt::{
     CompositionManifest, ContextStrategy, ExcludedSectionMeta, IncludedSectionMeta, Placement,
     PromptBuild, PromptComposer, PromptSection, ScoredSignalMeta, SectionPriority, estimate_tokens,
 };
-pub use prompt_assembly_service::PromptAssemblyService;
 pub use role_identity::{PromptSurface, surface_identity_for};
 pub use role_prompts::{
     BuiltinRolePolicy, DEFAULT_CONVENTIONS_SUFFIX, MANIFEST_BACKED_CORE_ROLES, RolePromptSource,

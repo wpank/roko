@@ -73,8 +73,7 @@ pub async fn cmd_graph(cmd: GraphCmd, workdir: &Path, json: bool) -> Result<i32>
 ///
 /// Uses the `AuthoredGraphController` lifecycle (#267) for pre-start
 /// capability validation and the `AuthoredGraphProfile` for capability
-/// scoping. RuntimeServices are constructed via `RuntimeServicesBuilder`
-/// with the `AuthoredGraph` profile.
+/// scoping.
 async fn cmd_graph_run(path: &Path, workdir: &Path, json: bool, quiet: bool) -> Result<i32> {
     use roko_execution::authored_graph::{AuthoredGraphConfig, AuthoredGraphController};
 
@@ -147,16 +146,6 @@ async fn cmd_graph_run(path: &Path, workdir: &Path, json: bool, quiet: bool) -> 
             cell_denials.len()
         ));
     }
-
-    // Construct RuntimeServices via the builder with AuthoredGraph profile.
-    // This ensures the graph gets dispatch, prompt, observation, and guards
-    // bundles but does NOT inherit plan-level feedback or extensions.
-    let _services = roko_execution::RuntimeServicesBuilder::for_test(
-        roko_execution::RuntimeProfile::AuthoredGraph,
-    )
-    .with_budget_ceiling_usd(config.budget_usd.unwrap_or(0.0))
-    .build(workdir)
-    .map_err(|e| anyhow!("failed to build runtime services: {e}"))?;
 
     let telemetry_hub = SharedStateHub::new_in_process();
     let output = execute_graph(

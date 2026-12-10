@@ -53,7 +53,7 @@ COPY --from=portal /app/apps/portal/out ./apps/portal/out
 ENV ROKO_REQUIRE_EMBEDDED_UI=1
 
 RUN cargo build --release -p roko-cli --bin roko --features alloy-backend,acp,fault-injection \
-    && cargo build --release -p mirage-rs --bin mirage-rs --features "binary,roko" \
+    && cargo build --release --manifest-path chain/Cargo.toml --target-dir target -p mirage-rs --bin mirage-rs --features "binary,roko" \
     && cargo build --release -p agent-relay --bin agent-relay \
     && strip target/release/roko target/release/mirage-rs target/release/agent-relay \
     && cp target/release/roko /tmp/roko \

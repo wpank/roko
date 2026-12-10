@@ -61,7 +61,7 @@ use roko_core::config::schema::{DataLlmConfig, ModelProfile, ProviderConfig};
 use roko_core::defaults::{DEFAULT_MAX_TOOL_ITERATIONS, DEFAULT_REQUEST_TIMEOUT_MS};
 use roko_core::pricing_snapshot::PricingConfig;
 use roko_core::tool::{
-    CorrelationEnvelope, MetricsSink, ToolDef, ToolFormat, ToolRegistry, TraceSink,
+    CorrelationEnvelope, MetricsSink, ToolDef, ToolFormat, ToolPermission, ToolRegistry, TraceSink,
 };
 use roko_core::{ModelInputMessage, Temperament};
 use serde_json::Value;
@@ -616,9 +616,7 @@ pub fn build_provider_tool_dispatcher(
         format,
         ..ToolCallIdentity::default()
     };
-    if let Some(role) = options.agent_contract.as_ref().and_then(|contract| {
-        serde_json::from_value::<roko_core::AgentRole>(Value::String(contract.role.clone())).ok()
-    }) {
+    if let Some(role) = options.agent_contract.as_ref().and_then(contract_role) {
         identity.role = role;
     }
     let mut dispatcher = scoped_tool_dispatcher(registry, resolver, options.tool_audit.clone())
@@ -629,17 +627,56 @@ pub fn build_provider_tool_dispatcher(
     Arc::new(dispatcher)
 }
 
-/// Attach `options`' per-call trace and metrics sinks and its tool
-/// correlation to a tool-loop agent, so each of its tool calls leaves a
-/// trace, a metrics record and audit lines that join back to the run
-/// (find-f489db), and its tool calls' budgets (bug-c22bd9).
+/// The [`roko_core::AgentRole`] a contract binds, or `None` for a role roko
+/// does not know.
+fn contract_role(contract: &AgentContract) -> Option<roko_core::AgentRole> {
+    serde_json::from_value(Value::String(contract.role.clone())).ok()
+}
+
+/// The capabilities a tool loop built from `options` grants its tool calls:
+/// the dispatcher refuses a tool whose required permission they do not cover
+/// (`ToolPermission::satisfied_by`). Reading, writing, running commands and
+/// git are granted to every role, whose contract and tool profile allow or
+/// forbid those tools by name. The network is granted per role
+/// ([`role_reaches_network`]), so `web_fetch`, `web_search` and the MCP tools
+/// that reach the open world run only for a role whose work needs them
+/// (gap-da31f2).
 #[must_use]
-pub(crate) fn with_tool_observability(
+pub(crate) fn tool_loop_capabilities(options: &AgentOptions) -> ToolPermission {
+    ToolPermission {
+        read: true,
+        write: true,
+        exec: true,
+        git: true,
+        network: role_reaches_network(options.agent_contract.as_ref()),
+    }
+}
+
+/// Whether the role `contract` binds may reach the network from roko's own
+/// tool loop: its default permissions grant it (`AgentRole::tool_permissions`,
+/// which grants it to the researcher alone) and its contract does not keep it
+/// off (`AgentContract::permits_network`, the rule the Codex CLI's sandbox
+/// follows too). No contract, or a role roko does not know, keeps the network
+/// off.
+fn role_reaches_network(contract: Option<&AgentContract>) -> bool {
+    contract.is_some_and(|contract| {
+        contract_role(contract).is_some_and(|role| role.tool_permissions().network)
+            && contract.permits_network()
+    })
+}
+
+/// Apply `options`' settings for a tool-loop agent's tool calls: their
+/// capabilities ([`tool_loop_capabilities`]), their budgets (bug-c22bd9), and
+/// the per-call trace and metrics sinks and tool correlation that make each
+/// call leave a trace, a metrics record and audit lines that join back to the
+/// run (find-f489db). Every adapter that runs roko's own tool loop applies
+/// them.
+#[must_use]
+pub(crate) fn with_tool_call_settings(
     mut agent: crate::tool_loop::ToolLoopAgent,
     options: &AgentOptions,
 ) -> crate::tool_loop::ToolLoopAgent {
-    // The tool calls' budgets ride along with their observability: every
-    // adapter that runs roko's own tool loop applies both (bug-c22bd9).
+    agent = agent.with_capabilities(tool_loop_capabilities(options));
     if let Some(timeout) = options.tool_timeout {
         agent = agent.with_timeout(timeout);
     }

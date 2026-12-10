@@ -30,7 +30,8 @@ RUN apt-get update \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY . .
-RUN cargo build --release -p roko-demo --bin roko-demo && \
+# roko-demo belongs to the chain workspace (chain/Cargo.toml).
+RUN cargo build --release --manifest-path chain/Cargo.toml --target-dir target -p roko-demo --bin roko-demo && \
     cp target/release/roko-demo /roko-demo
 
 # --- Stage 3: runtime ------------------------------------------------------

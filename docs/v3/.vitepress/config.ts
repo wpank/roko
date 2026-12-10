@@ -181,7 +181,6 @@ const depth03 = [
 
 const depth04 = [
   ['engine-convergence', 'Engine Convergence'],
-  ['runtime-services-builder', 'RuntimeServices Builder'],
   ['runtime-harness', 'Runtime Harness'],
   ['plan-discovery', 'Plan Discovery'],
   ['plan-phases', 'Plan Phases'],

@@ -2,15 +2,16 @@
 id = "find-f5669e"
 kind = "finding"
 title = "The interactive TUI took run state from five competing paths chosen by three booleans; the StateHub is now its one source of run state (TUI-03)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
 size = "L"
 subsystem = ["roko-cli/tui"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "4c636c112"
 source = "audit cli-tui TUI-03 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RF3 (tui2)"
 anchors = ["crates/roko-cli/src/tui/app/event_loop.rs::App::refresh_snapshot", "crates/roko-cli/src/tui/app/channels.rs::App::drain_background_channels", "crates/roko-cli/src/tui/app/mod.rs::App", "crates/roko-cli/src/tui/state/snapshot.rs::TuiState::apply_learning_files"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["gap-666a64", "find-340add", 
 
 [[verify]]
 command = "! grep -rqE 'tick_snapshot|FORCED_HEALTH|replay_disk_snapshots|reapply_hub_snapshot' crates/roko-cli/src && grep -q 'decoration, never run state' crates/roko-cli/src/tui/mod.rs && grep -rqw 'fn standalone_refresh_takes_run_state_from_the_hub_alone' crates/roko-cli/src/tui && cargo test -p roko-cli --lib tui::app"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-10T23:05:16Z"
+commit = "4c636c112"
+forced = false
+evidence = "The StateHub is the interactive TUI one source of run state: App.state_hub, snapshot_rx and state_events are always present (standalone: in-process hub fed by the one EventLogFollower; connected: the caller hub; headless: an in-process hub holding its snapshot). tick_snapshot, the legacy-fallback branch, the health-fallback redraw and RenderDirty::FORCED_HEALTH, replay_disk_snapshots and reapply_hub_snapshot are deleted; a standalone refresh follows the log and applies only TuiState::apply_learning_files from DashboardData; tui/mod.rs documents the data paths with the side channels as decoration, never run state. Red first: standalone_refresh_takes_run_state_from_the_hub_alone read the status file phase dispatch instead of idle on the old code; it passes now with the 701 tests of cargo test -p roko-cli --lib tui::."
 +++
 
 ## Problem

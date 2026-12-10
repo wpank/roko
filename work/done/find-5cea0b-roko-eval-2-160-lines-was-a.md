@@ -2,7 +2,7 @@
 id = "find-5cea0b"
 kind = "finding"
 title = "roko-eval (2,160 lines) was a workspace member nothing depended on, documented as a live unified evaluation framework, beside stale workspace member comments"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["workspace"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "365d45447"
 source = "audits COMP-05, REPO-10 and XCUT-01 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE3 (services)"
 anchors = ["Cargo.toml"]
@@ -19,6 +20,16 @@ links = { depends_on = [], blocks = [], related = ["gap-cf91cf"], supersedes = [
 
 [[verify]]
 command = "! test -e crates/roko-eval && ! grep -q 'roko-eval' Cargo.toml && ! grep -rq 'roko_eval' crates --include='*.rs' && cargo metadata --no-deps --format-version 1 > /dev/null"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:47:09Z"
+commit = "365d45447"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "365d45447 on work/refactor-services. Deleted crates/roko-eval (no dependent: no manifest named it, no Rust file used roko_eval) and its workspace member entry, and rewrote the stale member comments (orphan Orchestration layer heading, Agent backends, roko-cli). cargo metadata resolves the workspace without it; the default workspace builds (roko-cli lib tests and clippy on the touched crates). gap-cf91cf (parked) records where the phase-1 code was; the docs/v3 rows are RE6's."
 +++
 
 ## Problem

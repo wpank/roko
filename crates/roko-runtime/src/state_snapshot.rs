@@ -1202,15 +1202,6 @@ fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) fn read_bounded_text(path: &Path) -> io::Result<String> {
-    String::from_utf8(read_bounded(path)?).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{} is not UTF-8: {error}", path.display()),
-        )
-    })
-}
-
 fn projection_too_large(path: &Path, bytes: u64) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,

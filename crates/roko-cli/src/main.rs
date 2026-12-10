@@ -1328,6 +1328,17 @@ fn crash_report_dir(parsed_workdir: Option<&Path>) -> PathBuf {
 }
 
 fn main() {
+    // ── The Claude CLI's PreToolUse hook ────────────────────────────
+    // `roko hook pre-tool-use <check>` judges one tool call of a Claude CLI
+    // agent by roko's own policy (roko_agent::claude_cli_agent::hook). It
+    // runs in the agent's working directory on every Bash and file-tool call,
+    // so it starts before anything below: it loads no `.env` file, installs
+    // no crash-report hook (which would write into the agent's `.roko`), and
+    // prints nothing but its verdict. Hidden: only roko's `--settings` runs it.
+    if let Some(code) = roko_agent::claude_cli_agent::hook::run_from_args(std::env::args_os()) {
+        std::process::exit(code);
+    }
+
     // ── Crash report panic hook ─────────────────────────────────────
     // Install a global panic hook that writes a structured crash report
     // to `.roko/crash-report.json` before the default handler runs.

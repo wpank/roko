@@ -12,10 +12,11 @@
 //! `.roko/immune/agent-control-releases.jsonl` or
 //! `.roko/immune/tool-control-releases.jsonl` (gap-a2787f).
 //!
-//! Only a person releases a control, after reviewing it (find-d05b5e). The
-//! default bash policy refuses `roko safety release` in an agent's shell
-//! before it runs (`roko_agent::safety::bash`), and so does the Claude CLI
-//! guard. The command itself refuses to run in a process roko started for an
+//! Only a person releases a control, after reviewing it (find-d05b5e). roko's
+//! shell policy refuses `roko safety release` in an agent's shell before it
+//! runs, on every path an agent's command takes, the Claude CLI's hook
+//! included (`roko_std::tool::builtin::sandbox::check_shell_command`). The
+//! command itself refuses to run in a process roko started for an
 //! agent or a check, which it tells by the variables roko sets on them
 //! ([`roko_started_markers`]), `ROKO_AGENT_ID` on every agent process and
 //! every command roko's own tools run for one among them (gap-31e8a7): a
@@ -380,9 +381,9 @@ const ROKO_PROCESS_VARIABLES: [(&[&str], &str); 5] = [
 ///
 /// An agent can unset a variable, so a sign is no boundary against an
 /// agent that hides: it keeps roko from offering the release to its agents
-/// and checks, and from recording one of theirs under a person's name. The
-/// bash policy (`roko_agent::safety::bash`) and the Claude CLI guard refuse
-/// a command whose words run the release before it runs.
+/// and checks, and from recording one of theirs under a person's name. roko's
+/// shell policy (`roko_std::tool::builtin::sandbox::check_shell_command`)
+/// refuses a command whose words run the release before it runs.
 #[must_use]
 pub fn roko_started_markers(env: &[(String, OsString)]) -> Vec<RokoMarker> {
     let value = |name: &str| {

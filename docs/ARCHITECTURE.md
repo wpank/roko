@@ -572,16 +572,25 @@ policy is missing or unknown, or a command cannot be checked, the action is refu
   5. the tool's permission against the role's capabilities (`satisfied_by`);
   6. extension hooks and production hooks;
   7. the role's `SafetyLayer` (`check_pre_execution_with_def`): sandbox level, the role's tool list, the permission
-     list, rate limits, key files, bash and git policy, network, path, budget, contract;
+     list, rate limits, the shell policy (below), network, path, budget, contract;
   8. the durable immune controls (`check_tool_control`);
   9. the outbound-effect policy;
   10. the handler itself, under its timeout;
   11. the result: bounded, scrubbed of secrets, screened by the immune boundary, and recorded in one audit line.
-- **CLI agents** run their own tools. roko reaches them in two ways. One is the Claude CLI's PreToolUse hook
-  (`crates/roko-agent/src/claude_cli_guard.py`, written into `--settings` by `claude_cli_agent.rs`). It denies
-  destructive git commands, recursive deletes and reads of key files. The other is each CLI's own permission flags.
-  The CLIs whose commands roko cannot check before they run are kept out of the person's shared checkout (decision
-  1214, section 2.3).
+- **CLI agents** run their own tools. roko reaches them in two ways. One is the Claude CLI's PreToolUse hooks,
+  written into `--settings` by `claude_cli_agent.rs`: each runs the roko binary that spawned the agent
+  (`roko hook pre-tool-use`, `claude_cli_agent/hook.rs`) on every Bash and file-tool call, and blocks the call unless
+  roko lets it run. The other is each CLI's own permission flags. The CLIs whose commands roko cannot check before
+  they run are kept out of the person's shared checkout (decision 1214, section 2.3).
+
+**One shell policy.** An agent's shell command gets one verdict whichever provider runs it. The rules are written
+once, in `crates/roko-std/src/tool/builtin/sandbox/shell.rs` (`check_shell_command`), which walks the command's words
+as the shell runs them: recursive deletes (`rm -r`, `find -delete`, `rm` run by `xargs`), git commands that discard
+work, move branches or push, `sudo` and its kind, a shell running what `curl` fetched, disks, `roko safety release`,
+and reads of key files, secret-holding configs and the audit vault. Every path applies it: the `SafetyLayer` and
+roko-std's `bash` tool, ACP's `bash` tool, the Codex broker, and the Claude CLI hook.
+`crates/roko-agent/src/safety/shell_policy_cases.txt` is the table of commands each path is tested on (gap-90a7b3;
+before it, a Python hook and a substring denylist each refused what the other let through).
 
 **What fails closed, concretely:**
 
@@ -605,15 +614,15 @@ children.
   an empty `GH_CONFIG_DIR`, so `gh` cannot act as the person (bug-3c4600). They never inherit a `CARGO_TARGET_DIR`
   outside their own checkout (bug-be2a53). They drop cargo-llvm-cov's rustc wrapper (bug-62b77a).
 - *Provider CLIs and MCP servers* keep their environment, minus every credential they do not own (`CredentialScrub`).
-- *Key files* are refused in three places: the built-in file tools (`crates/roko-std/src/tool/builtin/sandbox.rs`), the
-  bash policy, and the Claude CLI guard. The key files are `.roko/.env`, `~/.roko/.env`, and a config file that holds
-  secrets. The three places share one test corpus,
+- *Key files* are refused by the built-in file tools (`crates/roko-std/src/tool/builtin/sandbox.rs`), the shell
+  policy, and the Claude CLI hook's file check, all with the same Rust rules. The key files are `.roko/.env`,
+  `~/.roko/.env`, and a config file that holds secrets. Their test corpus is
   `crates/roko-std/src/tool/builtin/sandbox/secret_read_cases.txt`.
 
 **Immune controls.** A suspicious tool result can activate a durable control on that tool, kept in
 `.roko/immune/tool-controls.json` (`crates/roko-agent/src/tool_immune.rs`). `check_tool_control` reads that ledger in
 a transaction before every handler runs, and refuses the call when the ledger cannot be read. Only a person lifts a
-control, with `roko safety release`. The bash policy refuses that command to agents (`safety/bash.rs`, find-d05b5e),
+control, with `roko safety release`. The shell policy refuses that command to agents (find-d05b5e),
 and the command exits 1 under the variables roko sets on its agents and checks
 (`crates/roko-cli/src/commands/safety.rs`).
 
@@ -624,7 +633,8 @@ written as an `EffectHold` and applied later, once, on a person's approval (`cra
 This covers the in-process tool loops only: a CLI agent's own tools could be held only through an MCP proxy.
 
 **What is not enforced.** There is no OS sandbox. `SandboxLevel` is permission filtering inside the process, and bash
-has no path confinement at the policy layer (gap-8f8544). The bash policy is a denylist. File tools are confined to
+has no path confinement at the policy layer (gap-8f8544). The shell policy reads the words a command shows: a script
+file, a variable or an encoded command can still hide what it runs. File tools are confined to
 the worktree, and the safety layer's path check (`safety/path.rs`) canonicalizes their paths, so a live symlink that
 leads out of the worktree is caught.
 

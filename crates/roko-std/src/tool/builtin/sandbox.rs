@@ -39,12 +39,24 @@
 //! worktree, a symlink included, can redirect that write. The `bash` tool
 //! has no path confinement here; there is no OS sandbox (gap-8f8544).
 //!
-//! The `bash` tool also refuses a command that names a key file, or searches
-//! a tree or reads a list that holds one ([`refuse_key_file_in_command`]).
+//! # Shell commands
+//!
+//! [`check_shell_command`] is roko's one policy for an agent's shell
+//! commands: deletes of whole trees, git commands that discard work or move
+//! branches, privilege escalation, code piped from the network into a shell,
+//! disks, `roko safety release`, and the secrets above, whether a command
+//! names one or a search or a list reaches it. The `shell` module walks the
+//! command and documents the rules. Every path an agent's command takes calls
+//! it: the `bash` tool here, roko-agent's `SafetyLayer`, ACP's `bash` tool,
+//! the Codex broker and the Claude CLI's PreToolUse hook.
+//! [`refuse_tool_path`] and [`refuse_hidden_rg_search`] judge the file tools
+//! that run outside roko (Claude Code's Read, Edit, Grep and Glob) by the
+//! same rules for secrets.
+//!
 //! The tools check all this themselves, so the block holds whichever
 //! dispatcher runs them, with or without roko-agent's `SafetyLayer`.
 
-mod reads;
+mod shell;
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -161,13 +173,16 @@ pub fn refuse_key_file(path: &Path) -> Result<(), ToolError> {
     ResolvedPath { lexical, physical }.refuse_secret()
 }
 
-/// Refuse `command`, a shell command line that runs in `cwd`, if it names a
-/// provider key file.
+/// The most characters an agent's command may have: the policy reads no
+/// longer one.
+pub const MAX_COMMAND_CHARS: usize = 8192;
+
+/// Refuse `command`, an agent's shell command line that runs in `cwd`, when
+/// roko's shell policy refuses it.
 ///
-/// The rules are the Claude CLI command guard's (`claude_cli_guard.py` in
-/// roko-agent), applied to the command's text and to its words with quotes
-/// and escapes removed and braces expanded (`roko.{toml,lock}`), those of
-/// `sh -c '…'` strings included:
+/// This function checks what the command names, on its text and on its words
+/// with quotes and escapes removed and braces expanded (`roko.{toml,lock}`),
+/// those of `sh -c '…'` strings included:
 ///
 /// - a path to a key file appears (`.roko/.env`, `~/.roko/config.toml`), or
 ///   a glob directly in a `.roko` directory (`.roko/*`);
@@ -177,20 +192,32 @@ pub fn refuse_key_file(path: &Path) -> Result<(), ToolError> {
 ///   (`--env-file=…`), resolved against `cwd` or a `cd` target in the
 ///   command, is a key file or a roko config file that holds a secret, as
 ///   [`refuse_key_file`] decides (a symlink to one too);
-/// - a recursive search (`grep -r`, `rg`, `git grep`, `ag`, `ack`) of a tree
-///   that holds a key file or such a config, or a read (`cat`, `grep`) of a
-///   list the check cannot see (`find -exec`, `xargs`) that may name one,
-///   unless its filters leave the file out (the `reads` module).
+/// - the audit vault, by `$ROKO_AUDIT_HOME` or `~/.roko/audit`;
+/// - a command longer than [`MAX_COMMAND_CHARS`], and the fork bomb.
 ///
-/// What the check cannot follow is refused too: command lines nested deeper
-/// than `MAX_COMMAND_NESTING`, an expansion too large to check, and a git
-/// alias.
+/// It then walks the command for what it does (the `shell` module): deletes
+/// of whole trees, git commands that discard work or move branches,
+/// privilege escalation, a shell running what `curl` fetched, disks,
+/// `roko safety release`, and reads of whole trees that reach a secret.
 ///
 /// # Errors
 ///
-/// Returns [`ToolError::KeyFileBlocked`] naming the word or the file, and
-/// [`ToolError::CommandNotAllowed`] for a command the check cannot follow.
-pub fn refuse_key_file_in_command(command: &str, cwd: &Path) -> Result<(), ToolError> {
+/// Returns [`ToolError::KeyFileBlocked`] naming the word or the file,
+/// [`ToolError::PermissionDenied`] for the audit vault, and
+/// [`ToolError::CommandNotAllowed`] for any other refusal.
+pub fn check_shell_command(command: &str, cwd: &Path) -> Result<(), ToolError> {
+    let length = command.chars().count();
+    if length > MAX_COMMAND_CHARS {
+        return Err(ToolError::CommandNotAllowed(format!(
+            "the command is {length} characters long, and the check reads at most \
+             {MAX_COMMAND_CHARS}: write a long script to a file instead"
+        )));
+    }
+    if is_fork_bomb(command) {
+        return Err(ToolError::CommandNotAllowed(
+            "the fork bomb is refused".to_string(),
+        ));
+    }
     let mut words = Vec::new();
     command_words(command, 0, &mut words)?;
     if let Some(word) = words.iter().find(|word| names_the_vault(word)) {
@@ -212,11 +239,11 @@ pub fn refuse_key_file_in_command(command: &str, cwd: &Path) -> Result<(), ToolE
     {
         return Err(ToolError::KeyFileBlocked(word.into()));
     }
-    let directories = reads::call_directories(command, cwd);
+    let directories = shell::call_directories(command, cwd);
     for word in &words {
         let value = word.split_once('=').map(|(_, value)| value);
         for directory in &directories {
-            for path in reads::expand(word, directory)? {
+            for path in shell::expand(word, directory)? {
                 refuse_key_file(&path)?;
             }
             if let Some(path) = value.and_then(|value| word_path(value, directory)) {
@@ -224,7 +251,67 @@ pub fn refuse_key_file_in_command(command: &str, cwd: &Path) -> Result<(), ToolE
             }
         }
     }
-    reads::refuse_secret_reads(command, cwd)
+    shell::check_command_line(command, cwd)
+}
+
+/// Whether `command` holds the classic fork bomb, `:(){ :|:& };:`, however
+/// it is spaced.
+fn is_fork_bomb(command: &str) -> bool {
+    static FORK_BOMB: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")
+            .expect("a valid fork bomb pattern")
+    });
+    FORK_BOMB.is_match(command)
+}
+
+/// Refuse `path`, a path argument of a file tool that runs outside roko
+/// (Claude Code's Read, Edit, Write, NotebookEdit, Grep and Glob), resolved
+/// against `cwd` (`~` against `HOME`), when it is a secret, as given or
+/// resolved ([`refuse_key_file`]), or, as the root of a search
+/// (`search_root`), a `.roko` directory, whose key files the search would
+/// read. The rest of `.roko` stays readable: when `HOME` is the workdir,
+/// `~/.roko` holds its plans, state and plan worktrees.
+///
+/// # Errors
+///
+/// [`ToolError::KeyFileBlocked`] for a secret or a `.roko` search root, and
+/// [`ToolError::PermissionDenied`] for the audit vault.
+pub fn refuse_tool_path(path: &str, cwd: &Path, search_root: bool) -> Result<(), ToolError> {
+    if path.is_empty() {
+        return Ok(());
+    }
+    let joined = word_path(path, cwd).unwrap_or_else(|| cwd.join(path));
+    refuse_key_file(&joined)?;
+    if search_root {
+        let lexical = normalize(&absolute(&joined));
+        for form in [resolve_symlinks(&lexical), lexical] {
+            if form.file_name().is_some_and(|name| name == ".roko") {
+                return Err(ToolError::KeyFileBlocked(form));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a search of `root` (resolved against `cwd`) that runs as
+/// `rg --hidden` with `globs` and `file_type`, as Claude Code's Grep tool
+/// does, when it would read a roko config file that holds a secret: unless a
+/// glob or the type leaves the file out, or git ignores it (rg skips what git
+/// ignores). Key files are left to the caller: roko gives Claude Code deny
+/// rules for them, which it turns into exclusions for its Grep.
+///
+/// # Errors
+///
+/// [`ToolError::KeyFileBlocked`] naming the config the search would read.
+pub fn refuse_hidden_rg_search(
+    root: &str,
+    globs: &[String],
+    file_type: Option<&str>,
+    cwd: &Path,
+) -> Result<(), ToolError> {
+    let root =
+        word_path(if root.is_empty() { "." } else { root }, cwd).unwrap_or_else(|| cwd.join(root));
+    shell::refuse_hidden_rg_search(&root, globs, file_type, cwd)
 }
 
 /// Whether `text` names the audit vault by a variable or the default path:
@@ -247,7 +334,7 @@ fn vault_refused(what: &str) -> ToolError {
 }
 
 /// How deep command lines may nest (`sh -c '…'` in `sh -c '…'`):
-/// [`command_words`] reads quoted strings no deeper, and the `reads` check
+/// [`command_words`] reads quoted strings no deeper, and the `shell` walk
 /// refuses a command that runs a deeper one.
 const MAX_COMMAND_NESTING: usize = 8;
 
@@ -262,7 +349,7 @@ fn command_words(text: &str, depth: usize, words: &mut Vec<String>) -> Result<()
             command_words(&word, depth + 1, words)?;
         }
         words.extend(
-            reads::expand_braces(&word)?
+            shell::expand_braces(&word)?
                 .into_iter()
                 .filter(|variant| *variant != word),
         );
@@ -292,9 +379,9 @@ fn shell_words(text: &str) -> Vec<String> {
 /// The words of `text`, or `None` when a quote is left open.
 fn parse_shell_words(text: &str) -> Option<Vec<String>> {
     Some(
-        reads::shell_tokens(text)?
+        shell::shell_tokens(text)?
             .into_iter()
-            .filter_map(reads::Token::into_word)
+            .filter_map(shell::Token::into_word)
             .collect(),
     )
 }
@@ -586,7 +673,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    refuse_key_file_in_command(command, &root),
+                    check_shell_command(command, &root),
                     Err(ToolError::KeyFileBlocked(_))
                 ),
                 "`{command}` should be refused"
@@ -601,7 +688,7 @@ mod tests {
             "",
         ] {
             assert!(
-                refuse_key_file_in_command(command, &root).is_ok(),
+                check_shell_command(command, &root).is_ok(),
                 "`{command}` should run"
             );
         }
@@ -654,7 +741,7 @@ mod tests {
             .collect();
 
         for &(deny, _, cwd, command) in &cases {
-            let result = refuse_key_file_in_command(command, cwd);
+            let result = check_shell_command(command, cwd);
             assert_eq!(
                 result.is_err(),
                 deny,
@@ -669,7 +756,7 @@ mod tests {
             std::fs::remove_file(key).expect("remove key file");
         }
         for &(_, vault, cwd, command) in &cases {
-            let result = refuse_key_file_in_command(command, cwd);
+            let result = check_shell_command(command, cwd);
             assert_eq!(
                 result.is_err(),
                 vault,
@@ -692,7 +779,7 @@ mod tests {
             .lines()
             .filter_map(|line| line.strip_prefix("vault "));
         for command in vault_rows.chain(["cat ~/.roko/audit", "echo $ROKO_AUDIT_HOME/x"]) {
-            let result = refuse_key_file_in_command(command, &cwd);
+            let result = check_shell_command(command, &cwd);
             let error = result.expect_err(command).to_string();
             assert!(error.contains("audit vault"), "`{command}`: {error}");
         }
@@ -701,7 +788,7 @@ mod tests {
             "ls ~/.roko/plans",
             "grep -r x .roko/audit",
         ] {
-            let result = refuse_key_file_in_command(command, &cwd);
+            let result = check_shell_command(command, &cwd);
             assert!(result.is_ok(), "`{command}`: {result:?}");
         }
 
@@ -711,9 +798,9 @@ mod tests {
         std::fs::write(&suite, "# ROKO-CANARY-hs-1\n").expect("write suite");
         let roots = [vault.clone()];
         let home = cwd.join("home");
-        assert_eq!(reads::vault_files_in(&home, &roots), [suite.clone()]);
-        assert_eq!(reads::vault_files_in(&vault.join("ws"), &roots), [suite]);
-        assert!(reads::vault_files_in(&cwd.join("elsewhere"), &roots).is_empty());
+        assert_eq!(shell::vault_files_in(&home, &roots), [suite.clone()]);
+        assert_eq!(shell::vault_files_in(&vault.join("ws"), &roots), [suite]);
+        assert!(shell::vault_files_in(&cwd.join("elsewhere"), &roots).is_empty());
     }
 
     /// bug-fa1537: a recursive search, or a read of what find or xargs
@@ -740,7 +827,7 @@ mod tests {
             "fd -H -x cat",
             "cd src && grep -r OPENAI ..",
         ] {
-            let result = refuse_key_file_in_command(command, &root);
+            let result = check_shell_command(command, &root);
             assert!(
                 matches!(&result, Err(ToolError::KeyFileBlocked(path)) if *path == key),
                 "`{command}`: {result:?}"
@@ -756,7 +843,7 @@ mod tests {
             "fd -x cat",
             "grep -r OPENAI src",
         ] {
-            let result = refuse_key_file_in_command(command, &root);
+            let result = check_shell_command(command, &root);
             assert!(result.is_ok(), "`{command}`: {result:?}");
         }
 
@@ -776,24 +863,24 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    refuse_key_file_in_command(command, &src),
+                    check_shell_command(command, &src),
                     Err(ToolError::KeyFileBlocked(_))
                 ),
                 "`{command}` should be refused"
             );
         }
-        assert!(refuse_key_file_in_command("grep -r OPENAI .", &src).is_ok());
+        assert!(check_shell_command("grep -r OPENAI .", &src).is_ok());
         // From the root, the check looks two levels down, and deeper only
         // while it has read fewer than 256 directories: it searches a small
         // tree whole, but not a wide one.
         assert!(matches!(
-            refuse_key_file_in_command("grep -r OPENAI .", &root),
+            check_shell_command("grep -r OPENAI .", &root),
             Err(ToolError::KeyFileBlocked(_))
         ));
         for index in 0..300 {
             std::fs::create_dir(root.join(format!("wide{index}"))).expect("mkdir");
         }
-        assert!(refuse_key_file_in_command("grep -r OPENAI .", &root).is_ok());
+        assert!(check_shell_command("grep -r OPENAI .", &root).is_ok());
     }
 
     /// bug-bb3262: the check refuses what it cannot follow rather than
@@ -804,7 +891,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().canonicalize().expect("canonical tempdir");
         let nested = |depth: usize| format!("{}grep x src", "eval ".repeat(depth));
-        assert!(refuse_key_file_in_command(&nested(MAX_COMMAND_NESTING), &root).is_ok());
+        assert!(check_shell_command(&nested(MAX_COMMAND_NESTING), &root).is_ok());
         let deep = nested(MAX_COMMAND_NESTING + 1);
         let braces = |count: usize| format!("echo {}", "{a,b}".repeat(count));
         let alternatives: Vec<String> = (0..5000).map(|index| format!("x{index}")).collect();
@@ -820,7 +907,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    refuse_key_file_in_command(command, &root),
+                    check_shell_command(command, &root),
                     Err(ToolError::CommandNotAllowed(_))
                 ),
                 "`{command}` should be refused"
@@ -834,7 +921,7 @@ mod tests {
             "timeout 5 grep git src",
             "xargs grep git src",
         ] {
-            let result = refuse_key_file_in_command(command, &root);
+            let result = check_shell_command(command, &root);
             assert!(result.is_ok(), "`{command}`: {result:?}");
         }
     }
@@ -859,7 +946,7 @@ mod tests {
         let grep = run_tool(&ctx, "grep", json!({ "pattern": "sk-serve" })).await;
         assert!(!grep.text_content().contains("sk-serve-test"), "{grep:?}");
         assert!(matches!(
-            refuse_key_file_in_command("cat roko.toml", &root),
+            check_shell_command("cat roko.toml", &root),
             Err(ToolError::KeyFileBlocked(_))
         ));
 
@@ -867,7 +954,7 @@ mod tests {
         std::fs::write(&config, "[serve.auth]\nenabled = true\n").expect("rewrite roko.toml");
         let read = run_tool(&ctx, "read_file", json!({ "path": "roko.toml" })).await;
         assert!(matches!(read, ToolResult::Ok { .. }), "{read:?}");
-        assert!(refuse_key_file_in_command("cat roko.toml", &root).is_ok());
+        assert!(check_shell_command("cat roko.toml", &root).is_ok());
     }
 
     #[tokio::test]

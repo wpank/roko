@@ -8,15 +8,31 @@
 //! # Families (wave 1)
 //!
 //! - [`path`] (§36.46) — worktree-relative canonicalization & escape prevention
-//! - [`bash`] (§36.47) — command allowlist / denylist for the `bash` tool
+//! - shell commands (§36.47, §36.49) — roko's one shell-command policy, below
 //! - [`network`] (§36.48) — outbound-destination allowlist for network tools
 //!
 //! # Families (later waves)
 //!
-//! - `git` (§36.49) — branch-protection policy
 //! - `scrub` (§36.50) — secret-scrubbing from outputs
 //! - `rate_limit` (§36.51) — per-tool / per-role rate limits
 //! - `audit` (§36.52) — append-only JSONL audit log (lives in `roko-fs`)
+//!
+//! # Shell commands
+//!
+//! An agent's shell command gets one verdict whichever provider runs the
+//! agent. The rules are written once, in roko-std
+//! ([`check_shell_command`]; its `sandbox/shell.rs` lists them): deletes of
+//! whole trees (recursive `rm`, `find -delete`, `rm` run by `xargs`), git
+//! commands that discard work, move branches or push, privilege escalation,
+//! a shell running what `curl` fetched, disks, `roko safety release`, and
+//! provider key files, secret-holding configs and the audit vault. Every path
+//! applies them: [`SafetyLayer::check_pre_execution`] for the in-process tool
+//! loops (and roko-std's `bash` tool again behind it), ACP's `bash` tool, the
+//! Codex broker ([`crate::exec`]) and the Claude CLI, whose PreToolUse hook
+//! runs `roko hook pre-tool-use` ([`crate::claude_cli_agent::hook`]).
+//! `shell_policy_cases.txt` is the table of commands every path is tested on.
+//! The policy has no switches: a role or a contract narrows what tools an
+//! agent may call, not what a shell command may do.
 //!
 //! # Composition
 //!
@@ -27,12 +43,10 @@
 #![allow(clippy::module_name_repetitions)]
 
 pub mod authz;
-pub mod bash;
 pub mod capabilities;
 pub mod contract;
 pub mod data_llm;
 pub mod effects;
-pub mod git;
 pub mod hallucination;
 pub mod hooks;
 pub mod network;
@@ -58,11 +72,9 @@ use roko_core::config::schema::{RokoConfig, RoleOverride};
 use roko_core::corrigibility::ActionContext;
 use roko_core::extension::CamelTaintLevel;
 use roko_core::tool::{ToolCall, ToolContext, ToolError, ToolResult};
-use roko_std::tool::builtin::sandbox::refuse_key_file_in_command;
+pub use roko_std::tool::builtin::sandbox::check_shell_command;
 
-use self::bash::BashPolicy;
 use self::contract::{AgentContract, GovernanceRule, Invariant};
-use self::git::GitPolicy;
 use self::network::NetworkPolicy;
 use self::path::PathPolicy;
 use self::rate_limit::{RateLimitKey, RateLimiter};
@@ -320,10 +332,6 @@ const FILE_TOOLS: &[&str] = &[
 /// Passed to [`ToolDispatcher::with_safety`](super::super::dispatcher::ToolDispatcher).
 #[derive(Debug, Clone)]
 pub struct SafetyLayer {
-    /// Bash command allowlist / denylist.
-    pub bash_policy: BashPolicy,
-    /// Git branch-protection rules.
-    pub git_policy: GitPolicy,
     /// Network destination allowlist.
     pub network_policy: NetworkPolicy,
     /// Worktree path-escape prevention.
@@ -381,11 +389,6 @@ impl ToolWhitelist {
 
 impl SafetyLayer {
     /// Construct with all default policies enabled.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the default `BashPolicy` regex compilation fails
-    /// (a compile-time bug, not a runtime condition).
     #[must_use]
     pub fn with_defaults() -> Self {
         // Use a hardened default contract rather than a permissive one.
@@ -396,8 +399,6 @@ impl SafetyLayer {
         // thereof) remains the binding tool-access constraint.
         let contract = AgentContract::hardened_default("default");
         Self {
-            bash_policy: BashPolicy::with_defaults(),
-            git_policy: GitPolicy::default(),
             network_policy: NetworkPolicy::default(),
             path_policy: PathPolicy::default(),
             scrub_policy: ScrubPolicy::default(),
@@ -416,7 +417,9 @@ impl SafetyLayer {
         }
     }
 
-    /// A [`SafetyLayer`] that passes all checks. For test use only.
+    /// A [`SafetyLayer`] that passes every check it has a switch for. For
+    /// test use only. The shell-command policy has no switch, so it still
+    /// applies.
     ///
     /// Do NOT use in production code. Every production dispatcher should be
     /// constructed with [`SafetyLayer::with_defaults()`] or an explicit policy.
@@ -424,20 +427,6 @@ impl SafetyLayer {
     #[must_use]
     pub fn permissive() -> Self {
         Self {
-            bash_policy: BashPolicy {
-                deny_patterns: Vec::new(),
-                allow_prefixes: Vec::new(),
-                max_command_len: usize::MAX,
-                allowed_path_prefixes: Vec::new(),
-            },
-            git_policy: GitPolicy {
-                protected_branches: Vec::new(),
-                allow_force_push_on: Vec::new(),
-                block_force_push: false,
-                block_hard_reset_on_protected: false,
-                block_branch_delete_protected: false,
-                block_discarding_commands: false,
-            },
             network_policy: NetworkPolicy {
                 allow_schemes: Vec::new(),
                 allow_hosts: Vec::new(),
@@ -588,14 +577,11 @@ impl SafetyLayer {
             limiter.check_and_record(&key)?;
         }
 
-        // 3. Bash / run_tests policy (command argument). Provider key files
-        //    first, so no allowlist prefix admits a command that names one.
+        // 3. Shell commands (the command argument): roko's one shell policy.
         if BASH_TOOLS.contains(&name)
             && let Some(cmd) = call.arguments.get("command").and_then(|v| v.as_str())
         {
-            refuse_key_file_in_command(cmd, &ctx.worktree_path)?;
-            bash::check_command_with_policy(cmd, &self.bash_policy)?;
-            git::check_git_command_with_policy(cmd, &self.git_policy)?;
+            check_shell_command(cmd, &ctx.worktree_path)?;
         }
 
         // 4. Network policy (url argument).
@@ -659,13 +645,20 @@ impl SafetyLayer {
         self.check_pre_execution(call, ctx)
     }
 
-    /// Run the subset of safety checks that can be applied to a raw subprocess launch.
+    /// Run the subset of safety checks that can be applied to a raw subprocess
+    /// launch in `cwd`.
     ///
     /// This is intentionally narrower than [`Self::check_pre_execution`]: generic
     /// subprocesses do not expose structured tool arguments, so we only validate
     /// what can be reasoned about before spawn: the rendered command line for
-    /// direct invocations, and shell-wrapper command strings.
-    pub fn check_exec_command(&self, program: &str, args: &[String]) -> Result<(), ToolError> {
+    /// direct invocations, and shell-wrapper command strings, by the shell
+    /// policy ([`check_shell_command`]).
+    pub fn check_exec_command(
+        &self,
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+    ) -> Result<(), ToolError> {
         self.sandbox_policy().check_exec(program)?;
         let command = shell_command_arg(program, args)
             .map(str::to_owned)
@@ -679,10 +672,7 @@ impl SafetyLayer {
             limiter.check_and_record(&key)?;
         }
 
-        bash::check_command_with_policy(&command, &self.bash_policy)?;
-        git::check_git_command_with_policy(&command, &self.git_policy)?;
-
-        Ok(())
+        check_shell_command(&command, cwd)
     }
 
     /// Scrub secrets from a successful tool result.
@@ -1119,6 +1109,11 @@ fn is_shell_command_flag(flag: &str) -> bool {
 }
 
 #[cfg(test)]
+mod shell_policy_tests;
+#[cfg(test)]
+pub(crate) use shell_policy_tests::shell_policy_cases;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use roko_core::tool::{ToolCall, ToolContext};
@@ -1163,8 +1158,6 @@ mod tests {
         let ctx = ToolContext::testing(&worktree);
         let mut layer = permissive_layer();
         layer.rate_limiter = None;
-        // No allowlist prefix admits a command that names a key file.
-        layer.bash_policy.allow_prefixes.push("cat ".to_string());
 
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut denied = vec![
@@ -1352,6 +1345,43 @@ mod tests {
         assert!(layer.check_pre_execution(&call, &ctx).is_err());
     }
 
+    /// gap-198c9c: the in-process tool loop refuses the git commands that
+    /// discard work or move branches, as the Claude CLI hook does, with
+    /// their read-only forms let through.
+    #[test]
+    fn default_git_policy_denies_stash_clean_checkout_restore() {
+        let mut layer = permissive_layer();
+        layer.rate_limiter = None;
+        let ctx = test_ctx();
+        for command in [
+            "git stash",
+            "git stash push -m x",
+            "git clean -fdx",
+            "git checkout -- .",
+            "git restore .",
+            "git switch main",
+            "git -C . stash",
+            "cd sub && git clean -fd",
+            "git status\ngit stash",
+        ] {
+            let result = layer.check_pre_execution(&bash_call(command), &ctx);
+            assert!(
+                matches!(result, Err(ToolError::CommandNotAllowed(_))),
+                "`{command}`: {result:?}"
+            );
+        }
+        for command in [
+            "git status",
+            "git stash list",
+            "git stash show -p",
+            "git clean -n",
+            "git -C sub status",
+        ] {
+            let result = layer.check_pre_execution(&bash_call(command), &ctx);
+            assert!(result.is_ok(), "`{command}`: {result:?}");
+        }
+    }
+
     #[test]
     fn safety_layer_scrubs_api_key() {
         let layer = SafetyLayer::with_defaults();
@@ -1412,7 +1442,11 @@ mod tests {
     fn exec_command_blocks_dangerous_shell_wrapper() {
         let layer = SafetyLayer::with_defaults();
         let args = vec!["-lc".to_string(), "rm -rf /".to_string()];
-        assert!(layer.check_exec_command("/bin/bash", &args).is_err());
+        assert!(
+            layer
+                .check_exec_command("/bin/bash", &args, &std::env::temp_dir())
+                .is_err()
+        );
     }
 
     #[test]
@@ -1424,14 +1458,22 @@ mod tests {
             "origin".to_string(),
             "main".to_string(),
         ];
-        assert!(layer.check_exec_command("git", &args).is_err());
+        assert!(
+            layer
+                .check_exec_command("git", &args, &std::env::temp_dir())
+                .is_err()
+        );
     }
 
     #[test]
     fn exec_command_blocks_direct_dangerous_command() {
         let layer = SafetyLayer::with_defaults();
         let args = vec!["-rf".to_string(), "/".to_string()];
-        assert!(layer.check_exec_command("/bin/rm", &args).is_err());
+        assert!(
+            layer
+                .check_exec_command("/bin/rm", &args, &std::env::temp_dir())
+                .is_err()
+        );
     }
 
     #[test]
@@ -1442,15 +1484,27 @@ mod tests {
             window_duration: std::time::Duration::from_secs(60),
         })));
         let args = vec!["status".to_string()];
-        assert!(layer.check_exec_command("git", &args).is_ok());
-        assert!(layer.check_exec_command("git", &args).is_err());
+        assert!(
+            layer
+                .check_exec_command("git", &args, &std::env::temp_dir())
+                .is_ok()
+        );
+        assert!(
+            layer
+                .check_exec_command("git", &args, &std::env::temp_dir())
+                .is_err()
+        );
     }
 
     #[test]
     fn exec_command_allows_safe_shell_wrapper() {
         let layer = SafetyLayer::with_defaults();
         let args = vec!["-c".to_string(), "echo hi".to_string()];
-        assert!(layer.check_exec_command("sh", &args).is_ok());
+        assert!(
+            layer
+                .check_exec_command("sh", &args, &std::env::temp_dir())
+                .is_ok()
+        );
     }
 
     #[test]

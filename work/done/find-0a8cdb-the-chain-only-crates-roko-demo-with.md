@@ -2,7 +2,7 @@
 id = "find-0a8cdb"
 kind = "finding"
 title = "The chain-only crates (roko-demo with alloy full, mirage-rs with revm, roko-chain-watcher) were default workspace members, so every workspace build, CI test job and the MSRV check compiled the stack decision 9201 parked"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["workspace", "ci"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "e96f9562f"
 source = "audit repo REPO-11 (refactor round 2026-12-09), approved by Will 2026-12-10"
 discovered_from = "agent:refactor-2026-12-09 RE3 (services)"
 anchors = ["Cargo.toml", ".github/workflows/ci.yml", "crates/roko-demo/Cargo.toml"]
@@ -19,6 +20,16 @@ links = { depends_on = [], blocks = [], related = ["spec-c89168"], supersedes = 
 
 [[verify]]
 command = "grep -q '\"../apps/mirage-rs\"' chain/Cargo.toml && grep -q '^exclude = \\[\"crates/roko-demo\", \"apps/mirage-rs\", \"apps/roko-chain-watcher\"\\]' Cargo.toml && cargo tree --workspace -e normal,dev,build --prefix none | python3 -c \"import sys; t = sys.stdin.read().splitlines(); sys.exit(1 if not t or any(l.startswith(('alloy ', 'revm ')) for l in t) else 0)\" && cargo metadata --manifest-path chain/Cargo.toml --format-version 1 --no-deps > /dev/null"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:56:17Z"
+commit = "e96f9562f"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "e96f9562f on work/refactor-services. roko-demo, mirage-rs and roko-chain-watcher form chain/Cargo.toml (package.workspace; the root excludes them; revm, jsonrpsee, k256 and lru specs moved there). The default workspace's dependency tree (normal, dev, build) has no alloy umbrella crate and no revm. CI's Lean CLI + Alloy opt-in job runs cargo test --manifest-path chain/Cargo.toml --target-dir target --workspace --all-features (419 tests pass, no warnings), Formatting and cargo-deny check both workspaces (both pass locally), Docker images and dev.sh build through --manifest-path. The roko feature builds again: SimulationGate implements Cell; the e2e test and example use Verify and Store."
 +++
 
 ## Problem

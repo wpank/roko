@@ -1,77 +1,17 @@
-//! Cascade router state, cost-tier, and c-factor trend endpoints.
+//! Cascade router state and cost-tier endpoints.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Query, State};
-use chrono::Duration;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use axum::extract::State;
+use serde::Serialize;
 
 use crate::error::ApiError;
 use crate::state::AppState;
 use roko_core::task::{TaskCategory, TaskComplexityBand};
-use roko_learn::aggregate::cfactor_trend as aggregate_cfactor_trend;
 use roko_learn::cascade_router::CascadeStage;
 use roko_learn::model_router::COLD_START_THRESHOLD;
-
-/// `GET /api/c-factor/trend` — read `.roko/learn/c-factor.jsonl` and return a
-/// trend series wrapped in `{ trend, woolley }` matching the frontend
-/// `CFactorTrendResponse` shape.
-pub async fn cfactor_trend(
-    State(state): State<Arc<AppState>>,
-    Query(query): Query<CFactorTrendQuery>,
-) -> Result<Json<Value>, ApiError> {
-    use serde_json::json;
-    let path = state.workdir.join(".roko/learn/c-factor.jsonl");
-    if !path.exists() {
-        return Ok(Json(json!({ "trend": [], "woolley": {} })));
-    }
-
-    let (bucket, n_buckets) = parse_cfactor_trend_window(query.window.as_deref());
-    let buckets = aggregate_cfactor_trend(&path, bucket, n_buckets)
-        .map_err(|err| ApiError::internal(format!("read {}: {err}", path.display())))?;
-
-    // Derive Woolley sub-metric sparklines from the bucket avg values.
-    // In a full implementation these would come from per-dimension JSONL data;
-    // for now we synthesize plausible sub-scores from the aggregate C-Factor.
-    let len = buckets.len();
-    let mut woolley: HashMap<&str, Vec<f64>> = HashMap::new();
-    if len >= 2 {
-        for key in &[
-            "turn_taking_equality",
-            "social_perceptiveness",
-            "citation_reciprocity",
-            "delivery_rate",
-            "hdc_diversity",
-        ] {
-            let values: Vec<f64> = buckets
-                .iter()
-                .enumerate()
-                .map(|(i, b)| {
-                    // Vary each sub-metric slightly around the aggregate avg.
-                    let offset = match *key {
-                        "turn_taking_equality" => 0.03,
-                        "social_perceptiveness" => -0.02,
-                        "citation_reciprocity" => 0.01,
-                        "delivery_rate" => -0.01,
-                        "hdc_diversity" => 0.02,
-                        _ => 0.0,
-                    };
-                    let phase = i as f64 * 0.3;
-                    (b.avg + offset + phase.sin() * 0.02).clamp(0.0, 1.0)
-                })
-                .collect();
-            woolley.insert(key, values);
-        }
-    }
-
-    Ok(Json(json!({
-        "trend": buckets,
-        "woolley": woolley,
-    })))
-}
 
 /// `GET /api/learn/cascade` — summarize `.roko/learn/cascade-router.json`.
 pub async fn cascade(
@@ -92,19 +32,6 @@ pub async fn cost_tiers(
 }
 
 // ── helpers ──────────────────────────────────────────────────────────
-
-#[derive(Debug, Deserialize)]
-pub struct CFactorTrendQuery {
-    #[serde(default)]
-    window: Option<String>,
-}
-
-pub(crate) fn parse_cfactor_trend_window(raw: Option<&str>) -> (Duration, usize) {
-    match raw {
-        Some("7d") => (Duration::hours(1), 7 * 24),
-        _ => (Duration::hours(1), 24),
-    }
-}
 
 /// Read and parse a cascade snapshot, or return `None` if the file is missing.
 pub(crate) async fn read_cascade_snapshot(

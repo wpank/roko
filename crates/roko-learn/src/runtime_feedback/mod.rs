@@ -35,8 +35,8 @@ pub use records::{
     EfficiencySummaryRecord, GateOutcomeRecord, GenerationOutcome, GenerationSourceCheck,
     GenerationSourceChecks, GenerationSpecQuality, KnowledgeSeedEvidence, KnowledgeSeedRecord,
     LearningPaths, LearningRuntimeError, LearningUpdate, RUNTIME_FEEDBACK_SCHEMA_VERSION,
-    RegressionConfig, RetryOutcomeRecord, RetryOutcomeStatus, RunnerFeedbackEvent,
-    RuntimeFeedbackQuery, RuntimeFeedbackSnapshot, RuntimeFeedbackWrite, UpdateFrequency,
+    RegressionConfig, RetryOutcomeRecord, RetryOutcomeStatus, RuntimeFeedbackQuery,
+    RuntimeFeedbackSnapshot, RuntimeFeedbackWrite, UpdateFrequency,
 };
 
 // ── Internal imports ──────────────────────────────────────────────────
@@ -812,116 +812,6 @@ impl LearningRuntime {
         self.episode_completion_hook = Some(Arc::new(hook));
     }
 
-    // ── Runner event facade ───────────────────────────────────────────
-
-    /// Consume one normalized runner event and append all canonical feedback records.
-    pub async fn record_runner_event(
-        &self,
-        event: RunnerFeedbackEvent,
-    ) -> Result<RuntimeFeedbackWrite, LearningRuntimeError> {
-        let mut write = RuntimeFeedbackWrite::default();
-
-        match event {
-            RunnerFeedbackEvent::CompletedRun { input } => {
-                let update = self.record_completed_run(*input).await?;
-                write.provider_model_outcomes +=
-                    usize::from(update.provider_model_outcome_recorded == ApplyStatus::Applied);
-                write.efficiency_summaries +=
-                    usize::from(update.efficiency_summary_recorded == ApplyStatus::Applied);
-                write.gate_outcomes += update.gate_outcomes_recorded;
-                write.retry_outcomes +=
-                    usize::from(update.retry_outcome_recorded == ApplyStatus::Applied);
-                write.knowledge_seeds +=
-                    usize::from(update.knowledge_seed_recorded == ApplyStatus::Applied);
-                write.learning_update = Some(update);
-            }
-            RunnerFeedbackEvent::Episode { episode } => {
-                self.append_episode(&episode).await?;
-                write.episode_appended = true;
-                write.merge(self.append_derived_episode_feedback(&episode, true).await?);
-            }
-            RunnerFeedbackEvent::EfficiencyEvent { event, scope } => {
-                let provider_model_outcome =
-                    ProviderModelOutcomeRecord::from_efficiency_event(&event).is_some();
-                self.append_efficiency_event_with_scope(&event, scope)
-                    .await?;
-                write.efficiency_events = 1;
-                write.efficiency_summaries = 1;
-                write.provider_model_outcomes = usize::from(provider_model_outcome);
-            }
-            RunnerFeedbackEvent::ProviderModelOutcome { outcome } => {
-                self.append_provider_model_outcome(&outcome).await?;
-                write.provider_model_outcomes = 1;
-            }
-            RunnerFeedbackEvent::EfficiencySummary { summary } => {
-                self.append_efficiency_summary(&summary).await?;
-                write.efficiency_summaries = 1;
-            }
-            RunnerFeedbackEvent::GateOutcome { outcome } => {
-                self.append_gate_outcome(&outcome).await?;
-                write.gate_outcomes = 1;
-            }
-            RunnerFeedbackEvent::RetryOutcome { outcome } => {
-                self.append_retry_outcome(&outcome).await?;
-                write.retry_outcomes = 1;
-            }
-            RunnerFeedbackEvent::KnowledgeSeed { seed } => {
-                self.append_knowledge_seed(&seed).await?;
-                write.knowledge_seeds = 1;
-            }
-        }
-
-        Ok(write)
-    }
-
-    // ── Generation outcome ────────────────────────────────────────────
-
-    /// Record a generation outcome while distinguishing process success from artifact validity.
-    pub async fn record_generation_outcome(
-        &self,
-        task_id: &str,
-        model: &str,
-        outcome: &GenerationOutcome,
-    ) -> Result<(), LearningRuntimeError> {
-        let mut episode = Episode::new("roko-cli", task_id);
-        episode.kind = "generation".to_string();
-        episode.agent_template = "generator".to_string();
-        episode.model = model.to_string();
-        episode.trigger_kind = "generation".to_string();
-        episode.success = outcome.fully_successful();
-        episode.failure_reason = if outcome.process_success && !outcome.artifact_valid {
-            Some("artifact validation failed".to_string())
-        } else if !outcome.process_success {
-            Some("generation process failed".to_string())
-        } else {
-            None
-        };
-        episode.extra.insert(
-            "process_success".to_string(),
-            serde_json::json!(outcome.process_success),
-        );
-        episode.extra.insert(
-            "artifact_valid".to_string(),
-            serde_json::json!(outcome.artifact_valid),
-        );
-        episode.extra.insert(
-            "generation_status".to_string(),
-            serde_json::json!(outcome.status_label()),
-        );
-        if let Some(report) = &outcome.validation_report {
-            episode
-                .extra
-                .insert("validation_report".to_string(), report.clone());
-        }
-        episode.attach_all_fingerprints();
-
-        self.record_runner_event(RunnerFeedbackEvent::Episode {
-            episode: Box::new(episode),
-        })
-        .await
-        .map(|_| ())
-    }
-
     // ── Efficiency / summary / gate / retry / seed append ─────────────
 
     /// Append an efficiency event to the JSONL log.
@@ -1176,38 +1066,6 @@ impl LearningRuntime {
         }
     }
 
-    /// Record a gate threshold EMA update in the WAL.
-    ///
-    /// Gate thresholds live in `roko-gate` which must not depend on
-    /// `roko-learn`. This public method lets the runner event loop
-    /// write a gate threshold WAL entry after updating the in-memory
-    /// threshold state.
-    pub fn wal_append_gate_threshold(&self, rung: u32, passed: bool) {
-        self.wal_append(WalEntry::GateThresholdUpdate {
-            rung,
-            passed,
-            ts_ms: Utc::now().timestamp_millis(),
-        });
-    }
-
-    /// Atomically write pre-serialized adaptive gate thresholds JSON to
-    /// the learn directory (`gate-thresholds.json`).
-    ///
-    /// This is the incremental flush path: callers serialize their
-    /// `AdaptiveThresholds` (which lives in `roko-gate`) and hand the JSON
-    /// string to the learning runtime, which owns the output path.
-    ///
-    /// # Errors
-    ///
-    /// Returns an IO error if the parent directory cannot be created or
-    /// the atomic write fails.
-    pub fn flush_gate_thresholds_json(&self, json: &str) -> std::io::Result<()> {
-        if let Some(parent) = self.paths.gate_thresholds_json.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        roko_fs::atomic_write_bytes(&self.paths.gate_thresholds_json, json.as_bytes())
-    }
-
     fn compact_wal_locked(&self, wal: &mut WalSegment) {
         let cascade_saved = match self.cascade_router.save(&self.paths.cascade_router_json) {
             Ok(()) => true,
@@ -1333,16 +1191,8 @@ impl LearningRuntime {
     async fn append_derived_episode_feedback(
         &self,
         episode: &Episode,
-        include_provider_model_outcome: bool,
     ) -> Result<RuntimeFeedbackWrite, LearningRuntimeError> {
         let mut write = RuntimeFeedbackWrite::default();
-
-        if include_provider_model_outcome
-            && let Some(outcome) = ProviderModelOutcomeRecord::from_episode(episode, None)
-        {
-            self.append_provider_model_outcome(&outcome).await?;
-            write.provider_model_outcomes = 1;
-        }
 
         let summary = EfficiencySummaryRecord::from_episode(episode);
         self.append_efficiency_summary(&summary).await?;
@@ -1474,9 +1324,7 @@ impl LearningRuntime {
             update.provider_model_outcome_recorded = ApplyStatus::Applied;
         }
 
-        let derived_feedback = self
-            .append_derived_episode_feedback(&input.episode, false)
-            .await?;
+        let derived_feedback = self.append_derived_episode_feedback(&input.episode).await?;
         if derived_feedback.efficiency_summaries > 0 {
             update.efficiency_summary_recorded = ApplyStatus::Applied;
         }
@@ -1654,26 +1502,6 @@ impl LearningRuntime {
         }
         if !skip_only {
             self.save_local_rewards();
-        }
-
-        // Adaptive gate threshold flush cadence
-        if !skip_only && self.update_frequency.gate_thresholds_due(episode_count) {
-            update.gate_thresholds_flush_due = true;
-            if let Some(ref snapshot_json) = input.gate_thresholds_snapshot {
-                match self.flush_gate_thresholds_json(snapshot_json) {
-                    Ok(()) => {
-                        update.gate_thresholds_flushed = true;
-                        tracing::debug!(
-                            episode_count,
-                            "incremental adaptive threshold flush to {}",
-                            self.paths.gate_thresholds_json.display()
-                        );
-                    }
-                    Err(e) => {
-                        tracing::error!(error = %e, "incremental adaptive threshold flush failed");
-                    }
-                }
-            }
         }
 
         Ok(update)

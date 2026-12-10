@@ -292,7 +292,11 @@ pub(crate) fn unique_tool_name(base: &str, used: &mut HashSet<String>) -> String
     }
 
     // Fallback: generate a UUID-based name instead of panicking.
-    let fallback = format!("{}_fallback_{}", &base[..base.len().min(32)], used.len());
+    let fallback = format!(
+        "{}_fallback_{}",
+        &base[..base.floor_char_boundary(32)],
+        used.len()
+    );
     warn!(
         base_name = %base,
         attempts = MAX_UNIQUE_TOOL_NAME_SUFFIX,

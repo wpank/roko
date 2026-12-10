@@ -4,10 +4,10 @@ Learning subsystems -- episodic memory, pattern discovery, model routing, and fe
 
 ## What it does
 
-Consumes the signal stream produced by the orchestrator and agents, persists durable records
-of what worked, and surfaces reusable knowledge back to the composer and router. Includes
-bandit-based model selection, cost-quality Pareto optimization, anomaly detection, and
-adaptive routing with budget enforcement.
+Holds the stores a run learns into and the policies that read them back. Graph runs drive it
+from roko-cli (`graph_execution/plan_runner.rs` builds the feedback sinks, `graph_task_dispatch/`
+calls the stores per attempt); capture episodes reach it through `runtime_feedback`'s
+`LearningRuntime`. The crate doc in `src/lib.rs` maps every module by who uses it.
 
 ## Key types and modules
 
@@ -15,8 +15,10 @@ adaptive routing with budget enforcement.
 - `playbook` / `playbook_rules` -- reusable patterns extracted from episodes
 - `skill_library` -- structured skills agents can invoke
 - `cascade_router` -- cost/quality model cascade with tier routing
-- `model_router` / `routing_extras` -- lookahead and calibration around cascade decisions
-- `bandits` -- Thompson sampling for model/prompt selection
+- `model_router` -- the LinUCB contextual bandit the cascade router wraps
+- `bandits` -- the elastic weight consolidation regularizer LinUCB's arms carry
+- `telemetry` / `loop_audit` -- a run's records, and the loop auditor and census that read them
+- `homeostasis` / `self_model` -- the M1 controller and the M3 self-model
 - `prompt_experiment` / `model_experiment` -- A/B experiment infrastructure
 - `pattern_discovery` -- mining episodes for recurring shapes
 - `provider_health` -- per-provider circuit breaker for LLM routing
@@ -44,7 +46,6 @@ let model = router.select(&task_context)?;
 
 ## Architecture
 
-Sits between the orchestrator (which emits events) and the composer/router (which consumes
-learned knowledge). The `event_subscriber` module fans runtime events into the appropriate
-learning subsystems. Persisted state lives under `.roko/learn/`. The cascade router and
-prompt experiments feed directly back into the agent dispatcher's model selection.
+Persisted state lives under `.roko/learn/`; shared JSON stores are written through a locked
+read-merge-write so roko serve and a plan run can share a workspace. The cascade router and
+prompt experiments feed back into dispatch's model and prompt choices.

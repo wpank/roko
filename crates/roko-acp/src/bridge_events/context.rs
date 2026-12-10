@@ -516,11 +516,7 @@ pub(crate) fn truncate_with_limit(text: &str, limit: usize, suffix: &str) -> Str
         return text.to_owned();
     }
 
-    let mut end = limit;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-
+    let end = text.floor_char_boundary(limit);
     let mut truncated = String::with_capacity(end + suffix.len());
     truncated.push_str(&text[..end]);
     truncated.push_str(suffix);

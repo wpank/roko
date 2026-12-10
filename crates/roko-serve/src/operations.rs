@@ -416,9 +416,7 @@ mod tests {
             },
         );
 
-        // Every route that starts a background operation, except
-        // `POST /api/dream/run`: it runs the real dream consolidation, which
-        // this hermetic test does not exercise. It uses `spawn_operation` too.
+        // Every route that starts a background operation.
         // `POST /api/inference/batch` records its own result.
         let producers = [
             ("/api/research/topic", json!({ "topic": "retry policies" })),

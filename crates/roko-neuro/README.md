@@ -20,10 +20,9 @@ clustering for worldview preservation during garbage collection.
 - `episode_completion` -- async distillation spawner (`spawn_episode_distillation`)
 - `context` -- context-aware knowledge retrieval helpers
 - `temporal` -- time-aware decay, demurrage, and refresh logic
-- `tier_progression` -- automatic tier promotion based on validation history
+- `tier_progression` -- episodes compressed into insights, heuristics and a playbook; `PromotionRule`, the one rule that promotes an entry a tier as confirmations arrive
 - `EmotionalProvenance` -- PAD-based emotional reliability metadata
 - `ValidationArc` -- narrative arc (Redemptive/Contaminating/Stable/Progressive)
-- `WorldviewCluster` / `HdcCluster` -- HDC-based clustering for GC preservation
 - `apply_demurrage` / `freeze_entry` / `thaw_entry` -- entry lifecycle management
 
 ## Half-life defaults

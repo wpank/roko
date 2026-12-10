@@ -1,32 +1,33 @@
-//! Shared role-based system prompt construction helpers.
+//! The role system prompt: [`RoleSystemPromptSpec`], the one typed constructor
+//! of the system prompts roko sends: a plan task's, an editor session's
+//! (`roko acp`) and `roko chat`'s.
 //!
-//! This module centralizes the prompt wiring that was previously duplicated
-//! across CLI entrypoints. It uses [`SystemPromptBuilder`] plus the existing
-//! role-template identities from [`crate::templates`] and exposes a typed API
-//! suitable for both single-shot and orchestrated execution paths.
+//! The spec drives [`SystemPromptBuilder`] layer by layer: the role's identity
+//! ([`crate::role_identity`]), the project conventions, the tool allowlist, the
+//! anti-patterns, the task's domain, context, files and task text, a retry's
+//! gate feedback, and the learned extras (skills, playbooks, pheromones,
+//! affect guidance). [`RoleSystemPromptSpec::compose_build_with_budget`] and
+//! its variants then fit the sections to a token budget with
+//! [`PromptComposer`]. roko-cli's `dispatch/prompt_builder.rs` builds the spec
+//! for every plan task; roko-acp's `AcpSession::build_system_prompt` and
+//! roko-cli's chat session build it for their surfaces
+//! ([`PromptSurface`]). The module also holds the built-in role policies
+//! (`RoleProfile`, `PromptPolicy`) loaded from the bundled manifest.
 
 use crate::ContextChunk;
 use crate::GateFeedback;
 use crate::PadState;
-use crate::budget::{Complexity, adjusted_adaptive_budget_for};
+use crate::budget::{Complexity, REFERENCE_CONTEXT_WINDOW_TOKENS, adjusted_adaptive_budget_for};
 use crate::prompt::estimate_tokens;
 use crate::prompt::{
     COMPOSITION_MANIFEST_TAG, CompositionManifest, ContextStrategy, PromptBuild, PromptComposer,
     PromptSection, SectionPriority,
 };
+pub use crate::role_identity::role_identity_for;
+use crate::role_identity::{PromptSurface, surface_identity_for};
 use crate::scorer::{GoalDirectedHeuristicScorer, SectionScorer};
 use crate::system_prompt_builder::SystemPromptBuilder;
-use crate::templates::RolePromptTemplate;
-use crate::templates::common::{MCP_TOOLS_STANZA, REFERENCE_CONTEXT_WINDOW_TOKENS};
-use crate::templates::conductor::ConductorTemplate;
-use crate::templates::implementer::ImplementerTemplate;
-use crate::templates::integration::IntegrationTemplate;
-use crate::templates::quick::{QuickFixTemplate, QuickReviewerTemplate};
-use crate::templates::refactorer::RefactorerTemplate;
-use crate::templates::researcher::ResearcherTemplate;
-use crate::templates::reviewer::{Reviewer, ReviewerTemplate};
-use crate::templates::scribe::{ScribeTemplate, ScribeVariant};
-use crate::templates::strategist::StrategistTemplate;
+use crate::token_counter::TokenCounter;
 use roko_core::error::{Result, RokoError};
 use roko_core::traits::Score as ScoreFn;
 use roko_core::{AgentRole, Budget, Compose, Context, ManifestError};
@@ -317,6 +318,11 @@ impl TaskContext {
 pub struct RoleSystemPromptSpec {
     /// Role/persona that will run the task.
     pub role: AgentRole,
+    /// Where the prompt is used: it picks the identity text, and an
+    /// interactive surface (an editor or chat session) keeps its sections
+    /// whole and names no tools when no allowlist is supplied (see
+    /// [`RoleSystemPromptSpec::with_surface`]).
+    pub surface: PromptSurface,
     /// Task/domain context.
     pub task_context: TaskContext,
     /// Comma-separated runtime tool allowlist.
@@ -357,6 +363,7 @@ impl RoleSystemPromptSpec {
     pub fn new(role: AgentRole, task_context: TaskContext, tool_csv: impl Into<String>) -> Self {
         Self {
             role,
+            surface: PromptSurface::PlanTask,
             task_context,
             tool_allowlist_csv: tool_csv.into(),
             model_hint: None,
@@ -372,6 +379,22 @@ impl RoleSystemPromptSpec {
             cache_markers: false,
             has_mcp_tools: false,
         }
+    }
+
+    /// Build the prompt for `surface` instead of a plan task.
+    ///
+    /// An editor or chat session differs from a plan task in three ways:
+    /// its identity ([`surface_identity_for`]); no per-role section caps,
+    /// since those are tuned for plan inputs (plan, brief, workspace map)
+    /// and the session bounds its own (ACP caps each pinned file, chat fits
+    /// the whole prompt to its token budget); and no tool section when no
+    /// allowlist is supplied, since the session's provider request carries
+    /// its tool definitions, while a plan task always states its allowlist
+    /// because CLI providers read it from the prompt.
+    #[must_use]
+    pub const fn with_surface(mut self, surface: PromptSurface) -> Self {
+        self.surface = surface;
+        self
     }
 
     /// Append extra conventions text.
@@ -510,19 +533,27 @@ impl RoleSystemPromptSpec {
         &self,
         section_effectiveness: Option<&SectionEffectivenessRegistry>,
     ) -> SystemPromptBuilder {
-        let mut builder = SystemPromptBuilder::new(role_identity_for(self.role))
+        let plan_task = self.surface == PromptSurface::PlanTask;
+        let mut builder = SystemPromptBuilder::new(surface_identity_for(self.surface, self.role))
             .with_conventions(self.conventions_text())
-            .with_tools(tool_allowlist_instructions(
-                &self.tool_allowlist_csv,
-                self.has_mcp_tools,
-            ))
             .with_anti_patterns(self.anti_patterns())
             .with_affect_state(self.affect_state);
-
-        builder = builder.with_budget_profile(
-            adjusted_adaptive_budget_for(self.role, self.complexity, self.context_window_tokens)
+        if plan_task || self.has_mcp_tools || !self.tool_allowlist_csv.trim().is_empty() {
+            builder = builder.with_tools(tool_allowlist_instructions(
+                &self.tool_allowlist_csv,
+                self.has_mcp_tools,
+            ));
+        }
+        if plan_task {
+            builder = builder.with_budget_profile(
+                adjusted_adaptive_budget_for(
+                    self.role,
+                    self.complexity,
+                    self.context_window_tokens,
+                )
                 .budget,
-        );
+            );
+        }
 
         if let Some(ref hint) = self.model_hint {
             builder = builder.with_model_hint(hint);
@@ -573,6 +604,16 @@ impl RoleSystemPromptSpec {
     #[must_use]
     pub fn build(&self) -> String {
         self.builder_with_section_effectiveness(None).build()
+    }
+
+    /// Build the prompt text fitted to `token_budget` tokens as `counter`
+    /// counts them: whole sections are kept by priority, and a Critical one
+    /// that does not fit is cut (`SystemPromptBuilder::build_with_counter`).
+    #[must_use]
+    pub fn build_with_token_budget(&self, token_budget: usize, counter: &TokenCounter) -> String {
+        self.builder_with_section_effectiveness(None)
+            .with_token_budget(token_budget)
+            .build_with_counter(counter)
     }
 
     /// Build the raw prompt text with learned section-effectiveness applied.
@@ -834,6 +875,16 @@ impl RoleSystemPromptSpec {
     }
 }
 
+/// The MCP tools stanza: tells agents to prefer the free MCP tools over
+/// shelling out. [`tool_allowlist_instructions`] adds it when the dispatch has
+/// MCP servers.
+pub const MCP_TOOLS_STANZA: &str = "\
+## MCP Tools (free, instant)
+
+You have MCP server tools. Use them for file reading, searching, and navigation \
+instead of shelling out. They are faster and do not consume subprocess budget.
+";
+
 /// Render the tool allowlist guidance block from a comma-separated list.
 ///
 /// The MCP tools stanza is included only when `has_mcp_tools` is `true` so
@@ -857,99 +908,68 @@ pub fn tool_allowlist_instructions(tools_csv: &str, has_mcp_tools: bool) -> Stri
     }
 }
 
-/// Resolve role identity text from template modules plus typed fallbacks.
-#[must_use]
-pub fn role_identity_for(role: AgentRole) -> String {
-    match role {
-        AgentRole::Strategist => StrategistTemplate.role_identity().to_string(),
-        AgentRole::Implementer => ImplementerTemplate.role_identity().to_string(),
-        AgentRole::Architect => ReviewerTemplate::new(Reviewer::Architect)
-            .role_identity()
-            .to_string(),
-        AgentRole::Auditor => ReviewerTemplate::new(Reviewer::Auditor)
-            .role_identity()
-            .to_string(),
-        AgentRole::QuickReviewer => QuickReviewerTemplate.role_identity().to_string(),
-        AgentRole::Scribe => {
-            ScribeTemplate::role_identity_for_variant(ScribeVariant::Initial).to_string()
-        }
-        AgentRole::Critic => {
-            ScribeTemplate::role_identity_for_variant(ScribeVariant::Critic).to_string()
-        }
-        AgentRole::AutoFixer => QuickFixTemplate.role_identity().to_string(),
-        AgentRole::IntegrationTester => IntegrationTemplate.role_identity().to_string(),
-        AgentRole::Refactorer => RefactorerTemplate.role_identity().to_string(),
-        AgentRole::Researcher => ResearcherTemplate.role_identity().to_string(),
-        AgentRole::Conductor => ConductorTemplate.role_identity().to_string(),
-        other => format!(
-            "You are an AI agent in the {} role. Complete your assigned task.",
-            other.label()
-        ),
-    }
-}
-
 /// Resolve prompt source metadata for a built-in role.
 #[must_use]
 pub fn role_prompt_source_for(role: AgentRole) -> RolePromptSource {
     match role {
         AgentRole::Strategist => RolePromptSource {
             source_id: "roko.builtin.role.strategist",
-            location: "crates/roko-compose/src/templates/strategist.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Implementer => RolePromptSource {
             source_id: "roko.builtin.role.implementer",
-            location: "crates/roko-compose/src/templates/implementer.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Architect => RolePromptSource {
             source_id: "roko.builtin.role.architect",
-            location: "crates/roko-compose/src/templates/reviewer.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Auditor => RolePromptSource {
             source_id: "roko.builtin.role.auditor",
-            location: "crates/roko-compose/src/templates/reviewer.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::QuickReviewer => RolePromptSource {
             source_id: "roko.builtin.role.quick-reviewer",
-            location: "crates/roko-compose/src/templates/quick.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Scribe => RolePromptSource {
             source_id: "roko.builtin.role.scribe",
-            location: "crates/roko-compose/src/templates/scribe.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Critic => RolePromptSource {
             source_id: "roko.builtin.role.critic",
-            location: "crates/roko-compose/src/templates/scribe.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::AutoFixer => RolePromptSource {
             source_id: "roko.builtin.role.auto-fixer",
-            location: "crates/roko-compose/src/templates/quick.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::IntegrationTester => RolePromptSource {
             source_id: "roko.builtin.role.integration-tester",
-            location: "crates/roko-compose/src/templates/integration.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Refactorer => RolePromptSource {
             source_id: "roko.builtin.role.refactorer",
-            location: "crates/roko-compose/src/templates/refactorer.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Researcher => RolePromptSource {
             source_id: "roko.builtin.role.researcher",
-            location: "crates/roko-compose/src/templates/researcher.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Conductor => RolePromptSource {
             source_id: "roko.builtin.role.conductor",
-            location: "crates/roko-compose/src/templates/conductor.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         other => RolePromptSource {
@@ -1025,6 +1045,59 @@ mod tests {
     use roko_learn::playbook::Playbook;
     use roko_learn::skill_library::Skill;
     use std::collections::HashSet;
+
+    fn surface_prompt(surface: PromptSurface, role: AgentRole, tools: &str) -> String {
+        RoleSystemPromptSpec::new(role, TaskContext::new(""), tools)
+            .with_surface(surface)
+            .build()
+    }
+
+    #[test]
+    fn each_surface_opens_with_its_identity() {
+        use crate::role_identity::{CHAT, EDITOR_CODE, EDITOR_PLAN, EDITOR_RESEARCH, IMPLEMENTER};
+        let first_line = |text: &str| text.lines().next().unwrap_or_default().to_owned();
+        let cases = [
+            (PromptSurface::PlanTask, AgentRole::Implementer, IMPLEMENTER),
+            (PromptSurface::Editor, AgentRole::Strategist, EDITOR_PLAN),
+            (
+                PromptSurface::Editor,
+                AgentRole::Researcher,
+                EDITOR_RESEARCH,
+            ),
+            (PromptSurface::Editor, AgentRole::Implementer, EDITOR_CODE),
+            (PromptSurface::Editor, AgentRole::Refactorer, EDITOR_CODE),
+            (PromptSurface::Chat, AgentRole::Implementer, CHAT),
+        ];
+        for (surface, role, identity) in cases {
+            let prompt = surface_prompt(surface, role, "read_file");
+            assert!(
+                prompt.starts_with(&first_line(identity)),
+                "{surface:?}/{role:?} opens with:\n{prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_interactive_surface_with_no_allowlist_names_no_tools() {
+        let editor = surface_prompt(PromptSurface::Editor, AgentRole::Implementer, "");
+        assert!(!editor.contains("tool allowlist"), "{editor}");
+        let editor = surface_prompt(PromptSurface::Editor, AgentRole::Implementer, "read_file");
+        assert!(
+            editor.contains("Runtime tool allowlist: read_file"),
+            "{editor}"
+        );
+        let task = surface_prompt(PromptSurface::PlanTask, AgentRole::Implementer, "");
+        assert!(
+            task.contains("No runtime tool allowlist was supplied"),
+            "{task}"
+        );
+    }
+
+    #[test]
+    fn mcp_tools_stanza_mentions_mcp() {
+        assert!(MCP_TOOLS_STANZA.contains("MCP"));
+        assert!(MCP_TOOLS_STANZA.contains("free"));
+    }
 
     #[test]
     fn role_identities_are_non_empty_and_distinct_for_core_roles() {

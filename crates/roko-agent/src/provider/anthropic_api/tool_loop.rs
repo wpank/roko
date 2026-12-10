@@ -18,7 +18,7 @@ use crate::provider::openai_compat::tool_registry_for_options;
 use crate::provider::{
     AgentCreationError, AgentOptions, ProviderError, ProviderSemaphores,
     build_provider_tool_dispatcher, error_classify, map_provider_error,
-    tool_loop_max_iterations_for_options, with_tool_observability,
+    tool_loop_max_iterations_for_options, with_tool_call_settings,
 };
 use crate::rate_limit::ProviderRateLimiter;
 use crate::tool_loop::{
@@ -93,7 +93,7 @@ pub(super) fn create_tool_loop_agent(
     if let Some(ref token) = options.cancel_token {
         agent = agent.with_cancel_token(Arc::clone(token));
     }
-    agent = with_tool_observability(agent, options);
+    agent = with_tool_call_settings(agent, options);
     if let Some(max_turns) = options.max_turns {
         agent = agent.with_turn_cap(max_turns);
     }

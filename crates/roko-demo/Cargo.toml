@@ -1,6 +1,8 @@
 [package]
 name = "roko-demo"
 version = "0.1.0"
+# The chain workspace (chain/Cargo.toml), not the default one: see its header.
+workspace = "../../chain"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

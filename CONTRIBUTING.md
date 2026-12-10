@@ -51,13 +51,27 @@ You don't need a model provider or an API key to build roko or to run its tests.
 
 ```bash
 cargo build                            # the default members: roko-cli (the `roko` binary) and the MCP servers
-cargo build --workspace                # every member, including the chain apps that compile alloy and revm
+cargo build --workspace                # every member of the default workspace
 cargo run -p roko-cli -- --help        # run the CLI from source
 cargo install --path crates/roko-cli   # put a release build at ~/.cargo/bin/roko
 ```
 
 `default-members` in `Cargo.toml` lists what a bare `cargo build` builds. The debug binary is
 `target/debug/roko`, and `roko --version` names the commit it was built from.
+
+**The chain workspace.** The chain-only binaries, `roko-demo` (`crates/roko-demo`), `mirage-rs` (`apps/mirage-rs`)
+and `roko-chain-watcher` (`apps/roko-chain-watcher`), compile alloy's "full" feature set and revm, so they are not
+members of the default workspace: they form their own, `chain/Cargo.toml`, and no `--workspace` command builds
+them. Build or test them with `--manifest-path`; `--target-dir target` reuses the default workspace's build of their
+shared dependencies:
+
+```bash
+cargo test --manifest-path chain/Cargo.toml --target-dir target --workspace --all-features
+cargo build --manifest-path chain/Cargo.toml --target-dir target --release -p mirage-rs --features binary,roko
+```
+
+CI's "Lean CLI + Alloy opt-in" job runs that test command, and the Docker images build `mirage-rs` and
+`roko-demo` the same way.
 
 **Parked features.** Code the plan path never uses sits behind cargo features that are off by default
 (decision 9201): `chain`, `alloy-backend`, `groups`, `relay`, `cognitive-clock`, `cross-cut-functors`, `spc`,
@@ -151,7 +165,8 @@ Each part has a reason:
 | Path | What it holds |
 |---|---|
 | `crates/` | The Rust crates: the kernel (`roko-core`), the Graph engine (`roko-graph`), the CLI (`roko-cli`, which builds the `roko` binary), the HTTP control plane (`roko-serve`) and the rest. CLAUDE.md's component table says what each subsystem is and where it lives. |
-| `apps/` | `apps/portal` (the Next.js web portal `roko serve` embeds), and the Rust apps `agent-relay`, `mirage-rs` and `roko-chain-watcher` |
+| `apps/` | `apps/portal` (the Next.js web portal `roko serve` embeds), and the Rust apps `agent-relay`, `mirage-rs` and `roko-chain-watcher` (the last two belong to the chain workspace) |
+| `chain/` | The chain workspace's manifest and lockfile (see [Building](#building)) |
 | `tests/` | The `roko-tests` crate: end-to-end tests across the workspace |
 | `demo/` | `demo/demo-app` (the dashboard `roko serve` embeds at `/demo`), `demo/speed-test` (a workspace member), and what demo plans write |
 | `plans/` | Plans, each a `tasks.toml` and a `plan.md`: roko's own work, `plans/demos/` (examples) and `plans/archive/` (finished plans, which broad runs don't load) |
@@ -464,15 +479,15 @@ The workflows live in [`.github/workflows/`](.github/workflows/). CI runs on Lin
 |---|---|---|---|---|
 | CI (`ci.yml`) | Test + Clippy | every pull request, every push to `main` | 120 min | `cargo clippy --workspace --no-deps -- -D warnings`, then `cargo test --workspace --no-fail-fast`, so one run shows every failing test binary (bug-eeadbb). The limit is large because a cancelled job saves no cache, which would leave every later run cold (bug-623001). |
 | | Golden-path canaries (C1-C8) | same | 45 min | The canary test targets in `crates/roko-cli/tests/` (C3 and C4 share one), then `golden_path_acceptance`: a whole plan on the scripted provider. `golden_path_suite.rs` keeps this job's list in step with the canaries. |
-| | Formatting | same | 10 min | `cargo +nightly fmt --all --check` |
+| | Formatting | same | 10 min | `cargo +nightly fmt --all --check`, for the default workspace and with `--manifest-path chain/Cargo.toml` for the chain workspace |
 | | Layer Check | same | 10 min | The crate layers and code patterns in [Crate layers](#crate-layers), with `cargo run -p roko-layer-check`, which builds only the checker |
-| | Lean CLI + Alloy opt-in | same | 30 min | The default `roko-cli` pulls in no alloy provider crates and no roko-chain; `--features alloy-backend,acp` builds; roko-serve builds without chain; every parked feature still compiles. |
+| | Lean CLI + Alloy opt-in | same | 45 min | The default `roko-cli` pulls in no alloy provider crates and no roko-chain; `--features alloy-backend,acp` builds; roko-serve builds without chain; every parked feature still compiles; the chain workspace (`chain/Cargo.toml`) builds with all features on and its tests pass. |
 | | Portal (types, tests, export) | same | 15 min | `npm ci`, the type check, the tests, no unreachable source files (`scripts/orphans.mjs`), and a static export that is the portal |
 | | Portal browser check (fake agent) | same | 45 min | The portal's two-action flow in a real browser against `roko serve` and the fake agent (`plans/portal-programme/09-acceptance/portal-check.sh`). It runs on ubuntu-24.04 because the demo app's Playwright has no Chromium for newer Ubuntu (bug-044a2d), and a failure fails the run (gap-9ef2f1). |
 | | HTTP route inventory | same | 5 min | The route scanner's own tests, then a check that roko-serve's routes match `tools/http_route_inventory.snapshot.json` |
 | | Repository checks | same | 10 min | Every `tools/test_*.py` suite (`python -m unittest discover -s tools -p 'test_*.py'`): the work tool, paperlint and the route scanner. Then no agent-run debris is tracked: no empty file at the repository root, no root `src/`, and no file named `cargo`. |
 | MSRV (`msrv.yml`) | Minimum Supported Rust Version | same | 30 min | `cargo +1.91 check --workspace` |
-| cargo-deny (`deny.yml`) | Supply-chain audit | same | 15 min | `cargo deny check` against `deny.toml`: advisories (each ignored one has a written reason), licences, bans and sources. It can fail when RustSec publishes a new advisory, whatever your change. |
+| cargo-deny (`deny.yml`) | Supply-chain audit | same | 15 min | `cargo deny check` against `deny.toml`, for the default workspace and for the chain workspace: advisories (each ignored one has a written reason), licences, bans and sources. It can fail when RustSec publishes a new advisory, whatever your change. |
 | coverage (`coverage.yml`) | coverage | pushes to `main`, manual runs | 60 min | For information only: `cargo llvm-cov` on the pinned toolchain, uploaded as the `coverage-html` and `coverage-summary` artifacts |
 | Docs Lint (`docs-lint.yml`) | Reject stale operator documentation | changes to `README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `docs/README.md`, `docs/ARCHITECTURE.md`, `docs/v2`, `docs/v3`, `docs/archive/v1`, `docker/README.md` or `tools/docs_integrity/` | 10 min | Local links and anchors in those Markdown files except the archive (`check_markdown_links.py`'s default inputs); a list of stale phrases over the same files; the citation errata in `docs/v3` and `docs/archive/v1` |
 | Plan Validate (`plan-validate.yml`) | Validate plan files | changes to any `tasks.toml`, `plans/INDEX.md` or the plan-validation sources | 30 min | `roko plan validate` on every tracked plan outside `fixtures/` and `plans/archive/`, then `roko plan index --check` |

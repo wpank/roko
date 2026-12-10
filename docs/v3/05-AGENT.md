@@ -549,9 +549,9 @@ pub struct ChatRequest {
 ## 5. Agent Roles and Role-to-Template Mapping
 
 28 `AgentRole` variants are defined at `crates/roko-core/src/agent.rs`. Each
-role maps to a compose template (in `crates/roko-compose/src/templates/`) that
-provides role-specific system prompt content through the 9-layer
-`SystemPromptBuilder`.
+built-in role has an identity text (in `crates/roko-compose/src/role_identity.rs`)
+that opens its system prompt; `RoleSystemPromptSpec` builds the rest of the prompt
+through the 9-layer `SystemPromptBuilder`.
 
 ### Role catalog
 

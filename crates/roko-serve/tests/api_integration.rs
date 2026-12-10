@@ -454,19 +454,6 @@ async fn jobs_events_are_visible_over_websocket() {
 }
 
 // ---------------------------------------------------------------------------
-// Managed agents
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn list_managed_agents_empty() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/managed-agents").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, serde_json::json!([]));
-}
-
-// ---------------------------------------------------------------------------
 // Signals
 // ---------------------------------------------------------------------------
 
@@ -487,19 +474,6 @@ async fn signals_returns_empty_array() {
 async fn episodes_returns_empty_array() {
     let (_dir, app) = test_app();
     let (status, body) = get_json(&app, "/api/episodes").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.is_array());
-}
-
-// ---------------------------------------------------------------------------
-// Metrics
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn metrics_returns_json() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/metrics").await;
 
     assert_eq!(status, StatusCode::OK);
     assert!(body.is_array());
@@ -1445,22 +1419,6 @@ async fn neuro_stats_route_is_registered() {
     assert!(
         status.is_success() || status == StatusCode::NOT_FOUND,
         "neuro stats should respond, got {status}"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Dream
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn dream_status_route_is_registered() {
-    let (_dir, _, app) = test_app_state();
-    let (status, _body) = get_json(&app, "/api/dream/status").await;
-
-    // May return 404 when no dream scheduler is running.
-    assert!(
-        status.is_success() || status == StatusCode::NOT_FOUND,
-        "dream status should respond, got {status}"
     );
 }
 

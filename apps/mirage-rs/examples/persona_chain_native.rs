@@ -1,8 +1,8 @@
 //! §37.17 — chain-native persona demo.
 //!
 //! Builds an `HdcSubstrate` for a synthetic "chain-native" agent persona, puts
-//! three insights about Uniswap behaviour into it via `Substrate::put`, then
-//! runs a semantic `Substrate::query` and prints the top-3 hits by HDC
+//! three insights about Uniswap behaviour into it via `Store::put`, then
+//! runs a semantic `Store::query` and prints the top-3 hits by HDC
 //! similarity.
 //!
 //! Run with:
@@ -15,7 +15,7 @@
 //! of the input tokens.
 
 use mirage_rs::roko_bridge::HdcSubstrate;
-use roko_core::{Body, Context, Kind, Provenance, Query, Score, Signal, traits::Substrate};
+use roko_core::{Body, Context, Kind, Provenance, Query, Score, Signal, traits::Store};
 
 const PERSONA: &str = "chain-native/uniswap-analyst";
 

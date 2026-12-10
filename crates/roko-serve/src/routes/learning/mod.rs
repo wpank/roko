@@ -26,7 +26,6 @@ use roko_learn::reflex_store::{MAX_RULES, ReflexRule, ReflexStore};
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/c-factor/trend", get(router_state::cfactor_trend))
         .route("/learn/model-scorecard", get(model_scorecard))
         .route("/learn/rungs", get(learn_rungs))
         .route("/learning/model-scorecard", get(model_scorecard))
@@ -50,8 +49,6 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/learning/experiments", get(experiments::experiments))
         .route("/learn/adaptive-thresholds", get(adaptive_thresholds))
         .route("/learning/adaptive-thresholds", get(adaptive_thresholds))
-        .route("/learning/gate-thresholds", get(gate_thresholds))
-        .route("/learn/gate-thresholds", get(gate_thresholds))
         .route("/learn/router", get(learn_router_snapshot))
         .route("/executor/state", get(executor_state))
         // T0 reflex store — mirrors `roko learn reflexes`
@@ -132,20 +129,6 @@ async fn runtime_feedback(
 ) -> Result<Json<Value>, ApiError> {
     let projections = RuntimeProjectionSet::load(&state).await?;
     Ok(Json(projections.project("runtime_feedback", &query)?))
-}
-
-/// `GET /api/learning/gate-thresholds` — read `.roko/learn/gate-thresholds.json`.
-async fn gate_thresholds(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
-    let projections = RuntimeProjectionSet::load(&state).await?;
-    let learning = projections.project("learning_policy_state", &ProjectionQuery::default())?;
-    let node = learning
-        .get("gate_thresholds")
-        .cloned()
-        .unwrap_or(Value::Null);
-    Ok(Json(source_projection_payload(
-        node,
-        projections.evidence(),
-    )))
 }
 
 /// `GET /api/learn/adaptive-thresholds` — summarize `.roko/learn/gate-thresholds.json`.
@@ -908,7 +891,6 @@ mod tests {
     use crate::runtime::NoOpRuntime;
     use crate::state::AppState;
     use roko_core::config::ServeAuthConfig;
-    use roko_learn::aggregate::CFactorBucket;
 
     fn snapshot() -> router_state::CascadeSnapshotData {
         let mut confidence_stats = HashMap::new();
@@ -1097,8 +1079,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn learn_alias_routes_expose_cascade_router_cost_tiers_and_gate_thresholds()
-    -> Result<(), Box<dyn Error>> {
+    async fn learn_alias_routes_expose_cascade_router_and_cost_tiers() -> Result<(), Box<dyn Error>>
+    {
         let (dir, state) = test_state()?;
         let learn_dir = dir.path().join(".roko").join("learn");
         tokio::fs::create_dir_all(&learn_dir)
@@ -1120,14 +1102,6 @@ mod tests {
         )
         .await
         .map_err(|err| anyhow!("failed to write cascade snapshot fixture: {err}"))?;
-
-        let gate_thresholds_path = learn_dir.join("gate-thresholds.json");
-        tokio::fs::write(
-            &gate_thresholds_path,
-            serde_json::json!({"hello": "world"}).to_string(),
-        )
-        .await
-        .map_err(|err| anyhow!("failed to write gate thresholds fixture: {err}"))?;
 
         let mut config = state.load_roko_config().as_ref().clone();
         config.models.insert(
@@ -1194,7 +1168,6 @@ mod tests {
         assert_eq!(haiku["available"], false);
 
         let cost_tiers_response = app
-            .clone()
             .oneshot(
                 Request::builder()
                     .method("GET")
@@ -1215,25 +1188,6 @@ mod tests {
         assert_eq!(cost_tiers_payload["T1"], 50);
         assert_eq!(cost_tiers_payload["T2"], 4);
 
-        let thresholds_response = app
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/api/learn/gate-thresholds")
-                    .body(Body::empty())
-                    .map_err(|err| {
-                        anyhow!("failed to build gate-thresholds alias request: {err}")
-                    })?,
-            )
-            .await
-            .map_err(|err| anyhow!("gate-thresholds alias request failed: {err}"))?;
-        assert_eq!(thresholds_response.status(), axum::http::StatusCode::OK);
-        let thresholds_body = axum::body::to_bytes(thresholds_response.into_body(), usize::MAX)
-            .await
-            .map_err(|err| anyhow!("failed to read gate-thresholds alias response body: {err}"))?;
-        let thresholds_payload: serde_json::Value = serde_json::from_slice(&thresholds_body)
-            .map_err(|err| anyhow!("failed to parse gate-thresholds alias response body: {err}"))?;
-        assert_eq!(thresholds_payload["hello"], "world");
         Ok(())
     }
 
@@ -1302,134 +1256,6 @@ mod tests {
         assert_eq!(response.cost_trend.len(), 2);
         assert!((response.cost_trend[0].cumulative_cost_usd - 3.0).abs() < 1e-9);
         assert!((response.cost_trend[1].cumulative_cost_usd - 6.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn cfactor_trend_window_defaults_to_24h_and_supports_7d() {
-        use chrono::Duration;
-        assert_eq!(
-            router_state::parse_cfactor_trend_window(None),
-            (Duration::hours(1), 24)
-        );
-        assert_eq!(
-            router_state::parse_cfactor_trend_window(Some("24h")),
-            (Duration::hours(1), 24)
-        );
-        assert_eq!(
-            router_state::parse_cfactor_trend_window(Some("7d")),
-            (Duration::hours(1), 168)
-        );
-        assert_eq!(
-            router_state::parse_cfactor_trend_window(Some("unexpected")),
-            (Duration::hours(1), 24)
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn cfactor_trend_returns_empty_array_when_missing() -> Result<(), Box<dyn Error>> {
-        let (_dir, state) = test_state()?;
-
-        let response = build_router(
-            Arc::clone(&state),
-            &[],
-            ServeAuthConfig {
-                enabled: false,
-                ..ServeAuthConfig::default()
-            },
-        )
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/api/c-factor/trend")
-                .body(Body::empty())
-                .map_err(|err| anyhow!("failed to build c-factor trend request: {err}"))?,
-        )
-        .await
-        .map_err(|err| anyhow!("c-factor trend request failed: {err}"))?;
-
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .map_err(|err| anyhow!("failed to read c-factor trend response body: {err}"))?;
-        let payload: serde_json::Value = serde_json::from_slice(&body)
-            .map_err(|err| anyhow!("failed to parse c-factor trend response body: {err}"))?;
-        assert_eq!(
-            payload["trend"]
-                .as_array()
-                .expect("invariant: c-factor trend response should contain a trend array")
-                .len(),
-            0
-        );
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn cfactor_trend_returns_hourly_buckets_for_default_window() -> Result<(), Box<dyn Error>>
-    {
-        let (dir, state) = test_state()?;
-        let learn_dir = dir.path().join(".roko").join("learn");
-        tokio::fs::create_dir_all(&learn_dir)
-            .await
-            .map_err(|err| anyhow!("failed to create learn dir for c-factor trend test: {err}"))?;
-        let now = chrono::Utc::now();
-        let now_ms = now.timestamp_millis();
-        let hour_ms: i64 = 3_600_000;
-        let hour_start_ms = (now_ms / hour_ms) * hour_ms;
-        let t1 = chrono::DateTime::from_timestamp_millis(hour_start_ms + 10 * 60_000)
-            .unwrap()
-            .to_rfc3339();
-        let t2 = chrono::DateTime::from_timestamp_millis(hour_start_ms + 40 * 60_000)
-            .unwrap()
-            .to_rfc3339();
-        tokio::fs::write(
-            learn_dir.join("c-factor.jsonl"),
-            [
-                serde_json::json!({
-                    "computed_at": t1,
-                    "overall": 0.35
-                })
-                .to_string(),
-                serde_json::json!({
-                    "computed_at": t2,
-                    "overall": 0.65
-                })
-                .to_string(),
-            ]
-            .join("\n")
-                + "\n",
-        )
-        .await
-        .map_err(|err| anyhow!("failed to write c-factor trend fixture: {err}"))?;
-
-        let response = build_router(
-            Arc::clone(&state),
-            &[],
-            ServeAuthConfig {
-                enabled: false,
-                ..ServeAuthConfig::default()
-            },
-        )
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/api/c-factor/trend")
-                .body(Body::empty())
-                .map_err(|err| anyhow!("failed to build c-factor trend request: {err}"))?,
-        )
-        .await
-        .map_err(|err| anyhow!("c-factor trend request failed: {err}"))?;
-
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .map_err(|err| anyhow!("failed to read c-factor trend response body: {err}"))?;
-        let payload: serde_json::Value = serde_json::from_slice(&body)
-            .map_err(|err| anyhow!("failed to parse c-factor trend response body: {err}"))?;
-        let trend: Vec<CFactorBucket> = serde_json::from_value(payload["trend"].clone())
-            .map_err(|err| anyhow!("failed to parse c-factor trend response trend field: {err}"))?;
-        assert_eq!(trend.len(), 24);
-        assert!(trend.iter().any(|bucket| bucket.samples == 2));
-        Ok(())
     }
 
     #[test]

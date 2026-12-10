@@ -1,8 +1,13 @@
 # Role Templates: Per-Role Prompt Specialization
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
-> Source: `crates/roko-compose/src/templates/`
+> Source: `crates/roko-compose/src/role_identity.rs` (identities), `crates/roko-compose/src/budget.rs` (budgets)
 > v1 source: `docs/archive/v1/03-composition/03-role-templates.md`
+>
+> **Code status:** the per-role templates this file describes (typed `*Input` structs and `sections()` bodies) were
+> never rendered by a run and were deleted (find-d23ce7). What survives is each role's identity text, now in
+> `role_identity.rs`, and the per-role budgets, now in `budget.rs`; a role's system prompt is built by
+> `RoleSystemPromptSpec` (`crates/roko-compose/src/role_prompts.rs`) over `SystemPromptBuilder`.
 
 ---
 

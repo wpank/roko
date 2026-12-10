@@ -508,7 +508,7 @@ unknown safety contracts fail closed, so an unsupported tool use is denied.
 | `roko-dreams` | Offline consolidation of episodes into knowledge and playbooks |
 | `roko-daimon` | Affect engine and dispatch modulation |
 | `roko-conductor` | Watchers, circuit breaker, diagnosis |
-| `roko-execution` | Shared runtime services builder for the CLI, serve and ACP |
+| `roko-execution` | Workspace diagnostics (`roko doctor`, plan preflight) and the authored-graph controller (`roko graph run`) |
 | `roko-runtime` | Process supervisor, event bus, cancellation |
 | `roko-serve` | HTTP control plane: REST, SSE and WebSocket on port 6677 |
 | `roko-agent-server` | Per-agent HTTP sidecar |

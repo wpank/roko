@@ -16,7 +16,8 @@
 //!   window and the detectors leave them out (8107), and the evaluation
 //!   keeps them.
 //!
-//! `HoldoutExperiment` (`DefaultHasher`, logging only) is not used.
+//! It is not the retired `HoldoutExperiment` (a `DefaultHasher` split that
+//! only logged), which is deleted.
 
 use roko_core::config::harness_params::HarnessParams;
 use roko_core::config::homeostasis::{HomeostasisConfig, HomeostasisMode};

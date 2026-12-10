@@ -5,8 +5,7 @@
 //! from the state hub and runtime state.
 //!
 //! Prometheus expects this endpoint at the root `/metrics` path without an `/api`
-//! prefix. The existing `/api/metrics/prometheus` route (in `routes/status/metrics`)
-//! is preserved for backward compatibility.
+//! prefix.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -210,40 +209,6 @@ mod tests {
         assert!(
             text.contains("roko_plans_active"),
             "missing roko_plans_active"
-        );
-    }
-
-    #[tokio::test]
-    async fn existing_api_metrics_prometheus_still_works() {
-        let config = RokoConfig {
-            serve: roko_core::config::ServeConfig {
-                auth: ServeAuthConfig {
-                    enabled: false,
-                    ..ServeAuthConfig::default()
-                },
-                ..Default::default()
-            },
-            ..RokoConfig::default()
-        };
-        let (_dir, _state, app) = build_test_state_and_router(config);
-
-        let req = Request::builder()
-            .uri("/api/metrics/prometheus")
-            .body(Body::empty())
-            .expect("build request");
-        let resp = app.oneshot(req).await.expect("oneshot");
-
-        assert_eq!(resp.status(), StatusCode::OK);
-        let body = resp
-            .into_body()
-            .collect()
-            .await
-            .expect("collect body")
-            .to_bytes();
-        let text = String::from_utf8_lossy(&body);
-        assert!(
-            text.contains("roko_uptime_seconds"),
-            "existing /api/metrics/prometheus should still work"
         );
     }
 

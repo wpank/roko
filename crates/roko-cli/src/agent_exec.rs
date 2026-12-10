@@ -481,10 +481,14 @@ async fn run_agent_capture_impl(
     })
 }
 
-/// Persist a lightweight learning episode for a direct agent-exec CLI path.
+/// Persist a lightweight learning episode for a direct CLI call: agent exec,
+/// plan writing and `roko research` record their calls here.
 ///
-/// The episode starts at `started_at`, the clock read as the agent's work
-/// began, and lasts `wall_time_ms` (bug-41e2de).
+/// The episode starts at `started_at`, the clock read as the call's work
+/// began, and lasts `wall_time_ms` (bug-41e2de). `model` is the configured
+/// model key or slug the call ran on; a call that ran no model, such as a
+/// search API request, passes `None`, and then no model or provider is
+/// credited with it.
 pub async fn persist_capture_episode(
     workdir: &Path,
     agent_command: &str,
@@ -579,8 +583,11 @@ pub async fn persist_capture_episode_distilled_by(
         .record_completed_run(completed)
         .await
         .map_err(|e| anyhow::anyhow!("record learning feedback: {e}"))?;
-    // A failed run's output says why it failed (bug-9ca6d7).
-    record_persisted_provider_outcome(workdir, &provider, (!success).then_some(output))?;
+    // Provider health counts model calls; a capture that ran no model made
+    // none. A failed run's output says why it failed (bug-9ca6d7).
+    if capture_model.is_some() {
+        record_persisted_provider_outcome(workdir, &provider, (!success).then_some(output))?;
+    }
     Ok(())
 }
 
@@ -816,6 +823,22 @@ mod tests {
             episode.extra.get("plan_id"),
             Some(&serde_json::json!("demo"))
         );
+        assert_eq!(
+            episode.extra.get("provider"),
+            Some(&serde_json::json!("anthropic"))
+        );
+        assert_eq!(
+            episode.extra.get("role"),
+            Some(&serde_json::json!("Strategist"))
+        );
+        assert_eq!(
+            episode.extra.get("complexity_band"),
+            Some(&serde_json::json!("standard"))
+        );
+        assert_eq!(
+            episode.extra.get("session_id"),
+            Some(&serde_json::json!("sess-1"))
+        );
         assert!(
             !tmp.path()
                 .join(".roko")
@@ -909,6 +932,45 @@ tool_format = "openai_json"
                 .pointer("/providers/zai/total_requests")
                 .and_then(serde_json::Value::as_u64),
             Some(1)
+        );
+    }
+
+    /// LEARN-04: a capture that names no model, such as `roko research
+    /// search`'s search API request, made no model call: its episode names no
+    /// model, and neither the workspace's default model nor that model's
+    /// provider is credited with it.
+    #[tokio::test]
+    async fn capture_without_a_model_credits_no_model() {
+        let tmp = TempDir::new().expect("tempdir");
+        std::fs::write(tmp.path().join("roko.toml"), GLM_MINI_CONFIG).expect("write roko.toml");
+
+        persist_capture_episode(
+            tmp.path(),
+            "perplexity",
+            None,
+            "research-search",
+            "research:search:rust-editions",
+            "rust editions",
+            "0 results",
+            false,
+            Utc::now(),
+            42,
+            None,
+        )
+        .await
+        .expect("persist capture episode");
+
+        let episodes_path = tmp.path().join(".roko").join("episodes.jsonl");
+        let episodes = EpisodeLogger::read_all_lossy(&episodes_path).await.unwrap();
+        assert_eq!(episodes.len(), 1);
+        assert_eq!(episodes[0].model, "", "no model ran");
+        assert_eq!(
+            episodes[0].extra.get("provider"),
+            Some(&serde_json::json!("perplexity"))
+        );
+        assert!(
+            !tmp.path().join(".roko/learn/provider-health.json").exists(),
+            "no model call, so no provider outcome"
         );
     }
 

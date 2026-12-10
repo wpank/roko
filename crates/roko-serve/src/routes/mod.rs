@@ -26,7 +26,6 @@ mod connectors;
 mod defi;
 mod deployments;
 mod diagnosis;
-mod dream;
 mod effects;
 mod event_ingest;
 mod extensions;
@@ -370,7 +369,6 @@ pub fn build_router(
         .merge(diagnosis::routes())
         .merge(integrations::routes())
         .merge(neuro::routes())
-        .merge(dream::routes())
         .merge(event_ingest::routes())
         .merge(extensions::routes())
         .merge(
@@ -876,22 +874,24 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
     }
 
-    /// 9329: showcase mode serves no portal path and no legacy lab deep link, while the demo app
-    /// is still served; default mode is unchanged.
+    /// 9329: showcase mode serves no portal path, while the demo app is still served; default
+    /// mode is unchanged.
     #[tokio::test]
     async fn showcase_mode_serves_no_portal_assets() {
         let mut config = RokoConfig::default();
         config.showcase.enabled = true;
         let (_dir, router) = build_test_router(config);
-        for uri in ["/index.html", "/dashboard", "/demo/lab", "/demo/lab/bench"] {
+        for uri in ["/index.html", "/dashboard"] {
             let (status, body) = get_json(&router, uri).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
         }
-        let (status, _) = get_text(&router, "/demo/").await;
-        assert_eq!(status, StatusCode::OK);
+        for uri in ["/demo/", "/demo/p1/head-to-head"] {
+            let (status, _) = get_text(&router, uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+        }
 
         let (_dir, router) = build_test_router(RokoConfig::default());
-        for uri in ["/dashboard", "/demo/lab/bench"] {
+        for uri in ["/dashboard", "/demo/p1/head-to-head"] {
             let (status, _) = get_text(&router, uri).await;
             assert_eq!(status, StatusCode::OK, "{uri}");
         }
@@ -2801,7 +2801,6 @@ mod tests {
             ("/api/jobs/123/cancel", "write"),
             ("/api/run", "write"),
             ("/api/runs/123/share", "admin"),
-            ("/api/dream/run", "write"),
             ("/api/deployments", "write"),
             ("/api/deployments/123/task", "write"),
             ("/api/deployments/123/callback", "write"),

@@ -5461,14 +5461,12 @@ covers = ["AC1"]
 
     #[test]
     fn canonical_surface_used_in_assemble() {
-        // Verify that `assemble` uses the canonical `build_role_system_prompt` path
-        // by checking that the system_prompt contains role identity text from the
-        // canonical implementer template (not the old inline "# Role" header).
+        // `assemble` builds the system prompt through `RoleSystemPromptSpec`, so
+        // it opens with the implementer's identity from roko-compose's
+        // role_identity.rs (not an inline "# Role" header).
         let assembler = PromptAssembler::minimal();
         let pctx = PromptContext::from_task(&task(), &ctx());
         let p = assembler.assemble(&task(), &pctx).unwrap();
-        // The canonical implementer template starts with "You are the Implementer"
-        // or similar identity text.
         assert!(
             p.system_prompt.contains("Implementer") || p.system_prompt.contains("implementer"),
             "system_prompt should contain canonical role identity from RoleSystemPromptSpec"

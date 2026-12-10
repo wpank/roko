@@ -4,9 +4,9 @@
 //! workers — model selection, tool restrictions, system prompts, and MCP
 //! server requirements. Stored as TOML files under `.roko/templates/`.
 //!
-//! **Not to be confused with** role prompt templates in
-//! `roko-compose/src/templates/`, which are internal 9-layer system prompt
-//! assembly fragments used by the [`SystemPromptBuilder`].
+//! **Not to be confused with** the role system prompts roko-compose builds
+//! for plan tasks (`RoleSystemPromptSpec` over the [`SystemPromptBuilder`],
+//! with the role identities in `roko-compose/src/role_identity.rs`).
 //!
 //! The [`TemplateRegistry`] scans the directory on startup and supports
 //! CRUD operations plus simple `{{key}}` interpolation.

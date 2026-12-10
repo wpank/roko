@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Shared diagnostic, preflight and execution services for the roko workspace."
+description = "Workspace diagnostics and the authored-graph controller shared by roko's execution surfaces."
 
 [package.metadata.roko]
 layer = 3
@@ -15,25 +15,14 @@ workspace = true
 
 [dependencies]
 roko-core = { path = "../roko-core" }
-roko-agent = { path = "../roko-agent" }
-roko-learn = { path = "../roko-learn" }
-roko-compose = { path = "../roko-compose" }
 roko-graph = { path = "../roko-graph" }
-roko-runtime = { path = "../roko-runtime" }
-roko-neuro = { path = "../roko-neuro" }
-roko-fs = { path = "../roko-fs" }
 
-indexmap = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 toml = { workspace = true }
-tokio = { workspace = true }
-tracing = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
-tokio-util = { workspace = true }
 
 [dev-dependencies]
-insta = { version = "1", features = ["json"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

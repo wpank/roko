@@ -1012,7 +1012,7 @@ Two guides have no chapter here yet and stay in the superseded `docs/v2`:
 | Agent dispatcher | `crates/roko-agent/src/dispatcher/mod.rs` |
 | Safety layer | `crates/roko-agent/src/safety/` |
 | 9-layer prompt builder | `crates/roko-compose/src/system_prompt_builder.rs` |
-| Role templates | `crates/roko-compose/src/templates/` |
+| Role identities | `crates/roko-compose/src/role_identity.rs` |
 | Graph engine | `crates/roko-graph/src/` |
 | Gate pipeline | `crates/roko-gate/src/` |
 | Cascade model router | `crates/roko-learn/src/` |

@@ -156,7 +156,6 @@ read_files = [
     { path = "crates/roko-cli/src/doctor.rs", lines = "2148-2210", why = "check_orphaned_tmp_files — observe the directory-walk and count pattern." },
     { path = "crates/roko-cli/src/doctor.rs", lines = "221-260", why = "run_doctor — where to insert the new check after check_workspace_map." },
     { path = "crates/roko-cli/src/doctor.rs", lines = "509-540", why = "check_workdir — observe DoctorCheck construction with fix field." },
-    { path = "crates/roko-compose/src/templates/common.rs", lines = "228-234", why = "Confirms .roko/plans/ignored-tests.md is the canonical ledger path." },
 ]
 symbols = [
     "check_orphaned_tmp_files(workdir) — doctor.rs:2148, reference for recursive walk + count pattern",

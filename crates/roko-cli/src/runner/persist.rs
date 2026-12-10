@@ -9,7 +9,7 @@
 //! `.roko/state/graph/<plan>/checkpoint.json`.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -33,8 +33,6 @@ pub struct PersistPaths {
     pub efficiency_jsonl: PathBuf,
     /// `.roko/learn/cascade-router.json` — cascade router learning state.
     pub cascade_router_json: PathBuf,
-    /// `.roko/learn/gate-thresholds.json` — adaptive gate thresholds.
-    pub gate_thresholds_json: PathBuf,
     /// `.roko/state/state-snapshot.json` — unified, checksummed state snapshot.
     pub state_snapshot_json: PathBuf,
     /// `.roko/runtime/agent-pids.json` — live agent PIDs.
@@ -70,7 +68,6 @@ impl PersistPaths {
             episodes_jsonl: layout.root_episodes_path(),
             efficiency_jsonl: layout.efficiency_path(),
             cascade_router_json: layout.cascade_router_path(),
-            gate_thresholds_json: layout.gate_thresholds_path(),
             agent_pids_json: layout.agent_pids_path(),
             events_json: layout.event_log_snapshot(),
             events_jsonl: layout.events_jsonl_path(),
@@ -142,8 +139,9 @@ const RUNG_DEFAULT_EMA: [(u32, f64); 7] = [
 ];
 
 impl GateThresholds {
+    #[cfg(test)]
     fn load(path: &Path) -> Result<Self> {
-        let file = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
         serde_json::from_reader(file).with_context(|| format!("parsing {}", path.display()))
     }
 
@@ -317,6 +315,10 @@ impl GateThresholds {
         }
     }
 
+    /// Write the thresholds to `path` whole, with no lock: a test's
+    /// fixture. Production writes go through [`Self::update_locked`], the
+    /// file's one writer, so that concurrent updates lose nothing.
+    #[cfg(test)]
     pub(crate) fn save(&self, path: &Path) -> Result<()> {
         let json =
             serde_json::to_string_pretty(self).context("serializing adaptive gate thresholds")?;
@@ -327,6 +329,9 @@ impl GateThresholds {
     /// P2-LRN-6 Loop 1: Load thresholds from disk (or return defaults if the
     /// file does not exist yet). Always calls `fill_default_rungs` so all 7
     /// canonical rungs are present regardless of prior observation coverage.
+    /// Tests read the file with it; a Graph run reads and writes it in one
+    /// locked step ([`Self::update_locked`]).
+    #[cfg(test)]
     pub(crate) fn load_or_default(path: &Path) -> Result<Self> {
         let mut thresholds = match Self::load(path) {
             Ok(t) => t,
@@ -367,26 +372,6 @@ impl GateThresholds {
         })
         .with_context(|| format!("updating {}", path.display()))
     }
-}
-
-/// Load persisted gate thresholds from disk, or create a fresh default set.
-///
-/// Audit #80: always calls [`GateThresholds::fill_default_rungs`] after
-/// loading so that all 7 canonical rungs are present regardless of which
-/// rungs have been exercised in past runs.  If the file does not exist yet
-/// (fresh workspace), a fully defaulted set is returned.
-pub fn load_gate_thresholds(paths: &PersistPaths) -> Result<GateThresholds> {
-    GateThresholds::load_or_default(&paths.gate_thresholds_json)
-}
-
-/// Atomically write the adaptive gate thresholds to the standalone
-/// `.roko/learn/gate-thresholds.json` file.
-///
-/// This is the canonical path read by serve, TUI, and ACP. The runner
-/// embeds the thresholds inside `state-snapshot.json` for resume, but
-/// the standalone file is what external readers depend on.
-pub fn save_gate_thresholds(paths: &PersistPaths, thresholds: &GateThresholds) -> Result<()> {
-    thresholds.save(&paths.gate_thresholds_json)
 }
 
 /// Append a JSON line to a JSONL file.
@@ -567,6 +552,7 @@ fn append_buffered_run_index(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn persist_paths_creates_dirs() {
@@ -756,42 +742,21 @@ mod tests {
         assert_eq!(rung.consecutive_passes, 3);
     }
 
-    /// Audit #80: `load_gate_thresholds` on a fresh workspace (no file)
-    /// must not error and must return a set that covers all 7 canonical rungs.
+    /// Audit #80: loading a file with only 3 rungs fills in the remaining 4
+    /// without clobbering the existing data.
     #[test]
-    fn load_gate_thresholds_missing_file_returns_defaults() {
+    fn load_or_default_fills_the_missing_rungs_of_a_partial_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let paths = PersistPaths::from_workdir(tmp.path()).unwrap();
-
-        // File does not exist — must succeed.
-        let thresholds = load_gate_thresholds(&paths)
-            .expect("load_gate_thresholds must not error on missing file");
-
-        assert_eq!(
-            thresholds.rungs.len(),
-            7,
-            "missing file must produce 7 default rungs"
-        );
-        for rung_idx in 0u32..7 {
-            assert!(thresholds.rungs.contains_key(&rung_idx));
-        }
-    }
-
-    /// Audit #80: `load_gate_thresholds` on a file with only 3 rungs
-    /// must fill in the remaining 4 without clobbering the existing data.
-    #[test]
-    fn load_gate_thresholds_partial_file_fills_missing_rungs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let paths = PersistPaths::from_workdir(tmp.path()).unwrap();
+        let path = tmp.path().join("gate-thresholds.json");
 
         // Write a partial file covering only rungs 0, 1, 2.
         let mut partial = GateThresholds::default();
         partial.observe(0, true);
         partial.observe(1, false);
         partial.observe(2, true);
-        save_gate_thresholds(&paths, &partial).unwrap();
+        partial.save(&path).unwrap();
 
-        let loaded = load_gate_thresholds(&paths).unwrap();
+        let loaded = GateThresholds::load_or_default(&path).unwrap();
         assert_eq!(loaded.rungs.len(), 7, "must have 7 rungs after fill");
 
         // Rungs 0, 1, 2 must keep their observation counts.

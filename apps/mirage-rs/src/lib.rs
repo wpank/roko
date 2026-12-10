@@ -95,7 +95,7 @@ pub mod http_api;
 /// Periodic atomic disk snapshots for state persistence across restarts.
 pub mod persist;
 
-/// Roko trait bridge: implements `roko_core::{Gate, Substrate}` over mirage.
+/// Roko trait bridge: implements `roko_core::traits::{Store, Verify}` over mirage.
 #[cfg(feature = "roko")]
 pub mod roko_bridge;
 

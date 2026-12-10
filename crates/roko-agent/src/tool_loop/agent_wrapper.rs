@@ -1087,4 +1087,102 @@ mod tests {
         assert_eq!(result.output.tag("stop_reason"), Some("budget_exhausted"));
         assert_eq!(result.output.tag("num_turns"), Some("0"));
     }
+
+    /// The agent a provider adapter builds for a run of `role`'s contract
+    /// (`None`: no contract at all).
+    fn adapter_agent(role: Option<&str>) -> ToolLoopAgent {
+        let options = crate::provider::AgentOptions {
+            agent_contract: role.map(|role| {
+                crate::safety::contract::AgentContract::load_for_role_with_mode(
+                    role,
+                    crate::safety::contract::ContractLoadMode::RestrictedFallback,
+                )
+                .unwrap()
+            }),
+            ..Default::default()
+        };
+        crate::provider::with_tool_call_settings(
+            ToolLoopAgent::new(make_tool_loop(Arc::new(ErrorBackend))),
+            &options,
+        )
+    }
+
+    /// gap-da31f2: a researcher's in-process tool loop grants its tool calls
+    /// the network, so `web_fetch`, `web_search` and open-world MCP tools pass
+    /// the dispatcher's capability check. Every other role, a role roko does
+    /// not know and a run without a contract stay off it, and every role keeps
+    /// read, write, exec and git, which its contract governs by tool name.
+    #[test]
+    fn researcher_tool_loop_context_grants_network() {
+        let researcher = adapter_agent(Some("researcher")).build_tool_context();
+        assert!(researcher.capabilities.network);
+
+        for role in [
+            Some("implementer"),
+            Some("auditor"),
+            Some("scribe"),
+            Some("strategist"),
+            Some("architect"),
+            Some("auto-fixer"),
+            Some("not-a-role"),
+            None,
+        ] {
+            let capabilities = adapter_agent(role).build_tool_context().capabilities;
+            assert!(!capabilities.network, "{role:?} reached the network");
+            assert_eq!(
+                capabilities,
+                ToolPermission {
+                    network: false,
+                    ..researcher.capabilities
+                },
+                "{role:?}"
+            );
+        }
+        assert!(
+            researcher.capabilities.read
+                && researcher.capabilities.write
+                && researcher.capabilities.exec
+                && researcher.capabilities.git
+        );
+    }
+
+    /// gap-da31f2: the grant reaches the dispatcher. An open-world tool (one
+    /// that needs the network) passes the capability check in a researcher's
+    /// loop and is refused there in an implementer's.
+    #[tokio::test]
+    async fn only_a_researchers_loop_passes_a_network_tool_through_the_capability_check() {
+        let workspace = tempfile::tempdir().unwrap();
+        for (role, granted) in [("researcher", true), ("implementer", false)] {
+            let contract = crate::safety::contract::AgentContract::load_for_role(role).unwrap();
+            let lookup = ToolDef::new(
+                "open_world_lookup",
+                "reads a remote service",
+                ToolCategory::Mcp,
+                ToolPermission::networked(),
+            );
+            let registry: Arc<dyn roko_core::tool::ToolRegistry> =
+                Arc::new(VecToolRegistry::from_tools(vec![lookup]));
+            let resolver: Arc<dyn HandlerResolver> =
+                Arc::new(|_: &str| Some(Arc::new(EchoHandler) as Arc<dyn ToolHandler>));
+            let dispatcher = crate::dispatcher::ToolDispatcher::new(registry, resolver)
+                .with_safety(crate::SafetyLayer::with_defaults().with_contract(contract));
+            let ctx = adapter_agent(Some(role))
+                .with_worktree_path(workspace.path())
+                .build_tool_context();
+
+            let result = dispatcher
+                .dispatch(
+                    ToolCall::new("call-1", "open_world_lookup", serde_json::json!({})),
+                    &ctx,
+                )
+                .await;
+
+            let refused_for_capability = matches!(
+                &result,
+                ToolResult::Err(roko_core::tool::ToolError::PermissionDenied(reason))
+                    if reason.contains("role grants")
+            );
+            assert_eq!(refused_for_capability, !granted, "{role}: {result:?}");
+        }
+    }
 }

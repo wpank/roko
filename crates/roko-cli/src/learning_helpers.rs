@@ -14,18 +14,14 @@ use roko_core::foundation::ModelCaller;
 use roko_learn::provider_health::ErrorClass;
 use roko_learn::runtime_feedback::LearningRuntime;
 
-/// Resolve a configured model key or slug into the API slug learning stores use.
-///
-/// If `model` is empty, falls back to the config default model. Returns `None`
-/// only when neither source yields a non-empty model slug.
+/// Resolve the configured model key or slug a capture ran on into the API
+/// slug learning stores use. `None` when the capture names no model: it made
+/// no model call (a search API request), and no model is credited with it.
 pub(crate) fn resolve_capture_model_slug(
     config: &RokoConfig,
     model: Option<&str>,
 ) -> Option<String> {
-    let requested = model.filter(|value| !value.trim().is_empty()).or_else(|| {
-        let default_model = config.agent.default_model.trim();
-        (!default_model.is_empty()).then_some(default_model)
-    })?;
+    let requested = model.filter(|value| !value.trim().is_empty())?;
     let slug = resolve_model(config, requested).slug;
     (!slug.trim().is_empty()).then_some(slug)
 }
@@ -124,9 +120,8 @@ pub use roko_neuro::DISTILLATION_ROLE;
 /// background, through `caller`, recording what each distillation call costs
 /// (`roko_neuro::DistillationSpend`).
 ///
-/// The capture paths (`agent_exec::persist_capture_episode` and the binary's
-/// `commands::util::persist_capture_episode`) install this as their
-/// episode-completion hook.
+/// The capture path (`agent_exec::persist_capture_episode`) installs this as
+/// its episode-completion hook.
 pub fn install_capture_distillation(
     runtime: &mut LearningRuntime,
     workdir: &Path,

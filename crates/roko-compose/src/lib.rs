@@ -7,6 +7,9 @@
 //! - [`PromptComposer`] — combines sections into a final prompt under a token budget
 //! - [`SectionScorer`] and [`GoalDirectedHeuristicScorer`] — rank sections by
 //!   priority/recency or goal-directed heuristic relevance, respectively
+//! - [`RoleSystemPromptSpec`] — the system prompt a role's agent runs with, built
+//!   through [`SystemPromptBuilder`] from the role's identity ([`role_identity`])
+//!   and the task's context
 //!
 //! # Design principle
 //!
@@ -31,47 +34,32 @@ pub mod attention;
 pub mod auction;
 pub mod budget;
 pub mod budget_predictor;
-pub mod cognitive_workspace;
 pub mod compaction;
 pub mod context_assembler;
 pub mod context_mesh;
-pub mod context_provider;
 pub mod conventions;
 pub mod cost_attribution;
 #[cfg(feature = "cross-cut-functors")]
 pub mod cross_cut;
 #[cfg(feature = "cross-cut-functors")]
 pub mod daimon_functor;
-/// RAG-08: Provider-neutral dense embedding adapter, gated by retrieval config.
-pub mod dense_embedding;
 #[cfg(feature = "cross-cut-functors")]
 pub mod dreams_functor;
 pub mod enrichment;
 pub mod foraging;
 pub mod gate_feedback;
-pub mod graph_cells;
-/// P4-08: GroupContext bidder for agent group coordination.
-pub mod group_context_bidder;
 #[cfg(feature = "cross-cut-functors")]
 pub mod memory_functor;
 #[cfg(feature = "cross-cut-functors")]
 pub mod natural_transforms;
 pub mod prompt;
-pub mod prompt_assembly_service;
-pub mod prompt_hints;
-/// RAG-22: Cross-encoder reranking interface, gated by retrieval config.
-pub mod reranker;
+pub mod role_identity;
 pub mod role_prompts;
 #[cfg(feature = "cross-cut-functors")]
 pub mod safety_functor;
 pub mod scorer;
-/// P4-10: Section-level context compression.
-pub mod section_compressor;
 pub mod strategy;
-pub mod symbol_resolver;
 pub mod system_prompt_builder;
-pub mod task_brief;
-pub mod templates;
 pub mod token_counter;
 
 pub use agents_md::AgentsMd;
@@ -84,33 +72,20 @@ pub use auction::{
 };
 #[cfg(feature = "cross-cut-functors")]
 pub use auction::{CrossCutArbitration, CrossCutArbitrator};
-pub use budget::{AdjustedBudget, Complexity, adjusted_adaptive_budget_for, adjusted_budget_for};
+pub use budget::{
+    AdaptiveBudget, AdjustedBudget, Complexity, PromptBudget, REFERENCE_CONTEXT_WINDOW_TOKENS,
+    adaptive_budget_for, adjusted_adaptive_budget_for, adjusted_budget_for, budget_for,
+};
 pub use budget_predictor::{BudgetPredictor, SectionInfluence, TaskFeatures};
-pub use cognitive_workspace::{
-    CognitiveWorkspaceInput, build_cognitive_workspace, task_contract_from_prompt_context,
-};
 pub use compaction::{ChatMessage, CompactionPolicy, compact_history};
-pub use context_assembler::{ContextAssembler, ContextChunk, PadState};
+pub use context_assembler::{ContextAssembler, ContextChunk, ContextSource, PadState, TaskInput};
 pub use context_mesh::{ContextMesh, SharedContextEntry};
-pub use context_provider::{
-    ContextBidder, ContextBidderRegistry, ContextBudgets, ContextCandidate, ContextInjectionBudget,
-    ContextInjectionPolicy, ContextInjectionRecord, ContextProvider, ContextPurpose,
-    ContextRejection, ContextRejectionReason, ContextRequest, ContextScope, ContextSection,
-    ContextSource, ContextTier, DocsSourceMapBidder, LearningAttentionConfig,
-    LearningContextBidder, LearningPosterior, PlanArtifacts, PriorTaskOutput, ReadFileSpec,
-    RecentFailurePatternsBidder, ResolvedContext, RolePromptPolicyBidder, SiblingTask, TaskInput,
-    TaskRequirementsBidder, VerifySpec, is_local_model, pheromone_context,
-};
 pub use conventions::{ProjectConventions, detect_conventions};
 pub use cost_attribution::{CostAttribution, SectionCost};
 #[cfg(feature = "cross-cut-functors")]
 pub use cross_cut::{CrossCutContext, CrossCutFunctor, CrossCutResult, EnrichedCell, LoopStep};
 #[cfg(feature = "cross-cut-functors")]
 pub use daimon_functor::{DaimonFunctor, PROSPECT_ALPHA, PROSPECT_LAMBDA, prospect_value};
-pub use dense_embedding::{
-    DenseEmbeddingAdapter, EmbedAdapterError, NoopEmbeddingAdapter, OpenAiCompatEmbeddingAdapter,
-    dense_embedding_adapter_for_config,
-};
 #[cfg(feature = "cross-cut-functors")]
 pub use dreams_functor::{DreamConsumptionReport, DreamOutputConsumer, DreamsFunctor};
 pub use error::ComposeError;
@@ -132,9 +107,7 @@ pub use prompt::{
     CompositionManifest, ContextStrategy, ExcludedSectionMeta, IncludedSectionMeta, Placement,
     PromptBuild, PromptComposer, PromptSection, ScoredSignalMeta, SectionPriority, estimate_tokens,
 };
-pub use prompt_assembly_service::PromptAssemblyService;
-pub use prompt_hints::prompt_hints_for;
-pub use reranker::{HeuristicReranker, NoopReranker, Reranker, reranker_for_config};
+pub use role_identity::{PromptSurface, surface_identity_for};
 pub use role_prompts::{
     BuiltinRolePolicy, DEFAULT_CONVENTIONS_SUFFIX, MANIFEST_BACKED_CORE_ROLES, RolePromptSource,
     RoleSystemPromptSpec, TaskContext, builtin_prompt_policy_for,
@@ -149,16 +122,4 @@ pub use strategy::CompositionStrategy;
 pub use system_prompt_builder::{
     FILE_CONTEXT_HEADING, SystemPromptBuilder, section_heading_for_name,
 };
-pub use templates::{
-    ConductorTemplate, ImplementerInput, ImplementerLanguage, ImplementerTemplate, PlanSlice,
-    PromptBudget, QuickFixInput, QuickFixTemplate, QuickReviewerInput, QuickReviewerTemplate,
-    RefactorerTemplate, ResearcherTemplate, Reviewer, ReviewerInput, ReviewerTemplate,
-    RolePromptTemplate, ScribeInput, ScribeTemplate, budget_for, language_workspace_guidance,
-    scribe::ScribeVariant,
-};
 pub use token_counter::TokenCounter;
-/// RAG-09: Unified retrieval context bidder — combines episode, knowledge,
-/// code index, and dense search under one AttentionBidder.
-pub mod unified_retrieval_bidder;
-pub use graph_cells::{RETRIEVAL_CELL_TYPE, RetrievalCell, register_retrieval_cell};
-pub use unified_retrieval_bidder::UnifiedRetrievalContextBidder;

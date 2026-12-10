@@ -495,7 +495,7 @@ pub fn detect_regressions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::task_metric::make_rich_metric;
+    use crate::baseline::make_rich_metric;
 
     fn baseline_records() -> Vec<TaskMetric> {
         vec![

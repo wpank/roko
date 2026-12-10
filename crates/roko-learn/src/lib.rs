@@ -68,8 +68,6 @@ pub mod cost_projection;
 pub mod cost_table;
 pub mod costs_db;
 pub mod costs_log;
-/// Curriculum ordering helpers for task scheduling.
-pub mod curriculum;
 pub mod efficiency;
 pub mod episode_logger;
 /// Crate-level error types.
@@ -80,8 +78,6 @@ pub mod error_enrichment;
 pub mod error_pattern_store;
 /// Unified learning events emitted by routing, evaluation, and runtime feedback.
 pub mod events;
-/// Crash-durable prompt-experiment receipt shared across all dispatch surfaces.
-pub mod experiment_receipt;
 /// What a failed check printed: its failure lines, its failing test cases
 /// and a failure-first excerpt for the retry (bug-3e3d08).
 pub mod failure_text;
@@ -124,7 +120,6 @@ pub mod provider_failover;
 pub mod provider_health;
 /// Provider/model pass-rate outcome telemetry for future routing bandits.
 pub mod provider_model_outcome;
-pub mod quality_judge;
 /// T0 reflex store — condition-action pairs learned from T2 episode promotions.
 pub mod reflex_store;
 pub mod regression;
@@ -133,8 +128,6 @@ pub mod retrieval_outcome;
 /// Guarded commit for the cascade router: held-out and anchor checks before
 /// its snapshot is replaced (P21, 8136).
 pub mod router_commit;
-/// Lookahead and calibration shells around the shipped cascade router.
-pub mod routing_extras;
 /// Append-only routing-decision audit log for explainability and dashboards.
 pub mod routing_log;
 /// Structured run-metrics persistence for plan runs.
@@ -148,7 +141,6 @@ pub mod self_model;
 pub mod skill_library;
 /// Cost and time estimates for plan tasks on the model ladder, from similar tasks' recent attempts.
 pub mod task_estimate;
-pub mod task_metric;
 pub mod telemetry;
 /// Turn caps and attempt timeouts per task tier, learned from settled attempts.
 pub mod tier_limits;
@@ -159,38 +151,9 @@ pub mod verdict_scorer;
 /// Write-Ahead Log for crash-safe learning state persistence.
 pub mod wal;
 
-/// P4-09: Attention curve fitting pipeline.
-pub mod attention_fit;
-/// P4-07: Cross-session plan cost aggregation.
-pub mod cross_session_cost;
-/// P4-25: Cross-workspace prompt learning transfer.
-pub mod cross_workspace_transfer;
-/// P4-03/P4-04: Experiment CLI creation and automatic wiring.
-pub mod experiment_cli;
-/// P4-20: Generational improvement metrics.
-pub mod generational_metrics;
-/// P4-02: HDC fingerprint similarity search.
-pub mod hdc_search;
-/// P4-05: Learning effectiveness meta-metrics for triple-loop learning.
-pub mod meta_metrics;
-/// P4-21: Plasticity metric and monitoring.
-pub mod plasticity;
-/// P4-23: DSPy-style prompt compiler scaffold.
-pub mod prompt_compiler;
-/// P4-18: Adaptive model-specific tool degradation threshold learner.
-pub mod tool_cap_learner;
-/// P4-16: Trigger outcome learning.
-pub mod trigger_outcome;
-/// P4-01: LLM-generated verbal self-reflection after gate failure.
-pub mod verbal_reflection;
-
 /// Gate gaming detector — flags rising pass rates paired with falling quality.
 pub mod gate_gaming;
-
-/// Holdout experiment infrastructure for detecting overfitting in learned routing.
-pub mod holdout;
 
 pub use error::LearnError;
 pub use feedback_service::{FeedbackService, KnowledgeOutcome};
 pub use gate_gaming::{GamingAlert, GamingObservation, GateGamingDetector};
-pub use holdout::{HoldoutExperiment, OverfittingAlert, Partition, RollingMetrics};

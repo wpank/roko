@@ -343,18 +343,19 @@ receipt = "params_digest"
 lifecycle = { retired = { by = "4101" } }
 notes = [
     "Retired from Graph runs by 4101: no learner read its learning gate. S02.P1-14's ArmSet replaces it (R.S03-6); loop_audit::assign supersedes its partition.",
+    "Its code, roko-learn's holdout.rs, is deleted (LEARN-01, 2026-12-10): nothing called it after 4101. A holdout-state.json an older run left on disk is read only by the census.",
 ]
 
 [[loop.static_findings]]
-claim = "should_update_learning gates no learner: Graph runs only ever logged it, and its outcomes were recorded with cost 0.0."
-pointer = "crates/roko-learn/src/holdout.rs::HoldoutExperiment::should_update_learning"
-verified_at = "e9f81ad1ec8ba8f4ed8a719033e18d3a1c8cdd7c"
+claim = "should_update_learning gated no learner: Graph runs only ever logged it, and its outcomes were recorded with cost 0.0. The census reads a leftover holdout-state.json for those costs; nothing writes the file."
+pointer = "crates/roko-learn/src/loop_audit/census.rs::HOLDOUT_STATE"
+verified_at = "de3698b09cf7e4ad0a078b72177b5791240e19bf"
 reason = "dormant:write_only"
 
 [[loop.static_findings]]
-claim = "The partition hashes each task key once with a seeded DefaultHasher, so a task never changes arm."
-pointer = "crates/roko-learn/src/holdout.rs::deterministic_partition"
-verified_at = "00a28ea0c070164568261f9461853101d5f34e3f"
+claim = "The partition hashed each task key once with a seeded DefaultHasher, so a task never changed arm."
+pointer = "crates/roko-learn/src/loop_audit/census.rs::HOLDOUT_STATE"
+verified_at = "de3698b09cf7e4ad0a078b72177b5791240e19bf"
 qualifier = "misspecified"
 
 # ── The meta-loops (S03 §4.8) ─────────────────────────────────────────────

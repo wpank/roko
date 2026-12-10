@@ -2,7 +2,7 @@
 id = "gap-2339aa"
 kind = "gap"
 title = "docs/v3 is the canonical docs tree (Will, 2026-12-10), but docs/v1 and docs/v2-depth sit beside it unarchived, docs/v2 carries no superseded banner, and docs/README.md says the choice is still open"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "df6df6a62"
 source = "audit:tmp/refactor-2026-12-09/audit/repo.md#REPO-15"
 discovered_from = "audit:refactor-2026-12-09 repo (REPO-15)"
 anchors = ["docs/README.md", "docs/v2/00-INDEX.md", "tools/docs_integrity/check_citation_errata.py", "plans/demos/demo-multistage/tasks.toml"]
@@ -19,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["gap-cd31fe", "bug-fff436", "
 
 [[verify]]
 command = "test -f docs/archive/README.md && test -d docs/archive/v1 && test -d docs/archive/v2-depth && test ! -e docs/v1 && test ! -e docs/v2-depth && ! grep -L '^> \\*\\*Superseded' docs/v2/*.md | grep -q . && grep -q '](docs/v3/' README.md && ! grep -q 'decided yet' docs/README.md && python3 tools/docs_integrity/check_citation_errata.py"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T19:43:34Z"
+commit = "df6df6a62"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+size = "M"
+forced = false
+evidence = "bff7538ef (602 pure renames) moved docs/v1 to docs/archive/v1 and docs/v2-depth to docs/archive/v2-depth; df6df6a62 on work/refactor-docs added docs/archive/README.md (what each tree was, when superseded, not maintained), rewrote the 417 v1 page banners to point at docs/v3, put a superseded banner on all 38 docs/v2 pages, named docs/v3 canonical in docs/README.md, linked docs/v3 from README.md, and made the citation errata default, Docs Lint path filters, docs/v3 provenance lines, the demo-multistage plan, roko-chain's doc comment and bug-911361's verify follow the move. The verify passes; check_markdown_links.py, check_citation_errata.py --prose (905 files) and the 25 docs_integrity tests pass."
 +++
 
 ## Problem

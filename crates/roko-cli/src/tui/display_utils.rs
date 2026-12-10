@@ -1,7 +1,9 @@
 //! Shared display helpers for TUI views and widgets.
 //!
 //! Consolidates `shorten_model`, `display_model`, `event_model_slug`, and
-//! `truncate` which were previously copy-pasted across 10+ TUI source files.
+//! `truncate` which were previously copy-pasted across 10+ TUI source files,
+//! and holds the character-safe cuts (`head_chars`, `tail_chars`) for text
+//! that is not ASCII-only.
 
 /// Shorten a model slug for compact display.
 ///
@@ -62,6 +64,28 @@ pub fn truncate(s: &str, max: usize) -> String {
     format!("{truncated}\u{2026}")
 }
 
+/// The first `max` characters of `s`, or all of it when it is shorter.
+///
+/// Model names, task titles, paths and agent output are any text, so a cut
+/// at a fixed byte offset can land inside a multi-byte character, and
+/// slicing a `str` there panics. Cut such text with this or [`tail_chars`].
+pub fn head_chars(s: &str, max: usize) -> &str {
+    s.char_indices()
+        .nth(max)
+        .map_or(s, |(index, _)| &s[..index])
+}
+
+/// The last `max` characters of `s`, or all of it when it is shorter.
+pub fn tail_chars(s: &str, max: usize) -> &str {
+    if max == 0 {
+        return "";
+    }
+    s.char_indices()
+        .rev()
+        .nth(max - 1)
+        .map_or(s, |(index, _)| &s[index..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +136,15 @@ mod tests {
         let s = "caf\u{00e9} r\u{00e9}sum\u{00e9}";
         let t = truncate(s, 6);
         assert_eq!(t, "caf\u{00e9} \u{2026}");
+    }
+
+    #[test]
+    fn head_and_tail_chars_cut_between_characters() {
+        assert_eq!(head_chars("caf\u{00e9}s", 4), "caf\u{00e9}");
+        assert_eq!(head_chars("caf\u{00e9}", 9), "caf\u{00e9}");
+        assert_eq!(head_chars("caf\u{00e9}", 0), "");
+        assert_eq!(tail_chars("\u{00e9}t\u{00e9}s", 3), "t\u{00e9}s");
+        assert_eq!(tail_chars("\u{00e9}t\u{00e9}", 9), "\u{00e9}t\u{00e9}");
+        assert_eq!(tail_chars("\u{00e9}t\u{00e9}", 0), "");
     }
 }

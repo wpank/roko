@@ -25,6 +25,7 @@ use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 use super::ViewState;
 use crate::tui::dashboard::{DashboardData, Theme};
+use crate::tui::display_utils::head_chars;
 use crate::tui::input::FocusZone;
 use crate::tui::input::LogFilterLevel;
 use crate::tui::state::{LogEntry, LogEntryLevel, SearchMode, TuiState};
@@ -437,7 +438,7 @@ fn build_chronological_lines<'a>(
                 let dim_style = Style::default()
                     .fg(Theme::TEXT_GHOST)
                     .add_modifier(Modifier::ITALIC);
-                let ctx_text = if ctx.len() > 100 { &ctx[..100] } else { &ctx };
+                let ctx_text = head_chars(&ctx, 100);
                 lines.push(Line::from(vec![
                     Span::styled("    ", dim_style),
                     Span::styled(ctx_text.to_owned(), dim_style),
@@ -636,7 +637,7 @@ fn build_grouped_lines<'a>(
                     let dim_style = Style::default()
                         .fg(Theme::TEXT_GHOST)
                         .add_modifier(Modifier::ITALIC);
-                    let ctx_text = if ctx.len() > 100 { &ctx[..100] } else { &ctx };
+                    let ctx_text = head_chars(&ctx, 100);
                     lines.push(Line::from(vec![
                         Span::styled("    ", dim_style),
                         Span::styled(ctx_text.to_owned(), dim_style),

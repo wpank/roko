@@ -6,6 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use super::super::dashboard::Theme;
+use super::super::display_utils::head_chars;
 use super::super::state::TaskStatus;
 
 /// A row in the task picker.
@@ -96,8 +97,11 @@ pub fn render_task_picker(
             let prefix = if is_selected { "> " } else { "  " };
 
             let title_max = chunks[1].width.saturating_sub(34).max(4) as usize;
-            let title = if task.title.len() > title_max {
-                format!("{}...", &task.title[..title_max.saturating_sub(3)])
+            let title = if task.title.chars().count() > title_max {
+                format!(
+                    "{}...",
+                    head_chars(&task.title, title_max.saturating_sub(3))
+                )
             } else {
                 task.title.clone()
             };

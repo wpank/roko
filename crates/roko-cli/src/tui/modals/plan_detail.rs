@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
 use crate::tui::dashboard::Theme;
+use crate::tui::display_utils::head_chars;
 use crate::tui::state::{GateResultEntry, PlanBudgetSummary, PlanEntry, TaskStatus, TuiState};
 
 /// Render the plan detail modal overlay.
@@ -278,8 +279,8 @@ fn render_plan(
                 task.name.as_str()
             };
             // Truncate long task names to fit columns.
-            let task_label_trunc: String = if task_label.len() > 22 {
-                format!("{}..", &task_label[..20])
+            let task_label_trunc: String = if task_label.chars().count() > 22 {
+                format!("{}..", head_chars(task_label, 20))
             } else {
                 task_label.to_string()
             };
@@ -368,8 +369,8 @@ fn render_plan(
             } else {
                 ("FAIL", theme.danger())
             };
-            let detail = if gate.output.len() > 40 {
-                format!("{}..", &gate.output[..38])
+            let detail = if gate.output.chars().count() > 40 {
+                format!("{}..", head_chars(&gate.output, 38))
             } else {
                 gate.output.clone()
             };

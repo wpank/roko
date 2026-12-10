@@ -95,13 +95,10 @@ impl App {
             }
             if got_refresh {
                 self.render_dirty.insert(RenderDirty::SNAPSHOT);
-                // Incremental refresh (RC-6): avoid full re-bootstrap by
-                // checking whether the snapshot file actually changed.  We
-                // use the file size as a cheap proxy for content changes
-                // (avoids hashing on every filesystem event).  Only new
-                // events.jsonl lines past `last_events_offset` are replayed.
                 if let Some(state_hub) = &self._state_hub {
                     if self.replay_disk_snapshots {
+                        // Incremental refresh (RC-6): re-bootstrap only when
+                        // the snapshot file's size changed.
                         let snap_path = self
                             .workdir
                             .join(".roko")
@@ -113,25 +110,11 @@ impl App {
                             let _ = state_hub.bootstrap_from_workdir(&self.workdir);
                             self.last_snapshot_hash = snap_size;
                         }
-                        // Incremental event replay: only read bytes past the
-                        // last offset instead of replaying the entire log.
-                        let events_path = self.workdir.join(".roko").join("events.jsonl");
-                        if let Ok(meta) = std::fs::metadata(&events_path) {
-                            let file_len = meta.len();
-                            if file_len > self.last_events_offset {
-                                if let Ok(file) = std::fs::File::open(&events_path) {
-                                    use std::io::{Seek, SeekFrom};
-                                    let mut reader = std::io::BufReader::new(file);
-                                    if reader
-                                        .seek(SeekFrom::Start(self.last_events_offset))
-                                        .is_ok()
-                                    {
-                                        state_hub.replay_events_from_reader(&mut reader);
-                                    }
-                                }
-                                self.last_events_offset = file_len;
-                            }
-                        }
+                    }
+                    // A standalone dashboard applies what runs appended to
+                    // the event log since it last looked.
+                    if let Some(event_log) = self.event_log.as_mut() {
+                        event_log.follow(state_hub);
                     }
                 } else if self.snapshot_rx.is_none() {
                     // Legacy fallback: no StateHub and no snapshot_rx.

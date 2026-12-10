@@ -2933,3 +2933,77 @@ fn agent_output_history_takes_later_ring_lines() {
     assert_eq!(after.len(), 6, "{after:?}");
     assert_eq!(after.last().map(String::as_str), Some("from an event"));
 }
+
+/// A hub snapshot of a run of `plan_ids` whose tries spent `costs`, after an
+/// earlier run of a plan outside it spent 4.0, in a workspace whose
+/// efficiency log sums to 20.0.
+fn snapshot_of_run(plan_ids: &[&str], costs: &[(&str, f64)]) -> roko_core::DashboardSnapshot {
+    use roko_core::DashboardEvent;
+    use roko_core::dashboard_snapshot::PlanSetEntry;
+
+    let cost = |plan_id: &str, value: f64| DashboardEvent::EfficiencyEvent {
+        plan_id: plan_id.to_string(),
+        task_id: "T1".to_string(),
+        attempt: Some(1),
+        metric: "cost_usd".to_string(),
+        value,
+    };
+    let mut snap = roko_core::DashboardSnapshot::default();
+    snap.stats.cost_usd_total = 20.0;
+    snap.apply(&DashboardEvent::PlanStarted {
+        plan_id: "earlier".to_string(),
+        tasks_total: 1,
+    });
+    snap.apply(&cost("earlier", 4.0));
+    snap.apply(&DashboardEvent::PlanCompleted {
+        plan_id: "earlier".to_string(),
+        success: true,
+    });
+    snap.apply(&DashboardEvent::PlanSetLoaded {
+        plans: plan_ids
+            .iter()
+            .map(|plan_id| PlanSetEntry {
+                plan_id: (*plan_id).to_string(),
+                tasks_total: 1,
+                ..PlanSetEntry::default()
+            })
+            .collect(),
+    });
+    for (plan_id, value) in costs {
+        snap.apply(&DashboardEvent::PlanStarted {
+            plan_id: (*plan_id).to_string(),
+            tasks_total: 1,
+        });
+        snap.apply(&cost(plan_id, *value));
+    }
+    snap
+}
+
+/// TUI-06: SPENT has one writer, the hub snapshot, and is what the run being
+/// shown has spent (design system §4.8): not the all-time efficiency sum a
+/// disk load reads, nor the hub's workspace total, and $0 reads $0.
+#[test]
+fn spent_is_the_shown_runs_spend_and_only_the_hub_writes_it() {
+    let mut data = DashboardData::default();
+    data.efficiency.total_cost_usd = 9.0;
+    data.efficiency.total_input_tokens = 900;
+    data.efficiency.total_output_tokens = 100;
+
+    let mut state = TuiState::default();
+    state.update_from_snapshot(&data);
+    assert_eq!(state.cost_dollars, 0.0, "the all-time sum is not SPENT");
+    assert_eq!(state.token_total, 0);
+
+    let run = snapshot_of_run(&["p1", "p2"], &[("p1", 1.25), ("p2", 0.25)]);
+    state.update_from_dashboard_snapshot(&run);
+    assert_eq!(state.cost_dollars, 1.5, "the run's plans, not earlier runs");
+
+    state.update_from_snapshot(&data);
+    assert_eq!(state.cost_dollars, 1.5, "a disk load leaves SPENT alone");
+
+    state.update_from_dashboard_snapshot(&snapshot_of_run(&["p3"], &[]));
+    assert_eq!(
+        state.cost_dollars, 0.0,
+        "a new run that spent nothing reads $0"
+    );
+}

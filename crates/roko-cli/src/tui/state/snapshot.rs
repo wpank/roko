@@ -27,24 +27,6 @@ use super::{
 use crate::plan::{PlanSummary, plans_dir};
 use crate::task_parser::{TaskDef, TasksFile};
 
-/// SPENT (design system §4.8): what the run a snapshot shows has spent so far,
-/// the spend of its plan set's plans, or of every plan it knows when no plan
-/// set was announced. A plan's spend is what its tries and side calls cost
-/// while it ran, from their efficiency rows; a new plan set starts it at zero.
-/// The snapshot keeps no running try's live call cost, nor a resume's carried
-/// spend (gap-ae2586), so a try counts once it settles.
-fn run_spent_usd(snap: &roko_core::DashboardSnapshot) -> f64 {
-    match &snap.plan_set {
-        Some(set) => set
-            .plans
-            .iter()
-            .filter_map(|entry| snap.plans.get(&entry.plan_id))
-            .map(|plan| plan.cost_usd)
-            .sum(),
-        None => snap.plans.values().map(|plan| plan.cost_usd).sum(),
-    }
-}
-
 impl TuiState {
     pub fn update_from_snapshot(&mut self, data: &DashboardData) {
         let executor_summary = data.executor_summary();
@@ -995,7 +977,10 @@ impl TuiState {
         self.cumulative_input_tokens = self.agents.iter().map(|a| a.input_tokens).sum();
         self.cumulative_output_tokens = self.agents.iter().map(|a| a.output_tokens).sum();
         self.token_total = self.cumulative_input_tokens + self.cumulative_output_tokens;
-        self.cost_dollars = run_spent_usd(snap);
+        // SPENT (design system §4.8): the shown run's settled tries, its
+        // running tries' calls so far and a resume's carried spend, as the
+        // portal and Hermes read it.
+        self.cost_dollars = snap.run_spent_usd();
         // Connected snapshots carry token deltas in a bounded event ring.
         // Convert them into a cumulative series aligned to the current total.
         let recent_token_total = snap.token_event_ring.iter().copied().sum::<u64>();

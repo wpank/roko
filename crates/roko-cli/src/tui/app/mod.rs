@@ -41,7 +41,7 @@ use sysinfo::{Disks, Networks, Pid, ProcessStatus, ProcessesToUpdate, System};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::approval_ipc::ApprovalRequest;
-use super::dashboard::{DashboardData, DashboardScaffold, Theme};
+use super::dashboard::{DashboardData, Theme};
 use super::effects_config::EffectsConfig;
 use super::event::{
     Event, EventHandler, FrameStats, RenderDirty, TickPolicyInputs, next_tick_policy,
@@ -53,7 +53,7 @@ use super::input::{self, ConfirmAction, FocusZone, InputMode, TuiAction};
 use super::modals::{
     self as modals_mod, Milestone, ModalState, QueueTask, TaskPickerRow, WaveInfo, WavePlanEntry,
 };
-use super::pages::{PageId, PageRegistry};
+use super::pages::PageId;
 use super::state::{PendingApproval, PlanEntry, TaskRowStatus, TuiState};
 use super::tabs::Tab;
 use super::verdicts::VerdictsAggregator;
@@ -72,11 +72,9 @@ pub enum TuiExit {
     Stopped,
 }
 
-/// Interactive dashboard shell backed by the existing snapshot renderer.
-///
-/// Supports two rendering paths:
-/// - **Mori-style tabs** (F1-F10): full TuiState + views + modals + postfx
-/// - **Legacy scaffold pages**: original PageId-based rendering
+/// Interactive dashboard: the F1-F10 tabs drawn from `TuiState`, with their
+/// modals and post-FX. The pages of the text view (`roko dashboard --text`)
+/// are not drawn here: `--page` opens the tab that shows the page it names.
 ///
 /// All expensive I/O stays off the render path. System metrics run on a
 /// background thread, while filesystem and git refreshes run only on watcher
@@ -97,13 +95,9 @@ pub struct App {
     /// Keyboard scroll acceleration state for held-key scrolling.
     scroll_accel: super::scroll::ScrollAccel,
 
-    // -- Legacy scaffold state (kept for text-mode compatibility) --
-    /// Currently selected dashboard page (legacy path).
-    pub current_page: PageId,
+    // -- Disk-loaded state --
     /// Shared dashboard data model, refreshed on tick.
     pub data: DashboardData,
-    /// Static page scaffold used by the legacy renderer.
-    scaffold: DashboardScaffold,
     /// Incremental substrate reader for gate verdict trends.
     verdicts_aggregator: Option<VerdictsAggregator>,
 
@@ -114,12 +108,6 @@ pub struct App {
     exit: TuiExit,
     /// Timestamp of the last data refresh.
     pub last_refresh: Instant,
-    /// Per-page scroll position (legacy).
-    pub scroll_offset: HashMap<PageId, u16>,
-    /// Selected signal row on the Signals page (legacy).
-    pub signal_selection: usize,
-    /// Selected gate-failure row on the Verify Results page (legacy).
-    pub gate_failure_selection: usize,
     // -- Background I/O channels --
     /// Background system metrics receiver (CPU/MEM collected off main thread).
     sys_rx: Option<watch::Receiver<SysSnapshot>>,
@@ -494,7 +482,7 @@ impl std::fmt::Debug for App {
         f.debug_struct("App")
             .field("workdir", &self.workdir)
             .field("running", &self.running)
-            .field("current_page", &self.current_page)
+            .field("active_tab", &self.tui_state.active_tab)
             .finish_non_exhaustive()
     }
 }
@@ -853,15 +841,26 @@ fn resolve_agent_stream_auth_token() -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-/// Map a Mori-style Tab to a legacy PageId (best effort).
-fn tab_to_page(tab: Tab) -> Option<PageId> {
-    match tab {
-        Tab::Dashboard => Some(PageId::Health),
-        Tab::Plans => Some(PageId::PlanView),
-        Tab::Agents => Some(PageId::AgentStatus),
-        Tab::Logs => Some(PageId::LogView),
-        Tab::Config => Some(PageId::ConfigView),
-        Tab::Git | Tab::Inspect | Tab::Marketplace | Tab::Learning | Tab::Providers => None,
+/// The tab that shows `page`, a page of the text view that
+/// `roko dashboard --page` names; `None` for a page only the text view prints.
+const fn tab_for_page(page: PageId) -> Option<Tab> {
+    match page {
+        PageId::Health => Some(Tab::Dashboard),
+        PageId::PlanView => Some(Tab::Plans),
+        PageId::AgentStatus => Some(Tab::Agents),
+        PageId::LogView => Some(Tab::Logs),
+        PageId::ConfigView => Some(Tab::Config),
+        PageId::Signals => Some(Tab::Inspect),
+        PageId::Learning => Some(Tab::Learning),
+        PageId::ProviderHealth => Some(Tab::Providers),
+        PageId::Trends
+        | PageId::Correlations
+        | PageId::GateResults
+        | PageId::Parameters
+        | PageId::Experiments
+        | PageId::Optimizer
+        | PageId::ModelComparison
+        | PageId::Dreams => None,
     }
 }
 
@@ -1050,17 +1049,12 @@ impl App {
 
     fn new_with_page_inner(
         root: impl AsRef<Path>,
-        initial_page: Option<PageId>,
         state_hub: Option<crate::state_hub::SharedStateHub>,
         replay_disk_snapshots: bool,
     ) -> Self {
         let workdir = root.as_ref().to_path_buf();
         let refresh_rate = configured_tui_refresh_rate(&workdir);
         let terminal_size = size().unwrap_or((80, 24));
-        let mut scaffold = DashboardScaffold::new_in(&workdir);
-        if let Some(page) = initial_page {
-            let _ = scaffold.set_active_page(page);
-        }
         // When connected to a live StateHub, skip disk loading — the hub is
         // the source of truth and will populate state via snapshot events.
         // Only fall back to disk for the standalone `roko dashboard` command.
@@ -1086,16 +1080,11 @@ impl App {
             pfx_bufs: super::postfx_pipeline::PostFxBuffers::default(),
             notifications: VecDeque::new(),
             scroll_accel: super::scroll::ScrollAccel::new(),
-            current_page: scaffold.active_page(),
             data,
-            scaffold,
             verdicts_aggregator: None,
             running: true,
             exit: TuiExit::Quit,
             last_refresh: Instant::now(),
-            scroll_offset: HashMap::new(),
-            signal_selection: 0,
-            gate_failure_selection: 0,
             sys_rx: None,
             agent_topology_rx: None,
             agent_topology_in_flight: false,
@@ -1174,12 +1163,8 @@ impl App {
         state_hub: crate::state_hub::SharedStateHub,
         replay_disk_snapshots: bool,
     ) -> Self {
-        let mut app = Self::new_with_page_inner(
-            root,
-            initial_page,
-            Some(state_hub.clone()),
-            replay_disk_snapshots,
-        );
+        let mut app =
+            Self::new_with_page_inner(root, Some(state_hub.clone()), replay_disk_snapshots);
         let snapshot_rx = state_hub.snapshot();
         if snapshot_has_content(&snapshot_rx.borrow()) {
             let snapshot = snapshot_rx.borrow();
@@ -1198,7 +1183,25 @@ impl App {
         // authoritative stream for text and tool records.
         app.state_events =
             Some(state_hub.subscribe_events_from(state_hub.cursor_snapshot().next_seq));
+        if let Some(page) = initial_page {
+            app.open_page(page);
+        }
         app
+    }
+
+    /// Open the tab that shows `page`, as if the person had switched to it;
+    /// for a page only the text view prints, say how to print it.
+    fn open_page(&mut self, page: PageId) {
+        match tab_for_page(page) {
+            Some(tab) => self.dispatch_action(TuiAction::SwitchTab(tab)),
+            None => self
+                .notifications
+                .push_back(super::modals::Notification::warn(format!(
+                    "{} has no tab here: `roko dashboard --text --page {}` prints it",
+                    page.label(),
+                    page.slug()
+                ))),
+        }
     }
 
     /// Build a headless app from one materialized dashboard snapshot.
@@ -1211,7 +1214,7 @@ impl App {
         root: impl AsRef<Path>,
         snapshot: &roko_core::DashboardSnapshot,
     ) -> Self {
-        let mut app = Self::new_with_page_inner(root, None, None, false);
+        let mut app = Self::new_with_page_inner(root, None, false);
         apply_dashboard_snapshot(
             &mut app.tui_state,
             &mut app.notifications,
@@ -1387,40 +1390,6 @@ impl App {
     /// Best-effort: drops the event silently if no receivers are subscribed.
     fn emit_surface_event(&self, event: roko_core::runtime_event::SurfaceEvent) {
         let _ = self.surface_event_tx.send(event);
-    }
-
-    /// Return the active page (legacy).
-    #[must_use]
-    pub const fn current_page(&self) -> PageId {
-        self.current_page
-    }
-
-    /// Return the active page (legacy).
-    #[must_use]
-    pub const fn active_page(&self) -> PageId {
-        self.current_page
-    }
-
-    fn pages(&self) -> PageRegistry {
-        PageRegistry::from_dashboard(&self.scaffold)
-    }
-
-    fn clamp_signal_selection(&mut self) {
-        let len = self.tui_state.recent_signals.len();
-        if len == 0 {
-            self.signal_selection = 0;
-        } else if self.signal_selection >= len {
-            self.signal_selection = len - 1;
-        }
-    }
-
-    fn clamp_gate_failure_selection(&mut self) {
-        let len = self.tui_state.gate_results_page.failure_rows.len();
-        if len == 0 {
-            self.gate_failure_selection = 0;
-        } else if self.gate_failure_selection >= len {
-            self.gate_failure_selection = len - 1;
-        }
     }
 
     fn enter_terminal(&self) -> Result<TuiTerminal> {

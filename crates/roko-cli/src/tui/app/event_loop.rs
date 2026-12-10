@@ -540,7 +540,6 @@ impl App {
     pub(super) fn refresh_snapshot(&mut self) {
         if self.replay_disk_snapshots || self._state_hub.is_none() {
             self.data = DashboardData::load_best_effort(&self.workdir);
-            self.scaffold = DashboardScaffold::new_in(&self.workdir);
             self.tui_state.update_from_snapshot(&self.data);
             if let Some(state_hub) = &self._state_hub {
                 let _ = state_hub.bootstrap_from_workdir(&self.workdir);
@@ -568,11 +567,6 @@ impl App {
             self.tui_state.refresh_conductor_snapshot();
         }
         self.last_refresh = Instant::now();
-        self.clamp_signal_selection();
-        self.clamp_gate_failure_selection();
-        if self.pages().scaffold(self.current_page).is_none() {
-            self.current_page = self.scaffold.active_page();
-        }
     }
 
     #[allow(deprecated)] // tick() is deprecated but still needed for standalone mode
@@ -589,8 +583,6 @@ impl App {
         self.tui_state.update_from_snapshot(&self.data);
         self.refresh_verdicts_from_aggregator();
         self.last_refresh = Instant::now();
-        self.clamp_signal_selection();
-        self.clamp_gate_failure_selection();
     }
 
     // -----------------------------------------------------------------------

@@ -15,11 +15,37 @@ fn rendered_text(terminal: &Terminal<TestBackend>) -> String {
         .join("\n")
 }
 
+/// TUI-11: `roko dashboard --page plan-view` opens the tab that shows that
+/// page, standalone or connected to a hub.
 #[test]
 fn app_starts_on_requested_page() {
     let dir = tempdir().unwrap();
     let app = App::new_with_page(dir.path(), Some(PageId::PlanView));
-    assert_eq!(app.current_page(), PageId::PlanView);
+    assert_eq!(app.tui_state.active_tab, Tab::Plans);
+    assert_eq!(app.tui_state.focus, FocusZone::PlanTree);
+
+    let hub = crate::state_hub::shared_state_hub();
+    let app = App::new_connected_with_page(dir.path(), Some(PageId::LogView), &hub);
+    assert_eq!(app.tui_state.active_tab, Tab::Logs);
+}
+
+/// TUI-11: a page only the text view prints opens the default tab and says
+/// how to print it.
+#[test]
+fn app_says_how_to_print_a_page_with_no_tab() {
+    let dir = tempdir().unwrap();
+    let app = App::new_with_page(dir.path(), Some(PageId::Trends));
+    assert_eq!(app.tui_state.active_tab, Tab::Dashboard);
+    assert!(
+        app.notifications
+            .iter()
+            .any(|note| note.message.contains("roko dashboard --text --page trends")),
+        "{:?}",
+        app.notifications
+            .iter()
+            .map(|note| &note.message)
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]

@@ -53,11 +53,6 @@ impl App {
                     Tab::Learning => FocusZone::LearningMetrics,
                     Tab::Providers => FocusZone::ProviderList,
                 };
-                // Sync legacy page
-                if let Some(page_id) = tab_to_page(tab) {
-                    self.current_page = page_id;
-                    let _ = self.scaffold.set_active_page(page_id);
-                }
                 // Warm the config editor cache on tab entry so the first F6
                 // render shows config fields instead of only Runtime sections.
                 if matches!(tab, Tab::Config) && self.tui_state.config_needs_refresh() {
@@ -511,10 +506,6 @@ impl App {
                 let was_visible = self.tui_state.agent_topology_visible;
                 self.tui_state.active_tab = Tab::Agents;
                 self.tui_state.focus = FocusZone::AgentOutput;
-                if let Some(page_id) = tab_to_page(Tab::Agents) {
-                    self.current_page = page_id;
-                    let _ = self.scaffold.set_active_page(page_id);
-                }
                 self.tui_state.toggle_agent_topology();
                 if !was_visible && self.tui_state.agent_topology_visible {
                     self.request_agent_topology_refresh();

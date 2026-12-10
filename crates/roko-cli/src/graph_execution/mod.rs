@@ -23,6 +23,7 @@
 //! | [`plan_runner`] | Runs a selected plan set through the Graph engine |
 //! | [`plan_set`] | Plan-set order, footprints, and which plans may run at once |
 //! | [`plan_verify`] | The whole-plan gate: `[meta] verify` on a plan's integrated result, and the step runner its two places share |
+//! | [`run_close`] | A run's close: its batch branch, saved learning, metrics row, rung report, `--json` and summary |
 //! | [`run_manifest`] | Each checkpoint run's `manifest.json`: harness, config hash, invocations |
 //! | [`run_view`] | What `roko run` and `roko plan run` show while a run goes, and its summary |
 //! | [`workspaces`] | Worktree-backed execution workspace provider |
@@ -43,6 +44,7 @@ pub mod plan_handback;
 pub mod plan_runner;
 pub mod plan_set;
 pub mod plan_verify;
+pub mod run_close;
 pub mod run_manifest;
 pub mod run_view;
 pub mod time_limit;

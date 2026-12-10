@@ -27,6 +27,24 @@ use super::{
 use crate::plan::{PlanSummary, plans_dir};
 use crate::task_parser::{TaskDef, TasksFile};
 
+/// SPENT (design system §4.8): what the run a snapshot shows has spent so far,
+/// the spend of its plan set's plans, or of every plan it knows when no plan
+/// set was announced. A plan's spend is what its tries and side calls cost
+/// while it ran, from their efficiency rows; a new plan set starts it at zero.
+/// The snapshot keeps no running try's live call cost, nor a resume's carried
+/// spend (gap-ae2586), so a try counts once it settles.
+fn run_spent_usd(snap: &roko_core::DashboardSnapshot) -> f64 {
+    match &snap.plan_set {
+        Some(set) => set
+            .plans
+            .iter()
+            .filter_map(|entry| snap.plans.get(&entry.plan_id))
+            .map(|plan| plan.cost_usd)
+            .sum(),
+        None => snap.plans.values().map(|plan| plan.cost_usd).sum(),
+    }
+}
+
 impl TuiState {
     pub fn update_from_snapshot(&mut self, data: &DashboardData) {
         let executor_summary = data.executor_summary();
@@ -321,19 +339,10 @@ impl TuiState {
         self.prune_agent_output_cache();
         self.prune_agent_streams();
 
-        self.cost_dollars = data.efficiency.total_cost_usd;
+        // SPENT and the token totals come from the hub snapshot alone
+        // (`update_from_dashboard_snapshot`): the efficiency summary loaded
+        // here is every run's, ever.
         self.max_plan_budget_usd = f64::from(data.budget.max_plan_usd);
-        self.cumulative_input_tokens = data.efficiency.total_input_tokens;
-        self.cumulative_output_tokens = data.efficiency.total_output_tokens;
-        self.token_total = self.cumulative_input_tokens + self.cumulative_output_tokens;
-        // Snapshot events arrive much more often than token/cost events. Do
-        // not feed zero-delta UI updates into the EMA between real turns.
-        if self.last_rate_sample_at.is_none()
-            || self.token_total != self.last_token_total_sample
-            || self.cost_dollars != self.last_cost_dollars_sample
-        {
-            self.update_efficiency_rates();
-        }
         self.gate_results = data
             .gate_results
             .iter()
@@ -986,9 +995,7 @@ impl TuiState {
         self.cumulative_input_tokens = self.agents.iter().map(|a| a.input_tokens).sum();
         self.cumulative_output_tokens = self.agents.iter().map(|a| a.output_tokens).sum();
         self.token_total = self.cumulative_input_tokens + self.cumulative_output_tokens;
-        if snap.stats.cost_usd_total > 0.0 {
-            self.cost_dollars = snap.stats.cost_usd_total;
-        }
+        self.cost_dollars = run_spent_usd(snap);
         // Connected snapshots carry token deltas in a bounded event ring.
         // Convert them into a cumulative series aligned to the current total.
         let recent_token_total = snap.token_event_ring.iter().copied().sum::<u64>();

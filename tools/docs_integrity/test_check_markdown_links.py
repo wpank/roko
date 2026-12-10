@@ -240,6 +240,28 @@ class MarkdownLinkCheckerTests(unittest.TestCase):
         self.assertEqual(check_paths(root, ["docs"]), [])
         self.assertEqual(len(check_paths(root, ["docs/node_modules/pkg/README.md"])), 1)
 
+    def test_glob_input_checks_each_match_and_reports_an_empty_glob(self) -> None:
+        temporary, root = self.fixture(
+            {
+                "crates/a/README.md": "[sibling](../b/README.md)\n",
+                "crates/b/README.md": "[source](src/lib.rs)\n",
+                "crates/b/src/notes.md": "[not selected](nowhere.md)\n",
+            }
+        )
+        self.addCleanup(temporary.cleanup)
+
+        # Only the matched READMEs are read: crates/b/src/notes.md's broken link is not reported.
+        findings = check_paths(root, ["crates/*/README.md"])
+        self.assertEqual(
+            [(finding.path, finding.line) for finding in findings],
+            [("crates/b/README.md", 1)],
+        )
+        self.assertIn("does not exist", findings[0].message)
+
+        empty = check_paths(root, ["apps/*/README.md"])
+        self.assertEqual(len(empty), 1)
+        self.assertIn("matches no files", empty[0].message)
+
     def test_oversized_file_fails_without_reading_links(self) -> None:
         temporary, root = self.fixture({"README.md": "[missing](nope.md)\n"})
         self.addCleanup(temporary.cleanup)

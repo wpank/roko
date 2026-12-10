@@ -13,6 +13,15 @@ on:
       - "docs/v2/**"
       - "docs/v3/**"
       - "docker/README.md"
+      - "crates/*/README.md"
+      - "apps/*/README.md"
+      - "chain/README.md"
+      - "tests/README.md"
+      - "demo/speed-test/README.md"
+      - "examples/**"
+      # A workspace member added or removed: check_member_readmes.py.
+      - "Cargo.toml"
+      - "chain/Cargo.toml"
       - "tools/docs_integrity/**"
       - ".github/workflows/docs-lint.yml"
       - ".github/workflows/plan-validate.yml"
@@ -27,6 +36,15 @@ on:
       - "docs/v2/**"
       - "docs/v3/**"
       - "docker/README.md"
+      - "crates/*/README.md"
+      - "apps/*/README.md"
+      - "chain/README.md"
+      - "tests/README.md"
+      - "demo/speed-test/README.md"
+      - "examples/**"
+      # A workspace member added or removed: check_member_readmes.py.
+      - "Cargo.toml"
+      - "chain/Cargo.toml"
       - "tools/docs_integrity/**"
       - ".github/workflows/docs-lint.yml"
       - ".github/workflows/plan-validate.yml"
@@ -44,11 +62,16 @@ jobs:
         run: python3 -m unittest tools.docs_integrity.test_check_markdown_links
       - name: Check local Markdown paths and anchors
         run: python3 tools/docs_integrity/check_markdown_links.py
+      - name: Check every workspace member has a README that docs/README.md links
+        run: |
+          python3 -m unittest tools.docs_integrity.test_check_member_readmes
+          python3 tools/docs_integrity/check_member_readmes.py
       - name: Check audited docs
         shell: bash
         run: |
-          # Scope: the entry points, docs/v3 (the canonical tree) and docs/v2.
-          # Markdown only: docs/v3 also holds the site's sources and lock file.
+          # Scope: the entry points, docs/v3 (the canonical tree), docs/v2, the
+          # crate and workspace READMEs, and examples/. Markdown only: docs/v3
+          # also holds the site's sources and lock file.
           docs=(
             README.md
             CLAUDE.md
@@ -58,6 +81,12 @@ jobs:
             docs/v2
             docs/v3
             docker/README.md
+            crates/*/README.md
+            apps/*/README.md
+            chain/README.md
+            tests/README.md
+            demo/speed-test/README.md
+            examples
           )
 
           stale='roko neuro|--listen|18 crates|1 noun \(Signal\)|F1.?F7|~85 routes|/healthz|/readyz|retained as .--engine legacy|roko-mcp-(slack|scripts)|39 workspace members'

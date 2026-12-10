@@ -14,17 +14,63 @@ document and the code disagree, the code is right. Fix the document, or file a w
 | [`docs/v3/`](v3/00-INDEX.md) | The canonical design documentation: one chapter per subsystem, each with a `depth/` folder (below) |
 | [`CLAUDE.md`](../CLAUDE.md) | The component map (what each subsystem is and where it lives) and the working rules agents read first |
 | [`work/README.md`](../work/README.md) | The work tracker: where open work lives, the item format, and how items close |
-| [`examples/`](../examples/) | Sample provider configs (`roko-*.toml`), graph definitions (`graphs/`) and walkthroughs: [`plan-workflow`](../examples/plan-workflow/README.md), [`plan-execution`](../examples/plan-execution/README.md), [`adding-a-provider.md`](../examples/adding-a-provider.md), [`adding-a-custom-protocol.md`](../examples/adding-a-custom-protocol.md), [`adding-custom-tools.md`](../examples/adding-custom-tools.md) and [`http-monitoring`](../examples/http-monitoring/README.md) |
+| [`examples/README.md`](../examples/README.md) | Sample provider configs (`roko-*.toml`), graph definitions (`graphs/`) and walkthroughs, with what each one shows and which tests read them |
 | [`plans/demos/README.md`](../plans/demos/README.md) | The demo plans: what each one shows, what it cost, and how to run it from the terminal, Hermes or the portal |
 | [`docker/README.md`](../docker/README.md) | The container images and the local compose stack |
 
-**Crate READMEs.** Some crates have a README of their own: `crates/<name>/README.md` or `apps/<name>/README.md`.
-`ls crates/*/README.md apps/*/README.md` lists them. They were written at different times, and some are older
-than the code they describe. `crates/roko-core/README.md`, for one, still names six traits the kernel no longer
-has. When a README and the code disagree, trust the crate's module docs (`src/lib.rs`) and its tests.
+**Crate READMEs.** Every workspace member has a README, listed under [Crate READMEs](#crate-readmes) below.
 
 **Not kept up to date.** `CHANGELOG.md` has only an `[Unreleased]` section, last edited on 2026-08-17. The record
 of what changed is `git log` and the closed items in `work/done/`.
+
+## Crate READMEs
+
+Each crate's README says what the crate is for and who depends on it, its main types and functions, the invariants
+it keeps and the `.roko/` files it reads or writes, its cargo features (parked ones marked, decision 9201), how to
+test it, and why it is shaped the way it is, with the work items, decisions and commits behind each reason. A crate
+added to the workspace gets a README in the same six sections. When a README and the code disagree, the code is
+right: fix the README in the same change.
+
+The default workspace, roughly from the kernel up to the surfaces (`[package.metadata.roko] layer` in each
+`Cargo.toml` is the authority, [CONTRIBUTING.md](../CONTRIBUTING.md#crate-layers) explains the layers):
+
+| Crate | What it is |
+|---|---|
+| [`roko-primitives`](../crates/roko-primitives/README.md) | Dependency-free compute primitives: the HDC vector, the PAD affect vector, the inference tier type |
+| [`roko-core`](../crates/roko-core/README.md) | The kernel: `Signal`, the kernel traits, the config schema and loader, the `.roko/` layout, child-process environments and shared types |
+| [`roko-runtime`](../crates/roko-runtime/README.md) | Generic async infrastructure: event buses, cancellation, process supervision, the StateHub, runtime-event logs |
+| [`roko-fs`](../crates/roko-fs/README.md) | The signal log behind the kernel `Store`, locked JSON and JSONL writes, per-run event indexes, audit and trace sinks |
+| [`roko-graph`](../crates/roko-graph/README.md) | The Graph engine, roko's only plan executor: a DAG of Cells with retries, checkpoints and replay |
+| [`roko-agent`](../crates/roko-agent/README.md) | Provider adapters, roko's own tool loop, the tool dispatcher and its safety layer, the MCP client, agent processes |
+| [`roko-std`](../crates/roko-std/README.md) | The built-in agent tools, their path sandbox and the per-role tool profiles; in-memory and no-op kernel trait implementations |
+| [`roko-compose`](../crates/roko-compose/README.md) | Prompt assembly: the role system prompt every agent runs with, and the token-budget composer |
+| [`roko-learn`](../crates/roko-learn/README.md) | The learning stores and models: episodes, playbooks, the cascade router, telemetry, the self-model |
+| [`roko-neuro`](../crates/roko-neuro/README.md) | The durable knowledge store: admission, ranking, tiers, guarded commits and retirement |
+| [`roko-dreams`](../crates/roko-dreams/README.md) | Offline consolidation of past episodes into knowledge and playbooks, run only when asked |
+| [`roko-daimon`](../crates/roko-daimon/README.md) | The affect engine, held and off by default |
+| [`roko-plugin`](../crates/roko-plugin/README.md) | Plugin manifests, the signed extension-package contract, cron and file-watch event sources |
+| [`roko-index`](../crates/roko-index/README.md) | Code intelligence: symbols, a symbol graph, PageRank and HDC fingerprints |
+| [`roko-lang-rust`](../crates/roko-lang-rust/README.md), [`roko-lang-typescript`](../crates/roko-lang-typescript/README.md), [`roko-lang-go`](../crates/roko-lang-go/README.md) | The language providers roko-index parses with |
+| [`roko-mcp-stdio`](../crates/roko-mcp-stdio/README.md) | The JSON-RPC framing roko's MCP servers share |
+| [`roko-mcp-code`](../crates/roko-mcp-code/README.md) | The code-intelligence MCP server |
+| [`roko-mcp-github`](../crates/roko-mcp-github/README.md) | The GitHub MCP server, and the GitHub client roko-cli calls |
+| [`roko-chain`](../crates/roko-chain/README.md) | Chain client traits and local economy state machines; parked (`--features chain`) |
+| [`roko-gate`](../crates/roko-gate/README.md) | Verification: the gates, failure analysis and the deep audits |
+| [`roko-conductor`](../crates/roko-conductor/README.md) | Watchers that supervise a running attempt and decide whether to restart it or stop the run |
+| [`roko-execution`](../crates/roko-execution/README.md) | Workspace diagnostics (`roko doctor`) and the authored-graph controller (`roko graph run`) |
+| [`roko-gateway`](../crates/roko-gateway/README.md) | The inference pipeline `roko serve` puts in front of its model calls |
+| [`roko-cli`](../crates/roko-cli/README.md) | The `roko` binary: commands, plan runs on the Graph engine, dispatch, delivery, the TUI |
+| [`roko-serve`](../crates/roko-serve/README.md) | The HTTP control plane: REST, SSE, WebSocket and the MCP endpoint |
+| [`roko-acp`](../crates/roko-acp/README.md) | The Agent Client Protocol server for editors (`roko acp`) |
+| [`roko-agent-server`](../crates/roko-agent-server/README.md) | The per-agent HTTP sidecar (`roko agent serve`) |
+| [`agent-relay`](../apps/agent-relay/README.md) | A standalone relay between agents, with an optional signed extension registry |
+| [`roko-layer-check`](../crates/roko-layer-check/README.md) | The crate-layer and anti-pattern checker CI's Layer Check job runs |
+| [`roko-tests`](../tests/README.md) | Cross-crate integration tests, and smoke scripts for a built `roko` |
+| [`speed-test`](../demo/speed-test/README.md) | A trivial crate a benchmark plan wrote |
+
+The chain workspace (`chain/Cargo.toml`) holds the parked chain-only binaries, roko-demo, mirage-rs and
+roko-chain-watcher: [`chain/README.md`](../chain/README.md) describes it and links
+[mirage-rs](../apps/mirage-rs/README.md) and [roko-chain-watcher](../apps/roko-chain-watcher/README.md).
 
 ## The docs trees
 
@@ -54,22 +100,27 @@ npm run docs:build   # a static build in docs/v3/.vitepress/dist
 
 The Docs Lint workflow (`.github/workflows/docs-lint.yml`) runs only when a change touches `README.md`,
 `CLAUDE.md`, `CONTRIBUTING.md`, this page, `docs/ARCHITECTURE.md`, `docs/v2`, `docs/v3`, `docs/archive/v1`,
-`docker/README.md` or `tools/docs_integrity/`. It runs three checks:
+`docker/README.md`, a crate or workspace README, `examples/`, a workspace manifest (`Cargo.toml`,
+`chain/Cargo.toml`) or `tools/docs_integrity/`. It runs four checks:
 
 - **Local links and anchors** (`tools/docs_integrity/check_markdown_links.py`) in `README.md`, `CLAUDE.md`,
-  `CONTRIBUTING.md`, this page, `docs/ARCHITECTURE.md`, `docker/README.md`, `docs/v2` and `docs/v3`. Give it
-  paths to check other files. It doesn't check the archive: links that leave an archived tree were written for
-  its old place.
-- **A list of stale phrases**, written in the workflow file, searched for in the Markdown of the same files.
-  A dated version-history row (`| 3.2 | 2026-09-05 | ... |`) may name something removed later; nothing else
-  may.
+  `CONTRIBUTING.md`, this page, `docs/ARCHITECTURE.md`, `docker/README.md`, `docs/v2`, `docs/v3`, every crate and
+  workspace README (`crates/*/README.md`, `apps/*/README.md`, `chain/README.md`, `tests/README.md`,
+  `demo/speed-test/README.md`) and `examples/`. Give it paths to check other files. It doesn't check the archive:
+  links that leave an archived tree were written for its old place.
+- **Every workspace member has a README** (`tools/docs_integrity/check_member_readmes.py`): each member of the root
+  `Cargo.toml` has one, the chain workspace has `chain/README.md` naming its members, and this page links each of
+  them.
+- **A list of stale phrases**, written in the workflow file, searched for in the Markdown of the files the link
+  check reads. A dated version-history row (`| 3.2 | 2026-09-05 | ... |`) may name something removed later;
+  nothing else may.
 - **Citation errata** (`tools/docs_integrity/check_citation_errata.py --prose`): whether `docs/v3` and
   `docs/archive/v1` describe the papers they cite the way the reviewed errata list
   (`tools/docs_integrity/citation_errata.json`) says.
 
-
-The crate READMEs and `examples/` are outside that workflow. Check them yourself:
-`python3 tools/docs_integrity/check_markdown_links.py examples crates/<name>/README.md`.
+The link check proves that a linked file exists, not that a README's prose is true. A README names source files and
+types in code spans, which no check reads: when you rename or delete one, search the READMEs for it
+(`rg -n '<name>' --glob '*README.md'`).
 
 ## Where new writing goes
 

@@ -3,12 +3,15 @@
 
 The default scope is the maintained operator/developer documentation corpus:
 the entry points (README, CLAUDE.md, CONTRIBUTING.md, docs/README.md,
-docs/ARCHITECTURE.md, docker/README.md), docs/v3 (the canonical docs tree) and
-docs/v2 (superseded, but still linked from README). The archived trees under
-docs/archive/ are out of scope: their links leaving the tree were written for
-its old place. Directory scans skip node_modules, which a local `npm ci` in
-docs/v3 creates. The checker deliberately does not make network requests:
-external URLs, site-root URLs, and non-file URI schemes are outside this gate.
+docs/ARCHITECTURE.md, docker/README.md), docs/v3 (the canonical docs tree),
+docs/v2 (superseded, but still linked from README), the crate and workspace
+READMEs, and examples/. The archived trees under docs/archive/ are out of
+scope: their links leaving the tree were written for its old place. An input is
+a file, a directory (every Markdown file below it) or a glob such as
+`crates/*/README.md`, so a crate added later is covered without editing this
+list. Directory scans skip node_modules, which a local `npm ci` in docs/v3
+creates. The checker deliberately does not make network requests: external
+URLs, site-root URLs, and non-file URI schemes are outside this gate.
 """
 
 from __future__ import annotations
@@ -33,8 +36,15 @@ DEFAULT_INPUTS = (
     "docs/ARCHITECTURE.md",
     "docs/v2",
     "docs/v3",
+    "crates/*/README.md",
+    "apps/*/README.md",
+    "chain/README.md",
+    "tests/README.md",
+    "demo/speed-test/README.md",
+    "examples",
 )
 MAX_REPORTED_FINDINGS = 256
+_GLOB_CHARACTERS = frozenset("*?[")
 # Directories a scan never enters: package installs hold third-party Markdown.
 SKIPPED_DIRECTORY_NAMES = frozenset({"node_modules"})
 
@@ -109,13 +119,23 @@ def discover_files(
     for raw_input in inputs:
         candidate = (root / raw_input).resolve()
         display = raw_input
-        if not _inside_root(candidate, root):
+        if _GLOB_CHARACTERS.intersection(raw_input):
+            if Path(raw_input).is_absolute():
+                findings.append(Finding(display, 0, "input escapes repository root"))
+                continue
+            # Each match is checked against the root below, like a scanned file.
+            matches = sorted(path for path in root.glob(raw_input) if path.is_file())
+            if not matches:
+                findings.append(Finding(display, 0, "input matches no files"))
+                continue
+            candidates = iter(matches)
+        elif not _inside_root(candidate, root):
             findings.append(Finding(display, 0, "input escapes repository root"))
             continue
-        if not candidate.exists():
+        elif not candidate.exists():
             findings.append(Finding(display, 0, "input does not exist"))
             continue
-        if candidate.is_dir():
+        elif candidate.is_dir():
             candidates = (
                 path
                 for path in candidate.rglob("*.md")

@@ -9,7 +9,7 @@ goal = "release"
 size = "S"
 subsystem = ["roko-agent/claude_cli_guard"]
 created = 2026-09-30
-updated = 2026-09-30
+updated = 2026-12-11
 last_verified = 2026-09-30
 last_verified_rev = "2ae9d2a7f"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -21,6 +21,11 @@ links = { depends_on = ["gap-e9660f"], blocks = [], related = ["gap-e9660f", "bu
 
 [[verify]]
 command = "python3 -c \"import json,subprocess,sys; g='crates/roko-agent/src/claude_cli_guard.py'; run=lambda c: subprocess.run(['python3',g],input=json.dumps({'tool_name':'Bash','tool_input':{'command':c}}),text=True,capture_output=True).returncode; sys.exit(0 if run('parallel rm ::: a b c') == 2 and run('sudo git -C dir rm -r x') == 0 else 1)\""
+superseded = "2026-12-11: gap-90a7b3 deleted the Python guard this runs; the one Rust policy refuses parallel rm (shell_policy_cases.txt), and refuses sudo outright, so sudo git -C dir rm -r x is now refused on purpose"
+superseded_by = "ec66a29f0"
+
+[[verify]]
+command = "grep -q '^deny parallel rm ::: a b c$' crates/roko-agent/src/safety/shell_policy_cases.txt && grep -rqw 'fn shell_policy_cases_agree' crates/roko-agent/src && cargo test -p roko-agent --lib shell_policy_cases_agree"
 
 [closed]
 at = 2026-09-30

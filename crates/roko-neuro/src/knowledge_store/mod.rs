@@ -30,6 +30,7 @@ use anyhow::{Context, Result};
 use parking_lot::Mutex;
 
 use crate::temporal::{AllenRelation, KnowledgeEpoch, TemporalIndex, TemporalInterval};
+use crate::tier_progression::PromotionRule;
 use crate::{KnowledgeEntry, NeuroStore};
 
 use scoring::normalize_entry_security;
@@ -151,6 +152,8 @@ pub struct KnowledgeStore {
     /// The run whose batch this store's ingests join, and whose
     /// uncommitted entries its retrieval sees (P21, 8137).
     commit_batch: Option<String>,
+    /// The rule a confirmation re-tiers an entry by (bug-fce0a7).
+    promotion: PromotionRule,
 }
 
 impl KnowledgeStore {
@@ -172,7 +175,23 @@ impl KnowledgeStore {
             write_gate,
             temporal_index: None,
             commit_batch: None,
+            promotion: PromotionRule::default(),
         }
+    }
+
+    /// This store with `rule` as the rule its confirmations re-tier entries
+    /// by, `[learning.knowledge]`'s on a run ([`PromotionRule::from_config`]).
+    /// A store left alone uses the configuration's defaults.
+    #[must_use]
+    pub fn with_promotion_rule(mut self, rule: PromotionRule) -> Self {
+        self.promotion = rule;
+        self
+    }
+
+    /// The rule this store's confirmations re-tier entries by.
+    #[must_use]
+    pub const fn promotion_rule(&self) -> PromotionRule {
+        self.promotion
     }
 
     /// This store for the run `batch` (P21, 8137): the entries it ingests

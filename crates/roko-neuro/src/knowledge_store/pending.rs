@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use super::KnowledgeStore;
 use super::types::KnowledgeConfirmationRecord;
-use crate::tier_progression::TierProgression;
-use crate::{KnowledgeEntry, KnowledgeTier};
+use crate::KnowledgeEntry;
+use crate::tier_progression::PromotionRule;
 
 /// The ledger of held confirmations, beside the knowledge store's file.
 pub const PENDING_FILE: &str = "knowledge-pending-confirmations.jsonl";
@@ -150,6 +150,7 @@ impl KnowledgeStore {
         entries: &mut [KnowledgeEntry],
     ) -> Result<(usize, Vec<KnowledgeConfirmationRecord>)> {
         let rows = self.pending_confirmations()?;
+        let rule = self.promotion_rule();
         let mut confirmed = HashSet::new();
         let (mut applied, mut records) = (0, Vec::new());
         for row in rows.into_iter().filter(|row| row.batch == batch) {
@@ -162,13 +163,13 @@ impl KnowledgeStore {
             applied += 1;
             if confirmed.contains(&row.entry) {
                 if let PendingBy::Surfaced { episode, .. } = &row.by {
-                    note_surfacing(entry, episode);
+                    note_surfacing(entry, episode, &rule);
                 }
                 continue;
             }
             let counted = match &row.by {
                 PendingBy::Surfaced { context, episode } => {
-                    confirm_by_surfacing(entry, context, episode)
+                    confirm_by_surfacing(entry, context, episode, &rule)
                 }
                 PendingBy::Repeat {
                     confirming,
@@ -178,7 +179,7 @@ impl KnowledgeStore {
                     source_episodes.extend(episodes.iter().cloned());
                     source_episodes.sort();
                     source_episodes.dedup();
-                    let counted = confirm_by_repeat(entry, episodes);
+                    let counted = confirm_by_repeat(entry, episodes, &rule);
                     if counted {
                         records.push(KnowledgeConfirmationRecord {
                             created_at: row.at,
@@ -234,13 +235,14 @@ fn counts_episode(entry: &KnowledgeEntry, episode: &str) -> bool {
 }
 
 /// Count a verified pass that surfaced `entry` in `context` as one
-/// confirmation of it, once per context, and re-evaluate its tier. A pass
+/// confirmation of it, once per context, and re-tier it by `rule`. A pass
 /// confirms an entry once, whether it surfaced it, repeated it or both
 /// (gap-1220c5). Returns whether it counted.
 pub(crate) fn confirm_by_surfacing(
     entry: &mut KnowledgeEntry,
     context: &str,
     episode: &str,
+    rule: &PromotionRule,
 ) -> bool {
     let counted = !counts_episode(entry, episode)
         && !entry.distinct_contexts.iter().any(|known| known == context);
@@ -249,29 +251,29 @@ pub(crate) fn confirm_by_surfacing(
         entry.confirmation_count = entry.confirmation_count.saturating_add(1);
         entry.confidence = (entry.confidence + 0.03).clamp(0.0, 1.0);
     }
-    note_surfacing(entry, episode);
+    note_surfacing(entry, episode, rule);
     counted
 }
 
 /// Note `episode`, a verified pass that surfaced `entry`, as one of its
-/// sources, and re-evaluate its tier by its confirmations.
-fn note_surfacing(entry: &mut KnowledgeEntry, episode: &str) {
+/// sources, and re-tier it by `rule`.
+fn note_surfacing(entry: &mut KnowledgeEntry, episode: &str, rule: &PromotionRule) {
     if !entry.source_episodes.iter().any(|known| known == episode) {
         entry.source_episodes.push(episode.to_string());
     }
-    let count = entry.confirmation_count as usize;
-    if let Some(tier) = TierProgression::evaluate_tier_progression_v2(entry, count, 0).tier() {
-        entry.tier = tier;
-    }
+    rule.apply(entry);
 }
 
 /// Count `episodes`, the sources of a lesson that repeats `entry`, as one
-/// confirmation of it, and promote it by the confirmation thresholds: 2
-/// confirmations make a transient entry working, and 3 contexts a working one
-/// consolidated (P2-15). A pass confirms an entry once, whether it surfaced
+/// confirmation of it, and re-tier it by `rule`, the rule a surfacing pass
+/// uses too (bug-fce0a7). A pass confirms an entry once, whether it surfaced
 /// it, repeated it or both, so a repeat whose episodes the entry counts
 /// already counts nothing (gap-1220c5). Returns whether it counted.
-pub(crate) fn confirm_by_repeat(entry: &mut KnowledgeEntry, episodes: &[String]) -> bool {
+pub(crate) fn confirm_by_repeat(
+    entry: &mut KnowledgeEntry,
+    episodes: &[String],
+    rule: &PromotionRule,
+) -> bool {
     let fresh: Vec<&String> = episodes
         .iter()
         .filter(|episode| !counts_episode(entry, episode))
@@ -285,26 +287,7 @@ pub(crate) fn confirm_by_repeat(entry: &mut KnowledgeEntry, episodes: &[String])
             entry.distinct_contexts.push(episode.clone());
         }
     }
-    let old_tier = entry.tier;
-    match entry.tier {
-        KnowledgeTier::Transient if entry.confirmation_count >= 2 => {
-            entry.tier = KnowledgeTier::Working;
-        }
-        KnowledgeTier::Working if entry.distinct_contexts.len() >= 3 => {
-            entry.tier = KnowledgeTier::Consolidated;
-        }
-        _ => {}
-    }
-    if entry.tier != old_tier {
-        tracing::info!(
-            knowledge_id = %entry.id,
-            from_tier = ?old_tier,
-            to_tier = ?entry.tier,
-            confirmations = entry.confirmation_count,
-            distinct_contexts = entry.distinct_contexts.len(),
-            "knowledge tier progression"
-        );
-    }
+    rule.apply(entry);
     true
 }
 
@@ -635,5 +618,70 @@ mod tests {
         assert_eq!(after.confirmation_count, 1, "{after:?}");
         assert_eq!(after.distinct_contexts.len(), 1, "{after:?}");
         assert_eq!(store.read_confirmations().expect("records").len(), 1);
+    }
+
+    /// bug-fce0a7: a surfacing pass and a repeat with the same counts leave
+    /// an entry on the same tier, by the memory spec's rule: Working at 2
+    /// confirmations with confidence at least 0.5, Consolidated at 3
+    /// distinct contexts with confidence at least 0.6.
+    #[test]
+    fn both_confirmation_paths_promote_by_one_rule() {
+        let rule = PromotionRule::default();
+        // (tier, confirmations, contexts, confidence) before one more
+        // confirmation, and the tier the spec gives the entry after it.
+        let cases = [
+            (
+                KnowledgeTier::Transient,
+                0,
+                0,
+                0.6,
+                KnowledgeTier::Transient,
+            ),
+            (KnowledgeTier::Transient, 1, 1, 0.6, KnowledgeTier::Working),
+            (
+                KnowledgeTier::Transient,
+                1,
+                1,
+                0.4,
+                KnowledgeTier::Transient,
+            ),
+            (KnowledgeTier::Working, 1, 1, 0.7, KnowledgeTier::Working),
+            (
+                KnowledgeTier::Working,
+                2,
+                2,
+                0.7,
+                KnowledgeTier::Consolidated,
+            ),
+            (KnowledgeTier::Working, 2, 2, 0.5, KnowledgeTier::Working),
+        ];
+        for (tier, confirmations, contexts, confidence, expected) in cases {
+            let start = KnowledgeEntry {
+                tier,
+                confirmation_count: confirmations,
+                distinct_contexts: (0..contexts).map(|i| format!("plan:T1:ep-{i}")).collect(),
+                confidence,
+                ..committed_lesson()
+            };
+            let mut surfaced = start.clone();
+            assert!(confirm_by_surfacing(
+                &mut surfaced,
+                "plan:T2:ep-new",
+                "ep-new",
+                &rule
+            ));
+            let mut repeated = start;
+            assert!(confirm_by_repeat(
+                &mut repeated,
+                &["ep-new".to_string()],
+                &rule
+            ));
+            assert_eq!(
+                (surfaced.tier, repeated.tier),
+                (expected, expected),
+                "{tier:?} with {confirmations} confirmations, {contexts} contexts, confidence \
+                 {confidence}"
+            );
+        }
     }
 }

@@ -311,21 +311,6 @@ impl KnowledgeStore {
         Ok(before - after)
     }
 
-    /// Apply configurable tier promotion and demotion to the whole store.
-    pub fn apply_tier_progression(
-        &self,
-        config: &crate::tier_progression::TierProgressionConfig,
-    ) -> Result<crate::tier_progression::EntryTierProgressionReport> {
-        let _guard = self.lock_writes();
-        let mut entries = self.read_all()?;
-        let report =
-            crate::tier_progression::TierProgression::default().evaluate_all(&mut entries, config);
-        if !report.promoted.is_empty() || !report.demoted.is_empty() {
-            self.rewrite_all(&entries)?;
-        }
-        Ok(report)
-    }
-
     /// Score knowledge entries by prediction utility (P0-34).
     ///
     /// When a prediction resolves, entries that were in the context pack should

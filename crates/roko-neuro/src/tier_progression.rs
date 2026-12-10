@@ -7,6 +7,9 @@
 //!
 //! The implementation is deterministic and uses the existing episode and
 //! pattern primitives already present in the workspace.
+//!
+//! It also holds [`PromotionRule`], the one rule that moves a knowledge entry
+//! up a tier as confirmations arrive (bug-fce0a7).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
@@ -18,7 +21,6 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use parking_lot::Mutex;
 use roko_learn::episode_logger::Episode;
-use roko_learn::episode_logger::EpisodeGateVerdict;
 use roko_learn::pattern_discovery::{EpisodeView, PatternMiner};
 use serde::{Deserialize, Serialize};
 
@@ -39,12 +41,8 @@ pub const DEFAULT_HEURISTICS_FILE: &str = "heuristics.jsonl";
 pub const DEFAULT_HEURISTIC_OBSERVATIONS_FILE: &str = "heuristic-observations.jsonl";
 /// Default filename for heuristic demotion receipts.
 pub const DEFAULT_HEURISTIC_DEMOTIONS_FILE: &str = "heuristic-demotions.jsonl";
-/// Number of passing verdicts required to promote one tier.
-pub const PROMOTION_SUCCESS_THRESHOLD: usize = 3;
-/// Number of failing verdicts required to demote one tier.
+/// Contradicting episodes at which heuristic replay records a falsifier.
 pub const DEMOTION_FAILURE_THRESHOLD: usize = 2;
-/// Entry age multiplier that triggers an expiry review relative to half-life.
-pub const EXPIRY_REVIEW_HALF_LIFE_MULTIPLIER: f64 = 2.0;
 
 /// Summary of a recurring causal pattern observed in raw episodes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -593,106 +591,86 @@ pub struct TierProgressionReport {
     pub falsifiers: Vec<FalsifierRecord>,
 }
 
-/// Configurable evidence threshold for one knowledge tier transition.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TierThreshold {
-    /// Minimum independent confirmations.
-    #[serde(default)]
-    pub min_confirmations: u32,
-    /// Minimum number of distinct runtime contexts.
-    #[serde(default)]
-    pub min_distinct_contexts: u32,
-    /// Minimum entry age in days.
-    #[serde(default)]
-    pub min_age_days: f64,
-    /// Minimum current confidence.
-    pub min_confidence: f64,
-}
+/// The confidence a Transient entry needs to become Working.
+pub const WORKING_MIN_CONFIDENCE: f64 = 0.5;
+/// The confidence a Working entry needs to become Consolidated.
+pub const CONSOLIDATED_MIN_CONFIDENCE: f64 = 0.6;
 
-/// Thresholds for durable knowledge tier promotion and demotion.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TierProgressionConfig {
-    /// Requirements for moving transient knowledge into working memory.
-    pub transient_to_working: TierThreshold,
-    /// Requirements for consolidating working knowledge.
-    pub working_to_consolidated: TierThreshold,
-    /// Requirements for making consolidated knowledge persistent.
-    pub consolidated_to_persistent: TierThreshold,
-    /// Whether confidence/deprecation-based demotions are active.
-    #[serde(default = "default_demotion_enabled")]
-    pub demotion_enabled: bool,
-}
-
-const fn default_demotion_enabled() -> bool {
-    true
-}
-
-impl Default for TierProgressionConfig {
-    fn default() -> Self {
-        Self {
-            transient_to_working: TierThreshold {
-                min_confirmations: 2,
-                min_distinct_contexts: 0,
-                min_age_days: 0.0,
-                min_confidence: 0.5,
-            },
-            working_to_consolidated: TierThreshold {
-                min_confirmations: 0,
-                min_distinct_contexts: 3,
-                min_age_days: 0.0,
-                min_confidence: 0.6,
-            },
-            consolidated_to_persistent: TierThreshold {
-                min_confirmations: 0,
-                min_distinct_contexts: 0,
-                min_age_days: 30.0,
-                min_confidence: 0.8,
-            },
-            demotion_enabled: true,
-        }
-    }
-}
-
-/// Result of applying entry-level progression rules to one store snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct EntryTierProgressionReport {
-    /// Entry IDs and their new promoted tier.
-    pub promoted: Vec<(String, KnowledgeTier)>,
-    /// Entry IDs and their new demoted tier.
-    pub demoted: Vec<(String, KnowledgeTier)>,
-    /// Entries whose tier did not change.
-    pub unchanged: usize,
-    /// Transient entries below the default confidence floor.
-    pub gc_eligible: Vec<String>,
-}
-
-/// Result of evaluating whether a knowledge entry should change tier.
+/// The one rule that promotes a knowledge entry a tier, the memory spec's
+/// (`docs/v3/09-MEMORY.md`, `docs/v3/depth/09-memory/four-validation-tiers.md`):
+/// a Transient entry becomes Working at `transient_confirmations`
+/// confirmations with confidence at least [`WORKING_MIN_CONFIDENCE`], and a
+/// Working entry becomes Consolidated at `working_contexts` distinct contexts
+/// with confidence at least [`CONSOLIDATED_MIN_CONFIDENCE`].
+/// `[learning.knowledge]` sets the two counts (`KnowledgeProgressionConfig`).
+///
+/// Every path that confirms an entry applies it, so the same counts leave an
+/// entry on the same tier whichever path counted last: a verified pass that
+/// surfaced the entry, and a lesson that repeats it (bug-fce0a7). It moves an
+/// entry one tier at a time and never past Consolidated; tier sets the
+/// entry's half-life ([`KnowledgeTier::multiplier`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TierProgressionDecision {
-    /// Promote to the supplied tier.
-    Promote(KnowledgeTier),
-    /// Demote to the supplied tier.
-    Demote(KnowledgeTier),
-    /// Keep the tier, but schedule a freshness review.
-    ReviewExpiry,
-    /// No change required.
-    NoChange,
+pub struct PromotionRule {
+    /// Confirmations a Transient entry needs to become Working.
+    pub transient_confirmations: u32,
+    /// Distinct contexts a Working entry needs to become Consolidated.
+    pub working_contexts: u32,
 }
 
-impl TierProgressionDecision {
-    /// Return the tier change, if any.
+impl Default for PromotionRule {
+    fn default() -> Self {
+        Self::from_config(&roko_core::config::learning::KnowledgeProgressionConfig::default())
+    }
+}
+
+impl PromotionRule {
+    /// The rule `[learning.knowledge]` configures.
     #[must_use]
-    pub const fn tier(self) -> Option<KnowledgeTier> {
-        match self {
-            Self::Promote(tier) | Self::Demote(tier) => Some(tier),
-            Self::ReviewExpiry | Self::NoChange => None,
+    pub const fn from_config(
+        config: &roko_core::config::learning::KnowledgeProgressionConfig,
+    ) -> Self {
+        Self {
+            transient_confirmations: config.transient_confirmations,
+            working_contexts: config.working_contexts,
         }
     }
 
-    /// Whether this decision should trigger an expiry review.
+    /// The tier one above `entry`'s when it meets this rule, else `None`.
     #[must_use]
-    pub const fn needs_expiry_review(self) -> bool {
-        matches!(self, Self::ReviewExpiry)
+    pub fn promotion(&self, entry: &KnowledgeEntry) -> Option<KnowledgeTier> {
+        match entry.tier {
+            KnowledgeTier::Transient
+                if entry.confirmation_count >= self.transient_confirmations
+                    && entry.confidence >= WORKING_MIN_CONFIDENCE =>
+            {
+                Some(KnowledgeTier::Working)
+            }
+            KnowledgeTier::Working
+                if entry.distinct_contexts.len() >= self.working_contexts as usize
+                    && entry.confidence >= CONSOLIDATED_MIN_CONFIDENCE =>
+            {
+                Some(KnowledgeTier::Consolidated)
+            }
+            _ => None,
+        }
+    }
+
+    /// Promote `entry` a tier when it meets this rule, and log the move.
+    /// Returns whether it moved.
+    pub fn apply(&self, entry: &mut KnowledgeEntry) -> bool {
+        let Some(tier) = self.promotion(entry) else {
+            return false;
+        };
+        tracing::info!(
+            knowledge_id = %entry.id,
+            from_tier = ?entry.tier,
+            to_tier = ?tier,
+            confirmations = entry.confirmation_count,
+            distinct_contexts = entry.distinct_contexts.len(),
+            "knowledge tier progression"
+        );
+        entry.tier = tier;
+        true
     }
 }
 
@@ -749,152 +727,6 @@ impl TierProgression {
             playbook,
             falsifiers: Vec::new(),
         }
-    }
-
-    /// Apply configurable tier rules to all entries in a single pass.
-    #[must_use]
-    pub fn evaluate_all(
-        &self,
-        entries: &mut [KnowledgeEntry],
-        config: &TierProgressionConfig,
-    ) -> EntryTierProgressionReport {
-        let now = Utc::now();
-        let mut report = EntryTierProgressionReport::default();
-        for entry in entries {
-            let age_days = now
-                .signed_duration_since(entry.created_at)
-                .num_seconds()
-                .max(0) as f64
-                / 86_400.0;
-            let target = match entry.tier {
-                KnowledgeTier::Transient
-                    if entry.confirmation_count
-                        >= config.transient_to_working.min_confirmations
-                        && entry.confidence >= config.transient_to_working.min_confidence =>
-                {
-                    Some(KnowledgeTier::Working)
-                }
-                KnowledgeTier::Working
-                    if entry.distinct_contexts.len()
-                        >= config.working_to_consolidated.min_distinct_contexts as usize
-                        && entry.confidence >= config.working_to_consolidated.min_confidence =>
-                {
-                    Some(KnowledgeTier::Consolidated)
-                }
-                KnowledgeTier::Consolidated
-                    if age_days >= config.consolidated_to_persistent.min_age_days
-                        && entry.confidence >= config.consolidated_to_persistent.min_confidence =>
-                {
-                    Some(KnowledgeTier::Persistent)
-                }
-                _ => None,
-            };
-            if let Some(target) = target {
-                entry.tier = target;
-                report.promoted.push((entry.id.clone(), target));
-                continue;
-            }
-
-            let demoted_to = if config.demotion_enabled {
-                match entry.tier {
-                    KnowledgeTier::Persistent if entry.deprecated => {
-                        Some(KnowledgeTier::Consolidated)
-                    }
-                    KnowledgeTier::Consolidated if entry.confidence < 0.3 => {
-                        Some(KnowledgeTier::Working)
-                    }
-                    KnowledgeTier::Working if entry.confidence < 0.15 => {
-                        Some(KnowledgeTier::Transient)
-                    }
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            if let Some(target) = demoted_to {
-                entry.tier = target;
-                report.demoted.push((entry.id.clone(), target));
-                continue;
-            }
-
-            if entry.tier == KnowledgeTier::Transient
-                && entry.confidence < crate::knowledge_store::DEFAULT_GC_MIN_CONFIDENCE
-            {
-                report.gc_eligible.push(entry.id.clone());
-            }
-            report.unchanged += 1;
-        }
-        report
-    }
-
-    /// Evaluate whether a knowledge entry should change tier based on gate verdicts.
-    ///
-    /// Promotion and demotion are intentionally conservative:
-    /// - 3+ passing verdicts promote one tier
-    /// - 2+ failing verdicts demote one tier
-    /// - entries older than 2× their effective half-life are marked for review
-    ///
-    /// # Notes
-    ///
-    /// The caller can use [`Self::evaluate_tier_progression`] for a richer
-    /// decision enum, or this method when only a concrete target tier matters.
-    #[must_use]
-    pub fn evaluate_promotion(
-        entry: &KnowledgeEntry,
-        verdicts: &[EpisodeGateVerdict],
-    ) -> Option<KnowledgeTier> {
-        Self::evaluate_tier_progression(entry, verdicts).tier()
-    }
-
-    /// Rich progression decision that preserves expiry-review intent.
-    #[must_use]
-    pub fn evaluate_tier_progression(
-        entry: &KnowledgeEntry,
-        verdicts: &[EpisodeGateVerdict],
-    ) -> TierProgressionDecision {
-        let successes = verdicts.iter().filter(|verdict| verdict.passed).count();
-        let failures = verdicts.len().saturating_sub(successes);
-
-        if successes >= PROMOTION_SUCCESS_THRESHOLD {
-            return TierProgressionDecision::Promote(promote_tier(entry.tier));
-        }
-        if failures >= DEMOTION_FAILURE_THRESHOLD {
-            // Persistent entries cannot be demoted without explicit deprecation.
-            if entry.tier == KnowledgeTier::Persistent && !entry.deprecated {
-                return TierProgressionDecision::NoChange;
-            }
-            return TierProgressionDecision::Demote(demote_tier(entry.tier));
-        }
-        if entry_needs_expiry_review(entry) {
-            return TierProgressionDecision::ReviewExpiry;
-        }
-
-        TierProgressionDecision::NoChange
-    }
-
-    /// Tier promotion threshold aligned to the runtime knowledge lifecycle.
-    ///
-    /// `Transient -> Working` requires 1 pass, `Working -> Consolidated`
-    /// requires 2 passes, and `Consolidated -> Persistent` requires 5 passes.
-    #[must_use]
-    pub const fn promotion_threshold(tier: KnowledgeTier) -> usize {
-        promotion_threshold(tier)
-    }
-
-    /// Rich progression decision using per-tier promotion thresholds.
-    #[must_use]
-    pub fn evaluate_tier_progression_v2(
-        entry: &KnowledgeEntry,
-        pass_count: usize,
-        fail_count: usize,
-    ) -> TierProgressionDecision {
-        evaluate_tier_progression_v2(entry, pass_count, fail_count)
-    }
-
-    /// Whether an entry should be reviewed for expiry.
-    #[must_use]
-    pub fn needs_expiry_review(entry: &KnowledgeEntry) -> bool {
-        entry_needs_expiry_review(entry)
     }
 
     /// Replay heuristics against the supplied episodes and revise confidence.
@@ -1659,62 +1491,6 @@ fn compare_heuristics(left: &HeuristicRule, right: &HeuristicRule) -> std::cmp::
         .then_with(|| left.id.cmp(&right.id))
 }
 
-/// Return the number of gate passes required to promote from `tier`.
-#[must_use]
-pub const fn promotion_threshold(tier: KnowledgeTier) -> usize {
-    match tier {
-        KnowledgeTier::Transient => 1,
-        KnowledgeTier::Working => 2,
-        KnowledgeTier::Consolidated => 5,
-        KnowledgeTier::Persistent => usize::MAX,
-    }
-}
-
-/// Evaluate tier movement with per-tier promotion thresholds.
-#[must_use]
-pub fn evaluate_tier_progression_v2(
-    entry: &KnowledgeEntry,
-    pass_count: usize,
-    fail_count: usize,
-) -> TierProgressionDecision {
-    if pass_count >= promotion_threshold(entry.tier) {
-        return TierProgressionDecision::Promote(promote_tier(entry.tier));
-    }
-    if fail_count >= DEMOTION_FAILURE_THRESHOLD {
-        if entry.tier == KnowledgeTier::Persistent && !entry.deprecated {
-            return TierProgressionDecision::NoChange;
-        }
-        return TierProgressionDecision::Demote(demote_tier(entry.tier));
-    }
-    if entry_needs_expiry_review(entry) {
-        return TierProgressionDecision::ReviewExpiry;
-    }
-
-    TierProgressionDecision::NoChange
-}
-
-fn promote_tier(current: KnowledgeTier) -> KnowledgeTier {
-    match current {
-        KnowledgeTier::Transient => KnowledgeTier::Working,
-        KnowledgeTier::Working => KnowledgeTier::Consolidated,
-        KnowledgeTier::Consolidated | KnowledgeTier::Persistent => current,
-    }
-}
-
-fn demote_tier(current: KnowledgeTier) -> KnowledgeTier {
-    match current {
-        KnowledgeTier::Persistent => KnowledgeTier::Consolidated,
-        KnowledgeTier::Consolidated => KnowledgeTier::Working,
-        KnowledgeTier::Working | KnowledgeTier::Transient => KnowledgeTier::Transient,
-    }
-}
-
-fn entry_needs_expiry_review(entry: &KnowledgeEntry) -> bool {
-    let half_life_days = entry.effective_half_life_days().max(0.1);
-    let age_days = (Utc::now() - entry.created_at).num_seconds().max(0) as f64 / 86_400.0;
-    age_days >= half_life_days * EXPIRY_REVIEW_HALF_LIFE_MULTIPLIER
-}
-
 fn sorted_ids(ids: &BTreeSet<String>) -> Vec<String> {
     ids.iter().cloned().collect()
 }
@@ -2200,227 +1976,6 @@ mod tests {
         assert!(weakened.confidence < 0.8);
         assert_eq!(report.playbook.rules.len(), 2);
         assert!(report.playbook.markdown.contains("confidence"));
-    }
-
-    #[test]
-    fn evaluate_promotion_promotes_on_three_successes() {
-        let entry = KnowledgeEntry {
-            id: "entry-promote".to_string(),
-            kind: KnowledgeKind::Insight,
-            source: None,
-            origin_taint: Default::default(),
-            classification: Default::default(),
-            content: "Promote me".to_string(),
-            confidence: 0.8,
-            confidence_weight: 0.8,
-            refuted_insight_id: None,
-            refutation_evidence: None,
-            source_episodes: vec!["ep-1".to_string()],
-            tags: vec!["tier".to_string()],
-            source_model: None,
-            model_generality: default_model_generality(),
-            created_at: Utc::now(),
-            half_life_days: 30.0,
-            tier: KnowledgeTier::Transient,
-            emotional_tag: None,
-            emotional_provenance: None,
-            hdc_vector: None,
-            confirmation_count: 0,
-            distinct_contexts: Vec::new(),
-            deprecated: false,
-            balance: 1.0,
-            frozen: false,
-            balance_depleted_at: None,
-            frozen_at: None,
-            falsifier: None,
-            catalytic_score: 0,
-            hdc_encoder_version: 0,
-            access_count: 0,
-            last_accessed: None,
-            contradiction_count: 0,
-            activation_conditions: Vec::new(),
-            commit_batch: None,
-        };
-        let verdicts = vec![
-            EpisodeGateVerdict::new("compile", true),
-            EpisodeGateVerdict::new("test", true),
-            EpisodeGateVerdict::new("lint", true),
-        ];
-
-        assert_eq!(
-            TierProgression::evaluate_promotion(&entry, &verdicts),
-            Some(KnowledgeTier::Working)
-        );
-        assert_eq!(
-            TierProgression::evaluate_tier_progression(&entry, &verdicts),
-            TierProgressionDecision::Promote(KnowledgeTier::Working)
-        );
-    }
-
-    #[test]
-    fn evaluate_promotion_demotes_on_two_failures() {
-        let entry = KnowledgeEntry {
-            id: "entry-demote".to_string(),
-            kind: KnowledgeKind::Insight,
-            source: None,
-            origin_taint: Default::default(),
-            classification: Default::default(),
-            content: "Demote me".to_string(),
-            confidence: 0.8,
-            confidence_weight: 0.8,
-            refuted_insight_id: None,
-            refutation_evidence: None,
-            source_episodes: vec!["ep-1".to_string()],
-            tags: vec!["tier".to_string()],
-            source_model: None,
-            model_generality: default_model_generality(),
-            created_at: Utc::now(),
-            half_life_days: 30.0,
-            tier: KnowledgeTier::Working,
-            emotional_tag: None,
-            emotional_provenance: None,
-            hdc_vector: None,
-            confirmation_count: 0,
-            distinct_contexts: Vec::new(),
-            deprecated: false,
-            balance: 1.0,
-            frozen: false,
-            balance_depleted_at: None,
-            frozen_at: None,
-            falsifier: None,
-            catalytic_score: 0,
-            hdc_encoder_version: 0,
-            access_count: 0,
-            last_accessed: None,
-            contradiction_count: 0,
-            activation_conditions: Vec::new(),
-            commit_batch: None,
-        };
-        let verdicts = vec![
-            EpisodeGateVerdict::new("compile", false),
-            EpisodeGateVerdict::new("test", false),
-        ];
-
-        assert_eq!(
-            TierProgression::evaluate_promotion(&entry, &verdicts),
-            Some(KnowledgeTier::Transient)
-        );
-        assert_eq!(
-            TierProgression::evaluate_tier_progression(&entry, &verdicts),
-            TierProgressionDecision::Demote(KnowledgeTier::Transient)
-        );
-    }
-
-    #[test]
-    fn evaluate_promotion_marks_stale_entries_for_review() {
-        let entry = KnowledgeEntry {
-            id: "entry-review".to_string(),
-            kind: KnowledgeKind::Insight,
-            source: None,
-            origin_taint: Default::default(),
-            classification: Default::default(),
-            content: "Review me".to_string(),
-            confidence: 0.8,
-            confidence_weight: 0.8,
-            refuted_insight_id: None,
-            refutation_evidence: None,
-            source_episodes: vec!["ep-1".to_string()],
-            tags: vec!["tier".to_string()],
-            source_model: None,
-            model_generality: default_model_generality(),
-            created_at: Utc::now() - chrono::Duration::days(200),
-            half_life_days: 30.0,
-            tier: KnowledgeTier::Consolidated,
-            emotional_tag: None,
-            emotional_provenance: None,
-            hdc_vector: None,
-            confirmation_count: 0,
-            distinct_contexts: Vec::new(),
-            deprecated: false,
-            balance: 1.0,
-            frozen: false,
-            balance_depleted_at: None,
-            frozen_at: None,
-            falsifier: None,
-            catalytic_score: 0,
-            hdc_encoder_version: 0,
-            access_count: 0,
-            last_accessed: None,
-            contradiction_count: 0,
-            activation_conditions: Vec::new(),
-            commit_batch: None,
-        };
-
-        assert!(TierProgression::needs_expiry_review(&entry));
-        assert_eq!(
-            TierProgression::evaluate_tier_progression(&entry, &[]),
-            TierProgressionDecision::ReviewExpiry
-        );
-        assert_eq!(TierProgression::evaluate_promotion(&entry, &[]), None);
-    }
-
-    #[test]
-    fn evaluate_tier_progression_returns_no_change_at_saturation_bounds() {
-        let persistent = KnowledgeEntry {
-            id: "entry-persistent".to_string(),
-            kind: KnowledgeKind::Insight,
-            source: None,
-            origin_taint: Default::default(),
-            classification: Default::default(),
-            content: "Already saturated".to_string(),
-            confidence: 0.9,
-            confidence_weight: 0.9,
-            refuted_insight_id: None,
-            refutation_evidence: None,
-            source_episodes: vec!["ep-1".to_string()],
-            tags: vec!["tier".to_string()],
-            source_model: None,
-            model_generality: default_model_generality(),
-            created_at: Utc::now(),
-            half_life_days: 30.0,
-            tier: KnowledgeTier::Persistent,
-            emotional_tag: None,
-            emotional_provenance: None,
-            hdc_vector: None,
-            confirmation_count: 0,
-            distinct_contexts: Vec::new(),
-            deprecated: false,
-            balance: 1.0,
-            frozen: false,
-            balance_depleted_at: None,
-            frozen_at: None,
-            falsifier: None,
-            catalytic_score: 0,
-            hdc_encoder_version: 0,
-            access_count: 0,
-            last_accessed: None,
-            contradiction_count: 0,
-            activation_conditions: Vec::new(),
-            commit_batch: None,
-        };
-        let transient = KnowledgeEntry {
-            tier: KnowledgeTier::Transient,
-            ..persistent.clone()
-        };
-
-        let promote = vec![
-            EpisodeGateVerdict::new("compile", true),
-            EpisodeGateVerdict::new("test", true),
-            EpisodeGateVerdict::new("lint", true),
-        ];
-        let demote = vec![
-            EpisodeGateVerdict::new("compile", false),
-            EpisodeGateVerdict::new("test", false),
-        ];
-
-        assert_eq!(
-            TierProgression::evaluate_tier_progression(&persistent, &promote),
-            TierProgressionDecision::Promote(KnowledgeTier::Persistent)
-        );
-        assert_eq!(
-            TierProgression::evaluate_tier_progression(&transient, &demote),
-            TierProgressionDecision::Demote(KnowledgeTier::Transient)
-        );
     }
 
     // -------------------------------------------------------------------

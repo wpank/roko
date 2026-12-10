@@ -1191,9 +1191,7 @@ pub use temporal::{
 };
 pub use tier_progression::{
     DEFAULT_HEURISTIC_DEMOTIONS_FILE, DEFAULT_HEURISTIC_OBSERVATIONS_FILE, DEFAULT_HEURISTICS_FILE,
-    EntryTierProgressionReport, Heuristic, HeuristicDemotionRecord, HeuristicObservation,
-    HeuristicStore, TierProgressionConfig, TierThreshold, evaluate_tier_progression_v2,
-    promotion_threshold,
+    Heuristic, HeuristicDemotionRecord, HeuristicObservation, HeuristicStore, PromotionRule,
 };
 
 #[cfg(test)]

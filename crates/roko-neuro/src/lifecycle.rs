@@ -328,6 +328,15 @@ impl RuntimeKnowledgeLifecycle {
         self
     }
 
+    /// Re-tier the entries this lifecycle confirms by `rule`, a run's
+    /// `[learning.knowledge]` ([`crate::PromotionRule::from_config`]).
+    #[must_use]
+    pub fn with_promotion_rule(mut self, rule: crate::PromotionRule) -> Self {
+        self.knowledge_store = self.knowledge_store.with_promotion_rule(rule);
+        self.admission_store = KnowledgeAdmissionStore::new(self.knowledge_store.clone());
+        self
+    }
+
     /// Path of the append-only lifecycle receipt file.
     #[must_use]
     pub fn lifecycle_path(&self) -> &Path {
@@ -942,6 +951,7 @@ fn promote_runtime_entries(
         return Ok(0);
     }
     let context = context_label(observation);
+    let rule = store.promotion_rule();
     store.update_entries(|entry| {
         if !ids.contains(&entry.id) {
             return false;
@@ -950,7 +960,7 @@ fn promote_runtime_entries(
         // One observation confirms an entry once: an entry admitted from this
         // observation already counts it.
         if observation.gate_passed {
-            confirm_by_surfacing(entry, &context, &observation.episode_id);
+            confirm_by_surfacing(entry, &context, &observation.episode_id, &rule);
         } else {
             if !entry.source_episodes.contains(&observation.episode_id) {
                 entry.source_episodes.push(observation.episode_id.clone());
@@ -1530,6 +1540,8 @@ mod tests {
         };
         assert_eq!(first.admission_path, RuntimeAdmissionPath::LightAdmitted);
         assert_eq!(entry(&learned).confirmation_count, 1);
+        // Working by its kind on ingest (a strategy fragment), not by a
+        // confirmation: find-d03fcd.
         assert_eq!(entry(&learned).tier, KnowledgeTier::Working);
 
         // A later pass that surfaced the entry is an independent confirmation,
@@ -1544,11 +1556,22 @@ mod tests {
             1
         );
         assert_eq!(entry(&learned).confirmation_count, 2);
-        assert_eq!(entry(&learned).tier, KnowledgeTier::Consolidated);
+        assert_eq!(
+            entry(&learned).tier,
+            KnowledgeTier::Working,
+            "two contexts consolidate nothing (bug-fce0a7)"
+        );
 
         // Replaying the same observation adds nothing.
         lifecycle.ingest_observation(reuse).expect("replay");
         assert_eq!(entry(&learned).confirmation_count, 2);
+
+        // A third context consolidates the lesson.
+        let mut third = observation("episode-three", true);
+        third.context_entry_ids = vec![learned.clone()];
+        lifecycle.ingest_observation(third).expect("third");
+        assert_eq!(entry(&learned).confirmation_count, 3);
+        assert_eq!(entry(&learned).tier, KnowledgeTier::Consolidated);
     }
 
     /// bug-2ad4fa: a run's uncommitted entries gain nothing from the run that

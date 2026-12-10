@@ -2,20 +2,30 @@
 id = "bug-83f399"
 kind = "bug"
 title = "roko-std grep reads files outside the worktree through a file symlink in the searched tree"
-status = "open"
+status = "done"
 triage = "verified"
-last_verified = 2026-12-09
+last_verified = 2026-12-11
+last_verified_rev = "1eb5b74dc"
 severity = "p3"
 size = "S"
 subsystem = ["roko-std/tools"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-11
 source = "work/refactor-safety (RB2) while fixing bug-b9c232"
 anchors = ["crates/roko-std/src/tool/builtin/grep.rs::search"]
 links = { depends_on = [], blocks = [], related = ["bug-b9c232"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -qw 'fn grep_skips_a_symlink_out_of_the_worktree' crates/roko-std/tests/builtin_handlers.rs && cargo test -p roko-std --test builtin_handlers grep_skips_a_symlink_out_of_the_worktree"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-10T23:39:20Z"
+commit = "1eb5b74dc"
+by = "RF1 (refactor round 2026-12-09)"
+executor = "claude-agent"
+forced = false
+evidence = "crates/roko-std/src/tool/builtin/grep.rs::search skips an entry that is a symlink unless sandbox::resolve_path places it within the worktree, the rule the file tools apply (bug-b9c232); a link to a file inside the worktree is still read. Red first: grep_skips_a_symlink_out_of_the_worktree (crates/roko-std/tests/builtin_handlers.rs) failed with the outside file's line in grep's output; it passes after the fix (run in the hand-off chain)."
 +++
 
 ## Problem

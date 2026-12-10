@@ -2,7 +2,7 @@
 id = "gap-81829b"
 kind = "gap"
 title = "The link checker and Docs Lint skip docs/v3, the canonical docs tree, which has 105 broken local links and anchors; CONTRIBUTING.md, docs/README.md and docs/ARCHITECTURE.md are unchecked too"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["tools/docs_integrity"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "899264759"
 source = "audit:tmp/refactor-2026-12-09/audit/repo.md#REPO-15"
 discovered_from = "audit:refactor-2026-12-09 repo (REPO-15 step 3)"
 anchors = ["tools/docs_integrity/check_markdown_links.py::DEFAULT_INPUTS", ".github/workflows/docs-lint.yml", "docs/v3/08-LEARNING.md", "docs/v3/23-PAYMENTS-ECONOMY.md"]
@@ -19,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["gap-2339aa"], supersedes = [
 
 [[verify]]
 command = "grep -q '\"docs/v3\"' tools/docs_integrity/check_markdown_links.py && grep -q '\"CONTRIBUTING.md\"' tools/docs_integrity/check_markdown_links.py && python3 tools/docs_integrity/check_markdown_links.py && python3 -m unittest tools.docs_integrity.test_check_markdown_links"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T19:51:01Z"
+commit = "899264759"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+size = "M"
+forced = false
+evidence = "899264759 on work/refactor-docs: DEFAULT_INPUTS in check_markdown_links.py adds docs/v3, CONTRIBUTING.md, docs/README.md and docs/ARCHITECTURE.md (file limit 1024, node_modules skipped in directory scans), Docs Lint's path filter adds the three files, and a new test fails when a default input is missing from the filter (red first for the three files). The 105 broken docs/v3 links and anchors point at the pages that cover their topics or are dropped where none does; no page was renamed and all 483 VitePress sidebar entries still name files. check_markdown_links.py passes on its defaults; 27 docs_integrity tests pass."
 +++
 
 ## Problem

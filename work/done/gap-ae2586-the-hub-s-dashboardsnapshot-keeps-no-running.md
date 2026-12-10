@@ -2,7 +2,7 @@
 id = "gap-ae2586"
 kind = "gap"
 title = "The hub's DashboardSnapshot keeps no running try's call cost or resume's carried spend, so its readers cannot show SPENT as design system 4.8 defines it"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-core/dashboard_snapshot"]
 created = 2026-12-09
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "06394e699"
 source = "refactor round 2026-12-09, RD3 (tui) while fixing TUI-06"
 discovered_from = "agent:refactor-2026-12-09 RD3 (tui)"
 anchors = ["crates/roko-core/src/dashboard_snapshot.rs::DashboardSnapshot::apply_with_ts", "crates/roko-cli/src/tui/state/snapshot.rs::TuiState::update_from_dashboard_snapshot"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -q 'fn run_spent_usd' crates/roko-core/src/dashboard_snapshot.rs && grep -q 'live_tries' crates/roko-core/src/dashboard_snapshot.rs && cargo test -p roko-core --lib run_spent"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T22:35:20Z"
+commit = "06394e699"
+forced = false
+evidence = "The hub snapshot keeps carried_usd and live_tries per plan (roko serve run-summary rule: a try leaves at its cost row or attempt_settled, a refused call counts once); PlanDisplayState::spent_usd and DashboardSnapshot::run_spent_usd give SPENT and the TUI header reads run_spent_usd (crates/roko-core/src/dashboard_snapshot.rs, crates/roko-cli/src/tui/state/snapshot.rs). Red first: the four run_spent tests failed on the old reducer; they pass with the 46 dashboard_snapshot tests; portal_wire passes with its golden files unchanged; roko-serve the_hub_snapshot_spends_what_the_run_summary_does folds one run through both and reads 1.1875; roko-cli spent_counts_a_running_tries_calls_and_a_resumes_carried_spend passes."
 +++
 
 ## Problem

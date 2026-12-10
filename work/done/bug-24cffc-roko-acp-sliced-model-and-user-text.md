@@ -2,7 +2,7 @@
 id = "bug-24cffc"
 kind = "bug"
 title = "roko-acp sliced model and user text at fixed byte offsets (bash tool title, web_fetch body, retrieve's episode lines, the workflow pipeline's commit message), which panicked inside a multibyte character"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-acp"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "9634539ed"
 source = "audit compose-acp COMP-11 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE2 (compose)"
 anchors = ["crates/roko-acp/src/builtin_tools.rs::format_tool_title", "crates/roko-acp/src/builtin_tools.rs::cap_fetched_body", "crates/roko-acp/src/builtin_tools.rs::exec_retrieve", "crates/roko-acp/src/runner.rs::commit_message"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["bug-2d3249"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn commit_message_keeps_whole_characters' crates/roko-acp/src && grep -rqw 'fn fetched_body_cap_keeps_whole_characters' crates/roko-acp/src && ! grep -rqE '\\[\\.\\.(60|69|400|MAX_BYTES)\\]' crates/roko-acp/src && cargo test -p roko-acp --lib keeps_whole_characters"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T19:45:37Z"
+commit = "9634539ed"
+forced = false
+evidence = "9634539ed on work/refactor-compose. format_tool_title (bash title), cap_fetched_body (web_fetch), exec_retrieve (episode preview) and commit_message (the workflow pipeline commit) cut at str::floor_char_boundary; the hand-written boundary walks in bridge_events helpers.rs, cost.rs and context.rs use it too. Red first: bash_title_keeps_whole_characters, fetched_body_cap_keeps_whole_characters, retrieve_episode_preview_keeps_whole_characters and commit_message_keeps_whole_characters panicked with end byte index N is not a char boundary; they pass now, with cargo test -p roko-acp (lib 243, protocol_conformance 11, provider_failover 3, telemetry_integration 5)."
 +++
 
 ## Problem

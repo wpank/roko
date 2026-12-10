@@ -596,13 +596,15 @@ pub const WORKING_MIN_CONFIDENCE: f64 = 0.5;
 /// The confidence a Working entry needs to become Consolidated.
 pub const CONSOLIDATED_MIN_CONFIDENCE: f64 = 0.6;
 
-/// The one rule that promotes a knowledge entry a tier, the memory spec's
-/// (`docs/v3/09-MEMORY.md`, `docs/v3/depth/09-memory/four-validation-tiers.md`):
-/// a Transient entry becomes Working at `transient_confirmations`
-/// confirmations with confidence at least [`WORKING_MIN_CONFIDENCE`], and a
-/// Working entry becomes Consolidated at `working_contexts` distinct contexts
-/// with confidence at least [`CONSOLIDATED_MIN_CONFIDENCE`].
-/// `[learning.knowledge]` sets the two counts (`KnowledgeProgressionConfig`).
+/// The one rule that promotes a knowledge entry a tier (bug-fce0a7).
+///
+/// It is the memory spec's (`docs/v3/09-MEMORY.md`,
+/// `docs/v3/depth/09-memory/four-validation-tiers.md`): a Transient entry
+/// becomes Working at `transient_confirmations` confirmations with confidence
+/// at least [`WORKING_MIN_CONFIDENCE`], and a Working entry becomes
+/// Consolidated at `working_contexts` distinct contexts with confidence at
+/// least [`CONSOLIDATED_MIN_CONFIDENCE`]. `[learning.knowledge]` sets the two
+/// counts (`KnowledgeProgressionConfig`).
 ///
 /// Every path that confirms an entry applies it, so the same counts leave an
 /// entry on the same tier whichever path counted last: a verified pass that

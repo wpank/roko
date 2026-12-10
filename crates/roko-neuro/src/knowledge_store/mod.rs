@@ -179,9 +179,10 @@ impl KnowledgeStore {
         }
     }
 
-    /// This store with `rule` as the rule its confirmations re-tier entries
-    /// by, `[learning.knowledge]`'s on a run ([`PromotionRule::from_config`]).
-    /// A store left alone uses the configuration's defaults.
+    /// This store, re-tiering the entries it confirms by `rule`.
+    ///
+    /// A run passes its `[learning.knowledge]` ([`PromotionRule::from_config`]);
+    /// a store left alone uses the configuration's defaults.
     #[must_use]
     pub fn with_promotion_rule(mut self, rule: PromotionRule) -> Self {
         self.promotion = rule;

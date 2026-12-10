@@ -27,7 +27,6 @@
 | Budget config | `crates/roko-core/src/config/budget.rs` |
 | In-memory costs DB | `crates/roko-learn/src/costs_db.rs` |
 | Append-only costs log | `crates/roko-learn/src/costs_log.rs` |
-| Cross-session cost aggregation | `crates/roko-learn/src/cross_session_cost.rs` |
 | Feed pricing types | `crates/roko-core/src/feed.rs` |
 | Reputation pricing resolution | `crates/roko-chain/src/reputation_registry.rs` |
 | Gateway cost events | `crates/roko-gateway/src/gateway.rs` |
@@ -43,7 +42,7 @@
 
 ## 1. Cost Tracking and Persistence
 
-> **Crate:** `roko-learn` -- **Modules:** `costs_db.rs`, `costs_log.rs`, `cross_session_cost.rs`
+> **Crate:** `roko-learn` -- **Modules:** `costs_db.rs`, `costs_log.rs`
 > **Persistence:** `.roko/learn/costs.jsonl` (append-only JSONL)
 > **Cross-references:** [depth/23-payments/01-cost-tracking.md](depth/23-payments/01-cost-tracking.md)
 
@@ -112,29 +111,6 @@ The log supports:
 - **Today's spend**: `cost_today()` returns the current calendar day's total.
 - **Cost rate**: `recent_cost_rate(window)` computes USD/minute over a sliding window.
 - **Spike detection**: `is_cost_spike(threshold)` flags when the 15-minute rate exceeds a threshold.
-
-### 1.4 Cross-Session Aggregation
-
-`CrossSessionCostReport` aggregates `SessionCostRecord` entries across multiple
-plan runs. For each plan it computes:
-
-```rust
-pub struct PlanCostSummary {
-    pub plan_id: String,
-    pub total_cost_usd: f64,
-    pub session_count: u64,
-    pub session_costs: Vec<f64>,       // time series
-    pub total_tasks: u64,
-    pub avg_cost_per_task: f64,
-    pub budget_usd: Option<f64>,
-}
-```
-
-Derived signals:
-
-- `budget_utilization()` -- fraction of budget consumed, clamped to [0, 10].
-- `is_over_budget()` -- true when utilization exceeds 1.0.
-- `cost_trend()` -- sign indicates whether costs are rising or falling across sessions.
 
 ---
 
@@ -1183,7 +1159,6 @@ maintaining incentive compatibility.
 |---|---|---|
 | CostRecord tracking | **Shipped** | `roko-learn/src/costs_db.rs` |
 | JSONL cost persistence | **Shipped** | `roko-learn/src/costs_log.rs` |
-| Cross-session aggregation | **Shipped** | `roko-learn/src/cross_session_cost.rs` |
 | BudgetConfig (6 ceilings) | **Shipped** | `roko-core/src/config/budget.rs` |
 | PricingTier enum | **Shipped** | `roko-core/src/feed.rs` |
 | FeedPricingConfig | **Shipped** | `roko-core/src/feed.rs` |
@@ -1219,8 +1194,6 @@ maintaining incentive compatibility.
 | V10 | CostsLog spike detection | `grep "is_cost_spike" crates/roko-learn/src/costs_log.rs` |
 | V11 | Discipline override in pricing | Test: `pricing_tier_for(0.95, Probation).tier_name == "Free"` |
 | V12 | Default max_task_retry_usd is $5.00 | `grep "default_max_task_retry_usd" crates/roko-core/src/config/budget.rs` |
-| V13 | Cross-session over-budget detection | `grep "is_over_budget" crates/roko-learn/src/cross_session_cost.rs` |
-| V14 | Cost trend computation | `grep "cost_trend" crates/roko-learn/src/cross_session_cost.rs` |
 | V15 | max_agent_lifetime_usd field exists | `grep "max_agent_lifetime_usd" crates/roko-core/src/config/budget.rs` |
 | V16 | Seven reputation domains defined | `grep "REPUTATION_DOMAINS" crates/roko-chain/src/reputation_registry.rs` |
 

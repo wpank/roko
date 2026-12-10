@@ -10,7 +10,7 @@ rank = 53
 size = "M"
 subsystem = ["roko-cli/graph-dispatch"]
 created = 2026-10-02
-updated = 2026-10-02
+updated = 2026-12-10
 last_verified = 2026-10-02
 last_verified_rev = "db49bfd1d"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK53"
@@ -21,6 +21,11 @@ links = { depends_on = ["gap-c06ff3"], blocks = [], related = [], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn judge_scores_ignore_list_numbers' crates/roko-gate/src/agent_judge.rs && grep -qw 'fn quality_judge_ignores_list_numbers' crates/roko-learn/src/quality_judge.rs && cargo test -p roko-gate --lib judge_scores_ignore_list_numbers && cargo test -p roko-learn --lib quality_judge_ignores_list_numbers"
+superseded = "2026-12-10: roko-learn's quality_judge.rs, the second judge, had no caller and was deleted (find-f8889a); roko-gate's agent_judge check carries on in a new verify"
+superseded_by = "0403958e0"
+
+[[verify]]
+command = "grep -qw 'fn judge_scores_ignore_list_numbers' crates/roko-gate/src/agent_judge.rs && cargo test -p roko-gate --lib judge_scores_ignore_list_numbers"
 
 [[verify]]
 command = "! grep -q 'judge_quality' crates/roko-cli/src/graph_task_dispatch/verification.rs && grep -rqw 'fn verify_feeds_the_gaming_detector_nothing' crates/roko-cli/src/ && cargo test -p roko-cli --lib verify_feeds_the_gaming_detector_nothing"

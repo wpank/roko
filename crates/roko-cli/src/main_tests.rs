@@ -14,7 +14,6 @@ use commands::knowledge::{
     restore_neuro_store,
 };
 use commands::learn::InspectSubsystem;
-use commands::util::persist_capture_episode;
 use tempfile::tempdir;
 use tokio::fs;
 
@@ -1741,68 +1740,6 @@ fn resolve_plans_dir_honors_explicit_path() {
     let explicit = workdir.join("custom-plans");
 
     assert_eq!(resolve_plans_dir(workdir, Some(&explicit)), explicit);
-}
-
-#[tokio::test]
-async fn persist_capture_episode_records_learning_episode() {
-    let dir = tempdir().unwrap();
-    let workdir = dir.path();
-
-    persist_capture_episode(
-        workdir,
-        "claude",
-        Some("claude-sonnet-4-6"),
-        "plan-generate",
-        "plan:generate:demo",
-        "write a plan",
-        "# demo plan",
-        true,
-        321,
-        Some("resume-123"),
-    )
-    .await
-    .unwrap();
-
-    let episodes_path = workdir.join(".roko").join("episodes.jsonl");
-    let episodes = EpisodeLogger::read_all_lossy(&episodes_path).await.unwrap();
-    assert_eq!(episodes.len(), 1);
-    assert!(!workdir.join(".roko/learn/episodes.jsonl").exists());
-    assert!(!workdir.join(".roko/memory/episodes.jsonl").exists());
-
-    let episode = &episodes[0];
-    assert_eq!(episode.agent_id, "claude");
-    assert_eq!(episode.task_id, "plan:generate:demo");
-    assert_eq!(episode.kind, "agent_turn");
-    assert_eq!(episode.model, "claude-sonnet-4-6");
-    assert!(episode.success);
-    assert_eq!(
-        episode.extra.get("task_kind"),
-        Some(&serde_json::json!("plan-generate"))
-    );
-    assert_eq!(
-        episode.extra.get("provider"),
-        Some(&serde_json::json!("anthropic"))
-    );
-    assert_eq!(
-        episode.extra.get("role"),
-        Some(&serde_json::json!("Strategist"))
-    );
-    assert_eq!(
-        episode.extra.get("task_category"),
-        Some(&serde_json::json!("scaffolding"))
-    );
-    assert_eq!(
-        episode.extra.get("complexity_band"),
-        Some(&serde_json::json!("standard"))
-    );
-    assert_eq!(
-        episode.extra.get("plan_id"),
-        Some(&serde_json::json!("demo"))
-    );
-    assert_eq!(
-        episode.extra.get("session_id"),
-        Some(&serde_json::json!("resume-123"))
-    );
 }
 
 #[test]

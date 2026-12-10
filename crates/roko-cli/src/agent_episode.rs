@@ -4,17 +4,6 @@ use chrono::{DateTime, Utc};
 use roko_core::ContentHash;
 use roko_learn::episode_logger::Episode;
 
-fn resolved_capture_model(agent_command: &str, model: Option<&str>) -> String {
-    if let Some(model) = model.filter(|value| !value.trim().is_empty()) {
-        return model.to_string();
-    }
-    if agent_command.eq_ignore_ascii_case("claude") {
-        "claude-opus-4-6".to_string()
-    } else {
-        String::new()
-    }
-}
-
 fn capture_provider(agent_command: &str, resolved_model: &str) -> String {
     let command = agent_command.trim();
     let model = resolved_model.to_ascii_lowercase();
@@ -73,7 +62,9 @@ fn capture_plan_id(task_id: &str) -> Option<&str> {
 /// Build a lightweight learning episode for a direct CLI agent execution.
 ///
 /// The episode starts at `started_at`, the clock read as the captured work
-/// began, and completes `wall_time_ms` later (bug-41e2de).
+/// began, and completes `wall_time_ms` later (bug-41e2de). `model` is the
+/// model the work ran on; with none (a search API request) the episode names
+/// no model.
 #[allow(clippy::too_many_arguments)]
 pub fn build_capture_episode(
     agent_command: &str,
@@ -87,7 +78,10 @@ pub fn build_capture_episode(
     wall_time_ms: u64,
     resume_session: Option<&str>,
 ) -> (Episode, String) {
-    let resolved_model = resolved_capture_model(agent_command, model);
+    let resolved_model = model
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_default()
+        .to_string();
     let provider = capture_provider(agent_command, &resolved_model);
     let role = capture_role(task_kind);
     let task_category = capture_task_category(task_kind);

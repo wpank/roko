@@ -2722,8 +2722,12 @@ pub fn build_graph_feedback_facade(
     let graph_layout = RokoLayout::for_project(workdir);
     let graph_learn_dir = graph_layout.learn_dir();
     let graph_episodes_path = graph_layout.root_episodes_path();
-    // The knowledge a guarded run admits joins its batch (8138).
-    let verified_knowledge = crate::runtime_feedback::VerifiedKnowledgeSink::for_workdir(workdir);
+    // The knowledge a guarded run admits joins its batch (8138), and what
+    // it confirms is re-tiered by `[learning.knowledge]` (bug-fce0a7).
+    let verified_knowledge = crate::runtime_feedback::VerifiedKnowledgeSink::for_workdir(workdir)
+        .with_promotion_rule(roko_neuro::PromotionRule::from_config(
+            &config.learning.knowledge,
+        ));
     let verified_knowledge = match knowledge_batch {
         Some(batch) => verified_knowledge.with_commit_batch(batch),
         None => verified_knowledge,

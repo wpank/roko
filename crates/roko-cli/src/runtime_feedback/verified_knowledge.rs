@@ -216,6 +216,14 @@ impl VerifiedKnowledgeSink {
         self.lifecycle = self.lifecycle.with_commit_batch(batch);
         self
     }
+
+    /// Re-tier the entries this sink confirms by `rule`, the run's
+    /// `[learning.knowledge]` (bug-fce0a7).
+    #[must_use]
+    pub fn with_promotion_rule(mut self, rule: roko_neuro::PromotionRule) -> Self {
+        self.lifecycle = self.lifecycle.with_promotion_rule(rule);
+        self
+    }
 }
 
 #[async_trait]

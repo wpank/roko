@@ -195,7 +195,7 @@ impl GraphTaskDispatcher {
             component(
                 "sink.knowledge_ingestion",
                 WiringKind::Sink,
-                has_sink("verified_knowledge") || has_sink("knowledge"),
+                has_sink("verified_knowledge"),
                 "`verified_knowledge` sink: gate-verified attempts grow durable knowledge",
             ),
             component(

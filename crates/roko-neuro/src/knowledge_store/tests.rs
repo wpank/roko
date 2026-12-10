@@ -3659,37 +3659,6 @@ mod anti_pattern_tests {
     }
 
     #[test]
-    fn e24_tier_progression_promotes_and_demotes() {
-        let (_temp, store) = e24_store();
-        let mut promote = e24_entry("promote");
-        promote.kind = KnowledgeKind::Insight;
-        promote.content = "Independent confirmations support bounded retries".to_string();
-        promote.tags.push("promotion".to_string());
-        promote.confirmation_count = 2;
-        promote.confidence = 0.6;
-        let mut demote = e24_entry("demote");
-        demote.content = "A fragile working rule should leave working memory".to_string();
-        demote.tags.push("demotion".to_string());
-        demote.tier = KnowledgeTier::Working;
-        demote.confidence = 0.1;
-        store.ingest(vec![promote, demote]).expect("ingest");
-
-        let report = store
-            .apply_tier_progression(&crate::TierProgressionConfig::default())
-            .expect("progression");
-        assert!(
-            report
-                .promoted
-                .contains(&("promote".to_string(), KnowledgeTier::Working))
-        );
-        assert!(
-            report
-                .demoted
-                .contains(&("demote".to_string(), KnowledgeTier::Transient))
-        );
-    }
-
-    #[test]
     fn e24_temporal_index_tracks_add_query_relation_and_gc() {
         let (temp, mut store) = e24_store();
         store.enable_temporal_index().expect("enable");

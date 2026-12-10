@@ -2,15 +2,16 @@
 id = "bug-fce0a7"
 kind = "bug"
 title = "Knowledge tiers have two promotion rules: a pass that surfaces an entry re-tiers it through evaluate_tier_progression_v2 (transient to working at 1 confirmation, working to consolidated at 2), a repeat through the memory spec's 2 confirmations and 3 contexts, so every runtime lesson is Working at admission on its own pass (all 46 admissions in Undertow's store)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "learning"
 size = "M"
 subsystem = ["roko-neuro/tier-progression", "roko-neuro/knowledge"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "176b38775"
 source = "round-v7 roko-learnguard (gap-1220c5's review; Undertow .roko/neuro copy of 2026-10-27 01:24), the lead's ask"
 discovered_from = "agent:roko-learnguard (round v7)"
 anchors = ["crates/roko-neuro/src/tier_progression.rs::evaluate_tier_progression_v2", "crates/roko-neuro/src/tier_progression.rs::promotion_threshold", "crates/roko-neuro/src/knowledge_store/pending.rs::confirm_by_repeat", "crates/roko-neuro/src/knowledge_store/pending.rs::note_surfacing", "crates/roko-neuro/src/lifecycle.rs::build_runtime_entry", "crates/roko-core/src/config/learning.rs::KnowledgeProgressionConfig"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-1220c5", "reg-06ae9f"], 
 
 [[verify]]
 command = "grep -rqw 'fn both_confirmation_paths_promote_by_one_rule' crates/roko-neuro/src && cargo test -p roko-neuro both_confirmation_paths_promote_by_one_rule"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:41:33Z"
+commit = "176b38775"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "176b38775: one tier promotion rule, roko_neuro::PromotionRule (Working at transient_confirmations with confidence >= 0.5, Consolidated at working_contexts with confidence >= 0.6), read from [learning.knowledge] on Graph runs; surfacing and repeat confirmations both apply it, and the v2, verdict-count and evaluate_promotion rules are deleted. Red first: both_confirmation_paths_promote_by_one_rule and the lifecycle test failed on main; both pass (roko-neuro lib 254 passed). The lead-call test that a lesson stays Transient on its own pass is blocked by ingest's kind-inferred tiers, filed as find-d03fcd."
 +++
 
 ## Problem

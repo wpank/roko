@@ -326,8 +326,8 @@ The `dreams` and `knowledge` fields are the two sub-tables below.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `transient_confirmations` | u32 | 2 | Confirmations for Transient -> Working promotion. No effect |
-| `working_contexts` | u32 | 3 | Distinct contexts for Working -> Consolidated promotion. No effect |
+| `transient_confirmations` | u32 | 2 | Confirmations for Transient -> Working promotion, with confidence at least 0.5. A Graph run re-tiers the entries it confirms by it, from a pass that surfaced an entry or a lesson that repeats it (`roko_neuro::PromotionRule`) |
+| `working_contexts` | u32 | 3 | Distinct contexts for Working -> Consolidated promotion, with confidence at least 0.6; read as `transient_confirmations` is |
 | `consolidated_age_days` | u32 | 14 | Minimum age in days for Consolidated -> Persistent promotion. No effect |
 | `demotion_balance_threshold` | f64 | 0.1 | Minimum balance before an entry is considered for demotion. No effect |
 

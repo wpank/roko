@@ -220,7 +220,10 @@ fn propose_knowledge(
     mode: GuardMode,
 ) -> Option<CommitDecision> {
     let layout = RokoLayout::for_project(run.workdir);
-    let store = KnowledgeStore::for_layout(&layout);
+    // The batch's held confirmations re-tier by the run's `[learning.knowledge]`.
+    let store = KnowledgeStore::for_layout(&layout).with_promotion_rule(
+        roko_neuro::PromotionRule::from_config(&run.config.learning.knowledge),
+    );
     let anchors = load_knowledge_anchors(layout.root()).unwrap_or_else(|problem| {
         tracing::warn!(%problem, "no knowledge anchors: the file is unreadable");
         Vec::new()

@@ -1,21 +1,48 @@
-//! Learning subsystems for Roko — episodic memory, playbooks, skills, caches,
-//! and pattern discovery.
+//! Learning for roko: the stores a run learns into and the policies that read
+//! them back.
 //!
-//! These modules consume the signal stream produced by the orchestrator and
-//! agents, persist durable records of what worked, and surface reusable
-//! knowledge back to the composer/router feedback loop.
+//! roko-learn is a library, not a runtime. Graph runs drive it from roko-cli:
+//! `graph_execution/plan_runner.rs` builds the run's feedback sinks
+//! (`runtime_feedback/` there) and the per-attempt code in `graph_task_dispatch/`
+//! calls these stores directly. Shared JSON stores under `.roko/learn/` are
+//! written through a locked read-merge-write (`roko_fs::with_locked_json_transaction`),
+//! so roko serve and a plan run can share a workspace without losing updates.
 //!
-//! # Modules
+//! # Modules, by who uses them
 //!
-//! - [`episode_logger`] — append-only JSONL record of agent turns
-//! - [`playbook`] — reusable patterns extracted from episodes
-//! - [`skill_library`] — structured skills agents can invoke
-//! - [`context_pack_cache`] — cached composed prompts keyed by task fingerprint
-//! - [`pattern_discovery`] — mining episodes for recurring shapes
-//! - [`provider_health`] — per-provider circuit breaker for LLM routing
-//! - [`latency`] — rolling latency EMAs and percentiles for routing feedback
-//! - [`anomaly`] — runaway loop, cost spike, and quality degradation detection
-//! - [`pareto`] — cost-quality Pareto frontier computation for models
+//! Graph runs:
+//! - records and audit: [`telemetry`] (attempt lines, settled verdicts, the run
+//!   manifest, decision and exposure rows), [`loop_audit`] (the M2 loop auditor
+//!   and the loop census), [`run_metrics`], [`routing_log`], [`efficiency`],
+//!   [`costs_db`], [`costs_log`], [`episode_logger`] (`.roko/episodes.jsonl`),
+//!   [`hdc_fingerprint`];
+//! - model routing: [`cascade_router`] (with [`cascade`]) over [`model_router`]'s
+//!   LinUCB, saved through [`model_call_feedback`]'s journal, the [`wal`] and
+//!   [`router_commit`]'s guarded commit ([`guarded_commit`]);
+//! - providers: [`provider_health`], [`provider_failover`], [`latency`];
+//! - prompts and checks: [`playbook`], [`section_effect`], [`prompt_experiment`],
+//!   [`reflex_store`], [`error_pattern_store`], [`hindsight`], [`failure_text`],
+//!   [`error_enrichment`];
+//! - controllers and forecasts: [`homeostasis`] (M1), [`self_model`] (M3),
+//!   [`oracles`], [`tier_limits`], [`task_estimate`].
+//!
+//! Capture episodes (research, plan writing, agent exec, bench): [`runtime_feedback`]'s
+//! `LearningRuntime`, a second pipeline over the same stores (find-e6f156).
+//!
+//! Views and roko serve: [`aggregate`], [`anomaly`], [`baseline`], [`regression`],
+//! [`cfactor`], [`cost_projection`], [`cost_table`], [`events`], [`feedback_service`],
+//! [`gate_gaming`], [`model_experiment`], [`post_gate_reflection`],
+//! [`provider_model_outcome`], [`retrieval_outcome`], [`section_outcome`].
+//!
+//! Other crates: [`budget`] (roko-acp), [`conductor`] (roko-conductor),
+//! [`heuristics`] and [`pattern_discovery`] (roko-dreams, roko-neuro),
+//! [`hdc_clustering`] (roko-neuro), [`skill_library`] (prompting, roko-compose).
+//!
+//! Internal helpers: [`bandits`] (the EWC regularizer LinUCB's arms carry),
+//! [`bayesian_confidence`], [`calibration_policy`], [`pareto`], [`verdict_scorer`],
+//! [`prediction`], [`timeout_tracker`], [`local_reward`], [`context_pack_cache`],
+//! [`playbook_rules`], [`error`]; `active_inference` behind the
+//! `active-inference` feature.
 
 #![deny(missing_docs)]
 // Learning crate: numerics/telemetry-heavy with many trait impls returning literal &str,
@@ -68,8 +95,6 @@ pub mod cost_projection;
 pub mod cost_table;
 pub mod costs_db;
 pub mod costs_log;
-/// Curriculum ordering helpers for task scheduling.
-pub mod curriculum;
 pub mod efficiency;
 pub mod episode_logger;
 /// Crate-level error types.
@@ -80,8 +105,6 @@ pub mod error_enrichment;
 pub mod error_pattern_store;
 /// Unified learning events emitted by routing, evaluation, and runtime feedback.
 pub mod events;
-/// Crash-durable prompt-experiment receipt shared across all dispatch surfaces.
-pub mod experiment_receipt;
 /// What a failed check printed: its failure lines, its failing test cases
 /// and a failure-first excerpt for the retry (bug-3e3d08).
 pub mod failure_text;
@@ -100,7 +123,6 @@ pub mod hindsight;
 /// M1, the ultrastable controller (S06): task resolutions, essential
 /// variables, change detectors and the controller's parts.
 pub mod homeostasis;
-/// Size-based rotation helper for append-only JSONL logs.
 /// Rolling latency EMAs and percentiles for routing feedback.
 pub mod latency;
 pub mod local_reward;
@@ -124,7 +146,6 @@ pub mod provider_failover;
 pub mod provider_health;
 /// Provider/model pass-rate outcome telemetry for future routing bandits.
 pub mod provider_model_outcome;
-pub mod quality_judge;
 /// T0 reflex store — condition-action pairs learned from T2 episode promotions.
 pub mod reflex_store;
 pub mod regression;
@@ -133,8 +154,6 @@ pub mod retrieval_outcome;
 /// Guarded commit for the cascade router: held-out and anchor checks before
 /// its snapshot is replaced (P21, 8136).
 pub mod router_commit;
-/// Lookahead and calibration shells around the shipped cascade router.
-pub mod routing_extras;
 /// Append-only routing-decision audit log for explainability and dashboards.
 pub mod routing_log;
 /// Structured run-metrics persistence for plan runs.
@@ -148,7 +167,6 @@ pub mod self_model;
 pub mod skill_library;
 /// Cost and time estimates for plan tasks on the model ladder, from similar tasks' recent attempts.
 pub mod task_estimate;
-pub mod task_metric;
 pub mod telemetry;
 /// Turn caps and attempt timeouts per task tier, learned from settled attempts.
 pub mod tier_limits;
@@ -159,38 +177,9 @@ pub mod verdict_scorer;
 /// Write-Ahead Log for crash-safe learning state persistence.
 pub mod wal;
 
-/// P4-09: Attention curve fitting pipeline.
-pub mod attention_fit;
-/// P4-07: Cross-session plan cost aggregation.
-pub mod cross_session_cost;
-/// P4-25: Cross-workspace prompt learning transfer.
-pub mod cross_workspace_transfer;
-/// P4-03/P4-04: Experiment CLI creation and automatic wiring.
-pub mod experiment_cli;
-/// P4-20: Generational improvement metrics.
-pub mod generational_metrics;
-/// P4-02: HDC fingerprint similarity search.
-pub mod hdc_search;
-/// P4-05: Learning effectiveness meta-metrics for triple-loop learning.
-pub mod meta_metrics;
-/// P4-21: Plasticity metric and monitoring.
-pub mod plasticity;
-/// P4-23: DSPy-style prompt compiler scaffold.
-pub mod prompt_compiler;
-/// P4-18: Adaptive model-specific tool degradation threshold learner.
-pub mod tool_cap_learner;
-/// P4-16: Trigger outcome learning.
-pub mod trigger_outcome;
-/// P4-01: LLM-generated verbal self-reflection after gate failure.
-pub mod verbal_reflection;
-
 /// Gate gaming detector — flags rising pass rates paired with falling quality.
 pub mod gate_gaming;
-
-/// Holdout experiment infrastructure for detecting overfitting in learned routing.
-pub mod holdout;
 
 pub use error::LearnError;
 pub use feedback_service::{FeedbackService, KnowledgeOutcome};
 pub use gate_gaming::{GamingAlert, GamingObservation, GateGamingDetector};
-pub use holdout::{HoldoutExperiment, OverfittingAlert, Partition, RollingMetrics};

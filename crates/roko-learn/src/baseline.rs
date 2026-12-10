@@ -230,12 +230,45 @@ pub fn compute_baseline(records: &[TaskMetric], min_records: usize) -> Baseline 
     }
 }
 
+/// A fully populated [`TaskMetric`], for the baseline and regression tests.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn make_rich_metric(
+    plan_id: &str,
+    task_id: &str,
+    role: &str,
+    model: &str,
+    complexity: &str,
+    gate: &str,
+    passed: bool,
+    iteration: u32,
+    cost: f64,
+    input_tokens: u64,
+    output_tokens: u64,
+    wall_time_ms: u64,
+) -> TaskMetric {
+    let config_hash = roko_core::metric::ConfigHash::from("test_hash_0000".to_string());
+    let mut metric = TaskMetric::new(config_hash, plan_id, task_id);
+    metric.role = role.to_string();
+    metric.model = model.to_string();
+    metric.complexity_band = complexity.to_string();
+    metric.gate = gate.to_string();
+    metric.gate_passed = passed;
+    metric.iteration = iteration;
+    metric.cost_usd = cost;
+    metric.input_tokens = input_tokens;
+    metric.output_tokens = output_tokens;
+    metric.wall_time_ms = wall_time_ms;
+    metric.backend = "claude".to_string();
+    metric.timestamp = "2026-04-06T12:00:00Z".to_string();
+    metric
+}
+
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::task_metric::make_rich_metric;
 
     #[test]
     fn baseline_empty_records() {

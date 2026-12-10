@@ -1774,8 +1774,7 @@ impl ExposureRecord {
 
 /// `roko.run_manifest/1` (S01 §5.1): what produced a run's records. It
 /// lives in [`MANIFEST_FILE`] and is rewritten atomically at open, resume
-/// and close. It is not roko-runtime's `RunManifest`, the run registry's
-/// lifecycle record in `.roko/state/runs/<plan_id>.json`.
+/// and close.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunProvenanceManifest {
     /// Always [`RUN_MANIFEST_SCHEMA`].

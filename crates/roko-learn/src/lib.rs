@@ -1,21 +1,48 @@
-//! Learning subsystems for Roko — episodic memory, playbooks, skills, caches,
-//! and pattern discovery.
+//! Learning for roko: the stores a run learns into and the policies that read
+//! them back.
 //!
-//! These modules consume the signal stream produced by the orchestrator and
-//! agents, persist durable records of what worked, and surface reusable
-//! knowledge back to the composer/router feedback loop.
+//! roko-learn is a library, not a runtime. Graph runs drive it from roko-cli:
+//! `graph_execution/plan_runner.rs` builds the run's feedback sinks
+//! (`runtime_feedback/` there) and the per-attempt code in `graph_task_dispatch/`
+//! calls these stores directly. Shared JSON stores under `.roko/learn/` are
+//! written through a locked read-merge-write (`roko_fs::with_locked_json_transaction`),
+//! so roko serve and a plan run can share a workspace without losing updates.
 //!
-//! # Modules
+//! # Modules, by who uses them
 //!
-//! - [`episode_logger`] — append-only JSONL record of agent turns
-//! - [`playbook`] — reusable patterns extracted from episodes
-//! - [`skill_library`] — structured skills agents can invoke
-//! - [`context_pack_cache`] — cached composed prompts keyed by task fingerprint
-//! - [`pattern_discovery`] — mining episodes for recurring shapes
-//! - [`provider_health`] — per-provider circuit breaker for LLM routing
-//! - [`latency`] — rolling latency EMAs and percentiles for routing feedback
-//! - [`anomaly`] — runaway loop, cost spike, and quality degradation detection
-//! - [`pareto`] — cost-quality Pareto frontier computation for models
+//! Graph runs:
+//! - records and audit: [`telemetry`] (attempt lines, settled verdicts, the run
+//!   manifest, decision and exposure rows), [`loop_audit`] (the M2 loop auditor
+//!   and the loop census), [`run_metrics`], [`routing_log`], [`efficiency`],
+//!   [`costs_db`], [`costs_log`], [`episode_logger`] (`.roko/episodes.jsonl`),
+//!   [`hdc_fingerprint`];
+//! - model routing: [`cascade_router`] (with [`cascade`]) over [`model_router`]'s
+//!   LinUCB, saved through [`model_call_feedback`]'s journal, the [`wal`] and
+//!   [`router_commit`]'s guarded commit ([`guarded_commit`]);
+//! - providers: [`provider_health`], [`provider_failover`], [`latency`];
+//! - prompts and checks: [`playbook`], [`section_effect`], [`prompt_experiment`],
+//!   [`reflex_store`], [`error_pattern_store`], [`hindsight`], [`failure_text`],
+//!   [`error_enrichment`];
+//! - controllers and forecasts: [`homeostasis`] (M1), [`self_model`] (M3),
+//!   [`oracles`], [`tier_limits`], [`task_estimate`].
+//!
+//! Capture episodes (research, plan writing, agent exec, bench): [`runtime_feedback`]'s
+//! `LearningRuntime`, a second pipeline over the same stores (find-e6f156).
+//!
+//! Views and roko serve: [`aggregate`], [`anomaly`], [`baseline`], [`regression`],
+//! [`cfactor`], [`cost_projection`], [`cost_table`], [`events`], [`feedback_service`],
+//! [`gate_gaming`], [`model_experiment`], [`post_gate_reflection`],
+//! [`provider_model_outcome`], [`retrieval_outcome`], [`section_outcome`].
+//!
+//! Other crates: [`budget`] (roko-acp), [`conductor`] (roko-conductor),
+//! [`heuristics`] and [`pattern_discovery`] (roko-dreams, roko-neuro),
+//! [`hdc_clustering`] (roko-neuro), [`skill_library`] (prompting, roko-compose).
+//!
+//! Internal helpers: [`bandits`] (the EWC regularizer LinUCB's arms carry),
+//! [`bayesian_confidence`], [`calibration_policy`], [`pareto`], [`verdict_scorer`],
+//! [`prediction`], [`timeout_tracker`], [`local_reward`], [`context_pack_cache`],
+//! [`playbook_rules`], [`error`]; `active_inference` behind the
+//! `active-inference` feature.
 
 #![deny(missing_docs)]
 // Learning crate: numerics/telemetry-heavy with many trait impls returning literal &str,
@@ -96,7 +123,6 @@ pub mod hindsight;
 /// M1, the ultrastable controller (S06): task resolutions, essential
 /// variables, change detectors and the controller's parts.
 pub mod homeostasis;
-/// Size-based rotation helper for append-only JSONL logs.
 /// Rolling latency EMAs and percentiles for routing feedback.
 pub mod latency;
 pub mod local_reward;

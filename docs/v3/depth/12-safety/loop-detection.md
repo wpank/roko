@@ -1,7 +1,7 @@
 # Loop Detection and Non-Widening Validation
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/loop-detection.md`
-> Canonical source: v1 `docs/v1/11-safety/05-loop-detection.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/05-loop-detection.md`
 > Status: **Shipping**. Rate limiter, circuit breaker, ghost turn detection,
 > secret scrubbing, and adaptive gate thresholds are live. Zeroize-on-drop
 > for `TaintedString` is target-state.

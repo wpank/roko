@@ -1,6 +1,6 @@
 # 00-ARCH -- Error Handling and Recovery Patterns
 
-> **Parent**: [00-ARCHITECTURE](../../00-ARCHITECTURE.md)
+> **Parent**: [00-INDEX](../../00-INDEX.md)
 >
 > Every subsystem in Roko can fail. This depth file catalogs the failure modes across
 > all subsystems, specifies the recovery strategy for each, defines the error
@@ -140,8 +140,9 @@ the task is marked as failed. No plan run replans after a gate failure
 | Wave timeout | Transient | Kill wave; retry or mark timed-out cells as failed |
 | Immune graph rejection | Deterministic | Deny output; log five-head evidence; do not retry |
 
-Graph uses resume-durable schema-v2 cost state and graph-fingerprinted Activity
-resume. Checkpoints are written atomically.
+Graph keeps the plan's spend in its checkpoint manifest (schema v5; older manifests
+still resume) and resumes from graph-fingerprinted Activity records. Checkpoints are
+written atomically.
 
 ### 3.4 Substrate / File System (roko-fs)
 
@@ -337,7 +338,8 @@ Level 6: Unrecoverable
 If the process crashes, the next run recovers via:
 
 1. **Graph checkpoints**: load from `.roko/state/graph/` (atomic-write protected,
-   schema-v2 cost state, graph-fingerprinted Activity resume)
+   the plan's spend in the checkpoint manifest, graph-fingerprinted Activity resume)
+
 2. **Legacy executor state**: `.roko/state/state-snapshot.json`, the Runner-v2
    snapshot. Runner-v2 was deleted on 2026-09-06 (`6b5da8616`), so only a run from
    before then leaves one; `roko diagnose` and the dashboard still read it
@@ -406,7 +408,7 @@ roko plan run plans/ --resume-plan
 
 ## Cross-References
 
-- [00-ARCHITECTURE](../../00-ARCHITECTURE.md) -- Parent chapter
+- [00-INDEX](../../00-INDEX.md) -- Parent chapter
 - [configuration-schema.md](configuration-schema.md) -- Config parameters
 - [cognitive-cross-cuts.md](cognitive-cross-cuts.md) -- E44 gate-failure cascade
 - `crates/roko-conductor/` -- Circuit breaker and health monitoring

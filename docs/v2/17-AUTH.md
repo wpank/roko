@@ -1,5 +1,7 @@
 # 17 -- Authentication
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [24-AUTH.md](../v3/24-AUTH.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Four auth paths as a Pipeline of Verify Cells, followed by an Authorize Cell for workspace membership. Team workspace sharing with role-based access. Secret management with 3-tier priority. Device flow for headless machines. The auth pipeline fails closed -- every request passes through at least one Verify Cell and the Authorize Cell before reaching any route handler.
 
 > **Implementation status:** E35 COMPLETE (8/8). API-key lifecycle, concrete agent capabilities, Privy/JWT with hardened multi-provider JWKS, four-role workspace RBAC, route-wide permission enforcement, parent-linked relay delegation, token-based invitations, and the shared auth audit trail are implemented. Device flow and the Cell/Graph-shaped auth pipeline remain target-architecture work outside the E35 manifest.

@@ -1,5 +1,7 @@
 # 19 -- Configuration
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [21-CONFIG.md](../v3/21-CONFIG.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Configuration is a Signal. `Kind::Config` carries content-addressed, versioned, lineage-tracked, demurrage-decayed configuration state. Runtime overrides resolve through a Compose Cell. Schema validation runs as a Verify Cell. Hot reload fires from a Trigger Cell. The same five primitives that govern every other subsystem govern configuration.
 
 > **Implementation status:** **E42 manifest COMPLETE (8/8); broader spec PARTIAL.** The runtime configuration layer is implemented: unified TOML loading, schema v1 -> v2 migration before deserialization, layered per-field resolution with provenance, post-merge invariant validation, selective transactional reload, inheritable domain-profile overlays, and per-section freshness warnings in `roko doctor`. Config-as-Signal (`Kind::Config`) and the `ConfigComposeCell`, `ConfigVerifyCell`, `ConfigMigrateCell`, and `ConfigWatchTrigger` protocol Cells remain aspirational. There is a synchronous reload API, but no config filesystem watcher or reload Graph yet.

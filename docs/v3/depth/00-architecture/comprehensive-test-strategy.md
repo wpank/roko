@@ -1,7 +1,7 @@
 # Comprehensive Test Strategy
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/comprehensive-test-strategy.md`
-> Canonical source: v1 `docs/v1/00-architecture/32-comprehensive-test-strategy.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/32-comprehensive-test-strategy.md`
 > Status: **Updated 2026-09-15**. The v1 audit covered 3,761 tests across 36 members.
 > This revision reflects the 2026-09-15 test reality, including the accepted epics, Graph
 > engine convergence, and TUI parity.
@@ -62,7 +62,7 @@ preservation across self-modification cycles).
 | `roko-dreams` | Cross-cut | 150+ | +143 | Consolidation, scheduling |
 | `roko-fs` | L3 Harness | 150+ | +90 | JSONL substrate, GC |
 | `roko-index` | L2 Scaffold | 100+ | +68 | Parser + graph + HDC |
-| `roko-execution` | L1 Framework | 100+ | New | RuntimeServices builder |
+| `roko-execution` | L1 Framework | 100+ | New | Diagnostics, authored-graph controller |
 | `roko-lang-* (3)` | L2 Scaffold | 100+ | +100 | Rust, TypeScript, Go |
 | `roko-mcp-code` | L1 Framework | 50+ | New | Code intelligence MCP |
 | `roko-runtime` | L0 Runtime | 80+ | +74 | ProcessSupervisor, event bus |

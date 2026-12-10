@@ -1,7 +1,7 @@
 # Knowledge Backup and Export
 
 > **v3 depth file** -- `/docs/v3/depth/36-lifecycle/knowledge-backup-export.md`
-> Canonical source: v1 `docs/v1/17-lifecycle/05-knowledge-backup-export.md`
+> Canonical source: v1 `docs/archive/v1/17-lifecycle/05-knowledge-backup-export.md`
 > Status: **Current** (knowledge backup/restore with genomic bottleneck and
 > 0.85^N confidence decay wired through `roko-neuro`; `roko knowledge backup`
 > and `roko knowledge restore` CLI commands live)

@@ -1,7 +1,7 @@
 # Ebbinghaus for Knowledge, Not Agents
 
 > **v3 depth file** -- `/docs/v3/depth/36-lifecycle/ebbinghaus-for-knowledge.md`
-> Canonical source: v1 `docs/v1/17-lifecycle/10-ebbinghaus-for-knowledge-not-agents.md`
+> Canonical source: v1 `docs/archive/v1/17-lifecycle/10-ebbinghaus-for-knowledge-not-agents.md`
 > Status: **Current** (Ebbinghaus decay drives per-entry confidence erosion
 > with four-tier modulation in `roko-neuro`; balance-based demurrage and tier
 > progression live)

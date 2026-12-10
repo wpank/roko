@@ -1,6 +1,6 @@
 # 8-Dimensional Strategy Space
 
-> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/v1/09-daimon/08-8-dimensional-strategy-space.md`
+> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/archive/v1/09-daimon/08-8-dimensional-strategy-space.md`
 
 ---
 

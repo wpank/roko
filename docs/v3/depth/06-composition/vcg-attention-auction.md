@@ -2,7 +2,7 @@
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
 > Source: `crates/roko-compose/src/auction.rs` -- VCG allocation and `LearningBidder`
-> v1 source: `docs/v1/03-composition/10-vcg-attention-auction.md`
+> v1 source: `docs/archive/v1/03-composition/10-vcg-attention-auction.md`
 
 ---
 

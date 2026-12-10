@@ -2,7 +2,7 @@
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
 > Source: `crates/roko-compose/src/scorer.rs`, `crates/roko-compose/src/context_assembler.rs`
-> v1 source: `docs/v1/03-composition/07-active-inference-context-selection.md`
+> v1 source: `docs/archive/v1/03-composition/07-active-inference-context-selection.md`
 > Primary citations: Friston (2006, 2010, 2022), Friston et al. (2015)
 
 ---

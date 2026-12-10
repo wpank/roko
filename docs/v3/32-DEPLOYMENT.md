@@ -193,7 +193,7 @@ user-facing binaries and key shared libraries:
 |---|---|---|
 | `roko-cli` | `roko-cli` | Main user-facing binary |
 | `roko-serve` | `roko-serve` | HTTP API server |
-| `roko-core` | `roko-core` | Signal + 12 traits, types, config |
+| `roko-core` | `roko-core` | Signal + 8 kernel traits, types, config |
 | `roko-std` | `roko-std` | Default trait implementations |
 | `roko-agent` | `roko-agent` | LLM backends, tool dispatch, MCP |
 | `roko-gate` | `roko-gate` | Verification pipeline (19 gates) |
@@ -431,7 +431,7 @@ testing:
 
 - Service containers reuse the same profile logic as production
 - Shared volume gives durable state directory
-- Health checks use `/readyz` (same contract as Fly.io, Kubernetes)
+- Health checks use `/health`, as the shipped Fly.io and Railway configs do
 - Port mapping avoids conflicts when running multiple services locally
 
 ### State and observability
@@ -444,7 +444,7 @@ Container deployments rely on a mounted state directory, usually
 - `roko state import <archive>` restores the same bundle elsewhere
 - Structured logs go to stderr by default
 - `/metrics` exposes Prometheus-compatible metrics (target-state)
-- `/healthz` and `/readyz` match orchestrator probes
+- `/health` (liveness) and `/ready` (readiness) answer orchestrator probes
 - OpenTelemetry can be enabled through standard environment variables
 
 ### Build strategy
@@ -1222,8 +1222,8 @@ state.
 
 ### Health check patterns
 
-- `/healthz` -- liveness (is the process healthy enough to stay up?)
-- `/readyz` -- readiness (should traffic be sent here now?)
+- `/health` -- liveness (is the process healthy enough to stay up?)
+- `/ready` -- readiness (should traffic be sent here now?); it returns 503 once shutdown starts
 - During shutdown, readiness fails before liveness for clean traffic
   drain
 - SSE endpoints must disable proxy buffering
@@ -1421,21 +1421,21 @@ docker compose -f docker/docker-compose.yml up --wait
 
 | # | File | Title |
 |---|---|---|
-| 00 | `docs/v1/19-deployment/00-packaging-and-distribution.md` | Packaging and Distribution |
-| 01 | `docs/v1/19-deployment/01-native-x86-arm.md` | Native Deployment (x86_64 and aarch64) |
-| 02 | `docs/v1/19-deployment/02-wasm-browser-edge.md` | WASM Deployment (Browser and Edge) |
-| 03 | `docs/v1/19-deployment/03-docker.md` | Docker Deployment |
-| 04 | `docs/v1/19-deployment/04-daemon-launchd-macos.md` | Daemon Mode: launchd (macOS) |
-| 05 | `docs/v1/19-deployment/05-daemon-systemd-linux.md` | Daemon Mode: systemd (Linux) |
-| 06 | `docs/v1/19-deployment/06-cloud-fly-io.md` | Cloud Deployment: Fly.io |
-| 07 | `docs/v1/19-deployment/07-edge-embedded.md` | Edge and Embedded Deployment |
-| 08 | `docs/v1/19-deployment/08-subscription-configuration.md` | Subscription Configuration |
-| 09 | `docs/v1/19-deployment/09-multi-repo-coordination.md` | Multi-Repo Coordination |
-| 10 | `docs/v1/19-deployment/10-secret-management.md` | Secret Management |
-| 11 | `docs/v1/19-deployment/11-remote-orchestrator.md` | Remote Orchestrator |
-| 12 | `docs/v1/19-deployment/12-production-hardening.md` | Production Hardening |
-| 13 | `docs/v1/19-deployment/13-current-status-and-port-allocation.md` | Current Status and Port Allocation |
-| 14 | `docs/v1/19-deployment/14-observability-and-telemetry.md` | Observability and Telemetry |
+| 00 | `docs/archive/v1/19-deployment/00-packaging-and-distribution.md` | Packaging and Distribution |
+| 01 | `docs/archive/v1/19-deployment/01-native-x86-arm.md` | Native Deployment (x86_64 and aarch64) |
+| 02 | `docs/archive/v1/19-deployment/02-wasm-browser-edge.md` | WASM Deployment (Browser and Edge) |
+| 03 | `docs/archive/v1/19-deployment/03-docker.md` | Docker Deployment |
+| 04 | `docs/archive/v1/19-deployment/04-daemon-launchd-macos.md` | Daemon Mode: launchd (macOS) |
+| 05 | `docs/archive/v1/19-deployment/05-daemon-systemd-linux.md` | Daemon Mode: systemd (Linux) |
+| 06 | `docs/archive/v1/19-deployment/06-cloud-fly-io.md` | Cloud Deployment: Fly.io |
+| 07 | `docs/archive/v1/19-deployment/07-edge-embedded.md` | Edge and Embedded Deployment |
+| 08 | `docs/archive/v1/19-deployment/08-subscription-configuration.md` | Subscription Configuration |
+| 09 | `docs/archive/v1/19-deployment/09-multi-repo-coordination.md` | Multi-Repo Coordination |
+| 10 | `docs/archive/v1/19-deployment/10-secret-management.md` | Secret Management |
+| 11 | `docs/archive/v1/19-deployment/11-remote-orchestrator.md` | Remote Orchestrator |
+| 12 | `docs/archive/v1/19-deployment/12-production-hardening.md` | Production Hardening |
+| 13 | `docs/archive/v1/19-deployment/13-current-status-and-port-allocation.md` | Current Status and Port Allocation |
+| 14 | `docs/archive/v1/19-deployment/14-observability-and-telemetry.md` | Observability and Telemetry |
 
 ### Source crates
 

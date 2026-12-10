@@ -206,9 +206,9 @@ When the Composer assembles context, it queries all three scopes and merges:
 
 ```rust
 fn assemble_pheromone_context(
-    local_substrate: &dyn Substrate,
-    mesh_substrate: &dyn Substrate,
-    global_substrate: &dyn Substrate,
+    local_substrate: &dyn Store,
+    mesh_substrate: &dyn Store,
+    global_substrate: &dyn Store,
     filter: &PheromoneFilter,
     budget: usize,
 ) -> Vec<ScoredPheromone> {

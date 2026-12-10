@@ -1,6 +1,6 @@
 # PAD Vector: The 3D Affect Coordinate System
 
-> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/v1/09-daimon/01-pad-vector.md`
+> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/archive/v1/09-daimon/01-pad-vector.md`
 
 ---
 

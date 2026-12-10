@@ -1,6 +1,6 @@
 # 00-ARCH -- Compositional Kinds
 
-> **Parent**: [00-ARCHITECTURE](../../00-ARCHITECTURE.md)
+> **Parent**: [00-INDEX](../../00-INDEX.md)
 >
 > The Signal type system uses `Kind` to classify signals. This depth file specifies
 > `Kind::Compound(Vec<Kind>)` -- a compositional extension that lets a Signal carry
@@ -348,7 +348,7 @@ impl Kind {
 
 ## Cross-References
 
-- [00-ARCHITECTURE](../../00-ARCHITECTURE.md) -- Parent chapter
+- [00-INDEX](../../00-INDEX.md) -- Parent chapter
 - `crates/roko-core/src/kind.rs` -- Current Kind enum
 - `crates/roko-core/src/engram.rs` -- Signal struct with Kind field
 - [design-principles-frontier-summary.md](design-principles-frontier-summary.md) -- P1 composition

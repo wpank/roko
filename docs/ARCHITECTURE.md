@@ -766,9 +766,11 @@ serve's route list is pinned by `tools/http_route_inventory.snapshot.json`, whic
 
 ### 3.5 Crate layering and how it is enforced
 
-Each crate declares a layer in its `Cargo.toml` (`[package.metadata.roko] layer = N`). `scripts/layer_check.rs` (CI's
-Layer Check job) fails when a crate's normal dependency sits in a higher layer than the crate itself. Crates without a
-layer are skipped. The same script also scans for a few named anti-patterns. Two examples: a literal
+Each crate declares a layer in its `Cargo.toml` (`[package.metadata.roko] layer = N`). The `roko-layer-check` crate
+(`crates/roko-layer-check/`; CI's Layer Check job runs `cargo run -p roko-layer-check`) fails when a crate's normal
+dependency sits in a higher layer than the crate itself. Crates without a layer are skipped. The same checker also
+scans for a few named anti-patterns.
+ Two examples: a literal
 `Command::new("claude")` spawn, where agents should be built through roko-agent, and a stub gate in roko-gate that
 reports `passed: true`.
 

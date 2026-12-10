@@ -227,6 +227,19 @@ class MarkdownLinkCheckerTests(unittest.TestCase):
         self.assertEqual(len(first), 1)
         self.assertIn("file count", first[0].message)
 
+    def test_directory_scan_skips_node_modules(self) -> None:
+        temporary, root = self.fixture(
+            {
+                "docs/guide.md": "[readme](node_modules/pkg/README.md)\n",
+                "docs/node_modules/pkg/README.md": "[broken](missing.md)\n",
+            }
+        )
+        self.addCleanup(temporary.cleanup)
+
+        # The package README is a valid link target, but a scan never checks its own links.
+        self.assertEqual(check_paths(root, ["docs"]), [])
+        self.assertEqual(len(check_paths(root, ["docs/node_modules/pkg/README.md"])), 1)
+
     def test_oversized_file_fails_without_reading_links(self) -> None:
         temporary, root = self.fixture({"README.md": "[missing](nope.md)\n"})
         self.addCleanup(temporary.cleanup)
@@ -255,6 +268,33 @@ class MarkdownLinkCheckerTests(unittest.TestCase):
         self.assertIn('"plans/INDEX.md"', plan_workflow)
         self.assertIn('"plans/_meta/IMPLEMENTATION_ORDER.md"', plan_workflow)
         self.assertIn("executor.json mentions must be explicitly identified", docs_workflow)
+
+    def test_docs_lint_path_filter_covers_every_default_input(self) -> None:
+        # Docs Lint is path-filtered: a default input missing from the filter is
+        # checked only when some other watched file happens to change.
+        docs_workflow = (REPO_ROOT / ".github/workflows/docs-lint.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("docs/v3", checker.DEFAULT_INPUTS)
+        for entry in checker.DEFAULT_INPUTS:
+            pattern = f"{entry}/**" if (REPO_ROOT / entry).is_dir() else entry
+            with self.subTest(entry=entry):
+                # Once under push, once under pull_request.
+                self.assertEqual(docs_workflow.count(f'      - "{pattern}"\n'), 2)
+
+    def test_docs_lint_stale_phrases_cover_every_default_input(self) -> None:
+        # The stale-phrase step greps the same maintained corpus the link check reads.
+        docs_workflow = (REPO_ROOT / ".github/workflows/docs-lint.yml").read_text(
+            encoding="utf-8"
+        )
+        scope = docs_workflow.split("docs=(", 1)[1].split(")", 1)[0].split()
+        self.assertEqual(sorted(scope), sorted(checker.DEFAULT_INPUTS))
+        for phrase in (
+            "retained as .--engine legacy",
+            "roko-mcp-(slack|scripts)",
+            "39 workspace members",
+        ):
+            self.assertIn(phrase, docs_workflow)
 
 
 if __name__ == "__main__":

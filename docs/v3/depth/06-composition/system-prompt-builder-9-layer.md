@@ -2,7 +2,7 @@
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
 > Source: `crates/roko-compose/src/system_prompt_builder.rs`
-> v1 source: `docs/v1/03-composition/02-system-prompt-builder-7-layer.md`
+> v1 source: `docs/archive/v1/03-composition/02-system-prompt-builder-7-layer.md`
 
 ---
 

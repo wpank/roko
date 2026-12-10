@@ -1,7 +1,7 @@
 # Cognitive Kernel Safety
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/cognitive-kernel-safety.md`
-> Canonical source: v1 `docs/v1/11-safety/14-cognitive-kernel-safety.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/14-cognitive-kernel-safety.md`
 > Status: **Partial**. SafetyLayer (composite Policy), ToolDispatcher (syscall-style
 > dispatch), ProcessSupervisor (process-level signals), event bus (signal delivery), and
 > RateLimiter (resource limits) are built. Cognitive Namespaces, full Cognitive Signal

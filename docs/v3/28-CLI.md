@@ -34,8 +34,8 @@
 23. [Data directory layout](#data-directory-layout)
 24. [In-progress changes](#in-progress-changes)
 25. [Removed commands](#removed-commands)
-26. [Deprecated commands](#deprecated-commands)
-27. [Troubleshooting](#troubleshooting)
+26. [Troubleshooting](#troubleshooting)
+27. [Build requirements](#build-requirements)
 
 ---
 

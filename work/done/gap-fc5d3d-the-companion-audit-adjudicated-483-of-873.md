@@ -9,7 +9,7 @@ goal = "release"
 size = "L"
 subsystem = ["docs/v1", "tools/docs_integrity"]
 created = 2026-09-30
-updated = 2026-10-01
+updated = 2026-12-10
 last_verified = 2026-10-01
 last_verified_rev = "e5da8676e"
 source = "tmp/cybernetic-harness/workstreams/PROGRESS.md"
@@ -20,6 +20,11 @@ links = { depends_on = [], blocks = [], related = ["gap-b23ebd", "gap-212b75"], 
 
 [[verify]]
 command = "grep -q 'docs/v1' tools/docs_integrity/check_citation_errata.py && python3 tools/docs_integrity/check_citation_errata.py"
+superseded = "2026-12-10: docs/v1 moved to docs/archive/v1 (docs/v3 became the canonical tree), so the checker's default path is docs/archive/v1 and the string docs/v1 is gone from it; the next verify checks the new path"
+superseded_by = "gap-2339aa"
+
+[[verify]]
+command = "grep -q 'docs/archive/v1' tools/docs_integrity/check_citation_errata.py && python3 tools/docs_integrity/check_citation_errata.py"
 
 [closed]
 at = 2026-10-01

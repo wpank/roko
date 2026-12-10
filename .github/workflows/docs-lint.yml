@@ -6,9 +6,11 @@ on:
     paths:
       - "README.md"
       - "CLAUDE.md"
-      - "docs/v1/**/*.md"
+      - "CONTRIBUTING.md"
+      - "docs/README.md"
+      - "docs/ARCHITECTURE.md"
+      - "docs/archive/v1/**/*.md"
       - "docs/v2/**"
-      - "docs/v2-depth/**/*.md"
       - "docs/v3/**"
       - "docker/README.md"
       - "tools/docs_integrity/**"
@@ -18,9 +20,11 @@ on:
     paths:
       - "README.md"
       - "CLAUDE.md"
-      - "docs/v1/**/*.md"
+      - "CONTRIBUTING.md"
+      - "docs/README.md"
+      - "docs/ARCHITECTURE.md"
+      - "docs/archive/v1/**/*.md"
       - "docs/v2/**"
-      - "docs/v2-depth/**/*.md"
       - "docs/v3/**"
       - "docker/README.md"
       - "tools/docs_integrity/**"
@@ -43,16 +47,29 @@ jobs:
       - name: Check audited docs
         shell: bash
         run: |
-          # Scope: README.md CLAUDE.md docs/v2 docker/README.md
+          # Scope: the entry points, docs/v3 (the canonical tree) and docs/v2.
+          # Markdown only: docs/v3 also holds the site's sources and lock file.
           docs=(
             README.md
             CLAUDE.md
+            CONTRIBUTING.md
+            docs/README.md
+            docs/ARCHITECTURE.md
             docs/v2
+            docs/v3
             docker/README.md
           )
 
-          stale='roko neuro|--listen|18 crates|1 noun \(Signal\)|F1.?F7|~85 routes|/healthz|/readyz'
-          if grep -R -nE -- "$stale" "${docs[@]}"; then
+          stale='roko neuro|--listen|18 crates|1 noun \(Signal\)|F1.?F7|~85 routes|/healthz|/readyz|retained as .--engine legacy|roko-mcp-(slack|scripts)|39 workspace members'
+          # A dated version-history row ("| 3.2 | 2026-09-05 | ... |") records
+          # what was true that day, so it may name what was removed later.
+          history_row=':[0-9]+:[|] *[0-9][0-9.]* *[|] *[0-9]{4}-[0-9]{2}-[0-9]{2} *[|]'
+          stale_lines="$(
+            grep -R -nE --include='*.md' -- "$stale" "${docs[@]}" |
+              grep -vE -- "$history_row" || true
+          )"
+          if [[ -n "$stale_lines" ]]; then
+            printf '%s\n' "$stale_lines"
             echo "Stale operator documentation detected." >&2
             exit 1
           fi
@@ -60,7 +77,7 @@ jobs:
           # executor.json may only appear when a line explicitly labels the
           # compatibility/legacy path. Unqualified mentions imply it is the
           # current Runner-v2 authority and are stale.
-          executor_mentions="$(grep -R -nE -- 'executor\.json' "${docs[@]}" || true)"
+          executor_mentions="$(grep -R -nE --include='*.md' -- 'executor\.json' "${docs[@]}" || true)"
           unqualified_executor="$(
             printf '%s\n' "$executor_mentions" |
               grep -viE 'legacy|compatib|fallback|superseded|pre-unified|read-only' || true

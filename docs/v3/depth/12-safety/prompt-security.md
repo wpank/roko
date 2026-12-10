@@ -1,7 +1,7 @@
 # Prompt Security
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/prompt-security.md`
-> Canonical source: v1 `docs/v1/11-safety/07-prompt-security.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/07-prompt-security.md`
 > Status: **Shipping** for prompt architecture, tool-guard schema/content validation,
 > and MCP safety pipeline. CaMeL dual-LLM and ventriloquist defense are design-only.
 

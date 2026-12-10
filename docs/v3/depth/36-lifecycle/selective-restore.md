@@ -1,7 +1,7 @@
 # Selective Knowledge Restore
 
 > **v3 depth file** -- `/docs/v3/depth/36-lifecycle/selective-restore.md`
-> Canonical source: v1 `docs/v1/17-lifecycle/08-selective-restore.md`
+> Canonical source: v1 `docs/archive/v1/17-lifecycle/08-selective-restore.md`
 > Status: **Current** (knowledge restore with 0.85^N confidence decay wired
 > through `roko-neuro`; quarantine-validate-adopt pipeline live)
 

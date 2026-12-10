@@ -2,14 +2,14 @@
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
 > Source: `crates/roko-core/src/traits.rs` -- the `Compose` trait
-> v1 source: `docs/v1/03-composition/00-composer-trait.md`
+> v1 source: `docs/archive/v1/03-composition/00-composer-trait.md`
 
 ---
 
 ## Overview
 
 The Composer trait defines the contract for assembling scored, budgeted context
-into a single coherent prompt Signal. It is one of the 12 kernel traits in the
+into a single coherent prompt Signal. It is one of the 8 kernel traits in the
 Synapse Architecture. Its distinguishing design decision is accepting a `Scorer`
 reference at call time, making scoring an input to composition rather than a
 separate upstream phase.
@@ -264,7 +264,7 @@ execution.
 
 **Compound AI Systems** [Zaharia et al., BAIR 2024]. The Composer embodies the
 compound AI principle: state-of-the-art results come from composing multiple
-components, not from single model calls. The 12-trait architecture is a compound
+components, not from single model calls. The kernel-trait architecture is a compound
 system where each trait is a composable module.
 
 **CoALA: Cognitive Architectures for Language Agents** [Sumers et al. 2023].

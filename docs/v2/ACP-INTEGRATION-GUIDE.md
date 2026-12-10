@@ -1,5 +1,7 @@
 # ACP Integration Guide
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [27-ACP.md](../v3/27-ACP.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > **Implementation status (2026-08-15): E17 T01-T06 are live.** ACP has fail-closed
 > mutation consent, scoped prompt/model experiments, Anthropic session-MCP parity,
 > consent-derived tool ceilings, model-aware image advertisement/enforcement, audio

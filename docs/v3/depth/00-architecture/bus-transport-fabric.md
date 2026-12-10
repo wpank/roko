@@ -1,7 +1,7 @@
 # The Bus Transport Fabric
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/bus-transport-fabric.md`
-> Canonical source: v1 `docs/v1/00-architecture/07b-bus-transport-fabric.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/07b-bus-transport-fabric.md`
 > Implementation: `crates/roko-core/src/traits.rs` (Bus trait), `crates/roko-runtime/` (PulseBus)
 > Status: **Shipping** -- Bus trait with `publish` and `subscribe`, PulseBus implementation,
 > Topic and TopicFilter types. EventBus<E> remains the internal transport primitive.
@@ -226,7 +226,7 @@ The architectural invariant:
 ## Cross-References
 
 - `substrate-trait.md` -- The Store sibling fabric
-- `synapse-traits-12.md` -- All 12 kernel traits including Bus
+- `synapse-traits-12.md` -- The kernel traits, including Bus
 - `five-layer-taxonomy.md` -- Where Bus fits in the layer diagram
 - `provenance-and-attestation.md` -- How the two fabrics divide audit responsibility
 - `naming-and-glossary.md` -- Canonical terminology for Bus, Topic, TopicFilter, Pulse

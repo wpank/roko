@@ -3,7 +3,8 @@
  * CrateLink -- links to crate source with description tooltip.
  *
  * Usage in markdown (via global registration):
- *   <CrateLink name="roko-core" desc="Signal + 12 traits, types, config" />
+ *   <CrateLink name="roko-core" desc="Signal + 8 kernel traits, types, config" />
+
  *   <CrateLink name="roko-agent" desc="12 LLM provider kinds, pools, MCP" path="src/dispatcher/mod.rs" />
  */
 import { ref, computed } from 'vue'

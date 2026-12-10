@@ -2,7 +2,7 @@
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
 > Source: `crates/roko-compose/src/prompt.rs` -- MultiPatchForager
-> v1 source: `docs/v1/03-composition/09-predictive-foraging-mvt.md`
+> v1 source: `docs/archive/v1/03-composition/09-predictive-foraging-mvt.md`
 > Primary citations: Charnov (1976), Pirolli and Card (1999)
 
 ---

@@ -1,5 +1,7 @@
 # Roko Integration Guide
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > **Implementation status (verified 2026-09-15):** IMPLEMENTED — the plan-execute-gate-persist loop works end-to-end. Graph is the sole execution engine (`PlanEngine::Graph`; `WorkflowEngine` retired by #276; its serializable contract types are in `roko-runtime::workflow_contract`; Runner-v2 deleted on 2026-09-06, `6b5da8616`). `roko-serve` exposes the routes counted in `tools/http_route_inventory.snapshot.json`. `roko-gate` provides 19 gates in a 7-rung pipeline. All provider kinds, MCP passthrough, ACP, TUI, and GitHub integration are wired. See `.roko/GAPS.md` for remaining product residuals. The `WorkflowEngine` code diagram in Section 2 and the code example in Section 18 are preserved as historical reference; the production path is Graph-based.
 
 Roko is a self-developing agent toolkit: you describe work in plain English, and Roko generates

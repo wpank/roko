@@ -1,7 +1,7 @@
 # Cognitive Immune System
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/cognitive-immune-system.md`
-> Canonical source: v1 `docs/v1/00-architecture/26-cognitive-immune-system.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/26-cognitive-immune-system.md`
 > Status: **Complete (E34 8/8 strict)** -- Trust-origin IFC, 5-stage immune Graph, five-head
 > corrigibility, sandbox/process policy, mandatory audited hooks, provider isolation, tool
 > cooldown/isolation, and linked incidents are live. Provider-owned internals, trace Signals,

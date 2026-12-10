@@ -1,7 +1,7 @@
 # Temporal Knowledge Topology
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/temporal-knowledge-topology.md`
-> Canonical source: v1 `docs/v1/00-architecture/27-temporal-knowledge-topology.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/27-temporal-knowledge-topology.md`
 > Status: **Specified** -- Core temporal types and Allen's algebra are specified; HDC
 > fingerprints are wired per-episode. Full temporal knowledge graph, event calculus, and
 > constraint propagation remain target-state.

@@ -1,5 +1,7 @@
 # 08 -- Inference Gateway
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [20-GATEWAY.md](../v3/20-GATEWAY.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > The inference gateway as a Pipeline Graph of 9 Cells. Agents never hold API keys. A centralized Pipeline owns all secrets, runs every request through multi-stage processing, and calls providers. Expressed entirely as a composition of kernel primitives.
 
 **Depends on**: [01-SIGNAL](01-SIGNAL.md) (Signal/Pulse, content addressing), [02-CELL](02-CELL.md) (Cell, Pipeline pattern, Verify/Route/Observe protocols), [03-GRAPH](03-GRAPH.md) (Graph wiring, Pipeline specialization), [05-AGENT](05-AGENT.md) (CorticalState, regime conditioning, vitality), [07-LEARNING](07-LEARNING.md) (CascadeRouter, L1 parameter tuning, L2 strategy routing)

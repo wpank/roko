@@ -1,7 +1,7 @@
 # Academic Foundations
 
 > **v3 depth file** -- `/docs/v3/depth/36-lifecycle/academic-foundations.md`
-> Canonical source: v1 `docs/v1/17-lifecycle/12-academic-foundations.md`
+> Canonical source: v1 `docs/archive/v1/17-lifecycle/12-academic-foundations.md`
 > Status: **Current** (all citations preserved from legacy mortality research,
 > reframed for knowledge lifecycle)
 

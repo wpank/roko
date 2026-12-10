@@ -1,6 +1,6 @@
 # Budget Enforcement
 
-> Depth file for [23-PAYMENTS](../../23-PAYMENTS.md) -- the six cost ceilings,
+> Depth file for [23-PAYMENTS-ECONOMY](../../23-PAYMENTS-ECONOMY.md) -- the six cost ceilings,
 > tier multipliers, and how the runner enforces spend limits.
 
 ---
@@ -124,8 +124,10 @@ The runner checks ceilings at multiple points:
 ### 5.2 Graph Execution
 
 The Graph engine (sole engine since #260) enforces paid-failure-aware cost
-ceilings with atomic reservations and resume-durable schema-v2 cost state.
-Cost accounting survives process restarts through graph checkpoints.
+ceilings with atomic reservations. The plan's spend lives in its checkpoint
+manifest (`checkpoint.json`, schema v5), so cost accounting survives process
+restarts.
+
 
 ### 5.3 ACP Sessions
 
@@ -188,7 +190,6 @@ roko show costs               # Current cost summary
 | Runner budget checks | `crates/roko-cli/src/runner/` |
 | Graph cost state | `crates/roko-graph/src/` |
 | ACP budget enforcement | `crates/roko-acp/src/runner.rs` |
-| RuntimeServices builder | `crates/roko-execution/src/builder.rs` |
 
 ---
 

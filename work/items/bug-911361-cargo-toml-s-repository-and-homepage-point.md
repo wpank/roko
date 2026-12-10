@@ -9,7 +9,7 @@ size = "S"
 goal = "release"
 subsystem = ["workspace/cargo"]
 created = 2026-09-28
-updated = 2026-10-27
+updated = 2026-12-10
 last_verified = 2026-10-27
 last_verified_rev = "15335e2f9"
 source = "tmp/cybernetic-harness/assessment-2026-09-28/publication-readiness.md"
@@ -18,7 +18,7 @@ anchors = ["Cargo.toml:106", "Cargo.toml:107", "crates/roko-cli/src/deployment.r
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! git grep -q 'github.com/nunchi/roko' -- . ':(exclude)work/' ':(exclude)docs/v1/' && grep -q '^repository = \"https://github.com/wpank/roko\"' Cargo.toml"
+command = "! git grep -q 'github.com/nunchi/roko' -- . ':(exclude)work/' ':(exclude)docs/archive/' && grep -q '^repository = \"https://github.com/wpank/roko\"' Cargo.toml"
 +++
 
 ## Problem
@@ -150,3 +150,7 @@ measured it as it is. Other owner-like strings are a separate item; see Notes.
 Re-checked 2026-09-29: unchanged. Beyond Cargo.toml, 34 more tracked files contain github.com/nunchi/roko: code (roko-agent openrouter_meta.rs and safety/path.rs, roko-cli daemon/systemd.rs, deployment.rs, share.rs and worker/cloud.rs, roko-serve events.rs), Dockerfile and docker/*.Dockerfile labels, docs/v1 and docs/v3 (including .vitepress/config.ts and CrateLink.vue), examples/ and plans/demo-full-stack. Decide whether this item covers them or only the workspace metadata.
 
 Checked 2026-10-27: Re-verified 2026-10-26: two files not in the item's original 'Where' list also still match and would block the verify command even after the listed files are fixed: crates/roko-fs/src/observability.rs and benchmarks/viabilitybench/reports/refiner-cost/refine.jsonl (likely a generated artifact; confirm before editing a report file). Add both to Plan step 2's file list or its exclude set.
+
+2026-12-10 (gap-2339aa): docs/v1 moved to docs/archive/v1 when docs/v3 became the canonical docs tree, so the
+verify's exclusion follows it as `':(exclude)docs/archive/'` (docs/archive/v2-depth has no match). The archived
+trees are not maintained, like docs/v1 before; where the text above says `docs/v1/`, read `docs/archive/v1/`.

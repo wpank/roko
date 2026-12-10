@@ -1,5 +1,7 @@
 # 10 -- Groups and Coordination
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [17-GROUPS.md](../v3/17-GROUPS.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Persistent agent collectives as Space specialization. Owns Bus partition + Store partition. 4 coordination modes (stigmergic, pipeline, broadcast, leader-follower). Membership protocol. Cross-user invitation. Shared knowledge and pheromone fields.
 > **Implementation status (2026-08-16): E28 IMPLEMENTED.** Core contracts, restart-durable group state, membership/invitations, scoped knowledge, pheromone fields, typed Bus publication, `[[groups]]` reconciliation, authenticated HTTP routes, and membership-gated prompt context are live. Cluster execution, remote relay auto-subscription/notification, on-chain registration, and dashboard surfaces remain follow-up work described below.
 

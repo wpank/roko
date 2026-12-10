@@ -1,5 +1,7 @@
 # 27 — Orchestrator
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [04-EXECUTION.md](../v3/04-EXECUTION.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Graph-based plan execution engine. Originally designed as "runner v2" (~2,400 LOC replacing 21K), now converged into the unified Graph engine. 12 mori parity gaps with full specifications. Every runner component is a Cell processing Signals through Bus and Store.
 
 **Status**: CONVERGED; Graph is the sole production engine; Runner-v2 deleted on 2026-09-06 (`6b5da8616`); WorkflowEngine deleted (#276)

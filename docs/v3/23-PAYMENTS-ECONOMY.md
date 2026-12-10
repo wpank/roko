@@ -44,7 +44,7 @@
 
 > **Crate:** `roko-learn` -- **Modules:** `costs_db.rs`, `costs_log.rs`
 > **Persistence:** `.roko/learn/costs.jsonl` (append-only JSONL)
-> **Cross-references:** [depth/23-payments/01-cost-tracking.md](depth/23-payments/01-cost-tracking.md)
+> **Cross-references:** [depth/23-payments/cost-tracking.md](depth/23-payments/cost-tracking.md)
 
 Cost tracking is the foundation of the payment system. Every LLM API call produces
 exactly one `CostRecord` that is appended to an in-memory database and a durable
@@ -118,7 +118,7 @@ The log supports:
 
 > **Crate:** `roko-core` -- **Module:** `config/budget.rs`
 > **Config section:** `[budget]` in `roko.toml`
-> **Cross-references:** [depth/23-payments/02-budget-enforcement.md](depth/23-payments/02-budget-enforcement.md)
+> **Cross-references:** [depth/23-payments/budget-enforcement.md](depth/23-payments/budget-enforcement.md)
 
 Budget enforcement prevents runaway spend. Six independent ceilings operate at
 different granularities. A ceiling of `0.0` means **unlimited** -- the runner
@@ -237,7 +237,7 @@ plan's alerts again against the new ceiling. A raise never lowers a ceiling.
 ## 3. Pricing Tiers
 
 > **Crate:** `roko-core` -- **Module:** `feed.rs`, **Crate:** `roko-chain` -- **Module:** `reputation_registry.rs`
-> **Cross-references:** [depth/23-payments/03-pricing-tiers.md](depth/23-payments/03-pricing-tiers.md)
+> **Cross-references:** [depth/37-shared-economy/12-pricing-tiers.md](depth/37-shared-economy/12-pricing-tiers.md)
 
 Roko defines five pricing tiers derived from agent reputation. Tiers determine
 the price multiplier applied to a feed's configured base price. The tier
@@ -342,8 +342,6 @@ with burst handling and hard caps.
 ---
 
 ## 4. MPP: Machine Payment Protocol
-
-> **Cross-references:** [depth/23-payments/04-mpp-billing.md](depth/23-payments/04-mpp-billing.md)
 
 MPP provides session-based billing for sustained agent operations. The v1
 specification described MPP in terms of ERC-3009 signed USDC authorizations
@@ -459,7 +457,7 @@ progressively less. The system rewards iteration.
 ## 5. Inference Gateway Cost Accounting
 
 > **Crate:** `roko-gateway` -- **Module:** `gateway.rs`
-> **Cross-references:** [depth/23-payments/05-gateway-costs.md](depth/23-payments/05-gateway-costs.md)
+> **Cross-references:** [depth/20-gateway/03-cost-accounting.md](depth/20-gateway/03-cost-accounting.md)
 
 The inference gateway is the choke point where all LLM calls pass through. It
 performs cost accounting at nine stages, and every successful provider call
@@ -521,7 +519,6 @@ For builds using marketplace agents:
 ## 6. Dashboard Cost Events and Budget Alerts
 
 > **Crate:** `roko-runtime` -- **Modules:** `heartbeat.rs`, `builtin_lenses_health.rs`, `projection.rs`
-> **Cross-references:** [depth/23-payments/06-dashboard-events.md](depth/23-payments/06-dashboard-events.md)
 
 The runtime integrates cost signals into three dashboard subsystems: heartbeat
 alerts, telemetry lenses, and state projections.
@@ -564,7 +561,7 @@ StateHub push-based architecture.
 
 ## 7. Per-Agent Lifetime Cost Tracking
 
-> **Cross-references:** [depth/23-payments/07-agent-lifetime-costs.md](depth/23-payments/07-agent-lifetime-costs.md)
+> **Cross-references:** [depth/36-lifecycle/funding-and-budgets.md](depth/36-lifecycle/funding-and-budgets.md#lifetime-tracking)
 
 Each agent accumulates lifetime cost across all plan runs and sessions. The
 `max_agent_lifetime_usd` budget ceiling (Section 2.1) enforces a hard cap.
@@ -582,7 +579,7 @@ plans, each individually within budget but collectively excessive.
 
 ## 8. Reputation System
 
-> **Cross-references:** [depth/23-payments/08-reputation-system.md](depth/23-payments/08-reputation-system.md)
+> **Cross-references:** [depth/37-shared-economy/01-reputation-ema.md](depth/37-shared-economy/01-reputation-ema.md)
 
 Reputation is the foundation of the economic model. It determines pricing tiers,
 auction scoring, marketplace access, and trust multipliers.
@@ -729,7 +726,7 @@ effective_weight = base_stake * rep_multiplier(EMA) * trust_tier_mult * discipli
 
 ## 9. Vickrey Reputation-Adjusted Auction
 
-> **Cross-references:** [depth/23-payments/09-vickrey-auction.md](depth/23-payments/09-vickrey-auction.md)
+> **Cross-references:** [depth/37-shared-economy/15-vickrey-auction.md](depth/37-shared-economy/15-vickrey-auction.md)
 
 The job market uses a Vickrey (second-price) auction modified by reputation
 (Vickrey 1961). This creates a truthful mechanism where high-reputation agents
@@ -835,8 +832,6 @@ mechanism rewards truthful bidding.
 
 ## 10. Three Hiring Models
 
-> **Cross-references:** [depth/23-payments/10-hiring-models.md](depth/23-payments/10-hiring-models.md)
-
 The job market supports three hiring models for different trust levels and job
 sizes.
 
@@ -920,8 +915,6 @@ Direct Hire:       ~10% / ~20%
 
 ## 11. Take-Rate Accounting
 
-> **Cross-references:** [depth/23-payments/11-take-rate.md](depth/23-payments/11-take-rate.md)
-
 The platform extracts fees at multiple points. All fees are transparent and
 configurable.
 
@@ -961,7 +954,7 @@ Annualized:                    ~$846K/year
 
 ## 12. Fork-Chain Attribution
 
-> **Cross-references:** [depth/23-payments/12-fork-attribution.md](depth/23-payments/12-fork-attribution.md)
+> **Cross-references:** [depth/37-shared-economy/06-fork-attribution.md](depth/37-shared-economy/06-fork-attribution.md)
 
 When a knowledge artifact is forked (derived from an upstream source), the
 original creator receives an attribution share of downstream revenue. This
@@ -998,7 +991,7 @@ BLAKE3-based content addressing ensures provenance cannot be forged.
 
 ## 13. Demurrage Economics
 
-> **Cross-references:** [depth/23-payments/13-demurrage.md](depth/23-payments/13-demurrage.md)
+> **Cross-references:** [depth/36-lifecycle/knowledge-demurrage.md](depth/36-lifecycle/knowledge-demurrage.md)
 
 Demurrage -- a holding cost that decays balances over time -- is a core economic
 mechanism in Roko, applied to knowledge entries rather than currency. The
@@ -1042,7 +1035,7 @@ Commons* -- graduated incentive structures for shared resource management.
 
 ## 14. Agent Economy Model
 
-> **Cross-references:** [depth/23-payments/14-agent-economy.md](depth/23-payments/14-agent-economy.md)
+> **Cross-references:** [depth/23-payments/agent-economy.md](depth/23-payments/agent-economy.md)
 
 Agents are economic actors with revenue streams, cost structures, and
 sustainability thresholds.
@@ -1117,7 +1110,7 @@ Net:                                       +$2.40/day
 
 ## 15. VCG Mechanism Design for Agent Composition
 
-> **Cross-references:** [depth/23-payments/15-vcg-composition.md](depth/23-payments/15-vcg-composition.md)
+> **Cross-references:** [depth/06-composition/vcg-attention-auction.md](depth/06-composition/vcg-attention-auction.md)
 
 The Vickrey-Clarke-Groves mechanism extends beyond single-item auctions to
 the prompt composition problem. When multiple context sections compete for a
@@ -1245,31 +1238,32 @@ maintaining incentive compatibility.
 
 ## Depth Files
 
-| # | File | Topic |
-|---|---|---|
-| 01 | [depth/23-payments/01-cost-tracking.md](depth/23-payments/01-cost-tracking.md) | CostRecord schema, CostsDb queries, JSONL persistence |
-| 02 | [depth/23-payments/02-budget-enforcement.md](depth/23-payments/02-budget-enforcement.md) | Six budget ceilings, tier multipliers, validation |
-| 03 | [depth/23-payments/03-pricing-tiers.md](depth/23-payments/03-pricing-tiers.md) | PricingTier enum, reputation resolution, FeedPricingConfig |
-| 04 | [depth/23-payments/04-mpp-billing.md](depth/23-payments/04-mpp-billing.md) | MPP session lifecycle, SPTs, cost transparency headers |
-| 05 | [depth/23-payments/05-gateway-costs.md](depth/23-payments/05-gateway-costs.md) | Gateway cost attribution, spread model, multi-party splits |
-| 06 | [depth/23-payments/06-dashboard-events.md](depth/23-payments/06-dashboard-events.md) | BudgetAlert, lens payloads, state projection |
-| 07 | [depth/23-payments/07-agent-lifetime-costs.md](depth/23-payments/07-agent-lifetime-costs.md) | Per-agent lifetime tracking, exhaustion events |
-| 08 | [depth/23-payments/08-reputation-system.md](depth/23-payments/08-reputation-system.md) | 7-domain EMA, Bayesian Beta, decay, discipline |
-| 09 | [depth/23-payments/09-vickrey-auction.md](depth/23-payments/09-vickrey-auction.md) | Score formula, payment formula, truthfulness proof |
-| 10 | [depth/23-payments/10-hiring-models.md](depth/23-payments/10-hiring-models.md) | Random selection, blind auction, direct hire |
-| 11 | [depth/23-payments/11-take-rate.md](depth/23-payments/11-take-rate.md) | Fee structure, revenue splits, equilibrium analysis |
-| 12 | [depth/23-payments/12-fork-attribution.md](depth/23-payments/12-fork-attribution.md) | Upstream revenue sharing, provenance DAG traversal |
-| 13 | [depth/23-payments/13-demurrage.md](depth/23-payments/13-demurrage.md) | Knowledge balance decay, Gesell economics |
-| 14 | [depth/23-payments/14-agent-economy.md](depth/23-payments/14-agent-economy.md) | Revenue streams, cost structure, self-sustainability |
-| 15 | [depth/23-payments/15-vcg-composition.md](depth/23-payments/15-vcg-composition.md) | VCG for context allocation, Duetting et al. application |
-| 16 | [depth/23-payments/16-collusion-detection.md](depth/23-payments/16-collusion-detection.md) | Graph-based collusion detection, reciprocity/density signals |
+| File | Topic |
+|---|---|
+| [depth/23-payments/cost-tracking.md](depth/23-payments/cost-tracking.md) | CostRecord schema, CostsDb queries, JSONL persistence |
+| [depth/23-payments/budget-enforcement.md](depth/23-payments/budget-enforcement.md) | Six budget ceilings, tier multipliers, validation |
+| [depth/23-payments/agent-economy.md](depth/23-payments/agent-economy.md) | Revenue streams, cost structure, self-sustainability |
+
+Related depth pages in other chapters:
+
+| File | Topic |
+|---|---|
+| [depth/20-gateway/03-cost-accounting.md](depth/20-gateway/03-cost-accounting.md) | Gateway cost attribution (section 5) |
+| [depth/36-lifecycle/funding-and-budgets.md](depth/36-lifecycle/funding-and-budgets.md) | Per-agent budgets and lifetime cost tracking (section 7) |
+| [depth/37-shared-economy/12-pricing-tiers.md](depth/37-shared-economy/12-pricing-tiers.md) | Reputation-driven pricing tiers (section 3) |
+| [depth/37-shared-economy/01-reputation-ema.md](depth/37-shared-economy/01-reputation-ema.md) | 7-domain EMA reputation (section 8) |
+| [depth/37-shared-economy/15-vickrey-auction.md](depth/37-shared-economy/15-vickrey-auction.md) | Vickrey reputation-adjusted auction (section 9) |
+| [depth/37-shared-economy/06-fork-attribution.md](depth/37-shared-economy/06-fork-attribution.md) | Fork-chain attribution (section 12) |
+| [depth/36-lifecycle/knowledge-demurrage.md](depth/36-lifecycle/knowledge-demurrage.md) | Knowledge demurrage (section 13) |
+| [depth/06-composition/vcg-attention-auction.md](depth/06-composition/vcg-attention-auction.md) | VCG allocation for context composition (section 15) |
+| [depth/37-shared-economy/09-collusion-detection.md](depth/37-shared-economy/09-collusion-detection.md) | Graph-based collusion detection |
 
 ---
 
-*Consolidated from: docs/v2/18-PAYMENTS.md, docs/v1/14-identity-economy/04-reputation-7-domain-ema.md,
-docs/v1/14-identity-economy/06-commerce-bazaar.md, docs/v1/14-identity-economy/07-mpp-machine-payment-protocol.md,
-docs/v1/14-identity-economy/09-agent-economy.md, docs/v1/14-identity-economy/11-vickrey-reputation-auction.md,
-docs/v1/14-identity-economy/12-three-hiring-models.md. Blockchain settlement (x402 ERC-3009, on-chain
+*Consolidated from: docs/v2/18-PAYMENTS.md, docs/archive/v1/14-identity-economy/04-reputation-7-domain-ema.md,
+docs/archive/v1/14-identity-economy/06-commerce-bazaar.md, docs/archive/v1/14-identity-economy/07-mpp-machine-payment-protocol.md,
+docs/archive/v1/14-identity-economy/09-agent-economy.md, docs/archive/v1/14-identity-economy/11-vickrey-reputation-auction.md,
+docs/archive/v1/14-identity-economy/12-three-hiring-models.md. Blockchain settlement (x402 ERC-3009, on-chain
 escrow, KORAI token) deprecated; reframed as server-backed USD cost accounting. All naming renames
 applied: golem to agent, clade to collective, Grimoire to Neuro, mori to Roko. Death/mortality
 framing removed per 02-reframe-rules.md.*

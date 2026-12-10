@@ -32,7 +32,7 @@
 
 ## 1. The Composer Trait
 
-The Composer is one of the 12 kernel traits. It defines the contract for assembling
+The Composer is one of the 8 kernel traits. It defines the contract for assembling
 scored, budgeted context into a single coherent prompt Signal:
 
 ```rust

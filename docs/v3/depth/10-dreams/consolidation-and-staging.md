@@ -1,7 +1,7 @@
 # Consolidation and the Staging Buffer
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/consolidation-and-staging.md`
-> Canonical source: v1 `docs/v1/10-dreams/04-consolidation-and-staging.md`
+> Canonical source: v1 `docs/archive/v1/10-dreams/04-consolidation-and-staging.md`
 > Implementation: `crates/roko-dreams/src/staging.rs`, `crates/roko-dreams/src/cycle.rs`
 > Status: **Wired** -- `StagingBuffer`, `ConfidenceStage`, tier progression,
 > promotion to NeuroStore, GC, and staging statistics in `DreamCycleReport` are live

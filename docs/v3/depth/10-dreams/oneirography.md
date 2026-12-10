@@ -1,7 +1,7 @@
 # Dream Art and Creative Expression (Oneirography)
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/oneirography.md`
-> Canonical source: v1 `docs/v1/10-dreams/14-oneirography.md`
+> Canonical source: v1 `docs/archive/v1/10-dreams/14-oneirography.md`
 > Implementation: `crates/roko-dreams/` (planned `oneirography` module; not yet live)
 > Status: **Specified** -- design-stable; the dream image pipeline, self-appraisal
 > system, and affect-reactive auction parameters are fully designed; runtime

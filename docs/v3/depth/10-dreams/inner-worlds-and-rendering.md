@@ -1,7 +1,7 @@
 # Inner Worlds and Dream Rendering
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/inner-worlds-and-rendering.md`
-> Canonical source: v1 `docs/v1/10-dreams/11-inner-worlds-and-rendering.md`
+> Canonical source: v1 `docs/archive/v1/10-dreams/11-inner-worlds-and-rendering.md`
 > Implementation: `crates/roko-cli/src/tui/` (TUI scaffold), `crates/roko-dreams/src/cycle.rs`
 > Status: **Specified** -- the ratatui TUI is wired (F1-F10 tabs), but dedicated
 > dream-phase rendering is not yet implemented; specifications here describe the

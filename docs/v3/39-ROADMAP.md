@@ -139,8 +139,8 @@ item IDs.
 Done. Runner-v2's event loop was deleted on 2026-09-06 (`6b5da8616`), a day after Graph
 became the sole engine (#260/#276, 2026-09-05). The subsystems worth keeping (gate dispatch,
 persistence, output sinks, preflight, merge, resume, plan loading) stayed as the runner
-support modules in `crates/roko-cli/src/runner/`. `--engine legacy` and `--engine runner-v2`
-still parse and exit with an error.
+support modules in `crates/roko-cli/src/runner/`. The `--engine` flag was removed on 2026-12-09
+(`fa909619c`).
 
 ---
 

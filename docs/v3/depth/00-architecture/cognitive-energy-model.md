@@ -1,7 +1,7 @@
 # Cognitive Energy Model
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/cognitive-energy-model.md`
-> Canonical source: v1 `docs/v1/00-architecture/29-cognitive-energy-model.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/29-cognitive-energy-model.md`
 > Status: **Wired** -- `roko-daimon::CognitiveEnergy` provides activity-based depletion
 > with affect coupling, fatigue tracking, behavioral phase constraints, and recovery modes
 > (Gamma/Theta/Delta) wired into dispatch-time modulation via `GraphFeedbackContext`.

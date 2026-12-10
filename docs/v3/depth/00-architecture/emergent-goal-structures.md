@@ -1,7 +1,7 @@
 # Emergent Goal Structures
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/emergent-goal-structures.md`
-> Canonical source: v1 `docs/v1/00-architecture/28-emergent-goal-structures.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/28-emergent-goal-structures.md`
 > Status: **Complete (E23 10/10)** -- GoalTree, GoalSeed, SlotManager, lifecycle type-state,
 > behavioral vitality, CorticalState energy fields, energy accounting, adaptive timescales,
 > energy/affect coupling, EFE routing, revisioned mode owners, and phase-aware runner dispatch

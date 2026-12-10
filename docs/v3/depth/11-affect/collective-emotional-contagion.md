@@ -1,6 +1,6 @@
 # Collective Emotional Contagion
 
-> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/v1/09-daimon/12-collective-emotional-contagion.md`
+> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/archive/v1/09-daimon/12-collective-emotional-contagion.md`
 
 ---
 

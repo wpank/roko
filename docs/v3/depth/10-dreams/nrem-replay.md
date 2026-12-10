@@ -1,7 +1,7 @@
 # NREM Replay: Utility-Weighted Episode Consolidation
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/nrem-replay.md`
-> Canonical source: v1 `docs/v1/10-dreams/02-nrem-replay.md` (1,380 lines)
+> Canonical source: v1 `docs/archive/v1/10-dreams/02-nrem-replay.md` (1,380 lines)
 > Implementation: `crates/roko-dreams/src/replay.rs`, `crates/roko-dreams/src/cycle.rs`
 > Status: **Wired** -- `ReplayUtility`, `DreamReplayMode`, `MattarDawConfig`,
 > affect-weighted selection, four replay modes, HDC cluster-compression are live

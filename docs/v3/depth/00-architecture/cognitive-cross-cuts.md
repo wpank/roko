@@ -1,6 +1,6 @@
 # 00-ARCH -- Cognitive Cross-Cuts: Neuro, Daimon, Dreams
 
-> **Parent**: [00-ARCHITECTURE](../../00-ARCHITECTURE.md)
+> **Parent**: [00-INDEX](../../00-INDEX.md)
 >
 > Three cognitive cross-cuts -- Neuro (knowledge), Daimon (motivation), and Dreams
 > (offline learning) -- are injected into operators and speeds rather than treated as

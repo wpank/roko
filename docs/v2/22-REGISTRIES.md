@@ -1,5 +1,7 @@
 # 22 -- On-Chain Registries
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [37-SHARED-ECONOMY.md](../v3/37-SHARED-ECONOMY.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Target architecture for persistent on-chain identity and reputation: ERC-8004 agent identities, per-domain reputation scores, challengeable knowledge, chain witnesses, gossip networking, a job market, and an event indexer. The Rust state-machine subset is implemented as described below; Korai/Mirage registry deployment and production wiring are not owned by a current Roko runtime path.
 
 **Depends on**: [01-SIGNAL](01-SIGNAL.md) (Signal, content addressing, HDC fingerprints, demurrage), [02-CELL](02-CELL.md) (Verify protocol, Store protocol), [03-GRAPH](03-GRAPH.md) (Graph composition), [15-TELEMETRY](15-TELEMETRY.md) (CaMeL provenance), [16-SECURITY](16-SECURITY.md) (identity, delegation caveats), [21-MARKETPLACE](21-MARKETPLACE.md) (fork chain attribution)

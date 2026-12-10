@@ -184,7 +184,7 @@ without cells needing their own:
 ```rust
 pub struct CellContext {
     pub bus:              Arc<dyn BusErased>,
-    pub store:            Arc<dyn Substrate>,
+    pub store:            Arc<dyn Store>,
     pub cancel:           CancellationToken,
     pub trace_id:         Option<String>,
     pub run_id:           Option<String>,
@@ -198,7 +198,7 @@ pub struct CellContext {
 | Field | Purpose |
 |---|---|
 | `bus` | Pub/sub transport for ephemeral Pulses (type-erased `BusErased`) |
-| `store` | Durable storage for Signals (`Substrate` trait) |
+| `store` | Durable storage for Signals (`Store` trait) |
 | `cancel` | `tokio_util::CancellationToken` for cooperative shutdown |
 | `trace_id` | Distributed tracing context identifier |
 | `run_id` | Graph/Flow run identifier for grouping |

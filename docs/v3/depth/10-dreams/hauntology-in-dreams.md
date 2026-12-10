@@ -1,7 +1,7 @@
 # Hauntology in Dreams: Spectral Knowledge Recombination
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/hauntology-in-dreams.md`
-> Canonical source: v1 `docs/v1/10-dreams/10-hauntology-in-dreams.md`
+> Canonical source: v1 `docs/archive/v1/10-dreams/10-hauntology-in-dreams.md`
 > Implementation: Cross-cutting -- `roko-neuro` (provenance), `roko-daimon` (affect),
 > `roko-dreams` (consolidation), `roko-primitives` (HDC)
 > Status: **Architectural** -- provenance tracking, confidence decay on import (0.85x),

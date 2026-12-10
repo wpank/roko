@@ -1,7 +1,7 @@
 # Audit Chain
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/audit-chain.md`
-> Canonical source: v1 `docs/v1/11-safety/02-audit-chain.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/02-audit-chain.md`
 > Status: **Wired**. Signal content-addressing (BLAKE3), lineage tracking,
 > ToolDispatcher `emit_audit()`, episode logging, and gate verdict persistence are live.
 > Dedicated Custody type and replay engine remain target-state.

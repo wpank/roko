@@ -48,7 +48,7 @@ crates/
     src/
       lib.rs          <- "start reading here"
       engram.rs       <- "the Signal type"
-      traits.rs       <- "the 12 kernel traits"
+      traits.rs       <- "the 8 kernel traits"
     Cargo.toml        <- "these are the dependencies"
   roko-agent/         <- "agent dispatch lives here"
   roko-gate/          <- "verification lives here"
@@ -171,7 +171,7 @@ about what their branch will provide when merged:
 ```toml
 [contracts]
 provides = ["trait ScorerV2", "fn score_with_context"]
-requires = ["trait Substrate", "struct Signal"]
+requires = ["trait Store", "struct Signal"]
 ```
 
 These function as explicit pheromone deposits: they signal what affordances

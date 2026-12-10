@@ -5,8 +5,7 @@
 > Bounded parallel execution (a ready queue: each node starts once its own dependencies
 > settle), conditional routing, TOML-defined topology, fingerprinted resume, cost
 > enforcement, and durable checkpoints are shipping. The Runner-v2 event loop was deleted
-> on 2026-09-06 (`6b5da8616`); `--engine legacy` and `--engine runner-v2` now exit with an
-> error.
+> on 2026-09-06 (`6b5da8616`), and the `--engine` flag on 2026-12-09 (`fa909619c`).
 
 > The sole execution engine for Roko. Every plan, cognitive loop, and immune
 > pipeline is a directed acyclic graph of Cells wired by typed, conditional
@@ -29,8 +28,7 @@ Three converging facts define the current architecture:
 
 1. **Graph is the sole engine.** PR #260 made `PlanEngine::Graph` the default.
    PR #276 deleted `WorkflowEngine` entirely. Runner-v2's event loop was
-   deleted on 2026-09-06 (`6b5da8616`); `--engine legacy` and
-   `--engine runner-v2` still parse and exit with an error.
+   deleted on 2026-09-06 (`6b5da8616`), and the `--engine` flag on 2026-12-09 (`fa909619c`).
 
 2. **Everything is a Graph of Cells.** Plan execution, the cognitive loop,
    immune screening, authored graph definitions, and single-prompt templates

@@ -206,7 +206,7 @@ composer.bid("oracle_predictions", bid, prediction_context);
 
 ```rust
 pub struct PredictionStore {
-    substrate: Arc<dyn Substrate>,
+    substrate: Arc<dyn Store>,
     pending: DashMap<ContentHash, Prediction>,
     resolved: DashMap<ContentHash, PredictionOutcome>,
 }

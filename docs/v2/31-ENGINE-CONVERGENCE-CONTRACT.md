@@ -1,5 +1,7 @@
 # 31 -- Engine Convergence Contract
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [engine-convergence.md](../v3/depth/04-execution/engine-convergence.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > **Version**: 2.0
 > **Date**: 2026-09-05
 > **Scope**: Executable contract defining the post-convergence engine architecture. Graph is the sole engine; WorkflowEngine is retired (#276); Runner-v2 was deleted on 2026-09-06 (`6b5da8616`). This document is the single unambiguous ownership and boundary reference for the converged engine.

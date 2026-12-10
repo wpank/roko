@@ -1,5 +1,7 @@
 # 30 — Run Evidence Bundles
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md), which has no page on this topic yet. How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > **Status**: IMPLEMENTED; STRICT LOOPBACK SMOKE VERIFIED; GRAPH-ENGINE BUNDLES VERIFIED (2026-09-29)
 >
 > **Scope**: Private, bounded evidence for FAST/self-hosting runs and arbitrary local commands.

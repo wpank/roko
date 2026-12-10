@@ -1,7 +1,7 @@
 # Knowledge Transfer via Mesh
 
 > **v3 depth file** -- `/docs/v3/depth/36-lifecycle/knowledge-transfer-via-mesh.md`
-> Canonical source: v1 `docs/v1/17-lifecycle/09-knowledge-transfer-via-mesh.md`
+> Canonical source: v1 `docs/archive/v1/17-lifecycle/09-knowledge-transfer-via-mesh.md`
 > Status: **Current** (mesh knowledge sync live via `roko knowledge sync`;
 > E28 agent groups 8/8; E29 connectivity and relay scoped runtime complete)
 

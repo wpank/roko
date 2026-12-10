@@ -887,8 +887,7 @@ impl GraphTaskDispatcher {
             );
             return None;
         };
-        let task_key = format!("{}/{}", spec.plan_id, task.id);
-        let used = self.attempt_in_run(&task_key);
+        let used = self.attempt_in_run(&TaskRunKey::of(spec, task));
         let retries_left = spec.max_retries.saturating_sub(used);
         let identity = attempt.identity();
         // What the prompt will carry from L-know and L-play (gap-dd89ff): the readers' picks
@@ -1069,7 +1068,7 @@ impl GraphTaskDispatcher {
         if let Some(step) = runtime.escalation_step(&verdict.identity.attempt_key, chain, rung) {
             return Some(step);
         }
-        let used = self.attempt_in_run(&format!("{}/{}", spec.plan_id, task.id));
+        let used = self.attempt_in_run(&TaskRunKey::of(spec, task));
         let retries_left = spec.max_retries.saturating_sub(used);
         let error_class = verdict
             .failure_class
@@ -1134,7 +1133,7 @@ impl GraphTaskDispatcher {
             runtime.risks.lock().insert(pass.chain, pass.risk_fg);
             return None;
         }
-        let used = self.attempt_in_run(&format!("{}/{}", spec.plan_id, task.id));
+        let used = self.attempt_in_run(&TaskRunKey::of(spec, task));
         let retries_left = spec.max_retries.saturating_sub(used);
         let applied = runtime.acts_after_pass(&pass.chain)
             && runtime.can_climb(&pass.chain, pass.current, retries_left);

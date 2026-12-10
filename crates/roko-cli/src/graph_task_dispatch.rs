@@ -73,6 +73,7 @@ mod operator_directives;
 mod operator_pause;
 mod operator_stop;
 mod pack_rungs;
+mod plan_run;
 mod prompt_experiment;
 mod prompt_log;
 mod reasoning_cut;
@@ -89,6 +90,7 @@ mod sibling_settle;
 mod step_ratchet;
 mod supervision;
 mod task_checks;
+mod task_run;
 mod test_runners;
 mod try_allowance;
 mod tui_forward;
@@ -123,17 +125,19 @@ use budget::{
 use helper_calls::{HelperAgent, HelperCalls};
 use inert_settings::warn_inert_graph_settings_once;
 use live_tool_calls::LiveToolCalls;
+use plan_run::PlanRuns;
 use routing_context::{
     CheapFactoryAgent, at_least, build_routing_context, effective_agent_contract, outbound_policy,
     select_cheap_model_key, upstream_outputs,
 };
 use supervision::SupervisedAttempt;
+use task_run::{ResumeNotes, TaskRunKey, TaskRuns};
 use try_allowance::{TryAllowance, TryBound};
 use tui_forward::forward_live_event_to_tui;
 use turn_policy::{
     TurnCapRetry, base_attempt_timeout_ms_with, is_express_task, provider_failure_outcome,
     provider_failure_reason, raised_attempt_timeout_ms, raised_turn_cap, task_turn_limit_with,
-    timeout_resume_note, turn_cap_resume_note, verify_failure_reason,
+    verify_failure_reason,
 };
 use watchdog::{AttemptProgress, StallWatch, WatchedAttempt};
 
@@ -231,9 +235,10 @@ pub struct GraphTaskDispatcher {
     /// Disk-headroom admission of attempts (reg-7cf6f9); see
     /// [`Self::with_disk_admission`].
     disk_admission: Option<crate::graph_execution::disk_admission::DiskAdmission>,
-    /// Checkout generation per task (`"{plan_id}/{task_id}"`): see
-    /// [`Self::worktree_generation`].
-    worktree_generations: parking_lot::Mutex<HashMap<String, u32>>,
+    /// What each task's run knows between its tries: its checkout
+    /// generation, the notes its next try's prompt resumes from, its
+    /// hand-backs and the rest ([`task_run`]).
+    task_runs: TaskRuns,
     /// The checkouts this run's attempts have run in, so that an attempt
     /// knows when it runs in an earlier try's (gap-6a319c).
     checkouts_used: parking_lot::Mutex<HashSet<PathBuf>>,
@@ -289,57 +294,17 @@ pub struct GraphTaskDispatcher {
     /// Cancelled once the plan run began to stop ([`Self::begin_stop`]), so
     /// waits can end on it (bug-3a3968).
     stopping: tokio_util::sync::CancellationToken,
-    /// Whether each plan's tasks run the workspace's `[[gates.rungs]]`
-    /// (`[meta] workspace_rungs`), per plan id, read once from the plan's
-    /// `tasks.toml`.
-    workspace_rung_plans: parking_lot::Mutex<HashMap<String, bool>>,
-    /// `(plan id, notice)` pairs about a plan's work domains already logged,
-    /// such as a domain whose tasks face no workspace rungs for want of a
-    /// `[gates.packs]` entry (`pack_rungs`).
-    unpacked_domains: parking_lot::Mutex<std::collections::HashSet<(String, String)>>,
+    /// What the run knows of each of its plans: whether its tasks run the
+    /// workspace rungs, the notices about it already logged, its approval
+    /// hold, its commit title, and the areas it writes while it runs
+    /// ([`plan_run`]).
+    plan_runs: PlanRuns,
     /// Looks up what a citations rung's artefacts cite, keeping the answers
     /// for the run (9122, `pack_rungs`).
     citation_resolver: Arc<dyn roko_gate::CitationResolver>,
-    /// Tasks (`"{plan_id}/{task_id}"`) whose last attempt stopped at its turn
-    /// cap; the next attempt raises the cap and resumes the partial work.
-    turn_cap_retries: parking_lot::Mutex<HashMap<String, TurnCapRetry>>,
-    /// Tasks (`"{plan_id}/{task_id}"`) whose last attempt ran out of time,
-    /// with that attempt's timeout in ms; the next attempt gets more time
-    /// and resumes the partial work.
-    timeout_retries: parking_lot::Mutex<HashMap<String, u64>>,
-    /// Tasks (`"{plan_id}/{task_id}"`) whose last try spent its rung's
-    /// allowance, with why; the next attempt resumes the partial work
-    /// (gap-3e770b).
-    allowance_stops: parking_lot::Mutex<HashMap<String, String>>,
     /// What the run has seen of its rungs' speed, and the rungs it said run
     /// slow (gap-3217a0).
     rung_speed: parking_lot::Mutex<rung_speed::RungSpeed>,
-    /// Each task's last routed step and why each unsettled try runs where it
-    /// does, which its events say (gap-aaaaae).
-    tries: parking_lot::Mutex<ladder::TryBook>,
-    /// Dispatch attempts this process started per task
-    /// (`"{plan_id}/{task_id}"`); [`Self::attempt_in_run`] counts the Graph
-    /// engine's retries from it.
-    task_attempts: parking_lot::Mutex<HashMap<String, u32>>,
-    /// Tasks (`"{plan_id}/{task_id}"`) a failed whole-plan check was just
-    /// handed back to ([`Self::hand_back`], find-5bcba7). Their next attempt
-    /// starts a new chain: the pre-verify screen judges what it changed from
-    /// the tree it started on, even in a shared working tree whose base that
-    /// attempt took itself.
-    handed_back: parking_lot::Mutex<std::collections::HashSet<String>>,
-    /// Tasks (`"{plan_id}/{task_id}"`) whose last attempt the pre-verify
-    /// screen saw had changed nothing since the task's base
-    /// ([`Self::changed_nothing`]): a hand-back's try is not retried after one
-    /// (bug-fc05a3).
-    unchanged_tries: parking_lot::Mutex<std::collections::HashSet<String>>,
-    /// The hand-backs each task's tries (`"{plan_id}/{task_id}"`) got for
-    /// blockers in other tasks' files (bug-3b3bb6): its next tries run
-    /// widened by them ([`blocked::blocked_task`]).
-    blocked: parking_lot::Mutex<HashMap<String, blocked::BlockedHandBacks>>,
-    /// Tasks (`"{plan_id}/{task_id}"`) whose last try was handed back for a
-    /// blocker in another task's file: it does not count on its rung
-    /// (bug-3b3bb6).
-    uncounted_tries: parking_lot::Mutex<std::collections::HashSet<String>>,
     /// Durable attempt identity per run: ordinals, and the run's
     /// `attempts.jsonl` writer (see [`Self::open_attempt`]).
     attempts: AttemptBook,
@@ -347,24 +312,6 @@ pub struct GraphTaskDispatcher {
     /// Attempts running now, so a verify step that fails while siblings edit
     /// the same working tree can wait for them to settle.
     in_flight: sibling_settle::InFlightTasks,
-    /// The paths of the person's checkout that changed while a task's checks
-    /// ran, by plan and task, for the end of the plan run (bug-b7d9ad).
-    checkout_writes: parking_lot::Mutex<
-        std::collections::BTreeMap<
-            String,
-            std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
-        >,
-    >,
-    /// Why the gaming screen left a task `unverified`, by plan and task,
-    /// while its last settled try stands so, for the end of the plan run
-    /// (find-2ba86d, gap-0af587).
-    gaming_flags: parking_lot::Mutex<
-        std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
-    >,
-    /// The checkout of each task's latest accepted attempt, by
-    /// `"{plan_id}/{task_id}"`, with the order it was accepted in: a task that
-    /// depends on it warms its build trees from there (gap-b6b7a1).
-    accepted_checkouts: parking_lot::Mutex<HashMap<String, (u64, PathBuf)>>,
     /// The tree each task started from, which the pre-verify screen
     /// (`red_flags`) diffs its attempts against.
     diff_bases: diff_snapshot::DiffBases,
@@ -381,19 +328,10 @@ pub struct GraphTaskDispatcher {
     /// The run's conductor, which supervises running attempts (see
     /// [`Self::with_conductor`]).
     conductor: Option<supervision::GraphConductor>,
-    /// Plans whose verified tasks wait for a person's approval before they
-    /// are accepted (gap-0d64d5, [`Self::hold_for_approval`]).
-    approval_plans: parking_lot::Mutex<std::collections::HashSet<String>>,
-    /// The subjects the accepted commits of named one-task plans take, by
-    /// plan (gap-c2efe7, [`Self::name_commits`]).
-    commit_titles: parking_lot::Mutex<std::collections::HashMap<String, String>>,
     /// How long a streaming provider call may report nothing from its start
     /// before the stall watchdog counts its silence
     /// ([`watchdog::FIRST_OUTPUT_GRACE`]; tests shorten it).
     first_output_grace: std::time::Duration,
-    /// The plans of this run that are running now, by id, with the areas
-    /// their tasks write ([`Self::plan_started`]).
-    running_plans: parking_lot::Mutex<std::collections::BTreeMap<String, Vec<String>>>,
     /// Registry that counts verify verdicts beside the tracing fields
     /// ([`Self::with_metrics`]).
     metrics: Option<Arc<roko_core::obs::metrics::MetricRegistry>>,
@@ -447,7 +385,7 @@ impl GraphTaskDispatcher {
             feedback: GraphFeedbackContext::default(),
             workspace_provider: None,
             disk_admission: None,
-            worktree_generations: parking_lot::Mutex::new(HashMap::new()),
+            task_runs: TaskRuns::default(),
             checkouts_used: parking_lot::Mutex::new(HashSet::new()),
             best_tries: best_try::BestTries::default(),
             tui_bridge: None,
@@ -462,33 +400,17 @@ impl GraphTaskDispatcher {
             task_spend: GraphTaskSpendLedger::default(),
             daily_budget: GraphDailyBudget::default(),
             stopping: tokio_util::sync::CancellationToken::new(),
-            workspace_rung_plans: parking_lot::Mutex::new(HashMap::new()),
-            unpacked_domains: parking_lot::Mutex::default(),
+            plan_runs: PlanRuns::default(),
             citation_resolver: Arc::new(roko_gate::HttpCitationResolver::new()),
-            turn_cap_retries: parking_lot::Mutex::new(HashMap::new()),
-            timeout_retries: parking_lot::Mutex::new(HashMap::new()),
-            allowance_stops: parking_lot::Mutex::new(HashMap::new()),
             rung_speed: parking_lot::Mutex::default(),
-            tries: parking_lot::Mutex::default(),
-            task_attempts: parking_lot::Mutex::new(HashMap::new()),
-            handed_back: parking_lot::Mutex::default(),
-            unchanged_tries: parking_lot::Mutex::default(),
-            blocked: parking_lot::Mutex::default(),
-            uncounted_tries: parking_lot::Mutex::default(),
             attempts: AttemptBook::default(),
             in_flight: sibling_settle::InFlightTasks::default(),
-            checkout_writes: parking_lot::Mutex::default(),
-            gaming_flags: parking_lot::Mutex::default(),
-            accepted_checkouts: parking_lot::Mutex::default(),
             diff_bases: diff_snapshot::DiffBases::default(),
             baselines: baseline_verify::Baselines::default(),
             depths: verify_depth::Depths::default(),
             gate_threshold_writes: gate_learning::GateThresholdWrites::new(flush_interval),
             conductor: None,
-            approval_plans: parking_lot::Mutex::default(),
-            commit_titles: parking_lot::Mutex::default(),
             first_output_grace: watchdog::FIRST_OUTPUT_GRACE,
-            running_plans: parking_lot::Mutex::default(),
             metrics: None,
             operator_stops: OperatorStops::default(),
             operator_directives: OperatorDirectives::default(),
@@ -516,7 +438,12 @@ impl GraphTaskDispatcher {
     /// or by the id of its Graph checkpoint run (gap-f118b3).
     #[must_use]
     pub fn inject_target(&self, session: &str) -> Option<String> {
-        let running: Vec<String> = self.running_plans.lock().keys().cloned().collect();
+        let running: Vec<String> = self
+            .plan_runs
+            .running()
+            .into_iter()
+            .map(|(plan_id, _)| plan_id)
+            .collect();
         if running.iter().any(|plan_id| plan_id.as_str() == session) {
             return Some(session.to_string());
         }
@@ -686,7 +613,8 @@ impl GraphTaskDispatcher {
     /// it is accepted onto the plan branch (gap-0d64d5, `[meta] approval =
     /// "per_task"`). See [`Self::await_review`].
     pub fn hold_for_approval(&self, plan_id: &str) {
-        self.approval_plans.lock().insert(plan_id.to_string());
+        self.plan_runs
+            .with(plan_id, |plan| plan.holds_for_approval = true);
     }
 
     /// Name the commit an accepted attempt of `plan_id`, a one-task plan
@@ -694,44 +622,42 @@ impl GraphTaskDispatcher {
     /// task's title (gap-c2efe7). A chat host's task keeps its own title, which
     /// names the host and not the request (9117), for its agent's prompt.
     pub fn name_commits(&self, plan_id: &str, title: &str) {
-        self.commit_titles
-            .lock()
-            .insert(plan_id.to_string(), title.to_string());
+        self.plan_runs
+            .with(plan_id, |plan| plan.commit_title = Some(title.to_string()));
     }
 
     /// The title the accepted commit of `task` of `plan_id` takes.
     fn commit_title(&self, plan_id: &str, task: &TaskDef) -> String {
-        self.commit_titles
-            .lock()
-            .get(plan_id)
-            .cloned()
+        self.plan_runs
+            .with(plan_id, |plan| plan.commit_title.clone())
             .unwrap_or_else(|| task.title.clone())
     }
 
     /// Whether `plan_id`'s verified tasks wait for approval.
     fn holds_for_approval(&self, plan_id: &str) -> bool {
-        self.approval_plans.lock().contains(plan_id)
+        self.plan_runs.with(plan_id, |plan| plan.holds_for_approval)
     }
 
     /// Note that `plan_id`, whose tasks write `areas`, now runs in this
     /// dispatcher's working tree. Agents of the run's other plans are told
     /// of it, so they keep their builds to their own crates (gap-c09fc7).
     pub fn plan_started(&self, plan_id: &str, areas: Vec<String>) {
-        self.running_plans.lock().insert(plan_id.to_string(), areas);
+        self.plan_runs
+            .with(plan_id, |plan| plan.running_areas = Some(areas));
     }
 
     /// Note that `plan_id` no longer runs.
     pub fn plan_finished(&self, plan_id: &str) {
-        self.running_plans.lock().remove(plan_id);
+        self.plan_runs
+            .with(plan_id, |plan| plan.running_areas = None);
     }
 
     /// The running plans other than `plan_id`, with the areas they write.
     fn concurrent_plans(&self, plan_id: &str) -> Vec<(String, Vec<String>)> {
-        self.running_plans
-            .lock()
-            .iter()
+        self.plan_runs
+            .running()
+            .into_iter()
             .filter(|(id, _)| id.as_str() != plan_id)
-            .map(|(id, areas)| (id.clone(), areas.clone()))
             .collect()
     }
 
@@ -757,12 +683,14 @@ impl GraphTaskDispatcher {
             self.task_spend.restore(&key, micro_usd);
         }
         for (task_id, retry) in self.gate_retry_context.kept_turn_caps(plan_id) {
-            let key = format!("{plan_id}/{task_id}");
-            self.turn_cap_retries.lock().insert(key, retry);
+            let key = TaskRunKey::new(plan_id, &task_id);
+            self.task_runs
+                .with(&key, |state| state.resume.turn_cap = Some(retry));
         }
         for (task_id, timeout_ms) in self.gate_retry_context.kept_timeouts(plan_id) {
-            let key = format!("{plan_id}/{task_id}");
-            self.timeout_retries.lock().insert(key, timeout_ms);
+            let key = TaskRunKey::new(plan_id, &task_id);
+            self.task_runs
+                .with(&key, |state| state.resume.timeout_ms = Some(timeout_ms));
         }
     }
 
@@ -789,20 +717,18 @@ impl GraphTaskDispatcher {
         .with_ladder_min_retries(self.ladder_min_retries())
     }
 
-    /// This process's index of the attempt of `task_key` that
+    /// This process's index of the attempt of `key`'s task that
     /// [`Self::open_attempt`] opened last: attempt `k` is the Graph engine's
     /// retry `k`.
-    fn attempt_in_run(&self, task_key: &str) -> u32 {
-        self.task_attempts
-            .lock()
-            .get(task_key)
-            .map_or(0, |started| started.saturating_sub(1))
+    fn attempt_in_run(&self, key: &TaskRunKey) -> u32 {
+        self.task_runs
+            .with(key, |state| state.attempts_started.saturating_sub(1))
     }
 
     /// Attempt number and pending gate feedback of the dispatch of `task_id`
     /// that [`Self::open_attempt`] just opened.
     fn next_retry_attempt(&self, plan_id: &str, task_id: &str) -> retry_feedback::NextAttempt {
-        let attempt_in_run = self.attempt_in_run(&format!("{plan_id}/{task_id}"));
+        let attempt_in_run = self.attempt_in_run(&TaskRunKey::new(plan_id, task_id));
         self.gate_retry_context
             .next_attempt(plan_id, task_id, attempt_in_run)
     }
@@ -996,10 +922,12 @@ impl GraphTaskDispatcher {
                 spec.title
             ))
         })?;
-        let key = format!("{}/{}", spec.plan_id, task.id);
-        let Some(handed) = self.blocked.lock().get(&key).cloned() else {
+        let handed = self
+            .task_runs
+            .with(&TaskRunKey::of(spec, &task), |state| state.blocked.clone());
+        if handed.owners.is_empty() {
             return Ok(task);
-        };
+        }
         Ok(match self.read_plan(spec) {
             Some(plan) => blocked::blocked_task(task, &plan, &handed),
             None => task,
@@ -1018,10 +946,12 @@ impl GraphTaskDispatcher {
         dispatch: &crate::dispatch_v2::AgentResultDispatch,
     ) -> blocked::BlockedTry {
         let output = dispatch.result.output.body.as_text().unwrap_or_default();
-        let key = format!("{}/{}", spec.plan_id, task.id);
+        let key = TaskRunKey::of(spec, task);
         // An earlier try's mark the ladder never read counts for nothing.
-        self.uncounted_tries.lock().remove(&key);
-        let handed = self.blocked.lock().get(&key).cloned().unwrap_or_default();
+        let handed = self.task_runs.with(&key, |state| {
+            state.uncounted_try = false;
+            state.blocked.clone()
+        });
         let plan = self.read_plan(spec);
         let blocked_try = blocked::classify(&spec.plan_id, plan.as_ref(), task, &output, &handed);
         match &blocked_try {
@@ -1039,13 +969,13 @@ impl GraphTaskDispatcher {
                     "a try is blocked by another task's file; the task's next try may change \
                      that task's files, and its checks judge it"
                 );
-                self.blocked
-                    .lock()
-                    .entry(key.clone())
-                    .or_default()
-                    .owners
-                    .push((owner.clone(), path.clone(), blocker.clone()));
-                self.uncounted_tries.lock().insert(key);
+                self.task_runs.with(&key, |state| {
+                    state
+                        .blocked
+                        .owners
+                        .push((owner.clone(), path.clone(), blocker.clone()));
+                    state.uncounted_try = true;
+                });
             }
             blocked::BlockedTry::Stop { reason, .. } => tracing::warn!(
                 plan_id = %spec.plan_id,
@@ -1068,11 +998,12 @@ impl GraphTaskDispatcher {
         blocked_try
     }
 
-    /// Whether `task_key`'s last try was handed back for a blocker in
+    /// Whether `key`'s task's last try was handed back for a blocker in
     /// another task's file, which then does not count on its rung
     /// (bug-3b3bb6). Asking clears it.
-    fn take_uncounted_try(&self, task_key: &str) -> bool {
-        self.uncounted_tries.lock().remove(task_key)
+    fn take_uncounted_try(&self, key: &TaskRunKey) -> bool {
+        self.task_runs
+            .with(key, |state| std::mem::take(&mut state.uncounted_try))
     }
 
     /// Fit `task`'s declared context to its files in `workdir`, the
@@ -1404,7 +1335,7 @@ impl TaskDispatcher for GraphTaskDispatcher {
             // predecessor left, until the plan branch refuses that work (see
             // `worktree_generation`). The attempt itself is named by its key
             // (`open_attempt`).
-            attempt: self.worktree_generation(&task_spend_key),
+            attempt: self.worktree_generation(&TaskRunKey::of(spec, &task)),
         };
         // A scratch_dir task works in a copy of its data outside git, in
         // place of a worktree (9135).
@@ -1508,10 +1439,14 @@ impl TaskDispatcher for GraphTaskDispatcher {
         );
         // The tier's cap, which a rung's try allowance is cut from.
         let tier_turns = max_turns;
+        // What the task's last try left this one to resume from, each note
+        // taken where this try needs it and written into its prompt at once
+        // ([`ResumeNotes`]).
+        let mut resume = ResumeNotes::default();
         // The last attempt stopped at its turn cap with partial work on disk:
         // raise the cap and tell the agent to resume, never rerun the same cap.
-        let turn_cap_resume = self.take_turn_cap_retry(&spec.plan_id, &task.id);
-        if let Some(previous) = turn_cap_resume {
+        resume.turn_cap = self.take_turn_cap_retry(&spec.plan_id, &task.id);
+        if let Some(previous) = resume.turn_cap {
             max_turns = max_turns.max(raised_turn_cap(previous.cap));
             tracing::info!(
                 plan_id = %spec.plan_id,
@@ -1548,7 +1483,6 @@ impl TaskDispatcher for GraphTaskDispatcher {
         // "Previous attempt feedback" section with the actual
         // compile/test/clippy errors so the agent can fix them. The attempt
         // number counts every earlier dispatch, as the engine's retries do.
-        let retry_key = format!("{}/{}", spec.plan_id, task.id);
         // The attempt opens before prompt assembly (S01 §4.2): if the process
         // dies from here on, the attempt keeps its key and counts as
         // abandoned, and a resume settles it with what its hold on the plan
@@ -1669,8 +1603,8 @@ impl TaskDispatcher for GraphTaskDispatcher {
         // The last attempt ran out of time with partial work on disk: give
         // this one half again as long (bounded) and tell it to resume, never
         // rerun the budget that already ran out.
-        let timeout_resume = self.take_timeout_retry(&spec.plan_id, &task.id);
-        let timeout_ms = timeout_resume.map_or(base_timeout_ms, |previous_ms| {
+        resume.timeout_ms = self.take_timeout_retry(&spec.plan_id, &task.id);
+        let timeout_ms = resume.timeout_ms.map_or(base_timeout_ms, |previous_ms| {
             let raised = raised_attempt_timeout_ms(previous_ms, base_timeout_ms);
             tracing::info!(
                 plan_id = %spec.plan_id,
@@ -1732,15 +1666,8 @@ impl TaskDispatcher for GraphTaskDispatcher {
 
         let contract = self.task_contract(role, spec, &task);
         let mut prompt = dispatch_plan.prompt.user_prompt.clone();
-        if let Some(previous) = turn_cap_resume {
-            prompt.push_str(&turn_cap_resume_note(previous, max_turns));
-        }
-        if let Some(previous_ms) = timeout_resume {
-            prompt.push_str(&timeout_resume_note(previous_ms, timeout_ms));
-        }
-        if let Some(note) = self.take_allowance_stop_note(&spec.plan_id, &task.id) {
-            prompt.push_str(&note);
-        }
+        resume.stop = self.take_resume_stop(&spec.plan_id, &task.id);
+        prompt.push_str(&resume.prompt_sections(max_turns, timeout_ms));
         // SC4: a hidden-suite canary in the composed prompt is a leak (7130).
         if let Some(audit) = self.attempts.audit() {
             audit.scan_prompt(&dispatch_plan.prompt.system_prompt, &prompt);
@@ -2321,7 +2248,6 @@ impl TaskDispatcher for GraphTaskDispatcher {
                 &task,
                 &dispatch,
                 &effective_workdir,
-                &retry_key,
                 attempt_number,
                 &attempt_key,
                 attempt.harness_params(),

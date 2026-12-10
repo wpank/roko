@@ -1161,13 +1161,9 @@ impl GraphTaskDispatcher {
         task: &TaskDef,
         ctx: &CellContext,
     ) -> AttemptContext {
-        {
-            let mut attempts = self.task_attempts.lock();
-            let started = attempts
-                .entry(format!("{}/{}", spec.plan_id, task.id))
-                .or_default();
-            *started = started.saturating_add(1);
-        }
+        self.task_runs.with(&TaskRunKey::of(spec, task), |state| {
+            state.attempts_started = state.attempts_started.saturating_add(1);
+        });
         self.attempts.audit.get_or_init(|| {
             // DP4: the plan routes by the audit trust estimates (7133).
             self.load_audit_trust();

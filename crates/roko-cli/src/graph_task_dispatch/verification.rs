@@ -144,7 +144,6 @@ impl GraphTaskDispatcher {
         task: &TaskDef,
         dispatch: &crate::dispatch_v2::AgentResultDispatch,
         effective_workdir: &Path,
-        retry_key: &str,
         attempt_number: u32,
         attempt_key: &str,
         theta: Option<&HarnessParams>,
@@ -158,7 +157,6 @@ impl GraphTaskDispatcher {
                 task,
                 dispatch,
                 effective_workdir,
-                retry_key,
                 attempt_number,
                 attempt_key,
                 theta,
@@ -195,7 +193,6 @@ impl GraphTaskDispatcher {
         task: &TaskDef,
         dispatch: &crate::dispatch_v2::AgentResultDispatch,
         effective_workdir: &Path,
-        retry_key: &str,
         attempt_number: u32,
         attempt_key: &str,
         theta: Option<&HarnessParams>,
@@ -223,7 +220,6 @@ impl GraphTaskDispatcher {
                 spec,
                 task,
                 effective_workdir,
-                retry_key,
                 attempt_number,
                 attempt_key,
                 &dispatch.target.model_slug,
@@ -299,7 +295,6 @@ impl GraphTaskDispatcher {
         spec: &TaskExecutionSpec,
         task: &TaskDef,
         effective_workdir: &Path,
-        retry_key: &str,
         attempt_number: u32,
         attempt_key: &str,
         executor: &str,
@@ -308,7 +303,6 @@ impl GraphTaskDispatcher {
         step_verdicts: &mut Vec<VerifyStepVerdict>,
     ) -> Result<TaskGateVerdict> {
         let effective_workdir = effective_workdir.to_path_buf();
-        let retry_key = retry_key.to_string();
         let steps = self.verify_steps(spec, task);
         // `[gates] mode = "focused"` scopes authored Cargo tests (gap-1426e4).
         let steps = self
@@ -670,7 +664,7 @@ impl GraphTaskDispatcher {
                     let next_attempt = attempt_number.saturating_add(1);
                     let retries_left = spec
                         .max_retries
-                        .saturating_sub(self.attempt_in_run(&retry_key));
+                        .saturating_sub(self.attempt_in_run(&TaskRunKey::of(spec, task)));
                     tracing::info!(
                         plan_id = %spec.plan_id,
                         task_id = %task.id,
@@ -1395,21 +1389,22 @@ impl GraphTaskDispatcher {
     /// `[meta] workspace_rungs`, read once per plan from
     /// `<plan_dir>/tasks.toml`. An unreadable file counts as on.
     pub(super) fn plan_runs_workspace_rungs(&self, spec: &TaskExecutionSpec) -> bool {
-        let mut plans = self.workspace_rung_plans.lock();
-        if let Some(runs) = plans.get(&spec.plan_id) {
-            return *runs;
-        }
-        let runs = self
-            .read_plan_meta(spec)
-            .is_none_or(|meta| meta.runs_workspace_rungs());
-        if !runs {
-            tracing::info!(
-                plan_id = %spec.plan_id,
-                "plan sets workspace_rungs = false: its tasks run only their own verify steps"
-            );
-        }
-        plans.insert(spec.plan_id.clone(), runs);
-        runs
+        self.plan_runs.with(&spec.plan_id, |plan| {
+            if let Some(runs) = plan.workspace_rungs {
+                return runs;
+            }
+            let runs = self
+                .read_plan_meta(spec)
+                .is_none_or(|meta| meta.runs_workspace_rungs());
+            if !runs {
+                tracing::info!(
+                    plan_id = %spec.plan_id,
+                    "plan sets workspace_rungs = false: its tasks run only their own verify steps"
+                );
+            }
+            plan.workspace_rungs = Some(runs);
+            runs
+        })
     }
 
     /// The workspace rungs an attempt at `task` of `spec`'s plan faces: those
@@ -2045,7 +2040,6 @@ mod tests {
                     &spec,
                     &task,
                     workdir,
-                    "retry",
                     1,
                     attempt_key,
                     "fixture",

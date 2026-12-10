@@ -2507,8 +2507,12 @@ exit 1
         assert!(message.contains("roko safety controls"), "{message}");
         assert_eq!(invocations(&calls), 1, "no call reaches the provider");
         assert_eq!(
-            dispatcher.task_attempts.lock().get("p-failover/T08"),
-            Some(&1)
+            dispatcher
+                .task_runs
+                .with(&TaskRunKey::new("p-failover", "T08"), |state| {
+                    state.attempts_started
+                }),
+            1
         );
     }
 

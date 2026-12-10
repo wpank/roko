@@ -149,8 +149,9 @@ impl GraphTaskDispatcher {
             Err(CopyBackError::Conflict(paths)) => {
                 // The next attempt works in a fresh copy of the workspace's
                 // data, which holds the other writer's changes.
-                let key = format!("{}/{}", spec.plan_id, task.id);
-                *self.worktree_generations.lock().entry(key).or_default() += 1;
+                self.task_runs.with(&TaskRunKey::of(spec, task), |state| {
+                    state.worktree_generation += 1;
+                });
                 if let Some(feedback) = scratch_conflict_feedback(&paths) {
                     let notice = RetryNotice {
                         attempt: settled.key().attempt,
@@ -186,14 +187,6 @@ impl GraphTaskDispatcher {
         }
     }
 
-    /// Checkout generation of the task `task_key` (`"{plan_id}/{task_id}"`):
-    /// its worktree is the workspace attempt `(plan, task, generation)`.
-    /// Retries of a task share that checkout, so a retry resumes the work its
-    /// predecessor left, as after a turn cap or a timeout. When the plan
-    /// branch refuses the task's work as conflicting, or the pre-verify
-    /// screen rejects it for tampering or for scope, the task moves on to a
-    /// fresh checkout of the plan's accepted tip
-    /// ([`Self::restart_from_plan_tip`]).
     /// The checkout at `checkout` as an attempt starts in it (gap-6a319c):
     /// whether an earlier try of this run ran there, and how many build
     /// trees it holds, warm from the person's checkout (gap-6754ab) or from
@@ -214,16 +207,18 @@ impl GraphTaskDispatcher {
     /// trees from `checkout`, the checkout of its attempt just accepted onto
     /// the plan branch, which built that work (gap-b6b7a1).
     fn note_accepted_checkout(&self, plan_id: &str, task_id: &str, checkout: &Path) {
-        let mut accepted = self.accepted_checkouts.lock();
-        let order = accepted
-            .values()
-            .map(|(order, _)| order + 1)
-            .max()
-            .unwrap_or(0);
-        accepted.insert(
-            format!("{plan_id}/{task_id}"),
-            (order, checkout.to_path_buf()),
-        );
+        self.task_runs.all(|tasks| {
+            let order = tasks
+                .values()
+                .filter_map(|state| state.accepted_checkout.as_ref())
+                .map(|(order, _)| order + 1)
+                .max()
+                .unwrap_or(0);
+            tasks
+                .entry(TaskRunKey::new(plan_id, task_id))
+                .or_default()
+                .accepted_checkout = Some((order, checkout.to_path_buf()));
+        });
     }
 
     /// The checkout to warm `task`'s new checkout from: of the tasks of plan
@@ -233,21 +228,30 @@ impl GraphTaskDispatcher {
     /// builds on the others' or beside them: what it lacks still rebuilds,
     /// as from the repository checkout.
     pub(super) fn dependency_checkout(&self, plan_id: &str, task: &TaskDef) -> Option<PathBuf> {
-        let accepted = self.accepted_checkouts.lock();
-        task.depends_on
-            .iter()
-            .filter_map(|dependency| accepted.get(&format!("{plan_id}/{dependency}")))
-            .filter(|(_, checkout)| checkout.join(".git").exists())
-            .max_by_key(|(order, _)| *order)
-            .map(|(_, checkout)| checkout.clone())
+        self.task_runs.all(|tasks| {
+            task.depends_on
+                .iter()
+                .filter_map(|dependency| {
+                    tasks
+                        .get(&TaskRunKey::new(plan_id, dependency))?
+                        .accepted_checkout
+                        .as_ref()
+                })
+                .filter(|(_, checkout)| checkout.join(".git").exists())
+                .max_by_key(|(order, _)| *order)
+                .map(|(_, checkout)| checkout.clone())
+        })
     }
 
-    pub(super) fn worktree_generation(&self, task_key: &str) -> u32 {
-        self.worktree_generations
-            .lock()
-            .get(task_key)
-            .copied()
-            .unwrap_or_default()
+    /// Checkout generation of `key`'s task: its worktree is the workspace
+    /// attempt `(plan, task, generation)`. Retries of a task share that
+    /// checkout, so a retry resumes the work its predecessor left, as after a
+    /// turn cap or a timeout. When the plan branch refuses the task's work as
+    /// conflicting, or the pre-verify screen rejects it for tampering or for
+    /// scope, the task moves on to a fresh checkout of the plan's accepted
+    /// tip ([`Self::restart_from_plan_tip`]).
+    pub(super) fn worktree_generation(&self, key: &TaskRunKey) -> u32 {
+        self.task_runs.with(key, |state| state.worktree_generation)
     }
 
     /// Move the task `task_id` of plan `plan_id` on to a fresh checkout of the
@@ -259,13 +263,12 @@ impl GraphTaskDispatcher {
         if self.workspace_provider.is_none() {
             return;
         }
-        let key = format!("{plan_id}/{task_id}");
-        let generation = {
-            let mut generations = self.worktree_generations.lock();
-            let generation = generations.entry(key).or_default();
-            *generation += 1;
-            *generation
-        };
+        let generation = self
+            .task_runs
+            .with(&TaskRunKey::new(plan_id, task_id), |state| {
+                state.worktree_generation += 1;
+                state.worktree_generation
+            });
         tracing::info!(
             plan_id,
             task_id,
@@ -1946,7 +1949,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-n","model":"claude-sonnet-4-6
         let (dispatcher, task) = isolated_dispatcher(&repo, provider.clone()).await;
         let spec = make_spec(&task);
         let ctx = CellContext::new().with_run_id(RUN.to_string());
-        let task_key = format!("{}/{}", spec.plan_id, task.id);
+        let task_key = TaskRunKey::of(&spec, &task);
 
         for generation in 0..2 {
             assert_eq!(dispatcher.worktree_generation(&task_key), generation);
@@ -2233,7 +2236,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-t","model":"claude-sonnet-4-6
         task.verify = vec![verify_step("structural", "sh check.sh")];
         let spec = make_spec(&task);
         let ctx = CellContext::new().with_run_id(RUN.to_string());
-        let task_key = format!("{}/{}", spec.plan_id, task.id);
+        let task_key = TaskRunKey::of(&spec, &task);
 
         let error = dispatcher
             .dispatch(&spec, Vec::new(), &ctx)

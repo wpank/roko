@@ -18,7 +18,6 @@
 //! - [`diagnostics`] -- Shared diagnostic and preflight service.
 //! - [`dispatch`] -- Layer-3 dispatch factory, model resolver, and request types.
 //! - [`extensions`] -- Extensions bundle for MCP and plugin runtimes.
-//! - [`feedback`] -- Feedback receipt and settlement pipeline.
 //! - [`guards`] -- Guards bundle for safety, budget, and process supervision.
 //! - [`lifecycle`] -- Runner lifecycle event types for envelope publication.
 //! - [`observation`] -- Observation bundle for event publication.
@@ -26,7 +25,6 @@
 //! - [`profiles`] -- RuntimeProfile enum and profile bundle matrix.
 //! - [`prompt`] -- Layer-3 prompt assembly handles and cache.
 //! - [`authored_graph`] -- AuthoredGraph controller lifecycle and config (#267).
-//! - [`replan_controller`] -- Durable Graph gate-failure replan controller.
 //! - [`runtime_services`] -- Non-plan service construction for workflow/chat/ACP.
 
 pub mod authored_graph;
@@ -34,14 +32,12 @@ pub mod builder;
 pub mod diagnostics;
 pub mod dispatch;
 pub mod extensions;
-pub mod feedback;
 pub mod guards;
 pub mod lifecycle;
 pub mod observation;
 pub mod overrides;
 pub mod profiles;
 pub mod prompt;
-pub mod replan_controller;
 pub mod runtime_services;
 
 // ---- Builder-level re-exports ------------------------------------------------

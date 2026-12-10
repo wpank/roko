@@ -426,8 +426,12 @@ impl Cell for ActCell {
 
 // ─── VerifyCell ──────────────────────────────────────────────────────────────
 
-/// Executes the gate pipeline (compile, test, clippy, diff) against the
-/// agent's output.
+/// The point where the agent's output is to be checked.
+///
+/// A stub: it passes its input through and checks nothing, so the registry
+/// marks `verify` and its `gate-pipeline` alias as stubs and production
+/// starts refuse them rather than run a graph whose gate never ran. An
+/// authored graph runs a check with `verify.command`.
 ///
 /// Protocol: `Verify` (gate execution).
 pub struct VerifyCell {
@@ -465,6 +469,9 @@ impl Cell for VerifyCell {
     fn cell_version(&self) -> CellVersion {
         (0, 1, 0)
     }
+    fn is_stub(&self) -> bool {
+        true
+    }
     fn protocols(&self) -> Vec<ProtocolId> {
         vec![ProtocolId::Verify]
     }
@@ -493,7 +500,11 @@ impl Cell for VerifyCell {
 
 // ─── PersistCell ─────────────────────────────────────────────────────────────
 
-/// Writes verified outputs to the durable signal store.
+/// The point where verified outputs are to be written to the signal store.
+///
+/// A stub: it passes its input through and writes nothing, so the registry
+/// marks `persist` and its `store-writer` alias as stubs and production
+/// starts refuse them.
 ///
 /// Protocol: `Store` (signal persistence).
 pub struct PersistCell {
@@ -527,6 +538,9 @@ impl Cell for PersistCell {
     }
     fn cell_version(&self) -> CellVersion {
         (0, 1, 0)
+    }
+    fn is_stub(&self) -> bool {
+        true
     }
     fn protocols(&self) -> Vec<ProtocolId> {
         vec![ProtocolId::Store]

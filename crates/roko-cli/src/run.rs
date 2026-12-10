@@ -19,7 +19,7 @@ use roko_core::agent::resolve_model;
 use roko_core::config::schema::RokoConfig;
 use roko_learn::episode_logger::{Episode, EpisodeLogger};
 use roko_learn::playbook::Playbook;
-use roko_runtime::workflow_contract::{GateOutcome, WorkflowRunReport};
+use roko_runtime::run_report::{GateOutcome, WorkflowRunReport};
 use roko_serve::bench::BenchStrategy;
 use roko_serve::runtime::RunOrigin;
 use std::path::{Path, PathBuf};
@@ -1293,7 +1293,6 @@ fn learning_episode_paths(workdir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use roko_runtime::workflow_contract::WorkflowConfig;
     use tempfile::TempDir;
 
     /// A workspace whose agent is a fake Claude CLI that says `done` at once,
@@ -2343,53 +2342,6 @@ enabled = false
     // test_v2_share_produces_real_transcript removed: it referenced
     // EffectServices and WorkflowEngine which were retired by #276.
     // Share transcript coverage is provided by the graph workflow path.
-
-    #[test]
-    fn engine_flag_express_selects_express_config() {
-        let workflow = match "express" {
-            "express" => WorkflowConfig::express(),
-            "full" => WorkflowConfig::full(),
-            _ => WorkflowConfig::standard(),
-        };
-
-        assert!(!workflow.has_strategy);
-        assert!(!workflow.has_review);
-        assert_eq!(workflow.max_iterations, 1);
-    }
-
-    #[test]
-    fn engine_flag_full_selects_full_config() {
-        let workflow = match "full" {
-            "express" => WorkflowConfig::express(),
-            "full" => WorkflowConfig::full(),
-            _ => WorkflowConfig::standard(),
-        };
-
-        assert!(workflow.has_strategy);
-        assert!(workflow.has_review);
-        assert_eq!(workflow.max_iterations, 3);
-    }
-
-    #[test]
-    fn engine_flag_legacy_and_unknown_select_standard_config() {
-        for workflow_template in ["legacy", "v2", "standard", "unknown"] {
-            let workflow = match workflow_template {
-                "express" => WorkflowConfig::express(),
-                "full" => WorkflowConfig::full(),
-                _ => WorkflowConfig::standard(),
-            };
-
-            assert!(
-                !workflow.has_strategy,
-                "{workflow_template} should not enable strategy"
-            );
-            assert!(
-                workflow.has_review,
-                "{workflow_template} should enable review"
-            );
-            assert_eq!(workflow.max_iterations, 2);
-        }
-    }
 
     #[test]
     fn workflow_report_outcome_reads_terminal_event() {

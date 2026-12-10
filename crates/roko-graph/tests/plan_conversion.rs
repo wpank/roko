@@ -152,16 +152,32 @@ async fn cognitive_loop_loads_and_validates() {
     let engine = GraphEngine::new(graph.clone(), default_registry());
 
     // Its `claude-agent` node builds ActCell, which dispatches nothing yet
-    // (gap-3d5cce): validation reports it (bug-147b45), and a production
-    // start refuses the loop (bug-91a34e).
+    // (gap-3d5cce), and its `gate-pipeline` and `store-writer` nodes build
+    // VerifyCell and PersistCell, which check and write nothing: validation
+    // reports them (bug-147b45), and a production start refuses the loop
+    // (bug-91a34e).
     let issues = engine.validate();
     assert_eq!(
         issues,
-        ["node 'act' is a stub cell ('claude-agent'); production starts refuse it"]
+        [
+            "node 'act' is a stub cell ('claude-agent'), which does not do its job; \
+             production starts refuse it",
+            "node 'persist' is a stub cell ('store-writer'), which does not do its job; \
+             production starts refuse it",
+            "node 'verify' is a stub cell ('gate-pipeline'), which does not do its job; \
+             production starts refuse it",
+        ]
     );
     let ctx = roko_graph::CellContext::new();
     let refused = engine.execute(&ctx).await.expect_err("stub agent cell");
-    assert!(refused.to_string().contains("test-stub"), "{refused}");
+    assert!(
+        refused.to_string().contains(
+            "uses 3 stub cell(s), which do not do their job, so a production start \
+             refuses the graph: act ('claude-agent'), persist ('store-writer'), \
+             verify ('gate-pipeline')"
+        ),
+        "{refused}"
+    );
 
     // With stubs allowed the loop validates cleanly and runs -- the cognitive
     // cells pass input through in their current form.

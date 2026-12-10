@@ -1,18 +1,44 @@
-//! Concrete verification gates and orchestration primitives for Roko.
+//! Verification gates for Roko: the checks, the failure analysis and the
+//! deep-audit machinery a run uses to decide whether an attempt's work is
+//! done.
 //!
-//! This crate ships the verification stack described in `docs/v1/04-verification`:
-//! concrete gate implementations, the rung selector, the sequential pipeline,
-//! adaptive thresholds, runtime dispatch, and the agent feedback filter.
-//! Gates verify a signal against ground truth and produce
-//! [`Verdict`](roko_core::Verdict)s that flow back into the substrate as
-//! signals.
+//! A gate is a [`Verify`](roko_core::Verify) impl: it reads a
+//! [`GatePayload`] from its input signal, runs a real tool against
+//! `payload.working_dir` (a compiler, a test runner, a linter, a shell
+//! command) and returns a [`Verdict`](roko_core::Verdict).
 //!
-//! # Verify architecture: two-tier system
+//! # Which gates run where
 //!
-//! ## Rung-dispatched gates (7 rungs)
+//! Four callers run gates, and they use different parts of this crate. Read
+//! this map before assuming a gate runs on a plan task.
 //!
-//! The canonical 7-rung pipeline is dispatched via [`rung_dispatch`] based on
-//! plan complexity. Each rung maps to one or more concrete gates:
+//! ## 1. A Graph plan task (the default path)
+//!
+//! roko-cli's `GraphTaskDispatcher::run_verify_steps`
+//! (`graph_task_dispatch/verification.rs`) checks every attempt of every
+//! plan task, `roko run` one-task plans included. It does not run the rung
+//! ladder below. It runs:
+//!
+//! - the task's authored `[[verify]]` steps, then the workspace
+//!   `[[gates.rungs]]` commands the task's work-domain pack selects
+//!   (`graph_task_dispatch/pack_rungs.rs`), each as a [`ShellGate`]
+//!   (`bash -c <command>`) under the run's compile lock;
+//! - pack rungs of other kinds once those pass: [`schema_gate`] (`schema`),
+//!   [`evidence_judge`] with [`AgentJudgeOracle`] (`judge`),
+//!   [`check_citations`] (`citations`); a `bench` verify step's output goes
+//!   through [`BenchmarkRegressionGate::judge_output`](benchmark_gate::BenchmarkRegressionGate::judge_output),
+//!   and an advisory judge step through [`llm_judge_gate`];
+//! - analysis for the retry feedback and the verdict record:
+//!   [`classify_step_failure`] and [`compile_errors`], [`parse_test_counts`],
+//!   [`analyze_diff`], [`attempt_diff`]'s gaming screens, [`spec_quality`],
+//!   [`error_patterns`], [`process_reward`] (which ends a try whose steps
+//!   keep failing early) and [`adaptive_threshold`];
+//! - the deep-audit lottery over green attempts: [`audit`].
+//!
+//! ## 2. `ProductionGateService`: the 7-rung ladder
+//!
+//! [`ProductionGateService`] runs the canonical ladder through
+//! [`rung_dispatch::run_canonical_rung`] over [`GatePipelineBuilder`]:
 //!
 //! | Rung | Index | Gates |
 //! |------|-------|-------|
@@ -24,30 +50,33 @@
 //! | `PropertyTest` | 5 | [`PropertyTestGate`](property_test_gate::PropertyTestGate) + [`FactCheckGate`] |
 //! | `Integration` | 6 | [`LlmJudgeGate`](llm_judge_gate::LlmJudgeGate) + [`IntegrationGate`](integration_gate::IntegrationGate) |
 //!
-//! ## Standalone gates (6 gates)
+//! Only two callers reach it: `roko plan run --rich-topology` (off by
+//! default; the rich topology's `plan.gate` nodes are roko-graph's
+//! `PlanGateCell`, served by roko-cli's `RunnerProductionGateAdapter`) and
+//! `roko audit` re-runs (decision 7102). A default run never touches rungs
+//! 3 to 6 or their gates. [`rung_selector`] picks rungs by
+//! [`PlanComplexity`], and roko-cli's `runner/cargo_command.rs` reads the
+//! selected rung labels.
 //!
-//! These gates are invoked outside the rung pipeline for specific scenarios:
+//! ## 3. Other runners
 //!
-//! - [`DiffGate`] -- diff analysis (post-task review)
-//! - [`CodeExecutionGate`] -- sandboxed code execution
-//! - [`ShellGate`] -- arbitrary shell command verification
-//! - [`BenchmarkRegressionGate`](benchmark_gate::BenchmarkRegressionGate) -- performance benchmarks
-//! - [`FormatCheckGate`](format_check_gate::FormatCheckGate) -- code formatting
-//! - [`SecurityScanGate`](security_scan_gate::SecurityScanGate) -- security scanning
+//! - roko-acp runs [`CompileGate`], then [`TestGate`], then [`ClippyGate`]
+//!   itself after an editor session's turn (`roko-acp/src/runner.rs`).
+//! - roko-serve's `ServiceFactory` builds a [`GateService`] as its bundle's
+//!   `GateRunner`; nothing calls that runner yet.
+//! - roko-serve's bench route runs a [`ShellGate`].
 //!
-//! ## Ad-hoc generated checks
+//! ## 4. Kept only for tests
 //!
-//! - [`GateGenerator`] / [`GeneratedCheck`] -- dynamically generated verification checks
+//! - roko-cli's `run_gate_once` (`runner/gate_dispatch.rs`), the deleted
+//!   Runner-v2 loop's rung executor, pins behaviour [`ProductionGateService`]
+//!   does not have yet (gap-c42c8e). It uses [`VerdictPublisher`], [`DiffGate`]
+//!   and the rung-dispatch helpers.
+//! - [`graph_cell::GatePipelineCell`] wraps [`ProductionGateRunner`] as a Graph
+//!   cell; production uses roko-graph's `PlanGateCell` instead.
 //!
-//! ## Composition wrappers
-//!
-//! - [`ParallelGate`] -- run multiple gates in parallel, collect all verdicts
-//! - [`VotingGate`] -- majority-vote across inner gates
-//! - [`FallbackGate`] -- try gates in order, use first non-error verdict
-//!
-//! The crate root re-exports the stable verification API so callers can build
-//! selectors, pipelines, thresholds, dispatchers, and feedback transforms
-//! without reaching into submodules.
+//! Parked behind features: `spc` (the `spc`, `hotelling` and `pelt` modules)
+//! and `chaos`.
 
 // Gate crate: many gate structs with trait-bound literal returns, numeric thresholds,
 // and long verification functions. These lints are pervasive and structural.
@@ -89,26 +118,18 @@ mod cancel_safe_command;
 mod check_env_probe;
 pub mod citation_gate;
 pub mod clippy_gate;
-pub mod code_exec;
 pub mod compile;
 /// Structured compile error classification: parse cargo JSON, classify by category.
 pub mod compile_errors;
-/// Standalone gate combinators: ParallelGate, VotingGate, FallbackGate (GATE-04).
-pub mod composition;
 pub mod diff_gate;
-pub mod env_builder;
 pub mod error;
 pub mod error_patterns;
-pub mod eval_generator;
 pub mod evidence_judge;
 pub mod fact_check;
 pub mod feedback;
-/// Forensic causal chain reconstruction from content-addressed artifacts (GATE-07).
-pub mod forensic;
 pub mod gate_env;
 pub mod gate_pipeline;
 pub mod gate_service;
-pub mod generated;
 pub mod generated_test_gate;
 /// Graph-compatible Cell wrapper for the production gate pipeline (#250).
 pub mod graph_cell;
@@ -131,7 +152,6 @@ pub mod production_service;
 /// Production gate verdict types shared between Runner-v2 and Graph (#250).
 pub mod production_verdict;
 pub mod property_test_gate;
-pub mod ratchet;
 /// Shared gate metadata, status conversion, and alias/rung resolution.
 pub mod registry;
 pub mod review_verdict;
@@ -168,9 +188,6 @@ pub use citation_gate::{
     extract_citations,
 };
 pub use clippy_gate::ClippyGate;
-pub use code_exec::{
-    CodeExecutionBackend, CodeExecutionGate, CodeExecutionOutcome, CodeExecutionPayload,
-};
 pub use compile::CompileGate;
 pub use compile_errors::{
     CompileError, CompileErrorSummary, ErrorCategory, FailureClass, GateFailureAction,
@@ -178,36 +195,25 @@ pub use compile_errors::{
     classify_error_code, classify_gate_failure, classify_step_failure, parse_cargo_json,
     parse_plain_stderr, render_failure_classification, structured_gate_failure, verdict_timed_out,
 };
-pub use composition::{FallbackGate, ParallelGate, VotingGate};
 pub use diff_gate::{DiffAnalysis, DiffGate, DiffPayload, analyze_diff};
-pub use env_builder::{GateEnv, GateEnvBuilder, build_for_rung};
 pub use error::GateError;
 pub use error_patterns::{
     FailurePatternRecord, error_key, extract_error_digest, records_from_classification,
     records_from_parsed_review_verdict,
 };
-pub use eval_generator::{
-    EvalGenerationError, EvalGenerationRequest, EvalGenerator, EvalStrategy, EvalTemplate,
-    Evaluation,
-};
 pub use fact_check::{FactCheckGate, SearchHit, SearchOracle};
 pub use feedback::{FeedbackItem, GateFeedback, Severity, feedback_for_agent};
-pub use forensic::{
-    ArtifactMetadata, CausalChain, ForensicError, ForensicReplayBuilder, TurnRecord,
-};
 pub use gate_env::{
     check_env_error, inherit_gate_env, inherit_gate_env_from, inherit_gate_env_std,
 };
 pub use gate_pipeline::{ComposedGatePipeline, GateComposition, GatePipeline};
 pub use gate_service::GateService;
-pub use generated::{GateGenerator, GeneratedCheck};
 #[cfg(feature = "spc")]
 pub use hotelling::{HotellingDetector, JointAnomalyResult};
 pub use payload::{BuildSystem, GatePayload, TestSelector};
 pub use process_reward::{
     AggregateMethod, ProcessRewardModel, ReasoningStep, StepVerdict, TurnSnapshot,
 };
-pub use ratchet::GateRatchet;
 pub use registry::{
     GateKind, GateRegistry, GateSpec, GateStatus, TEST_PHASE_NAMES, is_deterministic_gate,
     rung_for_gate_name, rung_for_verify_phase,

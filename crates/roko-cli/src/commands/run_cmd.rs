@@ -903,7 +903,7 @@ fn print_run_preview(
 
 fn handle_workflow_result(
     cli: &Cli,
-    result: anyhow::Result<roko_runtime::workflow_contract::WorkflowRunReport>,
+    result: anyhow::Result<roko_runtime::run_report::WorkflowRunReport>,
 ) -> Result<i32> {
     match result {
         Ok(report) => {

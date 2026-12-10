@@ -5,14 +5,6 @@
 //! reuse its canonical routing, prompt, safety, MCP, and provider machinery.
 //! A registry without that injection fails closed; it never reports synthetic
 //! dry-run output as successful live work.
-//!
-//! ## Streaming dispatch (#274)
-//!
-//! [`StreamingTaskDispatcher`] extends the basic [`TaskDispatcher`] seam with
-//! `dispatch_streaming` (live text/tool/usage events via a channel) and
-//! `reconcile_attempt` (crash/retry idempotence). The host implementation
-//! lives in `roko-cli::graph_task_dispatch`; these Graph-layer types carry
-//! no CLI dependency.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -462,7 +454,7 @@ pub trait TaskDispatcher: Send + Sync {
     }
 }
 
-// ─── Streaming dispatch contract (#274) ─────────────────────────────────────
+// ─── Dispatch events and outcomes ──────────────────────────────────────────
 
 /// Event forwarded from a provider invocation during streaming dispatch.
 ///
@@ -568,118 +560,6 @@ pub enum AttemptReconciliation {
     },
 }
 
-/// Durable identity recorder for provider attempt start/terminal receipts.
-///
-/// The production implementation (#251) supplies durable recording; this
-/// packet uses a no-op fake so the host integration can be tested without
-/// a ledger dependency.
-#[async_trait::async_trait]
-pub trait ProviderAttemptRecorder: Send + Sync {
-    /// Record that an attempt with `attempt_id` is about to start.
-    async fn record_start(&self, attempt_id: &str, spec: &TaskExecutionSpec) -> Result<()>;
-
-    /// Record the terminal outcome of an attempt.
-    async fn record_terminal(&self, attempt_id: &str, outcome: &TaskDispatchOutcome) -> Result<()>;
-
-    /// Check whether a previous attempt has terminal evidence on disk.
-    async fn has_terminal_evidence(&self, attempt_id: &str) -> bool;
-
-    /// Check whether a previous attempt has started-but-not-terminal evidence.
-    async fn has_started_evidence(&self, attempt_id: &str) -> bool;
-}
-
-/// Lease path and identity that the host must validate before dispatch.
-///
-/// The host does not acquire or release the lease; it only validates that
-/// the caller has already acquired it and that the workdir is the lease
-/// path (not a shared checkout).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskLease {
-    /// Absolute path to the acquired worktree lease.
-    pub path: PathBuf,
-    /// Fingerprint of the lease (e.g. content hash at acquisition time).
-    pub fingerprint: String,
-}
-
-/// Extended dispatcher seam for streaming task execution (#274).
-///
-/// Callers that only need synchronous output should continue using
-/// [`TaskDispatcher`]. `StreamingTaskDispatcher` adds live event
-/// forwarding and crash-safe attempt reconciliation.
-#[async_trait::async_trait]
-pub trait StreamingTaskDispatcher: TaskDispatcher {
-    /// Dispatch one task with live streaming events.
-    ///
-    /// Events are sent through `event_tx` as they arrive from the provider.
-    /// The channel uses bounded capacity; text/progress may coalesce but
-    /// tool boundaries, usage, and terminal outcomes are reliable.
-    ///
-    /// `lease` must reference an already-acquired worktree. The dispatcher
-    /// validates the path and fingerprint but does not acquire or release it.
-    ///
-    /// `recorder` receives attempt start/terminal receipts. Use
-    /// [`NoopAttemptRecorder`] when durable recording is not yet available.
-    async fn dispatch_streaming(
-        &self,
-        spec: &TaskExecutionSpec,
-        input: Vec<Signal>,
-        ctx: &CellContext,
-        lease: &TaskLease,
-        event_tx: tokio::sync::mpsc::Sender<GraphTaskEvent>,
-        recorder: &dyn ProviderAttemptRecorder,
-    ) -> Result<TaskDispatchOutcome>;
-
-    /// Reconcile a previously started attempt after a crash or restart.
-    ///
-    /// Returns `ReuseCommitted` when terminal evidence exists (no provider
-    /// call needed), `AllocateNew` when the attempt provably never started,
-    /// and `FailAmbiguous` when the attempt started but cannot be reconciled
-    /// (the caller must not retry).
-    async fn reconcile_attempt(
-        &self,
-        spec: &TaskExecutionSpec,
-        previous_attempt_id: &str,
-        recorder: &dyn ProviderAttemptRecorder,
-    ) -> AttemptReconciliation;
-}
-
-/// No-op attempt recorder for the additive integration packet.
-///
-/// Production recording (#251) replaces this before #256 activation.
-#[derive(Debug, Clone, Copy)]
-pub struct NoopAttemptRecorder;
-
-#[async_trait::async_trait]
-impl ProviderAttemptRecorder for NoopAttemptRecorder {
-    async fn record_start(&self, _attempt_id: &str, _spec: &TaskExecutionSpec) -> Result<()> {
-        Ok(())
-    }
-    async fn record_terminal(
-        &self,
-        _attempt_id: &str,
-        _outcome: &TaskDispatchOutcome,
-    ) -> Result<()> {
-        Ok(())
-    }
-    async fn has_terminal_evidence(&self, _attempt_id: &str) -> bool {
-        false
-    }
-    async fn has_started_evidence(&self, _attempt_id: &str) -> bool {
-        false
-    }
-}
-
-// ─── Spec-named type aliases ─────────────────────────────────────────────────
-
-/// Spec name for [`GraphTaskEvent`] (#247).
-pub type TaskDispatchEvent = GraphTaskEvent;
-
-/// Spec name for [`TaskDispatchOutcomeKind`] (#247).
-pub type TaskDispatchStatus = TaskDispatchOutcomeKind;
-
-/// Spec name for [`AttemptReconciliation`] (#247).
-pub type AttemptReconcileDecision = AttemptReconciliation;
-
 // ─── Typed dispatch request (#247) ──────────────────────────────────────────
 
 /// Maximum byte length for a `Progress` message before truncation.
@@ -725,37 +605,6 @@ pub struct TaskDispatchRequest {
     pub tool_policy: Option<serde_json::Value>,
     /// Full task execution spec (backward compat).
     pub spec: TaskExecutionSpec,
-}
-
-// ─── Provider attempt receipt (#247) ────────────────────────────────────────
-
-/// Durable receipt for a single provider attempt.
-///
-/// Every provider call produces exactly one terminal receipt. The
-/// `attempt_id` matches the pre-recorded identity from the dispatch
-/// request. Receipts are ordered by `started_at_ms` within a task.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderAttemptReceipt {
-    /// Stable attempt identity (ULID).
-    pub attempt_id: String,
-    /// BLAKE3 fingerprint of the dispatch request (for deduplication).
-    pub request_fingerprint: String,
-    /// Provider-assigned request identifier (opaque).
-    pub provider_request_id: Option<String>,
-    /// Unix millisecond timestamp when the attempt started.
-    pub started_at_ms: u64,
-    /// Unix millisecond timestamp when the attempt completed.
-    pub completed_at_ms: u64,
-    /// Terminal status of the attempt.
-    pub status: TaskDispatchOutcomeKind,
-    /// Input tokens consumed (provider-reported).
-    pub input_tokens: u64,
-    /// Output tokens produced (provider-reported).
-    pub output_tokens: u64,
-    /// Actual cost in micro-USD (provider-reported).
-    pub cost_micro_usd: u64,
-    /// Error message, if the attempt failed.
-    pub error: Option<String>,
 }
 
 // ─── Truncation helper ──────────────────────────────────────────────────────
@@ -1618,45 +1467,6 @@ task_def_json = "{}"
         }
     }
 
-    // ── Provider attempt receipt ────────────────────────────────────────
-
-    #[test]
-    fn provider_attempt_receipt_roundtrip() {
-        let receipt = ProviderAttemptReceipt {
-            attempt_id: "01JARH5QVXP4T3K9WNFG8M2D".to_string(),
-            request_fingerprint: "blake3-abc".to_string(),
-            provider_request_id: Some("req-xyz".to_string()),
-            started_at_ms: 1_000_000,
-            completed_at_ms: 1_005_000,
-            status: TaskDispatchOutcomeKind::Succeeded,
-            input_tokens: 1500,
-            output_tokens: 800,
-            cost_micro_usd: 4200,
-            error: None,
-        };
-        let json = serde_json::to_string(&receipt).expect("serialize");
-        let deser: ProviderAttemptReceipt = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(receipt, deser);
-    }
-
-    #[test]
-    fn provider_attempt_receipt_uses_u64_cost() {
-        let receipt = ProviderAttemptReceipt {
-            attempt_id: "a".to_string(),
-            request_fingerprint: "f".to_string(),
-            provider_request_id: None,
-            started_at_ms: 0,
-            completed_at_ms: 1,
-            status: TaskDispatchOutcomeKind::Failed,
-            input_tokens: 0,
-            output_tokens: 0,
-            cost_micro_usd: 1_000_000,
-            error: Some("budget".to_string()),
-        };
-        // Verify cost is integer arithmetic.
-        assert_eq!(receipt.cost_micro_usd, 1_000_000_u64);
-    }
-
     // ── Progress variant uses completed/total ───────────────────────────
 
     #[test]
@@ -1687,20 +1497,6 @@ task_def_json = "{}"
         let json = serde_json::to_string(&event).expect("serialize");
         let deser: GraphTaskEvent = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(event, deser);
-    }
-
-    // ── Type aliases ────────────────────────────────────────────────────
-
-    #[test]
-    fn type_aliases_are_identical() {
-        // Compile-time proof that the aliases resolve correctly.
-        let _event: TaskDispatchEvent = GraphTaskEvent::Text {
-            text: "t".to_string(),
-        };
-        let _status: TaskDispatchStatus = TaskDispatchOutcomeKind::Succeeded;
-        let _decision: AttemptReconcileDecision = AttemptReconciliation::AllocateNew {
-            attempt_id: "a".to_string(),
-        };
     }
 
     // ── Truncation helper ───────────────────────────────────────────────

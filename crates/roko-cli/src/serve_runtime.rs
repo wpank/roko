@@ -1446,7 +1446,7 @@ fn refuse_unscreened_chat_run(
 /// [`roko_serve::state::RunState::of_ended_run`] gives from its task's outcome
 /// as for plan runs; its output and its cost.
 pub(crate) fn prompt_plan_result(
-    report: &roko_runtime::workflow_contract::WorkflowRunReport,
+    report: &roko_runtime::run_report::WorkflowRunReport,
     snapshot: &roko_core::DashboardSnapshot,
     cancelled: bool,
 ) -> roko_serve::runtime::PromptPlanResult {

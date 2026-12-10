@@ -2472,14 +2472,14 @@ pub struct RunConfig {
     /// Set explicitly to share sinks across runs or inject test doubles.
     pub obs_sinks: Option<roko_fs::FsObservabilitySinks>,
     /// Conductor (watcher supervision) built from `[conductor.watchers.*]` in
-    /// `roko.toml`. When `Some`, the event loop registers a
-    /// [`super::conductor_adapter::ConductorRingSink`] onto the feedback facade
-    /// so conductor watchers receive signals during plan execution.
+    /// `roko.toml`. When `Some`, the Graph plan runner hands it and
+    /// [`Self::conductor_ring`] to `GraphTaskDispatcher::with_conductor`, which
+    /// supervises running attempts (`graph_task_dispatch/supervision.rs`).
     /// `None` means conductor supervision is off (default in tests / smoke runs).
     pub conductor: Option<Arc<roko_conductor::Conductor>>,
-    /// Shared ring buffer populated by [`super::conductor_adapter::ConductorRingSink`]
-    /// and consumed by [`self.conductor`] during periodic supervision ticks
-    /// (E08-T04). Must be `Some` when `conductor` is `Some`.
+    /// Shared ring buffer the Graph dispatcher feeds through the mappers in
+    /// [`super::conductor_adapter`] and the conductor reads on its supervision
+    /// ticks. Must be `Some` when `conductor` is `Some`.
     pub conductor_ring: Option<super::conductor_adapter::ConductorRing>,
     /// GitHub operations for the runner's GitHub workflow. Normal runs get
     /// the live adapter when `[github]` turns that workflow on (`auto_pr`,
@@ -2602,9 +2602,8 @@ impl RunConfig {
         let github_ops = live_github_ops(&roko_config.github);
 
         // Build the conductor from the project's [conductor.watchers.*] config so
-        // that watcher thresholds are live at runtime (not dead config). A shared
-        // ConductorRing is created here and later passed into the ConductorRingSink
-        // registered on the feedback facade inside event_loop::run. `[conductor]
+        // that watcher thresholds are live at runtime (not dead config), with the
+        // shared ConductorRing the Graph dispatcher feeds. `[conductor]
         // supervise = false` builds neither (1210); the stall watchdog needs
         // neither.
         let (conductor, conductor_ring) = if roko_config.conductor.supervise {

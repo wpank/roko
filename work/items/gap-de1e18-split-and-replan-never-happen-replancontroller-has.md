@@ -9,7 +9,7 @@ goal = "core"
 size = "L"
 subsystem = ["roko-execution/replan", "roko-cli/graph_task_dispatch", "roko-conductor/circuit_breaker"]
 created = 2026-10-15
-updated = 2026-10-27
+updated = 2026-12-10
 last_verified = 2026-10-27
 last_verified_rev = "15335e2f9"
 source = "status-quo-2026-10-15#finding-21"
@@ -74,3 +74,10 @@ The `[[verify]]` command passes.
   off until Will says otherwise.
 
 Checked 2026-10-27: 2026-10-26 sweep: the ReplanController half is confirmed still open. The CircuitBreaker::record_failure half of the Problem statement appears to have been wrong when filed: a production caller (Conductor::evaluate_full -> CircuitBreaker::record_failure, reached via GraphTaskDispatcher::with_conductor at graph_execution/plan_runner.rs:1778) was already wired by 4e4572802 on 2026-09-30, 16 days before this item's creation. Whether a tripped breaker then does anything ('calls a person') is a separate, unchecked question this item's verify does not test. Recommend narrowing the item's Problem/title to the ReplanController half only, since its [[verify]] already covers only that half.
+
+Checked 2026-12-10 (refactor round 2026-12-09, RD4 engine): `ReplanController` was deleted in 192d14d20
+(find-f7a624, engine audit ENG-14) because nothing called it; the audit's search missed this item. Plan steps 1-2
+need a controller again: recover it from that commit's parent
+(`git show 192d14d20^:crates/roko-execution/src/replan_controller.rs`, with its roko-gate and blake3 dependencies)
+or build the replan where the audit suggests, next to roko-graph's own plan mutation
+(`crates/roko-graph/src/plan_mutation.rs`). Step 3 (`CircuitBreaker::record_failure`) is unaffected.

@@ -14,7 +14,8 @@
 # event-publisher) are legacy aliases that delegate to the cognitive Cell
 # implementations (SenseCell, AssessCell, CognitiveComposeCell, ActCell,
 # VerifyCell, PersistCell, ReactCell) in the default registry. ActCell is
-# still a stub that dispatches nothing (gap-3d5cce), so a production start
+# still a stub that dispatches nothing (gap-3d5cce), and VerifyCell and
+# PersistCell are stubs that check and write nothing, so a production start
 # refuses this graph (bug-91a34e).
 #
 # Usage:

@@ -1158,9 +1158,9 @@ Examples:
     },
     /// Generate boilerplate for a Synapse trait or domain profile.
     ///
-    /// Types: gate, scorer, router, policy, substrate, composer, domain, template, event-source.
+    /// Types: gate, scorer, policy, substrate, composer, domain, template, event-source.
     New {
-        /// Type of scaffold to generate (e.g. gate, scorer, router).
+        /// Type of scaffold to generate (e.g. gate, scorer, policy).
         #[arg(value_name = "TYPE")]
         type_name: String,
         /// Name for the generated component (e.g. my-custom-gate).
@@ -2435,7 +2435,7 @@ fn bootstrap_observability_dirs(workdir: &Path) -> std::io::Result<()> {
     if !workdir.join("roko.toml").exists() && !workdir.join(".roko").exists() {
         return Ok(());
     }
-    roko_core::Workspace::create(workdir).map_err(std::io::Error::other)?;
+    roko_fs::RokoLayout::for_project(workdir).create_startup_dirs()?;
     FsObservabilitySinks::for_workdir(workdir).initialize()
 }
 

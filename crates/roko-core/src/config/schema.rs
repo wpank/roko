@@ -241,11 +241,6 @@ pub enum ConfigCompositionStrategy {
     Vcg,
 }
 
-/// Default of the deprecated `vcg_warmup_observations`.
-const fn default_vcg_warmup_observations() -> u32 {
-    10
-}
-
 /// Logged once: a config named a deprecated composition strategy.
 static LEGACY_COMPOSITION_STRATEGY: std::sync::Once = std::sync::Once::new();
 
@@ -284,17 +279,12 @@ pub struct PromptConfig {
     /// `vcg` load as `density_greedy`, with a warning.
     #[serde(default, deserialize_with = "deserialize_composition_strategy")]
     pub composition_strategy: ConfigCompositionStrategy,
-    /// Deprecated and ignored: the VCG auction it warmed up is retired
-    /// (4218). It still loads, so configs that set it keep working.
-    #[serde(default = "default_vcg_warmup_observations")]
-    pub vcg_warmup_observations: u32,
 }
 
 impl Default for PromptConfig {
     fn default() -> Self {
         Self {
             composition_strategy: ConfigCompositionStrategy::default(),
-            vcg_warmup_observations: default_vcg_warmup_observations(),
         }
     }
 }
@@ -1385,10 +1375,6 @@ impl RokoConfig {
             "# budget = {{ max_tokens_per_turn = 12000, max_cost_usd_cents_per_turn = 500 }}"
         );
         let _ = writeln!(out, "# thresholds = {{ gate_pass_rate_floor = 0.65 }}");
-        let _ = writeln!(
-            out,
-            "# routing_overrides = {{ force_backend = \"claude\", force_tier = \"focused\" }}  # config-level role override (matches provider families, not model slugs)"
-        );
         let _ = writeln!(out, "# legacy: turn_budget_usd = 5.0\n");
     }
     fn write_example_gates(out: &mut String, c: &Self) {
@@ -1905,8 +1891,6 @@ pub struct ConductorConfig {
     pub express_mode: bool,
     #[serde(default = "default_max_auto_fix")]
     pub max_auto_fix_attempts: u32,
-    #[serde(default = "default_auto_fix_model")]
-    pub auto_fix_model: String,
     /// Runtime-live per-watcher threshold overrides for runner-v2 conductor
     /// supervision. These are consumed by `Conductor::from_config`.
     #[serde(default)]
@@ -1988,9 +1972,6 @@ const fn default_max_parallel_plans() -> usize {
 const fn default_max_auto_fix() -> u32 {
     3
 }
-fn default_auto_fix_model() -> String {
-    "claude-haiku-4-5".into()
-}
 const fn default_silence_timeout_secs() -> u64 {
     180
 }
@@ -2031,7 +2012,6 @@ impl Default for ConductorConfig {
             parallel_enabled: false,
             express_mode: false,
             max_auto_fix_attempts: default_max_auto_fix(),
-            auto_fix_model: default_auto_fix_model(),
             watchers: WatcherThresholds::default(),
             supervise: default_supervise(),
             silence_timeout_secs: default_silence_timeout_secs(),
@@ -2111,14 +2091,8 @@ const fn default_context_pressure_critical() -> f64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CostOverrunConfig {
-    #[serde(default = "default_cost_overrun_warn")]
-    pub warn_usd: f64,
     #[serde(default = "default_cost_overrun_critical")]
     pub critical_usd: f64,
-}
-
-const fn default_cost_overrun_warn() -> f64 {
-    1.0
 }
 
 const fn default_cost_overrun_critical() -> f64 {
@@ -2128,14 +2102,8 @@ const fn default_cost_overrun_critical() -> f64 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GhostTurnConfig {
-    #[serde(default = "default_ghost_min_output_tokens")]
-    pub min_output_tokens: u32,
     #[serde(default = "default_ghost_max_consecutive")]
     pub max_consecutive: usize,
-}
-
-const fn default_ghost_min_output_tokens() -> u32 {
-    1
 }
 
 const fn default_ghost_max_consecutive() -> usize {
@@ -2452,11 +2420,10 @@ impl Default for ColdStorageConfig {
 
 // ---- ResourcesConfig -----------------------------------------------------
 
-/// Disk budget, GC policy, and resource-management thresholds.
+/// Disk thresholds and resource-management limits.
 ///
-/// Controls how roko manages disk space during plan execution: when to run
-/// the filesystem GC, how much free space to require before starting a run,
-/// and whether to clean up Rust build artifacts and worktrees automatically.
+/// How much free space a plan run requires and when it warns, and the limits
+/// `roko doctor disk` reports against.
 ///
 /// Configurable via `[resources]` in `roko.toml`:
 ///
@@ -2464,16 +2431,9 @@ impl Default for ColdStorageConfig {
 /// [resources]
 /// min_free_disk_mb = 2048
 /// warn_disk_mb = 5120
-/// gc_on_plan_start = true
-/// gc_on_plan_end = true
-/// gc_on_failure = true
-/// target_cleanup_enabled = true
 /// target_max_age_days = 3
 /// log_rotation_max_mb = 100
-/// worktree_cleanup_on_complete = true
-/// worktree_cleanup_on_failure = true
 /// worktree_max_age_secs = 86400
-/// auto_cleanup_on_complete = true
 /// ```
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2494,55 +2454,8 @@ pub struct ResourcesConfig {
     #[serde(default = "ResourcesConfig::default_warn_disk_mb")]
     pub warn_disk_mb: u64,
 
-    /// Optional maximum disk growth allowed per plan in MB.
-    ///
-    /// When set, the runner tracks estimated disk growth and refuses to
-    /// spawn new parallel tasks that would exceed this budget.
-    /// Default: `None` (unlimited).
-    #[serde(default)]
-    pub per_plan_disk_budget_mb: Option<u64>,
-
-    /// Maximum combined size of `.roko/` and `target/` directories in MB
-    /// before the runner pauses a plan.
-    ///
-    /// Before dispatching each task the runner measures the aggregate size
-    /// of these directories and compares it to this limit.  When exceeded,
-    /// the plan is paused with a clear error so the operator can free space
-    /// or raise the limit.
-    ///
-    /// `0` means unlimited (no enforcement).  Default: `0`.
-    #[serde(default)]
-    pub max_plan_disk_mb: u64,
-
-    /// Run the filesystem GC engine before starting a plan.
-    ///
-    /// Prunes stale `.roko/` data (old runs, excess episodes, cache) before
-    /// the DAG executor begins. Default: `true`.
-    #[serde(default = "ResourcesConfig::default_gc_on_plan_start")]
-    pub gc_on_plan_start: bool,
-
-    /// Run the filesystem GC engine after plan completion or failure.
-    ///
-    /// Prunes stale `.roko/` data after the DAG executor finishes. Default: `true`.
-    #[serde(default = "ResourcesConfig::default_gc_on_plan_end")]
-    pub gc_on_plan_end: bool,
-
-    /// Run the filesystem GC engine when a task fails.
-    ///
-    /// Frees disk space before any retry or replan attempt. Default: `true`.
-    #[serde(default = "ResourcesConfig::default_gc_on_failure")]
-    pub gc_on_failure: bool,
-
-    /// Enable automatic cleanup of Rust `target/` directories.
-    ///
-    /// When true, stale `target/` directories in worktrees are removed
-    /// according to `target_max_age_days`. Default: `true`.
-    #[serde(default = "ResourcesConfig::default_target_cleanup_enabled")]
-    pub target_cleanup_enabled: bool,
-
-    /// Maximum age in days before a worktree `target/` directory is removed.
-    ///
-    /// Only applies when `target_cleanup_enabled` is true. Default: 3 days.
+    /// Age in days past which `roko doctor disk` reports a worktree's
+    /// `target/` directory as stale. Default: 3 days.
     #[serde(default = "ResourcesConfig::default_target_max_age_days")]
     pub target_max_age_days: u32,
 
@@ -2553,20 +2466,6 @@ pub struct ResourcesConfig {
     #[serde(default = "ResourcesConfig::default_log_rotation_max_mb")]
     pub log_rotation_max_mb: u64,
 
-    /// Auto-remove worktrees after successful plan completion.
-    ///
-    /// When true, the worktree created for a plan is removed once the plan
-    /// succeeds and all post-merge checks pass. Default: `true`.
-    #[serde(default = "ResourcesConfig::default_worktree_cleanup_on_complete")]
-    pub worktree_cleanup_on_complete: bool,
-
-    /// Auto-remove worktrees after plan failure or cancellation.
-    ///
-    /// When true, the worktree is removed after a plan is abandoned (max
-    /// retries exhausted, manual cancel, budget exceeded). Default: `true`.
-    #[serde(default = "ResourcesConfig::default_worktree_cleanup_on_failure")]
-    pub worktree_cleanup_on_failure: bool,
-
     /// Maximum age in seconds before an idle worktree is reclaimed.
     ///
     /// Worktrees that have not been touched for longer than this threshold are
@@ -2575,17 +2474,6 @@ pub struct ResourcesConfig {
     /// Default: 86400 (24 hours).
     #[serde(default = "ResourcesConfig::default_worktree_max_age_secs")]
     pub worktree_max_age_secs: u64,
-
-    /// Run consolidated post-plan cleanup after completion or failure.
-    ///
-    /// When true, the runner runs a single `post_plan_cleanup` pass after
-    /// the plan finishes that combines: JSONL log rotation, `.roko/` GC,
-    /// stale `target/` directory removal, and orphan worktree cleanup.
-    /// Individual sub-steps respect their own config flags (e.g.
-    /// `target_cleanup_enabled`, `gc_on_plan_end`).
-    /// Default: `true`.
-    #[serde(default = "ResourcesConfig::default_auto_cleanup_on_complete")]
-    pub auto_cleanup_on_complete: bool,
 }
 
 impl ResourcesConfig {
@@ -2597,22 +2485,6 @@ impl ResourcesConfig {
         5120
     }
 
-    const fn default_gc_on_plan_start() -> bool {
-        true
-    }
-
-    const fn default_gc_on_plan_end() -> bool {
-        true
-    }
-
-    const fn default_gc_on_failure() -> bool {
-        true
-    }
-
-    const fn default_target_cleanup_enabled() -> bool {
-        true
-    }
-
     const fn default_target_max_age_days() -> u32 {
         3
     }
@@ -2621,20 +2493,8 @@ impl ResourcesConfig {
         100
     }
 
-    const fn default_worktree_cleanup_on_complete() -> bool {
-        true
-    }
-
-    const fn default_worktree_cleanup_on_failure() -> bool {
-        true
-    }
-
     const fn default_worktree_max_age_secs() -> u64 {
         86400 // 24 hours
-    }
-
-    const fn default_auto_cleanup_on_complete() -> bool {
-        true
     }
 }
 
@@ -2643,18 +2503,9 @@ impl Default for ResourcesConfig {
         Self {
             min_free_disk_mb: Self::default_min_free_disk_mb(),
             warn_disk_mb: Self::default_warn_disk_mb(),
-            per_plan_disk_budget_mb: None,
-            max_plan_disk_mb: 0,
-            gc_on_plan_start: Self::default_gc_on_plan_start(),
-            gc_on_plan_end: Self::default_gc_on_plan_end(),
-            gc_on_failure: Self::default_gc_on_failure(),
-            target_cleanup_enabled: Self::default_target_cleanup_enabled(),
             target_max_age_days: Self::default_target_max_age_days(),
             log_rotation_max_mb: Self::default_log_rotation_max_mb(),
-            worktree_cleanup_on_complete: Self::default_worktree_cleanup_on_complete(),
-            worktree_cleanup_on_failure: Self::default_worktree_cleanup_on_failure(),
             worktree_max_age_secs: Self::default_worktree_max_age_secs(),
-            auto_cleanup_on_complete: Self::default_auto_cleanup_on_complete(),
         }
     }
 }
@@ -3169,7 +3020,8 @@ pheromone_decay_rate = 0.5
     }
 
     /// 4219: the VCG prompt keys still load. `auto` and `vcg` mean
-    /// `density_greedy` and `vcg_warmup_observations` is ignored; the default
+    /// `density_greedy` and the removed `vcg_warmup_observations` is dropped
+    /// with a warning; the default
     /// is `density_greedy`, and the example config names neither old key.
     #[test]
     fn legacy_vcg_prompt_keys_load_as_density_greedy() {

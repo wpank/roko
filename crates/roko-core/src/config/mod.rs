@@ -85,7 +85,7 @@ pub use schema::{
     LearningConfig, ModelProfile, PerplexityConfig, PipelineBandConfig, PipelineConfig,
     PipelineReviewerMode, PlanFailurePolicy, ProjectConfig, ProviderConfig, ProviderRouting,
     RelayConfig, RepoConfig, ResourcesConfig, RetrievalConfig, RetrievalMode, ReviewLoopConfig,
-    RewardWeights, RokoConfig, RoleOverride, RoutingAlgorithm, RoutingConfig, RoutingOverrides,
+    RewardWeights, RokoConfig, RoleOverride, RoutingAlgorithm, RoutingConfig,
     RoutingRewardWeightsConfig, SafetySetting, SchedulerConfig, SchedulerCronConfig,
     ServeAuthConfig, ServeConfig, ServeDeployConfig, ServeDeployWebhookConfig, ServerConfig,
     SpecDriftConfig, StateHubConfig, StrategySpaceConfig, StuckPatternConfig, SubscriptionConfig,

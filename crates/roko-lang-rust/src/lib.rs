@@ -1,84 +1,17 @@
-//! Rust/Cargo implementations of [`roko_core::BuildSystem`] and
-//! [`roko_core::LanguageProvider`].
+//! The Rust [`roko_core::LanguageProvider`].
 //!
-//! - [`CargoBuildSystem`]: produces `cargo check`, `cargo test`, `cargo clippy`,
-//!   `cargo fmt` commands as [`BuildCommand`] descriptors.
 //! - [`RustLanguageProvider`]: parses `use`/`mod`/`extern crate` imports,
 //!   including simple brace-expanded `use` trees, and extracts
 //!   `fn`/`struct`/`enum`/`trait`/`impl`/`const`/`type`/`mod` symbols from Rust
 //!   source text.
 
-use roko_core::build::{BuildCommand, BuildSystem};
 use roko_core::language::{Import, ImportKind, LanguageProvider, Symbol, SymbolKind, Visibility};
-use std::path::Path;
 
 #[cfg(feature = "tree-sitter")]
 pub mod tree_sitter_parser;
 
 #[cfg(feature = "tree-sitter")]
 pub use tree_sitter_parser::TreeSitterRustProvider;
-
-// ─── CargoBuildSystem ────────────────────────────────────────────────────
-
-/// Build system implementation for Cargo (Rust).
-pub struct CargoBuildSystem;
-
-impl BuildSystem for CargoBuildSystem {
-    #[allow(clippy::unnecessary_literal_bound)]
-    fn name(&self) -> &str {
-        "cargo"
-    }
-
-    fn compile_cmd(&self, target_dir: &Path) -> BuildCommand {
-        BuildCommand::new("cargo")
-            .args(["check", "--workspace", "--all-targets"])
-            .env(
-                "CARGO_TARGET_DIR",
-                target_dir.to_string_lossy().into_owned(),
-            )
-    }
-
-    fn test_cmd(&self, target_dir: &Path, filter: Option<&str>) -> BuildCommand {
-        let mut cmd = BuildCommand::new("cargo")
-            .args(["test", "--workspace"])
-            .env(
-                "CARGO_TARGET_DIR",
-                target_dir.to_string_lossy().into_owned(),
-            );
-        if let Some(f) = filter {
-            cmd = cmd.arg("--").arg(f);
-        }
-        cmd
-    }
-
-    fn lint_cmd(&self, target_dir: &Path) -> BuildCommand {
-        BuildCommand::new("cargo")
-            .args([
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--",
-                "-D",
-                "warnings",
-            ])
-            .env(
-                "CARGO_TARGET_DIR",
-                target_dir.to_string_lossy().into_owned(),
-            )
-    }
-
-    fn format_cmd(&self, _target_dir: &Path, check_only: bool) -> BuildCommand {
-        let mut cmd = BuildCommand::new("cargo").arg("fmt").arg("--all");
-        if check_only {
-            cmd = cmd.arg("--check");
-        }
-        cmd
-    }
-
-    fn detect_from_files(&self, file_names: &[&str]) -> bool {
-        file_names.contains(&"Cargo.toml")
-    }
-}
 
 // ─── RustLanguageProvider ────────────────────────────────────────────────
 
@@ -523,83 +456,6 @@ fn skip_angle_brackets(s: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // ── CargoBuildSystem tests ───────────────────────────────────────────
-
-    #[test]
-    fn cargo_name() {
-        let bs = CargoBuildSystem;
-        assert_eq!(bs.name(), "cargo");
-    }
-
-    #[test]
-    fn cargo_compile_cmd() {
-        let bs = CargoBuildSystem;
-        let cmd = bs.compile_cmd(Path::new("/tmp/target"));
-        assert_eq!(cmd.program, "cargo");
-        assert!(cmd.args.contains(&"check".to_string()));
-        assert!(cmd.args.contains(&"--workspace".to_string()));
-        assert_eq!(
-            cmd.env.get("CARGO_TARGET_DIR").map(String::as_str),
-            Some("/tmp/target")
-        );
-    }
-
-    #[test]
-    fn cargo_test_cmd_no_filter() {
-        let bs = CargoBuildSystem;
-        let cmd = bs.test_cmd(Path::new("/tmp/target"), None);
-        assert_eq!(cmd.program, "cargo");
-        assert!(cmd.args.contains(&"test".to_string()));
-        assert!(!cmd.args.contains(&"--".to_string()));
-    }
-
-    #[test]
-    fn cargo_test_cmd_with_filter() {
-        let bs = CargoBuildSystem;
-        let cmd = bs.test_cmd(Path::new("/tmp/target"), Some("my_test"));
-        assert!(cmd.args.contains(&"--".to_string()));
-        assert!(cmd.args.contains(&"my_test".to_string()));
-    }
-
-    #[test]
-    fn cargo_lint_cmd() {
-        let bs = CargoBuildSystem;
-        let cmd = bs.lint_cmd(Path::new("/tmp/target"));
-        assert_eq!(cmd.program, "cargo");
-        assert!(cmd.args.contains(&"clippy".to_string()));
-        assert!(cmd.args.contains(&"-D".to_string()));
-        assert!(cmd.args.contains(&"warnings".to_string()));
-    }
-
-    #[test]
-    fn cargo_format_cmd_check() {
-        let bs = CargoBuildSystem;
-        let cmd = bs.format_cmd(Path::new("/tmp/target"), true);
-        assert_eq!(cmd.program, "cargo");
-        assert!(cmd.args.contains(&"fmt".to_string()));
-        assert!(cmd.args.contains(&"--check".to_string()));
-    }
-
-    #[test]
-    fn cargo_format_cmd_write() {
-        let bs = CargoBuildSystem;
-        let cmd = bs.format_cmd(Path::new("/tmp/target"), false);
-        assert!(cmd.args.contains(&"fmt".to_string()));
-        assert!(!cmd.args.contains(&"--check".to_string()));
-    }
-
-    #[test]
-    fn cargo_detect_positive() {
-        let bs = CargoBuildSystem;
-        assert!(bs.detect_from_files(&["Cargo.toml", "src"]));
-    }
-
-    #[test]
-    fn cargo_detect_negative() {
-        let bs = CargoBuildSystem;
-        assert!(!bs.detect_from_files(&["package.json", "src"]));
-    }
 
     // ── RustLanguageProvider — import parsing ────────────────────────────
 

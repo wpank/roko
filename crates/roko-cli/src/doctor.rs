@@ -362,7 +362,6 @@ pub async fn run_doctor(options: &DoctorOptions) -> Result<DoctorReport> {
     checks.push(check_serve_health(options.serve_url.as_deref(), &loaded_config).await?);
     let conductor = load_conductor_config(&workdir, options.config_override.as_deref());
     checks.push(check_dead_conductor_config(&conductor));
-    checks.push(check_v2_abstractions());
     checks.extend(check_state_layout_audit(&workdir));
     checks.extend(check_config_freshness(&workdir));
     checks.extend(check_harness_providers(&loaded_config));
@@ -2129,71 +2128,6 @@ fn normalize_health_endpoint_url(raw_url: &str) -> Result<Url> {
     }
 
     Ok(url)
-}
-
-/// Deterministic check that v2 protocol abstractions are compiled and reachable.
-///
-/// This does not make network calls or spawn subprocesses. It compile-references
-/// the public types from the dependency tasks (Cell, CellContext, TypeSchema,
-/// Signal, Observe, Connect, Trigger) and verifies they are usable at runtime.
-fn check_v2_abstractions() -> DoctorCheck {
-    // Compile-time references: if any of these types are removed or renamed,
-    // this function will fail to compile, catching regressions immediately.
-    use roko_core::cell::{CellContext, CellVersion, TypeSchema};
-    use roko_core::signal::Signal;
-    use roko_core::traits::{Connect, Observe, Trigger};
-
-    // Runtime probe: verify the types can be instantiated / inspected.
-    // TypeSchema has a deterministic compatibility check we can exercise.
-    let any = TypeSchema::Any;
-    let metric = TypeSchema::OfKind(roko_core::Kind::Metric);
-    let schema_ok = any.is_compatible_with(&metric) && metric.is_compatible_with(&any);
-
-    // Verify Signal alias resolves to the same type as Engram.
-    let signal: Signal = Signal::builder(roko_core::Kind::Task).build();
-    let signal_ok = !signal.id.0.iter().all(|b| *b == 0);
-
-    // Verify CellVersion default is a valid triple.
-    let version: CellVersion = (0, 1, 0);
-    let version_ok = version.0 == 0 && version.1 == 1 && version.2 == 0;
-
-    // Compile-time trait bound assertions: never called at runtime but
-    // ensure the protocol traits exist with the expected bounds.
-    #[allow(dead_code)]
-    fn assert_observe<T: Observe>() {}
-    #[allow(dead_code)]
-    fn assert_connect<T: Connect>() {}
-    #[allow(dead_code)]
-    fn assert_trigger<T: Trigger>() {}
-    let _ = std::any::type_name::<CellContext>();
-
-    let all_ok = schema_ok && signal_ok && version_ok;
-
-    if all_ok {
-        DoctorCheck {
-            id: "v2_abstractions".to_string(),
-            status: DoctorStatus::Ok,
-            message: "phase 1 protocol abstractions are reachable".to_string(),
-            detail: Some(
-                "Cell, CellContext, TypeSchema, Signal, Observe, Connect, Trigger".to_string(),
-            ),
-            path: None,
-            url: None,
-            fix: None,
-        }
-    } else {
-        DoctorCheck {
-            id: "v2_abstractions".to_string(),
-            status: DoctorStatus::Fail,
-            message: "phase 1 protocol abstractions failed runtime probe".to_string(),
-            detail: Some(format!(
-                "schema_ok={schema_ok}, signal_ok={signal_ok}, version_ok={version_ok}"
-            )),
-            path: None,
-            url: None,
-            fix: None,
-        }
-    }
 }
 
 /// Audit the `.roko/` state layout for version, canonical, legacy and orphan
@@ -4633,23 +4567,6 @@ mod tests {
     }
 
     #[test]
-    fn v2_abstractions_check_passes() {
-        let check = check_v2_abstractions();
-        assert_eq!(check.id, "v2_abstractions");
-        assert_eq!(
-            check.status,
-            DoctorStatus::Ok,
-            "v2 abstractions check should pass: {:?}",
-            check.detail
-        );
-        assert!(
-            check
-                .message
-                .contains("phase 1 protocol abstractions are reachable")
-        );
-    }
-
-    #[test]
     fn doctor_dead_config_reports_ok_after_context_pressure_removal() {
         let conductor = roko_core::config::schema::ConductorConfig::default();
 
@@ -4658,35 +4575,6 @@ mod tests {
         assert_eq!(check.id, "dead_conductor_config");
         assert_eq!(check.status, DoctorStatus::Ok);
         assert!(check.fix.is_none());
-    }
-
-    #[tokio::test]
-    async fn doctor_report_includes_v2_abstractions() {
-        let temp = tempdir().unwrap();
-        let report = run_doctor(&test_options(temp.path())).await.unwrap();
-
-        let v2_check = report
-            .checks
-            .iter()
-            .find(|c| c.id == "v2_abstractions")
-            .expect("v2_abstractions check should be present in doctor report");
-        assert_eq!(v2_check.status, DoctorStatus::Ok);
-    }
-
-    #[tokio::test]
-    async fn doctor_human_output_contains_v2_abstractions() {
-        let temp = tempdir().unwrap();
-        let report = run_doctor(&test_options(temp.path())).await.unwrap();
-
-        let rendered = report.render_human();
-        assert!(
-            rendered.contains("v2_abstractions"),
-            "human output should contain 'v2_abstractions', got:\n{rendered}"
-        );
-        assert!(
-            rendered.contains("[ok] v2_abstractions"),
-            "human output should show v2_abstractions as ok, got:\n{rendered}"
-        );
     }
 
     #[tokio::test]

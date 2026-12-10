@@ -17,7 +17,7 @@ What each subsystem is and where it lives. The table makes no maturity or status
 
 | Component | What it is | Where |
 |---|---|---|
-| Kernel | `Signal` (backed by the `Engram` struct), the 12 kernel traits, the signal-selection loop helper | `crates/roko-core/` (`src/engram.rs`, `src/loop_tick.rs`) |
+| Kernel | `Signal` (`Engram` is its legacy alias) and the 8 kernel traits | `crates/roko-core/` (`src/signal.rs`, `src/traits.rs`) |
 | Graph engine | The only plan executor: a DAG of Cells with topology, cost state and checkpoints | `crates/roko-graph/` (`src/engine.rs`) |
 | Graph plan execution (host side) | Plan runner, control, delivery, feedback, workspaces and per-task dispatch for Graph runs | `crates/roko-cli/src/graph_execution/`, `crates/roko-cli/src/graph_task_dispatch.rs` |
 | Runner support modules | Gate dispatch, persistence (record paths, event log writers, gate thresholds), event line formatting, preflight, merge, plan loading/DAG, queue manifests. The Runner-v2 event loop was deleted on 2026-09-06, the `runner::run()` stub was removed in `725f21e05`, and its run-state, resume and output-sink modules on 2026-12-09 | `crates/roko-cli/src/runner/` |
@@ -42,7 +42,7 @@ What each subsystem is and where it lives. The table makes no maturity or status
 | GitHub integration | `roko github status`; `GitHubOps` trait with no-op and live adapters; `[github]` config | `crates/roko-cli/src/commands/github.rs`, `crates/roko-cli/src/github_ops.rs`, `crates/roko-cli/src/github_ops_impl.rs`, `roko.toml` |
 | Plugins | Plugin manifests, declarative tools, capability policy, dependency resolution | `crates/roko-plugin/` |
 | Chain primitives | Chain client plus local registry, marketplace, arena and DeFi state machines; parked (see below) | `crates/roko-chain/` |
-| Signal log | The kernel substrate's log (`FileSubstrate`; a legacy `engrams.jsonl` is read only as a fallback). `roko serve` writes it; plan runs do not. `roko status` and `roko replay` read it | `.roko/signals.jsonl` (path logic in `crates/roko-fs/src/layout.rs`) |
+| Signal log | The kernel substrate's log (`FileSubstrate`; a legacy `engrams.jsonl` is read only as a fallback). `roko serve` writes it; plan runs do not. `roko status` and `roko replay` read it | `.roko/signals.jsonl` (path logic in `crates/roko-core/src/layout.rs`) |
 | Plan run records | What a plan run writes: per run, an attempt-open line and one settled verdict per attempt (`attempts.jsonl`) and the run manifest (`manifest.json`); for the workspace, the run's dashboard events (`events.jsonl`); per plan, the execution state above | `.roko/runs/<run>/` (`attempts.jsonl`, `manifest.json`), `.roko/events.jsonl` |
 
 ## Parked (off the default build)
@@ -88,16 +88,16 @@ is what happened to the old backlog. `.roko/GAPS.md` and `tmp/backlog/` are froz
 
 ## Architecture
 
-The primary protocol noun is `Signal`, backed by the `Engram` struct and its
-`pub type Signal = Engram` alias in `roko-core/src/engram.rs`. The kernel exposes 12 traits
-(Store, ColdStore, Score, Verify, Route, Compose, React, Bus, Observe, Connect, Trigger,
-Substrate). Missing or unknown safety contracts fail closed: unsupported tool use is denied.
+The primary protocol noun is `Signal` (`roko-core/src/signal.rs`); `Engram` is its legacy
+alias. The kernel exposes 8 traits, each with production implementations (Store, ColdStore,
+Score, Verify, Compose, React, Bus, Connect; `roko-core/src/traits.rs`). Missing or unknown
+safety contracts fail closed: unsupported tool use is denied.
 The conceptual workflow is query -> score -> route -> compose -> act -> verify -> write ->
 react. Production ownership is explicit: `roko run` sizes a prompt and runs it as a one-task plan,
 or as a plan it writes first, with `run_graph_plan` (backlog #276 retired `WorkflowEngine`); plans
 use the Graph engine,
-which is the only plan executor, and the core `select_compose_verify_persist` helper covers only
-the non-ACT/non-BROADCAST signal-selection subset. Backlog #260 made Graph the default. The
+which is the only plan executor and calls the subsystems through their concrete types, not
+through a generic loop over the traits. Backlog #260 made Graph the default. The
 Runner-v2 event loop was deleted on 2026-09-06 (`6b5da8616`); `--engine legacy` and
 `--engine runner-v2` are still parsed (`PlanEngine` in `crates/roko-cli/src/main.rs`) but rejected with an error
 (`crates/roko-cli/src/commands/plan.rs`).
@@ -314,7 +314,7 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 
 | Crate | Path | What |
 |---|---|---|
-| roko-core | `crates/roko-core/` | Signal + 12 traits, types, config, tools, errors |
+| roko-core | `crates/roko-core/` | Signal + 8 kernel traits, types, config, tools, errors |
 | roko-agent | `crates/roko-agent/` | 12 LLM provider kinds (AnthropicApi, ClaudeCli, CodexCli, OpenAiCompat, CursorAcp, CursorCli, PerplexityApi, GeminiApi, GeminiCli, CerebrasApi, Hermes, OpenClaw), pools, MCP, tool loop, safety |
 | roko-agent-server | `crates/roko-agent-server/` | Per-agent HTTP sidecar: `/message` (real LLM dispatch), `/stream` WS, `/predictions`, `/research`, `/tasks` |
 | roko-serve | `crates/roko-serve/` | HTTP control plane: REST routes + SSE + WebSocket on :6677 |

@@ -107,21 +107,12 @@ pub struct LearningConfig {
     /// Inject knowledge store warnings into agent context.
     #[serde(default = "default_true")]
     pub knowledge_warnings: bool,
-    /// Enable cross-task wave context propagation.
-    #[serde(default = "default_true")]
-    pub knowledge_wave_context: bool,
     /// Enable error signature pattern matching.
     #[serde(default = "default_true")]
     pub knowledge_error_patterns: bool,
     /// Min occurrences before promoting learned rules.
     #[serde(default = "default_learning_min_occ")]
     pub learning_min_occurrences: usize,
-    /// Max file-intel entries to inject per task.
-    #[serde(default = "default_file_intel_max")]
-    pub file_intel_max_entries: usize,
-    /// Max warning entries to inject per task.
-    #[serde(default = "default_warning_max")]
-    pub warning_max_entries: usize,
     /// Run dream consolidation after a plan completes.
     ///
     /// Defaults to `false`: each automatic dream costs a model call, so dreams
@@ -534,25 +525,14 @@ const fn default_learning_min_occ() -> usize {
     2
 }
 
-const fn default_file_intel_max() -> usize {
-    15
-}
-
-const fn default_warning_max() -> usize {
-    5
-}
-
 impl Default for LearningConfig {
     fn default() -> Self {
         Self {
             auto_playbook_refresh: true,
             knowledge_file_intel: true,
             knowledge_warnings: true,
-            knowledge_wave_context: true,
             knowledge_error_patterns: true,
             learning_min_occurrences: default_learning_min_occ(),
-            file_intel_max_entries: default_file_intel_max(),
-            warning_max_entries: default_warning_max(),
             dream_on_completion: false,
             dreams: DreamsConfig::default(),
             use_lookahead_router: false,

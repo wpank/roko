@@ -1,4 +1,4 @@
-//! Low-level `.roko/` directory layout definition and path helpers.
+//! The `.roko/` directory layout: roko's one catalog of workspace paths.
 //!
 //! The canonical layout under a project root is:
 //!
@@ -16,10 +16,17 @@
 //!   cache/          # cargo-target, context-pack-cache
 //! ```
 //!
-//! [`RokoLayout`] exposes typed path helpers for filesystem-internal code.
-//! Runtime and CLI code should prefer `roko_core::Workspace` as the
-//! workspace boundary, with this module retained as a path catalog for
-//! crates that need direct layout versioning or migration helpers.
+//! [`RokoLayout`] names every path under `.roko/` that more than one place
+//! reads or writes, and owns the layout's version (`.roko/VERSION`) and the
+//! migrations between versions. Build a `.roko` path through it rather than
+//! by hand: when a file moves (the layout already went from V1 to the E02
+//! layout, `memory/` to `learn/`), the accessor changes in one place and no
+//! reader is left looking where a writer stopped writing. A file with no
+//! accessor gets one here, with a doc line saying who writes it and who
+//! reads it.
+//!
+//! It lives in roko-core, the lowest crate, so that roko-core's own readers
+//! can use it; roko-fs re-exports it as `roko_fs::layout`.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -549,6 +556,39 @@ impl RokoLayout {
 
     // ── I/O helpers ──────────────────────────────────────────────────────
 
+    /// Create the directories a roko command makes at startup in a workspace
+    /// it may write (`roko-cli`'s `bootstrap_observability_dirs`): `.roko/`
+    /// with `state`, `plans`, `runtime`, `memory`, `runs`, `config`, `cache`,
+    /// `learn` and `research`, made private by
+    /// [`crate::roko_dir::create_dir_all`]. Unlike [`Self::ensure_dirs`] it
+    /// writes no VERSION file and runs no migration.
+    ///
+    /// # Errors
+    ///
+    /// The first directory that cannot be created, named in the error.
+    pub fn create_startup_dirs(&self) -> std::io::Result<()> {
+        for dir in [
+            self.root.clone(),
+            self.state_dir(),
+            self.plans_dir(),
+            self.runtime_dir(),
+            self.memory_dir(),
+            self.runs_dir(),
+            self.config_dir(),
+            self.cache_dir(),
+            self.learn_dir(),
+            self.research_dir(),
+        ] {
+            crate::roko_dir::create_dir_all(&dir).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("creating directory {}: {error}", dir.display()),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
     /// All top-level subdirectories that should exist for a working layout.
     /// `.roko/plans/` is not one (bug-a1c99a): plans live in the workspace's
     /// `plans/`, and the enrichment pipeline makes `.roko/plans/<plan>/` when
@@ -568,7 +608,7 @@ impl RokoLayout {
 
     /// Create all top-level subdirectories and write the VERSION file.
     ///
-    /// The directories are made by [`roko_core::roko_dir::create_dir_all`]:
+    /// The directories are made by [`crate::roko_dir::create_dir_all`]:
     /// a new `.roko` and what is created in it are private, and a `.roko`
     /// that others can write is tightened.
     ///
@@ -580,7 +620,7 @@ impl RokoLayout {
     /// file cannot be written.
     pub async fn ensure_dirs(&self) -> std::io::Result<()> {
         for dir in &self.top_level_dirs() {
-            roko_core::roko_dir::create_dir_all(dir)?;
+            crate::roko_dir::create_dir_all(dir)?;
         }
         let version_path = self.version_file();
         if !version_path.exists() {

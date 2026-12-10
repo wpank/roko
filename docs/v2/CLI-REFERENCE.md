@@ -2202,7 +2202,7 @@ roko completions fish > ~/.config/fish/completions/roko.fish
 ### `roko new`
 
 Generate boilerplate for a Roko trait or domain profile. Use this when extending Roko with
-a custom gate, scorer, router, or policy.
+a custom gate, scorer, or policy.
 
 ```
 roko new <type> <name> [--output <path>]
@@ -2211,7 +2211,6 @@ roko new <type> <name> [--output <path>]
 Supported types:
 - `gate` — A new Gate implementation
 - `scorer` — A new Scorer implementation
-- `router` — A new Router implementation
 - `policy` — A new Policy implementation
 - `substrate` — A new Substrate implementation
 - `composer` — A new Composer implementation

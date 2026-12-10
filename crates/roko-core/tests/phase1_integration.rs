@@ -4,8 +4,8 @@
 //! - Cell::execute() with CellContext
 //! - Signal as the canonical type name (Engram alias)
 //! - TypeSchema compatibility checks
-//! - Observe, Connect, Trigger protocol traits (with local test impls)
-//! - Bus pub/sub pipeline connecting observation -> trigger -> cell execution
+//! - the Connect protocol trait (with a local test impl)
+//! - CellContext's store and fields
 //!
 //! These tests serve as the reference for how Phase 2 (Graph engine) will
 //! compose these abstractions.
@@ -17,11 +17,10 @@ use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 use roko_core::error::Result;
-use roko_core::traits::{Connect, Observe, Store, Substrate, Trigger};
+use roko_core::traits::{Connect, Store};
 use roko_core::{
-    Body, Bus, BusErased, Cell, CellContext, CellVersion, ContentHash, Context, Engram, HdcVector,
-    Kind, MemoryBus, ProtocolId, Pulse, Query, Signal, SignalBuilder, Topic, TopicFilter,
-    TypeSchema,
+    Body, BusErased, Cell, CellContext, CellVersion, ContentHash, Context, Engram, HdcVector, Kind,
+    MemoryBus, ProtocolId, Query, Signal, SignalBuilder, TypeSchema,
 };
 
 // ============================================================================
@@ -29,7 +28,7 @@ use roko_core::{
 // ============================================================================
 
 /// Minimal no-op Store for building CellContexts in tests.
-/// Substrate is auto-derived from Store via blanket impl.
+/// CellContext's store is any Store.
 #[derive(Default)]
 struct TestStore {
     signals: std::sync::Mutex<Vec<Signal>>,
@@ -76,7 +75,7 @@ impl Store for TestStore {
 
 fn make_context() -> CellContext {
     let bus: Arc<dyn BusErased> = Arc::new(MemoryBus::new(64));
-    let store: Arc<dyn Substrate> = Arc::new(TestStore::default());
+    let store: Arc<dyn Store> = Arc::new(TestStore::default());
     let cancel = CancellationToken::new();
     CellContext::new(bus, store, cancel)
 }
@@ -153,53 +152,6 @@ impl Cell for PassthroughCell {
 }
 
 // ============================================================================
-// Observe protocol test double
-// ============================================================================
-
-/// An observer cell that reports how many signals are in the store.
-struct StoreCountObserver {
-    count: std::sync::Mutex<usize>,
-}
-
-impl StoreCountObserver {
-    fn new() -> Self {
-        Self {
-            count: std::sync::Mutex::new(0),
-        }
-    }
-
-    fn set_count(&self, n: usize) {
-        *self.count.lock().unwrap() = n;
-    }
-}
-
-#[async_trait]
-impl Cell for StoreCountObserver {
-    fn cell_id(&self) -> &str {
-        "store-count-observer"
-    }
-    fn cell_name(&self) -> &str {
-        "Store Count Observer"
-    }
-    fn protocols(&self) -> Vec<ProtocolId> {
-        vec![ProtocolId::Observe]
-    }
-}
-
-impl Observe for StoreCountObserver {
-    fn observe(&self) -> Vec<Signal> {
-        let count = *self.count.lock().unwrap();
-        vec![
-            Signal::builder(Kind::Metric)
-                .body(Body::text(format!("signal_count={count}")))
-                .tag("source", "store_observer")
-                .tag("count", count.to_string())
-                .build(),
-        ]
-    }
-}
-
-// ============================================================================
 // Connect protocol test double
 // ============================================================================
 
@@ -247,59 +199,6 @@ impl Connect for MockConnection {
 
     fn disconnect(&self) -> Result<()> {
         self.connected.store(false, Ordering::Relaxed);
-        Ok(())
-    }
-}
-
-// ============================================================================
-// Trigger protocol test double
-// ============================================================================
-
-/// A trigger cell that watches for a specific topic prefix on the bus.
-struct TopicTrigger {
-    armed: AtomicBool,
-    topic_prefix: String,
-}
-
-impl TopicTrigger {
-    fn new(prefix: impl Into<String>) -> Self {
-        Self {
-            armed: AtomicBool::new(false),
-            topic_prefix: prefix.into(),
-        }
-    }
-
-    fn is_armed(&self) -> bool {
-        self.armed.load(Ordering::Relaxed)
-    }
-
-    /// Check if a pulse should fire this trigger.
-    fn matches_pulse(&self, pulse: &Pulse) -> bool {
-        self.is_armed() && pulse.topic.starts_with(&self.topic_prefix)
-    }
-}
-
-#[async_trait]
-impl Cell for TopicTrigger {
-    fn cell_id(&self) -> &str {
-        "topic-trigger"
-    }
-    fn cell_name(&self) -> &str {
-        "Topic Trigger"
-    }
-    fn protocols(&self) -> Vec<ProtocolId> {
-        vec![ProtocolId::Trigger]
-    }
-}
-
-impl Trigger for TopicTrigger {
-    fn arm(&self) -> Result<()> {
-        self.armed.store(true, Ordering::Relaxed);
-        Ok(())
-    }
-
-    fn disarm(&self) -> Result<()> {
-        self.armed.store(false, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -395,30 +294,6 @@ fn signal_builder_is_canonical_alias() {
 }
 
 // ============================================================================
-// Tests: Observe protocol
-// ============================================================================
-
-#[test]
-fn observer_reports_signal_count() {
-    let observer = StoreCountObserver::new();
-    observer.set_count(5);
-
-    let observations = observer.observe();
-    assert_eq!(observations.len(), 1);
-    assert_eq!(observations[0].kind, Kind::Metric);
-    assert_eq!(observations[0].tag("count"), Some("5"));
-    assert_eq!(observations[0].tag("source"), Some("store_observer"));
-}
-
-#[test]
-fn observer_has_cell_identity() {
-    let observer = StoreCountObserver::new();
-    assert_eq!(observer.cell_id(), "store-count-observer");
-    assert_eq!(observer.cell_name(), "Store Count Observer");
-    assert!(observer.has_protocol(ProtocolId::Observe));
-}
-
-// ============================================================================
 // Tests: Connect protocol
 // ============================================================================
 
@@ -451,139 +326,6 @@ fn connect_has_cell_identity() {
     assert_eq!(conn.cell_id(), "mock-connection");
     assert_eq!(conn.cell_name(), "Mock Connection");
     assert!(conn.has_protocol(ProtocolId::Connect));
-}
-
-// ============================================================================
-// Tests: Trigger protocol
-// ============================================================================
-
-#[test]
-fn trigger_arm_disarm_lifecycle() {
-    let trigger = TopicTrigger::new("observe.");
-    assert!(!trigger.is_armed());
-
-    // Arm.
-    trigger.arm().unwrap();
-    assert!(trigger.is_armed());
-
-    // Check matching pulse fires.
-    let matching_pulse = Pulse::new(
-        1,
-        Topic::new("observe.store.stats"),
-        Kind::Metric,
-        Body::text("count=5"),
-    );
-    assert!(trigger.matches_pulse(&matching_pulse));
-
-    // Check non-matching pulse does not fire.
-    let non_matching = Pulse::new(
-        2,
-        Topic::new("gate.compile"),
-        Kind::GateVerdict,
-        Body::text("pass"),
-    );
-    assert!(!trigger.matches_pulse(&non_matching));
-
-    // Disarm.
-    trigger.disarm().unwrap();
-    assert!(!trigger.is_armed());
-
-    // After disarm, matching pulse no longer fires.
-    assert!(!trigger.matches_pulse(&matching_pulse));
-}
-
-#[test]
-fn trigger_has_cell_identity() {
-    let trigger = TopicTrigger::new("test.");
-    assert_eq!(trigger.cell_id(), "topic-trigger");
-    assert_eq!(trigger.cell_name(), "Topic Trigger");
-    assert!(trigger.has_protocol(ProtocolId::Trigger));
-}
-
-// ============================================================================
-// Tests: Full pipeline -- observe -> trigger -> execute
-// ============================================================================
-
-#[tokio::test]
-async fn observe_trigger_execute_pipeline() {
-    // 1. Observe: collect observations from the store.
-    let observer = StoreCountObserver::new();
-    observer.set_count(3);
-    let observations = observer.observe();
-    assert!(!observations.is_empty(), "observer should produce signals");
-
-    // 2. Trigger: arm a trigger for observation events and check it.
-    let trigger = TopicTrigger::new("observe.");
-    trigger.arm().unwrap();
-
-    // Convert observation to a pulse on the bus (simulating the bus relay).
-    let obs_signal = &observations[0];
-    let pulse = Pulse::new(
-        1,
-        Topic::new("observe.store.stats"),
-        obs_signal.kind.clone(),
-        obs_signal.body.clone(),
-    );
-
-    assert!(
-        trigger.matches_pulse(&pulse),
-        "trigger should fire on matching observation pulse"
-    );
-
-    // 3. Execute: feed the observation signals into a cell.
-    let cell = PassthroughCell;
-    let ctx = make_context();
-    let result = cell.execute(observations, &ctx).await.unwrap();
-    assert_eq!(
-        result.len(),
-        1,
-        "passthrough cell should return all input signals"
-    );
-    assert_eq!(result[0].kind, Kind::Metric);
-}
-
-#[tokio::test]
-async fn bus_connects_observer_to_trigger_to_cell() {
-    // End-to-end: publish an observation pulse on the bus, verify it arrives
-    // at a subscriber, and then execute a cell with the observation data.
-
-    let bus = MemoryBus::new(64);
-
-    // Subscribe before publishing.
-    let mut rx = bus
-        .subscribe(TopicFilter::Prefix("observe.".into()))
-        .unwrap();
-
-    // Observer produces observations.
-    let observer = StoreCountObserver::new();
-    observer.set_count(7);
-    let observations = observer.observe();
-
-    // Publish observation as a pulse on the bus.
-    let obs = &observations[0];
-    let pulse = Pulse::new(
-        0,
-        Topic::new("observe.store.stats"),
-        obs.kind.clone(),
-        obs.body.clone(),
-    );
-    let seq = bus.publish(pulse).unwrap();
-    assert_eq!(seq, 0);
-
-    // Subscriber receives the pulse.
-    let received = rx.recv().await.unwrap();
-    assert_eq!(received.topic, Topic::new("observe.store.stats"));
-
-    // Trigger checks the received pulse.
-    let trigger = TopicTrigger::new("observe.");
-    trigger.arm().unwrap();
-    assert!(trigger.matches_pulse(&received));
-
-    // Execute a cell with the original observation signals.
-    let cell = DoubleCell;
-    let ctx = make_context();
-    let result = cell.execute(observations, &ctx).await.unwrap();
-    assert_eq!(result.len(), 2);
 }
 
 // ============================================================================

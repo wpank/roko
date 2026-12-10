@@ -19,7 +19,6 @@ use super::{Namespace, SecretStore};
 use crate::error::{Result, RokoError};
 use parking_lot::RwLock;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Reads secrets from a TOML file. Path must have `0600` perms on unix
@@ -50,8 +49,8 @@ impl FileStore {
             {
                 fs::create_dir_all(parent)?;
             }
-            // Create empty TOML file with 0600 perms on unix.
-            write_atomic_restricted(&path, "")?;
+            // Create an empty TOML file, 0600 on unix.
+            crate::io::atomic_write_owner_only(&path, b"")?;
         }
         verify_permissions(&path)?;
         let text = fs::read_to_string(&path)?;
@@ -126,7 +125,8 @@ impl FileStore {
     fn persist(&self, value: &toml::Value) -> Result<()> {
         let text = toml::to_string_pretty(value)
             .map_err(|e| RokoError::invalid(format!("serialize secrets toml: {e}")))?;
-        write_atomic_restricted(&self.path, &text)
+        crate::io::atomic_write_owner_only(&self.path, text.as_bytes())?;
+        Ok(())
     }
 }
 
@@ -205,44 +205,6 @@ fn verify_permissions(path: &Path) -> Result<()> {
     {
         let _ = path;
     }
-    Ok(())
-}
-
-/// Write `text` to `path` atomically (tempfile + rename) with `0600` perms on unix.
-fn write_atomic_restricted(path: &Path, text: &str) -> Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| RokoError::invalid(format!("path {} has no file name", path.display())))?;
-    let tmp_name = format!(".{}.tmp", file_name.to_string_lossy());
-    let tmp_path = parent.join(tmp_name);
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp_path)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-    }
-    #[cfg(not(unix))]
-    {
-        let mut f = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&tmp_path)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp_path, path)?;
     Ok(())
 }
 
@@ -328,7 +290,7 @@ mod tests {
 
         // Externally modify the file (simulating another process).
         let external = "[webhook]\ngithub = \"external-value\"\n";
-        write_atomic_restricted(&path, external).unwrap();
+        crate::io::atomic_write_owner_only(&path, external.as_bytes()).unwrap();
 
         // Cache is stale until refresh.
         assert_eq!(store.get(&ns).unwrap(), None);
@@ -371,11 +333,45 @@ mod tests {
         }
     }
 
+    /// Stores writing one secrets file at once, as `roko config set-secret`
+    /// in two terminals would, never fail and never publish a mixed or
+    /// truncated file: each write stages in a file of its own.
+    #[test]
+    fn concurrent_stores_never_publish_a_mixed_secrets_file() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("secrets.toml");
+        FileStore::open(&path).unwrap();
+        let ns = Namespace::new("llm", "anthropic");
+        let writers: Vec<_> = (0..4)
+            .map(|writer| {
+                let (path, ns) = (path.clone(), ns.clone());
+                std::thread::spawn(move || {
+                    let store = FileStore::open(&path).unwrap();
+                    let value = format!("writer-{writer}-").repeat(4096);
+                    for _ in 0..25 {
+                        store.set(&ns, value.clone()).unwrap();
+                    }
+                    value
+                })
+            })
+            .collect();
+        let values: Vec<String> = writers
+            .into_iter()
+            .map(|writer| writer.join().expect("a writer failed"))
+            .collect();
+
+        let published = FileStore::open(&path).unwrap().get(&ns).unwrap();
+        assert!(
+            published.is_some_and(|value| values.contains(&value)),
+            "the secrets file holds no writer's whole value"
+        );
+    }
+
     #[test]
     fn file_store_rejects_invalid_toml() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("secrets.toml");
-        write_atomic_restricted(&path, "this is [not valid toml").unwrap();
+        crate::io::atomic_write_owner_only(&path, b"this is [not valid toml").unwrap();
         let err = FileStore::open(&path).unwrap_err();
         assert!(matches!(err, RokoError::Invalid(_)));
     }

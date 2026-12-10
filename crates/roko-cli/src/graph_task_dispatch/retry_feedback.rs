@@ -570,7 +570,7 @@ fn persist(state: &BookState, plan_id: &str) -> Option<PathBuf> {
             .map_err(std::io::Error::other)
             .and_then(|text| {
                 let text = roko_core::obs::scrub_secrets_in_json(&text);
-                roko_core::io::atomic_write(path, text.as_bytes())
+                roko_core::io::atomic_write_bytes(path, text.as_bytes())
             })
     };
     match written {

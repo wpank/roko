@@ -14,24 +14,21 @@ roko-core = { path = "../roko-core" }
 
 | Type | Purpose |
 | --- | --- |
-| `MemorySubstrate` | In-memory `Substrate` — tests, ephemeral state, hot indexes |
-| `NoOpScorer`, `NoOpGate`, `NoOpRouter`, `NoOpComposer`, `NoOpPolicy` | Identity defaults for the six traits |
+| `MemorySubstrate` | In-memory `Store` — tests, ephemeral state, hot indexes |
+| `NoOpScorer`, `NoOpGate`, `NoOpComposer`, `NoOpPolicy` | Identity defaults for the kernel traits |
 | `SumScorer`, `MulScorer`, `ConstScorer` | Compose other scorers linearly or multiplicatively |
-| `FirstRouter`, `HighestScoreRouter`, `RoundRobinRouter` | Simple `Router` impls |
-| `InMemoryTraceSink` | Swallowable trace buffer for tests |
 | `StaticToolRegistry`, `ROKO_BUILTIN_TOOLS` | Read-only tool registry |
 
 ## Example
 
 ```rust
-use roko_std::{MemorySubstrate, NoOpScorer, HighestScoreRouter};
-use roko_core::{Context, Query, Substrate};
+use roko_std::MemorySubstrate;
+use roko_core::{Context, Query, Store};
 
 let sub = MemorySubstrate::new();
 sub.put(signal).await?;
 
 let hits = sub.query(&Query::all(), &Context::now()).await?;
-let pick = HighestScoreRouter.pick(&hits, &Context::now());
 ```
 
 ## Positioning

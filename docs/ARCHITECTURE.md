@@ -116,7 +116,7 @@ In words:
 | How an agent is built | `crates/roko-agent/src/provider/mod.rs` (`create_agent_for_model`) |
 | How tool calls are policed | `crates/roko-agent/src/dispatcher/mod.rs`, `crates/roko-agent/src/safety/` |
 | How work reaches a branch | `crates/roko-cli/src/graph_execution/batch.rs`, `delivery.rs`, `plan_verify.rs` |
-| What a run leaves on disk | `crates/roko-cli/src/graph_checkpoint.rs`, `crates/roko-fs/src/layout.rs` |
+| What a run leaves on disk | `crates/roko-cli/src/graph_checkpoint.rs`, `crates/roko-core/src/layout.rs` |
 
 ## 2. The loop, hop by hop
 
@@ -490,7 +490,7 @@ checkpoints `interrupted` through their open commit point (bug-4641e3).
 | `.roko/runtime/` | `workspace_lock.rs`, `serve_lifecycle.rs`, `state_hub_ipc.rs` | `roko.lock`, `roko.runner.lock`, `serve.json`, `hub.sock` |
 | `.roko/roko.log` | the binary's tracing (`main.rs`) | Logs. They reach stderr only with `-v`, `ROKO_LOG` or `RUST_LOG` |
 
-`RokoLayout` (`crates/roko-fs/src/layout.rs`) is the catalogue of these paths. Plan state is not kept in `tasks.toml`.
+`RokoLayout` (`crates/roko-core/src/layout.rs`, re-exported as `roko_fs::layout`) is the catalogue of these paths. Plan state is not kept in `tasks.toml`.
 `roko plan status` and `roko plan list` read the checkpoint, so a failed task reads as failed whatever `tasks.toml`
 says (`overlay_graph_checkpoint_status` in `crates/roko-cli/src/plan.rs`, `plan_status_view.rs`).
 
@@ -782,8 +782,9 @@ The dependency directions that matter, each checked in the crates' manifests:
   `TaskDispatcher` (section 2.2).
 - **roko-learn depends on roko-agent** (and on roko-daimon), not the other way round. roko-gate depends on roko-learn.
 - **roko-serve does not depend on roko-cli.** The CLI implements serve's `CliRuntime` trait instead (section 3.4).
-- **roko-fs depends on roko-core.** An I/O helper that roko-core itself needs has to live in roko-core
-  (`roko_core::io`). The stronger versions, with file and directory fsync, live in roko-fs (`roko_fs::atomic`).
+- **roko-fs depends on roko-core.** An I/O helper that roko-core itself needs has to live in roko-core. So the one
+  atomic-write implementation (a unique staging file, file and directory fsync) is `roko_core::io::atomic_write_bytes`,
+  which `roko_fs::atomic` re-exports beside its locked JSON transactions.
 
 **roko-execution** holds two things the surfaces share: the diagnostic service behind `roko doctor` and preflight
 (`diagnostics/`), and the authored-graph controller behind `roko graph run` (`authored_graph.rs`). The plan path does
@@ -792,11 +793,11 @@ not go through it. Plan runs assemble their services in `plan_runner.rs`, serve 
 
 **The kernel.** The protocol noun is `Signal` (`crates/roko-core/src/signal.rs`), a content-addressed datum with
 provenance and lineage. `Engram` is a backward-compatible alias of it. Graph cells exchange Signals, and a verify step's
-gate reads its payload from one. `crates/roko-core/src/traits.rs` defines the kernel traits. Those with production
-implementations include `Store` (roko-fs `FileSubstrate`), `ColdStore` (roko-fs `ArchiveColdSubstrate`), `Verify`
-(roko-gate's gates), `React` (roko-conductor's watchers), `Compose` (roko-compose's `PromptComposer`), `Bus`
-(roko-runtime `PulseBus`) and `Connect` (roko-runtime `HttpJsonConnector`). The plan path uses these through concrete
-types, not through a generic loop over the traits.
+gate reads its payload from one. `crates/roko-core/src/traits.rs` defines the eight kernel traits, each with production
+implementations: `Store` (roko-fs `FileSubstrate`), `ColdStore` (roko-fs `ArchiveColdSubstrate`), `Score`
+(`PredictiveScorer`), `Verify` (roko-gate's gates), `React` (roko-conductor's watchers), `Compose` (roko-compose's
+`PromptComposer`), `Bus` (roko-runtime `PulseBus`) and `Connect` (roko-runtime `HttpJsonConnector`). The plan path uses
+these through concrete types, not through a generic loop over the traits.
 
 `default-members` in the workspace `Cargo.toml` is roko-cli, roko-mcp-code and roko-mcp-github, so a bare
 `cargo build` builds what ships. `--workspace` builds everything.

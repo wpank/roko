@@ -2130,7 +2130,7 @@ impl AppState {
         let json = serde_json::to_string_pretty(&registry)
             .map_err(|e| anyhow::anyhow!("serialize workspace registry: {e}"))?;
         let path = workspace_registry_path_for(&self.workdir);
-        roko_core::io::atomic_write_async(&path, json.as_bytes())
+        roko_core::io::atomic_write_bytes_async(&path, json.as_bytes())
             .await
             .map_err(|e| anyhow::anyhow!("write workspace registry: {e}"))?;
         Ok(())

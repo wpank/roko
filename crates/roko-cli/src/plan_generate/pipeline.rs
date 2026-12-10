@@ -35,7 +35,7 @@ use anyhow::{Context as _, Result, anyhow};
 use indexmap::IndexMap;
 use roko_core::config::routing::LadderConfig;
 use roko_core::config::schema::ModelProfile;
-use roko_core::io::atomic_write_str;
+use roko_core::io::atomic_write_bytes;
 use roko_learn::runtime_feedback::GenerationSourceChecks;
 pub use roko_learn::runtime_feedback::{ArtifactValidationReport, GenerationOutcome};
 
@@ -923,7 +923,7 @@ fn keep_rejected_draft(
          It held no plan that validates:\n\n{error}\n\n\
          ## The planner's reply\n\n{reply}\n"
     );
-    match std::fs::create_dir_all(&dir).and_then(|()| atomic_write_str(&path, &text)) {
+    match std::fs::create_dir_all(&dir).and_then(|()| atomic_write_bytes(&path, text.as_bytes())) {
         Ok(()) => Some(path),
         Err(error) => {
             tracing::warn!(
@@ -1418,7 +1418,7 @@ fn write_regenerated_plan(
     );
     let rendered =
         toml::to_string_pretty(&merged.tasks).context("serialize regenerated tasks.toml")?;
-    atomic_write_str(&plan_dir.join("tasks.toml"), &rendered)
+    atomic_write_bytes(&plan_dir.join("tasks.toml"), rendered.as_bytes())
         .with_context(|| format!("write tasks.toml to {}", plan_dir.display()))?;
     println!("📋 Regenerated tasks.toml in {}", plan_dir.display());
     for task in &merged.kept_done {
@@ -2996,7 +2996,7 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
             } else {
                 std::fs::create_dir_all(&plan_dir)
                     .with_context(|| format!("create plan dir {}", plan_dir.display()))?;
-                atomic_write_str(&plan_dir.join("tasks.toml"), &validated_toml)
+                atomic_write_bytes(&plan_dir.join("tasks.toml"), validated_toml.as_bytes())
                     .with_context(|| format!("write tasks.toml to {}", plan_dir.display()))?;
                 say_out!(
                     "📋 Wrote tasks.toml ({} bytes) to {}",
@@ -3014,7 +3014,7 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
                     .or_else(|| extract_fenced_block(&output, "md"));
                 if let Some(plan_md) = plan_md_content {
                     let plan_md = with_repairs(plan_md.to_string(), &repairs);
-                    atomic_write_str(&plan_dir.join("plan.md"), &plan_md)
+                    atomic_write_bytes(&plan_dir.join("plan.md"), plan_md.as_bytes())
                         .with_context(|| format!("write plan.md to {}", plan_dir.display()))?;
                     say_out!(
                         "📋 Wrote plan.md ({} bytes) to {}",
@@ -3034,7 +3034,7 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
                         |tasks| overview::overview_plan_md(slug, &source.content, &tasks),
                     );
                     let plan_md = with_repairs(plan_md, &repairs);
-                    atomic_write_str(&plan_dir.join("plan.md"), &plan_md)
+                    atomic_write_bytes(&plan_dir.join("plan.md"), plan_md.as_bytes())
                         .with_context(|| format!("write plan.md to {}", plan_dir.display()))?;
                 }
             }

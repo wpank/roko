@@ -53,7 +53,7 @@ turn_budget_usd = 0.5
 ```
 
 Override fields: `model`, `backend`, `effort`, `temperament`, `context_limit_k`,
-`tools`, `budget`, `thresholds`, `routing_overrides`, `turn_budget_usd`.
+`tools`, `budget`, `thresholds`, `turn_budget_usd`.
 
 ### `[agent.data_llm]` -- DataLlmConfig
 
@@ -281,7 +281,6 @@ survives the loader, which drops keys the serialized default config lacks.
 | `parallel_enabled` | bool | false | Enable parallel execution |
 | `express_mode` | bool | false | Skip non-essential steps |
 | `max_auto_fix_attempts` | u32 | 3 | Auto-fix retry limit |
-| `auto_fix_model` | String | MODEL_FOCUSED | Model for auto-fix attempts |
 
 ---
 
@@ -300,11 +299,8 @@ keys `replan_on_gate_failure`, `replan_max_per_plan` and `replan_gate_attempts` 
 | `auto_playbook_refresh` | bool | true | Refresh playbook rules after successful tasks. No effect |
 | `knowledge_file_intel` | bool | true | Inject file difficulty profiles into agent context. No effect |
 | `knowledge_warnings` | bool | true | Inject knowledge-store warnings into agent context. No effect |
-| `knowledge_wave_context` | bool | true | Pass wave context between tasks. No effect |
 | `knowledge_error_patterns` | bool | true | Match error signatures against known patterns. No effect |
 | `learning_min_occurrences` | usize | 2 | Occurrences before a learned rule is promoted. No effect |
-| `file_intel_max_entries` | usize | 15 | Maximum file-intel entries injected per task. No effect |
-| `warning_max_entries` | usize | 5 | Maximum warning entries injected per task. No effect |
 | `dream_on_completion` | bool | false | Opt in to dream consolidation on plan completion; otherwise dreams run on demand via `roko knowledge dream run`. No effect on Graph runs: nothing emits the plan-completion event (q-6b7cca) |
 | `use_lookahead_router` | bool | false | Pass the cascade router's pick through `LookaheadRouter`, which may choose a cheaper tier. No effect |
 | `lookahead_threshold` | f64 | 0.7 | Success probability at which the lookahead router accepts a cheaper tier. No effect |

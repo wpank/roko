@@ -1,58 +1,198 @@
-//! Atomic file I/O utilities.
+//! Atomic file replacement and JSONL appends: the one implementation every
+//! crate writes through.
 //!
-//! All state-critical writes should use [`atomic_write`] or [`atomic_write_async`]
-//! to prevent partial / corrupted files on crash.
+//! # Atomic writes
+//!
+//! [`atomic_write_bytes`] is roko's way to replace a file so that a reader
+//! sees either the old contents or the new, never a mix, even across a crash
+//! or power loss. [`atomic_write_json`], [`atomic_write_owner_only`] and
+//! [`atomic_write_bytes_async`] are thin wrappers over it, and roko-fs
+//! re-exports them (`roko_fs::atomic`). It lives here rather than in roko-fs
+//! because roko-core's own writers (the secrets file, the recipe store) need
+//! it, and roko-fs depends on roko-core.
+//!
+//! Crash-durability contract (backlog #36 verification, 2026-09-03), in this
+//! order:
+//!   1. create the parent directory (`create_dir_all`);
+//!   2. exclusively create a unique sibling staging file (`create_new`, named
+//!      `<target>.tmp.<pid>.<sequence>`; mode `0600` for
+//!      [`atomic_write_owner_only`] on Unix);
+//!   3. `write_all` the payload and `sync_all` the staging file;
+//!   4. close it and `rename` it over the target (atomic on one POSIX
+//!      filesystem, which a sibling guarantees);
+//!   5. `sync_all` the parent directory (Unix only), so the rename itself
+//!      survives a power loss.
+//!
+//! The staging name is unique per call and created exclusively, so two
+//! writers of one target, threads or processes, never share staging state:
+//! neither can truncate the other's half-written file or rename it into
+//! place. On an error before the rename only this call's staging file is
+//! removed; the target and any older debris (a crashed writer's, possibly
+//! with a reused pid) are left alone for their owner to deal with.
+//!
+//! # JSONL appends
 //!
 //! JSONL appenders write each row with [`append_jsonl`], [`append_jsonl_line`]
 //! or [`write_jsonl_line`]: the row and its newline in one write, so rows
 //! appended at once never interleave.
 
+use std::ffi::OsString;
 use std::io::{self, Write};
-use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
-/// Atomically write `data` to `path` by writing to a `.tmp` sibling, then
-/// renaming.  Safe when `path` and the temp file are on the same filesystem
-/// (rename is atomic on POSIX / NTFS).
+/// Atomically replace the file at `path` with `data`, durably (see the
+/// [module docs](self) for the exact contract). Parent directories are
+/// created if they don't exist.
 ///
-/// Parent directories are created if they don't exist.
-pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = tmp_path(path);
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        // Clean up the temp file on rename failure.
-        let _ = std::fs::remove_file(&tmp);
-    })
+/// # Errors
+///
+/// Any error creating the directory or the staging file, writing or syncing
+/// it, renaming it over `path`, or syncing the parent directory.
+pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
+    replace_file(path, data, StagingMode::Default)
 }
 
-/// Async variant of [`atomic_write`].
-pub async fn atomic_write_async(path: &Path, data: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
+/// [`atomic_write_bytes`] for a file only its owner may read or write: the
+/// staging file, and so the published file, is created with mode `0600` on
+/// Unix (the process umask can only narrow it). Elsewhere it is
+/// [`atomic_write_bytes`].
+///
+/// # Errors
+///
+/// As [`atomic_write_bytes`].
+pub fn atomic_write_owner_only(path: &Path, data: &[u8]) -> io::Result<()> {
+    replace_file(path, data, StagingMode::OwnerOnly)
+}
+
+/// Atomically replace the file at `path` with `value` as pretty-printed
+/// JSON ([`atomic_write_bytes`]).
+///
+/// # Errors
+///
+/// An [`io::ErrorKind::InvalidData`] error if `value` cannot be serialized,
+/// else as [`atomic_write_bytes`].
+pub fn atomic_write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
+    let json = serde_json::to_vec_pretty(value)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    atomic_write_bytes(path, &json)
+}
+
+/// [`atomic_write_bytes`] on the blocking thread pool, for async callers:
+/// the file and directory syncs must not stall an async worker thread.
+///
+/// # Errors
+///
+/// As [`atomic_write_bytes`], or an error if the blocking task panicked.
+pub async fn atomic_write_bytes_async(path: &Path, data: &[u8]) -> io::Result<()> {
+    let (path, data) = (path.to_path_buf(), data.to_vec());
+    tokio::task::spawn_blocking(move || atomic_write_bytes(&path, &data))
+        .await
+        .map_err(|error| io::Error::other(format!("atomic write task failed: {error}")))?
+}
+
+/// How a staging file is created.
+#[derive(Clone, Copy)]
+enum StagingMode {
+    /// With the process's default permissions.
+    Default,
+    /// Readable and writable by its owner only (`0600` on Unix).
+    OwnerOnly,
+}
+
+/// The one atomic-replace implementation behind every public writer here.
+fn replace_file(path: &Path, data: &[u8], mode: StagingMode) -> io::Result<()> {
+    let parent = parent_dir_for(path);
+    std::fs::create_dir_all(parent)?;
+
+    let (staging, mut file) = create_staging_file(path, mode)?;
+    if let Err(error) = file.write_all(data).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&staging);
+        return Err(error);
     }
-    let tmp = tmp_path(path);
-    tokio::fs::write(&tmp, data).await?;
-    if let Err(e) = tokio::fs::rename(&tmp, path).await {
-        // Clean up the temp file on rename failure.
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(e);
+    drop(file);
+
+    if let Err(error) = std::fs::rename(&staging, path) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(error);
     }
+
+    // The file sync made the contents durable; syncing the directory makes
+    // the rename durable across a power loss.
+    sync_parent_dir(parent)
+}
+
+/// The directory `path` is published in: its parent, or `.` for a bare
+/// file name.
+fn parent_dir_for(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+/// Exclusively create a fresh staging file beside `path`.
+fn create_staging_file(path: &Path, mode: StagingMode) -> io::Result<(PathBuf, std::fs::File)> {
+    // Process IDs are reused after a crash, so an owned-looking debris file
+    // may already hold the first name. Never truncate it: take the next
+    // sequence number instead.
+    for _ in 0..64 {
+        let staging = staging_path_for(path);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        apply_staging_mode(&mut options, mode);
+        match options.open(&staging) {
+            Ok(file) => return Ok((staging, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a unique atomic-write staging file",
+    ))
+}
+
+#[cfg(unix)]
+fn apply_staging_mode(options: &mut std::fs::OpenOptions, mode: StagingMode) {
+    use std::os::unix::fs::OpenOptionsExt;
+    if matches!(mode, StagingMode::OwnerOnly) {
+        options.mode(0o600);
+    }
+}
+
+#[cfg(not(unix))]
+fn apply_staging_mode(_options: &mut std::fs::OpenOptions, _mode: StagingMode) {}
+
+/// Process-wide sequence that makes each staging name unique within a
+/// process; the pid makes it unique across processes.
+static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// A unique sibling staging path for `target`:
+/// `<target file name>.tmp.<pid>.<sequence>`.
+fn staging_path_for(target: &Path) -> PathBuf {
+    let sequence = STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let mut name = target
+        .file_name()
+        .map(OsString::from)
+        .unwrap_or_else(|| OsString::from("artifact"));
+    name.push(format!(".tmp.{}.{sequence}", std::process::id()));
+    target.with_file_name(name)
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(parent: &Path) -> io::Result<()> {
+    std::fs::File::open(parent)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_parent: &Path) -> io::Result<()> {
+    // Opening a directory as a file is not portable. The data file was
+    // synced; platforms without directory fsync rely on rename's own
+    // durability.
     Ok(())
-}
-
-/// Atomically write string data to `path`.
-pub fn atomic_write_str(path: &Path, data: &str) -> io::Result<()> {
-    atomic_write(path, data.as_bytes())
-}
-
-/// Async variant of [`atomic_write_str`].
-pub async fn atomic_write_str_async(path: &Path, data: &str) -> io::Result<()> {
-    atomic_write_async(path, data.as_bytes()).await
 }
 
 /// Read a file, returning `Ok(None)` for `NotFound` instead of `Err`.
@@ -131,64 +271,138 @@ pub fn append_jsonl<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result
     append_jsonl_line(path, &line)
 }
 
-/// Process-global monotonic counter to prevent tmp-file collisions between
-/// concurrent writers targeting the same destination path.
-static TMP_COUNTER: AtomicU32 = AtomicU32::new(0);
-
-/// Compute a unique temporary file path for atomic writes.
-///
-/// Format: `<path>.tmp.<pid>.<counter>` — unique per-process and per-call,
-/// so concurrent writers to the same destination never collide.
-fn tmp_path(path: &Path) -> std::path::PathBuf {
-    let pid = std::process::id();
-    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".tmp.{pid}.{seq}"));
-    std::path::PathBuf::from(tmp)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
 
-    #[test]
-    fn atomic_write_creates_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.txt");
-        atomic_write(&path, b"hello").unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "hello");
+    /// The staging files left beside `dir`'s entries.
+    fn staging_files(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp."))
+            .collect()
     }
 
     #[test]
-    fn atomic_write_creates_parent_dirs() {
+    fn atomic_write_bytes_creates_file_and_parent_dirs() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a/b/c/test.txt");
-        atomic_write(&path, b"nested").unwrap();
+        atomic_write_bytes(&path, b"nested").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "nested");
     }
 
     #[test]
-    fn atomic_write_overwrites_existing() {
+    fn atomic_write_bytes_overwrites_existing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.txt");
-        atomic_write(&path, b"first").unwrap();
-        atomic_write(&path, b"second").unwrap();
+        atomic_write_bytes(&path, b"first").unwrap();
+        atomic_write_bytes(&path, b"second").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "second");
+        assert!(staging_files(dir.path()).is_empty());
     }
 
     #[test]
-    fn atomic_write_no_tmp_file_remains() {
+    fn atomic_write_json_round_trip() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.txt");
-        atomic_write(&path, b"data").unwrap();
-        // No .tmp.* siblings should remain after a successful write.
-        let siblings: Vec<_> = fs::read_dir(dir.path())
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().starts_with("test.txt.tmp."))
+        let path = dir.path().join("data.json");
+        let value = serde_json::json!({"key": "value", "num": 42});
+        atomic_write_json(&path, &value).unwrap();
+        let read_back: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(read_back, value);
+        assert!(staging_files(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_bare_relative_target_syncs_the_current_directory() {
+        assert_eq!(parent_dir_for(Path::new("state.json")), Path::new("."));
+        assert_eq!(
+            parent_dir_for(Path::new("nested/state.json")),
+            Path::new("nested")
+        );
+    }
+
+    #[test]
+    fn staging_paths_are_unique_siblings() {
+        let target = Path::new("/a/b/router.json");
+        let first = staging_path_for(target);
+        let second = staging_path_for(target);
+        assert_eq!(first.parent(), target.parent());
+        assert!(
+            first
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("router.json.tmp.")
+        );
+        assert_ne!(first, second);
+    }
+
+    /// A crashed writer's staging file, even under this process's pid and
+    /// the next sequence number, is left as it was.
+    #[test]
+    fn atomic_write_leaves_existing_staging_debris_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.bin");
+        let sequence = STAGING_SEQUENCE.load(Ordering::Relaxed);
+        let debris = path.with_file_name(format!("data.bin.tmp.{}.{sequence}", std::process::id()));
+        fs::write(&debris, b"forensic debris").unwrap();
+
+        atomic_write_bytes(&path, b"new state").unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"new state");
+        assert_eq!(fs::read(&debris).unwrap(), b"forensic debris");
+    }
+
+    #[test]
+    fn concurrent_writers_never_publish_partial_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::sync::Arc::new(dir.path().join("data.bin"));
+        let values: Vec<Vec<u8>> = (0_u8..8).map(|byte| vec![byte; 32 * 1024]).collect();
+        let writers: Vec<_> = values
+            .iter()
+            .cloned()
+            .map(|value| {
+                let path = std::sync::Arc::clone(&path);
+                std::thread::spawn(move || atomic_write_bytes(&path, &value))
+            })
             .collect();
-        assert!(siblings.is_empty(), "temp file should be cleaned up");
+        for writer in writers {
+            writer.join().unwrap().unwrap();
+        }
+        assert!(values.contains(&fs::read(&*path).unwrap()));
+        assert!(staging_files(dir.path()).is_empty());
+    }
+
+    /// The published file is the owner's alone, even when it replaces one
+    /// that others could read.
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_owner_only_publishes_a_0600_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.toml");
+        fs::write(&path, "old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        atomic_write_owner_only(&path, b"new").unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[tokio::test]
+    async fn atomic_write_bytes_async_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("async_test.txt");
+        atomic_write_bytes_async(&path, b"async hello")
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "async hello");
     }
 
     #[test]
@@ -211,25 +425,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nonexistent.bin");
         assert_eq!(read_optional_bytes(&path).unwrap(), None);
-    }
-
-    #[test]
-    fn atomic_write_str_works() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.txt");
-        atomic_write_str(&path, "string data").unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "string data");
-    }
-
-    #[tokio::test]
-    async fn atomic_write_async_works() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("async_test.txt");
-        atomic_write_async(&path, b"async hello").await.unwrap();
-        assert_eq!(
-            tokio::fs::read_to_string(&path).await.unwrap(),
-            "async hello"
-        );
     }
 
     #[tokio::test]

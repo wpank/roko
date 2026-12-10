@@ -760,8 +760,8 @@ impl FailureTrace {
 
 /// Runtime-agnostic sink for trace events + finished traces.
 ///
-/// Implementors: `JsonlTraceSink` (roko-std, persistent),
-/// `InMemoryTraceSink` (roko-std, test helper), `NoopTraceSink` (this file).
+/// Implementors: `JsonlTraceSink` (roko-fs, persistent) and
+/// `NoopTraceSink` (this file).
 ///
 /// Sinks must not block the caller — append and return immediately,
 /// buffering downstream if necessary.

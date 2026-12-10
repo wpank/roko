@@ -485,9 +485,9 @@ LM Studio, Ollama, OpenRouter, Perplexity, and a multi-provider setup).
 
 The primary noun is the **Signal**: a content-addressed (BLAKE3), timestamped, scored record of
 something that happened. Signals form a DAG through parent pointers, so you can trace a decision
-back through its lineage (`roko replay <hash>`). The kernel in `crates/roko-core` defines 12 traits:
-Store, ColdStore, Score, Verify, Route, Compose, React, Bus, Observe, Connect, Trigger and
-Substrate. Missing or unknown safety contracts fail closed, so an unsupported tool use is denied.
+back through its lineage (`roko replay <hash>`). The kernel in `crates/roko-core` defines 8 traits, each with production
+implementations: Store, ColdStore, Score, Verify, Compose, React, Bus and Connect. Missing or
+unknown safety contracts fail closed, so an unsupported tool use is denied.
 
 ### Crate map
 

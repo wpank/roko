@@ -385,47 +385,7 @@ fn lenient_permits_dangerous_permissions() {
     assert!(config.runner.dangerously_skip_permissions);
 }
 
-// ── Atomic I/O ──────────────────────────────────────────────────────────
-
-#[test]
-fn atomic_write_creates_and_overwrites() {
-    use roko_core::io::{atomic_write, read_optional};
-
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("state.json");
-
-    // Write initial
-    atomic_write(&path, b"{\"v\":1}").unwrap();
-    let content = read_optional(&path).unwrap();
-    assert_eq!(content.as_deref(), Some("{\"v\":1}"));
-
-    // Overwrite
-    atomic_write(&path, b"{\"v\":2}").unwrap();
-    let content = read_optional(&path).unwrap();
-    assert_eq!(content.as_deref(), Some("{\"v\":2}"));
-
-    // No .tmp.* siblings remain after a successful write.
-    let siblings: Vec<_> = std::fs::read_dir(dir.path())
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .starts_with("state.json.tmp.")
-        })
-        .collect();
-    assert!(siblings.is_empty(), "temp file should be cleaned up");
-}
-
-#[test]
-fn atomic_write_creates_parent_dirs() {
-    use roko_core::io::atomic_write;
-
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("deep").join("nested").join("file.txt");
-    atomic_write(&path, b"nested content").unwrap();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "nested content");
-}
+// ── Optional reads ──────────────────────────────────────────────────────
 
 #[test]
 fn read_optional_returns_none_for_missing() {
@@ -434,20 +394,6 @@ fn read_optional_returns_none_for_missing() {
     let dir = tempfile::tempdir().unwrap();
     let result = read_optional(&dir.path().join("nonexistent")).unwrap();
     assert_eq!(result, None);
-}
-
-#[tokio::test]
-async fn atomic_write_async_works() {
-    use roko_core::io::{atomic_write_async, read_optional_async};
-
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("async.json");
-
-    atomic_write_async(&path, b"{\"async\":true}")
-        .await
-        .unwrap();
-    let content = read_optional_async(&path).await.unwrap();
-    assert_eq!(content.as_deref(), Some("{\"async\":true}"));
 }
 
 // ── Defaults module sanity ──────────────────────────────────────────────

@@ -2,7 +2,7 @@
 id = "find-5d0c21"
 kind = "finding"
 title = "The kernel advertised 12 traits and a universal loop it does not have: select_compose_verify_persist had no production caller, Route only toy impls, Observe and Trigger none, and Substrate was an alias of Store"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -10,6 +10,8 @@ size = "M"
 subsystem = ["roko-cli/doctor"]
 created = 2026-12-10
 updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "55ad820cd"
 source = "audit core CORE-01 and CORE-02 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD1 (core)"
 anchors = ["crates/roko-core/src/traits.rs", "crates/roko-core/src/cell.rs::CellContext", "crates/roko-core/src/lib.rs", "crates/roko-std/src/noop.rs", "crates/roko-cli/src/scaffold.rs::SCAFFOLD_TYPES", "CLAUDE.md"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test ! -e crates/roko-core/src/loop_tick.rs && ! grep -qwE 'trait (Route|Observe|Trigger|Substrate)' crates/roko-core/src/traits.rs && ! grep -rqE 'select_compose_verify_persist|SignalSelectionOutcome|v2_abstractions' crates tests --include='*.rs' && ! grep -q '12 kernel traits' CLAUDE.md && cargo test -p roko-core --test phase1_integration --test cell_execute"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:47:09Z"
+commit = "55ad820cd"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "55ad820cd (+5f1a19d19, an import it left unused) on work/refactor-core. Deleted loop_tick.rs (select_compose_verify_persist), the Route, Observe, Trigger and Substrate traits, Selection and Outcome, roko-std's routers and NoOpRouter, the roko new router scaffold, roko doctor's v2_abstractions check with tests/phase1_protocols.rs, and the test doubles of the deleted traits; CellContext.store is Arc<dyn Store>. roko-core docs, roko explain cognitive, CLAUDE.md, README.md, docs/ARCHITECTURE.md, docs/v3/00-INDEX.md and both CLI references name the eight kernel traits. Branch checks: clippy --workspace -D warnings and clippy -p roko-serve --features groups pass; test --workspace --no-fail-fast passed 17104 tests with one failure, the new CORE-15 test, fixed in cb0de2660 (roko-core lib then 1990 of 1990)."
 +++
 
 ## Problem

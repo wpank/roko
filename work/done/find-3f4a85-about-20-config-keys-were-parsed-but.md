@@ -2,7 +2,7 @@
 id = "find-3f4a85"
 kind = "finding"
 title = "About 20 config keys were parsed but never read, including the whole [resources] GC and cleanup policy, role routing_overrides and the routing weights' knowledge_bias"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-core/config"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "f745cea90"
 source = "audit core CORE-15 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD1 (core)"
 anchors = ["crates/roko-core/src/config/loader.rs::REMOVED_CONFIG_KEYS", "crates/roko-core/src/config/schema.rs::ResourcesConfig", "crates/roko-core/src/config/agent.rs::RoleOverride", "roko.toml"]
@@ -19,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["gap-17e67c", "gap-01fb50", "
 
 [[verify]]
 command = "grep -qw 'fn unread_keys_removed_from_the_schema_still_load_and_are_reported' crates/roko-core/src/config/loader.rs && ! grep -qE '^(gc_on_plan_start|knowledge_wave_context|auto_fix_model|default_template) =' roko.toml && cargo test -p roko-core --lib config::loader::tests::unread_keys_removed_from_the_schema_still_load_and_are_reported"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:57:44Z"
+commit = "f745cea90"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "f745cea90 and cb0de2660 on work/refactor-core. Deleted 21 config fields nothing read (the [resources] GC and cleanup block with per_plan_disk_budget_mb, agent.roles.*.routing_overrides, routing.weights knowledge_bias and provider_pass_rate_weight, pipeline.default_template, conductor.auto_fix_model, two conductor watcher keys, three [learning] knobs, prompt.vcg_warmup_observations) with their defaults and preset values; each is in REMOVED_CONFIG_KEYS, which now takes a * segment, and validation walks a one-field table whose one key is removed (cb0de2660). The new test unread_keys_removed_from_the_schema_still_load_and_are_reported passes: a strict parse of a config setting every removed key loads, and validation reports exactly those keys as removed. roko.toml and docs/v2/19-CONFIG.md updated; gap-17e67c noted. Branch checks: clippy --workspace -D warnings and clippy -p roko-serve --features groups pass; test --workspace --no-fail-fast passed 17104 tests with one failure, the new CORE-15 test, fixed in cb0de2660 (roko-core lib then 1990 of 1990)."
 +++
 
 ## Problem

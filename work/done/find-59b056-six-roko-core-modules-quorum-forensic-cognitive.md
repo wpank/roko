@@ -2,7 +2,7 @@
 id = "find-59b056"
 kind = "finding"
 title = "Six roko-core modules (quorum, forensic, cognitive_registry, polyglot, exoskeleton, catalyst; about 1,640 lines) had no reader outside their own file and lib.rs"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -10,6 +10,8 @@ size = "S"
 subsystem = ["roko-core"]
 created = 2026-12-10
 updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "ce8b7938a"
 source = "audit core CORE-09 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD1 (core)"
 anchors = ["crates/roko-core/src/lib.rs"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "for m in quorum forensic cognitive_registry polyglot exoskeleton catalyst; do test ! -e crates/roko-core/src/$m.rs || exit 1; done; ! grep -rqwE 'QuorumState|CognitiveRegistry|PolyglotProject|CatalystScorer|RouterDecisionRecord|McpCellPayload' crates --include='*.rs' && cargo build -p roko-core"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:44:37Z"
+commit = "ce8b7938a"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "ce8b7938a on work/refactor-core. Deleted roko-core's quorum, forensic, cognitive_registry, polyglot, exoskeleton and catalyst modules with their lib.rs declarations and re-exports (about -1,640 lines). rg across crates, apps and tests finds no deleted public name. Branch checks: clippy --workspace -D warnings and clippy -p roko-serve --features groups pass; test --workspace --no-fail-fast passed 17104 tests with one failure, the new CORE-15 test, fixed in cb0de2660 (roko-core lib then 1990 of 1990)."
 +++
 
 ## Problem

@@ -2,7 +2,7 @@
 id = "find-96f789"
 kind = "finding"
 title = "The classified-transcript chain (TranscriptStore, roko-fs's classified persistence and writer) and roko-std's InMemoryTraceSink, about 2,400 lines, had no production writer or reader"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -10,6 +10,8 @@ size = "S"
 subsystem = ["roko-std"]
 created = 2026-12-10
 updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "1c7fd345d"
 source = "audit core CORE-11 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD1 (core)"
 anchors = ["crates/roko-core/src/lib.rs", "crates/roko-fs/src/lib.rs", "crates/roko-std/src/lib.rs"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test ! -e crates/roko-core/src/transcript_store.rs && test ! -e crates/roko-fs/src/classified_writer.rs && test ! -e crates/roko-fs/src/classified_persistence.rs && test ! -e crates/roko-std/src/trace_sink.rs && ! grep -rqE 'TranscriptStore|ClassifiedRecord|InMemoryTraceSink' crates --include='*.rs' && cargo build -p roko-core -p roko-fs -p roko-std"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:44:07Z"
+commit = "1c7fd345d"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "1c7fd345d on work/refactor-core. Deleted roko_core::transcript_store, roko-fs classified_persistence and classified_writer, and roko-std's InMemoryTraceSink with their re-exports, the roko-std README row and doc mentions (about -2,400 lines); roko_core::tool::transcript stays (roko-cli's transcript view uses it). rg finds no deleted name. Branch checks: clippy --workspace -D warnings and clippy -p roko-serve --features groups pass; test --workspace --no-fail-fast passed 17104 tests with one failure, the new CORE-15 test, fixed in cb0de2660 (roko-core lib then 1990 of 1990)."
 +++
 
 ## Problem

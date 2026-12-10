@@ -13,10 +13,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::budget::{AdaptiveBudget, REFERENCE_CONTEXT_WINDOW_TOKENS};
 use crate::conventions::detect_conventions;
+use crate::role_prompts::MCP_TOOLS_STANZA;
 use crate::role_prompts::role_identity_for;
 use crate::system_prompt_builder::SystemPromptBuilder;
-use crate::templates::common::{AdaptiveBudget, MCP_TOOLS_STANZA, REFERENCE_CONTEXT_WINDOW_TOKENS};
 use crate::token_counter::TokenCounter;
 
 const SOURCE_SAMPLE_LIMIT: usize = 12;

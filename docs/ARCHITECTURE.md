@@ -341,8 +341,8 @@ uses `[authoring] planner_model` unless the request names a model. Chat picks it
 
 When the prompt is over budget, sections are dropped in a fixed priority order, and the dropped sections are listed
 in the prompt's diagnostics. `SystemPromptBuilder::build` normalizes its output (`normalize_for_caching`) so that it
-stays byte-stable for provider prompt caching. Of roko-compose's role templates, only the role identity strings reach
-this path (`role_identity_for`).
+stays byte-stable for provider prompt caching. The role's identity, the prompt's first layer, comes from
+`crates/roko-compose/src/role_identity.rs` (`role_identity_for`).
 
 **Act.** `AgentDispatcherV2` (`crates/roko-cli/src/dispatch_v2.rs`) builds the agent with roko-agent's one
 constructor, `create_agent_for_model` (`crates/roko-agent/src/provider/mod.rs`). That function:

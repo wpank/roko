@@ -7,7 +7,7 @@
 > highest-value content, ordered for the U-shaped attention curve.
 
 > **Implementation status (2026-09):** The Composer trait, PromptComposer,
-> 9-layer SystemPromptBuilder (12+ tests), 11 role templates, 12-step
+> 9-layer SystemPromptBuilder (12+ tests), 12 role identities, 12-step
 > enrichment pipeline, 9 AttentionBidder variants, VCG allocation with
 > LearningBidder + Thompson sampling, cache alignment markers,
 > affect-guided PAD modulation, complexity-adaptive budgets, and U-shape
@@ -22,11 +22,11 @@
 | Composer trait | `crates/roko-core/src/traits.rs` | `Compose` trait: `fn compose(signals, budget, scorer, ctx) -> Signal` |
 | PromptComposer | `crates/roko-compose/src/prompt.rs` | Greedy budget-fitting, U-shape placement, AttentionBidder enum, VCG auto-select, 18+ tests |
 | SystemPromptBuilder | `crates/roko-compose/src/system_prompt_builder.rs` | 9 layers, cache alignment markers, PAD affect guidance, budget profiles, section-effectiveness learning |
-| Role templates | `crates/roko-compose/src/templates/` | 11 templates: implementer, strategist, scribe, reviewer, conductor, researcher, refactorer, integration, quick, task_impl, common |
+| Role identities | `crates/roko-compose/src/role_identity.rs` | The opening text of each built-in role's system prompt; `RoleSystemPromptSpec` (`role_prompts.rs`) builds the rest |
 | Enrichment pipeline | `crates/roko-compose/src/enrichment/` | 12-step pipeline, staleness checking, TOML repair, continue-on-failure |
 | VCG auction | `crates/roko-compose/src/auction.rs` | `vcg_allocate`, `LearningBidder`, `AuctionDiagnostics`, `FairnessConfig`, Pareto check |
 | Cost attribution | `crates/roko-compose/src/cost_attribution.rs` | Per-section token cost tracking |
-| Budget system | `crates/roko-compose/src/templates/common.rs` | `PromptBudget`, `budget_for`, `adaptive_budget_for` |
+| Budget system | `crates/roko-compose/src/budget.rs` | `PromptBudget`, `budget_for`, `adaptive_budget_for` |
 
 ---
 
@@ -313,7 +313,7 @@ Each receives a distinct identity, per-role token budget, and section emphasis:
 | 11 | **Researcher** | Deep research with citations | Opus | Default budgets, moderate skills |
 | 12 | **Conductor** | Coordinate multi-agent execution | Opus | Large plan visibility |
 
-Template files: `crates/roko-compose/src/templates/{implementer,strategist,scribe,reviewer,conductor,researcher,refactorer,integration,quick,task_impl,common}.rs`
+Identity texts: `crates/roko-compose/src/role_identity.rs`.
 
 ### Per-role token budgets
 
@@ -1300,7 +1300,7 @@ cargo test -p roko-compose -- prompt
 cargo test -p roko-compose -- system_prompt_builder
 cargo test -p roko-compose -- auction
 cargo test -p roko-compose -- enrichment
-cargo test -p roko-compose -- templates
+cargo test -p roko-compose -- role_prompts
 cargo test -p roko-compose -- cost_attribution
 
 # Full compose crate

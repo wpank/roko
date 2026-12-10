@@ -1,32 +1,28 @@
-//! Shared role-based system prompt construction helpers.
+//! The role system prompt: [`RoleSystemPromptSpec`], the one typed constructor
+//! of the system prompt a plan task's agent runs with.
 //!
-//! This module centralizes the prompt wiring that was previously duplicated
-//! across CLI entrypoints. It uses [`SystemPromptBuilder`] plus the existing
-//! role-template identities from [`crate::templates`] and exposes a typed API
-//! suitable for both single-shot and orchestrated execution paths.
+//! The spec drives [`SystemPromptBuilder`] layer by layer: the role's identity
+//! ([`crate::role_identity`]), the project conventions, the tool allowlist, the
+//! anti-patterns, the task's domain, context, files and task text, a retry's
+//! gate feedback, and the learned extras (skills, playbooks, pheromones,
+//! affect guidance). [`RoleSystemPromptSpec::compose_build_with_budget`] and
+//! its variants then fit the sections to a token budget with
+//! [`PromptComposer`]. roko-cli's `dispatch/prompt_builder.rs` builds the spec
+//! for every plan task. The module also holds the built-in role policies
+//! (`RoleProfile`, `PromptPolicy`) loaded from the bundled manifest.
 
 use crate::ContextChunk;
 use crate::GateFeedback;
 use crate::PadState;
-use crate::budget::{Complexity, adjusted_adaptive_budget_for};
+use crate::budget::{Complexity, REFERENCE_CONTEXT_WINDOW_TOKENS, adjusted_adaptive_budget_for};
 use crate::prompt::estimate_tokens;
 use crate::prompt::{
     COMPOSITION_MANIFEST_TAG, CompositionManifest, ContextStrategy, PromptBuild, PromptComposer,
     PromptSection, SectionPriority,
 };
+pub use crate::role_identity::role_identity_for;
 use crate::scorer::{GoalDirectedHeuristicScorer, SectionScorer};
 use crate::system_prompt_builder::SystemPromptBuilder;
-use crate::templates::RolePromptTemplate;
-use crate::templates::common::{MCP_TOOLS_STANZA, REFERENCE_CONTEXT_WINDOW_TOKENS};
-use crate::templates::conductor::ConductorTemplate;
-use crate::templates::implementer::ImplementerTemplate;
-use crate::templates::integration::IntegrationTemplate;
-use crate::templates::quick::{QuickFixTemplate, QuickReviewerTemplate};
-use crate::templates::refactorer::RefactorerTemplate;
-use crate::templates::researcher::ResearcherTemplate;
-use crate::templates::reviewer::{Reviewer, ReviewerTemplate};
-use crate::templates::scribe::{ScribeTemplate, ScribeVariant};
-use crate::templates::strategist::StrategistTemplate;
 use roko_core::error::{Result, RokoError};
 use roko_core::traits::Score as ScoreFn;
 use roko_core::{AgentRole, Budget, Compose, Context, ManifestError};
@@ -834,6 +830,16 @@ impl RoleSystemPromptSpec {
     }
 }
 
+/// The MCP tools stanza: tells agents to prefer the free MCP tools over
+/// shelling out. [`tool_allowlist_instructions`] adds it when the dispatch has
+/// MCP servers.
+pub const MCP_TOOLS_STANZA: &str = "\
+## MCP Tools (free, instant)
+
+You have MCP server tools. Use them for file reading, searching, and navigation \
+instead of shelling out. They are faster and do not consume subprocess budget.
+";
+
 /// Render the tool allowlist guidance block from a comma-separated list.
 ///
 /// The MCP tools stanza is included only when `has_mcp_tools` is `true` so
@@ -857,99 +863,68 @@ pub fn tool_allowlist_instructions(tools_csv: &str, has_mcp_tools: bool) -> Stri
     }
 }
 
-/// Resolve role identity text from template modules plus typed fallbacks.
-#[must_use]
-pub fn role_identity_for(role: AgentRole) -> String {
-    match role {
-        AgentRole::Strategist => StrategistTemplate.role_identity().to_string(),
-        AgentRole::Implementer => ImplementerTemplate.role_identity().to_string(),
-        AgentRole::Architect => ReviewerTemplate::new(Reviewer::Architect)
-            .role_identity()
-            .to_string(),
-        AgentRole::Auditor => ReviewerTemplate::new(Reviewer::Auditor)
-            .role_identity()
-            .to_string(),
-        AgentRole::QuickReviewer => QuickReviewerTemplate.role_identity().to_string(),
-        AgentRole::Scribe => {
-            ScribeTemplate::role_identity_for_variant(ScribeVariant::Initial).to_string()
-        }
-        AgentRole::Critic => {
-            ScribeTemplate::role_identity_for_variant(ScribeVariant::Critic).to_string()
-        }
-        AgentRole::AutoFixer => QuickFixTemplate.role_identity().to_string(),
-        AgentRole::IntegrationTester => IntegrationTemplate.role_identity().to_string(),
-        AgentRole::Refactorer => RefactorerTemplate.role_identity().to_string(),
-        AgentRole::Researcher => ResearcherTemplate.role_identity().to_string(),
-        AgentRole::Conductor => ConductorTemplate.role_identity().to_string(),
-        other => format!(
-            "You are an AI agent in the {} role. Complete your assigned task.",
-            other.label()
-        ),
-    }
-}
-
 /// Resolve prompt source metadata for a built-in role.
 #[must_use]
 pub fn role_prompt_source_for(role: AgentRole) -> RolePromptSource {
     match role {
         AgentRole::Strategist => RolePromptSource {
             source_id: "roko.builtin.role.strategist",
-            location: "crates/roko-compose/src/templates/strategist.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Implementer => RolePromptSource {
             source_id: "roko.builtin.role.implementer",
-            location: "crates/roko-compose/src/templates/implementer.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Architect => RolePromptSource {
             source_id: "roko.builtin.role.architect",
-            location: "crates/roko-compose/src/templates/reviewer.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Auditor => RolePromptSource {
             source_id: "roko.builtin.role.auditor",
-            location: "crates/roko-compose/src/templates/reviewer.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::QuickReviewer => RolePromptSource {
             source_id: "roko.builtin.role.quick-reviewer",
-            location: "crates/roko-compose/src/templates/quick.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Scribe => RolePromptSource {
             source_id: "roko.builtin.role.scribe",
-            location: "crates/roko-compose/src/templates/scribe.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Critic => RolePromptSource {
             source_id: "roko.builtin.role.critic",
-            location: "crates/roko-compose/src/templates/scribe.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::AutoFixer => RolePromptSource {
             source_id: "roko.builtin.role.auto-fixer",
-            location: "crates/roko-compose/src/templates/quick.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::IntegrationTester => RolePromptSource {
             source_id: "roko.builtin.role.integration-tester",
-            location: "crates/roko-compose/src/templates/integration.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Refactorer => RolePromptSource {
             source_id: "roko.builtin.role.refactorer",
-            location: "crates/roko-compose/src/templates/refactorer.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Researcher => RolePromptSource {
             source_id: "roko.builtin.role.researcher",
-            location: "crates/roko-compose/src/templates/researcher.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         AgentRole::Conductor => RolePromptSource {
             source_id: "roko.builtin.role.conductor",
-            location: "crates/roko-compose/src/templates/conductor.rs",
+            location: "crates/roko-compose/src/role_identity.rs",
             roko_owned: true,
         },
         other => RolePromptSource {
@@ -1025,6 +1000,12 @@ mod tests {
     use roko_learn::playbook::Playbook;
     use roko_learn::skill_library::Skill;
     use std::collections::HashSet;
+
+    #[test]
+    fn mcp_tools_stanza_mentions_mcp() {
+        assert!(MCP_TOOLS_STANZA.contains("MCP"));
+        assert!(MCP_TOOLS_STANZA.contains("free"));
+    }
 
     #[test]
     fn role_identities_are_non_empty_and_distinct_for_core_roles() {

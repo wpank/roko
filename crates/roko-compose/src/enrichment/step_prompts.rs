@@ -1,7 +1,8 @@
-//! Prompt templates for enrichment steps.
+//! The enrichment steps' prompts.
 //!
 //! Each step has a Roko-owned system prompt constant and a function that builds
-//! the user message from input file contents.
+//! the user message from input file contents; [`super::prompts::build_prompt`]
+//! picks the pair for a step.
 //!
 //! Anti-pattern #8: **no `std::fs` in this module**. All file content arrives
 //! via function parameters.

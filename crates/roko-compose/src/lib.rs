@@ -7,6 +7,9 @@
 //! - [`PromptComposer`] — combines sections into a final prompt under a token budget
 //! - [`SectionScorer`] and [`GoalDirectedHeuristicScorer`] — rank sections by
 //!   priority/recency or goal-directed heuristic relevance, respectively
+//! - [`RoleSystemPromptSpec`] — the system prompt a role's agent runs with, built
+//!   through [`SystemPromptBuilder`] from the role's identity ([`role_identity`])
+//!   and the task's context
 //!
 //! # Design principle
 //!
@@ -51,13 +54,13 @@ pub mod memory_functor;
 pub mod natural_transforms;
 pub mod prompt;
 pub mod prompt_assembly_service;
+pub mod role_identity;
 pub mod role_prompts;
 #[cfg(feature = "cross-cut-functors")]
 pub mod safety_functor;
 pub mod scorer;
 pub mod strategy;
 pub mod system_prompt_builder;
-pub mod templates;
 pub mod token_counter;
 
 pub use agents_md::AgentsMd;
@@ -70,7 +73,10 @@ pub use auction::{
 };
 #[cfg(feature = "cross-cut-functors")]
 pub use auction::{CrossCutArbitration, CrossCutArbitrator};
-pub use budget::{AdjustedBudget, Complexity, adjusted_adaptive_budget_for, adjusted_budget_for};
+pub use budget::{
+    AdaptiveBudget, AdjustedBudget, Complexity, PromptBudget, REFERENCE_CONTEXT_WINDOW_TOKENS,
+    adaptive_budget_for, adjusted_adaptive_budget_for, adjusted_budget_for, budget_for,
+};
 pub use budget_predictor::{BudgetPredictor, SectionInfluence, TaskFeatures};
 pub use compaction::{ChatMessage, CompactionPolicy, compact_history};
 pub use context_assembler::{ContextAssembler, ContextChunk, ContextSource, PadState, TaskInput};
@@ -116,12 +122,5 @@ pub use scorer::{ActiveInferenceScorer, GoalDirectedHeuristicScorer, SectionScor
 pub use strategy::CompositionStrategy;
 pub use system_prompt_builder::{
     FILE_CONTEXT_HEADING, SystemPromptBuilder, section_heading_for_name,
-};
-pub use templates::{
-    ConductorTemplate, ImplementerInput, ImplementerLanguage, ImplementerTemplate, PlanSlice,
-    PromptBudget, QuickFixInput, QuickFixTemplate, QuickReviewerInput, QuickReviewerTemplate,
-    RefactorerTemplate, ResearcherTemplate, Reviewer, ReviewerInput, ReviewerTemplate,
-    RolePromptTemplate, ScribeInput, ScribeTemplate, budget_for, language_workspace_guidance,
-    scribe::ScribeVariant,
 };
 pub use token_counter::TokenCounter;

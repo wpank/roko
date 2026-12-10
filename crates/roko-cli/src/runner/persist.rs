@@ -9,7 +9,7 @@
 //! `.roko/state/graph/<plan>/checkpoint.json`.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -141,7 +141,7 @@ const RUNG_DEFAULT_EMA: [(u32, f64); 7] = [
 impl GateThresholds {
     #[cfg(test)]
     fn load(path: &Path) -> Result<Self> {
-        let file = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
         serde_json::from_reader(file).with_context(|| format!("parsing {}", path.display()))
     }
 
@@ -552,6 +552,7 @@ fn append_buffered_run_index(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn persist_paths_creates_dirs() {

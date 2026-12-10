@@ -2282,7 +2282,10 @@ fn walk_config_paths(
                     }
                 }
                 // Empty schema arrays (no template element) accept all entries.
-            } else if is_likely_enum_table(schema_val, val) && !is_dynamic_section(&child_path) {
+            } else if is_likely_enum_table(schema_val, val)
+                && !is_dynamic_section(&child_path)
+                && !sets_removed_key(val, &child_path)
+            {
                 // Serde-tagged enums serialize as single-key tables (e.g.
                 // `{ "Prefix": "..." }`). When the schema has one variant
                 // and the input has a different variant, accept it rather
@@ -2291,6 +2294,9 @@ fn walk_config_paths(
                 // Dynamic map sections (providers, models, etc.) are excluded
                 // because their schema sentinel key always differs from the
                 // user-defined key, which would falsely trigger this heuristic.
+                // So is a one-field table whose one key set is a removed key
+                // (`[prompt] vcg_warmup_observations`): it is walked, so the
+                // removal is reported.
             } else {
                 walk_config_paths(val, schema_val, &child_path, diagnostics);
             }
@@ -2327,6 +2333,19 @@ fn is_likely_enum_table(schema: &toml::Value, input: &toml::Value) -> bool {
         return false;
     };
     st.len() == 1 && it.len() == 1 && st.keys().next() != it.keys().next()
+}
+
+/// Whether the table `input`, at the dotted `prefix`, sets a key that
+/// [`REMOVED_CONFIG_KEYS`] lists.
+fn sets_removed_key(input: &toml::Value, prefix: &str) -> bool {
+    input.as_table().is_some_and(|table| {
+        table.keys().any(|key| {
+            let dotted = format!("{prefix}.{key}");
+            REMOVED_CONFIG_KEYS
+                .iter()
+                .any(|(removed, _)| removed_key_matches(removed, &dotted))
+        })
+    })
 }
 
 /// Find the nearest known key by edit distance (Levenshtein).

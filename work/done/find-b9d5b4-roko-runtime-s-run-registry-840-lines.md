@@ -2,7 +2,7 @@
 id = "find-b9d5b4"
 kind = "finding"
 title = "roko-runtime's run registry (840 lines, 13 re-exported names) had no user outside its own file and confused readers with a third run manifest"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["roko-runtime"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "3f3a05bbd"
 source = "audit xcut XCUT-04 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE3 (services)"
 anchors = ["crates/roko-runtime/src/lib.rs", "crates/roko-runtime/src/run_report.rs"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["gap-33828a"], supersedes = [
 
 [[verify]]
 command = "! test -e crates/roko-runtime/src/run_registry.rs && ! grep -rqE 'RunRegistry|roko_runtime::RunManifest|run_registry::' crates apps --include='*.rs' && cargo check -p roko-runtime"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:46:44Z"
+commit = "3f3a05bbd"
+forced = false
+evidence = "3f3a05bbd on work/refactor-services. Deleted roko-runtime run_registry.rs (RunRegistry, RunManifest, RunIndex and the rest, 840 lines), its crate-root re-exports and blake3, which only it used; run_report.rs and the README point at roko-cli graph_execution/run_manifest.rs; gap-33828a re-anchored there. roko-runtime tests pass; clippy -D warnings clean; no RunRegistry left in crates or apps."
 +++
 
 ## Problem

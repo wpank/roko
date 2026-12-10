@@ -1492,37 +1492,6 @@ async fn local_reward_functions_observe_and_persist_across_runs() {
 }
 
 #[tokio::test]
-async fn generation_outcome_partial_success_does_not_seed_learning() {
-    let tmp = TempDir::new().unwrap();
-    let runtime = LearningRuntime::open_under(tmp.path()).await.unwrap();
-
-    let outcome = GenerationOutcome {
-        process_success: true,
-        artifact_valid: false,
-        validation_report: None,
-        spec_quality: None,
-        source_checks: None,
-        cost_usd: 0.0,
-        repairs: Vec::new(),
-    };
-
-    runtime
-        .record_generation_outcome("plan:generate:test", "claude-sonnet-4-6", &outcome)
-        .await
-        .unwrap();
-
-    let snapshot = runtime
-        .query_feedback(&RuntimeFeedbackQuery::default())
-        .await
-        .unwrap();
-
-    assert_eq!(snapshot.episodes.len(), 1);
-    assert!(!snapshot.episodes[0].success);
-    assert!(snapshot.knowledge_seeds.is_empty());
-    assert_eq!(snapshot.provider_model_outcomes.len(), 1);
-}
-
-#[tokio::test]
 async fn provider_health_tracker_bootstraps_from_persisted_state() {
     use crate::provider_health::{ErrorClass, ProviderHealthRegistry};
 

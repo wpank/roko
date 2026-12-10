@@ -1042,55 +1042,6 @@ impl KnowledgeSeedRecord {
     }
 }
 
-// ── Runner feedback event envelope ────────────────────────────────────
-
-/// Normalized runner event accepted by the runtime feedback facade.
-#[derive(Debug, Clone)]
-pub enum RunnerFeedbackEvent {
-    /// A completed run should be persisted and fanned out to all derived feedback logs.
-    CompletedRun {
-        /// Completed-run input.
-        input: Box<CompletedRunInput>,
-    },
-    /// A raw episode should be appended and projected into derived feedback logs.
-    Episode {
-        /// Episode record.
-        episode: Box<Episode>,
-    },
-    /// A raw efficiency event should be appended and projected into summaries.
-    EfficiencyEvent {
-        /// Efficiency event.
-        event: AgentEfficiencyEvent,
-        /// Summary scope for the derived record.
-        scope: EfficiencyScope,
-    },
-    /// A provider/model outcome should be appended directly.
-    ProviderModelOutcome {
-        /// Provider/model outcome record.
-        outcome: ProviderModelOutcomeRecord,
-    },
-    /// A normalized efficiency summary should be appended directly.
-    EfficiencySummary {
-        /// Efficiency summary record.
-        summary: EfficiencySummaryRecord,
-    },
-    /// A gate outcome should be appended directly.
-    GateOutcome {
-        /// Gate outcome record.
-        outcome: GateOutcomeRecord,
-    },
-    /// A retry outcome should be appended directly.
-    RetryOutcome {
-        /// Retry outcome record.
-        outcome: RetryOutcomeRecord,
-    },
-    /// A knowledge seed should be appended directly.
-    KnowledgeSeed {
-        /// Knowledge seed record.
-        seed: KnowledgeSeedRecord,
-    },
-}
-
 // ── Generation outcome ────────────────────────────────────────────────
 
 /// Opaque artifact validation payload carried alongside generation outcomes.
@@ -1206,15 +1157,10 @@ impl GenerationOutcome {
 
 // ── RuntimeFeedbackWrite ──────────────────────────────────────────────
 
-/// Counts of append-only records written by a feedback facade call.
+/// Counts of the records derived from one episode that
+/// `LearningRuntime::record_completed_run` appended.
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeFeedbackWrite {
-    /// Completed-run update when a completed run was recorded.
-    pub learning_update: Option<LearningUpdate>,
-    /// Number of raw efficiency events appended.
-    pub efficiency_events: usize,
-    /// Number of provider/model outcomes appended directly by the facade.
-    pub provider_model_outcomes: usize,
     /// Number of efficiency summaries appended.
     pub efficiency_summaries: usize,
     /// Number of gate outcomes appended.
@@ -1223,23 +1169,6 @@ pub struct RuntimeFeedbackWrite {
     pub retry_outcomes: usize,
     /// Number of knowledge seeds appended.
     pub knowledge_seeds: usize,
-    /// Whether an episode was appended directly by the facade.
-    pub episode_appended: bool,
-}
-
-impl RuntimeFeedbackWrite {
-    pub(crate) fn merge(&mut self, other: Self) {
-        self.efficiency_events += other.efficiency_events;
-        self.provider_model_outcomes += other.provider_model_outcomes;
-        self.efficiency_summaries += other.efficiency_summaries;
-        self.gate_outcomes += other.gate_outcomes;
-        self.retry_outcomes += other.retry_outcomes;
-        self.knowledge_seeds += other.knowledge_seeds;
-        self.episode_appended |= other.episode_appended;
-        if self.learning_update.is_none() {
-            self.learning_update = other.learning_update;
-        }
-    }
 }
 
 // ── Query / Snapshot ──────────────────────────────────────────────────

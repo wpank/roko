@@ -2,7 +2,7 @@
 id = "find-abe4be"
 kind = "finding"
 title = "Plan tasks, roko chat and ACP editor sessions built system prompts three ways, and ACP dropped the working directory and session line from its prompt whenever a file was pinned"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-acp"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "8b113e7fe"
 source = "audit compose-acp COMP-07, COMP-02 and COMP-13 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE2 (compose)"
 anchors = ["crates/roko-compose/src/role_identity.rs::surface_identity_for", "crates/roko-compose/src/role_prompts.rs::RoleSystemPromptSpec", "crates/roko-acp/src/session.rs::build_system_prompt", "crates/roko-cli/src/chat_session.rs::build_chat_system_prompt"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn build_system_prompt_keeps_the_workdir_when_a_file_is_pinned' crates/roko-acp/src && ! grep -q '\"You are ' crates/roko-acp/src/session.rs && ! grep -q 'let role_identity = \"You are' crates/roko-cli/src/chat_session.rs && cargo test -p roko-acp --lib build_system_prompt && cargo test -p roko-compose --lib each_surface_opens_with_its_identity"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T21:18:15Z"
+commit = "8b113e7fe"
+forced = false
+evidence = "8b113e7fe on work/refactor-compose. RoleSystemPromptSpec takes a PromptSurface (plan task, editor, chat) that picks the identity from roko-compose role_identity.rs (surface_identity_for); AcpSession::build_system_prompt and roko-cli build_chat_system_prompt build the spec, with no inline identity left; ACP pinned files are the declared-files layer, so the session line stays. Red first: build_system_prompt_keeps_the_workdir_when_a_file_is_pinned failed (the domain layer held only the pinned files) and passes now. cargo test -p roko-compose (lib 320, snapshot 3 unchanged), -p roko-acp (lib 244 + 19), -p roko-cli --lib chat_session:: dispatch::prompt_builder:: task_parser:: (184); clippy compose, cli and acp clean."
 +++
 
 ## Problem

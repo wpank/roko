@@ -28,7 +28,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::plan_check_events::PlanCheckEvents;
 use super::plan_runner::{PlanRunInterrupt, PlanRunInterruptHandle};
@@ -97,9 +97,26 @@ pub(super) fn step(phase: &str, command: impl Into<String>) -> VerifyStep {
     }
 }
 
+/// A plan's whole-plan check in the shared working tree, as its checkpoint
+/// records it under `roko.plan.verify@1`
+/// ([`crate::graph_checkpoint::PLAN_VERIFY_EXTENSION`]). Under
+/// `--worktree-per-task` the check is the delivery's regression, which the
+/// delivery receipt records instead (`roko.delivery.checks@1`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanVerifyRecord {
+    /// Whether every step passed.
+    pub passed: bool,
+    /// The steps' commands, in order.
+    pub steps: Vec<String>,
+    /// Where the steps came from: `authored` or `cargo-default`.
+    pub source: String,
+    /// The step that failed or was stopped; `null` when the check passed.
+    pub failure: Option<PlanVerifyFailure>,
+}
+
 /// Why a plan's check failed, or was stopped: the step, and the end of its
 /// output.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanVerifyFailure {
     /// The failed step's phase.
     pub phase: String,
@@ -109,7 +126,7 @@ pub struct PlanVerifyFailure {
     pub output: String,
     /// What stopped the step before it ended, such as `cancel` or `SIGINT`,
     /// when the run was asked to stop (bug-7b62ff): the check did not fail.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<String>,
     /// Everything the failed step wrote, stdout then stderr, which a
     /// hand-back searches for the files it names (find-5bcba7). Empty when
@@ -377,6 +394,42 @@ mod tests {
 
     fn verify_step(command: &str) -> VerifyStep {
         step("plan", command)
+    }
+
+    /// The typed plan check record keeps the checkpoint's on-disk shape
+    /// (`roko.plan.verify@1`) in both directions: a record written before it
+    /// had a type reads, and what it writes is what readers of the raw JSON
+    /// index (`failure` is `null` once the check passed).
+    #[test]
+    fn the_plan_check_record_keeps_its_on_disk_shape() {
+        let written_untyped = serde_json::json!({
+            "passed": false,
+            "steps": ["cargo test -p a"],
+            "source": "cargo-default",
+            "failure": {
+                "phase": "test",
+                "command": "cargo test -p a",
+                "output": "the check hung: timed out after 1s",
+            },
+        });
+        let record: PlanVerifyRecord =
+            serde_json::from_value(written_untyped.clone()).expect("an older record reads");
+        let failure = record.failure.clone().expect("the failure");
+        assert_eq!(failure.command, "cargo test -p a");
+        assert_eq!(failure.stopped_by, None);
+        assert_eq!(
+            serde_json::to_value(&record).expect("json"),
+            written_untyped
+        );
+
+        let passed = PlanVerifyRecord {
+            passed: true,
+            failure: None,
+            ..record
+        };
+        let json = serde_json::to_value(&passed).expect("json");
+        assert_eq!(json["failure"], serde_json::Value::Null);
+        assert!(json.as_object().expect("object").contains_key("failure"));
     }
 
     /// gap-60233f: the steps run in order, and the first that fails stops

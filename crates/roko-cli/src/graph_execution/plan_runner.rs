@@ -5680,13 +5680,12 @@ async fn check_plan_in_place(
     );
     let result =
         super::plan_verify::run_plan_verify(workdir, checks, env_passthrough, &events, stop).await;
-    let commands: Vec<&str> = checks.iter().map(|step| step.command.as_str()).collect();
-    checkpoint.record_plan_verify(serde_json::json!({
-        "passed": result.is_ok(),
-        "steps": commands,
-        "source": plan_check_source(plan),
-        "failure": result.as_ref().err(),
-    }))?;
+    checkpoint.record_plan_verify(&super::plan_verify::PlanVerifyRecord {
+        passed: result.is_ok(),
+        steps: checks.iter().map(|step| step.command.clone()).collect(),
+        source: plan_check_source(plan).to_string(),
+        failure: result.as_ref().err().cloned(),
+    })?;
     match result {
         Ok(()) => {
             tracing::info!(plan_id = %plan.id, steps = checks.len(), "plan check passed");

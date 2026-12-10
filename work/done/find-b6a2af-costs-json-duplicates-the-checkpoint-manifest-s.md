@@ -2,7 +2,7 @@
 id = "find-b6a2af"
 kind = "finding"
 title = "costs.json duplicates the checkpoint manifest's committed generation, yet a missing costs.json blocks a resume or throws committed progress away"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "M"
@@ -10,12 +10,22 @@ subsystem = ["roko-cli/graph_checkpoint"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "104109cd7"
 source = "tmp/refactor-2026-12-09/audit/cli-exec.md#EXEC-04"
 anchors = ["crates/roko-cli/src/graph_checkpoint.rs::GraphCostLedgerCheckpoint", "crates/roko-cli/src/graph_checkpoint.rs::CommittedGeneration", "crates/roko-cli/src/graph_checkpoint.rs::prepare_graph_checkpoint_for_run"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -rqw 'fn a_v5_checkpoint_resumes_without_its_cost_ledger' crates/roko-cli/src/ && grep -rqw 'fn a_v4_checkpoint_keeps_the_raised_ceiling_its_ledger_held' crates/roko-cli/src/ && cargo test -p roko-cli --lib graph_checkpoint"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T00:02:01Z"
+commit = "104109cd7"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "104109cd7: checkpoint schema v5, CommittedGeneration holds raised_ceiling_micro_usd, GraphCostLedgerCheckpoint commits through the commit point with no file, set_aside_uncommitted/rebind/write_cost_ledger_atomic deleted; v2/v3 read costs.json, v4 takes the ceiling from it when present. a_v5_checkpoint_resumes_without_its_cost_ledger and a_v4_checkpoint_keeps_the_raised_ceiling_its_ledger_held pass; rcargo test -p roko-cli --lib graph_checkpoint/plan_status_view/budget/diagnose 172 passed; graph_budget_resume and five other checkpoint integration tests pass"
 +++
 
 ## Problem

@@ -2,7 +2,7 @@
 id = "bug-81bde3"
 kind = "bug"
 title = "TUI header SPENT and token totals had two writers that took turns: the all-time efficiency.jsonl sum and the hub's total, neither the run's spend"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/tui"]
 created = 2026-12-09
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "a78ffd0ff"
 source = "audit cli-tui TUI-06 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD3 (tui)"
 anchors = ["crates/roko-cli/src/tui/state/snapshot.rs::TuiState::update_from_dashboard_snapshot", "crates/roko-cli/src/tui/state/snapshot.rs::TuiState::update_from_snapshot"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["gap-ae2586"], supersedes = [
 
 [[verify]]
 command = "! grep -q 'self.cost_dollars = data.efficiency.total_cost_usd' crates/roko-cli/src/tui/state/snapshot.rs && grep -rqw 'fn spent_is_the_shown_runs_spend_and_only_the_hub_writes_it' crates/roko-cli/src/tui && cargo test -p roko-cli --lib spent_is_the_shown_runs_spend_and_only_the_hub_writes_it"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T00:29:58Z"
+commit = "a78ffd0ff"
+forced = false
+evidence = "a78ffd0ff on work/refactor-tui. The hub snapshot is the one writer of the TUI header SPENT: cost_dollars is run_spent_usd, the spend of the snapshot plan set plans (reset by each new plan set), and update_from_snapshot no longer writes the all-time efficiency.jsonl sum or token totals; $0 reads $0. Running tries live call cost and resume carried spend are filed for roko-core as gap-ae2586. Red first: spent_is_the_shown_runs_spend_and_only_the_hub_writes_it read 9.0 after a disk load; it passes with the 698 tests of cargo test -p roko-cli --lib tui::."
 +++
 
 ## Problem

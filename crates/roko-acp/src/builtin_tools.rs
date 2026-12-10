@@ -578,8 +578,7 @@ fn format_tool_title(name: &str, args: &serde_json::Value) -> String {
         }
         "bash" => {
             let cmd = opt_str(args, "command").unwrap_or_default();
-            let short = if cmd.len() > 60 { &cmd[..60] } else { &cmd };
-            format!("$ {short}")
+            format!("$ {}", &cmd[..cmd.floor_char_boundary(60)])
         }
         "ls" => {
             let path = opt_str(args, "path").unwrap_or_else(|| ".".into());
@@ -1084,16 +1083,20 @@ async fn exec_web_fetch(args: &serde_json::Value) -> Result<String, String> {
         .await
         .map_err(|e| format!("web_fetch: body: {e}"))?;
 
-    // Truncate very large responses.
+    Ok(cap_fetched_body(body))
+}
+
+/// Truncate very large `web_fetch` responses, between characters.
+fn cap_fetched_body(body: String) -> String {
     const MAX_BYTES: usize = 100_000;
     if body.len() > MAX_BYTES {
-        Ok(format!(
+        format!(
             "{}\n\n[truncated at {} bytes]",
-            &body[..MAX_BYTES],
+            &body[..body.floor_char_boundary(MAX_BYTES)],
             MAX_BYTES
-        ))
+        )
     } else {
-        Ok(body)
+        body
     }
 }
 
@@ -1153,7 +1156,7 @@ async fn exec_retrieve(args: &serde_json::Value, workdir: &Path) -> Result<Strin
                 for line in &matches {
                     // Show a trimmed version — full lines may be very long JSON.
                     let trimmed = if line.len() > 400 {
-                        format!("{}…", &line[..400])
+                        format!("{}…", &line[..line.floor_char_boundary(400)])
                     } else {
                         line.to_string()
                     };
@@ -1193,6 +1196,48 @@ mod tests {
         tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(exec_bash(&args, workdir, &[], "", None))
+    }
+
+    // ── Cuts of model and page text ──────────────────────────────────────
+
+    /// `prefix_len` ASCII bytes and then `é` (two bytes), so a cut at
+    /// `prefix_len + 1` bytes falls inside the `é`.
+    fn ascii_then_e_acute(prefix_len: usize, tail: &str) -> String {
+        format!("{}é{tail}", "a".repeat(prefix_len))
+    }
+
+    #[test]
+    fn bash_title_keeps_whole_characters() {
+        let command = ascii_then_e_acute(59, " && echo done");
+        let title = format_tool_title("bash", &serde_json::json!({ "command": command }));
+        assert_eq!(title, format!("$ {}", "a".repeat(59)));
+    }
+
+    #[test]
+    fn fetched_body_cap_keeps_whole_characters() {
+        let body = ascii_then_e_acute(99_999, "more page text");
+        let capped = cap_fetched_body(body);
+        assert!(capped.starts_with(&"a".repeat(99_999)));
+        assert!(!capped.contains('é'));
+        assert!(capped.ends_with("[truncated at 100000 bytes]"));
+    }
+
+    #[test]
+    fn retrieve_episode_preview_keeps_whole_characters() {
+        let workdir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(workdir.path().join(".roko")).expect(".roko");
+        let line = ascii_then_e_acute(399, " needle");
+        std::fs::write(
+            workdir.path().join(".roko/episodes.jsonl"),
+            format!("{line}\n"),
+        )
+        .expect("episodes");
+        let args = serde_json::json!({ "query": "needle", "source": "episodes" });
+        let text = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(exec_retrieve(&args, workdir.path()))
+            .expect("retrieve");
+        assert!(text.contains(&format!("{}…", "a".repeat(399))), "{text}");
     }
 
     // ── web_fetch safety ─────────────────────────────────────────────────

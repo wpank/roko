@@ -186,11 +186,7 @@ pub(crate) fn append_assistant_text(assistant_text: &mut String, chunk: &str) ->
         assistant_text.push_str(chunk);
         return false;
     }
-    let mut end = room;
-    while !chunk.is_char_boundary(end) {
-        end -= 1;
-    }
-    assistant_text.push_str(&chunk[..end]);
+    assistant_text.push_str(&chunk[..chunk.floor_char_boundary(room)]);
     room > 0
 }
 

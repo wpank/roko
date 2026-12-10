@@ -660,11 +660,7 @@ pub(crate) fn truncate_to_title(text: &str, max_len: usize) -> String {
     if first_line.len() <= max_len {
         return first_line.to_owned();
     }
-    let mut end = max_len;
-    // Back up to last word boundary.
-    while end > 0 && !first_line.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = first_line.floor_char_boundary(max_len);
     // Try to find a space to break at a word boundary.
     if let Some(space_pos) = first_line[..end].rfind(' ') {
         format!("{}...", &first_line[..space_pos])
@@ -678,11 +674,7 @@ pub(crate) fn truncate_assistant_history(text: &str) -> String {
         return text.to_owned();
     }
 
-    let mut end = MAX_HISTORY_ASSISTANT_BYTES;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-
+    let end = text.floor_char_boundary(MAX_HISTORY_ASSISTANT_BYTES);
     let mut truncated = String::with_capacity(end + "...[truncated]".len());
     truncated.push_str(&text[..end]);
     truncated.push_str("...[truncated]");

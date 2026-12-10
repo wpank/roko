@@ -6,6 +6,9 @@ on:
     paths:
       - "README.md"
       - "CLAUDE.md"
+      - "CONTRIBUTING.md"
+      - "docs/README.md"
+      - "docs/ARCHITECTURE.md"
       - "docs/archive/v1/**/*.md"
       - "docs/v2/**"
       - "docs/v3/**"
@@ -17,6 +20,9 @@ on:
     paths:
       - "README.md"
       - "CLAUDE.md"
+      - "CONTRIBUTING.md"
+      - "docs/README.md"
+      - "docs/ARCHITECTURE.md"
       - "docs/archive/v1/**/*.md"
       - "docs/v2/**"
       - "docs/v3/**"

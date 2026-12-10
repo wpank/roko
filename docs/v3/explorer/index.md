@@ -20,7 +20,7 @@ without JavaScript.
 
 ## Available Tools
 
-### [Architecture Explorer](./architecture)
+### [Architecture Explorer](./architecture.md)
 
 An interactive crate dependency graph with zoom, pan, hover-highlighting,
 and click-to-inspect detail panels. Each node shows a crate's LOC count,
@@ -30,7 +30,7 @@ and follow a link to its documentation chapter.
 **Best for:** Understanding how the major pieces fit together, or quickly
 navigating to a specific component's docs.
 
-### [Data Flow Animator](./data-flow)
+### [Data Flow Animator](./data-flow.md)
 
 An interactive animated pipeline showing the 8-stage signal flow (Query,
 Score, Route, Compose, Act, Verify, Write, React) with play/pause/step
@@ -48,7 +48,7 @@ detailed Mermaid sequence diagrams walk through specific workflows:
 **Best for:** Understanding how data moves through the system during
 different operations.
 
-### [Crate Map](./crate-map)
+### [Crate Map](./crate-map.md)
 
 A comprehensive Mermaid dependency diagram of all 39 workspace crates plus 3
 apps. Color-coded by tier, with clickable links to the relevant documentation

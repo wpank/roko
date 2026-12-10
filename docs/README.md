@@ -53,20 +53,21 @@ npm run docs:build   # a static build in docs/v3/.vitepress/dist
 ## What CI checks
 
 The Docs Lint workflow (`.github/workflows/docs-lint.yml`) runs only when a change touches `README.md`,
-`CLAUDE.md`, `docs/v2`, `docs/v3`, `docs/archive/v1`, `docker/README.md` or `tools/docs_integrity/`. It runs three
-checks:
+`CLAUDE.md`, `CONTRIBUTING.md`, this page, `docs/ARCHITECTURE.md`, `docs/v2`, `docs/v3`, `docs/archive/v1`,
+`docker/README.md` or `tools/docs_integrity/`. It runs three checks:
 
 - **Local links and anchors** (`tools/docs_integrity/check_markdown_links.py`) in `README.md`, `CLAUDE.md`,
-  `docker/README.md` and `docs/v2`. Give it paths to check other files.
+  `CONTRIBUTING.md`, this page, `docs/ARCHITECTURE.md`, `docker/README.md`, `docs/v2` and `docs/v3`. Give it
+  paths to check other files. It doesn't check the archive: links that leave an archived tree were written for
+  its old place.
 - **A list of stale phrases**, written in the workflow file, searched for in `README.md`, `CLAUDE.md`, `docs/v2`
   and `docker/README.md`.
 - **Citation errata** (`tools/docs_integrity/check_citation_errata.py --prose`): whether `docs/v3` and
   `docs/archive/v1` describe the papers they cite the way the reviewed errata list (`tools/docs_integrity/citation_errata.json`)
   says.
 
-`CONTRIBUTING.md`, this page, `docs/ARCHITECTURE.md`, the crate READMEs and `examples/` are outside that
-workflow. Check them yourself:
-`python3 tools/docs_integrity/check_markdown_links.py CONTRIBUTING.md docs/README.md examples`.
+The crate READMEs and `examples/` are outside that workflow. Check them yourself:
+`python3 tools/docs_integrity/check_markdown_links.py examples crates/<name>/README.md`.
 
 ## Where new writing goes
 

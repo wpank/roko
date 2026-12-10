@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Check bounded local Markdown paths and GitHub-style heading anchors.
 
-The default scope is the maintained operator/developer documentation corpus. The
-checker deliberately does not make network requests: external URLs, site-root
-URLs, and non-file URI schemes are outside this gate.
+The default scope is the maintained operator/developer documentation corpus:
+the entry points (README, CLAUDE.md, CONTRIBUTING.md, docs/README.md,
+docs/ARCHITECTURE.md, docker/README.md), docs/v3 (the canonical docs tree) and
+docs/v2 (superseded, but still linked from README). The archived trees under
+docs/archive/ are out of scope: their links leaving the tree were written for
+its old place. Directory scans skip node_modules, which a local `npm ci` in
+docs/v3 creates. The checker deliberately does not make network requests:
+external URLs, site-root URLs, and non-file URI schemes are outside this gate.
 """
 
 from __future__ import annotations
@@ -19,13 +24,24 @@ from urllib.parse import unquote, urlsplit
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_INPUTS = ("README.md", "CLAUDE.md", "docker/README.md", "docs/v2")
+DEFAULT_INPUTS = (
+    "README.md",
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    "docker/README.md",
+    "docs/README.md",
+    "docs/ARCHITECTURE.md",
+    "docs/v2",
+    "docs/v3",
+)
 MAX_REPORTED_FINDINGS = 256
+# Directories a scan never enters: package installs hold third-party Markdown.
+SKIPPED_DIRECTORY_NAMES = frozenset({"node_modules"})
 
 
 @dataclasses.dataclass(frozen=True)
 class Limits:
-    max_files: int = 512
+    max_files: int = 1024
     max_file_bytes: int = 4 * 1024 * 1024
     max_total_bytes: int = 32 * 1024 * 1024
     max_links: int = 50_000
@@ -99,7 +115,14 @@ def discover_files(
         if not candidate.exists():
             findings.append(Finding(display, 0, "input does not exist"))
             continue
-        candidates = candidate.rglob("*.md") if candidate.is_dir() else (candidate,)
+        if candidate.is_dir():
+            candidates = (
+                path
+                for path in candidate.rglob("*.md")
+                if not SKIPPED_DIRECTORY_NAMES.intersection(path.relative_to(candidate).parts)
+            )
+        else:
+            candidates = (candidate,)
         for path in candidates:
             resolved = path.resolve()
             if not _inside_root(resolved, root):

@@ -1,6 +1,6 @@
 # 00-ARCH -- Crate Map and Dependencies
 
-> **Parent**: [00-ARCHITECTURE](../../00-ARCHITECTURE.md)
+> **Parent**: [00-INDEX](../../00-INDEX.md)
 >
 > Roko is a 36-member Cargo workspace (~1M LOC, 10,300+ tests). This depth file
 > catalogs every active crate with lines of code, test count, dependency tier,
@@ -260,7 +260,7 @@ Others              ~380   (3.7%)  ██
 
 ## Cross-References
 
-- [00-ARCHITECTURE](../../00-ARCHITECTURE.md) -- Parent chapter with key crate table
+- [00-INDEX](../../00-INDEX.md) -- Parent chapter with key crate table
 - `Cargo.toml` (workspace root) -- Canonical member list
 - `crates/roko-core/Cargo.toml` -- Foundation crate dependencies
 - [design-principles-frontier-summary.md](design-principles-frontier-summary.md) -- P1 composition principles

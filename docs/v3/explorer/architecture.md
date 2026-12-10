@@ -267,12 +267,12 @@ User-facing and integration surfaces.
 ### Tier 6-9: Ecosystem {#tier-6-9}
 
 Code intelligence, MCP servers, plugins, chain primitives, and standalone apps.
-See the [Crate Map](./crate-map) for the full dependency diagram.
+See the [Crate Map](./crate-map.md) for the full dependency diagram.
 
 ---
 
 ## Related
 
 - [Architecture Guide](/35-ARCHITECTURE) -- narrative companion with worked examples
-- [Crate Map](./crate-map) -- detailed dependency diagram with all 37 crates
-- [Data Flow Animator](./data-flow) -- step-through animated workflows
+- [Crate Map](./crate-map.md) -- detailed dependency diagram of the workspace crates
+- [Data Flow Animator](./data-flow.md) -- step-through animated workflows

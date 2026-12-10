@@ -1,6 +1,6 @@
 # Budget Enforcement
 
-> Depth file for [23-PAYMENTS](../../23-PAYMENTS.md) -- the six cost ceilings,
+> Depth file for [23-PAYMENTS-ECONOMY](../../23-PAYMENTS-ECONOMY.md) -- the six cost ceilings,
 > tier multipliers, and how the runner enforces spend limits.
 
 ---

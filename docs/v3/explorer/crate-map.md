@@ -334,7 +334,7 @@ sorted by dependency count (most dependent first):
 
 ## Related
 
-- [Architecture Explorer](./architecture) -- interactive component diagram
-- [Data Flow Animator](./data-flow) -- step-through animated workflows
+- [Architecture Explorer](./architecture.md) -- interactive component diagram
+- [Data Flow Animator](./data-flow.md) -- step-through animated workflows
 - [Architecture Guide: Crate Map](/35-ARCHITECTURE#7-crate-map) -- narrative description
 - [Crate Map depth file](/depth/00-architecture/crate-map-and-dependencies) -- detailed analysis

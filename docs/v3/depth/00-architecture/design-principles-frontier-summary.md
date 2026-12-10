@@ -1,6 +1,6 @@
 # 00-ARCH -- Design Principles and Frontier Summary
 
-> **Parent**: [00-ARCHITECTURE](../../00-ARCHITECTURE.md)
+> **Parent**: [00-INDEX](../../00-INDEX.md)
 >
 > Roko is guided by seven design principles (P1-P7) that constrain architectural
 > decisions and prevent feature drift. This depth file preserves the principles with
@@ -293,7 +293,7 @@ able to model itself well enough to exploit the evidence the loop returns.
 
 ## Cross-References
 
-- [00-ARCHITECTURE](../../00-ARCHITECTURE.md) -- Parent chapter
+- [00-INDEX](../../00-INDEX.md) -- Parent chapter
 - [cognitive-cross-cuts.md](cognitive-cross-cuts.md) -- E44 functor model
 - [autocatalytic-and-cybernetics.md](autocatalytic-and-cybernetics.md) -- Compounding loops
 - [c-factor-collective-intelligence.md](c-factor-collective-intelligence.md) -- C-factor details

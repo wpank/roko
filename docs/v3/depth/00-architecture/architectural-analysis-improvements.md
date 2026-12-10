@@ -1,6 +1,6 @@
 # 00-ARCH -- Architectural Coherence Analysis and Improvements
 
-> **Parent**: [00-ARCHITECTURE](../../00-ARCHITECTURE.md)
+> **Parent**: [00-INDEX](../../00-INDEX.md)
 >
 > A comprehensive analysis of Roko's architecture evaluated against modern research
 > in cognitive architectures (SOAR, ACT-R, LIDA), trait-based systems (Scala
@@ -406,7 +406,7 @@ from multiplicative to additive.
 
 ## Cross-References
 
-- [00-ARCHITECTURE](../../00-ARCHITECTURE.md) -- Parent chapter
+- [00-INDEX](../../00-INDEX.md) -- Parent chapter
 - [cognitive-cross-cuts.md](cognitive-cross-cuts.md) -- E44 functor model details
 - [design-principles-frontier-summary.md](design-principles-frontier-summary.md) -- Design principles
 - [crate-map-and-dependencies.md](crate-map-and-dependencies.md) -- Dependency tier details

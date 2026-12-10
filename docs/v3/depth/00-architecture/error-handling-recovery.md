@@ -1,6 +1,6 @@
 # 00-ARCH -- Error Handling and Recovery Patterns
 
-> **Parent**: [00-ARCHITECTURE](../../00-ARCHITECTURE.md)
+> **Parent**: [00-INDEX](../../00-INDEX.md)
 >
 > Every subsystem in Roko can fail. This depth file catalogs the failure modes across
 > all subsystems, specifies the recovery strategy for each, defines the error
@@ -406,7 +406,7 @@ roko plan run plans/ --resume-plan
 
 ## Cross-References
 
-- [00-ARCHITECTURE](../../00-ARCHITECTURE.md) -- Parent chapter
+- [00-INDEX](../../00-INDEX.md) -- Parent chapter
 - [configuration-schema.md](configuration-schema.md) -- Config parameters
 - [cognitive-cross-cuts.md](cognitive-cross-cuts.md) -- E44 gate-failure cascade
 - `crates/roko-conductor/` -- Circuit breaker and health monitoring

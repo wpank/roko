@@ -361,7 +361,7 @@ regulate it effectively. The 12 watchers collectively form this model.
 - [07-GATES](../../07-GATES.md) -- Gate pipeline that Conductor monitors
 - [08-LEARNING](../../08-LEARNING.md) -- Learning runtime that Conductor
   diagnosis feeds
-- [11-AUTONOMY](../../11-AUTONOMY.md) -- Daimon arousal maps to
+- [11-AFFECT](../../11-AFFECT.md) -- Daimon arousal maps to
   Yerkes-Dodson dynamics
 
 ---

@@ -118,6 +118,21 @@ struct ParsedRequest {
     gas_limit: u64,
 }
 
+/// The kernel's `Verify` is a `Cell`: the gate is one, named after itself.
+impl roko_core::Cell for SimulationGate {
+    fn cell_id(&self) -> &str {
+        &self.name
+    }
+
+    fn cell_name(&self) -> &str {
+        "SimulationGate"
+    }
+
+    fn protocols(&self) -> Vec<roko_core::ProtocolId> {
+        vec![roko_core::ProtocolId::Verify]
+    }
+}
+
 #[async_trait]
 impl Verify for SimulationGate {
     async fn verify(&self, signal: &Signal, _ctx: &Context) -> Verdict {

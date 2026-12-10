@@ -1,6 +1,8 @@
 [package]
 name = "mirage-rs"
 version = "0.1.0"
+# The chain workspace (chain/Cargo.toml), not the default one: see its header.
+workspace = "../../chain"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -56,7 +58,7 @@ roko-runtime = { path = "../../crates/roko-runtime" }
 # Opt-in: HDC vectors for the `chain` feature
 roko-primitives = { path = "../../crates/roko-primitives", optional = true }
 
-# Opt-in: roko-core trait impls (Gate, Substrate) for `roko` feature
+# Opt-in: roko-core trait impls (Store, Verify) for the `roko` feature
 roko-core = { path = "../../crates/roko-core", optional = true }
 async-trait = { workspace = true, optional = true }
 
@@ -102,6 +104,6 @@ chain = ["dep:roko-primitives", "dashboard-api"]
 # Dashboard REST surface (/api/*) for external dashboards and tooling.
 dashboard-api = []
 
-# Roko bridge: implements roko-core traits (Gate, Substrate) over mirage internals.
+# Roko bridge: implements roko-core traits (Store, Verify) over mirage internals.
 # Turns mirage-rs into a drop-in simulation + knowledge substrate for roko golems.
 roko = ["chain", "dep:roko-core", "dep:async-trait"]

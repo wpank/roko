@@ -421,7 +421,7 @@ cmd_up() {
     elif [ -x "./target/release/mirage-rs" ]; then
       mirage_bin="./target/release/mirage-rs"
     else
-      die "mirage-rs not found. Run 'cargo build --release -p mirage-rs' or use --no-chain to skip."
+      die "mirage-rs not found. Run 'cargo build --release --manifest-path chain/Cargo.toml --target-dir target -p mirage-rs' or use --no-chain to skip."
     fi
 
     local mirage_stale
@@ -2147,7 +2147,7 @@ cmd_mirage() {
   elif [ -x "./target/release/mirage-rs" ]; then
     mirage_bin="./target/release/mirage-rs"
   else
-    die "mirage-rs not found. Run 'cargo build --release -p mirage-rs' first."
+    die "mirage-rs not found. Run 'cargo build --release --manifest-path chain/Cargo.toml --target-dir target -p mirage-rs' first."
   fi
   "$mirage_bin" \
     --host 127.0.0.1 \

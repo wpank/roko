@@ -2,7 +2,7 @@
 id = "find-d23ce7"
 kind = "finding"
 title = "roko-compose's eleven role templates rendered prompts no run sends: only their identity strings were live, read through role_identity_for"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-compose"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "b91b8b966"
 source = "audit compose-acp COMP-01 and COMP-17 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE2 (compose)"
 anchors = ["crates/roko-compose/src/role_identity.rs::role_identity_for", "crates/roko-compose/src/role_prompts.rs::RoleSystemPromptSpec", "crates/roko-compose/src/budget.rs::budget_for", "crates/roko-compose/src/enrichment/step_prompts.rs"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test ! -e crates/roko-compose/src/templates && ! grep -rqE 'RolePromptTemplate|ImplementerInput|TaskImplTemplate|ReviewerTemplate|ScribeVariant' crates --include='*.rs' && grep -qw 'pub fn role_identity_for' crates/roko-compose/src/role_identity.rs && grep -rqw 'fn cache_prefix_stable_across_tasks' crates/roko-compose/tests && cargo test -p roko-compose --test cache_stability cache_prefix_stable_across_tasks && cargo test -p roko-cli --lib canonical_surface_used_in_assemble"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:46:32Z"
+commit = "b91b8b966"
+forced = false
+evidence = "b91b8b966 on work/refactor-compose. The twelve live identities moved literal for literal into crates/roko-compose/src/role_identity.rs (role_identity_for); templates/ is gone with RolePromptTemplate, every Template and Input type and their tests; the base budgets moved into budget.rs, MCP_TOOLS_STANZA into role_prompts.rs, the enrichment step prompts into enrichment/step_prompts.rs and the specification formatter into roko-cli TaskDef::specification_section. cargo test -p roko-compose (lib 318, cache_stability 1 against RoleSystemPromptSpec, property 12, snapshot 3); cargo test -p roko-cli --lib task_parser:: explain:: dispatch::prompt_builder:: (131, canonical_surface_used_in_assemble unchanged); clippy compose, execution, cli and serve clean."
 +++
 
 ## Problem

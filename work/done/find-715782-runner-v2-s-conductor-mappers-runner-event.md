@@ -2,7 +2,7 @@
 id = "find-715782"
 kind = "finding"
 title = "Runner-v2's conductor mappers (runner_event_to_signal, agent_event_to_signal, feedback_event_to_signal) and ConductorRingSink survived as test-only code in conductor_adapter.rs"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/runner"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "248878988"
 source = "audit engine ENG-11 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD4 (engine)"
 anchors = ["crates/roko-cli/src/runner/conductor_adapter.rs", "crates/roko-cli/src/runner/types.rs"]
@@ -19,6 +20,16 @@ links = { depends_on = [], blocks = [], related = ["find-06bbc6"], supersedes = 
 
 [[verify]]
 command = "! grep -rqE 'fn (runner_event_to_signal|agent_event_to_signal|feedback_event_to_signal)|ConductorRingSink' crates/roko-cli/src && cargo test -p roko-cli --lib runner::conductor_adapter::tests::graph_ghost_turns_drive_a_restart_until_the_agent_acts"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T00:15:07Z"
+commit = "248878988"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "248878988 on work/refactor-engine. runner_event_to_signal, agent_event_to_signal, feedback_event_to_signal and ConductorRingSink deleted from runner/conductor_adapter.rs with their tests; its module doc and runner/types.rs name the Graph mappers that feed the ring. roko-cli lib runner::conductor_adapter, graph_task_dispatch::supervision and watchdog, run::tests, graph_entry_cells, commands::graph: 79 passed; clippy -p roko-cli clean."
 +++
 
 ## Problem

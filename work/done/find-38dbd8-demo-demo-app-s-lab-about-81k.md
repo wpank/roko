@@ -2,7 +2,7 @@
 id = "find-38dbd8"
 kind = "finding"
 title = "demo/demo-app's /lab (about 81k lines of legacy pages, decision 9301) is deleted; the showcase and its passphrase login are all the demo app holds"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,13 +11,21 @@ subsystem = ["demo-app"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "d1650d37e"
 source = "tmp/refactor-2026-12-09/audit/portal.md PORT-16 (portal audit, refactor round 2026-12-09); Will's decision of 2026-12-10"
 discovered_from = "agent:audit-portal (refactor round 2026-12-09)"
 anchors = ["demo/demo-app/src/main.tsx", "demo/demo-app/src/components/TopNav.tsx", "demo/demo-app/src/components/AppShell.tsx"]
 links = { depends_on = [], blocks = [], related = ["find-83dd18"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "test ! -e demo/demo-app/src/pages/Landing.tsx && test ! -e demo/demo-app/src/lib/workflow-api.ts && test ! -e demo/demo-app/src/components/PrdPipelinePanel.tsx && test ! -e demo/demo-app/src/app/bootstrap.ts && ! grep -rq '/lab' demo/demo-app/src && test -f demo/demo-app/e2e/showcase/navigation.spec.ts && cd demo/demo-app && npm ci --no-audit --no-fund && npm run build"
+command = "test ! -e demo/demo-app/src/pages/Landing.tsx && test ! -e demo/demo-app/src/lib/workflow-api.ts && test ! -e demo/demo-app/src/components/PrdPipelinePanel.tsx && test ! -e demo/demo-app/src/app/bootstrap.ts && ! grep -rqE '/lab([^a-z]|$)' demo/demo-app/src && test -f demo/demo-app/e2e/showcase/navigation.spec.ts && cd demo/demo-app && npm ci --no-audit --no-fund && npm run build"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T19:30:16Z"
+commit = "d1650d37e"
+forced = false
+evidence = "d1650d37e deletes the lab: 462 unreached src files, the legacy e2e specs and Playwright project, bootstrapTransport, the lab nav, three/motion/xterm. main.tsx routes only the showcase and /login, with a catch-all to the overview. Checked: npm ci and npm run build pass; playwright --project=showcase-fixture 69 passed (navigation.spec.ts included); an ad hoc VITE_SHOWCASE_SOURCE=api run sends a logged-out visit to /login?next=%2F and the passphrase POST back to the overview. Reverses decision 9301 (D23) for the lab, by Will on 2026-12-10."
 +++
 
 ## Problem
@@ -68,7 +76,8 @@ where the reversal is recorded.
 
 ## Done when
 
-`/lab` and its files are gone, `rg -n "/lab" demo/demo-app/src` is empty, `npm run build` and the
+`/lab` and its files are gone, `grep -rE '/lab([^a-z]|$)' demo/demo-app/src` finds nothing (`</label>` is not a
+lab path), `npm run build` and the
 `showcase-fixture` Playwright project pass, and the passphrase login still sends a logged-out visitor to
 `/login?next=…`.
 

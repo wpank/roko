@@ -9,8 +9,6 @@
 //! - **[`state_hub`]**: the push dashboard state (`DashboardEvent` in, a
 //!   `watch` snapshot out) the TUI, SSE and WebSocket read, and
 //!   [`state_snapshot`], the checksummed orchestration state snapshot.
-//! - **[`run_registry`]**: each plan's runs under `.roko/runs/` and the
-//!   new, resume or rerun decision.
 //! - **[`run_report`]**: the report of a one-task `roko run`.
 //! - **[`jsonl_logger`]**: serve's runtime-event log
 //!   (`.roko/runtime-events.jsonl`); [`http_event_sink`] forwards events.
@@ -65,8 +63,6 @@ pub mod pulse_bus;
 /// Only the parked channel layer (`channel_binding`) runs on it.
 #[cfg(feature = "channels")]
 pub mod reactive_agent;
-/// Plan-scoped run registry: tracks all runs for a plan with state.
-pub mod run_registry;
 pub mod run_report;
 pub mod runtime_event_dashboard;
 pub mod state_hub;
@@ -121,11 +117,6 @@ pub use roko_core::foundation::{
     ChatMessage, EventConsumer, FeedbackEvent, FeedbackSink, GateConfig, GateReport, GateRunner,
     GateVerdict, MessageRole, ModelCallRequest, ModelCallResponse, ModelCaller, ShellGateCommand,
     TokenUsage,
-};
-pub use run_registry::{
-    ExecutionRunContext, RunIndex, RunIndexEntry, RunIntent, RunManifest, RunRegistry,
-    RunRegistryError, RunScope, RunStartDecision, RunStatus, compute_plan_fingerprint,
-    compute_task_graph_fingerprint, migrate_legacy_singleton,
 };
 pub use run_report::{GateOutcome, WorkflowOutcome, WorkflowRunReport};
 pub use runtime_event_dashboard::{ProjectionResult, RuntimeEventDashboardProjector};

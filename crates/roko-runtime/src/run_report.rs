@@ -4,9 +4,9 @@
 //! roko-cli's `run.rs` builds it from the one-task plan run, `roko run`
 //! reports from it (`commands/run_cmd.rs`) and serve's runtime reads it
 //! (`serve_runtime.rs`). It is not a run record: what persists a run is
-//! `.roko/runs/<run>/manifest.json` ([`run_registry`](crate::run_registry)),
-//! the run's `attempts.jsonl` and the Graph checkpoint under
-//! `.roko/state/graph/<plan>/`.
+//! `.roko/runs/<run>/manifest.json` (roko-cli's
+//! `graph_execution/run_manifest.rs`), the run's `attempts.jsonl` and the
+//! Graph checkpoint under `.roko/state/graph/<plan>/`.
 
 use roko_core::runtime_event::RuntimeEventEnvelope;
 use serde::{Deserialize, Serialize};

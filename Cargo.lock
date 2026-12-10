@@ -6804,7 +6804,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum 0.8.9",
- "blake3",
  "chrono",
  "fs2",
  "futures",

@@ -35,6 +35,8 @@ mod cleanup;
 pub use cleanup::{LEFTOVER_CHECKOUT_MIN_AGE, LeftoverCheckout, clear_stale_index_lock};
 mod creation_journal;
 mod git_ops;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod repository_access;
 #[cfg(test)]
 mod tests;
 

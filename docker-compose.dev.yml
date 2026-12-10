@@ -1,6 +1,7 @@
 # Dev compose: bind-mounts locally-built binaries into the runtime image.
 # Usage:
-#   cargo build -p roko-cli -p mirage-rs -p agent-relay
+#   cargo build -p roko-cli -p agent-relay
+#   cargo build --manifest-path chain/Cargo.toml --target-dir target -p mirage-rs
 #   docker compose -f docker-compose.dev.yml up
 #
 # After rebuilding Rust:

@@ -11,19 +11,16 @@ members = [
     "crates/roko-std",
     # Concrete Gate impls (ShellGate, CompileGate, ...)
     "crates/roko-gate",
-    # Unified evaluation framework: EvidenceCollector, Criterion, Profile traits.
-    "crates/roko-eval",
     # Filesystem-backed Substrate (.roko/signals.jsonl)
     "crates/roko-fs",
     # Composer impls (PromptComposer, SectionScorer)
     "crates/roko-compose",
     # Plugin SDK (EventSource, FeedbackCollector)
     "crates/roko-plugin",
-    # Agent backends (MockAgent, ExecAgent, future: ClaudeAgent, ...)
+    # Agent backends: provider adapters, dispatcher, tool loop, MCP client, safety layer.
     "crates/roko-agent",
     # Centralized, key-isolated inference processing pipeline.
     "crates/roko-gateway",
-    # Orchestration layer (plan discovery, task DAG, worktree manager, executor)
 
     # Chain client + wallet trait abstractions (reads + signed writes)
     "crates/roko-chain",
@@ -31,22 +28,13 @@ members = [
     "tests",
 
     # Apps (binaries + larger standalone components)
-    # mirage-rs: in-process EVM fork simulator. Default build = pure EVM surface.
-    # Opt-in `chain` feature adds HDC / InsightEntry / pheromone subsystems.
-    # Opt-in `roko` feature bridges to roko-core traits (Gate, Substrate).
-    "apps/mirage-rs",
     "apps/agent-relay",
-    # roko-chain-watcher: long-running agent that observes a mirage chain and
-    # posts insights back via HTTP JSON-RPC.
-    "apps/roko-chain-watcher",
     # Standalone MCP servers used by agents via --mcp-config.
     "crates/roko-mcp-stdio",
     "crates/roko-mcp-github",
     "crates/roko-mcp-code",
 
-    # Roko CLI: minimal user-facing binary that wires the universal loop
-    # (prompt → compose → agent → gate → persist → policy) against a working
-    # directory. Reads its agent/gate config from ./roko.toml.
+    # The roko binary: CLI, Graph plan execution, worktree manager, TUI.
     "crates/roko-cli",
     # HTTP server crate extracted from roko-cli's serve module.
     "crates/roko-serve",
@@ -68,10 +56,6 @@ members = [
     # Daimon subsystem — affect and motivation modeling.
     "crates/roko-daimon",
 
-    # Demo environment orchestrator — deploys contracts from roko/contracts/,
-    # seeds fixtures, spawns a clade of agents per declarative scenario manifest.
-    "crates/roko-demo",
-
     # Language providers — trait impls for specific languages/build systems.
     "crates/roko-lang-rust",
     "crates/roko-lang-typescript",
@@ -83,9 +67,8 @@ members = [
     # Graph execution engine — DAG-based cell orchestration with fan-out/fan-in.
     "crates/roko-graph",
 
-    # Profile-driven runtime service builder — shared layer-3 facade that
-    # gives every execution surface (CLI, serve, ACP) explicit safety,
-    # budget, routing, and feedback guarantees.
+    # Workspace diagnostics (doctor, plan preflight) and the authored-graph
+    # controller `roko graph run` drives.
     "crates/roko-execution",
 
     # The layer and architecture checker CI's Layer Check job runs; it depends on
@@ -95,6 +78,10 @@ members = [
     # Demo / benchmark crates
     "demo/speed-test",
 ]
+# The chain-only binaries (roko-demo, mirage-rs, roko-chain-watcher) form their
+# own workspace, chain/Cargo.toml, so default builds and tests never compile
+# alloy's "full" feature set or revm (decision 9201).
+exclude = ["crates/roko-demo", "apps/mirage-rs", "apps/roko-chain-watcher"]
 default-members = [
     # Ordinary root builds target the main CLI plus the MCP servers we ship.
     "crates/roko-cli",
@@ -170,10 +157,8 @@ tempfile = "3"
 assert_cmd = "2"
 predicates = "3"
 
-# EVM / chain stack (used by apps/mirage-rs)
+# EVM types (the parked `chain` features of roko-serve and roko-agent-server)
 alloy-primitives = "1"
-revm = { version = "36.0", features = ["std"] }
-jsonrpsee = { version = "0.26", features = ["server", "http-client"] }
 axum = { version = "0.8", features = ["ws"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "stream"] }
 octocrab = "0.49"
@@ -193,9 +178,7 @@ futures = "0.3"
 futures-util = "0.3"
 bytes = "1"
 http-body-util = "0.1"
-k256 = { version = "0.13", features = ["ecdsa"] }
 sysinfo = "0.33"
-lru = "0.12"
 globset = "0.4"
 glob = "0.3"
 rand = "0.8"

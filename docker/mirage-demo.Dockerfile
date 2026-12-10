@@ -22,7 +22,8 @@ RUN apt-get update \
 
 COPY . .
 
-RUN cargo build --release -p mirage-rs --bin mirage-rs --features "binary,roko" \
+# mirage-rs belongs to the chain workspace (chain/Cargo.toml).
+RUN cargo build --release --manifest-path chain/Cargo.toml --target-dir target -p mirage-rs --bin mirage-rs --features "binary,roko" \
     && cargo build --release -p agent-relay --bin agent-relay \
     && cp target/release/mirage-rs /mirage-rs \
     && cp target/release/agent-relay /agent-relay

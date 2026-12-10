@@ -802,7 +802,9 @@ implementations: `Store` (roko-fs `FileSubstrate`), `ColdStore` (roko-fs `Archiv
 these through concrete types, not through a generic loop over the traits.
 
 `default-members` in the workspace `Cargo.toml` is roko-cli, roko-mcp-code and roko-mcp-github, so a bare
-`cargo build` builds what ships. `--workspace` builds everything.
+`cargo build` builds what ships. `--workspace` builds every member. The chain-only binaries (roko-demo, mirage-rs,
+roko-chain-watcher), which compile alloy's "full" feature set and revm, form a workspace of their own,
+`chain/Cargo.toml`, built with `--manifest-path chain/Cargo.toml`.
 
 ### 3.6 Parked features
 

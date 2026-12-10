@@ -2,8 +2,7 @@
 //!
 //! Implements [`ControllerLifecycle`] for user-defined graph definitions loaded
 //! from TOML files. The controller drives pre-start validation, capability
-//! intersection, budget enforcement, and observable execution through the
-//! shared [`RuntimeServices`] infrastructure.
+//! intersection, budget enforcement, and observable execution.
 //!
 //! # Controller lifecycle
 //!

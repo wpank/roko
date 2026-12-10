@@ -2,21 +2,29 @@
 id = "gap-8dae52"
 kind = "gap"
 title = "Finish RuntimeServices migration: serve still builds services per call via ServiceFactory::build"
-status = "open"
+status = "superseded"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 subsystem = ["roko-execution/runtime-services", "roko-serve"]
 created = 2026-09-01
-updated = 2026-10-27
-last_verified = 2026-10-27
-last_verified_rev = "15335e2f9"
+updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "fcce1cf84"
 source = "gaps-md#6-non-plan-runtime-services-migration-245"
 anchors = ["crates/roko-serve/src/state.rs:1580", "crates/roko-serve/src/service_factory.rs::ServiceFactory::build_with_runtime_services", "crates/roko-acp/src/session.rs:661", "crates/roko-execution/src/runtime_services.rs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -q 'ServiceFactory::build(' crates/roko-serve/src/state.rs && grep -qE 'build_with_runtime_services|RuntimeServicesBuilder' crates/roko-serve/src/state.rs"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:45:02Z"
+commit = "fcce1cf84"
+by = "find-2ebc2a"
+forced = false
+evidence = "Will chose to delete RuntimeServices instead of finishing the migration (audit ENG-08 option (a), 2026-12-10): fcce1cf84 deleted the builder, the non-plan facade and serve build_with_runtime_services; each surface builds its own services (serve in service_factory.rs, the plan runner in plan_runner.rs, ACP in session.rs). See find-2ebc2a."
 +++
 
 #243 landed on 2026-09-05, and `RuntimeServicesBuilder` is used by `roko-cli` (`run.rs`, `chat_session.rs`, `commands/graph.rs`) and by `roko-execution`. GAPS.md still listed the remaining #245 rows as "blocked on #243". What is still open:

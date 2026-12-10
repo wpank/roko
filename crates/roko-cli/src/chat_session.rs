@@ -467,24 +467,6 @@ impl ChatAgentSession {
         workdir: PathBuf,
         model_selection: EffectiveModelSelection,
     ) -> Result<Self> {
-        // #245: validate against ChatLight profile.
-        let chat_overrides = roko_execution::overrides_for_chat(
-            Some(model_selection.effective_model_key.clone()),
-            None,
-        );
-        let service_request = roko_execution::NonPlanServiceRequest::new(
-            roko_execution::profiles::RuntimeProfile::ChatLight,
-            workdir.clone(),
-            chat_overrides,
-        );
-        let _service_handle = roko_execution::build_non_plan_services(&service_request)
-            .map_err(|e| anyhow::anyhow!("chat session service validation: {e}"))?;
-        tracing::debug!(
-            instance_id = %_service_handle.instance_id(),
-            profile = %_service_handle.profile(),
-            "validated ChatAgentSession service request"
-        );
-
         let system_prompt = build_chat_system_prompt(&workdir, config);
         let allowed_tools_csv = resolve_tool_policy(&workdir);
         let mcp_config = resolve_mcp_config(&workdir, config);
@@ -2039,61 +2021,6 @@ where
     }
 
     String::from_utf8_lossy(&bytes).into_owned()
-}
-
-// ---------------------------------------------------------------------------
-// #245: Non-plan service migration adapter (Lane D1)
-// ---------------------------------------------------------------------------
-
-/// Thin adapter that validates a chat session request against the
-/// [`roko_execution::profiles::ProfileMatrix`] before the session is
-/// constructed.
-///
-/// When #243 lands, this adapter will be replaced by a direct call to
-/// `RuntimeServicesBuilder::build()`. Until then it serves as the
-/// consumer-side contract: callers translate their CLI/ACP params into
-/// `ExecutionOverrides` and validate against the `ChatLight` profile.
-///
-/// **Spec constraint (Lane D1):** this adapter does not edit
-/// `commands/plan.rs` or any plan-path type.
-pub struct ChatSessionServiceAdapter;
-
-impl ChatSessionServiceAdapter {
-    /// Validate that the chat session satisfies the `ChatLight` profile
-    /// and return a handle for cost settlement correlation.
-    ///
-    /// The caller must still construct `ChatAgentSession` and
-    /// `ChatFeedbackRuntime` as before — this adapter only validates
-    /// the profile matrix and provides the correlation handle.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the profile matrix validation fails.
-    pub fn validate(
-        workdir: &Path,
-        model: Option<String>,
-        provider: Option<String>,
-    ) -> anyhow::Result<roko_execution::NonPlanServiceHandle> {
-        use roko_execution::profiles::RuntimeProfile;
-
-        let exec_overrides = roko_execution::overrides_for_chat(model, provider);
-        let request = roko_execution::NonPlanServiceRequest::new(
-            RuntimeProfile::ChatLight,
-            workdir.to_path_buf(),
-            exec_overrides,
-        );
-        let handle = roko_execution::validate_service_request(&request)
-            .map_err(|e| anyhow::anyhow!("chat session service validation: {e}"))?;
-
-        tracing::debug!(
-            instance_id = %handle.instance_id(),
-            profile = %handle.profile(),
-            required = ?handle.required_bundles(),
-            "validated chat session service request"
-        );
-
-        Ok(handle)
-    }
 }
 
 #[cfg(test)]

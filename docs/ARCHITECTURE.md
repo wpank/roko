@@ -116,7 +116,7 @@ In words:
 | How an agent is built | `crates/roko-agent/src/provider/mod.rs` (`create_agent_for_model`) |
 | How tool calls are policed | `crates/roko-agent/src/dispatcher/mod.rs`, `crates/roko-agent/src/safety/` |
 | How work reaches a branch | `crates/roko-cli/src/graph_execution/batch.rs`, `delivery.rs`, `plan_verify.rs` |
-| What a run leaves on disk | `crates/roko-cli/src/graph_checkpoint.rs`, `crates/roko-fs/src/layout.rs` |
+| What a run leaves on disk | `crates/roko-cli/src/graph_checkpoint.rs`, `crates/roko-core/src/layout.rs` |
 
 ## 2. The loop, hop by hop
 
@@ -490,7 +490,7 @@ checkpoints `interrupted` through their open commit point (bug-4641e3).
 | `.roko/runtime/` | `workspace_lock.rs`, `serve_lifecycle.rs`, `state_hub_ipc.rs` | `roko.lock`, `roko.runner.lock`, `serve.json`, `hub.sock` |
 | `.roko/roko.log` | the binary's tracing (`main.rs`) | Logs. They reach stderr only with `-v`, `ROKO_LOG` or `RUST_LOG` |
 
-`RokoLayout` (`crates/roko-fs/src/layout.rs`) is the catalogue of these paths. Plan state is not kept in `tasks.toml`.
+`RokoLayout` (`crates/roko-core/src/layout.rs`, re-exported as `roko_fs::layout`) is the catalogue of these paths. Plan state is not kept in `tasks.toml`.
 `roko plan status` and `roko plan list` read the checkpoint, so a failed task reads as failed whatever `tasks.toml`
 says (`overlay_graph_checkpoint_status` in `crates/roko-cli/src/plan.rs`, `plan_status_view.rs`).
 

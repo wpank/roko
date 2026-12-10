@@ -122,6 +122,9 @@ pub mod io;
 pub mod job;
 pub mod kind;
 pub mod language;
+/// The `.roko/` directory layout: the one catalog of workspace paths, its
+/// version and its migrations.
+pub mod layout;
 pub mod lens_circuit_breaker;
 pub mod lens_registry;
 pub mod metric;
@@ -217,7 +220,6 @@ pub mod verdict;
 pub mod webhook_alert;
 /// Relay envelopes, room names, recovery, and backpressure contracts.
 pub mod wire_protocol;
-pub mod workspace;
 
 pub use affect::{BehavioralState, DaimonPolicy, EmotionalTag, PadVector};
 pub use agent::{
@@ -316,6 +318,7 @@ pub use immune::{
 };
 pub use kind::{Kind, KindEntry, KindRegistry};
 pub use language::{Import, ImportKind, LanguageProvider, Symbol, SymbolKind, Visibility};
+pub use layout::{LayoutVersion, RokoLayout};
 pub use metric::{ConfigHash, Headlines, TaskMetric, compute_headlines};
 pub use operating_frequency::{
     OperatingFrequency, OperatingFrequencyAffect, OperatingFrequencyScheduleContext,
@@ -431,5 +434,3 @@ pub use trigger::{
 // the crate root to avoid colliding with the `Score` value struct. Access it
 // via `roko_core::traits::Score` or import with an alias.
 pub use verdict::{PublishPipelineResult, PublishStage, PublishStageResult, TestCount, Verdict};
-#[allow(deprecated)]
-pub use workspace::Workspace;

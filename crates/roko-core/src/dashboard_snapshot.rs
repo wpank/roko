@@ -4099,23 +4099,13 @@ impl DashboardSnapshot {
     ) -> Result<Self, io::Error> {
         let root = resolve_snapshot_root(workdir);
 
-        // Derive paths through Workspace accessors when the workspace is
-        // openable; fall back to raw path construction otherwise.
-        let (roko_dir, state_dir, learn_dir, engrams_path) =
-            if let Ok(ws) = crate::workspace::Workspace::open(&root) {
-                (
-                    ws.roko_dir(),
-                    ws.state_dir(),
-                    ws.learn_dir(),
-                    ws.signals_path(),
-                )
-            } else {
-                let rd = root.join(".roko");
-                let sd = rd.join("state");
-                let ld = rd.join("learn");
-                let ep = rd.join("signals.jsonl");
-                (rd, sd, ld, ep)
-            };
+        let layout = crate::layout::RokoLayout::for_project(&root);
+        let (roko_dir, state_dir, learn_dir, engrams_path) = (
+            layout.root().to_path_buf(),
+            layout.state_dir(),
+            layout.learn_dir(),
+            layout.signals_path(),
+        );
 
         let task_trackers = if executor_state.get("_runner_projection").is_some() {
             HashMap::new()

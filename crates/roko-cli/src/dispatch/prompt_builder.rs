@@ -2623,9 +2623,7 @@ fn cited_episode_id(episode: &roko_learn::episode_logger::Episode) -> &str {
 }
 
 fn collect_playbooks(task: &TaskDef, workdir: &Path) -> Option<PromptSection> {
-    let root = roko_core::Workspace::open(workdir)
-        .map(|ws| ws.playbooks_dir())
-        .unwrap_or_else(|_| workdir.join(".roko").join("learn").join("playbooks"));
+    let root = roko_fs::RokoLayout::for_project(workdir).playbooks_dir();
     let playbooks: Vec<roko_learn::playbook::Playbook> = std::fs::read_dir(&root)
         .ok()?
         .filter_map(Result::ok)

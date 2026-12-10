@@ -46,9 +46,16 @@ hand-built paths ignore.
 
 ## Current state
 
-Nothing done yet. The refactor round of 2026-12-09 (RD1) moved the one atomic-write implementation into
-`roko_core::io` with roko-fs re-exporting it, the same shape this item needs: roko-core's own code
-(`dashboard_snapshot.rs`) needs the catalog, and roko-core cannot depend on roko-fs.
+Plan steps 1 and 2 are done (2026-12-10, refactor round RD1, see the commit that names this item): `layout.rs`
+moved to `crates/roko-core/src/layout.rs` (roko-core re-exports `RokoLayout` and `LayoutVersion`; roko-fs re-exports
+the module as `roko_fs::layout`, so its callers are unchanged), its module doc says what the catalog is for, and
+`roko_core::Workspace` is deleted. Its three users now call `RokoLayout`: `dashboard_snapshot.rs` derives its paths
+from `RokoLayout::for_project`, `collect_playbooks` reads `playbooks_dir()`, and `bootstrap_observability_dirs` calls
+the new `RokoLayout::create_startup_dirs`, which makes the same directories `Workspace::create` made (no VERSION file,
+no migration, unlike `ensure_dirs`). Same paths as before; Workspace::open's legacy `memory/` warning went with it.
+
+Left: step 3 (the ratchet test; not added in that round because workers were merging branches with their own
+`.roko` joins the same day, so a fixed table would have broken on merge) and steps 4 and 5 (the per-crate migration).
 
 ## Plan
 

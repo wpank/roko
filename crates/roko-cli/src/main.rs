@@ -2435,7 +2435,7 @@ fn bootstrap_observability_dirs(workdir: &Path) -> std::io::Result<()> {
     if !workdir.join("roko.toml").exists() && !workdir.join(".roko").exists() {
         return Ok(());
     }
-    roko_core::Workspace::create(workdir).map_err(std::io::Error::other)?;
+    roko_fs::RokoLayout::for_project(workdir).create_startup_dirs()?;
     FsObservabilitySinks::for_workdir(workdir).initialize()
 }
 

@@ -27,7 +27,8 @@ pub mod cold_substrate;
 pub mod disk;
 pub mod file_substrate;
 pub mod gc;
-pub mod layout;
+/// The `.roko/` layout catalog, which lives in roko-core.
+pub use roko_core::layout;
 pub mod log_rotation;
 pub mod metrics;
 pub mod observability;

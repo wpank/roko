@@ -226,7 +226,7 @@ The architectural invariant:
 ## Cross-References
 
 - `substrate-trait.md` -- The Store sibling fabric
-- `synapse-traits-12.md` -- All 12 kernel traits including Bus
+- `synapse-traits-12.md` -- The kernel traits, including Bus
 - `five-layer-taxonomy.md` -- Where Bus fits in the layer diagram
 - `provenance-and-attestation.md` -- How the two fabrics divide audit responsibility
 - `naming-and-glossary.md` -- Canonical terminology for Bus, Topic, TopicFilter, Pulse

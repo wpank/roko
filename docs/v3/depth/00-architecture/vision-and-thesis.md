@@ -133,7 +133,7 @@ Roko implements CoALA's framework directly:
 | Procedural memory | Playbook rules and skills in `roko-learn` |
 | Semantic memory | Knowledge entries in `roko-neuro` (NeuroStore) |
 | Action space | Tool registry (`ToolRegistry` in `roko-core`) |
-| Decision procedure | The universal cognitive loop (`loop_tick`) |
+| Decision procedure | The Graph engine's plan run (`run_graph_plan`), which calls the subsystems through their concrete types |
 
 The mapping is not superficial -- each CoALA component corresponds to a specific Rust type
 or trait implementation in the Roko codebase.
@@ -208,7 +208,7 @@ larger gains than expected from any single component.
 
 Kauffman's theory predicts a phase transition: below a critical connectivity threshold,
 catalytic closure does not emerge; above it, self-sustaining cycles become inevitable. Roko's
-architecture is designed so that the 12 kernel traits provide sufficient connectivity for
+architecture is designed so that the kernel traits provide sufficient connectivity for
 this closure. The Gate pipeline validates Scaffold outputs, the Learning pipeline feeds
 back into the Scaffold, and the Scaffold feeds into the Agent dispatch -- each component
 catalyzes the production of inputs for the others.
@@ -219,7 +219,7 @@ Three cybernetic principles shape Roko's architecture:
 
 **Ashby's Law of Requisite Variety** (Ashby 1956, *An Introduction to Cybernetics*): A
 system's regulatory capacity must match the variety of its environment. Roko addresses this
-through compositional variety -- the 12 kernel traits can be combined in exponentially many
+through compositional variety -- the kernel traits can be combined in exponentially many
 configurations, matching the variety of domains and tasks the system encounters.
 
 **The Good Regulator Theorem** (Conant & Ashby 1970, *International Journal of Systems
@@ -363,7 +363,7 @@ following the Signal DAG.
 
 Roko uses trait composition, not class hierarchies. A coding agent is not a subclass of
 "BaseAgent" -- it is a specific combination of Store + Score + Verify + Route + Compose +
-React implementations. New capabilities are added by implementing one of the 12 traits;
+React implementations. New capabilities are added by implementing one of the kernel traits;
 no core changes are needed.
 
 ### P3: Learning Is Infrastructure
@@ -439,7 +439,7 @@ not pretend to solve problems it has not solved.
 ## Cross-References
 
 - `naming-and-glossary.md` -- Authoritative naming map and glossary
-- `synapse-traits-12.md` -- The 12 kernel traits
+- `synapse-traits-12.md` -- The kernel traits
 - `five-layer-taxonomy.md` -- Layer architecture
 - `scorer-gate-router-composer-policy.md` -- Five operational traits in detail
 - `score-7-axis-appraisal.md` -- Scoring system

@@ -47,7 +47,7 @@ Signals with different `Kind` values.
 This is the single most important architectural decision in Roko. It is what makes
 the system composable: any Signal can flow through any Store, be ranked by any Score,
 selected by any Route, assembled by any Compose, and verified by any Verify. Without
-this uniformity, the 12-trait protocol system would need N x M adapters instead of
+this uniformity, the kernel's trait system would need N x M adapters instead of
 N + M implementations.
 
 **Alternatives considered**:
@@ -94,8 +94,7 @@ variants and `Custom(String)` escape hatch).
 
 **Decision**: All plan execution runs through a single DAG-based Graph engine.
 The older WorkflowEngine was retired (PR #276) and Runner-v2 was deleted on
-2026-09-06 (`6b5da8616`); `--engine legacy` and `--engine runner-v2` still parse and
-exit with an error.
+2026-09-06 (`6b5da8616`), and the `--engine` flag on 2026-12-09 (`fa909619c`).
 
 **Why**: Multiple execution engines meant multiple code paths for the same operation.
 Each engine had different bug profiles, different checkpoint formats, and different
@@ -112,12 +111,14 @@ The convergence to one engine was a hard-won lesson. Here is the timeline:
 3. **GraphEngine** was added for Cell-based composition with parallel waves, cost
    enforcement, and immune verification. It was the most capable but the third
    implementation of the same thing.
-4. **PR #260** made GraphEngine the default. Plans now execute on Graph unless you
-   explicitly opt out.
+4. **PR #260** made GraphEngine the default. From then on plans executed on Graph unless
+   a run opted out.
 5. **PR #276** retired WorkflowEngine entirely. Runner-v2 kept as `--engine legacy`
    for one release cycle to allow migration.
 6. **2026-09-06** (`6b5da8616`): the Runner-v2 event loop was deleted. `--engine legacy`
-   and `--engine runner-v2` still parse and exit with an error.
+   and `--engine runner-v2` exited with an error from then on.
+7. **2026-12-09** (`fa909619c`): the `--engine` flag was removed; clap rejects it as an
+   unknown argument.
 
 **Alternatives considered**:
 - **Keep all three engines.** Rejected because the maintenance burden was unsustainable.
@@ -135,8 +136,8 @@ The convergence to one engine was a hard-won lesson. Here is the timeline:
   simpler wave-based model rather than full event sourcing.
 
 **Trade-offs accepted**:
-- A run checkpointed in Runner-v2's format cannot be resumed: `--engine legacy` no longer
-  runs anything, so such a plan runs again on Graph. This affects very few users since the
+- A run checkpointed in Runner-v2's format cannot be resumed: nothing runs Runner-v2 any
+  more, so such a plan runs again on Graph. This affects very few users since the
   system is pre-release.
 - The Graph engine is more complex than a simple sequential loop. Topological sort,
   wave scheduling, parallel dispatch, and the immune decision graph add code that
@@ -475,6 +476,12 @@ conventions), `crates/roko-core/src/config/loader.rs` (config discovery: workspa
 ---
 
 ## 8. Twelve Kernel Traits
+
+> **Since 2026-12-10** (`55ad820cd`) the kernel has 8 traits, each with production
+> implementations: Store, ColdStore, Score, Verify, Compose, React, Bus and Connect. Route,
+> Observe, Trigger and Substrate were deleted (nothing outside tests and toy routers
+> implemented them); Route, Observe and Trigger remain `ProtocolId` labels. This section
+> records the 12-trait decision as it was made.
 
 **Decision**: The kernel defines 12 protocol traits that every capability in the
 system maps to. These traits define the entire operational surface of Roko.
@@ -877,7 +884,8 @@ interface.
 | 5 | Affect dispatch | Adapt to failure patterns, avoid blind retries | lib.rs (daimon) |
 | 6 | JSONL state | Human-readable, no server, append-only, portable | file_substrate.rs |
 | 7 | Workspace-local | Project isolation, offline-first, no cross-project coupling | lib.rs (fs) |
-| 8 | 12 kernel traits | Principled decomposition of agent capabilities | traits.rs, cell.rs |
+| 8 | Kernel traits (12 in the design, 8 since 2026-12-10) | Principled decomposition of agent capabilities | traits.rs, cell.rs |
+
 | 9 | CoALA mapping | Cognitive architecture prevents ad-hoc design | Multiple crates |
 | 10 | 9-layer prompts | 3-4x quality gain, cache-aligned for cost | system_prompt_builder.rs |
 | 11 | Signals + Pulses | Durable vs. ephemeral separation | pulse.rs, Bus trait |

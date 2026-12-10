@@ -193,7 +193,7 @@ user-facing binaries and key shared libraries:
 |---|---|---|
 | `roko-cli` | `roko-cli` | Main user-facing binary |
 | `roko-serve` | `roko-serve` | HTTP API server |
-| `roko-core` | `roko-core` | Signal + 12 traits, types, config |
+| `roko-core` | `roko-core` | Signal + 8 kernel traits, types, config |
 | `roko-std` | `roko-std` | Default trait implementations |
 | `roko-agent` | `roko-agent` | LLM backends, tool dispatch, MCP |
 | `roko-gate` | `roko-gate` | Verification pipeline (19 gates) |

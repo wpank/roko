@@ -769,7 +769,7 @@ How an API request flows through `roko serve`.
   +------+--------+
   | Route Handler  |  Business logic per endpoint:
   |                |   - Read/write state via StateHub (watch::Sender)
-  |                |   - Dispatch plan execution (via RuntimeServices)
+  |                |   - Start runs (prompt runs via roko-cli's CliRuntime)
   |                |   - Query knowledge store (via KnowledgeStore)
   |                |   - Manage agents (via AgentDispatcher)
   |                |   - Configure system (via Config)

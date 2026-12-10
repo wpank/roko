@@ -54,7 +54,7 @@ Beyond the primary matrix, several cross-cutting concerns create additional edge
 | ACP protocol | `roko-acp` | `roko-agent`, `roko-core`, `roko-learn` | External agent integration |
 | Sidecar | `roko-agent-server` | `roko-agent`, `roko-core` | Per-agent HTTP |
 | MCP code | `roko-mcp-code` | `roko-index` | Code intelligence |
-| Execution facade | `roko-execution` | `roko-core`, `roko-agent`, `roko-graph` | RuntimeServices builder |
+| Diagnostics, authored graphs | `roko-execution` | `roko-core`, `roko-agent`, `roko-graph` | Diagnostic service, authored-graph controller |
 | Runtime | `roko-runtime` | `roko-core` | ProcessSupervisor, event bus |
 | Primitives | `roko-primitives` | `roko-core` | HDC vectors, tier routing |
 | Dreams | `roko-dreams` | `roko-neuro`, `roko-daimon`, `roko-fs` | Offline consolidation |
@@ -107,8 +107,8 @@ User input / plan / CLI command
 ### 3.2 Plan Execution Flow
 
 The Graph engine is the sole executor (since #260, confirmed by #276 WorkflowEngine
-retirement). Runner-v2 was deleted on 2026-09-06 (`6b5da8616`); `--engine legacy` exits
-with an error.
+retirement). Runner-v2 was deleted on 2026-09-06 (`6b5da8616`), and
+the `--engine` flag on 2026-12-09 (`fa909619c`).
 
 ```
 roko plan run <dir>
@@ -148,9 +148,11 @@ roko plan run <dir>
 
 ## 4. Kernel Protocol Integrations
 
-### 4.1 The 12 Kernel Traits
+### 4.1 The Kernel Traits
 
-Roko's kernel exposes 12 traits. Every subsystem speaks through these contracts:
+Roko's kernel exposes 8 traits, each with production implementations. Route, Observe,
+Trigger and Substrate were deleted on 2026-12-10 (`55ad820cd`); the table marks their rows,
+and Route, Observe and Trigger remain `ProtocolId` labels.
 
 | Trait | Primary Crate | Consumers |
 |---|---|---|
@@ -158,14 +160,14 @@ Roko's kernel exposes 12 traits. Every subsystem speaks through these contracts:
 | `ColdStore` | `roko-fs` | Archival subsystem |
 | `Score` | `roko-core` | Composer, Router, Auction |
 | `Verify` | `roko-gate` | Gate pipeline, immune cells |
-| `Route` | `roko-learn` | CascadeRouter, model selection |
+| `Route` (deleted) | `roko-learn` | CascadeRouter, model selection (it never implemented the trait) |
 | `Compose` | `roko-compose` | SystemPromptBuilder |
 | `React` | `roko-conductor` | Policy watchers |
 | `Bus` | `roko-runtime` | EventBus transport |
-| `Observe` | `roko-serve` | Telemetry, Lens executors |
+| `Observe` (deleted) | `roko-serve` | Telemetry, Lens executors |
 | `Connect` | `roko-agent` | Provider adapters |
-| `Trigger` | `roko-graph` | Declarative trigger runtime |
-| `Substrate` | `roko-fs` | Storage fabric |
+| `Trigger` (deleted) | `roko-graph` | Declarative trigger runtime (it never implemented the trait) |
+
 
 ### 4.2 Bus Topic Structure
 
@@ -251,14 +253,14 @@ The following integration points identified in the v1 audit have been wired:
 
 ## 7. Cross-Cut Integration Patterns
 
-### 7.1 Shared Service Facade
+### 7.1 Service assembly
 
-`roko-execution` provides the `RuntimeServices` builder (#243), giving CLI, serve, and ACP
-a common facade for:
-- Provider selection and dispatch
-- Gate pipeline construction
-- Learning subsystem access
-- Configuration resolution
+There is no shared service facade. Each surface assembles its own services (provider
+selection and dispatch, gate construction, learning stores, configuration): plan runs in
+`crates/roko-cli/src/graph_execution/plan_runner.rs`, serve in
+`crates/roko-serve/src/service_factory.rs`, ACP in `crates/roko-acp/src/session.rs`.
+The `RuntimeServices` builder that `roko-execution` gained for this (#243) had no
+production caller (refactor audit ENG-08).
 
 ### 7.2 Config Evolution
 

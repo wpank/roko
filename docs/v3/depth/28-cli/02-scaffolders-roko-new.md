@@ -12,13 +12,13 @@ implementation, tests, and doc comments.
 
 ## Supported Scaffold Types
 
-Nine scaffold types are currently supported:
+Eight scaffold types are supported (`crates/roko-cli/src/scaffold.rs`). The `router`
+type went with the `Route` kernel trait on 2026-12-10 (`55ad820cd`).
 
 ```rust
 pub const SCAFFOLD_TYPES: &[&str] = &[
     "gate",          // Verify trait implementation
     "scorer",        // Score trait implementation
-    "router",        // Route trait implementation
     "policy",        // React trait implementation
     "substrate",     // Store trait implementation
     "composer",      // Compose trait implementation
@@ -104,18 +104,6 @@ impl ScoreTrait for RelevanceScorer {
             novelty: 0.5,
             utility: 0.5,
         }
-    }
-}
-```
-
-## Router Scaffold
-
-Generates a `Route` trait implementation:
-
-```rust
-impl Route for CustomRouter {
-    fn route(&self, signal: &Signal, _ctx: &Context) -> RouteDecision {
-        RouteDecision::default()
     }
 }
 ```

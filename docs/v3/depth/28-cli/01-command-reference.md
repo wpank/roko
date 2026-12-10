@@ -64,7 +64,6 @@ roko plan list                   List plans
 roko plan show <dir>             Show plan details
 roko plan create                 Create plan interactively
 roko plan run <dir>              Execute via Graph engine
-  --engine legacy                Rejected with an error (graph is the only engine)
   --resume-plan                  Resume from checkpoint
 roko plan generate <prompt>      Write plans/<slug>/ from a prompt; runs nothing
   --from-backlog <ids>           One plan per tmp/backlog spec

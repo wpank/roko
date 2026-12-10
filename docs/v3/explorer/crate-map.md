@@ -25,7 +25,7 @@ graph TB
     %% ── Tier 1: Core Kernel ──────────────────────────────────────
     subgraph T1["Tier 1: Core Kernel"]
         direction LR
-        core["<b>roko-core</b><br/><sub>Signal, 12 traits, config,<br/>tools, errors</sub>"]
+        core["<b>roko-core</b><br/><sub>Signal, 8 traits, config,<br/>tools, errors</sub>"]
         primitives["<b>roko-primitives</b><br/><sub>HDC vectors, PAD,<br/>tier routing</sub>"]
         fs["<b>roko-fs</b><br/><sub>JSONL substrate,<br/>GC, layout</sub>"]
         std["<b>roko-std</b><br/><sub>Default impls,<br/>tool registry</sub>"]
@@ -35,7 +35,7 @@ graph TB
     subgraph T2["Tier 2: Execution Engine"]
         direction LR
         graph_e["<b>roko-graph</b><br/><sub>Sole engine: DAG cells,<br/>waves, cost, checkpoints</sub>"]
-        execution["<b>roko-execution</b><br/><sub>RuntimeServices builder,<br/>shared facade</sub>"]
+        execution["<b>roko-execution</b><br/><sub>diagnostics,<br/>authored graphs</sub>"]
         runtime["<b>roko-runtime</b><br/><sub>ProcessSupervisor,<br/>event bus, cancel</sub>"]
     end
 
@@ -83,7 +83,6 @@ graph TB
         mcp_stdio["<b>roko-mcp-stdio</b><br/><sub>JSON-RPC 2.0<br/>transport</sub>"]
         plugin["<b>roko-plugin</b><br/><sub>Signed deps, WASM,<br/>strict admission</sub>"]
         gateway["<b>roko-gateway</b><br/><sub>9-stage inference,<br/>cache, cost, backpressure</sub>"]
-        eval["<b>roko-eval</b><br/><sub>Evidence, criterion,<br/>profile traits</sub>"]
     end
 
     %% ── Tier 8: Chain and Economy ────────────────────────────────
@@ -187,7 +186,6 @@ graph TB
     plugin --> core
     gateway --> core
     gateway --> learn
-    eval --> core
 
     %% T8 depends on T1
     chain --> core
@@ -221,7 +219,7 @@ graph TB
     click fs "/depth/00-architecture/substrate-trait" "JSONL substrate"
     click std "/depth/00-architecture/scorer-gate-router-composer-policy" "Default trait impls"
     click graph_e "/03-GRAPH" "Graph execution engine"
-    click execution "/04-EXECUTION" "RuntimeServices builder"
+    click execution "/04-EXECUTION" "Diagnostics and the authored-graph controller"
     click runtime "/depth/04-execution/runtime-harness" "Process supervisor"
     click agent "/05-AGENT" "Agent dispatch"
     click compose "/06-COMPOSITION" "Prompt composition"
@@ -244,7 +242,6 @@ graph TB
     click mcp_stdio "/depth/19-tools/mcp-architecture" "MCP transport"
     click plugin "/depth/19-tools/plugin-sdk" "Plugin SDK"
     click gateway "/20-GATEWAY" "Inference gateway"
-    click eval "/depth/07-gates/evaluation-lifecycle" "Evaluation framework"
     click chain "/23-PAYMENTS-ECONOMY" "Chain and economy"
     click relay "/18-CONNECTIVITY" "Agent relay"
     click demo "/depth/35-architecture/newcomer-overview" "Demo scenarios"
@@ -260,7 +257,7 @@ graph TB
 | **T4: Learning** | roko-learn, roko-neuro, roko-dreams, roko-daimon | Episodes, knowledge, offline consolidation, affect | Wired |
 | **T5: Interfaces** | roko-cli, roko-serve, roko-acp, roko-agent-server | CLI (85+ cmds), HTTP (REST routes), editor protocol, sidecar | Wired |
 | **T6: Code Intel** | roko-index, roko-mcp-code, roko-lang-{rust,typescript,go} | Parsing, symbol graphs, language providers | Built |
-| **T7: Ecosystem** | roko-mcp-{github,stdio}, roko-plugin, roko-gateway, roko-eval | MCP servers, plugin SDK, inference gateway | Mixed |
+| **T7: Ecosystem** | roko-mcp-{github,stdio}, roko-plugin, roko-gateway | MCP servers, plugin SDK, inference gateway | Mixed |
 | **T8: Chain** | roko-chain | Registry, marketplace, arena, DeFi state machines | Partial |
 | **T9: Apps** | agent-relay, mirage-rs, roko-chain-watcher, roko-demo, tests | Standalone binaries, integration tests | Mixed |
 
@@ -297,7 +294,6 @@ sorted by dependency count (most dependent first):
 | roko-index | 1 | T6 |
 | roko-std | 1 | T1 |
 | roko-runtime | 1 | T2 |
-| roko-eval | 1 | T7 |
 | roko-plugin | 1 | T7 |
 | roko-mcp-stdio | 1 | T7 |
 | roko-lang-rust | 1 | T6 |
@@ -314,17 +310,17 @@ sorted by dependency count (most dependent first):
 
 2. **roko-core is the sole vocabulary.** Every workspace crate depends on
    roko-core (directly or transitively). It defines the Signal type and the
-   12 kernel trait contracts.
+   8 kernel trait contracts.
 
 3. **roko-graph is the sole engine.** Since #260/#276, all plan execution
    flows through the Graph DAG engine. Runner-v2 was deleted on 2026-09-06
-   (`6b5da8616`); `--engine legacy` and `--engine runner-v2` still parse and
-   exit with an error.
+   (`6b5da8616`), and the `--engine` flag on 2026-12-09 (`fa909619c`).
 
 4. **Three entry points.** roko-cli, roko-serve, and roko-acp are the only
-   user-facing surfaces. They share a common RuntimeServices layer
-   (roko-execution) so that safety, budget, routing, and feedback guarantees
-   are identical regardless of entry point.
+   user-facing surfaces. Each assembles its own services (plan runs in
+   `plan_runner.rs`, serve in `service_factory.rs`, ACP in `session.rs`);
+   there is no shared service layer.
+
 
 5. **Learning is a cross-cut.** roko-learn is used by T3 (agent, gate), T5
    (cli, serve), and T7 (gateway). Knowledge flows downward through

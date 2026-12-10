@@ -107,7 +107,7 @@ Integration wiring saw the largest improvement (+0.9) reflecting the 48 accepted
 | roko-cli | 500+ | Entry point | **Wired** | +462 tests, TUI parity |
 | roko-fs | 150+ | Yes | **Stable** | +90 tests |
 | roko-std | 250+ | Yes | **Stable** (35 defs) | +130 tests, +16 defs |
-| roko-execution | 100+ | Yes | **Wired** | New crate (RuntimeServices) |
+| roko-execution | 100+ | Yes | **Wired** | New crate (diagnostics, authored-graph controller) |
 | roko-runtime | 80+ | Yes | **Stable** | +74 tests |
 | roko-primitives | 60+ | Yes | **Stable** | +42 tests |
 | roko-graph | 600+ | Yes | **Wired** (sole engine) | New crate (from #260/#276) |

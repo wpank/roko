@@ -412,6 +412,6 @@ from multiplicative to additive.
 - [crate-map-and-dependencies.md](crate-map-and-dependencies.md) -- Dependency tier details
 - [autocatalytic-and-cybernetics.md](autocatalytic-and-cybernetics.md) -- Compounding feedback loops
 - [c-factor-collective-intelligence.md](c-factor-collective-intelligence.md) -- C-factor details
-- `crates/roko-core/src/` -- 12 protocol traits
+- `crates/roko-core/src/traits.rs` -- the 8 kernel traits (12 when this analysis was written)
 - `crates/roko-compose/src/cross_cut.rs` -- CrossCutFunctor trait
 - `crates/roko-graph/` -- Sole execution engine

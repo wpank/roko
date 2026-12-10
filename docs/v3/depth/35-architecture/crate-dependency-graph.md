@@ -38,8 +38,7 @@ Tier 8: Chain & Economy
   roko-chain
 
 Tier 7: MCP, Plugin & Gateway
-  roko-mcp-code, roko-mcp-github, roko-mcp-stdio, roko-plugin, roko-gateway,
-  roko-eval
+  roko-mcp-code, roko-mcp-github, roko-mcp-stdio, roko-plugin, roko-gateway
 
 Tier 6: Code Intelligence
   roko-index, roko-lang-rust, roko-lang-typescript, roko-lang-go
@@ -62,14 +61,14 @@ Tier 1: Core Kernel
 
 ### Tier descriptions
 
-**Tier 1: Core Kernel** -- Defines the vocabulary. Signal type, 12 protocol traits,
+**Tier 1: Core Kernel** -- Defines the vocabulary. Signal type, 8 kernel traits,
 config schema, error types, HDC vectors, file substrate, and default trait
 implementations. Everything else depends on this tier.
 
 **Tier 2: Execution Engine** -- The machinery that runs task DAGs. The Graph engine
-is the sole executor. roko-execution provides a shared service facade so CLI, serve,
-and ACP do not duplicate setup code. roko-runtime provides the process supervisor,
-event bus, and cancellation tokens.
+is the sole executor. roko-execution holds the diagnostic service and the authored-graph
+controller. roko-runtime provides the process supervisor, event bus, and cancellation
+tokens.
 
 **Tier 3: Agent, Composition & Verification** -- The operational core. LLM dispatch
 (12 backends), prompt assembly (9 layers), gate verification (19 gates in 7 rungs),
@@ -112,7 +111,7 @@ roko-primitives -> (none)
     No dependencies on any other workspace crate. Compiles first.
 
 roko-core -> roko-primitives
-    The kernel. Signal type, 12 protocol traits, Cell trait, config schema,
+    The kernel. Signal type, 8 kernel traits, Cell trait, config schema,
     tool system, error types, Kind enum, Body, Decay, Score, Context, Query.
     Nearly everything depends on this.
 
@@ -141,9 +140,8 @@ roko-runtime -> roko-core, roko-primitives, roko-compose, roko-gate, roko-learn
 
 roko-execution -> roko-core, roko-agent, roko-compose, roko-fs,
                   roko-gate, roko-graph, roko-learn, roko-neuro, roko-runtime
-    Shared RuntimeServices builder (#243). Gives CLI, serve, and ACP a
-    common layer for safety, budget, routing, and feedback setup.
-    Wide dependency fan-out is intentional: this is the assembly point.
+    Diagnostic service (roko doctor, preflight) and the authored-graph
+    controller behind roko graph run.
 ```
 
 ### Tier 3: Agent, Composition & Verification
@@ -286,9 +284,6 @@ roko-gateway -> roko-core, roko-agent, roko-graph, roko-learn
     Nine-stage inference gateway: routing/fallback, exact and semantic
     caches, tool/output/thinking controls, convergence, cost accounting,
     key rotation, three-level backpressure, handles, batches, events.
-
-roko-eval -> roko-core
-    Evaluation framework. Evidence collector, criterion, profile traits.
 ```
 
 ### Tier 8: Chain & Economy
@@ -382,7 +377,6 @@ clarity. Read bottom-to-top: foundations at the bottom, user-facing at the top.
 
    roko-chain -> roko-core (standalone)
    roko-plugin -> roko-core (standalone)
-   roko-eval -> roko-core (standalone)
    roko-gateway -> roko-core + roko-agent + roko-graph + roko-learn
 ```
 
@@ -402,7 +396,7 @@ Level 2 (depends only on Level 1):
   roko-core
 
 Level 3 (depends on Levels 1-2):
-  roko-fs, roko-graph, roko-chain, roko-plugin, roko-eval,
+  roko-fs, roko-graph, roko-chain, roko-plugin,
   roko-daimon, roko-lang-rust, roko-lang-typescript, roko-lang-go,
   roko-mcp-github
 
@@ -570,7 +564,7 @@ is the impact of changes to key crates:
 | roko-mcp-github | Only roko-mcp-github and roko-cli | 2 crates |
 | roko-lang-rust | roko-index, roko-mcp-code, roko-cli | 3 crates |
 
-**Key insight**: Changes to leaf crates (roko-daimon, roko-plugin, roko-eval) are
+**Key insight**: Changes to leaf crates (roko-daimon, roko-plugin) are
 cheap. Changes to roko-core or roko-primitives are expensive. This is intentional:
 the kernel changes rarely, and when it does, you want a full rebuild to catch
 breakage.
@@ -609,10 +603,10 @@ breakage.
   crates form a separate compilation island with minimal coupling to the main tree.
   Only roko-mcp-code bridges into the index/language crates.
 
-- **roko-execution is the shared service facade.** Introduced by PR #243 to give
-  CLI, serve, and ACP a common runtime services layer, reducing duplicated setup code.
-  Its wide fan-out (9 deps) is intentional: it assembles all the services that the
-  interface crates need.
+- **roko-execution is not a service facade.** PR #243 introduced it to give CLI, serve
+  and ACP one runtime services layer, but no production path used that builder
+  (refactor audit ENG-08); each surface assembles its own services. What the crate
+  holds today is the diagnostic service and the authored-graph controller.
 
 - **roko-compose has cross-tier dependencies.** It depends on roko-daimon (Tier 4) and
   roko-dreams (Tier 4) for injecting affect guidance and dream insights into prompts.

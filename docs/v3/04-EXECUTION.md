@@ -49,94 +49,41 @@ Every plan passes through the same path:
    merges (section 11).
 
 The entire pipeline is orchestrated by the `AuthoredGraphController` (for
-user-defined graphs) or `drive_controller` (for plan execution), both
-backed by the shared `RuntimeServices` facade.
+user-defined graphs) or `drive_controller` (for plan execution). Section 2
+says where each surface assembles the services it runs with.
 
 **Source crates:**
 
 | Crate | Path | Role |
 |---|---|---|
 | `roko-graph` | `crates/roko-graph/` | Graph engine, topology, convert, cells, snapshot, replay |
-| `roko-execution` | `crates/roko-execution/` | RuntimeServices builder, profiles, authored graph controller |
+| `roko-execution` | `crates/roko-execution/` | Diagnostic service (`roko doctor`, preflight), authored graph controller |
 | `roko-cli` | `crates/roko-cli/` | Plan discovery, plan loader, CLI commands, TUI |
 | `roko-gate` | `crates/roko-gate/` | 19 gates and a 7-rung pipeline (plan runs use only `ShellGate`, for verify commands), adaptive thresholds |
 | `roko-runtime` | `crates/roko-runtime/` | ProcessSupervisor, event bus, cancellation |
 
 ---
 
-## 2. RuntimeServices Builder (#243)
+## 2. Where each surface assembles its services
 
-Before any execution begins, the runtime constructs a shared service facade.
-`RuntimeServicesBuilder` takes a validated `RokoConfig` and a `RuntimeProfile`,
-and produces a `RuntimeServices` value containing six bundles.
+No single facade builds the services (providers, prompt cache, learning
+stores, safety, budget, telemetry) for every surface. Each surface assembles
+what it runs with:
 
-**Source:** `crates/roko-execution/src/builder.rs`
+| Surface | Where it assembles its services |
+|---|---|
+| Plan runs (`roko run`, `roko plan run`) | `run_graph_plan` in `crates/roko-cli/src/graph_execution/plan_runner.rs` |
+| `roko serve` | `crates/roko-serve/src/service_factory.rs` |
+| `roko acp` | `crates/roko-acp/src/session.rs` |
+| `roko graph run` | the authored-graph controller, `crates/roko-execution/src/authored_graph.rs` |
 
-```mermaid
-flowchart LR
-    cfg["RokoConfig<br/>(validated)"] --> builder["RuntimeServices<br/>Builder"]
-    prof["RuntimeProfile<br/>(e.g. GraphPlan)"] --> builder
-    layout["RokoLayout<br/>(.roko/ paths)"] --> builder
-
-    builder --> dispatch["DispatchBundle<br/>provider factory,<br/>model resolver,<br/>rate limiter"]
-    builder --> prompt["PromptBundle<br/>prompt cache,<br/>builder config"]
-    builder --> feedback["FeedbackBundle<br/>learn dir, health<br/>registry, cascade<br/>router"]
-    builder --> extensions["ExtensionsBundle<br/>plugin chain,<br/>MCP runtime"]
-    builder --> observation["ObservationBundle<br/>telemetry,<br/>event publisher"]
-    builder --> guards["GuardsBundle<br/>safety, budget,<br/>process supervisor"]
-
-    prof -.->|"matrix lookup"| matrix["ProfileBundleManifest<br/>required / optional / forbidden"]
-    matrix -.->|"feedback: required<br/>only for plan profiles"| feedback
-
-    style cfg fill:#2d333b,stroke:#539bf5,color:#adbac7
-    style prof fill:#2d333b,stroke:#539bf5,color:#adbac7
-    style layout fill:#2d333b,stroke:#539bf5,color:#adbac7
-    style builder fill:#2b3530,stroke:#57ab5a,color:#adbac7
-    style dispatch fill:#1c2128,stroke:#e0823d,color:#adbac7
-    style prompt fill:#1c2128,stroke:#e0823d,color:#adbac7
-    style feedback fill:#1c2128,stroke:#daaa3f,color:#adbac7
-    style extensions fill:#1c2128,stroke:#636e7b,color:#adbac7
-    style observation fill:#1c2128,stroke:#e0823d,color:#adbac7
-    style guards fill:#1c2128,stroke:#e0823d,color:#adbac7
-    style matrix fill:#2d333b,stroke:#636e7b,color:#adbac7
-```
-
-### The six bundles
-
-```rust
-pub struct RuntimeServices {
-    pub dispatch:    Arc<DispatchFactory>,    // provider factory, model resolver, rate limiter
-    pub prompt:      PromptBundle,            // prompt cache + builder state
-    pub feedback:    Option<FeedbackBundle>,  // learning stores (None for light profiles)
-    pub extensions:  ExtensionsBundle,        // plugin chain, MCP runtime
-    pub observation: ObservationBundle,       // telemetry, event publisher
-    pub guards:      GuardsBundle,            // safety, budget, process supervisor
-    pub profile:     RuntimeProfile,
-}
-```
-
-### Runtime profiles
-
-The `RuntimeProfile` enum determines which bundles are required, optional, or
-forbidden. The profile matrix is encoded as data in `profile_bundle_manifest()`
-so drift is caught by snapshot tests.
-
-| Profile | Used by | Feedback required |
-|---|---|---|
-| `GraphPlan` | `roko plan run`, `roko run plans/<slug>` | Yes |
-| `FullPlan` | Legacy Runner-v2 (deprecated) | Yes |
-| `Workflow` | `roko run` | No |
-| `DirectLight` | No CLI caller (`roko do` and `roko develop` were folded into `roko run`) | No |
-| `AgentServer` | `roko agent serve` | No |
-| `ChatLight` | `roko chat` | No |
-| `AuthoredGraph` | `roko graph run` | No |
-
-All profiles require dispatch, prompt, observation, and guards. Only plan
-execution profiles (`GraphPlan`, `FullPlan`) require the feedback bundle
-(learning stores, cascade router, health registry). Extensions are optional
-for every profile.
-
-**Source:** `crates/roko-execution/src/profiles.rs`
+`roko-execution` holds the two pieces the surfaces share: the diagnostic
+service behind `roko doctor` and preflight (`src/diagnostics/`) and the
+authored-graph controller. An earlier design (#243) had a `RuntimeServices`
+builder construct six service bundles for every surface, chosen by a runtime
+profile; no production path used it (refactor audit ENG-08, 2026-12-09).
+[docs/ARCHITECTURE.md](../ARCHITECTURE.md#35-crate-layering-and-how-it-is-enforced)
+describes the crate as it is.
 
 ---
 
@@ -996,14 +943,13 @@ The execution engine went through three phases of convergence:
    retained only for one deprecation cycle.
 
 4. **Runner-v2 deleted** (2026-09-06, `6b5da8616`): the event loop is
-   gone. `--engine legacy` and `--engine runner-v2` still parse and exit
-   with an error; the `FullPlan` profile remains in `roko-execution`. All
-   execution uses `GraphPlan`.
+   gone, and the `--engine` flag went on 2026-12-09 (`fa909619c`). All
+   plan execution runs on the Graph engine.
 
-The `roko-execution` crate (#243) provides the shared `RuntimeServices`
-builder that both engines consumed during the transition period, ensuring
-provider health, rate limiters, cost tables, prompt caches, and process
-supervisors were shared regardless of engine choice.
+During the transition the plan was for both engines to share one
+`RuntimeServices` builder in `roko-execution` (#243); plan runs never
+went through it, and they assemble their services in `plan_runner.rs`
+(section 2).
 
 ---
 
@@ -1046,7 +992,6 @@ cargo run -p roko-cli -- resume [run-id]
 | 03 | `depth/04-03-unified-task-dag.md` | Cross-plan DAG, wave computation, critical path, crate overlaps |
 | 04 | `depth/04-04-graph-engine-execution.md` | `GraphEngine`, topological waves, node activation, conditional routing |
 | 05 | `depth/04-05-plan-phases.md` | Phase lifecycle, state transitions, retry loops |
-| 06 | `depth/04-06-runtime-services.md` | `RuntimeServicesBuilder`, profiles, bundle matrix, `CellResources` |
 | 07 | `depth/04-07-worktree-isolation.md` | `WorktreeManager`, branch naming, health, idle reclamation, budget |
 | 08 | `depth/04-08-merge-queue.md` | File-conflict detection, priority ordering, retry, post-merge regression |
 | 09 | `depth/04-09-snapshot-recovery.md` | `GraphSnapshotV2`, atomic writes, fingerprint validation, delta encoding |

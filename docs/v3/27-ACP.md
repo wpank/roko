@@ -799,4 +799,4 @@ cargo test -p roko-acp           # 215 tests (180 inline + 35 integration)
 | Gate pipeline | [07-GATES](07-GATES.md) | ACP workflow pipelines run compile/test/clippy gates |
 | System prompt builder | [06-COMPOSITION](06-COMPOSITION.md) | ACP sessions build system prompts via SystemPromptBuilder |
 | Graph engine | [03-GRAPH](03-GRAPH.md) | ACP workflow engine path uses the Graph engine |
-| Execution and RuntimeServices | [04-EXECUTION](04-EXECUTION.md) | ACP workflow dispatch uses RuntimeServices |
+| Execution | [04-EXECUTION](04-EXECUTION.md) | ACP assembles its services in `crates/roko-acp/src/session.rs` (section 2 there) |

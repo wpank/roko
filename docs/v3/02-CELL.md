@@ -93,7 +93,7 @@ pub trait Cell: Send + Sync + 'static {
 | Field | Type | Purpose |
 |---|---|---|
 | `bus` | `Arc<dyn BusErased>` | Pub/sub transport for ephemeral Pulses |
-| `store` | `Arc<dyn Substrate>` | Durable storage for Signals |
+| `store` | `Arc<dyn Store>` | Durable storage for Signals |
 | `cancel` | `CancellationToken` | Cooperative shutdown |
 | `trace_id` | `Option<String>` | Observability trace context |
 | `run_id` | `Option<String>` | Graph/Flow run identifier |
@@ -173,7 +173,7 @@ graph TB
         CC_ctx["CellContext"]
         CC_reg["CoreCellRegistry"]
         CC_bus["Bus: Arc&lt;dyn BusErased&gt;"]
-        CC_store["Store: Arc&lt;dyn Substrate&gt;"]
+        CC_store["Store: Arc&lt;dyn Store&gt;"]
         CC_cancel["CancellationToken"]
 
         CC_ctx --> CC_bus
@@ -307,15 +307,15 @@ mindmap
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProtocolId {
-    Store,     // Persisted signal storage (Substrate trait)
+    Store,     // Persisted signal storage (Store trait)
     Score,     // Signal scoring (Score trait)
     Verify,    // Gate / verification (Verify trait)
-    Route,     // Signal routing (Route trait)
+    Route,     // Signal routing: picks one candidate (a label; no kernel trait)
     Compose,   // Prompt / signal composition (Compose trait)
     React,     // Reactive policy (React trait)
-    Observe,   // Passive observation emitter (Observe trait)
+    Observe,   // Passive observation emitter (a label; no kernel trait)
     Connect,   // External connection lifecycle (Connect trait)
-    Trigger,   // Event-driven trigger (Trigger trait)
+    Trigger,   // Event-driven trigger (a label; no kernel trait)
 }
 ```
 
@@ -406,9 +406,10 @@ Event-driven activation. Trigger Cells fire when specific conditions are met:
 cron schedules, filesystem changes, chain events, webhook arrivals, Bus Pulses,
 or manual invocation.
 
-**Implementation**: The `Trigger` trait in `roko-core::traits` coexists with
-the declarative trigger runtime (E31, 7 source types). Trigger Cells bind
-conditions to Graph execution.
+**Implementation**: the declarative trigger runtime (E31, 7 source types) binds
+conditions to Graph execution. `Trigger` is a `ProtocolId` label with no kernel
+trait: the `Trigger` trait in `roko-core::traits`, which the runtime never
+implemented, was deleted on 2026-12-10 (`55ad820cd`).
 
 ---
 

@@ -240,7 +240,7 @@ Variety of problems -----> Must be matched by -----> Variety of responses
 ```
 
 The five primitives (Signal, Pulse, Cell, Graph, Protocol) provide the fixed
-structural variety. The 12 traits provide the fixed behavioral variety. Everything
+structural variety. The kernel traits provide the fixed behavioral variety. Everything
 else -- tool definitions, provider adapters, gate implementations, role templates,
 plugin surfaces -- is extensible variety that grows with the problem domain.
 

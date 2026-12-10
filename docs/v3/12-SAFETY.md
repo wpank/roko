@@ -1437,7 +1437,7 @@ Isolated knowledge domains with explicit, auditable cross-namespace channels:
 ```rust
 pub struct CognitiveNamespace {
     pub id: NamespaceId,
-    pub substrate: Arc<dyn Substrate>,
+    pub substrate: Arc<dyn Store>,
     pub acl: AccessControlList,
     pub channels: Vec<NamespaceChannel>,
     pub capacity: usize,

@@ -208,10 +208,9 @@ const tierColors = Object.fromEntries(tiers.map(t => [t.id, t.color]))
 // --- Crate data (static, derived from workspace analysis) ---
 const crateData = {
   'roko-primitives':    { name: 'roko-primitives',    tier: 'primitives', loc: 5241,   tests: 142,  description: 'HDC vectors, tier routing, and shared mathematical primitives.',              chapter: './01-SIGNAL.html', deps: [] },
-  'roko-core':          { name: 'roko-core',          tier: 'kernel',     loc: 92820,  tests: 1849, description: 'Signal + 12 kernel traits (Store, Score, Route, Compose, React, Bus, Observe, Connect, Trigger, Verify, Substrate, ColdStore). Config, tools, errors.', chapter: './01-SIGNAL.html', deps: ['roko-primitives'] },
+  'roko-core':          { name: 'roko-core',          tier: 'kernel',     loc: 92820,  tests: 1849, description: 'Signal + 8 kernel traits (Store, ColdStore, Score, Verify, Compose, React, Bus, Connect). Config, tools, errors.', chapter: './01-SIGNAL.html', deps: ['roko-primitives'] },
   'roko-fs':            { name: 'roko-fs',            tier: 'kernel',     loc: 11848,  tests: 158,  description: 'Filesystem-backed Substrate: JSONL signal log, GC, layout conventions.',       chapter: './01-SIGNAL.html', deps: ['roko-core'] },
   'roko-std':           { name: 'roko-std',           tier: 'kernel',     loc: 9337,   tests: 218,  description: '35 standard tool definitions (16 local + 19 GitHub MCP). Simple router/scorer impls.', chapter: './19-TOOLS-PLUGINS.html', deps: ['roko-core'] },
-  'roko-eval':          { name: 'roko-eval',          tier: 'kernel',     loc: 2400,   tests: 45,   description: 'Unified evaluation framework: EvidenceCollector, Criterion, Profile traits.',   chapter: './07-GATES.html', deps: ['roko-core'] },
   'roko-graph':         { name: 'roko-graph',         tier: 'engine',     loc: 25686,  tests: 400,  description: 'Sole execution engine: DAG cells, topology, cost state, bounded parallel waves, conditional routing, immune Graph.', chapter: './03-GRAPH.html', deps: ['roko-core'] },
   'roko-gate':          { name: 'roko-gate',          tier: 'engine',     loc: 28704,  tests: 546,  description: '19 gates, 7-rung pipeline, adaptive thresholds. Compile, test, clippy, diff, and custom oracle gates.', chapter: './07-GATES.html', deps: ['roko-core', 'roko-agent', 'roko-std'] },
   'roko-plugin':        { name: 'roko-plugin',        tier: 'engine',     loc: 5665,   tests: 92,   description: 'Plugin SDK: signed manifests, WASM hooks, dependency resolution, strict admission, capability policy.', chapter: './19-TOOLS-PLUGINS.html', deps: ['roko-core'] },
@@ -224,7 +223,7 @@ const crateData = {
   'roko-conductor':     { name: 'roko-conductor',     tier: 'engine',     loc: 10665,  tests: 320,  description: '12 watchers, circuit breaker, diagnosis. Reactive intelligence for plan execution.', chapter: './30-CONDUCTOR.html', deps: ['roko-core', 'roko-learn'] },
   'roko-gateway':       { name: 'roko-gateway',       tier: 'engine',     loc: 4858,   tests: 26,   description: 'Nine-stage inference gateway: routing, caching, cost accounting, backpressure, key rotation.', chapter: './20-GATEWAY.html', deps: ['roko-core', 'roko-agent', 'roko-learn', 'roko-graph'] },
   'roko-runtime':       { name: 'roko-runtime',       tier: 'engine',     loc: 28535,  tests: 285,  description: 'ProcessSupervisor, event bus, cancellation tokens, workflow contracts. Agent lifecycle management.', chapter: './04-EXECUTION.html', deps: ['roko-primitives', 'roko-core', 'roko-compose', 'roko-learn', 'roko-gate'] },
-  'roko-execution':     { name: 'roko-execution',     tier: 'engine',     loc: 12036,  tests: 239,  description: 'RuntimeServices builder: shared service facade for CLI/serve/ACP. Safety, budget, routing, feedback.', chapter: './04-EXECUTION.html', deps: ['roko-core', 'roko-agent', 'roko-gate', 'roko-learn', 'roko-compose', 'roko-graph', 'roko-runtime', 'roko-neuro', 'roko-fs'] },
+  'roko-execution':     { name: 'roko-execution',     tier: 'engine',     loc: 12036,  tests: 239,  description: 'Diagnostics behind roko doctor and preflight, and the authored-graph controller behind roko graph run.', chapter: './04-EXECUTION.html', deps: ['roko-core', 'roko-agent', 'roko-gate', 'roko-learn', 'roko-compose', 'roko-graph', 'roko-runtime', 'roko-neuro', 'roko-fs'] },
   'roko-chain':         { name: 'roko-chain',         tier: 'infra',      loc: 29683,  tests: 340,  description: 'Optional chain client: identity, delegation, knowledge registry, marketplace, arena, DeFi state machines.', chapter: './23-PAYMENTS-ECONOMY.html', deps: ['roko-core'] },
   'roko-index':         { name: 'roko-index',         tier: 'infra',      loc: 5822,   tests: 88,   description: 'Code intelligence: parser, symbol graph, PageRank, HDC fingerprinting for codebase understanding.', chapter: './34-CODE-INTELLIGENCE.html', deps: ['roko-core', 'roko-primitives'] },
   'roko-agent-server':  { name: 'roko-agent-server',  tier: 'surface',    loc: 6308,   tests: 21,   description: 'Per-agent HTTP sidecar: /message (real LLM dispatch), /stream WS, /predictions, /research.', chapter: './27-ACP.html', deps: ['roko-agent', 'roko-core', 'roko-fs', 'roko-learn', 'roko-neuro'] },
@@ -242,7 +241,7 @@ const layout = {
   nodeHeight: 48,
   tierRows: {
     primitives: { y: 40,  crates: ['roko-primitives'] },
-    kernel:     { y: 140, crates: ['roko-core', 'roko-fs', 'roko-std', 'roko-eval'] },
+    kernel:     { y: 140, crates: ['roko-core', 'roko-fs', 'roko-std'] },
     engine:     { y: 280, crates: ['roko-graph', 'roko-gate', 'roko-compose', 'roko-plugin', 'roko-conductor', 'roko-gateway', 'roko-runtime', 'roko-execution'] },
     agent:      { y: 440, crates: ['roko-agent'] },
     cognitive:  { y: 560, crates: ['roko-daimon', 'roko-learn', 'roko-neuro', 'roko-dreams'] },

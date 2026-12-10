@@ -3,9 +3,12 @@
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/synapse-traits-12.md`
 > Canonical source: v1 `docs/archive/v1/00-architecture/06-synapse-traits.md`
 > Implementation: `crates/roko-core/src/traits.rs`
-> Status: **Shipping** -- all 12 traits are defined and implemented. The trait names in code
-> are Store, ColdStore, Score, Verify, Route, Compose, React, Bus, Observe, Connect, Trigger,
-> and Substrate (blanket alias for Store).
+> Status: **Partly history.** The kernel has 8 traits, each with production implementations:
+> Store, ColdStore, Score, Verify, Compose, React, Bus and Connect. Route, Observe, Trigger and
+> Substrate (a blanket alias for Store) were deleted on 2026-12-10 (`55ad820cd`): Route's only
+> implementations were toy routers, Observe and Trigger were implemented only in a test file, and
+> the universal-loop helper that used them had no production caller. Route, Observe and Trigger
+> remain `ProtocolId` labels. The sections on the deleted traits describe the 12-trait design.
 
 ---
 

@@ -2,7 +2,7 @@
 
 > Agent = provider-backed LLM runtime + tool loop + safety layer + cognitive
 > autonomy. The Agent trait is the bridge between Roko's deterministic kernel
-> (12 traits, Signals, Cells) and the stochastic, side-effecting world of
+> (kernel traits, Signals, Cells) and the stochastic, side-effecting world of
 > language models.
 
 > **Implementation status (2026-09):** All 12 provider kinds are wired through

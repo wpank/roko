@@ -58,7 +58,7 @@ integrations.
 
 | Crate | Path | LOC | Tests | Status | Description |
 |---|---|---|---|---|---|
-| roko-core | `crates/roko-core/` | ~96,000 | 1,849 | Kernel, stable | Signal + 12 traits (Store, ColdStore, Score, Verify, Route, Compose, React, Bus, Observe, Connect, Trigger, Substrate), types, config (E42 8/8), tools, errors. 139 items encapsulated as pub(crate) |
+| roko-core | `crates/roko-core/` | ~96,000 | 1,849 | Kernel, stable | Signal + 8 kernel traits (Store, ColdStore, Score, Verify, Compose, React, Bus, Connect), types, config (E42 8/8), tools, errors. 139 items encapsulated as pub(crate) |
 | roko-lang-rust | `crates/roko-lang-rust/` | ~1,400 | 46 | Built | Rust language support for code intelligence |
 | roko-lang-typescript | `crates/roko-lang-typescript/` | ~940 | 33 | Built | TypeScript language support |
 | roko-lang-go | `crates/roko-lang-go/` | ~670 | 25 | Built | Go language support |
@@ -74,7 +74,6 @@ computation engines.
 | roko-agent | `crates/roko-agent/` | ~116,600 | 1,721 | Wired | 12 LLM provider kinds (AnthropicApi, ClaudeCli, CodexCli, OpenAiCompat, CursorAcp, CursorCli, PerplexityApi, GeminiApi, GeminiCli, CerebrasApi, Hermes, OpenClaw), pools, MCP, tool loop, safety |
 | roko-chain | `crates/roko-chain/` | ~29,800 | 340 | Local tranche | Optional chain client, transferable identity/delegation, challengeable knowledge, TraceRank, local registry, marketplace, arena, DeFi state machines |
 | roko-daimon | `crates/roko-daimon/` | ~8,600 | 104 | Wired | Affect engine, PAD vector, somatic markers, 6 behavioral states, dispatch modulation |
-| roko-eval | `crates/roko-eval/` | ~2,200 | 29 | Built | Benchmark evaluation harness (SWE-bench, custom) |
 | roko-fs | `crates/roko-fs/` | ~12,000 | 158 | Stable | FileSubstrate (JSONL), GC, layout, rotation-bounded generations |
 | roko-graph | `crates/roko-graph/` | ~27,000 | 400 | Sole engine | Graph engine (#260 default, #276 retired WorkflowEngine), DAG cells, topology, cost state, bounded parallel waves, conditional routing, immune decision Graph, resume-durable schema-v2 |
 | roko-plugin | `crates/roko-plugin/` | ~5,800 | 92 | 8/8 (E32) | Plugin manifests, signed dependency graphs, bounded typed WASM hooks, strict admission, verified relay/install, canonical tier/capability policy |
@@ -109,7 +108,7 @@ integration test harnesses.
 | roko-serve | `crates/roko-serve/` | ~107,400 | 462 | Wired | HTTP control plane: REST routes (counts in `tools/http_route_inventory.snapshot.json`) + SSE + WebSocket on :6677 |
 | roko-acp | `crates/roko-acp/` | ~22,100 | 120 | 8/8 (E17) | ACP (Agent Client Protocol) server for Cursor/external editor integration. 180 ACP tests pass |
 | roko-agent-server | `crates/roko-agent-server/` | ~7,700 | 21 | Wired | Per-agent HTTP sidecar: 14 routes including `/message` (real LLM dispatch), `/stream` WS, `/predictions`, `/research`, `/tasks` |
-| roko-execution | `crates/roko-execution/` | ~12,000 | 239 | Wired | RuntimeServices builder (#243), diagnostic service, execution control, feedback settlement. Profile-driven shared service facade for CLI/serve/ACP |
+| roko-execution | `crates/roko-execution/` | ~12,000 | 239 | Wired | Diagnostic service (`roko doctor`, preflight) and the authored-graph controller (`roko graph run`) |
 | roko-tests | `tests/` | -- | -- | CI | Cross-crate integration tests |
 | agent-relay | `apps/agent-relay/` | -- | -- | Wired (E29) | Supervised HTTP JSON relay adapter, bounded canonical-envelope delivery, atomic cursor restore, ACK-after-durable subscription |
 | mirage-rs | `apps/mirage-rs/` | -- | -- | Built | In-process chain simulation tool |
@@ -244,7 +243,7 @@ Others              ~380   (3.7%)  ██
 
 7. **Graph is the sole engine**: `roko-graph` is the only execution engine since
    #260 (default) and #276 (retired WorkflowEngine). Runner-v2 was deleted on
-   2026-09-06 (`6b5da8616`); `--engine legacy` exits with an error.
+   2026-09-06 (`6b5da8616`), and the `--engine` flag on 2026-12-09 (`fa909619c`).
 
 ---
 

@@ -11,7 +11,7 @@
 
 ## Kernel Framing
 
-Roko's kernel is two mediums, two fabrics, and twelve traits. The five non-fabric operators
+Roko's kernel is two mediums, two fabrics, and eight traits (twelve in the original design). The five non-fabric operators
 documented here are:
 
 | Trait | Code name | Role | Input | Output | Medium |
@@ -342,7 +342,7 @@ work unchanged. The Pulse/Datum extensions are additive with sensible defaults.
 
 ## Cross-References
 
-- `synapse-traits-12.md` -- Full 12-trait overview
+- `synapse-traits-12.md` -- The kernel traits
 - `substrate-trait.md` -- Store trait (durable storage fabric)
 - `bus-transport-fabric.md` -- Bus trait (transport fabric)
 - `score-7-axis-appraisal.md` -- ScoreValue specification

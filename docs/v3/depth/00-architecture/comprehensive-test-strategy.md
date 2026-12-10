@@ -62,7 +62,7 @@ preservation across self-modification cycles).
 | `roko-dreams` | Cross-cut | 150+ | +143 | Consolidation, scheduling |
 | `roko-fs` | L3 Harness | 150+ | +90 | JSONL substrate, GC |
 | `roko-index` | L2 Scaffold | 100+ | +68 | Parser + graph + HDC |
-| `roko-execution` | L1 Framework | 100+ | New | RuntimeServices builder |
+| `roko-execution` | L1 Framework | 100+ | New | Diagnostics, authored-graph controller |
 | `roko-lang-* (3)` | L2 Scaffold | 100+ | +100 | Rust, TypeScript, Go |
 | `roko-mcp-code` | L1 Framework | 50+ | New | Code intelligence MCP |
 | `roko-runtime` | L0 Runtime | 80+ | +74 | ProcessSupervisor, event bus |

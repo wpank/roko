@@ -277,6 +277,7 @@ These are not decorative benefits. They are the direct result of the matrix.
 - [Design principles and frontier summary](./design-principles-frontier-summary.md) -- Moat framing
 - [Naming and glossary](./naming-and-glossary.md) -- Vocabulary stability for the matrix
 - [Vision and thesis](./vision-and-thesis.md) -- Signal/Pulse/Cell/Graph/Protocol primitives
-- [Substrate trait](./substrate-trait.md) -- Storage fabric deep dive
+- [Store trait](./substrate-trait.md) -- Storage fabric deep dive
+
 - [Bus transport fabric](./bus-transport-fabric.md) -- Transport fabric deep dive
 - [C-factor collective intelligence](./c-factor-collective-intelligence.md) -- Diversity and policy

@@ -9,17 +9,20 @@ goal = "core"
 size = "M"
 subsystem = ["roko-cli/worktree"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-10
 last_verified = 2026-12-09
 last_verified_rev = "e440a3d02"
 source = "worker W1 while fixing bug-02f151 (refactor round 2026-12-09): roko-cli orchestrator::worktree tests under umask 002 on macOS"
 discovered_from = "agent:refactor-2026-12-09 W1 (bug-02f151)"
-anchors = ["crates/roko-cli/src/orchestrator/worktree/creation_journal.rs::validate_repository_directory", "crates/roko-cli/src/orchestrator/worktree/creation_journal.rs::acquire_repository_mutation_lock"]
+anchors = ["crates/roko-cli/src/orchestrator/worktree/creation_journal.rs::validate_repository_directory", "crates/roko-cli/src/orchestrator/worktree/creation_journal.rs::acquire_repository_mutation_lock", "crates/roko-cli/src/orchestrator/worktree/repository_access.rs::check_repository_entry"]
 lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["bug-02f151"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "umask 002 && cargo test -p roko-cli --lib orchestrator::worktree::"
+
+[[verify]]
+command = "grep -qw 'fn worktree_creation_under_umask_002_accepts_only_a_private_group' crates/roko-cli/src/orchestrator/worktree/tests.rs && cargo test -p roko-cli --lib worktree_creation_under_umask_002_accepts_only_a_private_group"
 +++
 
 ## Problem
@@ -60,6 +63,12 @@ should accept. Options:
 3. Keep refusing, but say why and how to fix it (`chmod g-w`), and document that roko needs umask 022 repositories.
 
 Then: a test runs worktree creation under umask 002 in a child process (the umask is process-wide).
+
+Decision (Will, 2026-12-10): option 1. Accept group write only when the directory's group is the user's own
+private group; still refuse a shared group, world write, another owner or a symbolic link; never change the modes
+of the user's repository; keep the strict 0700 checks for roko's own claim and marker directories. Tell a private
+group by: its gid is the user's primary gid, its member list names no one but the user, and no other account has it
+as primary gid (an approximation over the accounts the password database enumerates; document it).
 
 ## Done when
 

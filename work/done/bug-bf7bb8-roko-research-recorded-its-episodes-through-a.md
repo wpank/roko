@@ -2,19 +2,30 @@
 id = "bug-bf7bb8"
 kind = "bug"
 title = "roko research recorded its episodes through a copy of the capture helpers that drops the call's start, so every research episode lasted 0 ms (bug-41e2de's shape), and the shared helper credited a model-less capture to the default model"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "S"
 subsystem = ["roko-cli/agent_exec"]
 created = 2026-12-10
 updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "a87c31719"
 source = "tmp/refactor-2026-12-09/audit/learn.md#LEARN-04"
 anchors = ["crates/roko-cli/src/commands/research.rs::record_research_episode", "crates/roko-cli/src/agent_exec.rs::persist_capture_episode_distilled_by", "crates/roko-cli/src/learning_helpers.rs::resolve_capture_model_slug"]
-links = { depends_on = [], blocks = [], related = ["bug-41e2de"], supersedes = [], duplicate_of = "" }
+links = { depends_on = [], blocks = [], related = ["bug-41e2de", "bug-232a67"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! grep -q 'fn persist_capture_episode' crates/roko-cli/src/commands/util.rs && grep -q 'fn research_episode_lasts_its_call' crates/roko-cli/src/commands/research.rs && grep -q 'fn capture_without_a_model_credits_no_model' crates/roko-cli/src/agent_exec.rs && cargo test -p roko-cli --lib --bin roko -- research_episode_lasts_its_call capture_without_a_model_credits_no_model"
+command = "! grep -q 'fn persist_capture_episode' crates/roko-cli/src/commands/util.rs && grep -q 'fn research_capture_episode_starts_before_it_completes' crates/roko-cli/src/commands/research.rs && grep -q 'fn capture_without_a_model_credits_no_model' crates/roko-cli/src/agent_exec.rs && cargo test -p roko-cli --lib --bin roko -- research_capture_episode_starts_before_it_completes capture_without_a_model_credits_no_model"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:36:41Z"
+commit = "a87c31719"
+by = "commit trailer"
+executor = "unknown"
+forced = false
+evidence = "Closed by a87c31719: research: a research call's episode starts when the call began and lasts its wall time, through the one capture path agent exec and plan writing use"
 +++
 
 ## Problem
@@ -46,14 +57,15 @@ Audit finding LEARN-04 (`tmp/refactor-2026-12-09/audit/learn.md`). Related: bug-
 
 ## Current state
 
-Fixed on branch work/refactor-learn (refactor round 2026-12-09). Red first: `research_episode_lasts_its_call` failed
+Fixed on branch work/refactor-learn (refactor round 2026-12-09). Red first: `research_capture_episode_starts_before_it_completes` failed
 with "lasted 0 ms" against the util copy, and `capture_without_a_model_credits_no_model` failed with the model
 `glm-5.1` (the workspace default) on a model-less capture.
 
 ## Plan
 
-1. Delete the util copy and its binary test; research's call sites go through one helper, `record_research_episode`,
-   which derives the call's start from the `Instant` each call site already holds and logs a failure.
+1. Delete the util copy and its binary test; research's call sites go through one helper, `record_research_episode`.
+   Each call site reads `Utc::now()` beside its `Instant` and passes both (bug-232a67's plan: the start is read, not
+   back-computed from the duration); the helper logs a failure to record.
 2. A capture with no model names none: no default-model substitution, no `claude-opus-4-6` guess, and no
    provider-health outcome (provider health counts model calls).
 
@@ -63,4 +75,6 @@ One definition of `build_capture_episode` and `persist_capture_episode` in roko-
 
 ## Notes
 
+bug-232a67 (open) filed the research half of this on 2026-10-27, with the ACP dispatch episodes (`roko-acp`'s
+`append_acp_episode`); this item fixes the research half and the model-less capture, and bug-232a67 keeps the ACP half.
 Research captures still go through `LearningRuntime::record_completed_run` and train the cascade router; that is LEARN-05.

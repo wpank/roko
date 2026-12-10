@@ -389,6 +389,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
             }
             let system =
                 build_research_prompt(&workdir, &plan, &context, ResearchMode::EnhancePlan);
+            let started_at = chrono::Utc::now();
             let started = Instant::now();
             let task_id = format!("research:enhance-plan:{plan}");
             let spend = AuthoringSpend::operation(&workdir, &task_id, resolved_role);
@@ -421,6 +422,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                 &task_prompt,
                 &output,
                 exit_code == 0,
+                started_at,
                 started,
                 resume_session,
             )
@@ -457,6 +459,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
             );
             let system =
                 build_research_prompt(&workdir, &plan, &content, ResearchMode::EnhanceTasks);
+            let started_at = chrono::Utc::now();
             let started = Instant::now();
             let task_id = format!("research:enhance-tasks:{plan}");
             let spend = AuthoringSpend::operation(&workdir, &task_id, resolved_role);
@@ -489,6 +492,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                 &task_prompt,
                 &output,
                 exit_code == 0,
+                started_at,
                 started,
                 resume_session,
             )
@@ -536,6 +540,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                 &context,
                 ResearchMode::AnalyzeExecution,
             );
+            let started_at = chrono::Utc::now();
             let started = Instant::now();
             let spend =
                 AuthoringSpend::operation(&workdir, "research:analyze:execution", resolved_role);
@@ -568,6 +573,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                 &task_prompt,
                 &output,
                 exit_code == 0,
+                started_at,
                 started,
                 resume_session,
             )
@@ -675,6 +681,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
 
             println!("🔍 Searching: {query_str}");
 
+            let started_at = chrono::Utc::now();
             let started = Instant::now();
             let client = PerplexitySearchClient::new(api_key);
             let responses = client
@@ -753,6 +760,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                 &query_str,
                 &format!("{} results", results.len()),
                 !results.is_empty(),
+                started_at,
                 started,
                 resume_session,
             )
@@ -767,9 +775,10 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
 
 /// Record one research call as a learning episode, through the capture path
 /// plan writing and agent exec share
-/// ([`roko_cli::agent_exec::persist_capture_episode`]). The episode starts
-/// when the call began, `started`, and lasts until now (bug-41e2de). A call
-/// that ran no model, such as a search API request, passes no `model`.
+/// ([`roko_cli::agent_exec::persist_capture_episode`]). The episode starts at
+/// `started_at`, the wall clock the call site read beside its timer
+/// `started`, and lasts the timer's elapsed time (bug-41e2de, bug-232a67). A
+/// call that ran no model, such as a search API request, passes no `model`.
 /// Recording is best effort: a failure is logged, since the research itself
 /// is done.
 #[allow(clippy::too_many_arguments)]
@@ -782,13 +791,11 @@ async fn record_research_episode(
     prompt: &str,
     output: &str,
     success: bool,
+    started_at: chrono::DateTime<chrono::Utc>,
     started: Instant,
     resume_session: Option<&str>,
 ) {
-    let elapsed = started.elapsed();
-    let wall_time_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-    let started_at = chrono::Utc::now()
-        - chrono::TimeDelta::from_std(elapsed).unwrap_or(chrono::TimeDelta::zero());
+    let wall_time_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if let Err(error) = roko_cli::agent_exec::persist_capture_episode(
         workdir,
         agent_command,
@@ -865,6 +872,7 @@ async fn run_perplexity_deep(
         .body(Body::text(&combined_prompt))
         .build();
 
+    let started_at = chrono::Utc::now();
     let started = Instant::now();
     let mut handle = tokio::spawn(async move { agent.run(&input, &Context::now()).await });
     let poll_started = std::time::Instant::now();
@@ -901,6 +909,7 @@ async fn run_perplexity_deep(
             &combined_prompt,
             &output,
             false,
+            started_at,
             started,
             resume_session,
         )
@@ -939,6 +948,7 @@ async fn run_perplexity_deep(
         &combined_prompt,
         &content,
         true,
+        started_at,
         started,
         resume_session,
     )
@@ -1080,6 +1090,7 @@ async fn run_gemini_grounded(
     let input = roko_core::Signal::builder(Kind::Prompt)
         .body(Body::text(&combined_prompt))
         .build();
+    let started_at = chrono::Utc::now();
     let started = Instant::now();
     let result = agent.run(&input, &Context::now()).await;
     roko_cli::research::record_run_spend(
@@ -1106,6 +1117,7 @@ async fn run_gemini_grounded(
             &combined_prompt,
             &output,
             false,
+            started_at,
             started,
             resume_session,
         )
@@ -1152,6 +1164,7 @@ async fn run_gemini_grounded(
         &combined_prompt,
         &content,
         true,
+        started_at,
         started,
         resume_session,
     )
@@ -1218,6 +1231,7 @@ async fn run_perplexity_standard(
     let input = roko_core::Signal::builder(Kind::Prompt)
         .body(Body::text(&combined_prompt))
         .build();
+    let started_at = chrono::Utc::now();
     let started = Instant::now();
     let result = agent.run(&input, &Context::now()).await;
     roko_cli::research::record_run_spend(
@@ -1244,6 +1258,7 @@ async fn run_perplexity_standard(
             &combined_prompt,
             &output,
             false,
+            started_at,
             started,
             resume_session,
         )
@@ -1283,6 +1298,7 @@ async fn run_perplexity_standard(
         &combined_prompt,
         &content,
         true,
+        started_at,
         started,
         resume_session,
     )
@@ -1312,6 +1328,7 @@ async fn run_agent_fallback(
          Read existing plans in plans/ and docs in .roko/research/ for context on the project.",
     );
     let system = build_research_prompt(workdir, topic, "", ResearchMode::Topic);
+    let started_at = chrono::Utc::now();
     let started = Instant::now();
     let task_id = format!("research:topic:{slug}");
     let spend = AuthoringSpend::operation(workdir, &task_id, role);
@@ -1344,6 +1361,7 @@ async fn run_agent_fallback(
         &task_prompt,
         &output,
         exit_code == 0,
+        started_at,
         started,
         resume_session,
     )
@@ -1457,14 +1475,14 @@ pub(crate) fn with_perplexity_research_model(
 mod tests {
     use super::*;
 
-    /// bug-41e2de, LEARN-04: a research call's episode starts when the call
-    /// began and lasts its wall time; it does not start and complete at the
-    /// moment it is recorded.
+    /// bug-232a67, bug-bf7bb8: a research call's episode starts at the start
+    /// its call site read and lasts the call's wall time; it does not start
+    /// and complete at the moment it is recorded.
     #[tokio::test]
-    async fn research_episode_lasts_its_call() {
+    async fn research_capture_episode_starts_before_it_completes() {
         let dir = tempfile::tempdir().unwrap();
+        let started_at = chrono::Utc::now() - chrono::TimeDelta::milliseconds(1_500);
         let started = Instant::now() - Duration::from_millis(1_500);
-        let before = chrono::Utc::now();
 
         record_research_episode(
             dir.path(),
@@ -1475,6 +1493,7 @@ mod tests {
             "enhance the plan",
             "enhanced",
             true,
+            started_at,
             started,
             None,
         )
@@ -1492,9 +1511,9 @@ mod tests {
             episode.usage.wall_ms,
             "the span is the wall time"
         );
-        assert!(
-            episode.started_at < before,
-            "it started before it was recorded"
+        assert_eq!(
+            episode.started_at, started_at,
+            "the start its call site read"
         );
     }
 

@@ -99,7 +99,6 @@ use roko_learn::latency::{LatencyRegistry, LatencyStats};
 use roko_learn::model_router::{RoutingContext, normalized_cost};
 use roko_learn::prompt_experiment::ExperimentStore;
 use roko_learn::provider_health::{CircuitState, ProviderHealth};
-use roko_learn::runtime_feedback::{CompletedRunInput, LearningRuntime};
 use roko_learn::runtime_feedback::{read_efficiency_events, refresh_cfactor_snapshot};
 use roko_neuro::{
     DEFAULT_GC_MIN_CONFIDENCE, ExportFilter, ImportOptions, ImportResult, KnowledgeKind,

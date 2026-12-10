@@ -2,9 +2,10 @@
 id = "gap-da31f2"
 kind = "gap"
 title = "In-process tool loops never grant the network capability, so web_fetch, web_search and open-world MCP tools are refused for every role"
-status = "open"
+status = "done"
 triage = "verified"
-last_verified = 2026-12-09
+last_verified = 2026-12-10
+last_verified_rev = "9d091d4a8"
 severity = "p2"
 size = "M"
 subsystem = ["roko-agent/tool_loop"]
@@ -16,6 +17,13 @@ links = { depends_on = [], blocks = [], related = ["bug-c973f7"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn researcher_tool_loop_context_grants_network' crates/roko-agent/src && cargo test -p roko-agent --lib researcher_tool_loop_context_grants_network"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:16:40Z"
+commit = "9d091d4a8"
+forced = false
+evidence = "9d091d4a8 on work/refactor-services. provider::tool_loop_capabilities grants the network per role (AgentRole::tool_permissions has it, the researcher alone, and the contract permits_network) and every in-process adapter applies it through with_tool_call_settings; read/write/exec/git unchanged. researcher_tool_loop_context_grants_network and only_a_researchers_loop_passes_a_network_tool_through_the_capability_check pass; roko-agent lib 2190 passed; clippy -p roko-agent clean."
 +++
 
 ## Problem

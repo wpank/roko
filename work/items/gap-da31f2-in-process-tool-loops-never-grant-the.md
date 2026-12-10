@@ -9,7 +9,7 @@ severity = "p2"
 size = "M"
 subsystem = ["roko-agent/tool_loop"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-10
 source = "work/refactor-safety (RB2) while fixing bug-c973f7"
 anchors = ["crates/roko-agent/src/tool_loop/agent_wrapper.rs::ToolLoopAgent", "crates/roko-agent/src/dispatcher/mod.rs::ToolDispatcher"]
 links = { depends_on = [], blocks = [], related = ["bug-c973f7"], supersedes = [], duplicate_of = "" }
@@ -60,3 +60,9 @@ The verify passes: a named test shows an in-process researcher loop's context gr
 ## Notes
 
 Touches the dispatcher and the provider adapters (RB1's area in the 2026-12-09 round).
+
+- 2026-12-10 (RE3, work/refactor-services): Will's decision is to grant the network per role.
+  `provider::tool_loop_capabilities` grants it to a role whose `AgentRole::tool_permissions()` has it (the
+  researcher alone) and whose contract `permits_network()`; read, write, exec and git stay granted to every role,
+  whose contract governs those tools by name. No bundled contract lists GitHub tools, so no other role gets the
+  network for them; implementers stay off it while q-d5b61d waits for Will.

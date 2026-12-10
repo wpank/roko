@@ -1176,38 +1176,6 @@ impl LearningRuntime {
         }
     }
 
-    /// Record a gate threshold EMA update in the WAL.
-    ///
-    /// Gate thresholds live in `roko-gate` which must not depend on
-    /// `roko-learn`. This public method lets the runner event loop
-    /// write a gate threshold WAL entry after updating the in-memory
-    /// threshold state.
-    pub fn wal_append_gate_threshold(&self, rung: u32, passed: bool) {
-        self.wal_append(WalEntry::GateThresholdUpdate {
-            rung,
-            passed,
-            ts_ms: Utc::now().timestamp_millis(),
-        });
-    }
-
-    /// Atomically write pre-serialized adaptive gate thresholds JSON to
-    /// the learn directory (`gate-thresholds.json`).
-    ///
-    /// This is the incremental flush path: callers serialize their
-    /// `AdaptiveThresholds` (which lives in `roko-gate`) and hand the JSON
-    /// string to the learning runtime, which owns the output path.
-    ///
-    /// # Errors
-    ///
-    /// Returns an IO error if the parent directory cannot be created or
-    /// the atomic write fails.
-    pub fn flush_gate_thresholds_json(&self, json: &str) -> std::io::Result<()> {
-        if let Some(parent) = self.paths.gate_thresholds_json.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        roko_fs::atomic_write_bytes(&self.paths.gate_thresholds_json, json.as_bytes())
-    }
-
     fn compact_wal_locked(&self, wal: &mut WalSegment) {
         let cascade_saved = match self.cascade_router.save(&self.paths.cascade_router_json) {
             Ok(()) => true,
@@ -1654,26 +1622,6 @@ impl LearningRuntime {
         }
         if !skip_only {
             self.save_local_rewards();
-        }
-
-        // Adaptive gate threshold flush cadence
-        if !skip_only && self.update_frequency.gate_thresholds_due(episode_count) {
-            update.gate_thresholds_flush_due = true;
-            if let Some(ref snapshot_json) = input.gate_thresholds_snapshot {
-                match self.flush_gate_thresholds_json(snapshot_json) {
-                    Ok(()) => {
-                        update.gate_thresholds_flushed = true;
-                        tracing::debug!(
-                            episode_count,
-                            "incremental adaptive threshold flush to {}",
-                            self.paths.gate_thresholds_json.display()
-                        );
-                    }
-                    Err(e) => {
-                        tracing::error!(error = %e, "incremental adaptive threshold flush failed");
-                    }
-                }
-            }
         }
 
         Ok(update)

@@ -70,8 +70,6 @@ pub struct LearningPaths {
     pub experiments_json: PathBuf,
     /// Operator-facing summary of concluded experiment winners.
     pub experiment_winners_json: PathBuf,
-    /// Adaptive gate thresholds JSON.
-    pub gate_thresholds_json: PathBuf,
     /// Per-subsystem local reward functions JSON.
     pub local_rewards_json: PathBuf,
     /// Learned prompt section effectiveness snapshot.
@@ -109,7 +107,6 @@ impl LearningPaths {
             cascade_router_json: root.join("cascade-router.json"),
             experiments_json: root.join("experiments.json"),
             experiment_winners_json: root.join("experiment-winners.json"),
-            gate_thresholds_json: root.join("gate-thresholds.json"),
             local_rewards_json: root.join("local-rewards.json"),
             section_effects_json: root.join("section-effects.json"),
             post_gate_reflections_json: root.join("post-gate-reflections.json"),
@@ -177,8 +174,6 @@ impl Default for RegressionConfig {
 pub struct UpdateFrequency {
     /// Cascade router observation cadence.
     pub router_every_n_episodes: u32,
-    /// Reserved for orchestrator-managed adaptive gate threshold batching.
-    pub gate_thresholds_every_n: u32,
     /// Prompt experiment outcome cadence.
     pub experiments_every_n: u32,
     /// Skill extraction cadence.
@@ -208,17 +203,12 @@ impl UpdateFrequency {
     pub(crate) fn distiller_due(self, episode_count: u64) -> bool {
         Self::due(episode_count, self.distiller_every_n)
     }
-
-    pub(crate) fn gate_thresholds_due(self, episode_count: u64) -> bool {
-        Self::due(episode_count, self.gate_thresholds_every_n)
-    }
 }
 
 impl Default for UpdateFrequency {
     fn default() -> Self {
         Self {
             router_every_n_episodes: 1,
-            gate_thresholds_every_n: 5,
             experiments_every_n: 1,
             skill_mining_every_n: 10,
             distiller_every_n: 50,
@@ -251,13 +241,6 @@ pub struct CompletedRunInput {
     /// When present, outcome recording is scoped to this experiment so
     /// duplicate variant ids in other experiments cannot be updated.
     pub experiment_id: Option<String>,
-    /// Optional serialized adaptive gate-threshold JSON snapshot.
-    ///
-    /// When provided and the `gate_thresholds_every_n` cadence fires,
-    /// `LearningRuntime` writes this snapshot to `gate-thresholds.json`
-    /// atomically so thresholds survive unexpected shutdowns without
-    /// relying on the orchestrator's graceful-shutdown path.
-    pub gate_thresholds_snapshot: Option<String>,
 }
 
 impl CompletedRunInput {
@@ -274,7 +257,6 @@ impl CompletedRunInput {
             task_metric: None,
             experiment_variant_id: None,
             experiment_id: None,
-            gate_thresholds_snapshot: None,
         }
     }
 
@@ -301,16 +283,6 @@ impl CompletedRunInput {
     ) -> Self {
         self.experiment_id = Some(experiment_id.into());
         self.experiment_variant_id = Some(variant_id.into());
-        self
-    }
-
-    /// Attach a serialized adaptive gate-threshold snapshot for incremental
-    /// flushing.  When the `gate_thresholds_every_n` cadence fires,
-    /// `LearningRuntime::record_completed_run` writes this JSON to the
-    /// learn directory so thresholds persist before graceful shutdown.
-    #[must_use]
-    pub fn with_gate_thresholds(mut self, json: String) -> Self {
-        self.gate_thresholds_snapshot = Some(json);
         self
     }
 }
@@ -362,19 +334,6 @@ pub struct LearningUpdate {
     pub retry_outcome_recorded: ApplyStatus,
     /// Whether a knowledge seed was persisted.
     pub knowledge_seed_recorded: ApplyStatus,
-    /// Whether adaptive gate thresholds should be flushed to disk at this cadence point.
-    ///
-    /// Retained for backward compatibility with callers that handle the
-    /// flush themselves (legacy path, now handled by runner-v2).
-    pub gate_thresholds_flush_due: bool,
-    /// Whether adaptive gate thresholds were incrementally flushed to disk
-    /// by `LearningRuntime` during this `record_completed_run` call.
-    ///
-    /// When `CompletedRunInput::gate_thresholds_snapshot` is provided and the
-    /// `gate_thresholds_every_n` cadence fires, the runtime writes the
-    /// snapshot to `gate-thresholds.json` and sets this flag to `true`.
-    /// Callers that see this flag can skip their own flush for this cycle.
-    pub gate_thresholds_flushed: bool,
 }
 
 // ── Efficiency records ────────────────────────────────────────────────

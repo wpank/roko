@@ -1,156 +1,71 @@
 # roko-primitives
 
-Pure compute primitives with zero internal workspace dependencies. Two things live here: a 10,240-bit hyperdimensional computing vector and a three-tier inference router. If you need either without pulling in the full platform stack, this is the crate.
+Dependency-free compute primitives: a 10,240-bit hyperdimensional computing vector, the PAD affect vector, and the
+inference tier type.
 
-## Install
+## What it is
 
-```toml
-[dependencies]
-roko-primitives = { git = "https://github.com/nunchi/roko", path = "crates/roko-primitives" }
+The only layer 0 crate: it depends on no roko crate, and on nothing but `serde`, `serde_json` and `uuid`, so any
+crate can take it without pulling in the platform. roko-core, roko-runtime, roko-learn, roko-index and roko-dreams
+depend on it; roko-fs, roko-neuro, roko-compose and roko-serve take it through their `hdc` features, and the chain
+workspace's mirage-rs through its `chain` feature. roko-core re-exports `PadVector` from its affect module.
 
-# With zero-copy serialization for memory-mapped indexes
-roko-primitives = { git = "https://github.com/nunchi/roko", path = "crates/roko-primitives", features = ["rkyv"] }
-```
+## Main types and functions
 
-External deps: `serde`, `uuid`, optionally `rkyv`. Nothing else. `#![deny(unsafe_code)]`.
-
-## HdcVector
-
-A 10,240-bit binary sparse distributed representation stored as `[u64; 160]`. 1,280 bytes, `Copy`, stack-allocated, no heap.
-
-### Why HDC over float embeddings
-
-Similarity comparison runs at ~50 ns (XOR + popcount) vs 10-50 ms for typical float embedding cosine similarity. That's a 200,000x speedup on encoding and 20-100x on search. The tradeoff is lower fidelity per dimension, which HDC compensates with width (10,240 bits).
-
-For code intelligence, HDC fingerprints catch structural similarity between functions and types without calling an embedding API. A renamed function with the same parameter types and return shape will match. No network round-trip, no model download, no GPU.
-
-### Construction
+- `HdcVector` (`src/hdc.rs`): 10,240 bits (`HDC_BITS`) in `[u64; 160]`, `Copy` and stack-allocated. `bind` is XOR
+  and undoes itself; `bundle` is a bitwise majority vote, ties going to 0; `permute` rotates the bits to encode a
+  position; `similarity` is one minus the normalized Hamming distance, so unrelated vectors score about 0.5.
+  `random`, `zeros` and `from_seed` construct one; `to_bytes` and `from_bytes` convert to the 1,280-byte
+  little-endian form (`HDC_BYTES`) that serde also uses.
+- `BundleAccumulator` and `DecayingBundleAccumulator` (`src/hdc.rs`): majority votes built up one vector at a time,
+  weighted or decaying. `ItemMemory`: named vectors with `top_k` and `nearest` lookup.
+- `hdc::fingerprint` and `hdc::text_fingerprint`: `from_seed` over a value's JSON or over raw text.
+- `PadVector` (`src/pad.rs`): pleasure, arousal and dominance, each an `f64` in `[-1.0, 1.0]`, the one affect
+  vector roko-daimon, roko-neuro, roko-dreams and roko-runtime share.
+- `InferenceTier` (`src/tier.rs`): `T0` (no model call), `T1` (a light model) and `T2` (a full model), with `u8`
+  conversions that reject other values (`TierError`). roko-core's operating frequency and roko-runtime's event bus
+  and parked heartbeat use it. `TierRouter` maps a tier and a vitality score to a built-in Claude model name, or to
+  configured candidates (`select_model_with`, `TierModelCandidates`); no crate outside this one calls it.
 
 ```rust
 use roko_primitives::HdcVector;
 
-let random = HdcVector::random();           // seeded from UUID v4
-let zero   = HdcVector::zeros();            // all bits clear
-let stable = HdcVector::from_seed(b"swap"); // deterministic from byte slice
+let role = HdcVector::from_seed(b"role:function");
+let name = HdcVector::random();
+let bound = role.bind(&name);
+assert!((bound.bind(&name).similarity(&role) - 1.0).abs() < 1e-6);
+let both = HdcVector::bundle(&[&role, &name]);
 ```
 
-`from_seed` uses FNV-1a followed by splitmix64. Fast, deterministic, no crypto overhead.
+## Invariants and files
 
-### Core operations
+- `from_seed` is FNV-1a over the seed, expanded with splitmix64: deterministic, and the same on every platform. It
+  identifies exact inputs. Two seeds that differ in one byte give unrelated vectors, so similarity means something
+  only between vectors built from shared parts with `bind` and `bundle`, as roko-index's code fingerprints are
+  (`crates/roko-index/src/hdc.rs`).
+- The byte form is stable: stored fingerprints (roko-fs's signal tags, roko-neuro's entries, roko-index's database)
+  stay readable only while `to_bytes` and `from_bytes` keep their layout.
+- `#![deny(unsafe_code)]`, and no I/O: it reads and writes no files.
 
-```rust
-// Bind: XOR. Involution — bind(bind(a, b), b) == a.
-// Use to associate two concepts.
-let bound = a.bind(&b);
-assert_eq!(bound.bind(&b).similarity(&a), 1.0);
+## Cargo features
 
-// Bundle: majority vote across vectors, bit by bit. Ties go to 0.
-// Use to form a superposition of multiple concepts.
-let bundled = HdcVector::bundle(&[&a, &b, &c]);
+None.
 
-// Similarity: normalized Hamming distance in [0.0, 1.0].
-// Random vectors score ~0.5. Identical vectors score 1.0.
-let sim = a.similarity(&b);
+## Testing
 
-// Permute: cyclic bit rotation. Encode position in a sequence.
-let rotated = a.permute(3);
+```bash
+cargo test -p roko-primitives
+cargo bench -p roko-primitives
 ```
 
-### Serialization
+- `tests/property_tests.rs`: proptest properties of `HdcVector`: bind undoes itself, similarity bounds, byte round
+  trips.
+- `benches/hdc_bench.rs`: criterion benchmarks of bind, bundle, similarity and `from_seed`.
 
-```rust
-let bytes: [u8; 1280] = vec.to_bytes();    // little-endian
-let recovered = HdcVector::from_bytes(&bytes);
-assert_eq!(vec, recovered);
-```
+## Why it looks like this
 
-### How fingerprinting works
-
-`mori-index` builds HDC fingerprints from code symbols using this crate:
-
-1. **Role vector** — deterministic seed per `SymbolKind` (function, struct, trait, etc.)
-2. **Name vector** — overlapping 3-char trigrams bundled together
-3. **Parameter vector** — type names extracted from the signature, each seeded and bundled
-4. **Final** — bundle name + params, bind with role
-
-The result captures structural identity. Two functions with the same shape but different names score high similarity. A function and a struct with the same name score low.
-
-### Performance characteristics
-
-| Operation | Time | Notes |
-|-----------|------|-------|
-| `from_seed` | ~10 ns | FNV-1a + splitmix64, no crypto |
-| `bind` (XOR) | ~5 ns | 160 u64 XORs |
-| `bundle` | ~50 ns | Bit-by-bit majority vote |
-| `similarity` | ~50 ns | XOR + POPCNT across 160 words |
-| `to_bytes` / `from_bytes` | ~10 ns | memcpy-level |
-
-All operations are branchless on the hot path. `count_ones()` compiles to hardware POPCNT on x86. The 1,280-byte vector fits in L1 cache.
-
-### Zero-copy with rkyv
-
-Enable the `rkyv` feature to skip deserialization when reading vectors from memory-mapped buffers (e.g., a LanceDB column or an mmap'd snapshot file):
-
-```rust
-// Compare directly against an archived vector without deserializing
-let sim = live_vec.similarity_archived(&archived_vec);
-```
-
-Assumes little-endian platform. The archived layout is bit-identical to in-memory, so comparison is just pointer arithmetic + POPCNT.
-
-## InferenceTier
-
-Three-tier model routing for cost control:
-
-```rust
-use roko_primitives::{InferenceTier, TierRouter};
-
-// T0: suppress — no LLM call at all
-// T1: analyze  — Haiku-class (cheap, fast)
-// T2: deliberate — Opus or Sonnet based on vitality
-
-let tier = InferenceTier::T2;
-let model = TierRouter::select_model(tier, 0.8);
-assert_eq!(model, Some("claude-opus-4-6"));
-```
-
-### Routing table
-
-| Tier | Vitality | Result |
-|------|----------|--------|
-| T0 | any | `None` (no call) |
-| T1 | any | `"claude-haiku-4-5"` |
-| T2 | >= 0.3 | `"claude-opus-4-6"` |
-| T2 | < 0.3 | `"claude-sonnet-4-6"` |
-
-`TierRouter` is a zero-sized unit struct. `select_model` is a pure function with no state and no allocations. All model selection in the workspace flows through this one function.
-
-The vitality threshold at 0.3 is exact. At exactly 0.3, you get Opus.
-
-### Conversions
-
-```rust
-let tier = InferenceTier::try_from(2u8)?; // Ok(T2)
-let val: u8 = tier.into();                // 2
-let bad = InferenceTier::try_from(5u8);   // Err(TierError(5))
-```
-
-## Use cases
-
-- **Code search** — `mori-index` fingerprints every function, struct, and trait with HDC vectors for instant structural similarity search across a codebase
-- **Semantic caching** — `bardo-gateway` uses SimHash (a simplified HDC variant) to match semantically similar LLM prompts without calling an embedding model
-- **Pattern learning** — the cybernetic learning system fingerprints task episodes with HDC, clustering similar outcomes to extract reusable patterns
-- **Model routing** — every LLM request in the system routes through `TierRouter` to pick the cheapest model that can handle the task
-
-## Architecture
-
-```
-src/
-├── lib.rs   # re-exports HdcVector, InferenceTier, TierError, TierRouter
-├── hdc.rs   # HdcVector: 10,240-bit vector with bind/bundle/similarity
-└── tier.rs  # InferenceTier, TierRouter, TierError
-```
-
-## License
-
-MIT/Apache-2.0
+- The crate keeps only what the workspace uses. Nine modules nothing called (geometry, sheaves, tropical algebra,
+  persistence diagrams, robust statistics, the HNSW and LSH indexes, the codebook and an HDC migration framework)
+  were deleted (find-b02607, `a867eb828`).
+- `PadVector` is `f64` so that decay and moving averages chained across many updates do not lose precision; a
+  module that wants compact storage converts at its boundary (`src/pad.rs`).

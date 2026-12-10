@@ -15,7 +15,7 @@ source = "refactor round 2026-12-09 RD1 (found while writing gap-930a59's canary
 discovered_from = "agent:refactor-2026-12-09 RD1 (core)"
 anchors = ["crates/roko-fs/src/tool_audit.rs::ScrubAuditAdapter"]
 lane = "rust-hot"
-links = { depends_on = [], blocks = [], related = ["gap-930a59"], supersedes = [], duplicate_of = "" }
+links = { depends_on = [], blocks = [], related = ["gap-930a59", "bug-ae5d22"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -rqw 'fn truncation_never_keeps_part_of_a_secret' crates/roko-fs/src/tool_audit.rs && cargo test -p roko-fs --lib tool_audit::tests::truncation_never_keeps_part_of_a_secret"

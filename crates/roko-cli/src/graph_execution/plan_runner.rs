@@ -1022,7 +1022,7 @@ pub(crate) async fn run_graph_plan_observed(
     run_id: Option<String>,
     observed_run_id: String,
 ) -> anyhow::Result<i32> {
-    let run_id = run_id.or_else(|| Some(observed_run_id.clone()));
+    let run_id = run_id.unwrap_or_else(|| observed_run_id.clone());
     // Resolve the hub early so `DashboardEvent::RunCompleted` is published on
     // every exit path, including the early `?` returns in the body (plan load,
     // config validation, provider preflight, extension start-up, checkpoint).
@@ -1164,9 +1164,13 @@ pub(crate) async fn attach_tool_observability(
     }
 }
 
+/// The body of a plan run whose own id is `run_id`: the caller's, else the
+/// one its events go under. It names the run's knowledge batch, its batch
+/// branch's run, a single plan's fresh checkpoint, `--json`'s `run_id` and,
+/// for a run of several plans, its run-metrics row (bug-8bc0c6).
 async fn run_graph_plan_body(
     params: GraphPlanRunParams,
-    run_id: Option<String>,
+    run_id: String,
 ) -> anyhow::Result<RunExit> {
     use roko_graph::cells::TaskDispatcher;
 
@@ -1567,11 +1571,7 @@ async fn run_graph_plan_body(
     // run's batch until the run's end proposes it to the store's guard; an
     // unguarded or frozen run adds straight to the store.
     let guarded = roko_config.learning.guarded_commit != GuardedCommitMode::Off;
-    let knowledge_batch = (guarded && !roko_config.learning.frozen).then(|| {
-        run_id
-            .clone()
-            .unwrap_or_else(super::batch::new_batch_run_id)
-    });
+    let knowledge_batch = (guarded && !roko_config.learning.frozen).then(|| run_id.clone());
     // Keep the full SharedStateHub alive so the TUI can subscribe to the
     // live event stream. Previously this path only extracted sender().
     // Every publisher of this run (plan set, TUI bridges, telemetry, the
@@ -1748,11 +1748,8 @@ async fn run_graph_plan_body(
                 super::batch::BatchIntegration::open(workdir, &batch_run, &branch).await
             }
             None => {
-                let batch_run = run_id
-                    .clone()
-                    .unwrap_or_else(super::batch::new_batch_run_id);
                 let slug = super::batch::batch_slug(&plans, plans_dir, workdir);
-                super::batch::BatchIntegration::create(workdir, &batch_run, &slug).await
+                super::batch::BatchIntegration::create(workdir, &run_id, &slug).await
             }
         }
         .map_err(|error| anyhow!("open the run's batch branch: {error}"))?;
@@ -2070,7 +2067,7 @@ async fn run_graph_plan_body(
         interrupt: &interrupt,
         run_manifests: &run_manifests,
         learning: &roko_config.learning,
-        caller_run_id: run_id.as_deref(),
+        caller_run_id: Some(&run_id),
         failure_issues: failure_issues.as_ref(),
         spec_gate: &spec_gate,
     };
@@ -2420,6 +2417,7 @@ async fn run_graph_plan_body(
         },
         &plans,
         &graph_task_dispatcher,
+        &run_id,
         run_start,
         total_tasks,
         total_cost_usd,
@@ -10650,6 +10648,29 @@ printf '%s\n' '{"type":"result","session_id":"sess-batch","model":"claude-sonnet
         let batch = &checkpoint["extensions"]["roko.batch@1"]["value"];
         assert_eq!(batch["run_id"], run_id.as_str(), "{batch}");
         assert_eq!(batch["branch"], "roko/work/01-alpha", "{batch}");
+    }
+
+    /// bug-8bc0c6: a run of two plans writes its run-metrics row under the
+    /// run's own id, the one its events, status and batch carry; it minted a
+    /// third, unrelated id from the clock, which no join of metrics to
+    /// events could find.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_two_plan_run_keeps_its_own_id_in_its_run_metrics() {
+        let dir = repo_with_file_plans(&["alpha", "beta"], None);
+        let repo = dir.path();
+
+        let exit_code =
+            run_graph_plan_in_run(worktree_run_params(repo), Some("run-two-plans".into()))
+                .await
+                .expect("run the plans");
+
+        assert_eq!(exit_code, EXIT_SUCCESS);
+        let metrics = std::fs::read_to_string(repo.join(".roko/learn/run-metrics.jsonl"))
+            .expect("the run metrics");
+        let row: serde_json::Value =
+            serde_json::from_str(metrics.lines().last().expect("the run's row")).expect("json");
+        assert_eq!(row["run_id"], "run-two-plans", "{row}");
+        assert_eq!(row["plans"].as_array().map(Vec::len), Some(2), "{row}");
     }
 
     /// spec-f830c4: a `--worktree-per-task` run of two plans delivers each

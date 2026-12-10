@@ -291,11 +291,14 @@ pub(super) struct PlanSetResults<'a> {
 /// and publish the recent runs' cost per verified task (gap-de0e96). Each
 /// task counts under its own verdict (bug-7eb27e), not its plan's. The write
 /// is one appended line, made before the run returns: a write spawned onto
-/// the runtime could be dropped when the process exits.
+/// the runtime could be dropped when the process exits. The row of a single
+/// plan's run carries its checkpoint run; a run of several carries `run_id`,
+/// the run's own (bug-8bc0c6).
 pub(super) fn persist_run_metrics(
     results: &PlanSetResults<'_>,
     plans: &[Plan],
     graph_task_dispatcher: &GraphTaskDispatcher,
+    run_id: &str,
     run_start: Instant,
     total_tasks: usize,
     total_cost_usd: f64,
@@ -327,12 +330,12 @@ pub(super) fn persist_run_metrics(
         })
         .collect();
     // One run id, not two (S01 §4.2): a single plan's metrics carry its
-    // checkpoint run, as its attempt keys do.
+    // checkpoint run, as its attempt keys do; a set's, the run's own.
     let run_id = match per_plan.as_slice() {
         [plan] => plan.run_id.clone(),
         _ => None,
     }
-    .unwrap_or_else(|| format!("graph-run-{}", chrono::Utc::now().timestamp_millis().max(0)));
+    .unwrap_or_else(|| run_id.to_string());
     let tasks_completed: usize = per_plan.iter().map(|p| p.tasks_completed).sum();
     let tasks_already_satisfied: usize = per_plan.iter().map(|p| p.tasks_already_satisfied).sum();
     let tasks_failed: usize = per_plan.iter().map(|p| p.tasks_failed).sum();
@@ -427,7 +430,7 @@ pub(super) struct RunReport<'a> {
     pub scheduler: &'a PlanSetScheduler,
     pub graph_task_dispatcher: &'a GraphTaskDispatcher,
     /// The run's own id (bug-c872f6).
-    pub run_id: Option<String>,
+    pub run_id: String,
     /// Each plan's checkpoint run.
     pub plan_runs: BTreeMap<String, String>,
     pub all_succeeded: bool,

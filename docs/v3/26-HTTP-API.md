@@ -600,7 +600,6 @@ curl http://localhost:6677/api/plans/add-rate-limiting-to-the-api/source
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/managed-agents` | List all managed agent processes |
 | POST | `/api/agents/register` | Register a remote sidecar |
 | POST | `/api/agents/create` | Create and spawn a new agent from manifest |
 | GET | `/api/agents/{id}` | Agent details |
@@ -654,7 +653,6 @@ Rung numbers: `0=compile`, `1=clippy`, `2=test`, `3=diff`, `4=fmt`,
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/gates/summary` | Pass rates and durations per gate |
-| GET | `/api/gates/history` | Recent verdicts (flat or `?format=waterfall`) |
 | GET | `/api/gates/{gate_name}/history` | Time series for one gate |
 
 ### 8.10 Episodes and Signals
@@ -666,20 +664,10 @@ Rung numbers: `0=compile`, `1=clippy`, `2=test`, `3=diff`, `4=fmt`,
 
 ### 8.11 Metrics
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/api/metrics` | Raw metric snapshots |
-| GET | `/api/metrics/summary` | Aggregate execution and learning metrics (`?period=last_7_days`) |
-| GET | `/api/metrics/success_rate` | Per-template success rate by trigger kind |
-| GET | `/api/metrics/engagement` | Feedback acknowledgement ratio per template |
-| GET | `/api/metrics/c_factor` | C-Factor, sub-metrics, per-agent contributions |
-| GET | `/api/metrics/model_efficiency` | Cost per successful episode per model |
-| GET | `/api/metrics/gate_rate` | Gate pass/total with trend delta |
-| GET | `/api/metrics/experiments` | Best vs worst variant gap per experiment |
-| GET | `/api/metrics/feedback_latency` | Median hours from action to gate feedback |
-| GET | `/api/metrics/velocity` | Self-improvement velocity |
-| GET | `/api/metrics/coverage` | Event bus subscription coverage |
-| GET | `/api/metrics/prometheus` | Prometheus text exposition format |
+Serve has no `/api/metrics` routes: the twelve metric reads (summary, success rate, engagement, C-Factor, model
+efficiency, gate rate, experiments, feedback latency, velocity, coverage and a copy of the Prometheus text) had no
+client but the demo app's lab pages, and went with them (refactor round 2026-12-10, PORT-16). Prometheus scrapes
+`/metrics` (8.1).
 
 ### 8.12 Learning and Adaptation
 
@@ -697,11 +685,9 @@ All routes have both `/learning/` and `/learn/` prefix forms.
 | GET | `/api/learning/cost-tiers` | T0/T1/T2 routing distribution |
 | GET | `/api/learning/experiments` | Full experiment store |
 | GET | `/api/learning/adaptive-thresholds` | EMA-based adaptive gate thresholds |
-| GET | `/api/learning/gate-thresholds` | Raw gate threshold data |
 | GET | `/api/learning/reflexes` | T0 reflex rules |
 | GET | `/api/learning/playbooks` | Playbook store |
 | GET | `/api/learning/model-scorecard` | Per-model scorecard |
-| GET | `/api/c-factor/trend` | C-Factor trend series (`?window=24h|7d`) |
 | GET | `/api/executor/state` | Executor snapshot |
 
 ### 8.13 Research
@@ -920,10 +906,9 @@ release records `via` as well: `channel` `cli`, `by_source` `flag` (`--by`),
 
 ### 8.29 Dreams
 
-| Method | Path | Description |
-|--------|------|-------------|
-| POST | `/api/dream/run` | Trigger dream consolidation cycle (202) |
-| GET | `/api/dream/journal` | Dream journal for visualization |
+Serve has no dream routes: `POST /api/dream/run` and `GET /api/dream/journal` had no client but the demo app's lab
+pages, and went with them (refactor round 2026-12-10, PORT-16). `roko knowledge dream run` and
+`roko knowledge dream journal` run and read the cycle.
 
 ### 8.30 Jobs
 

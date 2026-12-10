@@ -165,10 +165,6 @@ fn matrix() -> Vec<MatrixRow> {
             method: Method::GET,
             path: "/api/episodes",
         },
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/metrics",
-        },
         // -- Plans --
         MatrixRow {
             method: Method::GET,
@@ -204,11 +200,6 @@ fn matrix() -> Vec<MatrixRow> {
         MatrixRow {
             method: Method::GET,
             path: "/api/dashboard/runs",
-        },
-        // -- Agents --
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/managed-agents",
         },
         // -- Heartbeats --
         MatrixRow {
@@ -302,11 +293,6 @@ fn matrix() -> Vec<MatrixRow> {
         MatrixRow {
             method: Method::GET,
             path: "/api/neuro/stats",
-        },
-        // -- Dream --
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/dream/status",
         },
         // -- Diagnosis --
         MatrixRow {

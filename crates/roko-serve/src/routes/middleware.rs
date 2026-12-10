@@ -1387,10 +1387,6 @@ pub(crate) const ROUTE_SCOPE_MANIFEST: &[RouteScopeEntry] = &[
         scope: "write",
     },
     RouteScopeEntry {
-        prefix: "/api/dream",
-        scope: "write",
-    },
-    RouteScopeEntry {
         prefix: "/api/deployments",
         scope: "write",
     },
@@ -3862,8 +3858,6 @@ mod tests {
         (Method::POST, "/api/run"),
         // --- /api/runs (write — shares /api/run prefix in manifest) ---
         (Method::POST, "/api/runs/123/share"),
-        // --- /api/dream (write) ---
-        (Method::POST, "/api/dream/run"),
         // --- /api/deployments (write) ---
         (Method::POST, "/api/deployments"),
         (Method::DELETE, "/api/deployments/123"),

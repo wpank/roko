@@ -9,7 +9,7 @@ goal = "core"
 size = "L"
 subsystem = ["roko-serve/routes"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-10
 source = "refactor round 2026-12-09, audit finding SERVE-01 (tmp/refactor-2026-12-09/audit/serve.md)"
 discovered_from = "agent:audit-serve (refactor round 2026-12-09)"
 anchors = ["crates/roko-serve/src/routes/mod.rs::build_router"]
@@ -69,3 +69,8 @@ The groups decided "delete" are gone, the route inventory check passes, roko-ser
 
 Audit finding SERVE-01 (refactor round 2026-12-09); SERVE-02 (the `/learning/*` vs `/learn/*` alias twins) is
 separate.
+
+- 2026-12-10 (worker RE5, PORT-16): with the demo app's lab deleted (find-38dbd8), its lab-only groups went in
+  find-7d9c32: `/api/dream*`, `/api/metrics*` (the root Prometheus `/metrics` stays) and `/api/gates/history`, with
+  `/api/managed-agents`, both gate-threshold routes and `/api/c-factor/trend`. `/api/bench*` (and `/api/bench/swe*`)
+  and `/api/workspaces*` are gap-814eb8. The other groups above still need Will's per-group decisions.

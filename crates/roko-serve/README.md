@@ -45,12 +45,9 @@ roko-serve once (`touch crates/roko-serve/build.rs`).
 |--------|------|------|
 | `GET` | `/api/health` | liveness probe |
 | `GET` | `/api/status` | full status JSON |
-| `GET` | `/api/metrics` | all metrics (Prometheus-style) |
-| `GET` | `/api/metrics/summary` | compact dashboard summary |
-| `GET` | `/api/metrics/c_factor` | composite capability score |
-| `GET` | `/api/metrics/{success_rate|engagement|gate_rate|experiments|feedback_latency|velocity|coverage|model_efficiency}` | specific dimensions |
+| `GET` | `/metrics` (no `/api/`) | Prometheus text exposition |
 | `GET` | `/api/dashboard` | pre-rolled dashboard payload |
-| `GET` | `/api/gates/summary`, `/api/gates/history`, `/api/gates/{name}/history` | gate stats |
+| `GET` | `/api/gates/summary`, `/api/gates/{name}/history` | gate stats |
 | `GET` | `/api/episodes`, `/api/signals`, `/api/operations/{id}` | event-log views |
 
 ### Plans
@@ -87,7 +84,6 @@ roko-serve once (`touch crates/roko-serve/build.rs`).
 
 | Method | Path | What |
 |--------|------|------|
-| `GET` | `/api/managed-agents` | list roko-managed agents |
 | `POST` | `/api/agents/register` | register an external agent |
 | `POST` | `/api/agents/{id}/stop` | graceful shutdown |
 | `POST` | `/api/agents/{id}/message` | proxied to sidecar `POST /message` |
@@ -121,7 +117,7 @@ all Agent credentials are bound to the `{id}` in the request path.
 | `GET` | `/api/learn/cascade-router`, `/cascade` | router state |
 | `GET` | `/api/learn/cost-tiers` | tier distribution |
 | `GET` | `/api/learn/experiments` | A/B variants + win rates |
-| `GET` | `/api/learn/adaptive-thresholds`, `/gate-thresholds` | EMA gate thresholds |
+| `GET` | `/api/learn/adaptive-thresholds` | EMA gate thresholds |
 
 ### Dashboard state
 

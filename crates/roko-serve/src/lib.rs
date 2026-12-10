@@ -1400,8 +1400,8 @@ pub(crate) async fn serve_fallback(
 }
 
 /// [`serve_api_or_spa_fallback`], except in showcase mode with the portal off (S11 §4.2, 9329):
-/// `/` answers `302` to `/demo/`, and a browser path outside the demo app, or under its legacy
-/// `/demo/lab/`, is not found, so the portal and the lab pages are never served.
+/// `/` answers `302` to `/demo/`, and a browser path outside the demo app is not found, so the
+/// portal is never served.
 pub(crate) async fn showcase_or_spa_fallback(
     state: &AppState,
     req: axum::extract::Request,
@@ -1414,8 +1414,7 @@ pub(crate) async fn showcase_or_spa_fallback(
             let location = [(axum::http::header::LOCATION, "/demo/")];
             return (axum::http::StatusCode::FOUND, location).into_response();
         }
-        let demo = crate::embedded::is_demo_path(path) && !crate::embedded::is_demo_lab_path(path);
-        if !demo && !api_or_ws_path_requires_json_404(path) {
+        if !crate::embedded::is_demo_path(path) && !api_or_ws_path_requires_json_404(path) {
             return (
                 axum::http::StatusCode::NOT_FOUND,
                 axum::Json(serde_json::json!({

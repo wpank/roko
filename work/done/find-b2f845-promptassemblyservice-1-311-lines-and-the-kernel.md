@@ -2,7 +2,7 @@
 id = "find-b2f845"
 kind = "finding"
 title = "PromptAssemblyService (1,311 lines) and the kernel PromptAssembler trait were built into every serve ServiceBundle and never read"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["roko-compose", "roko-serve"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "39f39a16b"
 source = "audit compose-acp COMP-08 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE3 (services)"
 anchors = ["crates/roko-serve/src/service_factory.rs::ServiceBundle", "crates/roko-core/src/foundation.rs", "crates/roko-compose/src/lib.rs"]
@@ -19,6 +20,16 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqE 'PromptAssemblyService|dyn PromptAssembler|foundation::PromptAssembler|pub trait PromptAssembler' crates apps --include='*.rs' && ! grep -rqw 'PromptSpec' crates apps --include='*.rs' && cargo check -p roko-serve"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:45:35Z"
+commit = "39f39a16b"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "39f39a16b on work/refactor-services. Deleted roko-compose's PromptAssemblyService, the kernel trait roko_core::foundation::PromptAssembler and PromptSpec with their roko-core and roko-runtime re-exports, ServiceBundle.prompt_assembler with its builder block, and tool_instructions_for_config and the context-window resolvers only it used. roko-serve, roko-core, roko-compose and roko-runtime build; clippy -D warnings clean on all four; roko-runtime tests pass."
 +++
 
 ## Problem

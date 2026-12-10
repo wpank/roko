@@ -2,7 +2,7 @@
 id = "bug-a5cc52"
 kind = "bug"
 title = "The portal REST client honours two localStorage keys nothing writes any more (roko-connection-url, roko-api-key), so a key left by an older build sends REST and the startup snapshot to another server or with a stale Bearer key while the cookie and the event stream use the page origin"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,7 +11,7 @@ subsystem = ["apps/portal"]
 created = 2026-12-09
 updated = 2026-12-10
 last_verified = 2026-12-10
-last_verified_rev = "f042f6fac"
+last_verified_rev = "9318e701e"
 source = "tmp/refactor-2026-12-09/audit/portal.md PORT-01 (portal audit, refactor round 2026-12-09)"
 discovered_from = "agent:audit-portal (refactor round 2026-12-09)"
 anchors = ["apps/portal/src/api/client.ts::RokoApiClient", "apps/portal/src/hooks/useStateHubSSE.ts::useStateHubSSE", "apps/portal/next.config.ts"]
@@ -19,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-eb4a65"], supersedes = [
 
 [[verify]]
 command = "test ! -e apps/portal/src/lib/env.ts && ! grep -rqE 'roko-connection-url|roko-api-key|Authorization' apps/portal/src --exclude='*.test.ts' --exclude='*.test.tsx' && grep -q 'change nothing: the request goes to the page origin' apps/portal/src/api/client.test.ts && cd apps/portal && npm ci --no-audit --no-fund && npx vitest run src/api/client.test.ts src/lib/bootstrap.test.ts src/lib/bootstrap.signIn.test.tsx"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T19:41:38Z"
+commit = "9318e701e"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "9318e701e (option 1, Will 2026-12-10, reversing decision 9 / gap-eb4a65): apps/portal/src/lib/env.ts deleted; RokoApiClient has no base URL and no API key, so REST and the snapshot go to the page origin with the cookie, like the session exchange, probe and stream. Red first: client.test.ts (stored connection URL and key, fresh client) failed on the old client (it called http://elsewhere.invalid:9999/api/status?since=7) and passes now. apps/portal: npm run typecheck, npm test (86 files, 739 tests), scripts/orphans.mjs and npm run build:export pass."
 +++
 
 ## Problem

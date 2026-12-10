@@ -354,11 +354,6 @@ impl RuntimeProjectionSet {
         &self.feedback.efficiency_events
     }
 
-    /// Borrow durable episode records for metric endpoints.
-    pub fn episodes(&self) -> &[Episode] {
-        &self.feedback.episodes
-    }
-
     fn learning_policy_state(&self, query: &ProjectionQuery) -> Value {
         json!({
             "experiment_winners": {
@@ -597,12 +592,12 @@ impl RuntimeProjectionSet {
             None if !self.snapshot.gate_thresholds_json.trim().is_empty() => json_blob_state(
                 self.snapshot.gate_thresholds_json.as_str(),
                 "gate_thresholds_not_loaded",
-                "/api/learning/gate-thresholds",
+                "/api/learn/adaptive-thresholds",
             ),
             None => json!({
                 "state": "missing",
                 "reason": "gate_thresholds_not_loaded",
-                "endpoint": "/api/learning/gate-thresholds",
+                "endpoint": "/api/learn/adaptive-thresholds",
                 "source": self.feedback.gate_thresholds_path.display().to_string(),
             }),
         }

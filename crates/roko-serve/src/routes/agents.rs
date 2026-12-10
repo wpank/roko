@@ -61,7 +61,6 @@ fn agent_message_inline_timeout(state: &AppState) -> Duration {
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/managed-agents", get(list_managed_agents))
         .route("/agents/register", post(register_agent))
         .route("/agents/create", post(create_agent))
         .route("/agents/{id}", get(get_agent))
@@ -107,87 +106,6 @@ async fn observe_agent_lifecycle(
             }
             AgentObservationError::Persistence(message) => ApiError::internal(message),
         })
-}
-
-/// `GET /api/managed-agents` — list all managed agent processes **and** registered
-/// (discovered) agents that aren't supervised locally.  The dashboard's `useAgents()`
-/// hook relies on this endpoint for the fleet roster and live-dot indicator.
-async fn list_managed_agents(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let entries = state.supervisor.list().await;
-    let discovered = state.discovered_agents.read().await;
-    let config = state.load_roko_config();
-    let heartbeats = state.heartbeats.read().await.clone();
-
-    let mut seen_agent_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut items: Vec<Value> = Vec::with_capacity(entries.len() + discovered.len());
-
-    // 1. Supervised processes (locally spawned via `roko agent start`).
-    for (id, label) in &entries {
-        let agent_info = discovered
-            .values()
-            .find(|a| a.agent_id == *label)
-            .or_else(|| discovered.get(label.as_str()));
-        if let Some(info) = agent_info {
-            seen_agent_ids.insert(info.agent_id.clone());
-        }
-        let agent_id = agent_info.map_or_else(|| label.clone(), |a| a.agent_id.clone());
-        let label = agent_info
-            .and_then(|a| a.label.clone())
-            .unwrap_or_else(|| label.clone());
-        let status = agent_info.map_or_else(
-            || "running".to_string(),
-            |a| {
-                if a.status.is_empty() {
-                    "running".to_string()
-                } else {
-                    a.status.clone()
-                }
-            },
-        );
-        items.push(agent_dashboard_payload(
-            &state,
-            &config,
-            &heartbeats,
-            AgentDashboardInput {
-                agent_id,
-                label,
-                process_id: Some(id.0),
-                status,
-                current_task: Value::Null,
-                agent: agent_info,
-            },
-        ));
-    }
-
-    // 2. Discovered-only agents (registered via POST /api/agents/register or
-    //    self-registered by a remote sidecar) that aren't already supervised.
-    for agent in discovered.values() {
-        if seen_agent_ids.contains(&agent.agent_id) {
-            continue;
-        }
-        items.push(agent_dashboard_payload(
-            &state,
-            &config,
-            &heartbeats,
-            AgentDashboardInput {
-                agent_id: agent.agent_id.clone(),
-                label: agent
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| agent.agent_id.clone()),
-                process_id: agent.process_id,
-                status: if agent.status.is_empty() {
-                    "registered".to_string()
-                } else {
-                    agent.status.clone()
-                },
-                current_task: Value::Null,
-                agent: Some(agent),
-            },
-        ));
-    }
-
-    Json(Value::Array(items))
 }
 
 fn dashboard_default_model(config: &RokoConfig) -> Option<String> {
@@ -2573,7 +2491,7 @@ mode = "self_hosted"
     }
 
     #[tokio::test]
-    async fn managed_agents_include_model_with_default_fallback() {
+    async fn agent_detail_includes_model_with_default_fallback() {
         let tempdir = tempdir().expect("tempdir");
         let mut config = RokoConfig::default();
         config.agent.default_model = "claude-sonnet-4-20250514".into();
@@ -2627,15 +2545,11 @@ mode = "self_hosted"
             metrics,
         });
 
-        let Json(payload) = list_managed_agents(State(state)).await;
-        let agents = payload.as_array().expect("agents array");
-        let fallback = agents
-            .iter()
-            .find(|agent| agent["id"] == "fallback-agent")
+        let Json(fallback) = get_agent(State(Arc::clone(&state)), Path("fallback-agent".into()))
+            .await
             .expect("fallback agent");
-        let override_agent = agents
-            .iter()
-            .find(|agent| agent["id"] == "override-agent")
+        let Json(override_agent) = get_agent(State(state), Path("override-agent".into()))
+            .await
             .expect("override agent");
 
         assert_eq!(fallback["model"], "claude-sonnet-4-20250514");

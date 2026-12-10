@@ -101,7 +101,6 @@ DEFAULT_SAFE_GET_PATHS = (
     "/api/statehub/snapshot",
     "/api/plans",
     "/api/gates/summary",
-    "/api/metrics/summary",
     "/api/providers/health",
     "/api/projections/catalog",
     "/api/runs/{run_id}",

@@ -69,7 +69,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         (name = "feeds", description = "Feed descriptor CRUD and runtime status"),
         (name = "recipes", description = "Recipe persistence and pure evaluation"),
         (name = "triggers", description = "Trigger binding CRUD and manual fire"),
-        (name = "dreams", description = "Dream consolidation cycle and journal"),
         (name = "groups", description = "Persistent group membership, knowledge, and event APIs"),
         (name = "secrets", description = "Secret management endpoints"),
         (name = "jobs", description = "Marketplace job lifecycle and matching"),
@@ -78,7 +77,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
     paths(
         health,
         session_status,
-        metrics_summary,
         dashboard,
         episodes,
         signals,
@@ -121,7 +119,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         get_deployment_logs,
         proxy_task,
         receive_callback,
-        list_managed_agents,
         register_agent,
         observe_agent_lifecycle,
         get_agent,
@@ -161,7 +158,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         learning_cost_tiers,
         learning_experiments,
         learning_adaptive_thresholds,
-        learning_gate_thresholds,
         list_agents,
         agent_topology,
         agent_stats,
@@ -245,8 +241,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         delete_trigger,
         trigger_history,
         fire_trigger,
-        dream_run,
-        dream_journal,
         list_groups,
         create_group,
         get_group,
@@ -327,7 +321,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         start_swe_run,
         list_swe_runs,
         get_swe_run,
-        cfactor_trend,
         cache_prune,
         cache_status,
         chain_agents,
@@ -380,7 +373,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         ingest_event,
         ingest_event_batch,
         executor_state,
-        gates_history,
         gate_summary,
         gate_history,
         pipeline_batch_flush,
@@ -405,7 +397,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         costs,
         efficiency,
         experiments,
-        gate_thresholds,
         model_scorecard,
         learn_rungs,
         playbooks,
@@ -430,17 +421,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         fork_artifact,
         publish_artifact,
         market_search,
-        metrics,
-        c_factor_metrics,
-        coverage,
-        engagement,
-        experiments_metric,
-        feedback_latency,
-        gate_rate,
-        model_efficiency,
-        prometheus_metrics,
-        success_rate,
-        velocity,
         network_stats,
         openapi_openapi_json,
         parity_handler,
@@ -652,7 +632,6 @@ macro_rules! doc_delete_param {
 
 doc_get!(health, "/health", "status");
 doc_get!(session_status, "/status", "status");
-doc_get!(metrics_summary, "/metrics/summary", "status");
 doc_get!(dashboard, "/dashboard", "status");
 doc_get!(episodes, "/episodes", "status");
 doc_get!(signals, "/signals", "status");
@@ -795,7 +774,6 @@ doc_post_value!(
     "deployments"
 );
 
-doc_get!(list_managed_agents, "/managed-agents", "agents");
 doc_post_value!(register_agent, "/agents/register", "agents");
 #[utoipa::path(
     post,
@@ -895,11 +873,6 @@ doc_get!(learning_experiments, "/learning/experiments", "learning");
 doc_get!(
     learning_adaptive_thresholds,
     "/learning/adaptive-thresholds",
-    "learning"
-);
-doc_get!(
-    learning_gate_thresholds,
-    "/learning/gate-thresholds",
     "learning"
 );
 
@@ -1190,8 +1163,6 @@ doc_get_param!(
 doc_post_value!(fire_trigger, "/triggers/{name}/fire", "triggers");
 
 // ── Dreams ────────────────────────────────────────────────────────────────
-doc_post_value!(dream_run, "/dream/run", "dreams");
-doc_get!(dream_journal, "/dream/journal", "dreams");
 
 // ── Groups ────────────────────────────────────────────────────────────────
 doc_get!(list_groups, "/groups", "groups");
@@ -1433,7 +1404,6 @@ doc_get_param!(get_suite, "/bench/suites/{id}", "bench", "id");
 doc_post_value!(cache_prune, "/cache/prune", "cache");
 
 // ── learning (gap-c50b85) ──────────────────────────────────────────────────────────
-doc_get!(cfactor_trend, "/c-factor/trend", "learning");
 
 // ── swe_bench (gap-c50b85) ─────────────────────────────────────────────────────────
 doc_get!(list_swe_datasets, "/bench/swe/datasets", "swe_bench");
@@ -1610,7 +1580,6 @@ doc_get!(get_dashboard_runs, "/dashboard/runs", "runs");
 doc_get!(sse_handler, "/events", "sse");
 
 // ── status (gap-c50b85) ────────────────────────────────────────────────────────────
-doc_get!(gates_history, "/gates/history", "status");
 doc_get!(gate_summary, "/gates/summary", "status");
 doc_get_param!(
     gate_history,
@@ -1644,7 +1613,6 @@ doc_get!(cost_tiers, "/learn/cost-tiers", "learning");
 doc_get!(costs, "/learn/costs", "learning");
 doc_get!(efficiency, "/learn/efficiency", "learning");
 doc_get!(experiments, "/learn/experiments", "learning");
-doc_get!(gate_thresholds, "/learn/gate-thresholds", "learning");
 doc_get!(model_scorecard, "/learn/model-scorecard", "learning");
 doc_get!(learn_rungs, "/learn/rungs", "learning");
 doc_get!(playbooks, "/learn/playbooks", "learning");
@@ -1694,11 +1662,6 @@ doc_post_value!(publish_artifact, "/marketplace/publish", "marketplace");
 doc_get!(market_search, "/marketplace/search", "marketplace");
 
 // ── status (gap-c50b85) ────────────────────────────────────────────────────────────
-doc_get!(metrics, "/metrics", "status");
-doc_get!(c_factor_metrics, "/metrics/c_factor", "status");
-doc_get!(coverage, "/metrics/coverage", "status");
-doc_get!(engagement, "/metrics/engagement", "status");
-doc_get!(experiments_metric, "/metrics/experiments", "status");
 
 // ── aggregator (gap-c50b85) ────────────────────────────────────────────────────────
 doc_get_param!(
@@ -1782,12 +1745,6 @@ doc_get_param!(get_shared_run, "/shared/{token}", "shared_runs", "token");
 doc_get!(sse_sse_handler, "/sse", "sse");
 
 // ── status (gap-c50b85) ────────────────────────────────────────────────────────────
-doc_get!(feedback_latency, "/metrics/feedback_latency", "status");
-doc_get!(gate_rate, "/metrics/gate_rate", "status");
-doc_get!(model_efficiency, "/metrics/model_efficiency", "status");
-doc_get!(prometheus_metrics, "/metrics/prometheus", "status");
-doc_get!(success_rate, "/metrics/success_rate", "status");
-doc_get!(velocity, "/metrics/velocity", "status");
 doc_get!(parity_handler, "/parity", "status");
 doc_get!(relay_health, "/relay/health", "status");
 doc_get!(retention_handler, "/retention", "status");

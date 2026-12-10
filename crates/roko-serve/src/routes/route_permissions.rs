@@ -116,10 +116,6 @@ pub(crate) const ROUTE_PERMISSION_MANIFEST: &[RoutePermission] = &[
         permission: Permission::PlanExecute,
     },
     RoutePermission {
-        prefix: "/api/dream",
-        permission: Permission::PlanExecute,
-    },
-    RoutePermission {
         prefix: "/api/deployments",
         permission: Permission::ConfigEdit,
     },

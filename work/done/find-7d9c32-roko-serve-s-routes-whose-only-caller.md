@@ -2,7 +2,7 @@
 id = "find-7d9c32"
 kind = "finding"
 title = "roko-serve's routes whose only caller was the demo app's lab are deleted: the /api/metrics reads, managed-agents, gate-thresholds, the c-factor trend, the flat gate history and the dream routes"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-serve/routes"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "009304de3"
 source = "tmp/refactor-2026-12-09/audit/portal.md PORT-16 and find-83dd18 (SERVE-01); Will's decision of 2026-12-10"
 discovered_from = "agent:audit-portal (refactor round 2026-12-09)"
 anchors = ["crates/roko-serve/src/routes/status/mod.rs::routes", "crates/roko-serve/src/routes/learning/mod.rs::routes", "crates/roko-serve/src/routes/mod.rs::build_router"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["find-83dd18", "find-38dbd8"]
 
 [[verify]]
 command = "test ! -e crates/roko-serve/src/routes/dream.rs && test ! -e crates/roko-serve/src/routes/status/metrics.rs && ! grep -q '\"/managed-agents\"' crates/roko-serve/src/routes/agents.rs && ! grep -qE '\"/learn(ing)?/gate-thresholds\"|\"/c-factor/trend\"' crates/roko-serve/src/routes/learning/mod.rs && ! grep -q '\"/gates/history\"' crates/roko-serve/src/routes/status/mod.rs && ! grep -q is_demo_lab_path crates/roko-serve/src/embedded.rs && python3 tools/http_route_inventory.py --check-snapshot && cargo test -p roko-serve --test route_coverage_matrix && cargo test -p roko-serve --lib openapi_documents_every_registered_route"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T20:31:47Z"
+commit = "009304de3"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "009304de3 deletes the lab-only routes: /api/metrics* (12; root /metrics stays), /api/managed-agents, both gate-threshold routes, /api/c-factor/trend, /api/gates/history, /api/dream/run and /api/dream/journal, the showcase-mode /demo/lab rule, their helpers, manifest rows, OpenAPI stubs, matrix rows and tests; route inventory 463 to 444. Callers searched over apps/portal/src, demo/demo-app/src, crates outside roko-serve, plans, tools, deploy, scripts and the Hermes plugin. rcargo test -p roko-serve passes (17 targets, 0 failed), clippy --no-deps -D warnings clean, the inventory check and its 24 scanner tests pass."
 +++
 
 ## Problem

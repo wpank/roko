@@ -3809,7 +3809,6 @@ checksum = "86f0f8fee8c926415c58d6ae43a08523a26faccb2323f5e6b644fe7dd4ef6b82"
 dependencies = [
  "console",
  "once_cell",
- "serde",
  "similar",
  "tempfile",
 ]
@@ -6162,7 +6161,6 @@ dependencies = [
  "roko-compose",
  "roko-core",
  "roko-dreams",
- "roko-execution",
  "roko-fs",
  "roko-gate",
  "roko-learn",
@@ -6518,24 +6516,14 @@ name = "roko-execution"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "indexmap 2.14.0",
- "insta",
- "roko-agent",
- "roko-compose",
  "roko-core",
- "roko-fs",
  "roko-graph",
- "roko-learn",
- "roko-neuro",
- "roko-runtime",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-util",
  "toml",
- "tracing",
 ]
 
 [[package]]
@@ -6885,7 +6873,6 @@ dependencies = [
  "roko-core",
  "roko-daimon",
  "roko-dreams",
- "roko-execution",
  "roko-fs",
  "roko-gate",
  "roko-gateway",

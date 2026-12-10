@@ -83,9 +83,8 @@ members = [
     # Graph execution engine — DAG-based cell orchestration with fan-out/fan-in.
     "crates/roko-graph",
 
-    # Profile-driven runtime service builder — shared layer-3 facade that
-    # gives every execution surface (CLI, serve, ACP) explicit safety,
-    # budget, routing, and feedback guarantees.
+    # Workspace diagnostics (doctor, plan preflight) and the authored-graph
+    # controller `roko graph run` drives.
     "crates/roko-execution",
 
     # The layer and architecture checker CI's Layer Check job runs; it depends on

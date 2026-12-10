@@ -265,12 +265,13 @@ fn is_fork_bomb(command: &str) -> bool {
 }
 
 /// Refuse `path`, a path argument of a file tool that runs outside roko
-/// (Claude Code's Read, Edit, Write, NotebookEdit, Grep and Glob), resolved
-/// against `cwd` (`~` against `HOME`), when it is a secret, as given or
-/// resolved ([`refuse_key_file`]), or, as the root of a search
-/// (`search_root`), a `.roko` directory, whose key files the search would
-/// read. The rest of `.roko` stays readable: when `HOME` is the workdir,
-/// `~/.roko` holds its plans, state and plan worktrees.
+/// (Claude Code's Read, Edit, Grep and the like), when it names a secret.
+///
+/// The path is resolved against `cwd` (`~` against `HOME`) and refused when
+/// it is a secret, as given or resolved ([`refuse_key_file`]), or, as the
+/// root of a search (`search_root`), a `.roko` directory, whose key files the
+/// search would read. The rest of `.roko` stays readable: when `HOME` is the
+/// workdir, `~/.roko` holds its plans, state and plan worktrees.
 ///
 /// # Errors
 ///
@@ -293,12 +294,14 @@ pub fn refuse_tool_path(path: &str, cwd: &Path, search_root: bool) -> Result<(),
     Ok(())
 }
 
-/// Refuse a search of `root` (resolved against `cwd`) that runs as
-/// `rg --hidden` with `globs` and `file_type`, as Claude Code's Grep tool
-/// does, when it would read a roko config file that holds a secret: unless a
-/// glob or the type leaves the file out, or git ignores it (rg skips what git
-/// ignores). Key files are left to the caller: roko gives Claude Code deny
-/// rules for them, which it turns into exclusions for its Grep.
+/// Refuse an `rg --hidden` search of `root`, as Claude Code's Grep tool runs
+/// one, when it would read a roko config file that holds a secret.
+///
+/// `root` is resolved against `cwd`, and the search runs with `globs` and
+/// `file_type`. A glob or the type can leave the config out, and so can git,
+/// since rg skips what git ignores. Key files are left to the caller: roko
+/// gives Claude Code deny rules for them, which it turns into exclusions for
+/// its Grep.
 ///
 /// # Errors
 ///

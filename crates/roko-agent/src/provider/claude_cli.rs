@@ -861,7 +861,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         assert!(args_text.contains("--mcp-config"));
         assert!(args_text.contains(mcp_config.to_str().expect("mcp path")));
         assert!(args_text.contains("--strict-mcp-config"));
-        // Match whole arguments: the guard script inside --settings names git's `--bare` option.
+        // Match whole arguments: a `--bare` inside another argument is not the flag.
         assert!(!args_text.lines().any(|arg| arg == "--bare"));
         assert!(!args_text.contains("--dangerously-skip-permissions"));
 

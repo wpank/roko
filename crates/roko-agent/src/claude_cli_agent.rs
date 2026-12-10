@@ -3752,7 +3752,7 @@ mod tests {
                 .pointer(&format!("/hooks/PreToolUse/{index}/hooks/0/command"))
                 .and_then(Value::as_str)
                 .expect("guard hook command");
-            assert!(hook.contains("roko command guard"), "{matcher}: {hook}");
+            assert!(hook.contains(" hook pre-tool-use "), "{matcher}: {hook}");
         }
         let deny: Vec<&str> = value
             .pointer("/permissions/deny")

@@ -579,6 +579,20 @@ fn refused(reason: impl Into<String>) -> ToolError {
     ToolError::CommandNotAllowed(reason.into())
 }
 
+/// A refusal for `reason` that names the refused command, `program` and its
+/// `arguments` as the walk read them (quotes removed), so that the agent
+/// sees which command of a chain was refused; a long one is shortened.
+fn refused_command(reason: &str, program: &str, arguments: &[String]) -> ToolError {
+    let mut shown = std::iter::once(program)
+        .chain(arguments.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if shown.chars().count() > 160 {
+        shown = shown.chars().take(157).collect::<String>() + "...";
+    }
+    refused(format!("{reason}: `{shown}`"))
+}
+
 /// A token of a command line.
 pub(super) enum Token {
     /// A word, with quotes and escapes removed.
@@ -1059,7 +1073,7 @@ fn substitutions_as_last_words(text: &str) -> String {
         out.push_str(
             text[span.body]
                 .split_whitespace()
-                .last()
+                .next_back()
                 .unwrap_or_default(),
         );
         at = span.whole.end;
@@ -1134,7 +1148,9 @@ fn check_words(
     } else if program == "rm" {
         check_rm(walk, arguments)
     } else if DELETERS.contains(&program) {
-        walk.bulk.map_or(Ok(()), |reason| Err(refused(reason)))
+        walk.bulk.map_or(Ok(()), |reason| {
+            Err(refused_command(reason, program, arguments))
+        })
     } else if program == "find" {
         check_find(walk, arguments, depth)
     } else if FINDERS.contains(&program) {
@@ -1162,18 +1178,12 @@ fn check_words(
 /// word may be a wrapper's argument instead (`timeout 5 grep sudo src`),
 /// [`check_words`] does not ask.
 fn refuse_program(program: &str, arguments: &[String]) -> Result<(), ToolError> {
-    if PRIVILEGED.contains(&program) {
-        return Err(refused(format!(
-            "{program} is refused: an agent's commands run with its own privileges"
-        )));
-    }
-    if formats_a_filesystem(program) {
-        return Err(refused(format!(
-            "{program} is refused: it formats a filesystem"
-        )));
-    }
-    if program == "dd"
-        && let Some(operand) = arguments.iter().find(|operand| {
+    let reason = if PRIVILEGED.contains(&program) {
+        "privilege escalation is refused: an agent's commands run with its own privileges"
+    } else if formats_a_filesystem(program) {
+        "making a filesystem is refused"
+    } else if program == "dd"
+        && arguments.iter().any(|operand| {
             operand
                 .strip_prefix("if=")
                 .is_some_and(|path| path.starts_with("/dev/"))
@@ -1184,11 +1194,8 @@ fn refuse_program(program: &str, arguments: &[String]) -> Result<(), ToolError> 
                 })
         })
     {
-        return Err(refused(format!(
-            "dd {operand} is refused: it reads or writes a device"
-        )));
-    }
-    if program == "chmod"
+        "dd on a device is refused: it reads or writes a disk"
+    } else if program == "chmod"
         && arguments
             .iter()
             .any(|argument| argument == "--recursive" || is_short_cluster_with(argument, 'R'))
@@ -1197,12 +1204,11 @@ fn refuse_program(program: &str, arguments: &[String]) -> Result<(), ToolError> 
             .any(|argument| matches!(argument.as_str(), "777" | "0777"))
         && arguments.iter().any(|argument| argument.starts_with('/'))
     {
-        return Err(refused(
-            "a recursive chmod 777 of an absolute path is refused: it opens a whole tree to \
-             every user",
-        ));
-    }
-    Ok(())
+        "a recursive chmod 777 of an absolute path is refused: it opens a whole tree to every user"
+    } else {
+        return Ok(());
+    };
+    Err(refused_command(reason, program, arguments))
 }
 
 /// Refuse an `rm` that deletes a whole tree: one with a recursive option
@@ -1212,25 +1218,21 @@ fn refuse_program(program: &str, arguments: &[String]) -> Result<(), ToolError> 
 /// alias passes its arguments through `"$@"`), and any `rm` on a list the
 /// check cannot see.
 fn check_rm(walk: &Walk, arguments: &[String]) -> Result<(), ToolError> {
-    if let Some(reason) = walk.bulk {
-        return Err(refused(reason));
-    }
     let options = || arguments.iter().take_while(|argument| *argument != "--");
-    if options().any(|option| {
+    let reason = if let Some(reason) = walk.bulk {
+        reason
+    } else if options().any(|option| {
         is_short_cluster_with(option, 'r')
             || is_short_cluster_with(option, 'R')
             || (option.len() > 2 && "--recursive".starts_with(option.as_str()))
     }) {
-        return Err(refused(
-            "a recursive rm is refused: it deletes whole directory trees",
-        ));
-    }
-    if options().any(|option| is_uncheckable_rm_argument(option)) {
-        return Err(refused(
-            "rm options taken from a variable cannot be checked",
-        ));
-    }
-    Ok(())
+        "a recursive rm is refused: it deletes whole directory trees"
+    } else if options().any(|option| is_uncheckable_rm_argument(option)) {
+        "rm options taken from a variable cannot be checked"
+    } else {
+        return Ok(());
+    };
+    Err(refused_command(reason, "rm", arguments))
 }
 
 /// Whether an `rm` argument can expand to options: an option built from a
@@ -1785,8 +1787,10 @@ fn fd_list(arguments: &[String]) -> ListSource {
 /// on each file it lists.
 fn check_find(walk: &mut Walk, arguments: &[String], depth: usize) -> Result<(), ToolError> {
     if arguments.iter().any(|argument| argument == "-delete") {
-        return Err(refused(
+        return Err(refused_command(
             "find -delete is refused: it deletes whole directory trees",
+            "find",
+            arguments,
         ));
     }
     let finder: Vec<String> = std::iter::once("find".to_string())
@@ -2086,7 +2090,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 }
 
 /// git's global options before its subcommand; the subcommands that discard
-/// work, move branches or publish ([`refuse_git_subcommand`]); `git grep`,
+/// work, move branches or publish ([`refusal_of_subcommand`]); `git grep`,
 /// which searches. A subcommand that is not one of git's commands is
 /// refused, unless git may be an argument there (`timeout 5 grep git src`):
 /// an alias can run any command, one this check refuses among them, and the
@@ -2127,17 +2131,20 @@ fn check_git(walk: &Walk, arguments: &[String], maybe_argument: bool) -> Result<
         )));
     }
     let rest = &arguments[index + 1..];
-    refuse_git_subcommand(subcommand, rest)?;
+    if let Some(reason) = refusal_of_subcommand(subcommand, rest) {
+        return Err(refused_command(reason, "git", arguments));
+    }
     if subcommand == "grep" {
         check_git_grep(rest, &directory, &walk.call_dir)?;
     }
     Ok(())
 }
 
-/// Refuse a git subcommand that discards uncommitted work, moves or deletes a
-/// branch, or publishes: roko delivers an agent's work itself, and the agent
-/// stays on the branch it was given.
-fn refuse_git_subcommand(subcommand: &str, rest: &[String]) -> Result<(), ToolError> {
+/// Why a git subcommand, with the words after it (`rest`), is refused: it
+/// discards uncommitted work, moves or deletes a branch, or publishes. roko
+/// delivers an agent's work itself, and the agent stays on the branch it was
+/// given. `None` lets it run.
+fn refusal_of_subcommand(subcommand: &str, rest: &[String]) -> Option<&'static str> {
     let options: Vec<&str> = rest
         .iter()
         .map(String::as_str)
@@ -2173,12 +2180,12 @@ fn refuse_git_subcommand(subcommand: &str, rest: &[String]) -> Result<(), ToolEr
             {
                 "deleting main or master is refused: roko manages branches"
             } else {
-                return Ok(());
+                return None;
             }
         }
-        _ => return Ok(()),
+        _ => return None,
     };
-    Err(refused(reason))
+    Some(reason)
 }
 
 /// Whether `git <name>` runs one of git's commands rather than an alias: a

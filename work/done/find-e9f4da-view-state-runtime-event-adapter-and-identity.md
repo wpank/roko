@@ -2,7 +2,7 @@
 id = "find-e9f4da"
 kind = "finding"
 title = "view_state, runtime_event_adapter and identity_map (about 2,300 lines with their parity test) have no production caller"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "S"
@@ -10,12 +10,22 @@ subsystem = ["roko-cli/graph_execution"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "a0d1a72fc"
 source = "tmp/refactor-2026-12-09/audit/cli-exec.md#EXEC-11"
 anchors = ["crates/roko-cli/src/graph_execution/mod.rs", "crates/roko-cli/src/graph_execution/view_state.rs", "crates/roko-cli/src/graph_execution/runtime_event_adapter.rs", "crates/roko-cli/src/graph_execution/identity_map.rs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "test ! -e crates/roko-cli/src/graph_execution/view_state.rs && test ! -e crates/roko-cli/tests/side_effect_parity.rs && ! grep -rqE 'GraphViewState|GraphRuntimeEventAdapter|GraphIdentityMap|HotGraphStatus|populate_dependencies' crates/ && cargo build -p roko-cli --tests"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-09T23:42:34Z"
+commit = "a0d1a72fc"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "a0d1a72fc: deleted graph_execution/{view_state,runtime_event_adapter,identity_map}.rs, their mod.rs rows and re-exports, tests/side_effect_parity.rs and its fixture (2,472 lines). The symbol grep over crates/ and apps/ is empty; rcargo check -p roko-cli --tests clean"
 +++
 
 ## Problem

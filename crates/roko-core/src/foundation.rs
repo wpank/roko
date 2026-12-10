@@ -2,7 +2,6 @@
 //!
 //! These define the contracts between the engine and its services:
 //! - `ModelCaller` - call LLMs (implemented by roko-agent)
-//! - `PromptAssembler` - build system prompts (implemented by roko-compose)
 //! - `FeedbackSink` - record feedback (implemented by roko-learn)
 //! - `GateRunner` - run verification gates (implemented by roko-gate)
 //! - `EventConsumer` - observe runtime events (implemented by adapters)
@@ -561,36 +560,6 @@ pub trait ModelCaller: Send + Sync {
             Err(error) => model_call_failure_to_stream(error),
         })
     }
-}
-
-// -- PromptAssembler --
-
-/// Specification for assembling a system prompt.
-#[derive(Debug, Clone, Default)]
-pub struct PromptSpec {
-    /// Agent role (determines identity layer).
-    pub role: Option<String>,
-    /// Task description.
-    pub task: Option<String>,
-    /// Working directory for convention detection.
-    pub workdir: Option<PathBuf>,
-    /// Gate feedback from prior iterations.
-    pub gate_feedback: Vec<String>,
-    /// Anti-patterns to include.
-    pub anti_patterns: Vec<String>,
-}
-
-/// Assemble a system prompt for a given role and context.
-#[async_trait]
-pub trait PromptAssembler: Send + Sync {
-    /// Build a complete system prompt from the spec.
-    async fn assemble(&self, spec: PromptSpec) -> Result<String>;
-
-    /// Prompt section ids included by the most recent assembly.
-    fn last_prompt_section_ids(&self) -> Vec<String>;
-
-    /// Knowledge entry ids included by the most recent assembly.
-    fn last_knowledge_ids(&self) -> Vec<String>;
 }
 
 // -- FeedbackSink --

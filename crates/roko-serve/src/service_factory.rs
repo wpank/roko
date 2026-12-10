@@ -1,4 +1,8 @@
-//! Shared workflow service construction for CLI, server, and ACP.
+//! The service bundle `roko serve` builds once, at start.
+//!
+//! `state.rs` builds it: the model-call service serve's routes and gateway
+//! call models through, with the cascade router, provider health and feedback
+//! it shares with them.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -7,12 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use roko_agent::{GatewayEventWriter, InferenceObserver, ModelCallService, ProviderRateLimiter};
-use roko_compose::prompt_assembly_service::PromptAssemblyService;
 use roko_core::agent::resolve_model;
-use roko_core::config::schema::{RokoConfig, ToolsConfig};
-use roko_core::foundation::{
-    AffectPolicy, FeedbackEvent, FeedbackSink, GateRunner, PromptAssembler,
-};
+use roko_core::config::schema::RokoConfig;
+use roko_core::foundation::{AffectPolicy, FeedbackEvent, FeedbackSink, GateRunner};
 use roko_core::{AgentRole, Result, RokoError, RuntimeEvent};
 use roko_daimon::policy::DaimonPolicy;
 use roko_gate::gate_service::GateService;
@@ -20,9 +21,7 @@ use roko_learn::cascade_router::CascadeRouter;
 use roko_learn::feedback_service::FeedbackService;
 use roko_learn::model_call_feedback::{ModelCallJournal, load_recovered_router};
 use roko_learn::model_router::RoutingContext;
-use roko_learn::playbook::PlaybookStore;
 use roko_learn::provider_health::ProviderHealthRegistry;
-use roko_learn::section_effect::SectionEffectivenessRegistry;
 use roko_neuro::knowledge_store::KnowledgeStore;
 use roko_runtime::JsonlLogger;
 
@@ -199,8 +198,6 @@ pub struct ServiceBundle {
     pub model_call_service: Arc<ModelCallService>,
     /// Canonical persisted circuit-breaker state shared by routing and APIs.
     pub provider_health_registry: Arc<ProviderHealthRegistry>,
-    /// Prompt assembly service exposed as the foundation trait.
-    pub prompt_assembler: Arc<dyn PromptAssembler>,
     /// Feedback service exposed as the foundation trait.
     pub feedback_sink: Arc<dyn FeedbackSink>,
     /// Gate execution service exposed as the foundation trait.
@@ -240,17 +237,13 @@ impl ServiceFactory {
                 "model is not configured for service factory",
             ));
         }
-        let resolved_model = resolve_model(&workspace_config, &model_key);
-        let model_context_window_tokens = context_window_tokens_from_resolved(&resolved_model);
-        let model = resolved_model.slug;
+        let model = resolve_model(&workspace_config, &model_key).slug;
         if model.trim().is_empty() {
             return Err(RokoError::invalid(format!(
                 "model key {model_key:?} resolved to an empty model slug"
             )));
         }
         workspace_config.agent.default_model = model.clone();
-        let prompt_token_budget = workspace_config.budget.prompt_token_budget;
-        let tool_instructions = tool_instructions_for_config(&workspace_config.tools);
         // Model-call feedback is journaled before it reaches the router, so a
         // crash before the next save loses none.
         let cascade_journal = Arc::new(ModelCallJournal::for_learn_dir(
@@ -267,8 +260,6 @@ impl ServiceFactory {
         } else {
             None
         };
-        let knowledge_store = Arc::new(KnowledgeStore::for_roko_dir(&config.roko_dir));
-
         let feedback_sink: Arc<dyn FeedbackSink> = if config.feedback_enabled {
             // Nothing else costs serve's model calls, so their feedback
             // records each call's cost (bug-c1f6b8).
@@ -286,10 +277,9 @@ impl ServiceFactory {
             Arc::new(MemoryFeedbackSink::default())
         };
 
-        // knowledge_store implements KnowledgeQuery via the concrete impl
-        // in roko-neuro (KnowledgeStore -> KnowledgeQuery).
+        // roko-neuro's KnowledgeStore implements KnowledgeQuery.
         let gateway_knowledge_query: Arc<dyn roko_core::KnowledgeQuery> =
-            knowledge_store.clone() as Arc<dyn roko_core::KnowledgeQuery>;
+            Arc::new(KnowledgeStore::for_roko_dir(&config.roko_dir));
         let cost_table =
             roko_agent::CostTable::from_config_with_defaults(&workspace_config.billed_models());
         let provider_health_registry = Arc::new(ProviderHealthRegistry::load_or_new(
@@ -306,9 +296,6 @@ impl ServiceFactory {
         );
         let routing_config = workspace_config.clone();
         let routing_health_registry = Arc::clone(&provider_health_registry);
-        let prompt_model_router = cascade_router.clone();
-        let prompt_routing_config = workspace_config.clone();
-        let prompt_health_registry = Arc::clone(&provider_health_registry);
         let gate_env_passthrough = workspace_config.gates.env_passthrough.clone();
         let mut model_call_service = ModelCallService::new(model.clone())
             .with_config(workspace_config)
@@ -339,7 +326,6 @@ impl ServiceFactory {
         if let Some(observer) = config.inference_observer {
             model_call_service = model_call_service.with_inference_observer(observer);
         }
-        let has_mcp = config.mcp_config.is_some();
         if let Some(mcp_config) = config.mcp_config {
             model_call_service = model_call_service.with_mcp_config(mcp_config);
         }
@@ -348,42 +334,6 @@ impl ServiceFactory {
         }
         let model_call_service = Arc::new(model_call_service);
 
-        let playbook_store = Arc::new(PlaybookStore::new(
-            config.roko_dir.join("learn").join("playbooks"),
-        ));
-        let section_effectiveness = SectionEffectivenessRegistry::load_or_new(
-            &config.roko_dir.join("learn").join("section-effects.json"),
-        )
-        .lift_weights();
-
-        let mut prompt_service = PromptAssemblyService::new()
-            .with_model_context_window(model_context_window_tokens)
-            .with_model_context_window_resolver(move |role| {
-                let selected_model = routed_model_for_role(
-                    &prompt_routing_config,
-                    prompt_model_router.as_ref(),
-                    Some(prompt_health_registry.as_ref()),
-                    role,
-                );
-                context_window_tokens_for_model(&prompt_routing_config, &selected_model)
-            })
-            .with_knowledge_store(knowledge_store)
-            .with_episodes(config.roko_dir.join("episodes.jsonl"))
-            .with_playbooks(playbook_store);
-        if prompt_token_budget > 0 {
-            prompt_service = prompt_service.with_token_budget(prompt_token_budget);
-        }
-        if let Some(tools) = tool_instructions {
-            prompt_service = prompt_service.with_tool_instructions(tools);
-        }
-        if has_mcp {
-            prompt_service = prompt_service.with_mcp_tools();
-        }
-        if !section_effectiveness.is_empty() {
-            prompt_service = prompt_service.with_section_effectiveness(section_effectiveness);
-        }
-
-        let prompt_assembler: Arc<dyn PromptAssembler> = Arc::new(prompt_service);
         let gate_runner: Arc<dyn GateRunner> =
             Arc::new(GateService::new().with_env_passthrough(gate_env_passthrough));
         let affect_policy = config.affect_enabled.then(|| {
@@ -414,7 +364,6 @@ impl ServiceFactory {
             model,
             model_call_service,
             provider_health_registry,
-            prompt_assembler,
             feedback_sink,
             gate_runner,
             affect_policy,
@@ -459,49 +408,6 @@ fn model_provider_map(config: &RokoConfig, candidates: &[String]) -> HashMap<Str
                 .map(|profile| (slug.clone(), profile.provider.clone()))
         })
         .collect()
-}
-
-fn context_window_tokens_for_model(config: &RokoConfig, model_key: &str) -> usize {
-    let resolved = resolve_model(config, model_key);
-    context_window_tokens_from_resolved(&resolved)
-}
-
-fn context_window_tokens_from_resolved(resolved: &roko_core::agent::ResolvedModel) -> usize {
-    resolved
-        .profile
-        .as_ref()
-        .and_then(|profile| usize::try_from(profile.context_window).ok())
-        .unwrap_or(128_000)
-}
-
-fn tool_instructions_for_config(tools: &ToolsConfig) -> Option<String> {
-    if tools.allow.is_empty() && tools.deny.is_empty() && tools.profiles.is_empty() {
-        return None;
-    }
-
-    let mut lines = Vec::new();
-    if !tools.allow.is_empty() {
-        lines.push(format!("Allowed tools: {}", tools.allow.join(", ")));
-    }
-    if !tools.deny.is_empty() {
-        lines.push(format!("Denied tools: {}", tools.deny.join(", ")));
-    }
-    let mut profiles = tools.profiles.iter().collect::<Vec<_>>();
-    profiles.sort_by_key(|(left, _)| *left);
-    for (name, profile) in profiles {
-        let mut parts = Vec::new();
-        if !profile.extra_tools.is_empty() {
-            parts.push(format!("extra: {}", profile.extra_tools.join(", ")));
-        }
-        if !profile.excluded_tools.is_empty() {
-            parts.push(format!("excluded: {}", profile.excluded_tools.join(", ")));
-        }
-        if !parts.is_empty() {
-            lines.push(format!("{name} profile tools: {}", parts.join("; ")));
-        }
-    }
-
-    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 fn model_slugs_for_config(config: &RokoConfig, default_model: &str) -> Vec<String> {

@@ -294,10 +294,9 @@ pub use foundation::{
     EventConsumer, FeedbackEvent, FeedbackSink, GateClassification, GateConfig, GateReport,
     GateRunner, GateVerdict, GenerationSettings, KnowledgeQuery, MessageRole, ModelCallRequest,
     ModelCallResponse, ModelCaller, ModelInputBlock, ModelInputImage, ModelInputMessage,
-    ModelStreamEvent, PromptAssembler, PromptSpec, SharedGateError, SharedGateEvaluator,
-    SharedGateRequest, SharedGateVerdict, ShellGateCommand, TokenUsage,
-    model_call_failure_to_stream, model_call_response_to_stream, validate_model_input_images,
-    validate_model_input_messages,
+    ModelStreamEvent, SharedGateError, SharedGateEvaluator, SharedGateRequest, SharedGateVerdict,
+    ShellGateCommand, TokenUsage, model_call_failure_to_stream, model_call_response_to_stream,
+    validate_model_input_images, validate_model_input_messages,
 };
 pub use groups::{
     AssignmentStrategy, CoordinationMode, Group, GroupConfig, GroupContextBidder, GroupEvent,

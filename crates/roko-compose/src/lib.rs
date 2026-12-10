@@ -57,7 +57,6 @@ pub mod memory_functor;
 #[cfg(feature = "cross-cut-functors")]
 pub mod natural_transforms;
 pub mod prompt;
-pub mod prompt_assembly_service;
 pub mod prompt_hints;
 /// RAG-22: Cross-encoder reranking interface, gated by retrieval config.
 pub mod reranker;
@@ -132,7 +131,6 @@ pub use prompt::{
     CompositionManifest, ContextStrategy, ExcludedSectionMeta, IncludedSectionMeta, Placement,
     PromptBuild, PromptComposer, PromptSection, ScoredSignalMeta, SectionPriority, estimate_tokens,
 };
-pub use prompt_assembly_service::PromptAssemblyService;
 pub use prompt_hints::prompt_hints_for;
 pub use reranker::{HeuristicReranker, NoopReranker, Reranker, reranker_for_config};
 pub use role_prompts::{

@@ -119,8 +119,8 @@ pub use reactive_agent::{
 pub use roko_core::RuntimeEvent;
 pub use roko_core::foundation::{
     ChatMessage, EventConsumer, FeedbackEvent, FeedbackSink, GateConfig, GateReport, GateRunner,
-    GateVerdict, MessageRole, ModelCallRequest, ModelCallResponse, ModelCaller, PromptAssembler,
-    PromptSpec, ShellGateCommand, TokenUsage,
+    GateVerdict, MessageRole, ModelCallRequest, ModelCallResponse, ModelCaller, ShellGateCommand,
+    TokenUsage,
 };
 pub use run_registry::{
     ExecutionRunContext, RunIndex, RunIndexEntry, RunIntent, RunManifest, RunRegistry,

@@ -253,7 +253,7 @@ A plan run raises a `budget_alert` Inbox item and a warning line once as a plan'
 `[budget] alert_at_percent` threshold of its ceiling (default `[50, 80]`; an empty list turns alerts off). Alerts only
 notify: the plan still stops at its ceiling. Before it does, the operator can raise the ceiling of the running plan
 with `roko plan budget raise <plan> --to <usd>` (backlog 2118). The run keeps the new ceiling in the plan's
-`costs.json`, so a resume keeps it, records who raised it and to what in its event log and run manifest, and arms the
+checkpoint, so a resume keeps it, records who raised it and to what in its event log and run manifest, and arms the
 plan's alerts again against the new ceiling. A raise never lowers a ceiling.
 
 ---

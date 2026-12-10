@@ -46,3 +46,6 @@ about bash syntax in `[meta] verify`. Test with a `[[ ]]` step.
 `plan_verify_runs_steps_like_task_verify` passes (the `[[verify]]` command).
 
 Checked 2026-10-27: 2026-10-26 sweep: still open. 8 touching commits (regression-lock release timing, merge-on-added-lines, per-checkout CARGO_TARGET_DIR, cancel handling) changed delivery.rs/plan_verify.rs around these call sites but kept them on sh -c.
+
+2026-12-10 (583a2bc99, bug-f72838): still `sh -c`, but now in one place: the shared-tree check and the delivery's
+regression both run their steps through `plan_verify::run_step`, so the fix is one line there plus the test.

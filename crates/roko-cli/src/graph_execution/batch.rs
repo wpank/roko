@@ -927,6 +927,7 @@ mod tests {
         DeliveryBackend, DeliveryMergeOutcome, DeliveryMoveOutcome, DeliveryPublicationOutcome,
         DeliveryRegressionOutcome, GitDeliveryBackend,
     };
+    use crate::graph_execution::plan_verify::shell_steps;
     use crate::orchestrator::worktree::{WorktreeConfig, WorktreeManager};
 
     fn git(repo: &Path, args: &[&str]) -> String {
@@ -1077,10 +1078,11 @@ mod tests {
 
         let mut receipts = Vec::new();
         for plan in ["plan-b", "plan-a"] {
-            let backend = GitDeliveryBackend::new(path.to_path_buf()).with_regression_steps(vec![
-                format!("pwd -P >> '{}'", ran_in.display()),
-                format!("test -f {plan}.txt"),
-            ]);
+            let backend =
+                GitDeliveryBackend::new(path.to_path_buf()).with_regression_steps(shell_steps([
+                    format!("pwd -P >> '{}'", ran_in.display()),
+                    format!("test -f {plan}.txt"),
+                ]));
             let tip = plan_branch_tip(path, plan).await.expect("plan branch");
             let request = batch.request(plan, tip);
             let receipt = batch
@@ -1555,8 +1557,8 @@ mod tests {
                 release = release.display(),
                 verdict = if passes { "true" } else { "false" },
             );
-            let backend =
-                GitDeliveryBackend::new(path.to_path_buf()).with_regression_steps(vec![step]);
+            let backend = GitDeliveryBackend::new(path.to_path_buf())
+                .with_regression_steps(shell_steps([step]));
             let delivering = service(&batch, backend);
             let before = git(path, &["rev-parse", branch_ref]);
             let verified = plan_branch_tip(path, plan).await.expect("plan branch");

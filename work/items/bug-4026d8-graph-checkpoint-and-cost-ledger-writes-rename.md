@@ -64,3 +64,7 @@ Both writers sync the file and the directory, and the `[[verify]]` passes.
 ## Notes
 
 This can't be shown by SIGKILL; the fix is by inspection. Related: the roko-recovery p1 and gap-36f3fb.
+
+2026-12-10 (104109cd7, find-b6a2af): checkpoints are schema v5 now and write no `costs.json`; the plan's cost is in
+the manifest's committed generation. What remains is the manifest write (`write_manifest_atomic`), whose temp file is
+still renamed unsynced.

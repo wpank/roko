@@ -2,7 +2,7 @@
 id = "gap-f33b7c"
 kind = "gap"
 title = "Docs Lint's stale-phrase check skips docs/v3 (the canonical tree) and the new entry-point docs and lacks REPO-16's phrases; run over docs/v3 it finds deployment pages that give roko-serve's probes as /healthz and /readyz, which it doesn't serve"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-10
 updated = 2026-12-10
 last_verified = 2026-12-10
+last_verified_rev = "638da378a"
 source = "audit:tmp/refactor-2026-12-09/audit/repo.md#REPO-16"
 discovered_from = "audit:refactor-2026-12-09 repo (REPO-16, last step)"
 anchors = [".github/workflows/docs-lint.yml", "docs/v3/32-DEPLOYMENT.md", "docs/v3/depth/32-deployment/production-hardening.md", "crates/roko-serve/src/routes/mod.rs::top_level_ready"]
@@ -19,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["bug-fff436", "gap-81829b"], 
 
 [[verify]]
 command = "grep -qF 'retained as .--engine legacy|roko-mcp-(slack|scripts)|39 workspace members' .github/workflows/docs-lint.yml && grep -qE '^ +docs/v3$' .github/workflows/docs-lint.yml && ! grep -R -nE --include='*.md' -- '/healthz|/readyz|18 crates|retained as .--engine legacy|roko-mcp-(slack|scripts)|39 workspace members' docs/v3 | grep -q ."
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T19:57:35Z"
+commit = "638da378a"
+by = "commit trailer"
+executor = "claude-agent"
+via = "manual"
+size = "S"
+forced = false
+evidence = "638da378a on work/refactor-docs: Docs Lint's stale-phrase step greps the link check's default inputs (Markdown only; a new test keeps the scopes equal) with REPO-16's three phrases added, and lets dated version-history rows through. The step, run locally as Actions runs it, failed on 24 docs/v3 lines and passes after the fixes: the deployment pages give roko-serve's probes as /health and /ready (routes/mod.rs), and crate-dependency-graph.md's fan-in/fan-out tables drop their rotted counts. 28 docs_integrity tests pass; the verify passes."
 +++
 
 ## Problem

@@ -2,13 +2,15 @@
 id = "gap-9920c6"
 kind = "gap"
 title = "Workspace members have no README or a stale one, and no check notices"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "M"
 subsystem = ["docs"]
 created = 2026-12-10
 updated = 2026-12-10
+last_verified = 2026-12-10
+last_verified_rev = "e2aa7ba39"
 source = "audit:refactor-2026-12-09/repo.md#REPO-18"
 discovered_from = "audit:refactor-2026-12-09/repo.md#docs-plan-3-and-6"
 anchors = ["docs/README.md", "tools/docs_integrity/check_markdown_links.py::DEFAULT_INPUTS", ".github/workflows/docs-lint.yml"]
@@ -16,6 +18,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test -f examples/README.md && python3 tools/docs_integrity/check_member_readmes.py && python3 tools/docs_integrity/check_markdown_links.py && python3 -m unittest tools.docs_integrity.test_check_member_readmes tools.docs_integrity.test_check_markdown_links"
+
+[closed]
+at = 2026-12-10
+at_ts = "2026-12-10T22:56:35Z"
+commit = "e2aa7ba39"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "bbc00aaeb..e2aa7ba39 on work/refactor-readmes. Every member of the default workspace has a README in six sections (what it is and its dependents, main types with files, invariants and .roko files, features with parked ones marked, testing, why with ids): new for roko-graph, roko-execution, roko-gateway, roko-acp, roko-plugin, roko-index, the three roko-lang crates, roko-mcp-stdio, roko-mcp-github, roko-layer-check, agent-relay, roko-tests and speed-test; rewritten for roko-core, roko-runtime, roko-agent, roko-gate, roko-compose, roko-conductor, roko-neuro, roko-dreams, roko-daimon, roko-std, roko-chain (parked banner), roko-mcp-code, roko-fs, roko-primitives and roko-agent-server. chain/README.md covers the chain workspace; examples/README.md indexes the configs, graphs and walkthroughs. docs/README.md links every README. check_markdown_links.py takes globs and defaults to the READMEs and examples; check_member_readmes.py fails on a member without a README or one docs/README.md does not link; docs-lint.yml runs both and greps the READMEs for stale phrases. The verify passes: both checks exit 0 and the 21 docs_integrity unit tests pass. Every backticked name in the READMEs was resolved against the branch by script."
 +++
 
 ## Problem

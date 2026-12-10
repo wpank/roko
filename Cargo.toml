@@ -11,19 +11,16 @@ members = [
     "crates/roko-std",
     # Concrete Gate impls (ShellGate, CompileGate, ...)
     "crates/roko-gate",
-    # Unified evaluation framework: EvidenceCollector, Criterion, Profile traits.
-    "crates/roko-eval",
     # Filesystem-backed Substrate (.roko/signals.jsonl)
     "crates/roko-fs",
     # Composer impls (PromptComposer, SectionScorer)
     "crates/roko-compose",
     # Plugin SDK (EventSource, FeedbackCollector)
     "crates/roko-plugin",
-    # Agent backends (MockAgent, ExecAgent, future: ClaudeAgent, ...)
+    # Agent backends: provider adapters, dispatcher, tool loop, MCP client, safety layer.
     "crates/roko-agent",
     # Centralized, key-isolated inference processing pipeline.
     "crates/roko-gateway",
-    # Orchestration layer (plan discovery, task DAG, worktree manager, executor)
 
     # Chain client + wallet trait abstractions (reads + signed writes)
     "crates/roko-chain",
@@ -44,9 +41,7 @@ members = [
     "crates/roko-mcp-github",
     "crates/roko-mcp-code",
 
-    # Roko CLI: minimal user-facing binary that wires the universal loop
-    # (prompt → compose → agent → gate → persist → policy) against a working
-    # directory. Reads its agent/gate config from ./roko.toml.
+    # The roko binary: CLI, Graph plan execution, worktree manager, TUI.
     "crates/roko-cli",
     # HTTP server crate extracted from roko-cli's serve module.
     "crates/roko-serve",

@@ -7,7 +7,5 @@
 //! [`RuntimeServicesBuilder`](crate::builder::RuntimeServicesBuilder).
 
 pub mod builder;
-pub mod graph_registry;
 
 pub use builder::PromptBuildHandle;
-pub use graph_registry::{COMPOSE_CELL_COUNT, register_compose_cells};

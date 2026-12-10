@@ -330,11 +330,11 @@ pub static TOPICS: &[TopicEntry] = &[
                  current workspace.",
         internals: "Implementation is in `crates/roko-compose/src/system_prompt_builder.rs` \
                     and `crates/roko-compose/src/templates/`. There are 11 role \
-                    templates under `templates/`. The `MemoryFunctor` injects neuro \
-                    snippets; `GroupContextBidder` injects group context. Section \
-                    compression in `section_compressor.rs` trims prompts that exceed \
-                    token budget. Prompt assembly is called from `roko-cli/src/runner/` \
-                    via `dispatch_agent_with`.",
+                    templates under `templates/`. A plan task's prompt is assembled by \
+                    `PromptAssembler::assemble` in `crates/roko-cli/src/dispatch/prompt_builder.rs`, \
+                    which reads knowledge from the roko-neuro store, orders context \
+                    sources with `MultiPatchForager`, and lets `PromptComposer` drop \
+                    the lowest-priority sections that exceed the token budget.",
     },
     TopicEntry {
         name: "trigger",

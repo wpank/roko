@@ -1796,6 +1796,19 @@ async fn run_claude_cli_via_agent(
     }
 }
 
+/// The commit message for the pipeline's work: the prompt, cut to 69 bytes
+/// between characters when it is over 72.
+fn commit_message(original_prompt: &str) -> String {
+    if original_prompt.len() > 72 {
+        format!(
+            "feat: {}",
+            &original_prompt[..original_prompt.floor_char_boundary(69)]
+        )
+    } else {
+        format!("feat: {original_prompt}")
+    }
+}
+
 /// A `git` command in `workdir` for roko's own commit. `git commit` runs the
 /// repository's hooks, which the agent could have written, so the command
 /// inherits no provider key, `.env`-loaded name or roko credential
@@ -1846,12 +1859,7 @@ async fn run_commit(
         return Err(anyhow::anyhow!("git add failed: {err}"));
     }
 
-    // Generate commit message from the prompt (truncated).
-    let msg = if original_prompt.len() > 72 {
-        format!("feat: {}", &original_prompt[..69])
-    } else {
-        format!("feat: {original_prompt}")
-    };
+    let msg = commit_message(original_prompt);
 
     let commit_output = commit_git(workdir)
         .args(["commit", "-m", &msg])
@@ -1903,6 +1911,14 @@ mod tests {
     use super::*;
     use crate::session::AcpSession;
     use roko_compose::SystemPromptBuilder;
+
+    #[test]
+    fn commit_message_keeps_whole_characters() {
+        // 68 ASCII bytes, then `é` at bytes 68-69: the cut at byte 69 falls inside it.
+        let prompt = format!("{}é and the rest of a long prompt", "a".repeat(68));
+        assert_eq!(commit_message(&prompt), format!("feat: {}", "a".repeat(68)));
+        assert_eq!(commit_message("Fix the parser"), "feat: Fix the parser");
+    }
 
     /// bug-7f0dc8: gate observations recorded at once, by sessions or a plan
     /// run beside them, each reach gate-thresholds.json.

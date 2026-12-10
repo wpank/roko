@@ -27,6 +27,7 @@ pub mod pipeline;
 pub mod prompts;
 pub mod select;
 pub mod step;
+pub mod step_prompts;
 pub mod validate;
 
 pub use batch_client::{

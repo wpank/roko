@@ -40,9 +40,9 @@ pub struct StepInputs {
 /// Build the (system, user) prompt pair for a given step.
 ///
 /// Dispatches to step-specific prompt builders that live in
-/// `crate::templates::prompts`.
+/// [`super::step_prompts`].
 pub fn build_prompt(step: EnrichStep, inputs: &StepInputs) -> (String, String) {
-    use crate::templates::prompts as p;
+    use super::step_prompts as p;
 
     match step {
         EnrichStep::Briefs => (

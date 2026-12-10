@@ -10,7 +10,7 @@ rank = 33
 size = "L"
 subsystem = ["roko-cli/prompt"]
 created = 2026-10-02
-updated = 2026-10-03
+updated = 2026-12-10
 last_verified = 2026-10-03
 last_verified_rev = "5bb643122"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK33"
@@ -24,6 +24,8 @@ command = "test ! -e crates/roko-execution/src/prompt/cache.rs && ! grep -rqw 'P
 
 [[verify]]
 command = "! grep -q 'discovered-patterns' crates/roko-compose/src/context_provider.rs && grep -rqw 'fn failure_patterns_bidder_reads_error_patterns_json' crates/roko-compose/src/ && grep -rqw 'fn legacy_discovered_patterns_file_is_set_aside' crates/roko-learn/src/ && cargo test -p roko-compose failure_patterns_bidder_reads_error_patterns_json && cargo test -p roko-learn legacy_discovered_patterns_file_is_set_aside"
+superseded = "2026-12-10: 55353028b deleted crates/roko-compose/src/context_provider.rs (find-a403de: the bidding context provider had no caller), and with it RecentFailurePatternsBidder and its failure_patterns_bidder_reads_error_patterns_json test; the legacy discovered-patterns half of this check lives in roko-learn and is unaffected"
+superseded_by = "55353028b"
 
 [[verify]]
 command = "! grep -q 'fn load_pheromone_jsonl_context' crates/roko-cli/src/dispatch/prompt_builder.rs && ! grep -rq 'pheromones.jsonl' crates/roko-cli/src/ && cargo test -p roko-cli --lib dispatch::prompt_builder::"

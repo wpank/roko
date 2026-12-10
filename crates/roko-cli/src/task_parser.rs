@@ -256,15 +256,36 @@ impl TaskDef {
     /// prompt section, or an empty string when it sets none of them.
     #[must_use]
     pub fn specification_section(&self) -> String {
+        use std::fmt::Write as _;
+
+        fn push_list(out: &mut String, heading: &str, items: Option<&[String]>) {
+            let items = items.unwrap_or_default();
+            if items.is_empty() {
+                return;
+            }
+            let _ = writeln!(out, "### {heading}");
+            for item in items {
+                let _ = writeln!(out, "- {item}");
+            }
+            out.push('\n');
+        }
+
         let hints = &self.hints;
-        let body = roko_compose::templates::format_enhancements(
-            &roko_compose::templates::TaskEnhancements {
-                types_to_define: hints.types_to_define.clone().unwrap_or_default(),
-                formulas: hints.formulas.clone().unwrap_or_default(),
-                imports: hints.imports.clone().unwrap_or_default(),
-                example_pattern: hints.example_pattern.clone(),
-                test_invariants: hints.test_invariants.clone().unwrap_or_default(),
-            },
+        let mut body = String::new();
+        push_list(
+            &mut body,
+            "Types to Define",
+            hints.types_to_define.as_deref(),
+        );
+        push_list(&mut body, "Formulas", hints.formulas.as_deref());
+        push_list(&mut body, "Imports", hints.imports.as_deref());
+        if let Some(pattern) = &hints.example_pattern {
+            let _ = write!(body, "### Example Pattern\n{pattern}\n\n");
+        }
+        push_list(
+            &mut body,
+            "Test Invariants",
+            hints.test_invariants.as_deref(),
         );
         if body.is_empty() {
             return String::new();

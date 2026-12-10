@@ -1324,9 +1324,7 @@ impl LearningRuntime {
             update.provider_model_outcome_recorded = ApplyStatus::Applied;
         }
 
-        let derived_feedback = self
-            .append_derived_episode_feedback(&input.episode)
-            .await?;
+        let derived_feedback = self.append_derived_episode_feedback(&input.episode).await?;
         if derived_feedback.efficiency_summaries > 0 {
             update.efficiency_summary_recorded = ApplyStatus::Applied;
         }

@@ -1,7 +1,7 @@
 # The 12 Kernel Traits
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/synapse-traits-12.md`
-> Canonical source: v1 `docs/v1/00-architecture/06-synapse-traits.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/06-synapse-traits.md`
 > Implementation: `crates/roko-core/src/traits.rs`
 > Status: **Shipping** -- all 12 traits are defined and implemented. The trait names in code
 > are Store, ColdStore, Score, Verify, Route, Compose, React, Bus, Observe, Connect, Trigger,

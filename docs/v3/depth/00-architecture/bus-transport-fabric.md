@@ -1,7 +1,7 @@
 # The Bus Transport Fabric
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/bus-transport-fabric.md`
-> Canonical source: v1 `docs/v1/00-architecture/07b-bus-transport-fabric.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/07b-bus-transport-fabric.md`
 > Implementation: `crates/roko-core/src/traits.rs` (Bus trait), `crates/roko-runtime/` (PulseBus)
 > Status: **Shipping** -- Bus trait with `publish` and `subscribe`, PulseBus implementation,
 > Topic and TopicFilter types. EventBus<E> remains the internal transport primitive.

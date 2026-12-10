@@ -797,7 +797,7 @@ type participates in this lifecycle.
 | Document | Relationship |
 |---|---|
 | `docs/v2/02-CELL.md` | v2 predecessor; includes design-level protocol sketches and Verdict/Criterion/Evidence types |
-| `docs/v1/00-architecture/06-synapse-traits.md` | v1 "six synapse traits" framing; superseded by the nine-protocol model |
+| `docs/archive/v1/00-architecture/06-synapse-traits.md` | v1 "six synapse traits" framing; superseded by the nine-protocol model |
 
 ---
 

@@ -1,5 +1,7 @@
 # GitHub Integration
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md), which has no page on this topic yet. How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > **Implementation status:** PARTIAL — authenticated GitHub MCP access, typed webhook
 > ingestion and trigger graduation, and repository diagnostics (`roko github status`) are
 > live. Of the runner workflow, plan runs only file task-failure issues: they create no

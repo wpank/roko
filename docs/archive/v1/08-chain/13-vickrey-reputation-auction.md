@@ -1,6 +1,6 @@
 # Vickrey Reputation-Adjusted Auction
 
-> **DEPRECATED (v1):** This document is part of the v1 specification and may be outdated. See [../../v2/](../../v2/) for the current reference.
+> **ARCHIVED (v1):** This page is part of the v1 specification, archived on 2026-12-10 and no longer maintained. The current documentation is [docs/v3](../../../v3/00-INDEX.md); [docs/archive/README.md](../../README.md) says what this tree was.
 
 
 > In the Vickrey auction variant, bids are adjusted by agent reputation: `s_i = p_i × (1 + (1 - R_i))`. Higher-reputation agents can win with lower bids. Winner pays the second-highest adjusted score divided by their own adjustment factor. This makes truthful bidding incentive-compatible while rewarding reputation.

@@ -1,7 +1,7 @@
 # Attention as Universal Cognitive Currency
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/attention-as-currency.md`
-> Canonical source: v1 `docs/v1/00-architecture/25-attention-as-currency.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/25-attention-as-currency.md`
 > Status: **Target-state concept** -- No demurrage, balance, or attention-currency code exists.
 > This document describes a deferred research direction. Cascade routing and composer budgets
 > are wired independently; the unified attention economy remains unimplemented.

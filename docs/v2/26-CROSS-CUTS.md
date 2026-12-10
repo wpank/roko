@@ -1,5 +1,7 @@
 # 26 — Cross-Cut Functors
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [33-CROSS-CUTS.md](../v3/33-CROSS-CUTS.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Cognitive cross-cuts (Memory, Daimon, Dreams) are endofunctors F: Signal -> Signal that transform the cognitive loop from the side. They do not occupy positions in the 7-step sequence — they modify it. Safety is a fourth endofunctor that operates at the capability level, outside VCG arbitration. The production abstraction is a generic signal-bundle enrichment adapter and does not depend on a concrete Cell type.
 
 > **Implementation status:** E44 COMPLETE (8/8 tasks, 2026-08-15). `roko-compose` now provides `CrossCutFunctor`, `EnrichedCell`, Memory/Daimon/Dreams/Safety functors, all six natural transformations, priority/VCG arbitration, and the dream-output consumer. `roko-cli` launches the non-blocking gate-failure cascade from failed gate completions. Default and HDC `roko-compose` checks and the `roko-cli` check pass; focused cross-cut tests cover composition order, live-store mutation, affect gating, dream publication, commuting transformations, arbitration, and safety pre-filtering.

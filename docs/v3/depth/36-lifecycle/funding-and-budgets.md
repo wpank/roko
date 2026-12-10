@@ -1,7 +1,7 @@
 # Funding and Budgets
 
 > **v3 depth file** -- `/docs/v3/depth/36-lifecycle/funding-and-budgets.md`
-> Canonical source: v1 `docs/v1/17-lifecycle/04-funding-and-budgets.md`
+> Canonical source: v1 `docs/archive/v1/17-lifecycle/04-funding-and-budgets.md`
 > Status: **Current** (BudgetConfig in `roko-agent/src/lifecycle.rs`;
 > persisted/enforced USD budgets via ACP; cost tracking in
 > `.roko/learn/efficiency.jsonl`; paid-failure-aware cost enforcement in

@@ -2,7 +2,7 @@
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
 > Source: `crates/roko-compose/src/prompt.rs`
-> v1 source: `docs/v1/03-composition/01-prompt-composer.md`
+> v1 source: `docs/archive/v1/03-composition/01-prompt-composer.md`
 
 ---
 

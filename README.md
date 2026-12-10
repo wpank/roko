@@ -481,6 +481,10 @@ LM Studio, Ollama, OpenRouter, Perplexity, and a multi-provider setup).
 
 ## Architecture
 
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) follows a run through the code one step at a time, naming the file
+each step lives in. The design documentation, chapter by chapter, is [`docs/v3`](docs/v3/00-INDEX.md), the canonical
+docs tree; [`docs/README.md`](docs/README.md) says what the other trees are.
+
 ### Signals and kernel traits
 
 The primary noun is the **Signal**: a content-addressed (BLAKE3), timestamped, scored record of
@@ -752,7 +756,7 @@ collection.
 | `roko deploy railway` | Deploy to Railway |
 
 `roko help <command>` documents every command. The full reference, with flags and examples, is
-[docs/v2/CLI-REFERENCE.md](docs/v2/CLI-REFERENCE.md).
+[docs/v3/28-CLI.md](docs/v3/28-CLI.md).
 
 ## Building and testing
 
@@ -789,8 +793,8 @@ The component table in [`CLAUDE.md`](CLAUDE.md) says where each subsystem lives.
 
 Contributions are welcome. [`CONTRIBUTING.md`](CONTRIBUTING.md) covers building and checking roko, the
 repository layout, how work is tracked and committed, the test rules, where to add a provider, a gate, a command
-or a route, and what CI checks. [`docs/README.md`](docs/README.md) maps the rest of the documentation, and
-[`CLAUDE.md`](CLAUDE.md) has the component map.
+or a route, and what CI checks. [`docs/README.md`](docs/README.md) maps the rest of the documentation, with
+[`docs/v3`](docs/v3/00-INDEX.md) as the canonical design tree, and [`CLAUDE.md`](CLAUDE.md) has the component map.
 
 ## License
 

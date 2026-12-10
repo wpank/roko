@@ -1,5 +1,7 @@
 # 16 -- Security Model
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [12-SAFETY.md](../v3/12-SAFETY.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Three-layer capability intersection, taint lattice IFC, 5-head lexicographic corrigibility, immune system as a 5-layer Pipeline Graph, and sandboxing at every tier. The system fails closed. Verify gates sit outside the modifiable surface. The agent cannot modify its own verification pipeline.
 
 > **Implementation status:** COMPLETE against the strict E34 manifest (8/8). Trust-origin

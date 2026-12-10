@@ -2,7 +2,7 @@
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
 > Source: `crates/roko-compose/src/context_assembler.rs` -- PadState and scoring hooks
-> v1 source: `docs/v1/03-composition/12-affect-modulated-retrieval.md`
+> v1 source: `docs/archive/v1/03-composition/12-affect-modulated-retrieval.md`
 
 ---
 

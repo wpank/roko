@@ -1045,21 +1045,21 @@ a specific subsystem in detail.
 
 | # | File | Title | Summary |
 |---|---|---|---|
-| 00 | [v1/18-tools/00-tool-architecture.md](../v1/18-tools/00-tool-architecture.md) | Tool Architecture | ToolDef pattern, ToolContext, ToolResult, three trust tiers, Capability<T>, speculation engine, event bus, DecisionCycleRecord |
-| 01 | [v1/18-tools/01-builtin-tools.md](../v1/18-tools/01-builtin-tools.md) | Built-in Tools | 16 built-in tools, StaticToolRegistry, role-based filtering, module structure |
-| 02 | [v1/18-tools/02-tool-categories.md](../v1/18-tools/02-tool-categories.md) | Tool Categories Taxonomy | 17 chain domain categories, prefix conventions, risk tier scale, profile-to-category mapping |
-| 03 | [v1/18-tools/03-chain-domain-tools.md](../v1/18-tools/03-chain-domain-tools.md) | Chain Domain Plugin | 423+ DeFi tools, two-layer model, typed context, Alloy, Revm, mirage-rs |
-| 04 | [v1/18-tools/04-safety-hooks.md](../v1/18-tools/04-safety-hooks.md) | Safety Hooks & Capability Tokens | Capability<T> flow, SafetyHook trait, 7-hook chain, WASM sandbox, TaintedString, audit trail |
-| 05 | [v1/18-tools/05-tool-profiles.md](../v1/18-tools/05-tool-profiles.md) | Tool Profiles & Configuration | Domain profile bundles, 13 chain profiles, config hierarchy, env vars, error taxonomy |
-| 06 | [v1/18-tools/06-wallet-management.md](../v1/18-tools/06-wallet-management.md) | Wallet Management | Three custody modes, WalletHandle, session keys (ERC-7715), wallet tools |
-| 07 | [v1/18-tools/07-tool-testing.md](../v1/18-tools/07-tool-testing.md) | Tool Testing Strategy | Four-layer testing: SessionShim, unit, property-based, evaluation, red-team |
-| 08 | [v1/18-tools/08-service-integrations.md](../v1/18-tools/08-service-integrations.md) | Service Integrations | Three-layer architecture, chain services, operations adapters |
-| 09 | [v1/18-tools/09-mcp-architecture.md](../v1/18-tools/09-mcp-architecture.md) | MCP Architecture | JSON-RPC 2.0, stdio transport, tool converter, dynamic registry, capabilities |
-| 10 | [v1/18-tools/10-mcp-github.md](../v1/18-tools/10-mcp-github.md) | roko-mcp-github | 17 GitHub tools with full JSON Schema |
-| 11 | [v1/18-tools/11-mcp-slack.md](../v1/18-tools/11-mcp-slack.md) | Slack MCP server (built, never wired, deleted 2026-09-21 in `244f564e1`) | 8 Slack tools, Socket Mode, Block Kit |
-| 12 | [v1/18-tools/12-mcp-scripts.md](../v1/18-tools/12-mcp-scripts.md) | Scripts MCP server (built, never wired, deleted 2026-09-21 in `244f564e1`) | Config-driven tool wrappers, scripts.toml format |
-| 13 | [v1/18-tools/13-mcp-stdio.md](../v1/18-tools/13-mcp-stdio.md) | roko-mcp-stdio | McpToolHandler trait, McpServerBuilder, protocol handler |
-| 14 | [v1/18-tools/14-plugin-sdk.md](../v1/18-tools/14-plugin-sdk.md) | Plugin SDK | Five-tier SPI, manifest shape, examples |
-| 15 | [v1/18-tools/15-event-sources.md](../v1/18-tools/15-event-sources.md) | Event Sources | Cron, FileWatch, webhooks, dispatch loop |
-| 15-16 | [v1/18-tools/15-16-agent-templates.md](../v1/18-tools/15-16-agent-templates.md) | Agent Templates | 18 templates with full system prompts and triggers |
-| 16 | [v1/18-tools/16-plugin-loading.md](../v1/18-tools/16-plugin-loading.md) | Plugin Loading | Discovery-first loader, profile composition, sandbox selection |
+| 00 | [archive/v1/18-tools/00-tool-architecture.md](../archive/v1/18-tools/00-tool-architecture.md) | Tool Architecture | ToolDef pattern, ToolContext, ToolResult, three trust tiers, Capability<T>, speculation engine, event bus, DecisionCycleRecord |
+| 01 | [archive/v1/18-tools/01-builtin-tools.md](../archive/v1/18-tools/01-builtin-tools.md) | Built-in Tools | 16 built-in tools, StaticToolRegistry, role-based filtering, module structure |
+| 02 | [archive/v1/18-tools/02-tool-categories.md](../archive/v1/18-tools/02-tool-categories.md) | Tool Categories Taxonomy | 17 chain domain categories, prefix conventions, risk tier scale, profile-to-category mapping |
+| 03 | [archive/v1/18-tools/03-chain-domain-tools.md](../archive/v1/18-tools/03-chain-domain-tools.md) | Chain Domain Plugin | 423+ DeFi tools, two-layer model, typed context, Alloy, Revm, mirage-rs |
+| 04 | [archive/v1/18-tools/04-safety-hooks.md](../archive/v1/18-tools/04-safety-hooks.md) | Safety Hooks & Capability Tokens | Capability<T> flow, SafetyHook trait, 7-hook chain, WASM sandbox, TaintedString, audit trail |
+| 05 | [archive/v1/18-tools/05-tool-profiles.md](../archive/v1/18-tools/05-tool-profiles.md) | Tool Profiles & Configuration | Domain profile bundles, 13 chain profiles, config hierarchy, env vars, error taxonomy |
+| 06 | [archive/v1/18-tools/06-wallet-management.md](../archive/v1/18-tools/06-wallet-management.md) | Wallet Management | Three custody modes, WalletHandle, session keys (ERC-7715), wallet tools |
+| 07 | [archive/v1/18-tools/07-tool-testing.md](../archive/v1/18-tools/07-tool-testing.md) | Tool Testing Strategy | Four-layer testing: SessionShim, unit, property-based, evaluation, red-team |
+| 08 | [archive/v1/18-tools/08-service-integrations.md](../archive/v1/18-tools/08-service-integrations.md) | Service Integrations | Three-layer architecture, chain services, operations adapters |
+| 09 | [archive/v1/18-tools/09-mcp-architecture.md](../archive/v1/18-tools/09-mcp-architecture.md) | MCP Architecture | JSON-RPC 2.0, stdio transport, tool converter, dynamic registry, capabilities |
+| 10 | [archive/v1/18-tools/10-mcp-github.md](../archive/v1/18-tools/10-mcp-github.md) | roko-mcp-github | 17 GitHub tools with full JSON Schema |
+| 11 | [archive/v1/18-tools/11-mcp-slack.md](../archive/v1/18-tools/11-mcp-slack.md) | Slack MCP server (built, never wired, deleted 2026-09-21 in `244f564e1`) | 8 Slack tools, Socket Mode, Block Kit |
+| 12 | [archive/v1/18-tools/12-mcp-scripts.md](../archive/v1/18-tools/12-mcp-scripts.md) | Scripts MCP server (built, never wired, deleted 2026-09-21 in `244f564e1`) | Config-driven tool wrappers, scripts.toml format |
+| 13 | [archive/v1/18-tools/13-mcp-stdio.md](../archive/v1/18-tools/13-mcp-stdio.md) | roko-mcp-stdio | McpToolHandler trait, McpServerBuilder, protocol handler |
+| 14 | [archive/v1/18-tools/14-plugin-sdk.md](../archive/v1/18-tools/14-plugin-sdk.md) | Plugin SDK | Five-tier SPI, manifest shape, examples |
+| 15 | [archive/v1/18-tools/15-event-sources.md](../archive/v1/18-tools/15-event-sources.md) | Event Sources | Cron, FileWatch, webhooks, dispatch loop |
+| 15-16 | [archive/v1/18-tools/15-16-agent-templates.md](../archive/v1/18-tools/15-16-agent-templates.md) | Agent Templates | 18 templates with full system prompts and triggers |
+| 16 | [archive/v1/18-tools/16-plugin-loading.md](../archive/v1/18-tools/16-plugin-loading.md) | Plugin Loading | Discovery-first loader, profile composition, sandbox selection |

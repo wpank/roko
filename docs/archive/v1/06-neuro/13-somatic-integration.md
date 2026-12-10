@@ -1,6 +1,6 @@
 # Somatic Landscape Integration
 
-> **DEPRECATED (v1):** This document is part of the v1 specification and may be outdated. See [../../v2/](../../v2/) for the current reference.
+> **ARCHIVED (v1):** This page is part of the v1 specification, archived on 2026-12-10 and no longer maintained. The current documentation is [docs/v3](../../../v3/00-INDEX.md); [docs/archive/README.md](../../README.md) says what this tree was.
 
 
 > The Somatic Landscape integrates Damasio's somatic marker hypothesis into Neuro's retrieval pipeline — a k-d tree over an 8-dimensional strategy space that provides fast emotional heuristics for knowledge selection, with mandatory 15% contrarian retrieval to prevent confirmation bias.

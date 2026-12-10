@@ -25,7 +25,7 @@ roko() {
 ## Commands
 
 The main ones follow. `roko help <command>` documents each command, and
-[docs/v2/CLI-REFERENCE.md](../../docs/v2/CLI-REFERENCE.md) has every flag.
+[docs/v3/28-CLI.md](../../docs/v3/28-CLI.md) has every flag.
 
 ### Work
 

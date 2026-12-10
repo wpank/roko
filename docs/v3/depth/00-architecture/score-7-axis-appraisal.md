@@ -1,7 +1,7 @@
 # Score: 7-Axis Appraisal
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/score-7-axis-appraisal.md`
-> Canonical source: v1 `docs/v1/00-architecture/03-score-7-axis-appraisal.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/03-score-7-axis-appraisal.md`
 > Implementation: `crates/roko-core/src/score.rs`
 > Status: **Shipping** -- 7-axis Score struct with 6-factor effective formula, all arithmetic, constants, and extended axes are implemented and tested
 

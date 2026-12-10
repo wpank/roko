@@ -1,7 +1,7 @@
 # Vision and Core Thesis
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/vision-and-thesis.md`
-> Canonical source: v1 `docs/v1/00-architecture/00-vision-and-thesis.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/00-vision-and-thesis.md`
 > Status: **Current** (48/48 epics accepted as programme manifests, Graph sole engine;
 > the executable-task count was withdrawn on 2026-09-29 as stale)
 

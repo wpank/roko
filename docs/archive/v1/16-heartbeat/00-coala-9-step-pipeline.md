@@ -1,6 +1,6 @@
 # CoALA Decision Cycle and the Older 9-Step Pipeline
 
-> **DEPRECATED (v1):** This document is part of the v1 specification and may be outdated. See [../../v2/](../../v2/) for the current reference.
+> **ARCHIVED (v1):** This page is part of the v1 specification, archived on 2026-12-10 and no longer maintained. The current documentation is [docs/v3](../../../v3/00-INDEX.md); [docs/archive/README.md](../../README.md) says what this tree was.
 
 
 > Historical note: this chapter began as a CoALA-derived 9-step description of the heartbeat. Roko's canonical universal loop is now the seven-step SENSE / ASSESS / COMPOSE / ACT / VERIFY / PERSIST + BROADCAST / REACT loop. See `tmp/refinements/05-loop-retold.md` and `docs/00-architecture/01-naming-and-glossary.md`.

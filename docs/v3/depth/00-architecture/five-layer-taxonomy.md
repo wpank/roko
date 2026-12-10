@@ -1,7 +1,7 @@
 # The Five-Layer Taxonomy
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/five-layer-taxonomy.md`
-> Canonical source: v1 `docs/v1/00-architecture/12-five-layer-taxonomy.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/12-five-layer-taxonomy.md`
 > Status: **Shipping** -- the workspace's crates organized into five layers plus cognitive
 > cross-cuts. Strict downward dependencies enforced. Graph is the sole execution engine.
 

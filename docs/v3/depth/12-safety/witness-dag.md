@@ -1,7 +1,7 @@
 # Witness DAG: Cryptographic Cognitive Traces
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/witness-dag.md`
-> Canonical source: v1 `docs/v1/11-safety/12-witness-dag.md` (1,547 lines)
+> Canonical source: v1 `docs/archive/v1/11-safety/12-witness-dag.md` (1,547 lines)
 > Status: **Specified**. The data structures and algorithms are defined. SQLite
 > persistence, ZK proof generation, and on-chain anchoring remain product work.
 > The linear audit chain and content-addressed Signals provide the foundational

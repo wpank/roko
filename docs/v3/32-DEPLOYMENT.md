@@ -1421,21 +1421,21 @@ docker compose -f docker/docker-compose.yml up --wait
 
 | # | File | Title |
 |---|---|---|
-| 00 | `docs/v1/19-deployment/00-packaging-and-distribution.md` | Packaging and Distribution |
-| 01 | `docs/v1/19-deployment/01-native-x86-arm.md` | Native Deployment (x86_64 and aarch64) |
-| 02 | `docs/v1/19-deployment/02-wasm-browser-edge.md` | WASM Deployment (Browser and Edge) |
-| 03 | `docs/v1/19-deployment/03-docker.md` | Docker Deployment |
-| 04 | `docs/v1/19-deployment/04-daemon-launchd-macos.md` | Daemon Mode: launchd (macOS) |
-| 05 | `docs/v1/19-deployment/05-daemon-systemd-linux.md` | Daemon Mode: systemd (Linux) |
-| 06 | `docs/v1/19-deployment/06-cloud-fly-io.md` | Cloud Deployment: Fly.io |
-| 07 | `docs/v1/19-deployment/07-edge-embedded.md` | Edge and Embedded Deployment |
-| 08 | `docs/v1/19-deployment/08-subscription-configuration.md` | Subscription Configuration |
-| 09 | `docs/v1/19-deployment/09-multi-repo-coordination.md` | Multi-Repo Coordination |
-| 10 | `docs/v1/19-deployment/10-secret-management.md` | Secret Management |
-| 11 | `docs/v1/19-deployment/11-remote-orchestrator.md` | Remote Orchestrator |
-| 12 | `docs/v1/19-deployment/12-production-hardening.md` | Production Hardening |
-| 13 | `docs/v1/19-deployment/13-current-status-and-port-allocation.md` | Current Status and Port Allocation |
-| 14 | `docs/v1/19-deployment/14-observability-and-telemetry.md` | Observability and Telemetry |
+| 00 | `docs/archive/v1/19-deployment/00-packaging-and-distribution.md` | Packaging and Distribution |
+| 01 | `docs/archive/v1/19-deployment/01-native-x86-arm.md` | Native Deployment (x86_64 and aarch64) |
+| 02 | `docs/archive/v1/19-deployment/02-wasm-browser-edge.md` | WASM Deployment (Browser and Edge) |
+| 03 | `docs/archive/v1/19-deployment/03-docker.md` | Docker Deployment |
+| 04 | `docs/archive/v1/19-deployment/04-daemon-launchd-macos.md` | Daemon Mode: launchd (macOS) |
+| 05 | `docs/archive/v1/19-deployment/05-daemon-systemd-linux.md` | Daemon Mode: systemd (Linux) |
+| 06 | `docs/archive/v1/19-deployment/06-cloud-fly-io.md` | Cloud Deployment: Fly.io |
+| 07 | `docs/archive/v1/19-deployment/07-edge-embedded.md` | Edge and Embedded Deployment |
+| 08 | `docs/archive/v1/19-deployment/08-subscription-configuration.md` | Subscription Configuration |
+| 09 | `docs/archive/v1/19-deployment/09-multi-repo-coordination.md` | Multi-Repo Coordination |
+| 10 | `docs/archive/v1/19-deployment/10-secret-management.md` | Secret Management |
+| 11 | `docs/archive/v1/19-deployment/11-remote-orchestrator.md` | Remote Orchestrator |
+| 12 | `docs/archive/v1/19-deployment/12-production-hardening.md` | Production Hardening |
+| 13 | `docs/archive/v1/19-deployment/13-current-status-and-port-allocation.md` | Current Status and Port Allocation |
+| 14 | `docs/archive/v1/19-deployment/14-observability-and-telemetry.md` | Observability and Telemetry |
 
 ### Source crates
 

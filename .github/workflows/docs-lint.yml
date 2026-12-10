@@ -6,9 +6,8 @@ on:
     paths:
       - "README.md"
       - "CLAUDE.md"
-      - "docs/v1/**/*.md"
+      - "docs/archive/v1/**/*.md"
       - "docs/v2/**"
-      - "docs/v2-depth/**/*.md"
       - "docs/v3/**"
       - "docker/README.md"
       - "tools/docs_integrity/**"
@@ -18,9 +17,8 @@ on:
     paths:
       - "README.md"
       - "CLAUDE.md"
-      - "docs/v1/**/*.md"
+      - "docs/archive/v1/**/*.md"
       - "docs/v2/**"
-      - "docs/v2-depth/**/*.md"
       - "docs/v3/**"
       - "docker/README.md"
       - "tools/docs_integrity/**"

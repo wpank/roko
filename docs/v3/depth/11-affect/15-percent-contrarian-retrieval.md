@@ -1,6 +1,6 @@
 # 15% Contrarian Retrieval
 
-> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/v1/09-daimon/07-15-percent-contrarian-retrieval.md`
+> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/archive/v1/09-daimon/07-15-percent-contrarian-retrieval.md`
 
 ---
 

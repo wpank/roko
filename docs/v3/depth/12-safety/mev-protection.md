@@ -1,7 +1,7 @@
 # MEV Protection
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/mev-protection.md`
-> Canonical source: v1 `docs/v1/11-safety/10-mev-protection.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/10-mev-protection.md`
 > Status: **Design only**. Chain domain is deprecated for production. The general
 > pattern of pre-flight simulation, private submission, and slippage bounds applies
 > to any domain where adversarial ordering can extract value from the agent's actions.

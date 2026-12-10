@@ -400,8 +400,7 @@ A new kind of gate is Rust code in `crates/roko-gate/src/`:
 3. Test the logic with unit tests in the module. Test the command itself with an integration test in
    `crates/roko-cli/tests/` that starts the binary through `Isolated` (see
    [Writing tests](#writing-tests)).
-4. Document it in CLAUDE.md's CLI tables, `docs/v3/28-CLI.md`, `docs/v2/CLI-REFERENCE.md` and
-   `crates/roko-cli/README.md`.
+4. Document it in CLAUDE.md's CLI tables, `docs/v3/28-CLI.md` and `crates/roko-cli/README.md`.
 
 ### A serve route
 
@@ -475,7 +474,7 @@ The workflows live in [`.github/workflows/`](.github/workflows/). CI runs on Lin
 | MSRV (`msrv.yml`) | Minimum Supported Rust Version | same | 30 min | `cargo +1.91 check --workspace` |
 | cargo-deny (`deny.yml`) | Supply-chain audit | same | 15 min | `cargo deny check` against `deny.toml`: advisories (each ignored one has a written reason), licences, bans and sources. It can fail when RustSec publishes a new advisory, whatever your change. |
 | coverage (`coverage.yml`) | coverage | pushes to `main`, manual runs | 60 min | For information only: `cargo llvm-cov` on the pinned toolchain, uploaded as the `coverage-html` and `coverage-summary` artifacts |
-| Docs Lint (`docs-lint.yml`) | Reject stale operator documentation | changes to `README.md`, `CLAUDE.md`, `docs/v1`, `docs/v2`, `docs/v2-depth`, `docs/v3`, `docker/README.md` or `tools/docs_integrity/` | 10 min | Local links and anchors in `README.md`, `CLAUDE.md`, `docker/README.md` and `docs/v2`; a list of stale phrases; the citation errata in `docs/v3` and `docs/v1` |
+| Docs Lint (`docs-lint.yml`) | Reject stale operator documentation | changes to `README.md`, `CLAUDE.md`, `docs/v2`, `docs/v3`, `docs/archive/v1`, `docker/README.md` or `tools/docs_integrity/` | 10 min | Local links and anchors in `README.md`, `CLAUDE.md`, `docker/README.md` and `docs/v2`; a list of stale phrases; the citation errata in `docs/v3` and `docs/archive/v1` |
 | Plan Validate (`plan-validate.yml`) | Validate plan files | changes to any `tasks.toml`, `plans/INDEX.md` or the plan-validation sources | 30 min | `roko plan validate` on every tracked plan outside `fixtures/` and `plans/archive/`, then `roko plan index --check` |
 | ViabilityBench verifier CI (`viabilitybench-ci.yml`) | three jobs | changes under `benchmarks/viabilitybench/` | 20 min each | The benchmark's verifiers judge known solutions correctly, offline |
 | Release (`release.yml`) | Test + Clippy, then the builds | `v*` tags, manual | 120 min for the check | Builds and publishes release binaries. No release has been published: publishing waits for the maintainer (gap-8636f8). |

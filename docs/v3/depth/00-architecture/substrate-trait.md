@@ -1,7 +1,7 @@
 # The Substrate (Store) Trait
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/substrate-trait.md`
-> Canonical source: v1 `docs/v1/00-architecture/07-substrate-trait.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/07-substrate-trait.md`
 > Implementation: `crates/roko-core/src/traits.rs` (Store + Substrate traits),
 > `crates/roko-fs/src/file_substrate.rs` (FileSubstrate)
 > Status: **Shipping** -- Store trait with `put`, `get`, `query`, `query_similar`, `prune`,

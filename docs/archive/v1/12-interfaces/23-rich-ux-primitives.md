@@ -1,6 +1,6 @@
 # Rich UX Primitives
 
-> **DEPRECATED (v1):** This document is part of the v1 specification and may be outdated. See [../../v2/](../../v2/) for the current reference.
+> **ARCHIVED (v1):** This page is part of the v1 specification, archived on 2026-12-10 and no longer maintained. The current documentation is [docs/v3](../../../v3/00-INDEX.md); [docs/archive/README.md](../../README.md) says what this tree was.
 
 
 > **Abstract:** This chapter keeps the useful design instinct behind REF30 while narrowing its claims. A few primitives are clearly worth preserving as target direction, but most of this chapter depends on projection and telemetry contracts that do not exist yet as stable product surfaces.

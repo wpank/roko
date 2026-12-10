@@ -2,7 +2,7 @@
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
 > Source: `crates/roko-compose/src/prompt.rs` -- Placement enum
-> v1 source: `docs/v1/03-composition/06-lost-in-the-middle-u-shape.md`
+> v1 source: `docs/archive/v1/03-composition/06-lost-in-the-middle-u-shape.md`
 > Primary citation: Liu et al. (2023), "Lost in the Middle: How Language Models
 > Use Long Contexts," TACL 2024, arXiv:2307.03172
 

@@ -1,6 +1,6 @@
 # Design Principles and Frontier Innovation Summary
 
-> **DEPRECATED (v1):** This document is part of the v1 specification and may be outdated. See [../../v2/](../../v2/) for the current reference.
+> **ARCHIVED (v1):** This page is part of the v1 specification, archived on 2026-12-10 and no longer maintained. The current documentation is [docs/v3](../../../v3/00-INDEX.md); [docs/archive/README.md](../../README.md) says what this tree was.
 
 
 > **Abstract:** Roko is guided by seven design principles (P1-P7) that constrain architectural

@@ -1,6 +1,6 @@
 # Integration Points
 
-> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/v1/09-daimon/10-integration-points.md`
+> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/archive/v1/09-daimon/10-integration-points.md`
 
 ---
 

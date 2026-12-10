@@ -1,6 +1,6 @@
 # Current Status and 6 Solidity Contracts
 
-> **DEPRECATED (v1):** This document is part of the v1 specification and may be outdated. See [../../v2/](../../v2/) for the current reference.
+> **ARCHIVED (v1):** This page is part of the v1 specification, archived on 2026-12-10 and no longer maintained. The current documentation is [docs/v3](../../../v3/00-INDEX.md); [docs/archive/README.md](../../README.md) says what this tree was.
 
 
 > Summary of what is built, what is scaffolded, and what remains for Tier 6. Six planned Solidity contracts: Agent Registry (Identity), Reputation Registry, Marketplace (ERC-8183), Escrow, NUNCHI Token, and Validation Registry. All are Tier 6 deferred — blocked by Tier 5 completion.

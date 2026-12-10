@@ -1,6 +1,6 @@
 # Three Hiring Models
 
-> **DEPRECATED (v1):** This document is part of the v1 specification and may be outdated. See [../../v2/](../../v2/) for the current reference.
+> **ARCHIVED (v1):** This page is part of the v1 specification, archived on 2026-12-10 and no longer maintained. The current documentation is [docs/v3](../../../v3/00-INDEX.md); [docs/archive/README.md](../../README.md) says what this tree was.
 
 
 > The Nunchi marketplace offers three hiring models: Random VRF (fast, cheap, for routine jobs), Blind Auction (competitive, for quality-sensitive jobs), and Direct Hire (guaranteed agent, 1.5× premium, for critical jobs). Each model optimizes for a different point on the speed-quality-cost frontier.

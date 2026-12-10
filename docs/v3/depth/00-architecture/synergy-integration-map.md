@@ -1,7 +1,7 @@
 # Synergy & Integration Map
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/synergy-integration-map.md`
-> Canonical source: v1 `docs/v1/00-architecture/34-synergy-integration-map.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/34-synergy-integration-map.md`
 > Status: **Reference** -- This is a mixed reality map, not a shipping-only inventory.
 > Signal and Substrate are live primitives. `EventBus<E>` is the live transport surface.
 > HDC fingerprinting, c-factor, and heuristics exist partially. Pulse (as distinct from

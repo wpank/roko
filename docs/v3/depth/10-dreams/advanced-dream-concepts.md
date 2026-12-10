@@ -1,7 +1,7 @@
 # Advanced Dream Concepts: Dream Sharing, Nightmare Detection, and Temporal Validity
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/advanced-dream-concepts.md`
-> Canonical source: v1 `docs/v1/10-dreams/17-advanced-dream-concepts.md`
+> Canonical source: v1 `docs/archive/v1/10-dreams/17-advanced-dream-concepts.md`
 > Implementation: `crates/roko-dreams/src/cycle.rs` (nightmare checks),
 > `crates/roko-dreams/src/phase2/` (stubs for sharing, journals, advanced constructs)
 > Status: **Partial** -- nightmare detection pipeline is specified and basic harm

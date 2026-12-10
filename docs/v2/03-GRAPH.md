@@ -1,5 +1,7 @@
 # 03 — Graph
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [03-GRAPH.md](../v3/03-GRAPH.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > The universal composition primitive. Cells wired by typed edges into a directed acyclic (or cyclic) graph. TOML-defined, serializable, runtime-interpreted. **Hot Graphs** stay resident and re-fire per tick. The **Workflow/Activity split** separates deterministic orchestration from non-deterministic execution for replay.
 > **Implementation status:** CONVERGED — **Graph is the sole production engine** (default
 > `PlanEngine::Graph`); WorkflowEngine deleted (#276); Runner-v2 deleted on 2026-09-06

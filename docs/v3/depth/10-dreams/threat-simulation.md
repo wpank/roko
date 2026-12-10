@@ -1,7 +1,7 @@
 # Threat Simulation Theory and Adversarial Dreaming
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/threat-simulation.md`
-> Canonical source: v1 `docs/v1/10-dreams/09-threat-simulation.md`
+> Canonical source: v1 `docs/archive/v1/10-dreams/09-threat-simulation.md`
 > Implementation: `crates/roko-dreams/src/threat.rs`, `crates/roko-dreams/src/cycle.rs`
 > Status: **Wired** -- `threat_warning_entries_with_floor` generates warning-type
 > knowledge entries from dream consolidation; regime-aware scheduling and FMEA/FTA

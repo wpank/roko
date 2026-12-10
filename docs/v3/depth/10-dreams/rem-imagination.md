@@ -1,7 +1,7 @@
 # REM Imagination: Counterfactual Reasoning and Creative Recombination
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/rem-imagination.md`
-> Canonical source: v1 `docs/v1/10-dreams/03-rem-imagination.md`
+> Canonical source: v1 `docs/archive/v1/10-dreams/03-rem-imagination.md`
 > Implementation: `crates/roko-dreams/src/imagination.rs`, `crates/roko-dreams/src/cycle.rs`
 > Status: **Wired** -- `ImaginationMode`, counterfactual synthesis, affect-weighted
 > creativity mode selection are live

@@ -1,6 +1,6 @@
 # OCC and Scherer Appraisal Pipeline
 
-> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/v1/09-daimon/03-occ-scherer-appraisal.md`
+> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/archive/v1/09-daimon/03-occ-scherer-appraisal.md`
 
 ---
 

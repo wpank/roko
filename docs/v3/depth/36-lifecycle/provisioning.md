@@ -1,7 +1,7 @@
 # Provisioning
 
 > **v3 depth file** -- `/docs/v3/depth/36-lifecycle/provisioning.md`
-> Canonical source: v1 `docs/v1/17-lifecycle/02-provisioning.md`
+> Canonical source: v1 `docs/archive/v1/17-lifecycle/02-provisioning.md`
 > Status: **Current** (`resolve_manifest` pipeline in `roko-agent/src/lifecycle.rs`;
 > `ProcessSupervisor` in `roko-runtime` provides restart backoff)
 

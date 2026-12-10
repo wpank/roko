@@ -1,6 +1,6 @@
 # Mood-Congruent Memory
 
-> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/v1/09-daimon/09-mood-congruent-memory.md`
+> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/archive/v1/09-daimon/09-mood-congruent-memory.md`
 
 ---
 

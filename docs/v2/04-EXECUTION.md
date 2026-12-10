@@ -1,5 +1,7 @@
 # 04 — Execution Engine
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [04-EXECUTION.md](../v3/04-EXECUTION.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > A single runtime for ALL Graphs. Manages Flow lifecycle, Hot Graph ticking, deterministic replay via the Workflow/Activity split, failure strategies, resumability, budget enforcement, and concurrency. Every lifecycle event is a Pulse on Bus. The cognitive loop is a 7-Cell Hot Graph with T0 short-circuit handling ~80% of ticks at zero cost.
 > **Implementation status:** CONVERGED — **Graph is the sole production engine** (default
 > `PlanEngine::Graph`); WorkflowEngine deleted (#276); Runner-v2 deleted on 2026-09-06

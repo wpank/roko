@@ -1,7 +1,7 @@
 # Cross-Pollination Innovations
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/cross-pollination-innovations.md`
-> Canonical source: v1 `docs/v1/00-architecture/30-cross-pollination-innovations.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/30-cross-pollination-innovations.md`
 > Status: **Mixed** -- Most compositions depend on primitives that are partially or fully
 > target-state. The product advantage today comes from the working Rust orchestration stack,
 > gates, HDC-enabled learning/neuro, feedback loops, and interfaces already in code.

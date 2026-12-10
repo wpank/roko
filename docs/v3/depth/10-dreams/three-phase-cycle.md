@@ -1,7 +1,7 @@
 # The Three-Phase Dream Cycle
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/three-phase-cycle.md`
-> Canonical source: v1 `docs/v1/10-dreams/01-three-phase-cycle.md`
+> Canonical source: v1 `docs/archive/v1/10-dreams/01-three-phase-cycle.md`
 > Implementation: `crates/roko-dreams/src/cycle.rs`, `crates/roko-dreams/src/runner.rs`
 > Status: **Wired** -- DreamCycle, DreamRunner, heartbeat scheduler, and checkpoint restore are live
 

@@ -1,7 +1,7 @@
 # Comprehensive Test Strategy
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/comprehensive-test-strategy.md`
-> Canonical source: v1 `docs/v1/00-architecture/32-comprehensive-test-strategy.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/32-comprehensive-test-strategy.md`
 > Status: **Updated 2026-09-15**. The v1 audit covered 3,761 tests across 36 members.
 > This revision reflects the 2026-09-15 test reality, including the accepted epics, Graph
 > engine convergence, and TUI parity.

@@ -1293,10 +1293,10 @@ maintaining incentive compatibility.
 
 ---
 
-*Consolidated from: docs/v2/18-PAYMENTS.md, docs/v1/14-identity-economy/04-reputation-7-domain-ema.md,
-docs/v1/14-identity-economy/06-commerce-bazaar.md, docs/v1/14-identity-economy/07-mpp-machine-payment-protocol.md,
-docs/v1/14-identity-economy/09-agent-economy.md, docs/v1/14-identity-economy/11-vickrey-reputation-auction.md,
-docs/v1/14-identity-economy/12-three-hiring-models.md. Blockchain settlement (x402 ERC-3009, on-chain
+*Consolidated from: docs/v2/18-PAYMENTS.md, docs/archive/v1/14-identity-economy/04-reputation-7-domain-ema.md,
+docs/archive/v1/14-identity-economy/06-commerce-bazaar.md, docs/archive/v1/14-identity-economy/07-mpp-machine-payment-protocol.md,
+docs/archive/v1/14-identity-economy/09-agent-economy.md, docs/archive/v1/14-identity-economy/11-vickrey-reputation-auction.md,
+docs/archive/v1/14-identity-economy/12-three-hiring-models.md. Blockchain settlement (x402 ERC-3009, on-chain
 escrow, KORAI token) deprecated; reframed as server-backed USD cost accounting. All naming renames
 applied: golem to agent, clade to collective, Grimoire to Neuro, mori to Roko. Death/mortality
 framing removed per 02-reframe-rules.md.*

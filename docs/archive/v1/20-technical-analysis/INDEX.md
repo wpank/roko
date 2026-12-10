@@ -1,6 +1,6 @@
 # Topic 20: Technical Analysis — Universal Oracle Primitives
 
-> **DEPRECATED (v1):** This document is part of the v1 specification and may be outdated. See [../../v2/](../../v2/) for the current reference.
+> **ARCHIVED (v1):** This page is part of the v1 specification, archived on 2026-12-10 and no longer maintained. The current documentation is [docs/v3](../../../v3/00-INDEX.md); [docs/archive/README.md](../../README.md) says what this tree was.
 
 
 > TA is NOT chain-only. It is a general-purpose prediction framework with domain-specific instances.

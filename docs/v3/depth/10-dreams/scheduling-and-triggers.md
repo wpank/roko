@@ -1,7 +1,7 @@
 # Dream Scheduling and Triggers
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/scheduling-and-triggers.md`
-> Canonical source: v1 `docs/v1/10-dreams/13-scheduling-and-triggers.md`
+> Canonical source: v1 `docs/archive/v1/10-dreams/13-scheduling-and-triggers.md`
 > Implementation: `crates/roko-dreams/src/runner.rs`
 > Status: **Wired** -- adaptive idle, seven-field cron, episode-count triggers,
 > manual `roko knowledge dream run`, quality-adaptive delay multipliers, and

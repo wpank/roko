@@ -1,6 +1,6 @@
 # Generative Interfaces (A2UI)
 
-> **DEPRECATED (v1):** This document is part of the v1 specification and may be outdated. See [../../v2/](../../v2/) for the current reference.
+> **ARCHIVED (v1):** This page is part of the v1 specification, archived on 2026-12-10 and no longer maintained. The current documentation is [docs/v3](../../../v3/00-INDEX.md); [docs/archive/README.md](../../README.md) says what this tree was.
 
 
 > Agents create their own UI components — the A2UI (Agent-to-UI) protocol enables cognitive agents to emit structured UI descriptions that render in ROSEDUST across any interface.

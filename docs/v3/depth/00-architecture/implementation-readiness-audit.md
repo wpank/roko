@@ -1,7 +1,7 @@
 # Implementation Readiness Audit
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/implementation-readiness-audit.md`
-> Canonical source: v1 `docs/v1/00-architecture/31-implementation-readiness-audit.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/31-implementation-readiness-audit.md`
 > Status: **Updated 2026-09-15**.
 > 48/48 epics accepted as programme manifests (the executable-task count was withdrawn
 > on 2026-09-29 as stale). Graph is the sole execution

@@ -1,5 +1,7 @@
 # Unified Specification — Index
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [00-INDEX.md](../v3/00-INDEX.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > **Version**: 3.2
 > **Date**: 2026-09-05
 > **Scope**: Protocol specification for the agent economy. Defines the vocabulary, composition rules, and behavioral contracts for Roko — a system where agents build themselves.

@@ -1,7 +1,7 @@
 # Adaptive Risk Management
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/adaptive-risk.md`
-> Canonical source: v1 `docs/v1/11-safety/09-adaptive-risk.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/09-adaptive-risk.md`
 > Status: **Wired**. `SafetyBudget`, `SafetyBudgetTracker`, `OperationalConfidenceTracker`,
 > Kelly criterion position sizing, and confidence-modulated effective limits are live in
 > `roko-agent/src/safety/risk.rs`. The five-layer adaptive risk model operates as T0

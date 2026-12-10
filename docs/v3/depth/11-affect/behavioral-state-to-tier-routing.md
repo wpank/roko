@@ -1,6 +1,6 @@
 # Behavioral State to Tier Routing
 
-> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/v1/09-daimon/05-behavioral-state-to-tier-routing.md`
+> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/archive/v1/09-daimon/05-behavioral-state-to-tier-routing.md`
 
 ---
 

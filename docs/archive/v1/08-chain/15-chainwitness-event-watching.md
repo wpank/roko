@@ -1,6 +1,6 @@
 # ChainWitness: Event Watching Pipeline
 
-> **DEPRECATED (v1):** This document is part of the v1 specification and may be outdated. See [../../v2/](../../v2/) for the current reference.
+> **ARCHIVED (v1):** This page is part of the v1 specification, archived on 2026-12-10 and no longer maintained. The current documentation is [docs/v3](../../../v3/00-INDEX.md); [docs/archive/README.md](../../README.md) says what this tree was.
 
 
 > ChainWitness is the agent's eyes on the chain. One Tokio task per configured chain maintains a WebSocket connection, ingests block headers, pre-screens with a Binary Fuse filter (8.7 bits/entry, <1% FPR), and feeds relevant blocks to the triage pipeline. Over 90% of blocks are skipped in O(1) time with zero false negatives.

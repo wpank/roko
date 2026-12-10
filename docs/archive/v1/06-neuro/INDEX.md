@@ -1,6 +1,6 @@
 # Neuro — Cognitive Knowledge Layer
 
-> **DEPRECATED (v1):** This document is part of the v1 specification and may be outdated. See [../../v2/](../../v2/) for the current reference.
+> **ARCHIVED (v1):** This page is part of the v1 specification, archived on 2026-12-10 and no longer maintained. The current documentation is [docs/v3](../../../v3/00-INDEX.md); [docs/archive/README.md](../../README.md) says what this tree was.
 
 
 > Neuro (`roko-neuro`) is the agent's persistent, tiered knowledge system. Shipping pieces include `KnowledgeEntry`, `KnowledgeKind`, `KnowledgeStore`, `Distiller`, tier progression, and HDC-backed encoding/query support in parts of the stack. The broader design in this topic treats universal per-Engram fingerprints, demurrage/balance freshness, and worldview-aware heuristic memory as target-state extensions rather than fully implemented behavior.

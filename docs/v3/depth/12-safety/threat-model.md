@@ -1,7 +1,7 @@
 # Threat Model
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/threat-model.md`
-> Canonical source: v1 `docs/v1/11-safety/08-threat-model.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/08-threat-model.md`
 > Status: **Current**. Trust assumptions, adversary taxonomy, and seven attack surfaces
 > map to the E34 strict safety manifest.
 

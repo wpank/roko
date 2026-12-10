@@ -1,7 +1,7 @@
 # Formal Verification Pipeline
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/formal-verification.md`
-> Canonical source: v1 `docs/v1/11-safety/13-formal-verification.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/13-formal-verification.md`
 > Status: **Specified**. The five-stage pipeline pattern (fast filter, medium analysis,
 > deep proof) is a design-target framework. The existing gate pipeline implements
 > analogous staging: compile (fast), test (medium), clippy (medium), diff (fast),

@@ -1,7 +1,7 @@
 # Naming and Glossary
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/naming-and-glossary.md`
-> Canonical source: v1 `docs/v1/00-architecture/01-naming-and-glossary.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/01-naming-and-glossary.md`
 > Status: **Current** -- all terms verified against the shipped codebase as of September 2026
 
 ---

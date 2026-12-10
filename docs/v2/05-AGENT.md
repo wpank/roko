@@ -1,5 +1,7 @@
 # 05 — Agent
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [05-AGENT.md](../v3/05-AGENT.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Agent = Space (owns Bus partition + Store partition) + Extensions + Memory + adaptive clock + vitality. The cognitive loop is a Loop pattern. Cross-cuts (Memory, Daimon, Dreams) are Functor patterns. Every agent is mortal.
 
 **Subsumes**: AgentRuntime, TickPipeline, CorticalState, AdaptiveClock, T0/T1/T2 gating, DomainProfile, AgentMode, Vitality, SomaticMarkers, CognitiveWorkspace, CognitiveEnergy, GoalEmergence, EnergyAffectCoupling.

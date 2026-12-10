@@ -2,7 +2,7 @@
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
 > Source: `crates/roko-core/src/traits.rs` -- the `Compose` trait
-> v1 source: `docs/v1/03-composition/00-composer-trait.md`
+> v1 source: `docs/archive/v1/03-composition/00-composer-trait.md`
 
 ---
 

@@ -1,7 +1,7 @@
 # HDC Counterfactual Synthesis
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/hdc-counterfactual-synthesis.md`
-> Canonical source: v1 `docs/v1/10-dreams/06-hdc-counterfactual-synthesis.md`
+> Canonical source: v1 `docs/archive/v1/10-dreams/06-hdc-counterfactual-synthesis.md`
 > Implementation: `crates/roko-primitives/src/hdc.rs`, `crates/roko-learn/src/hdc_clustering.rs`,
 > `crates/roko-dreams/src/cycle.rs`
 > Status: **Wired** -- `HdcVector`, `text_fingerprint`, K-medoids clustering, and

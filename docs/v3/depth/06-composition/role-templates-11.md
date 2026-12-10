@@ -2,7 +2,7 @@
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
 > Source: `crates/roko-compose/src/templates/`
-> v1 source: `docs/v1/03-composition/03-role-templates.md`
+> v1 source: `docs/archive/v1/03-composition/03-role-templates.md`
 
 ---
 

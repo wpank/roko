@@ -1,7 +1,7 @@
 # Cross-Section Integration Map
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/cross-section-integration-map.md`
-> Canonical source: v1 `docs/v1/00-architecture/24-cross-section-integration-map.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/24-cross-section-integration-map.md`
 > Status: **Current** (48/48 epics accepted as programme manifests; route counts in `tools/http_route_inventory.snapshot.json`).
 > Corrected 2026-09-29: not every subsystem is wired on plan runs; the Conductor, replan,
 > WASM hooks and most learning loops are not, or only partly ([00-INDEX](../../00-INDEX.md)

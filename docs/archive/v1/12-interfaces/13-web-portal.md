@@ -1,6 +1,6 @@
 # Web Portal
 
-> **DEPRECATED (v1):** This document is part of the v1 specification and may be outdated. See [../../v2/](../../v2/) for the current reference.
+> **ARCHIVED (v1):** This page is part of the v1 specification, archived on 2026-12-10 and no longer maintained. The current documentation is [docs/v3](../../../v3/00-INDEX.md); [docs/archive/README.md](../../README.md) says what this tree was.
 
 
 > **Abstract:** This chapter is a deferred target-state spec for a first-party browser surface. If built later, it should stay small and sit on top of the existing HTTP API plus the evolving StateHub/realtime contracts rather than forking the backend model.

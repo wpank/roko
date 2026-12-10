@@ -1,7 +1,7 @@
 # Scorer, Gate, Router, Composer, Policy -- The Five Operational Traits
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/scorer-gate-router-composer-policy.md`
-> Canonical source: v1 `docs/v1/00-architecture/08-scorer-gate-router-composer-policy.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/08-scorer-gate-router-composer-policy.md`
 > Implementation: `crates/roko-core/src/traits.rs`
 > Status: **Shipping** -- all five operational traits are implemented with both Signal-first
 > and Pulse/Datum-polymorphic entry points. The trait names in code are Score, Verify, Route,

@@ -1,5 +1,7 @@
 # Roko CLI Reference
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [28-CLI.md](../v3/28-CLI.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 ## What is Roko?
 
 Roko is a Rust toolkit for building agents that build themselves. You describe a piece of

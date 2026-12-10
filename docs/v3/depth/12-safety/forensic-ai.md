@@ -1,7 +1,7 @@
 # Forensic AI: Causal Replay and Regulatory Pre-Compliance
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/forensic-ai.md`
-> Canonical source: v1 `docs/v1/11-safety/15-forensic-ai.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/15-forensic-ai.md`
 > Status: **Partial**. Signal content-addressing (BLAKE3), lineage tracking,
 > FileSubstrate (JSONL persistence), ToolDispatcher audit emissions, gate verdict
 > persistence, and episode logging are built. Temporal query, dedicated replay engine,

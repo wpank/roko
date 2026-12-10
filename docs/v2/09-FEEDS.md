@@ -1,5 +1,7 @@
 # 09 -- Feeds and Recipes
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [14-FEEDS-RECIPES.md](../v3/14-FEEDS-RECIPES.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Continuous data streams as Cell specializations (Connect+Trigger+Store). Raw/derived/composite/meta feeds. Feed registry with discovery API. Recipes as pure data Graphs of Score Cells. Dynamic registration. On-chain advertisement (ERC-8004).
 
 **Kernel mapping**: Feed = Cell + Connect + Trigger + Store protocols. Recipe = Graph of Score Cells. Both compose from existing primitives with no new kernel types.

@@ -1,6 +1,6 @@
 # Safety & Provenance
 
-> **DEPRECATED (v1):** This document is part of the v1 specification and may be outdated. See [../../v2/](../../v2/) for the current reference.
+> **ARCHIVED (v1):** This page is part of the v1 specification, archived on 2026-12-10 and no longer maintained. The current documentation is [docs/v3](../../../v3/00-INDEX.md); [docs/archive/README.md](../../README.md) says what this tree was.
 
 
 > **Abstract:** Safety in Roko is a single spine, not a grab-bag of guards. The safety chapter ties together trait-level authorization, human-in-the-loop checkpoints, per-tier plugin sandboxes, taint propagation, attestation, chain-of-custody, network egress control, secret handling, and multi-tenant isolation so an operator can answer: who did what, with what authorization, on what inputs, and with what consequence?

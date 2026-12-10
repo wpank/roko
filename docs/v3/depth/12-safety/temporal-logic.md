@@ -1,7 +1,7 @@
 # Temporal Logic Verification
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/temporal-logic.md`
-> Canonical source: v1 `docs/v1/11-safety/11-temporal-logic.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/11-temporal-logic.md`
 > Status: **Specified**. LTL runtime monitoring and CTL pre-execution verification are
 > design-target extensions. The existing conductor, circuit breaker, and ghost turn
 > detection implement the core liveness and safety properties informally.

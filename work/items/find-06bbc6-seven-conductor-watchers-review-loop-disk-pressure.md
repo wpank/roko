@@ -88,3 +88,13 @@ The verify passes: none of the seven watcher types is defined in roko-conductor,
 
 The conductor's timed supervision (gap-ebd656) is held by Will: this item only removes watchers that cannot fire.
 Touches roko-core config and the TUI, which other workers owned during the 2026-12-09 round.
+
+Checked 2026-12-10 (RD4 engine, same round): `iteration-loop` is unfed too, an eighth. It counts `PlanPhase` signals
+whose body says `{"event":"GateFailed"}`, which only Runner-v2 produced. Rewiring it to count a plan's failed
+`GateVerdict`s (the audit's suggestion) was tried on work/refactor-engine and reverted: the Graph path evaluates a
+task's verify runs as one advisory decision (worst severity wins, `graph_task_dispatch/supervision.rs`), so
+iteration-loop's critical verdict after three failed runs masked the more specific `compile-fail-repeat` and
+`test-failure-budget` advice that `supervision::tests::conductor_watchers_receive_graph_gate_verdicts` pins (it got
+"iteration-loop: repeated gate failures" instead of "compile-fail-repeat: E0308 mismatched types"). Wire it only
+with a severity or policy that keeps the specific advice, or delete it with the other seven; the task's retry budget
+and model ladder already bound repeated failures.

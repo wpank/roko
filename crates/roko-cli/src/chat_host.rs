@@ -439,13 +439,21 @@ pub fn write_chat_host_preset(preset: &ChatHostPreset) -> Result<()> {
 }
 
 /// Whether git tracks the workspace's `roko.toml` and it differs from what
-/// is committed: a run's merge into this checkout wants it committed.
+/// is committed: a run's merge into this checkout wants it committed. It
+/// only reads: `--no-optional-locks` keeps `git status` from writing back
+/// the stat data it refreshes to `.git/index` (bug-2b0db2).
 #[must_use]
 pub fn roko_toml_uncommitted(workdir: &Path) -> bool {
     let Ok(output) = Command::new("git")
         .arg("-C")
         .arg(workdir)
-        .args(["status", "--porcelain", "--", "roko.toml"])
+        .args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--",
+            "roko.toml",
+        ])
         .output()
     else {
         return false;

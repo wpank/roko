@@ -222,9 +222,12 @@ pub fn check_git(workdir: &Path) -> Vec<DiagnosticFinding> {
         }
     }
 
-    // Check for uncommitted changes. `-z` keeps each path as it is, unquoted.
+    // Check for uncommitted changes. `-z` keeps each path as it is, unquoted. The check only
+    // reads (`run()` with `allow_repairs = false`): without `--no-optional-locks`, `git status`
+    // writes the stat data it refreshes back to `.git/index` under `index.lock`, in the
+    // person's own checkout, where their git command can then fail.
     let dirty = std::process::Command::new("git")
-        .args(["status", "--porcelain", "-z"])
+        .args(["--no-optional-locks", "status", "--porcelain", "-z"])
         .current_dir(workdir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

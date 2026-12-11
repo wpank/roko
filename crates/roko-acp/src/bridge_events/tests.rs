@@ -2597,6 +2597,70 @@ fn extract_at_mentions_supports_embedded_mentions() {
     assert_eq!(mentions, vec!["src/main.rs", "branch-diff"]);
 }
 
+/// `@status` and `@diff` only read the editor's checkout, where the person is working. The
+/// index holds stale stat data for a committed file, which a plain `git status` or `git diff`
+/// refreshes and writes back to `.git/index` under `index.lock`. Both still show a clean
+/// tree, and `.git/index` keeps its bytes, its inode and its time.
+#[cfg(unix)]
+#[tokio::test]
+async fn git_at_mentions_write_nothing() {
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = tempfile::tempdir().expect("create tmpdir");
+    let repo = tmp.path();
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .current_dir(repo)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_OPTIONAL_LOCKS")
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {args:?} failed");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(repo.join("README.md"), "hello\n").expect("write");
+    git(&["add", "README.md"]);
+    git(&["commit", "-q", "-m", "init"]);
+    // The file's time moves and its bytes stay.
+    std::fs::File::options()
+        .write(true)
+        .open(repo.join("README.md"))
+        .expect("open README.md")
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .expect("set its time");
+    let index = repo.join(".git/index");
+    let index_state = || {
+        let metadata = std::fs::metadata(&index).expect("index metadata");
+        let modified = metadata.modified().expect("index time");
+        (
+            std::fs::read(&index).expect("read index"),
+            metadata.ino(),
+            modified,
+        )
+    };
+    let before = index_state();
+
+    let status = resolve_at_mention("status", repo).await.expect("@status");
+    assert_eq!(status, "--- git status ---\n");
+    let diff = resolve_at_mention("diff", repo).await.expect("@diff");
+    assert_eq!(diff, "--- branch diff ---\n");
+
+    assert!(
+        before == index_state(),
+        "@status or @diff rewrote .git/index"
+    );
+}
+
 #[tokio::test]
 async fn resolve_context_items_resolves_resource_and_path_mentions() {
     let tmp = tempfile::tempdir().expect("create tmpdir");

@@ -29,11 +29,10 @@ Tests that need the `roko` binary or a fake provider live with the crate they ex
 ## Scripts
 
 - `endpoint_smoke.py`: starts `roko serve` in a temporary workspace, sends one `POST /api/run`, then checks the read
-  routes a dashboard uses (health, plans, executor state, signals, gate summary, episodes, knowledge, the StateHub
-  snapshot) and the `GET /api/events` stream. `--roko-bin` uses a prebuilt binary (the default is
-  `cargo run -p roko-cli`), and `--base-url` checks a serve that is already running. Its gate-history check asks for
-  `GET /api/gates/history`, a route serve does not have (serve has `/api/gates/{gate_name}/history`), so that check
-  fails.
+  routes a dashboard uses (health, plans, executor state, signals, the gate summary and a gate's history at
+  `/api/gates/{gate_name}/history`, episodes, knowledge, the StateHub snapshot) and the `GET /api/events` stream.
+  `--roko-bin` uses a prebuilt binary (the default is `cargo run -p roko-cli`), and `--base-url` checks a serve that
+  is already running.
 - `security-smoke.sh`: needs `target/debug/roko` (or `ROKO_BIN`) and a free port 6677; it stops if the port is in
   use. It checks that serve binds to loopback by default, refuses to create a terminal unless one is enabled, rejects
   an arbitrary CORS origin, and refuses a public bind without auth.

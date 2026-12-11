@@ -44,12 +44,12 @@ edges between them. `roko graph validate`, `show` and `run` take a file path.
 | [`cognitive-loop.toml`](graphs/cognitive-loop.toml) | The agent loop as cells: sense, assess, compose, act, verify, persist, react |
 | [`observed-cost.toml`](graphs/observed-cost.toml) | Cost and latency lenses stacked on one node, with a derived cost trend |
 
-`roko graph run` refuses every file here as it stands, before any node runs (bug-55c9fb). The command grants
-`read_fs`, `bus` and `shell`, and a cell gets an elevated capability such as `shell` only when the graph declares it
-too, under `[graph.policy] capabilities` (`crates/roko-graph/src/profile.rs`):
+`roko graph run` grants `read_fs`, `bus` and `shell`, and a cell gets an elevated capability such as `shell` only
+when the graph declares it too, under `[graph.policy] capabilities` (`crates/roko-graph/src/profile.rs`):
 
-- The gate graphs (`single-gate.toml`, `linear-gates.toml`, `parallel-gates.toml`) declare nothing. They pass the
-  preflight once `capabilities = ["read_fs", "shell"]` is added under `[graph.policy]`.
+- The gate graphs (`single-gate.toml`, `linear-gates.toml`, `parallel-gates.toml`) declare
+  `capabilities = ["read_fs", "shell"]`, so `roko graph run` runs them: their gates run `cargo` in the working
+  directory.
 - `task-execution.toml` and `trigger-agent-task.toml` use `agent.task`, which needs `llm`, a capability
   `roko graph run` never grants (gap-1a4563). `trigger-agent-task.toml` declares `llm` and runs from a trigger, whose
   graph is granted it.
@@ -59,7 +59,9 @@ too, under `[graph.policy] capabilities` (`crates/roko-graph/src/profile.rs`):
   each one. `roko agent serve --allow-stub-cognitive-loop` runs the cognitive loop in a debug build.
 
 `crates/roko-graph/tests/example_graphs.rs` loads every file in `graphs/` and pins the shape of several, so
-`cargo test -p roko-graph --test example_graphs` fails when one stops parsing or changes shape. The trigger example
+`cargo test -p roko-graph --test example_graphs` fails when one stops parsing or changes shape, and
+`example_gate_graphs_pass_graph_run_preflight` (`crates/roko-cli/src/commands/graph.rs`) puts every file through
+the checks `roko graph run` makes before a node runs and holds each to the outcome above. The trigger example
 also has a test that fires it (`crates/roko-cli/src/graph_entry_cells.rs`), and `roko agent serve` loads
 `cognitive-loop.toml` from the workspace root (`crates/roko-cli/src/agent_serve.rs`), so keep both files where they
 are.

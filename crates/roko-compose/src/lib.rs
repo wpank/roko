@@ -73,8 +73,8 @@ pub use auction::{
 #[cfg(feature = "cross-cut-functors")]
 pub use auction::{CrossCutArbitration, CrossCutArbitrator};
 pub use budget::{
-    AdaptiveBudget, AdjustedBudget, Complexity, PromptBudget, REFERENCE_CONTEXT_WINDOW_TOKENS,
-    adaptive_budget_for, adjusted_adaptive_budget_for, adjusted_budget_for, budget_for,
+    AdjustedBudget, Complexity, PromptBudget, REFERENCE_CONTEXT_WINDOW_TOKENS, adaptive_budget_for,
+    adjusted_adaptive_budget_for, adjusted_budget_for, budget_for,
 };
 pub use budget_predictor::{BudgetPredictor, SectionInfluence, TaskFeatures};
 pub use compaction::{ChatMessage, CompactionPolicy, compact_history};

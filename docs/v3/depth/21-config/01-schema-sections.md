@@ -487,7 +487,6 @@ The list is `REMOVED_CONFIG_KEYS` in `crates/roko-core/src/config/loader.rs`.
 | `[resources]` | `ResourcesConfig` | Disk budget and GC policy |
 | `[dreams]` | `DreamScheduleConfig` | Dream cycle scheduling |
 | `[daimon]` | `DaimonConfig` | Affect engine configuration |
-| `[retrieval]` | `RetrievalConfig` | RAG retrieval pipeline settings |
 | `[[agents]]` | `Vec<AgentDefinition>` | Named agent definitions |
 | `[[groups]]` | `Vec<GroupDefinition>` | Persistent group definitions |
 | `[[repos]]` | `Vec<RepoConfig>` | Per-repository configuration blocks |

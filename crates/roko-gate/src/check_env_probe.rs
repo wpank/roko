@@ -1,4 +1,6 @@
-//! Test support for bug-3c4600 (roko-cli has the same helper).
+//! Test support for bug-3c4600. roko-cli's tests compile this same file (`#[path]` in its
+//! `lib.rs`), so one probe holds both crates' check paths to the same rules; it names no path
+//! of either crate.
 //!
 //! Run one check path in a child test process whose environment holds the
 //! person's credentials, and check what the path's command saw: no

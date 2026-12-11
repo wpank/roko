@@ -1440,7 +1440,6 @@ const DYNAMIC_MAP_SECTIONS: &[&str] = &[
     "experiments.force_arms",
     "gates.max_output_tokens",
     "gates.packs",
-    "retrieval.role_token_budgets",
     "routing.ladder.max_turns",
     "routing.ladder.max_usd",
     "routing.ladder.max_secs",
@@ -1668,6 +1667,11 @@ const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
     (
         "resources.auto_cleanup_on_complete",
         "resources.auto_cleanup_on_complete was removed because no plan run read it",
+    ),
+    (
+        "retrieval",
+        "the [retrieval] section was removed because nothing read it: no retrieval step took \
+         its mode, result counts, score threshold or token budgets",
     ),
     (
         "server.workspace_gc_interval_secs",
@@ -2109,11 +2113,6 @@ fn build_schema_tree() -> toml::Value {
     relay.public_url = Some(String::new());
     config.runner.max_concurrent_tasks = Some(0);
     config.dreams.scheduled_cron = Some(String::new());
-    // `role_token_budgets` maps roles to budgets (a dynamic map section).
-    config
-        .retrieval
-        .role_token_budgets
-        .insert("_schema_sentinel".to_string(), 0);
     // `tools.profiles` maps domains to tool profiles (a dynamic map section).
     config
         .tools
@@ -4811,9 +4810,6 @@ hard_run_secs = 99
 [conductor.watchers.compile_fail_repeat]
 max_repeats = 5
 
-[retrieval.role_token_budgets]
-implementer = 4000
-
 [gates]
 max_rung = 2
 
@@ -4856,8 +4852,6 @@ override_learning_dampening = 0.5
             .as_ref()
             .map(|watcher| watcher.max_repeats);
         assert_eq!(repeats, Some(5));
-        let budget = config.retrieval.role_token_budgets.get("implementer");
-        assert_eq!(budget, Some(&4000));
         assert_eq!(config.gates.max_rung, Some(2));
         let cron = config.dreams.scheduled_cron.as_deref();
         assert_eq!(cron, Some("0 0 3 * * * *"));
@@ -5020,6 +5014,13 @@ worktree_cleanup_on_complete = true
 worktree_cleanup_on_failure = false
 auto_cleanup_on_complete = true
 
+[retrieval]
+mode = "hybrid"
+token_budget = 4000
+
+[retrieval.role_token_budgets]
+implementer = 4000
+
 [server]
 port = 7001
 workspace_gc_interval_secs = 300
@@ -5060,6 +5061,7 @@ workspace_gc_interval_secs = 300
             "resources.worktree_cleanup_on_complete",
             "resources.worktree_cleanup_on_failure",
             "resources.auto_cleanup_on_complete",
+            "retrieval",
             "server.workspace_gc_interval_secs",
         ];
         let mut removed_sorted = removed.clone();

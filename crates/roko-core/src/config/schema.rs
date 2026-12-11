@@ -29,7 +29,6 @@ pub use super::graduation::*;
 pub use super::learning::*;
 pub use super::project::*;
 pub use super::provider::*;
-pub use super::retrieval::*;
 pub use super::routing::*;
 pub use super::serve::*;
 pub use super::spec_quality::*;
@@ -208,9 +207,6 @@ pub struct RokoConfig {
     /// Per-repository configuration blocks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<RepoConfig>,
-    /// RAG retrieval pipeline settings.
-    #[serde(default)]
-    pub retrieval: RetrievalConfig,
     /// How runs randomise their learning loops: maximize mode and forced
     /// arms (`[experiments]`, decision 4115).
     #[serde(default)]
@@ -535,7 +531,6 @@ impl Default for RokoConfig {
             dreams: DreamScheduleConfig::default(),
             daimon: DaimonConfig::default(),
             repos: Vec::new(),
-            retrieval: RetrievalConfig::default(),
             experiments: super::experiments::ExperimentsConfig::default(),
             sections: super::sections::SectionsConfig::default(),
         }

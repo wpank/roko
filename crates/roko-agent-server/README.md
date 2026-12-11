@@ -5,7 +5,7 @@ and task queue behind REST and a WebSocket.
 
 ## What it is
 
-A layer 4 library over roko-core, roko-agent, roko-fs, roko-learn, roko-neuro and agent-relay, with roko-chain only
+A layer 4 library over roko-core, roko-agent, roko-fs, roko-neuro and agent-relay, with roko-chain only
 under its `chain` feature. roko-cli and roko-serve depend on it, both with default features off.
 
 - `roko agent serve` (`crates/roko-cli/src/agent_serve.rs`) runs a sidecar with messaging and predictions, a

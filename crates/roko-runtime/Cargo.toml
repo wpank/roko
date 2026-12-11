@@ -7,7 +7,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Shared async runtime primitives for Bardo: typed event bus, process supervision, and cancellation."
+description = "Generic async infrastructure for roko: event buses, cancellation, process supervision, the dashboard state hub, runtime-event logs and telemetry lenses."
 
 [lints]
 workspace = true
@@ -50,11 +50,7 @@ rustix = { version = "1.1.4", features = ["fs", "process"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-roko-compose = { path = "../roko-compose" }
-roko-learn = { path = "../roko-learn" }
-roko-gate = { path = "../roko-gate" }
 axum = { workspace = true }
-http-body-util = { workspace = true }
 
 [package.metadata.roko]
 layer = 1

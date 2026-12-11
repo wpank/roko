@@ -142,42 +142,6 @@ pub const fn budget_for(role: AgentRole) -> PromptBudget {
 
 // ─── Adaptive budgets ───────────────────────────────────────────────────────
 
-/// Model-aware budget that scales with available context window.
-///
-/// Rather than fixed character caps, an `AdaptiveBudget` expresses a section
-/// budget as a fraction of the model's context window, clamped between an
-/// absolute minimum and maximum.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AdaptiveBudget {
-    /// Fraction of total context tokens to allocate (0.0..=1.0).
-    pub fraction: f64,
-    /// Minimum character budget regardless of model size.
-    pub min_chars: usize,
-    /// Maximum character budget regardless of model size.
-    pub max_chars: usize,
-}
-
-impl AdaptiveBudget {
-    /// Create a new adaptive budget with the given fraction and clamp bounds.
-    #[must_use]
-    pub const fn new(fraction: f64, min_chars: usize, max_chars: usize) -> Self {
-        Self {
-            fraction,
-            min_chars,
-            max_chars,
-        }
-    }
-
-    /// Compute the effective character budget for a model with `context_tokens` capacity.
-    ///
-    /// Assumes ~4 characters per token for the conversion.
-    #[must_use]
-    pub fn compute(&self, context_tokens: usize) -> usize {
-        let chars_from_fraction = (context_tokens as f64 * 4.0 * self.fraction) as usize;
-        chars_from_fraction.clamp(self.min_chars, self.max_chars)
-    }
-}
-
 /// Return a role-aware adaptive budget scaled to the model's context window.
 ///
 /// This complements [`budget_for`] by providing model-sensitive budgets. The
@@ -552,27 +516,6 @@ mod base_budget_tests {
 #[cfg(test)]
 mod adaptive_tests {
     use super::*;
-
-    #[test]
-    fn adaptive_budget_compute_clamps_min() {
-        let ab = AdaptiveBudget::new(0.1, 5_000, 100_000);
-        // Tiny model: 1k tokens = 4k chars, fraction gives 400 chars, clamp to min
-        assert_eq!(ab.compute(1_000), 5_000);
-    }
-
-    #[test]
-    fn adaptive_budget_compute_clamps_max() {
-        let ab = AdaptiveBudget::new(0.5, 1_000, 50_000);
-        // Huge model: 1M tokens = 4M chars, fraction gives 2M chars, clamp to max
-        assert_eq!(ab.compute(1_000_000), 50_000);
-    }
-
-    #[test]
-    fn adaptive_budget_compute_mid_range() {
-        let ab = AdaptiveBudget::new(0.1, 1_000, 200_000);
-        // 200k tokens = 800k chars, 10% = 80k chars
-        assert_eq!(ab.compute(200_000), 80_000);
-    }
 
     #[test]
     fn adaptive_budget_for_scales_with_context() {

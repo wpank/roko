@@ -26,18 +26,18 @@ where it starts: the plan runner in `crates/roko-cli/src/graph_execution/plan_ru
   and the budget; `start` runs the graph on a `GraphEngine` with `default_registry` and returns an
   `AuthoredGraphReport`. `drive_controller` runs the two in order.
 - Callers: `crates/roko-cli/src/doctor.rs`, `crates/roko-cli/src/config_cmd.rs` and
-  `crates/roko-cli/src/chat_inline/commands.rs` call `DiagnosticService::run`. `run_preflight_checks` in
-  `crates/roko-cli/src/runner/preflight.rs` wraps it as a plan preflight, but nothing outside that file's tests
-  calls it. `cmd_graph_run` in `crates/roko-cli/src/commands/graph.rs` runs the controller's `preflight`, then
-  builds and runs the engine itself.
+  `crates/roko-cli/src/chat_inline/commands.rs` call `DiagnosticService::run`. `graph_run_preflight` in
+  `crates/roko-cli/src/commands/graph.rs` runs the controller's `preflight` for `roko graph run`, which then builds
+  and runs the engine itself.
 
 ## Invariants and files
 
 - A diagnostic run makes no repair: no check edits config or the workspace, or starts a long-lived server or
   provider process (`allow_repairs = false`). `apply_repair` is the separate entry point for repairs; it refuses
   without explicit approval and implements no automated repair.
-- The probes are short commands: `git rev-parse` and `git status --porcelain -z`, `rustc --version`, `df -Pk`,
-  `which` and `kill -0` for the lock's PID.
+- The probes are short commands: `git rev-parse` and `git --no-optional-locks status --porcelain -z`,
+  `rustc --version`, `df -Pk`, `which` and `kill -0` for the lock's PID. None writes the checkout: a plain
+  `git status` would write the stat data it refreshes back to `.git/index`.
 - Authored graphs get `ReadFs` and `Bus` from the workspace grant alone. `WriteFs`, `Network`, `Shell`, `Llm` and
   `Secrets` need both the graph's declaration and the workspace grant (the matrix is in
   `crates/roko-graph/src/profile.rs`). A cell that needs more is refused before the graph starts, not at dispatch.

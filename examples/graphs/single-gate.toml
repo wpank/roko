@@ -10,6 +10,11 @@
 name = "single-gate"
 description = "Minimal graph: single compile gate"
 
+# A gate cell runs a command, which needs `shell`. `roko graph run` grants that
+# elevated capability only to a graph that declares it here.
+[graph.policy]
+capabilities = ["read_fs", "shell"]
+
 [[nodes]]
 id = "compile"
 cell_type = "gate.compile"

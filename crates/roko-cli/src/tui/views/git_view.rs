@@ -728,9 +728,17 @@ fn is_git_repository(workdir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Run a git command and return stdout as a string.
-fn run_git(workdir: &Path, args: &[&str]) -> Option<String> {
+/// Run a git command for the dashboard and return its stdout, `None` when it fails.
+///
+/// The dashboard only reads the person's checkout, so its git never writes `.git/index`:
+/// `--no-optional-locks` keeps `git status` from writing back the stat data it refreshes, and
+/// `diff.autoRefreshIndex=false` does the same for `git diff`, which ignores that flag. Either
+/// write takes `index.lock`, and the person's own git command can then fail. A patch or
+/// `--numstat` diff still shows only files whose content changed; a `--name-only` or
+/// `--quiet` one would also count a file whose stat data alone is stale.
+pub(crate) fn run_git(workdir: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
+        .args(["--no-optional-locks", "-c", "diff.autoRefreshIndex=false"])
         .args(args)
         .current_dir(workdir)
         .output()

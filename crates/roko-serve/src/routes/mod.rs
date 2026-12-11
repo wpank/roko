@@ -51,6 +51,7 @@ mod recipes;
 #[cfg(feature = "chain")]
 pub(crate) mod registries;
 mod research;
+mod route_guard;
 mod route_permissions;
 mod run;
 mod run_result;

@@ -2,15 +2,16 @@
 id = "gap-814eb8"
 kind = "gap"
 title = "roko-serve still mounts the workspace and bench route groups, and eight smaller learn and telemetry reads, whose only caller was the demo app's deleted lab"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "L"
 subsystem = ["roko-serve/routes"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "9608e617b"
 source = "tmp/refactor-2026-12-09/audit/portal.md PORT-16 (follow-up, refactor round 2026-12-10)"
 discovered_from = "agent:re-lab (refactor round 2026-12-10)"
 anchors = ["crates/roko-serve/src/routes/workspaces.rs", "crates/roko-serve/src/routes/bench.rs", "crates/roko-serve/src/bench.rs", "crates/roko-serve/src/runtime.rs::CliRuntime"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["find-7d9c32", "find-38dbd8",
 
 [[verify]]
 command = "test ! -e crates/roko-serve/src/routes/workspaces.rs && test ! -e crates/roko-serve/src/routes/bench.rs && test ! -e crates/roko-serve/src/routes/swe_bench.rs && test ! -e crates/roko-serve/src/bench.rs && ! grep -rq 'run_once_with_config' crates/roko-serve/src crates/roko-cli/src && python3 tools/http_route_inventory.py --check-snapshot"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T01:47:11Z"
+commit = "9608e617b"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "9608e617b: routes/workspaces.rs, routes/bench.rs, routes/swe_bench.rs and src/bench.rs are deleted with the workspace registry and GC, the bench run maps and events, CliRuntime::run_once_with_config and run_swe_bench and roko-cli's implementation, and [server].workspace_gc_interval_secs (now a removed config key that still loads). Inventory 444 -> 415 registrations, --check-snapshot passes; rcargo test -p roko-serve --tests passed. The eight smaller reads the title names are split into gap-3c0235."
 +++
 
 ## Problem

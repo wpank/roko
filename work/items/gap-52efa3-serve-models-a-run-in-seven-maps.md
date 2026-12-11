@@ -9,7 +9,7 @@ goal = "core"
 size = "L"
 subsystem = ["roko-serve/runs"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-11
 source = "refactor round 2026-12-09, audit findings SERVE-06 and SERVE-14 (tmp/refactor-2026-12-09/audit/serve.md)"
 discovered_from = "agent:audit-serve (refactor round 2026-12-09)"
 anchors = ["crates/roko-serve/src/state.rs::AppState", "crates/roko-serve/src/routes/run.rs::prepare_run", "crates/roko-serve/src/routes/cancel.rs::cancel_run"]
@@ -52,20 +52,39 @@ core of serve's control plane.
 
 ## Current state
 
-Not started (refactor round 2026-12-09 ran out of time; audit findings SERVE-06 and SERVE-14).
+2026-12-11 (worker RG2, branch work/refactor-serve2), checked against the code:
+
+- The bench and matrix maps are gone with their routes (gap-814eb8), so a run lives in five places: `active_runs`
+  (`RunHandle`, prompt runs), `prompt_queue`, `active_plans` (`PlanHandle`), `plan_queue` and `operations`
+  (`OperationHandle`, plan writes). `template_runs` is a per-template history list, not a run map. The two queues
+  are `std::sync::Mutex<VecDeque<..>>` changed only under the `active_runs` and `active_plans` write locks.
+- SERVE-13 is done: `routes/cancel.rs::cancel_run` is the one cancel behind `POST /api/run/{id}/cancel`,
+  `POST /api/plans/{id}/cancel` and MCP `run_cancel`. It still probes in order: `plans::cancel_plan_write`
+  (operations), `run::cancel_background_run` (active_runs), `run::cancel_queued_prompt_run` (prompt_queue), then
+  `plans::cancel_plan_run` (active_plans, plan_queue, and the interrupted-run index).
+- SERVE-14: three start barriers remain (`rg -n 'start_rx.await' crates/roko-serve/src`): `routes/run.rs`
+  (the prompt run spawn) and two in `routes/plans/authoring.rs` (plan generation and plan revision writes).
+- roko-runtime's `run_registry.rs` no longer exists, so step 4 of the old plan is moot.
 
 ## Plan
 
-1. `RunTable` in serve: `HashMap<RunId, RunEntry { kind: RunKind::{Prompt, Plan { members, plan_dir },
-   PlanWrite { plan_id, title, cancel }, Bench, Matrix}, state: RunState, result: Option<Value>, error:
-   Option<String>, cancel: CancelToken, abort: Option<AbortHandle>, started_at, max_usd }>` plus one
-   `VecDeque<QueuedRun>`. `OperationStatus` folds into `RunState` + `result`/`error`.
-2. `RunTable::spawn(entry, |ctx| async { .. })` inserts the entry and sets its abort handle under the same lock,
-   then releases the task: no oneshot barrier at any call site (SERVE-14).
-3. The four status routes become views over one lookup (keep their JSON shapes: the portal, CLI and plugin
-   read `/api/operations/{id}` and `/api/plans/{id}/status`); `cancel_run` becomes one lookup by kind.
-4. roko-runtime's unused `run_registry.rs` (840 lines; only re-exported) is deleted or adopted as the table
-   (ask the runtime owner).
+1. `src/run_table.rs`: `RunTable { runs: HashMap<String, RunEntry>, queue: VecDeque<QueuedRun> }` behind one
+   `tokio::sync::RwLock` on `AppState`, replacing the five places above. `RunEntry { kind, state: RunState,
+   started_at, ended_at, cancel: CancelToken, abort: Option<AbortHandle>, result: Option<Value>, error:
+   Option<String> }` with `RunKind::{Prompt { prompt, verdict }, Plan { members, plan_dir, max_usd }, PlanWrite {
+   plan_id, title, progress }}`; `OperationStatus` folds into `RunState` plus `result`/`error`.
+2. `RunTable::spawn(&self, id, entry, future)`: insert the entry under the write lock, `tokio::spawn` the future,
+   then store its `AbortHandle` under the write lock again. The task can find its entry from its first poll, and
+   a cancel that lands before the handle is stored still reaches the task through `cancel`, so no call site needs
+   a oneshot barrier. Delete the three `start_rx` barriers.
+3. Keep the JSON of the four status views (`/api/run/{id}/status`, `/api/plans/{id}/status`,
+   `/api/operations/{id}`, `/api/runs/{id}/summary`): the portal, the CLI's serve_client and the Hermes plugin read
+   them. `active_run_for` (plan id, run id or member plan id) becomes a `RunTable` lookup.
+4. `cancel_run` becomes one lookup that matches on `RunKind`; keep bug-7256b9's grace-then-abort in the plan arm
+   and G43's one-hour retention of ended plan entries.
+5. Migrate in this order, one commit each, the existing tests green after each: plan writes (`operations`), prompt
+   runs (`active_runs`, `prompt_queue`), plan runs (`active_plans`, `plan_queue`), then delete the old maps and
+   types. Add `run_cancel_stops_every_kind_of_run` (the verify names it) with the first step.
 
 ## Done when
 

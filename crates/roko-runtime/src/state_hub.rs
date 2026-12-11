@@ -512,8 +512,6 @@ pub struct StateHubSnapshotProvenance {
     pub source_error: Option<String>,
     /// Whether live dashboard events have been applied after recovery.
     pub live_events_applied: bool,
-    /// Whether the legacy event log has already been folded into this baseline.
-    pub event_log_replayed: bool,
     /// Monotonic materialized-state revision used for compare-and-install.
     pub revision: u64,
 }
@@ -1087,90 +1085,14 @@ impl StateHub {
         }
     }
 
-    /// Replay events from the on-disk event log into the snapshot.
+    /// Apply the events read from `reader`, one JSON [`DashboardEvent`] per
+    /// line, to the snapshot without persisting or broadcasting them, and
+    /// return how many there were. Lines that do not parse are skipped.
     ///
-    /// Reads `.roko/events.jsonl`, deserializes each line as a
-    /// [`DashboardEvent`], and applies it to the materialized snapshot.
-    /// Returns the number of events replayed.
-    pub fn replay_from_log(log_path: &Path) -> (Self, usize) {
-        let mut hub = Self::default_capacity();
-        let count = hub.ingest_log(log_path);
-        (hub, count)
-    }
-
-    /// Ingest events from a log file into this hub's snapshot (without
-    /// re-persisting them).
-    pub fn ingest_log(&mut self, log_path: &Path) -> usize {
-        let content = match crate::state_snapshot::read_bounded_text(log_path) {
-            Ok(c) => c,
-            Err(_) => return 0,
-        };
-        let mut count = 0usize;
-        self.snapshot_tx.send_modify(|snap| {
-            for line in content.lines() {
-                let line = line.trim();
-                if line.is_empty() {
-                    continue;
-                }
-                if let Ok(event) = serde_json::from_str::<DashboardEvent>(line) {
-                    snap.apply(&event);
-                    count += 1;
-                }
-            }
-        });
-        count
-    }
-
-    /// Replay events from a log file into the snapshot (immutable `self`).
-    ///
-    /// Unlike [`ingest_log`] which requires `&mut self`, this method uses
-    /// `snapshot_tx.send_modify()` which only requires `&self`. This allows
-    /// callers who hold a `SharedStateHub` (which wraps `Arc<StateHub>`) to
-    /// replay events via `Deref` without needing mutable access.
-    pub fn replay_log_into_snapshot(&self, log_path: &Path) -> usize {
-        let content = match crate::state_snapshot::read_bounded_text(log_path) {
-            Ok(c) => c,
-            Err(_) => return 0,
-        };
-        let _publish = self
-            .publish_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut provenance = self
-            .provenance
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if provenance.event_log_replayed
-            || provenance
-                .runner
-                .as_ref()
-                .is_some_and(|runner| runner.source == crate::RunnerProjectionSource::StateSnapshot)
-        {
-            return 0;
-        }
-        let mut count = 0usize;
-        self.snapshot_tx.send_modify(|snap| {
-            for line in content.lines() {
-                let line = line.trim();
-                if line.is_empty() {
-                    continue;
-                }
-                if let Ok(event) = serde_json::from_str::<DashboardEvent>(line) {
-                    snap.apply(&event);
-                    count += 1;
-                }
-            }
-        });
-        provenance.event_log_replayed = true;
-        provenance.revision = provenance.revision.saturating_add(1);
-        count
-    }
-
-    /// Replay events from an arbitrary `BufRead` reader.
-    ///
-    /// Used by the TUI's incremental refresh path (RC-6) to replay only
-    /// new lines from `events.jsonl` past a tracked byte offset, avoiding
-    /// an O(n) full re-read on every filesystem event.
+    /// Applying an event adds to the snapshot's totals, so a caller hands
+    /// each line over once: a standalone dashboard's event-log follower
+    /// (`roko-cli`'s `tui::event_log_follow`) passes only the complete lines
+    /// appended since it last read.
     pub fn replay_events_from_reader<R: std::io::BufRead>(&self, reader: &mut R) -> usize {
         let _publish = self
             .publish_lock
@@ -1537,7 +1459,6 @@ impl SharedStateHub {
                         runner,
                         source_error: None,
                         live_events_applied: false,
-                        event_log_replayed: false,
                         revision: 0,
                     },
                 );
@@ -1560,7 +1481,6 @@ impl SharedStateHub {
                         source_path: Some(workdir.join(crate::STATE_SNAPSHOT_RELATIVE_PATH)),
                         source_error: Some(err.to_string()),
                         live_events_applied: false,
-                        event_log_replayed: false,
                         revision: 0,
                     },
                 );
@@ -1590,7 +1510,6 @@ impl SharedStateHub {
                         source_path: Some(workdir.join(crate::STATE_SNAPSHOT_RELATIVE_PATH)),
                         source_error: Some(error.to_string()),
                         live_events_applied: false,
-                        event_log_replayed: false,
                         revision: 0,
                     },
                 );
@@ -1626,7 +1545,6 @@ impl SharedStateHub {
                 runner,
                 source_error: None,
                 live_events_applied: false,
-                event_log_replayed: false,
                 revision: 0,
             },
         );
@@ -1674,6 +1592,15 @@ pub fn shared_state_hub() -> SharedStateHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fresh hub with the event log at `path` applied, as a standalone
+    /// dashboard's follower applies it, and how many events it held.
+    fn replay_log(path: &Path) -> (StateHub, usize) {
+        let hub = StateHub::default_capacity();
+        let text = std::fs::read_to_string(path).expect("read event log");
+        let count = hub.replay_events_from_reader(&mut text.as_bytes());
+        (hub, count)
+    }
 
     fn unified_fixture(plan_id: &str) -> crate::StateSnapshot {
         let executor = serde_json::json!({
@@ -2323,40 +2250,6 @@ mod tests {
     }
 
     #[test]
-    fn canonical_baseline_does_not_replay_already_reflected_event_log() {
-        let tmpdir = tempfile::tempdir().expect("tempdir");
-        let state_dir = tmpdir.path().join(".roko/state");
-        std::fs::create_dir_all(&state_dir).unwrap();
-        std::fs::write(
-            state_dir.join("state-snapshot.json"),
-            serde_json::to_vec(&unified_fixture("canonical")).unwrap(),
-        )
-        .unwrap();
-        let event_path = tmpdir.path().join(".roko/events.jsonl");
-        std::fs::write(
-            &event_path,
-            format!(
-                "{}\n",
-                serde_json::to_string(&DashboardEvent::PlanStarted {
-                    plan_id: "canonical".to_string(),
-                    tasks_total: 0,
-                })
-                .unwrap()
-            ),
-        )
-        .unwrap();
-
-        let hub = SharedStateHub::new_in_process();
-        hub.bootstrap_from_workdir(tmpdir.path()).unwrap();
-        let before = hub.cursor_snapshot();
-        assert_eq!(before.snapshot.stats.plans_active, 1);
-        assert_eq!(hub.replay_log_into_snapshot(&event_path), 0);
-        let after = hub.cursor_snapshot();
-        assert_eq!(after.snapshot.stats.plans_active, 1);
-        assert_eq!(after.provenance.revision, before.provenance.revision);
-    }
-
-    #[test]
     fn event_log_persists_and_replays() {
         let tmpdir = tempfile::tempdir().expect("tempdir");
         let log_path = tmpdir.path().join("events.jsonl");
@@ -2383,7 +2276,7 @@ mod tests {
         assert_eq!(lines.len(), 2, "expected 2 lines, got: {content}");
 
         // Replay into a new hub and verify snapshot matches.
-        let (replayed, count) = StateHub::replay_from_log(&log_path);
+        let (replayed, count) = replay_log(&log_path);
         assert_eq!(count, 2);
         let snap = replayed.current_snapshot();
         assert_eq!(snap.stats.agents_active, 1);
@@ -2709,7 +2602,7 @@ mod tests {
         });
 
         // Replay from the compacted log into a fresh hub.
-        let (replayed, count) = StateHub::replay_from_log(&log_path);
+        let (replayed, count) = replay_log(&log_path);
         assert_eq!(count, EVENT_LOG_MAX_LINES / 2);
         let snap = replayed.current_snapshot();
         // The newest task event must be present after replay.
@@ -2854,7 +2747,7 @@ mod tests {
         assert!(line_count <= max_lines);
 
         // Replay must produce a valid snapshot without panicking.
-        let (replayed, count) = StateHub::replay_from_log(&log_path);
+        let (replayed, count) = replay_log(&log_path);
         assert_eq!(
             count, line_count,
             "replay should ingest every retained event"

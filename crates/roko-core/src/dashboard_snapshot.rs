@@ -4,7 +4,7 @@
 //! consumers (TUI, WebSocket, SSE, REST). It is updated atomically via
 //! [`apply`] when the `StateHub` (in `roko-cli`) receives events.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -1312,9 +1312,25 @@ pub struct PlanDisplayState {
     pub finished_at_ms: Option<u64>,
     /// What the plan's latest run has cost so far, in USD: the sum of the
     /// `cost_usd` and side-call cost ([`SIDE_CALL_USD_METRIC_PREFIX`])
-    /// efficiency events that name the plan while it runs.
+    /// efficiency events that name the plan while it runs. A try counts
+    /// here once its cost row arrives; until then it counts in
+    /// `live_tries`. [`Self::spent_usd`] is the plan's SPENT.
     #[serde(default)]
     pub cost_usd: f64,
+    /// What earlier processes of the plan's run spent, in USD, as the
+    /// latest [`DashboardEvent::BudgetCarried`] said (bug-b7f6a8): a resumed
+    /// run counts it beside what this process spends. 0 for a run that did
+    /// not resume.
+    #[serde(default, skip_serializing_if = "is_zero_usd")]
+    pub carried_usd: f64,
+    /// The tries of the plan's latest run that are running, keyed
+    /// `"<task>/<attempt>"`: what their model calls have cost so far, from
+    /// their [`DashboardEvent::CallCost`] events. A try leaves when it
+    /// settles, at its cost row (which names it) or its `attempt_settled`,
+    /// whichever comes first, so `cost_usd` takes it over at one event and
+    /// it counts once (bug-80c642). A try a stopped run never settled stays.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub live_tries: BTreeMap<String, LiveTry>,
     /// The plan's own check on its latest run (gap-6b6ec1): the latest
     /// result of each step that has ended, in step order, from
     /// [`DashboardEvent::PlanCheckFinished`]. A failed step ends the check,
@@ -1324,6 +1340,68 @@ pub struct PlanDisplayState {
     /// the plan's next run starts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan_checks: Vec<PlanCheckResult>,
+}
+
+impl PlanDisplayState {
+    /// SPENT (design system §4.8) for the plan's latest run, in USD: each
+    /// settled try's and side call's cost (`cost_usd`), each running try's
+    /// calls so far (`live_tries`) and, on a resume, what earlier processes
+    /// of the run spent (`carried_usd`). roko serve's run summary counts a
+    /// run's events by the same rule (`metrics.cost_usd`, with
+    /// `carried_usd` beside it), so the TUI, the portal and Hermes read one
+    /// number.
+    #[must_use]
+    pub fn spent_usd(&self) -> f64 {
+        let live: f64 = self.live_tries.values().map(LiveTry::spent_usd).sum();
+        self.carried_usd + self.cost_usd + live
+    }
+
+    /// The `live_tries` key of `task_id`'s running try with the highest
+    /// attempt, for a refused call's row that names no try.
+    fn latest_live_try(&self, task_id: &str) -> Option<String> {
+        self.live_tries
+            .keys()
+            .filter_map(|key| {
+                let (task, attempt) = key.rsplit_once('/')?;
+                let attempt = attempt.parse::<u32>().ok()?;
+                (task == task_id).then_some((attempt, key))
+            })
+            .max_by_key(|(attempt, _)| *attempt)
+            .map(|(_, key)| key.clone())
+    }
+}
+
+/// The [`PlanDisplayState::live_tries`] key of `task_id`'s try `attempt`.
+fn live_try_key(task_id: &str, attempt: u32) -> String {
+    format!("{task_id}/{attempt}")
+}
+
+/// A running try of a plan's run, as [`PlanDisplayState::live_tries`] keeps
+/// it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct LiveTry {
+    /// What the try's priced model calls have cost so far: the largest
+    /// `attempt_cost_usd` its [`DashboardEvent::CallCost`] events carried.
+    pub calls_usd: f64,
+    /// What the calls its provider refused before the try failed over cost
+    /// ([`FAILOVER_REFUSED_SIDE_CALL`] rows). `calls_usd` holds them too, and
+    /// the plan's `cost_usd` counts them already as side calls.
+    #[serde(default, skip_serializing_if = "is_zero_usd")]
+    pub refused_usd: f64,
+}
+
+impl LiveTry {
+    /// What the try adds to its plan's SPENT: its calls so far, less those
+    /// the plan counts already as refused side calls.
+    #[must_use]
+    pub fn spent_usd(&self) -> f64 {
+        (self.calls_usd - self.refused_usd).max(0.0)
+    }
+}
+
+/// Whether an amount in USD is exactly zero, so the snapshot leaves it out.
+fn is_zero_usd(usd: &f64) -> bool {
+    *usd == 0.0
 }
 
 /// How one step of a plan's own check ended, as
@@ -2801,6 +2879,24 @@ impl DashboardSnapshot {
             .is_some_and(|set| set.is_complete(&self.plans))
     }
 
+    /// SPENT (design system §4.8) for the run the snapshot shows, in USD:
+    /// [`PlanDisplayState::spent_usd`] summed over the announced plan set's
+    /// plans, or over every plan the snapshot knows when no runner announced
+    /// a set. A long-lived hub keeps the plans of earlier runs; they are not
+    /// this run's.
+    #[must_use]
+    pub fn run_spent_usd(&self) -> f64 {
+        match &self.plan_set {
+            Some(set) => set
+                .plans
+                .iter()
+                .filter_map(|entry| self.plans.get(&entry.plan_id))
+                .map(PlanDisplayState::spent_usd)
+                .sum(),
+            None => self.plans.values().map(PlanDisplayState::spent_usd).sum(),
+        }
+    }
+
     /// Apply a single event, mutating the snapshot in place.
     ///
     /// This is called inside `watch::Sender::send_modify` so that all
@@ -2870,6 +2966,8 @@ impl DashboardSnapshot {
                     plan.started_at_ms = None;
                     plan.finished_at_ms = None;
                     plan.cost_usd = 0.0;
+                    plan.carried_usd = 0.0;
+                    plan.live_tries.clear();
                     plan.plan_checks.clear();
                 }
                 self.plan_set = Some(PlanSetState {
@@ -3288,9 +3386,9 @@ impl DashboardSnapshot {
             DashboardEvent::EfficiencyEvent {
                 plan_id,
                 task_id,
+                attempt,
                 metric,
                 value,
-                ..
             } => {
                 // Update per-agent token/cost stats when the metric carries them.
                 // The metric field encodes the metric name; we match known names.
@@ -3352,6 +3450,22 @@ impl DashboardSnapshot {
                         // plan revision, say) counts only in the total.
                         if let Some(plan) = self.plans.get_mut(plan_id).filter(|plan| plan.active) {
                             plan.cost_usd += value;
+                            if name == "cost_usd" {
+                                // A try's cost row names it: from here its
+                                // cost counts in place of its calls.
+                                if let Some(attempt) = attempt {
+                                    plan.live_tries.remove(&live_try_key(task_id, *attempt));
+                                }
+                            } else if side_call_role(name) == Some(FAILOVER_REFUSED_SIDE_CALL) {
+                                // One of the try's own calls, which its
+                                // calls so far hold too: count it once.
+                                let key = attempt
+                                    .map(|attempt| live_try_key(task_id, attempt))
+                                    .or_else(|| plan.latest_live_try(task_id));
+                                if let Some(key) = key {
+                                    plan.live_tries.entry(key).or_default().refused_usd += value;
+                                }
+                            }
                         }
                         self.stats.cost_usd_total += value;
                     }
@@ -3707,9 +3821,25 @@ impl DashboardSnapshot {
             // S10's calibration view reads the export from the event stream
             // (6134); the snapshot keeps none of it.
             DashboardEvent::SelfModelCalibration { .. } => {}
-            // The timeline reads merges from the event stream (gap-6a319c), and
-            // a host its live spend (gap-5c3347).
-            DashboardEvent::AttemptMerged { .. } | DashboardEvent::CallCost { .. } => {}
+            // The timeline reads merges from the event stream (gap-6a319c).
+            DashboardEvent::AttemptMerged { .. } => {}
+            // A running try's calls count in its plan's SPENT as they return
+            // (gap-5c3347), while the plan runs, as its cost rows do.
+            DashboardEvent::CallCost {
+                plan_id,
+                task_id,
+                attempt,
+                attempt_cost_usd,
+                ..
+            } => {
+                if let Some(plan) = self.plans.get_mut(plan_id).filter(|plan| plan.active) {
+                    let live = plan
+                        .live_tries
+                        .entry(live_try_key(task_id, *attempt))
+                        .or_default();
+                    live.calls_usd = live.calls_usd.max(*attempt_cost_usd);
+                }
+            }
             DashboardEvent::SpecGateStarted {
                 plan_ids,
                 tasks_total,
@@ -3786,8 +3916,19 @@ impl DashboardSnapshot {
                 );
             }
             DashboardEvent::BudgetCarried {
-                plan_id, detail, ..
+                plan_id,
+                carried_usd,
+                detail,
+                ..
             } => {
+                // Said just before the resumed plan starts.
+                self.plans
+                    .entry(plan_id.clone())
+                    .or_insert_with(|| PlanState {
+                        plan_id: plan_id.clone(),
+                        ..Default::default()
+                    })
+                    .carried_usd = *carried_usd;
                 self.push_event_log(
                     ts,
                     "budget_carried".to_string(),
@@ -3983,6 +4124,11 @@ impl DashboardSnapshot {
                 attempt,
                 settled,
             } => {
+                // A try that settles before its cost row arrives stops
+                // counting its calls here.
+                if let Some(plan) = self.plans.get_mut(plan_id).filter(|plan| plan.active) {
+                    plan.live_tries.remove(&live_try_key(task_id, *attempt));
+                }
                 let on = settled
                     .rung
                     .as_deref()
@@ -6806,6 +6952,218 @@ mod tests {
 
         assert_eq!(snap.plans["p1"].cost_usd, 0.875);
         assert_eq!(snap.stats.cost_usd_total, 0.875);
+    }
+
+    /// A model call of `task`'s try `attempt` in plan `p1` returned; the
+    /// try's calls have cost `so_far`.
+    fn call_cost(task: &str, attempt: u32, so_far: f64) -> DashboardEvent {
+        DashboardEvent::CallCost {
+            plan_id: "p1".into(),
+            task_id: task.into(),
+            attempt,
+            call: 1,
+            model: "glm-4.7".into(),
+            input_tokens: 1_000,
+            output_tokens: 100,
+            cache_read_tokens: 0,
+            cost_usd: Some(0.125),
+            attempt_cost_usd: so_far,
+            reasoning_tokens: 0,
+            finish_reason: None,
+            wall_ms: None,
+            first_token_ms: None,
+            outcome: None,
+        }
+    }
+
+    /// `task`'s cost row in plan `p1`: `metric` costing `usd`, naming try
+    /// `attempt` when it has one.
+    fn cost_metric(task: &str, attempt: Option<u32>, metric: &str, usd: f64) -> DashboardEvent {
+        DashboardEvent::EfficiencyEvent {
+            plan_id: "p1".into(),
+            task_id: task.into(),
+            attempt,
+            metric: metric.into(),
+            value: usd,
+        }
+    }
+
+    /// `task`'s try `attempt` in plan `p1` settled.
+    fn attempt_settled(task: &str, attempt: u32) -> DashboardEvent {
+        DashboardEvent::AttemptSettled {
+            plan_id: "p1".into(),
+            task_id: task.into(),
+            attempt,
+            settled: Box::new(AttemptSettlement {
+                verdict: "passed".into(),
+                ..AttemptSettlement::default()
+            }),
+        }
+    }
+
+    /// A snapshot with plan `p1` running, as a Graph run starts it.
+    fn running_plan() -> DashboardSnapshot {
+        let mut snap = DashboardSnapshot::default();
+        snap.apply(&plan_set_event(&[("p1", 2)]));
+        snap.apply(&DashboardEvent::PlanStarted {
+            plan_id: "p1".into(),
+            tasks_total: 2,
+        });
+        snap
+    }
+
+    /// gap-ae2586: SPENT counts a running try's calls as they return, and
+    /// the try once as it settles: from its cost row, which names it and
+    /// comes before its `attempt_settled`, its cost counts in place of its
+    /// calls, so SPENT neither doubles nor drops (bug-80c642). The figures
+    /// are roko serve's `a_settling_try_counts_once`, in binary fractions.
+    #[test]
+    fn run_spent_counts_a_running_tries_calls_until_it_settles() {
+        let mut snap = running_plan();
+        // T1 settled at $0.25 after two calls; T2's try has made two calls,
+        // $0.375 so far.
+        snap.apply(&call_cost("T1", 1, 0.125));
+        assert_eq!(snap.run_spent_usd(), 0.125, "a try's first call");
+        snap.apply(&call_cost("T1", 1, 0.25));
+        snap.apply(&cost_metric("T1", Some(1), "cost_usd", 0.25));
+        snap.apply(&attempt_settled("T1", 1));
+        snap.apply(&call_cost("T2", 1, 0.125));
+        snap.apply(&call_cost("T2", 1, 0.375));
+        let mut seen = vec![snap.run_spent_usd()];
+        assert_eq!(snap.plans["p1"].live_tries.len(), 1, "T2 runs");
+        // T2's cost row, then its settlement.
+        snap.apply(&cost_metric("T2", Some(1), "cost_usd", 0.375));
+        seen.push(snap.run_spent_usd());
+        snap.apply(&attempt_settled("T2", 1));
+        seen.push(snap.run_spent_usd());
+        assert_eq!(seen, [0.625, 0.625, 0.625]);
+        assert!(snap.plans["p1"].live_tries.is_empty());
+
+        // A try whose settlement comes first leaves then; its cost row,
+        // naming no try, still counts.
+        snap.apply(&call_cost("T2", 2, 0.125));
+        assert_eq!(snap.run_spent_usd(), 0.75);
+        snap.apply(&attempt_settled("T2", 2));
+        assert_eq!(snap.run_spent_usd(), 0.625);
+        snap.apply(&cost_metric("T2", None, "cost_usd", 0.125));
+        assert_eq!(snap.run_spent_usd(), 0.75);
+        assert_eq!(snap.plans["p1"].spent_usd(), 0.75);
+
+        // The snapshot a reloading client fetches carries the running tries.
+        snap.apply(&call_cost("T1", 2, 0.5));
+        let wire = serde_json::to_value(&snap).expect("serialize snapshot");
+        assert_eq!(
+            wire["plans"]["p1"]["live_tries"],
+            serde_json::json!({"T1/2": {"calls_usd": 0.5}})
+        );
+        let reloaded: DashboardSnapshot = serde_json::from_value(wire).expect("deserialize");
+        assert_eq!(reloaded.run_spent_usd(), 1.25);
+
+        // The run ends with that try unsettled: it still counts. The plan's
+        // next run starts from nothing.
+        snap.apply(&DashboardEvent::PlanCompleted {
+            plan_id: "p1".into(),
+            success: false,
+        });
+        assert_eq!(snap.run_spent_usd(), 1.25);
+        snap.apply(&plan_set_event(&[("p1", 2)]));
+        assert!(snap.plans["p1"].live_tries.is_empty());
+        assert_eq!(snap.run_spent_usd(), 0.0);
+    }
+
+    /// gap-ae2586, bug-b7f6a8: a resumed run's SPENT counts what earlier
+    /// processes of the run spent, which roko says just before the plan
+    /// starts again; a run that does not resume carries nothing.
+    #[test]
+    fn run_spent_carries_what_a_resumes_earlier_processes_spent() {
+        let mut snap = DashboardSnapshot::default();
+        snap.apply(&plan_set_event(&[("p1", 2)]));
+        snap.apply(&DashboardEvent::BudgetCarried {
+            plan_id: "p1".into(),
+            carried_usd: 0.5,
+            settled_usd: 0.125,
+            ceiling_usd: Some(2.0),
+            detail: "carried $0.50".into(),
+        });
+        snap.apply(&DashboardEvent::PlanStarted {
+            plan_id: "p1".into(),
+            tasks_total: 2,
+        });
+        snap.apply(&call_cost("T2", 2, 0.125));
+        assert_eq!(snap.run_spent_usd(), 0.625);
+        snap.apply(&cost_metric("T2", Some(2), "cost_usd", 0.25));
+        assert_eq!(snap.plans["p1"].spent_usd(), 0.75);
+        let wire = serde_json::to_value(&snap).expect("serialize snapshot");
+        assert_eq!(wire["plans"]["p1"]["carried_usd"], 0.5);
+
+        // The next run, not a resume, carries nothing.
+        snap.apply(&DashboardEvent::PlanCompleted {
+            plan_id: "p1".into(),
+            success: true,
+        });
+        snap.apply(&plan_set_event(&[("p1", 2)]));
+        assert_eq!(snap.plans["p1"].carried_usd, 0.0);
+        assert_eq!(snap.run_spent_usd(), 0.0);
+        let wire = serde_json::to_value(&snap).expect("serialize snapshot");
+        assert!(wire["plans"]["p1"].get("carried_usd").is_none(), "{wire}");
+    }
+
+    /// gap-ae2586: a call the try's provider refused before the try failed
+    /// over is among the try's calls and, as a side call (bug-11e54b), in
+    /// the plan's cost already: SPENT counts it once, as roko serve's
+    /// summary does (gap-1430ea), whether its row names the try or not.
+    #[test]
+    fn run_spent_counts_a_call_refused_before_failover_once() {
+        let refused = side_call_usd_metric(FAILOVER_REFUSED_SIDE_CALL);
+        for attempt in [Some(1), None] {
+            let mut snap = running_plan();
+            // T2's first try: refused at $0.25, then its substitute's call
+            // brought the try to $0.375.
+            snap.apply(&call_cost("T2", 1, 0.25));
+            snap.apply(&cost_metric("T2", attempt, &refused, 0.25));
+            assert_eq!(snap.run_spent_usd(), 0.25, "{attempt:?}");
+            snap.apply(&call_cost("T2", 1, 0.375));
+            assert_eq!(snap.run_spent_usd(), 0.375, "{attempt:?}");
+            // It settles at $0.125, its own calls without the refused one.
+            snap.apply(&attempt_settled("T2", 1));
+            snap.apply(&cost_metric("T2", None, "cost_usd", 0.125));
+            assert_eq!(snap.run_spent_usd(), 0.375, "{attempt:?}");
+            // The second try has spent $0.5 so far.
+            snap.apply(&call_cost("T2", 2, 0.5));
+            assert_eq!(snap.run_spent_usd(), 0.875, "{attempt:?}");
+        }
+    }
+
+    /// gap-ae2586: the run's SPENT is its plan set's, not that of the plans
+    /// of earlier runs a long-lived hub still holds; with no plan set
+    /// announced it is every plan's.
+    #[test]
+    fn run_spent_is_the_announced_plan_sets() {
+        let mut snap = DashboardSnapshot::default();
+        snap.apply(&DashboardEvent::PlanStarted {
+            plan_id: "earlier".into(),
+            tasks_total: 1,
+        });
+        snap.apply(&DashboardEvent::EfficiencyEvent {
+            plan_id: "earlier".into(),
+            task_id: "T1".into(),
+            attempt: Some(1),
+            metric: "cost_usd".into(),
+            value: 4.0,
+        });
+        snap.apply(&DashboardEvent::PlanCompleted {
+            plan_id: "earlier".into(),
+            success: true,
+        });
+        assert_eq!(snap.run_spent_usd(), 4.0, "no plan set: every plan");
+
+        snap.apply(&plan_set_event(&[("p1", 2)]));
+        snap.apply(&DashboardEvent::PlanStarted {
+            plan_id: "p1".into(),
+            tasks_total: 2,
+        });
+        snap.apply(&call_cost("T1", 1, 0.25));
+        assert_eq!(snap.run_spent_usd(), 0.25);
     }
 
     /// gap-1430ea: an efficiency event names its try when it is one try's,

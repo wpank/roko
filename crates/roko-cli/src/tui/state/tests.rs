@@ -3007,3 +3007,44 @@ fn spent_is_the_shown_runs_spend_and_only_the_hub_writes_it() {
         "a new run that spent nothing reads $0"
     );
 }
+
+/// gap-ae2586: SPENT counts a running try's calls so far and, on a resume,
+/// what the run's earlier processes spent, as the portal and Hermes read it
+/// (design system §4.8): the header does not wait for the try to settle.
+#[test]
+fn spent_counts_a_running_tries_calls_and_a_resumes_carried_spend() {
+    use roko_core::DashboardEvent;
+
+    let mut run = snapshot_of_run(&["p1"], &[("p1", 1.25)]);
+    run.apply(&DashboardEvent::BudgetCarried {
+        plan_id: "p1".to_string(),
+        carried_usd: 0.5,
+        settled_usd: 0.0,
+        ceiling_usd: None,
+        detail: String::new(),
+    });
+    run.apply(&DashboardEvent::CallCost {
+        plan_id: "p1".to_string(),
+        task_id: "T2".to_string(),
+        attempt: 1,
+        call: 2,
+        model: "glm-4.7".to_string(),
+        input_tokens: 1_000,
+        output_tokens: 100,
+        cache_read_tokens: 0,
+        cost_usd: Some(0.125),
+        attempt_cost_usd: 0.25,
+        reasoning_tokens: 0,
+        finish_reason: None,
+        wall_ms: None,
+        first_token_ms: None,
+        outcome: None,
+    });
+
+    let mut state = TuiState::default();
+    state.update_from_dashboard_snapshot(&run);
+    assert_eq!(
+        state.cost_dollars, 2.0,
+        "settled 1.25 + running 0.25 + carried 0.5"
+    );
+}

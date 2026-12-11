@@ -560,7 +560,7 @@ impl App {
             .len(),
             Tab::Dashboard if self.tui_state.plan_detail_tab == 1 => {
                 let collected: Vec<String> = self
-                    .data
+                    .tui_state
                     .current_plan_execution
                     .as_ref()
                     .map(|exec| exec.agent_output_tail.clone())
@@ -580,8 +580,8 @@ impl App {
                     }
                 }
 
-                self.data
-                    .task_outputs
+                self.tui_state
+                    .task_output_tails
                     .values()
                     .max_by_key(|lines| lines.len())
                     .map_or(0, Vec::len)

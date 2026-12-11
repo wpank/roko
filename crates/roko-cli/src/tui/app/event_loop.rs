@@ -2,7 +2,7 @@
 //! one loop, `main_loop`, which reads input, drains the background channels
 //! and redraws only when something made the frame dirty.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use ratatui::Frame;
@@ -28,7 +28,7 @@ impl App {
         let _log_guard = tracing::dispatcher::set_default(&log_dispatch);
         tracing::info!(path = %log_path.display(), "TUI file logging enabled");
         tracing::info!(
-            connected = self._state_hub.is_some(),
+            standalone = self.event_log.is_some(),
             exit_on_plan_completion = self.exit_on_plan_completion,
             "TUI session started"
         );
@@ -86,9 +86,10 @@ impl App {
         self.sys_rx = Some(sys_rx);
 
         // ---------------------------------------------------------------
-        // Start debounced `.roko/` watcher with polling fallback
+        // A standalone dashboard follows the event log when `.roko/`
+        // changes (debounced watcher with polling fallback)
         // ---------------------------------------------------------------
-        if self._state_hub.is_none() || self.replay_disk_snapshots {
+        if self.event_log.is_some() {
             self.fs_watch = Some(fs_watch::watch_roko_dir_with_fallback(&self.workdir));
         }
 
@@ -125,7 +126,6 @@ impl App {
         terminal
             .draw(|frame| self.draw(frame))
             .context("initial TUI draw")?;
-        let mut last_draw = Instant::now();
 
         // ---------------------------------------------------------------
         // Event loop — adaptive tick policy with dirty-flag rendering
@@ -195,13 +195,7 @@ impl App {
                 self.render_dirty.insert(RenderDirty::NOTIFICATION);
             }
 
-            // -- 6. Health fallback: disk-backed dashboards without a
-            //    StateHub should still refresh periodically. --
-            if self._state_hub.is_none() && last_draw.elapsed() >= Duration::from_secs(1) {
-                self.render_dirty.insert(RenderDirty::FORCED_HEALTH);
-            }
-
-            // -- 7. Draw only when dirty; record stats --
+            // -- 6. Draw only when dirty; record stats --
             if !self.running {
                 break;
             }
@@ -222,7 +216,6 @@ impl App {
                 }
                 // Clear only the reasons that were included in this draw.
                 self.render_dirty.remove(draw_reasons);
-                last_draw = Instant::now();
             } else {
                 self.frame_stats.record_skip();
             }
@@ -536,18 +529,15 @@ impl App {
     // Snapshot refresh helpers
     // -----------------------------------------------------------------------
 
-    /// Full refresh, asked for by the `r` key and by dispatch_action.
+    /// Full refresh, asked for by the `r` key and by dispatch_action. A
+    /// standalone dashboard catches its hub up with the event log, and
+    /// reloads from disk what the hub does not carry (learning files, the
+    /// signal log); run state still comes from the hub alone.
     pub(super) fn refresh_snapshot(&mut self) {
-        if self.replay_disk_snapshots || self._state_hub.is_none() {
+        if let Some(event_log) = self.event_log.as_mut() {
+            event_log.follow(&self.state_hub);
             self.data = DashboardData::load_best_effort(&self.workdir);
-            self.tui_state.update_from_snapshot(&self.data);
-            if let Some(state_hub) = &self._state_hub {
-                let _ = state_hub.bootstrap_from_workdir(&self.workdir);
-                if let Some(event_log) = self.event_log.as_mut() {
-                    event_log.follow(state_hub);
-                }
-            }
-            self.reapply_hub_snapshot();
+            self.tui_state.apply_learning_files(&self.data);
         }
         self.reseed_verdicts_aggregator();
         self.refresh_verdicts_from_aggregator();
@@ -569,35 +559,9 @@ impl App {
         self.last_refresh = Instant::now();
     }
 
-    #[allow(deprecated)] // tick() is deprecated but still needed for standalone mode
-    pub(super) fn tick_snapshot(&mut self) {
-        if let Err(error) = self.data.tick() {
-            tracing::warn!(
-                error = %error,
-                "dashboard incremental tick failed; falling back to full reload"
-            );
-            self.refresh_snapshot();
-            return;
-        }
-
-        self.tui_state.update_from_snapshot(&self.data);
-        self.refresh_verdicts_from_aggregator();
-        self.last_refresh = Instant::now();
-    }
-
     // -----------------------------------------------------------------------
     // Verdicts aggregator
     // -----------------------------------------------------------------------
-
-    /// Apply the hub's snapshot to the TUI state again after a full refresh
-    /// loaded `DashboardData` from disk: that load replaced the plan lists,
-    /// which the snapshot owns (with its announced plan set).
-    fn reapply_hub_snapshot(&mut self) {
-        if let Some(snapshot_rx) = self.snapshot_rx.as_mut() {
-            snapshot_rx.mark_changed();
-        }
-        self.drain_snapshot_channel();
-    }
 
     /// Open the gate verdict reader over the workspace's signal log.
     pub(super) fn reseed_verdicts_aggregator(&mut self) {
@@ -624,12 +588,10 @@ impl App {
         self.tui_state.gate_trends = aggregator.gate_trends();
         self.tui_state.gate_recent_failures = aggregator.recent_failures();
 
-        if let Some(state_hub) = &self._state_hub {
-            state_hub.update_snapshot(|snapshot| {
-                snapshot.gate_trends = self.tui_state.gate_trends.clone();
-                snapshot.gate_recent_failures = self.tui_state.gate_recent_failures.clone();
-            });
-        }
+        self.state_hub.update_snapshot(|snapshot| {
+            snapshot.gate_trends = self.tui_state.gate_trends.clone();
+            snapshot.gate_recent_failures = self.tui_state.gate_recent_failures.clone();
+        });
     }
 
     // -----------------------------------------------------------------------

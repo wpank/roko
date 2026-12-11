@@ -3700,6 +3700,118 @@ mod tests {
         }
     }
 
+    /// gap-ae2586: SPENT reads the same from the hub's snapshot (what the
+    /// TUI and a reloading client read) as from this summary (what Hermes
+    /// reads), for one run's events: a settled try, a running try whose
+    /// provider refused a call before it failed over, a helper call, and
+    /// what earlier processes of the resumed run spent, which the summary
+    /// gives as `carried_usd` beside `cost_usd`.
+    #[test]
+    fn the_hub_snapshot_spends_what_the_run_summary_does() {
+        use roko_core::dashboard_snapshot::{
+            AttemptSettlement, DashboardEvent, DashboardSnapshot, PlanSetEntry,
+            side_call_usd_metric,
+        };
+
+        let call = |task: &str, attempt: u32, so_far: f64| DashboardEvent::CallCost {
+            plan_id: "p1".into(),
+            task_id: task.into(),
+            attempt,
+            call: 1,
+            model: "glm-4.7".into(),
+            input_tokens: 1_000,
+            output_tokens: 100,
+            cache_read_tokens: 0,
+            cost_usd: Some(0.125),
+            attempt_cost_usd: so_far,
+            reasoning_tokens: 0,
+            finish_reason: None,
+            wall_ms: None,
+            first_token_ms: None,
+            outcome: None,
+        };
+        let metric = |task: &str, metric: String, usd: f64| DashboardEvent::EfficiencyEvent {
+            plan_id: "p1".into(),
+            task_id: task.into(),
+            attempt: Some(1),
+            metric,
+            value: usd,
+        };
+        let events = [
+            DashboardEvent::PlanSetLoaded {
+                plans: vec![PlanSetEntry {
+                    plan_id: "p1".into(),
+                    tasks_total: 2,
+                    ..PlanSetEntry::default()
+                }],
+            },
+            DashboardEvent::BudgetCarried {
+                plan_id: "p1".into(),
+                carried_usd: 0.5,
+                settled_usd: 0.0,
+                ceiling_usd: None,
+                detail: String::new(),
+            },
+            DashboardEvent::PlanStarted {
+                plan_id: "p1".into(),
+                tasks_total: 2,
+            },
+            // T1's try: two calls, then its cost row and settlement.
+            call("T1", 1, 0.125),
+            call("T1", 1, 0.25),
+            metric("T1", "cost_usd".into(), 0.25),
+            DashboardEvent::AttemptSettled {
+                plan_id: "p1".into(),
+                task_id: "T1".into(),
+                attempt: 1,
+                settled: Box::new(AttemptSettlement {
+                    verdict: "passed".into(),
+                    ..AttemptSettlement::default()
+                }),
+            },
+            // T2's try, running: a call refused before it failed over, its
+            // substitute's call and a helper call.
+            call("T2", 1, 0.25),
+            metric("T2", side_call_usd_metric(FAILOVER_REFUSED_SIDE_CALL), 0.25),
+            call("T2", 1, 0.375),
+            metric("T2", side_call_usd_metric("helper"), 0.0625),
+        ];
+
+        let mut snapshot = DashboardSnapshot::default();
+        for event in &events {
+            snapshot.apply(event);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let index = index_in(dir.path(), "g1");
+        let rows = events
+            .iter()
+            .map(|event| {
+                let mut row = serde_json::to_value(event).expect("event json");
+                row["run_id"] = json!("g1");
+                row
+            })
+            .collect::<Vec<_>>();
+        write_rows(&index, &rows);
+        let page = read_index_page(
+            &index,
+            "g1",
+            EventSource::Runner,
+            0,
+            100,
+            MAX_PAGE_SCAN_BYTES,
+            &BTreeSet::new(),
+            &LogScrubber::new(),
+        )
+        .unwrap();
+        let metrics = summarize_events(&page.events)["metrics"].clone();
+        let summary_cost = metrics["cost_usd"].as_f64().expect("cost_usd");
+        assert_eq!(summary_cost, 0.6875, "{metrics}");
+        let carried = run_summary("g1", &page.events, None, &RokoConfig::default())["carried_usd"]
+            .as_f64()
+            .expect("carried_usd");
+        assert_eq!(snapshot.run_spent_usd(), summary_cost + carried);
+    }
+
     /// gap-cb9044: `?skip=live_text,heartbeats` leaves a run's streamed
     /// reasoning, its live text and its heartbeats out of the event pages,
     /// unparsed, and keeps its tool steps, its tool results (one that quotes

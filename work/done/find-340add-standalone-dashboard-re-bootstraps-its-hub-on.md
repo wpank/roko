@@ -2,15 +2,16 @@
 id = "find-340add"
 kind = "finding"
 title = "Standalone dashboard re-bootstraps its hub on state-snapshot.json changes and on every refresh, but bootstrap_from_workdir is once-only and nothing writes that file since Runner-v2"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-cli/tui"]
 created = 2026-12-09
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "4c636c112"
 source = "audit cli-tui TUI-02 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD3 (tui)"
 anchors = ["crates/roko-cli/src/tui/app/channels.rs::App::drain_background_channels", "crates/roko-cli/src/tui/app/event_loop.rs::App::refresh_snapshot"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rq 'last_snapshot_hash' crates/roko-cli/src && ! grep -q 'bootstrap_from_workdir' crates/roko-cli/src/tui/app/event_loop.rs && cargo test -p roko-cli --lib tui::app"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-10T23:05:17Z"
+commit = "4c636c112"
+forced = false
+evidence = "The repeated bootstrap_from_workdir calls (on a state-snapshot.json size change in drain_background_channels and in refresh_snapshot) and last_snapshot_hash are deleted; the constructor seeds the hub once and the event-log follower carries everything after (crates/roko-cli/src/tui/app/channels.rs, event_loop.rs, mod.rs). The 701 tests of cargo test -p roko-cli --lib tui:: pass, standalone_dashboard_passes_over_the_log_its_seed_already_holds among them."
 +++
 
 ## Problem

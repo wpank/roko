@@ -4734,7 +4734,6 @@ dependencies = [
  "indexmap 2.14.0",
  "notify",
  "parking_lot",
- "rand 0.8.7",
  "regex",
  "roko-primitives",
  "rustix 1.1.6",

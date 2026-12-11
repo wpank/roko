@@ -9,7 +9,7 @@ goal = "core"
 size = "M"
 subsystem = ["roko-acp"]
 created = 2026-12-10
-updated = 2026-12-10
+updated = 2026-12-11
 last_verified = 2026-12-10
 source = "audit compose-acp COMP-12 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE2 (compose)"
@@ -53,3 +53,9 @@ passes.
 ## Notes
 
 Cross-process locking needs roko-learn's journal semantics checked.
+
+2026-12-11 (refactor round, RH1, commit cac9b3b3a, find-e6f156): an ACP prompt no longer observes the cascade router;
+`record_cascade_observation`, `compute_acp_reward` and `CASCADE_ROUTER_IO_LOCK` are deleted (a prompt is a capture,
+and the router learns from settled verdicts on Graph runs). `emit_acp_efficiency_event` is awaited before the prompt
+returns (bug-0e081d). What is left of this item is nothing on the cascade side, and "Done when"'s "the second routes
+on the first one's observation" no longer applies; the lead may close it as superseded.

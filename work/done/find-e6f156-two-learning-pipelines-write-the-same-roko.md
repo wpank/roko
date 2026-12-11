@@ -2,20 +2,31 @@
 id = "find-e6f156"
 kind = "finding"
 title = "Two learning pipelines write the same .roko/learn stores under different rules: Graph runs feed sinks in roko-cli, while roko-learn's LearningRuntime (the deleted Runner-v2 loop's facade) takes only capture episodes and trains the cascade router and prompt experiments from unverified captures"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p1"
 goal = "learning"
 size = "L"
 subsystem = ["roko-cli/runtime_feedback"]
 created = 2026-12-10
-updated = 2026-12-10
+updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "cac9b3b3a"
 source = "tmp/refactor-2026-12-09/audit/learn.md#LEARN-05"
 anchors = ["crates/roko-learn/src/runtime_feedback/mod.rs::LearningRuntime::record_completed_run", "crates/roko-learn/src/runtime_feedback/records.rs::RunnerFeedbackEvent", "crates/roko-cli/src/agent_exec.rs::persist_capture_episode_distilled_by", "crates/roko-cli/src/bench.rs"]
 links = { depends_on = [], blocks = [], related = ["bug-bf7bb8", "find-7574ec", "spec-7a71d6"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rqE 'record_runner_event|RunnerFeedbackEvent' crates/ && ! grep -q 'fn update_cascade_router' crates/roko-learn/src/runtime_feedback/mod.rs && cargo test -p roko-learn --lib runtime_feedback"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T16:37:41Z"
+commit = "cac9b3b3a"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "cac9b3b3a, the lead decision of 2026-12-11 (a capture writes what it can know and no learned state): roko-learn LearningRuntime keeps the episode with its derived records, the cost row, bench efficiency event and the completion hook; the cascade update, experiment commit, skill mining, playbook and rule outcomes, local rewards, reflections, section effects, latency stats and the c-factor cadence are deleted with UpdateFrequency and RegressionConfig (the affect appraisal is unchanged, held). roko chat and ACP prompts record their calls without the router. The WAL replay moved to model_call_feedback.rs. Store owners are tabled in the roko-learn crate doc and README. Red first: a_capture_writes_no_learned_state failed on the old code (a capture wrote cascade-router.json). Green: rcargo test -p roko-learn (1250 lib, integration, doc), -p roko-acp (243 lib, 19 integration), -p roko-cli --lib (3675 passed, 8 ignored); clippy -D warnings on the three crates. The writers left outside Graph runs are filed as find-c4e0f8."
 +++
 
 ## Problem

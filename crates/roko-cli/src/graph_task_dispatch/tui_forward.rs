@@ -9,7 +9,8 @@ impl GraphTaskDispatcher {
     /// Called after `run_shared_agent_bridge` returns. Each event in the
     /// dispatch result is mapped to the corresponding `TuiBridge` method
     /// which publishes a `DashboardEvent` through the StateHub, numbered as
-    /// attempt `attempt` of the task (bug-369c21).
+    /// attempt `attempt` of the task (bug-369c21). The try closes the
+    /// agent's row right after (`try_run::AgentRow`).
     pub(super) fn forward_dispatch_events_to_tui(
         &self,
         spec: &TaskExecutionSpec,
@@ -65,9 +66,6 @@ impl GraphTaskDispatcher {
                 _ => {}
             }
         }
-
-        // Emit agent completed event.
-        tui.agent_completed(&agent_id, plan_id, task_id, attempt);
     }
 }
 

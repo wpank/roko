@@ -292,14 +292,18 @@ impl ProviderAdapter for PerplexityAdapter {
         }
 
         let name = agent_name(options, &format!("perplexity:{}", model.slug));
-        Ok(Box::new(
-            PerplexityChatAgent::new(
-                perplexity_client(provider, model, options)?,
-                model.slug.clone(),
-                name,
-            )
-            .with_search_options(perplexity_search_options(model, options)),
-        ))
+        let mut agent = PerplexityChatAgent::new(
+            perplexity_client(provider, model, options)?,
+            model.slug.clone(),
+            name,
+        )
+        .with_search_options(perplexity_search_options(model, options));
+        // The caller's instructions (a task's role prompt, the research
+        // prompt) reach a model without tools as they reach one with them.
+        if let Some(prompt) = &options.system_prompt {
+            agent = agent.with_system_prompt(prompt.clone());
+        }
+        Ok(Box::new(agent))
     }
 
     fn supports_local_tool_runtime(&self) -> bool {

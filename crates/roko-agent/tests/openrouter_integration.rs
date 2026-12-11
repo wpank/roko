@@ -1,21 +1,21 @@
 #![allow(missing_docs)]
 
+//! OpenRouter through the OpenAI-compatible client: the request goes to the
+//! provider's `base_url` and `/chat/completions` with the provider's extra
+//! headers, and a model's `provider_routing` rides in the body as
+//! OpenRouter's `provider` object.
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use roko_agent::Agent;
-use roko_agent::codex_agent::CodexAgent;
 use roko_agent::http::{HttpPostError, HttpPoster};
-use roko_agent::translate::ChatResponse;
+use roko_agent::tool_loop::backends::create_openai_compat_backend;
 use roko_agent::translate::openai::parse_glm_metadata;
-use roko_core::config::schema::ProviderRouting;
-use roko_core::{Body, Context, Kind, Signal};
-use serde_json::{Map, Value};
-
-fn prompt(text: &str) -> Signal {
-    Signal::builder(Kind::Prompt).body(Body::text(text)).build()
-}
+use roko_agent::translate::{BackendResponse, ChatResponse, RenderedTools, SessionState};
+use roko_core::agent::ProviderKind;
+use roko_core::config::schema::{ModelProfile, ProviderConfig, ProviderRouting};
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone)]
 struct RecordedRequest {
@@ -62,11 +62,71 @@ impl HttpPoster for MockPoster {
     }
 }
 
-#[tokio::test]
-async fn openrouter_glm() {
-    let response = serde_json::json!({
+fn openrouter_provider() -> ProviderConfig {
+    ProviderConfig {
+        kind: ProviderKind::OpenAiCompat,
+        base_url: Some("https://openrouter.ai/api/v1".to_string()),
+        api_key_env: Some("PATH".to_string()),
+        timeout_ms: Some(120_000),
+        extra_headers: Some(HashMap::from([
+            (
+                "HTTP-Referer".to_string(),
+                "https://github.com/nunchi/roko".to_string(),
+            ),
+            ("X-Title".to_string(), "roko-agent".to_string()),
+        ])),
+        ..ProviderConfig::default()
+    }
+}
+
+fn glm_on_openrouter() -> ModelProfile {
+    ModelProfile {
+        provider: "openrouter".to_string(),
+        slug: "z-ai/glm-5.1".to_string(),
+        context_window: 200_000,
+        max_output: Some(1_024),
+        tool_format: "openai_json".to_string(),
+        provider_routing: Some(ProviderRouting {
+            sort: Some("price".to_string()),
+            order: Some(vec!["z-ai".to_string(), "moonshotai".to_string()]),
+            allow_fallbacks: Some(true),
+            max_price: None,
+            require_parameters: None,
+        }),
+        ..ModelProfile::default()
+    }
+}
+
+/// One call through the OpenRouter provider's client, answered with
+/// `response`: the provider's answer and the request it was sent.
+async fn openrouter_call(response: &Value) -> (Value, RecordedRequest) {
+    let (poster, captured) = MockPoster::new(response.to_string());
+    let backend =
+        create_openai_compat_backend(&openrouter_provider(), &glm_on_openrouter(), poster)
+            .expect("create backend");
+    let answer = backend
+        .send_turn(
+            &[json!({"role": "user", "content": "Reply with the single word pong."})],
+            &RenderedTools::JsonArray(json!([])),
+            &SessionState::default(),
+        )
+        .await
+        .expect("send turn");
+    let BackendResponse::Json(answer) = answer else {
+        panic!("a chat completions answer is JSON");
+    };
+    let request = captured
+        .lock()
+        .expect("capture lock")
+        .clone()
+        .expect("captured request");
+    (answer, request)
+}
+
+fn pong(model: &str) -> Value {
+    json!({
         "id": "chatcmpl-test",
-        "model": "z-ai/glm-5.1",
+        "model": model,
         "choices": [{
             "index": 0,
             "message": {"role": "assistant", "content": "pong"},
@@ -78,53 +138,13 @@ async fn openrouter_glm() {
             "total_tokens": 23
         }
     })
-    .to_string();
-    let (poster, captured) = MockPoster::new(response);
+}
 
-    let mut extra_headers = HashMap::new();
-    extra_headers.insert(
-        "HTTP-Referer".to_string(),
-        "https://github.com/nunchi/roko".to_string(),
-    );
-    extra_headers.insert("X-Title".to_string(), "roko-agent".to_string());
+#[tokio::test]
+async fn openrouter_glm() {
+    let (answer, request) = openrouter_call(&pong("z-ai/glm-5.1")).await;
+    assert_eq!(answer["choices"][0]["message"]["content"], "pong");
 
-    let mut extra_body_params = Map::new();
-    extra_body_params.insert(
-        "provider".to_string(),
-        serde_json::to_value(ProviderRouting {
-            sort: Some("price".to_string()),
-            order: Some(vec!["z-ai".to_string(), "moonshotai".to_string()]),
-            allow_fallbacks: Some(true),
-            max_price: None,
-            require_parameters: None,
-        })
-        .expect("serialize provider routing"),
-    );
-
-    let agent = CodexAgent::new("test-key", "z-ai/glm-5.1")
-        .with_base_url("https://openrouter.ai/api")
-        .with_extra_headers(extra_headers)
-        .with_extra_body_params(extra_body_params)
-        .with_http_poster(poster)
-        .with_name("openrouter-glm");
-
-    let result = agent
-        .run(&prompt("Reply with the single word pong."), &Context::now())
-        .await;
-    assert!(
-        result.success,
-        "{}",
-        result.output.body.as_text().unwrap_or("unknown")
-    );
-    assert_eq!(result.output.body.as_text().unwrap_or(""), "pong");
-    assert_eq!(result.usage.input_tokens, 15);
-    assert_eq!(result.usage.output_tokens, 8);
-
-    let request = captured
-        .lock()
-        .expect("capture lock")
-        .clone()
-        .expect("captured request");
     assert_eq!(request.url, "https://openrouter.ai/api/v1/chat/completions");
     assert_eq!(request.timeout_ms, 120_000);
 
@@ -132,7 +152,7 @@ async fn openrouter_glm() {
     assert_eq!(parsed["model"], "z-ai/glm-5.1");
     assert_eq!(
         parsed["provider"],
-        serde_json::json!({
+        json!({
             "sort": "price",
             "order": ["z-ai", "moonshotai"],
             "allow_fallbacks": true
@@ -151,79 +171,30 @@ async fn openrouter_glm() {
             .iter()
             .any(|(name, value)| name.eq_ignore_ascii_case("X-Title") && value == "roko-agent")
     );
+    assert!(
+        request
+            .headers
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case("authorization")
+                && value.starts_with("Bearer "))
+    );
 }
 
+/// OpenRouter may serve the request on a fallback model; the answer names
+/// the one that served it.
 #[tokio::test]
 async fn openrouter_fallback() {
-    let response = serde_json::json!({
-        "id": "chatcmpl-test",
-        "model": "z-ai/glm-5",
-        "choices": [{
-            "index": 0,
-            "message": {"role": "assistant", "content": "pong"},
-            "finish_reason": "stop"
-        }],
-        "usage": {
-            "prompt_tokens": 15,
-            "completion_tokens": 8,
-            "total_tokens": 23
-        }
-    })
-    .to_string();
-    let (poster, captured) = MockPoster::new(response.clone());
+    let response = pong("z-ai/glm-5");
+    let (answer, request) = openrouter_call(&response).await;
+    assert_eq!(answer["choices"][0]["message"]["content"], "pong");
 
-    let mut extra_headers = HashMap::new();
-    extra_headers.insert(
-        "HTTP-Referer".to_string(),
-        "https://github.com/nunchi/roko".to_string(),
-    );
-    extra_headers.insert("X-Title".to_string(), "roko-agent".to_string());
-
-    let mut extra_body_params = Map::new();
-    extra_body_params.insert(
-        "provider".to_string(),
-        serde_json::to_value(ProviderRouting {
-            sort: Some("price".to_string()),
-            order: Some(vec!["z-ai".to_string(), "moonshotai".to_string()]),
-            allow_fallbacks: Some(true),
-            max_price: None,
-            require_parameters: None,
-        })
-        .expect("serialize provider routing"),
-    );
-
-    let agent = CodexAgent::new("test-key", "z-ai/glm-5.1")
-        .with_base_url("https://openrouter.ai/api")
-        .with_extra_headers(extra_headers)
-        .with_extra_body_params(extra_body_params)
-        .with_http_poster(poster)
-        .with_name("openrouter-fallback");
-
-    let result = agent
-        .run(&prompt("Reply with the single word pong."), &Context::now())
-        .await;
-    assert!(
-        result.success,
-        "{}",
-        result.output.body.as_text().unwrap_or("unknown")
-    );
-    assert_eq!(result.output.body.as_text().unwrap_or(""), "pong");
-
-    let parsed_response: Value = serde_json::from_str(&response).expect("response json");
     let chat_response = ChatResponse {
-        metadata: parse_glm_metadata(&parsed_response),
+        metadata: parse_glm_metadata(&answer),
         ..Default::default()
     };
     assert_eq!(
         chat_response.metadata.model_used.as_deref(),
         Some("z-ai/glm-5")
     );
-
-    let request = captured
-        .lock()
-        .expect("capture lock")
-        .clone()
-        .expect("captured request");
     assert_eq!(request.url, "https://openrouter.ai/api/v1/chat/completions");
-    assert_eq!(request.timeout_ms, 120_000);
 }

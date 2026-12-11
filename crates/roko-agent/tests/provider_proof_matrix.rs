@@ -41,11 +41,12 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{scripted_response, spawn_scripted_server};
+use common::{TcpRecordedRequest, scripted_response, spawn_scripted_server};
+use roko_agent::AgentResult;
 use roko_agent::parity_matrix::{
     Capability, CapabilityState, ProviderCapabilityMatrix, provider_label,
 };
-use roko_agent::provider::{AgentOptions, ProviderAdapter};
+use roko_agent::provider::{AgentOptions, ProviderAdapter, adapter_for_kind};
 use roko_core::agent::ProviderKind;
 use roko_core::config::DEFAULT_TTFT_TIMEOUT_MS;
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
@@ -452,6 +453,85 @@ fn gemini_hello_response(model: &str) -> Value {
     })
 }
 
+/// What one probe of an OpenAI-wire provider's production adapter saw.
+struct WireProbe {
+    result: AgentResult,
+    requests: Vec<TcpRecordedRequest>,
+    elapsed: Duration,
+}
+
+/// Run `kind`'s production adapter (`adapter_for_kind`) for `model` against a
+/// scripted server that gives `answers` in turn, the provider's `base_url`
+/// being the server's address followed by `base_path`.
+async fn openai_wire_probe(
+    kind: ProviderKind,
+    base_path: &str,
+    model: &ModelProfile,
+    options: &AgentOptions,
+    answers: Vec<Value>,
+) -> WireProbe {
+    let server = spawn_scripted_server(
+        answers
+            .into_iter()
+            .map(|answer| scripted_response(200, answer))
+            .collect(),
+    );
+    let provider = http_provider_config(kind, format!("{}{base_path}", server.base_url()));
+    let started = Instant::now();
+    let agent = adapter_for_kind(kind)
+        .create_agent(&provider, model, options)
+        .expect("create agent");
+    let result = agent.run(&probe_signal(), &Context::now()).await;
+    let elapsed = started.elapsed();
+    let requests = server.requests();
+    server.join();
+    WireProbe {
+        result,
+        requests,
+        elapsed,
+    }
+}
+
+/// The proof-matrix row of an OpenAI-wire provider's hello probe.
+async fn openai_wire_row(
+    kind: ProviderKind,
+    base_path: &str,
+    model_slug: &str,
+) -> ProviderProofRow {
+    let probe = openai_wire_probe(
+        kind,
+        base_path,
+        &openai_compat_model(model_slug, false),
+        &AgentOptions::default(),
+        vec![openai_hello_response(model_slug)],
+    )
+    .await;
+    if probe.result.success {
+        ProviderProofRow::ok(
+            kind,
+            "http",
+            probe.elapsed,
+            Some(model_slug.to_string()),
+            probe.result.output.body.as_text().ok().map(str::len),
+            Some(u64::from(probe.result.usage.input_tokens)),
+            Some(u64::from(probe.result.usage.output_tokens)),
+            false,
+        )
+    } else {
+        ProviderProofRow::failed(
+            kind,
+            "http",
+            Some(probe.elapsed),
+            probe
+                .result
+                .output
+                .body
+                .as_text()
+                .unwrap_or("unknown error"),
+        )
+    }
+}
+
 // ─── Tier 1: Hermetic mock tests ─────────────────────────────────────────────
 
 /// AnthropicApi: exercises the Anthropic Messages API adapter against a scripted
@@ -534,88 +614,93 @@ async fn hermetic_anthropic_api_probe() {
     server.join();
 }
 
-/// OpenAiCompat: exercises the OpenAI chat-completions-compatible adapter using
-/// the wiremock-based mock server. Covers the family used by Ollama, GLM,
-/// Kimi, OpenRouter, and similar deployments.
+/// OpenAiCompat: exercises the OpenAI-compatible provider's adapter against a
+/// scripted server. Covers the family used by Ollama, GLM, Kimi, OpenRouter,
+/// and similar deployments: the call goes to `{base_url}/chat/completions`.
 #[tokio::test]
 async fn hermetic_openai_compat_probe() {
-    use roko_agent::Agent;
-    use roko_agent::openai_agent::OpenAiAgent;
-
     let model_slug = "gpt-4o-mini";
-    let server = spawn_scripted_server(vec![scripted_response(
-        200,
-        openai_hello_response(model_slug),
-    )]);
-    let started = Instant::now();
-    let agent = OpenAiAgent::new("test-key", model_slug).with_base_url(&server.base_url);
-    let result = agent.run(&probe_signal(), &Context::now()).await;
-    let elapsed = started.elapsed();
+    let probe = openai_wire_probe(
+        ProviderKind::OpenAiCompat,
+        "/v1",
+        &openai_compat_model(model_slug, false),
+        &AgentOptions::default(),
+        vec![openai_hello_response(model_slug)],
+    )
+    .await;
 
     assert!(
-        result.success,
+        probe.result.success,
         "OpenAiCompat probe failed: {}",
-        result.output.body.as_text().unwrap_or("(no text)")
+        probe.result.output.body.as_text().unwrap_or("(no text)")
     );
-    let text = result
-        .output
-        .body
-        .as_text()
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let text = probe.result.output.body.as_text().unwrap_or("").trim();
     assert!(!text.is_empty(), "OpenAiCompat returned empty response");
+    assert!(
+        probe.result.usage.input_tokens > 0,
+        "OpenAiCompat should report token usage (got {:?})",
+        probe.result.usage
+    );
 
-    let requests = server.requests();
-    assert_eq!(requests.len(), 1, "expected one request");
-    let req = &requests[0];
-    assert_eq!(req.path, "/chat/completions");
+    assert_eq!(probe.requests.len(), 1, "expected one request");
+    assert_eq!(probe.requests[0].path, "/v1/chat/completions");
 
     eprintln!(
         "[proof] openai_compat ok: text_len={} elapsed={:?}",
         text.len(),
-        elapsed
+        probe.elapsed
     );
-    server.join();
 }
 
-/// OpenAiCompat with tool calls: verify tool-call response round-trip parsing.
-///
-/// `OpenAiAgent` is a single-shot adapter: it makes exactly one HTTP request
-/// and returns a failure when the response contains `tool_calls` (content is
-/// null). We verify it does not panic and that exactly one request was sent.
+/// OpenAiCompat with tool calls: a tool-calling model runs roko's tool loop.
+/// The first answer's `read_file` call goes through the dispatcher, its
+/// result goes back in the second request, and the second answer ends the
+/// run. Built without a role, the agent runs under the default safety layer,
+/// which refuses `read_file`; the refusal is the result the model gets.
 #[tokio::test]
 async fn hermetic_openai_compat_tool_probe() {
-    use roko_agent::Agent;
-    use roko_agent::openai_agent::OpenAiAgent;
-
     let model_slug = "gpt-4o-mini";
-    // Single scripted response: a tool_calls payload.  OpenAiAgent does not
-    // implement a tool loop, so it will fail gracefully after one request.
-    let server = spawn_scripted_server(vec![scripted_response(
-        200,
-        openai_tool_response(model_slug),
-    )]);
-    let agent = OpenAiAgent::new("test-key", model_slug).with_base_url(&server.base_url);
+    let workdir = tempfile::tempdir().expect("workdir");
+    let options = AgentOptions {
+        working_dir: Some(workdir.path().to_path_buf()),
+        ..AgentOptions::default()
+    };
+    let probe = openai_wire_probe(
+        ProviderKind::OpenAiCompat,
+        "/v1",
+        &openai_compat_model(model_slug, true),
+        &options,
+        vec![
+            openai_tool_response(model_slug),
+            openai_hello_response(model_slug),
+        ],
+    )
+    .await;
 
-    // The agent should not panic when it receives a tool_calls response.
-    let result = agent.run(&probe_signal(), &Context::now()).await;
-    // content=null triggers a graceful failure (not a crash).
-    let _ = result.success;
-
-    // Capture snapshot before dropping the server so the background thread
-    // exits naturally (it served its one scripted response and is done).
-    let request_count = server.requests().len();
-    assert_eq!(
-        request_count, 1,
-        "OpenAiAgent must send exactly one request"
+    assert!(
+        probe.result.success,
+        "OpenAiCompat tool probe failed: {}",
+        probe.result.output.body.as_text().unwrap_or("(no text)")
+    );
+    assert_eq!(probe.requests.len(), 2, "one request per model turn");
+    let second: Value = serde_json::from_str(&probe.requests[1].body).expect("request json");
+    let tool_result = second["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .find(|message| message["tool_call_id"] == "call-proof-001")
+        .expect("the tool result goes back to the model");
+    assert!(
+        tool_result["content"]
+            .as_str()
+            .is_some_and(|content| content.contains("read_file")),
+        "{tool_result}"
     );
 
-    eprintln!("[proof] openai_compat_tools probe: {request_count} requests");
-    // Do not call server.join() — the server thread exits after serving its
-    // single scripted response, so join() is safe; but skipping it avoids
-    // a race if the OS delays thread cleanup.
-    drop(server);
+    eprintln!(
+        "[proof] openai_compat_tools probe: {} requests",
+        probe.requests.len()
+    );
 }
 
 /// AnthropicApi tool probe: verify that the adapter can send tool definitions
@@ -690,60 +775,57 @@ async fn hermetic_anthropic_api_tool_probe() {
     server.join();
 }
 
-/// CerebrasApi: exercises the Cerebras adapter using a mock server. Verifies
-/// the three Cerebras-specific workarounds (temperature=0, parallel_tool_calls=false,
-/// content normalisation) are applied.
+/// CerebrasApi: exercises the Cerebras adapter against a scripted server. A
+/// small model answers at temperature 0 unless its profile says otherwise.
 #[tokio::test]
 async fn hermetic_cerebras_api_probe() {
-    use roko_agent::Agent;
-    use roko_agent::openai_agent::OpenAiAgent;
-
     let model_slug = "llama3.1-8b";
-    let server = spawn_scripted_server(vec![scripted_response(
-        200,
-        openai_hello_response(model_slug),
-    )]);
-    let agent = OpenAiAgent::new("cerebras-test-key", model_slug).with_base_url(&server.base_url);
-    let started = Instant::now();
-    let result = agent.run(&probe_signal(), &Context::now()).await;
-    let elapsed = started.elapsed();
+    let probe = openai_wire_probe(
+        ProviderKind::CerebrasApi,
+        "/v1",
+        &openai_compat_model(model_slug, false),
+        &AgentOptions::default(),
+        vec![openai_hello_response(model_slug)],
+    )
+    .await;
 
     assert!(
-        result.success,
+        probe.result.success,
         "CerebrasApi probe failed: {}",
-        result.output.body.as_text().unwrap_or("(no text)")
+        probe.result.output.body.as_text().unwrap_or("(no text)")
     );
+    assert_eq!(probe.requests.len(), 1, "expected one request");
+    assert_eq!(probe.requests[0].path, "/v1/chat/completions");
+    let body: Value = serde_json::from_str(&probe.requests[0].body).expect("request json");
+    assert_eq!(body["temperature"], 0);
 
-    eprintln!("[proof] cerebras_api ok: elapsed={:?}", elapsed);
-    server.join();
+    eprintln!("[proof] cerebras_api ok: elapsed={:?}", probe.elapsed);
 }
 
-/// PerplexityApi: exercises the Perplexity Sonar adapter using a mock server.
-/// Perplexity is OpenAI-compatible but search-focused and does not support tool
-/// definitions in standard calls.
+/// PerplexityApi: exercises the Perplexity Sonar adapter against a scripted
+/// server. Perplexity is OpenAI-compatible but search-focused; its API has no
+/// version path, so the call goes to `{base_url}/chat/completions`.
 #[tokio::test]
 async fn hermetic_perplexity_api_probe() {
-    use roko_agent::Agent;
-    use roko_agent::openai_agent::OpenAiAgent;
-
     let model_slug = "sonar-pro";
-    let server = spawn_scripted_server(vec![scripted_response(
-        200,
-        openai_hello_response(model_slug),
-    )]);
-    let agent = OpenAiAgent::new("perplexity-test-key", model_slug).with_base_url(&server.base_url);
-    let started = Instant::now();
-    let result = agent.run(&probe_signal(), &Context::now()).await;
-    let elapsed = started.elapsed();
+    let probe = openai_wire_probe(
+        ProviderKind::PerplexityApi,
+        "",
+        &openai_compat_model(model_slug, false),
+        &AgentOptions::default(),
+        vec![openai_hello_response(model_slug)],
+    )
+    .await;
 
     assert!(
-        result.success,
+        probe.result.success,
         "PerplexityApi probe failed: {}",
-        result.output.body.as_text().unwrap_or("(no text)")
+        probe.result.output.body.as_text().unwrap_or("(no text)")
     );
+    assert_eq!(probe.requests.len(), 1, "expected one request");
+    assert_eq!(probe.requests[0].path, "/chat/completions");
 
-    eprintln!("[proof] perplexity_api ok: elapsed={:?}", elapsed);
-    server.join();
+    eprintln!("[proof] perplexity_api ok: elapsed={:?}", probe.elapsed);
 }
 
 /// GeminiApi: exercises the Gemini API adapter. The Gemini adapter uses a
@@ -910,44 +992,10 @@ fn capability_matrix_markdown_report_covers_all_kinds() {
 /// and always passes in CI.
 #[tokio::test]
 async fn hermetic_full_proof_matrix() {
-    use roko_agent::Agent;
-    use roko_agent::openai_agent::OpenAiAgent;
-
     let mut rows: Vec<ProviderProofRow> = Vec::new();
 
     // ── OpenAiCompat ────────────────────────────────────────────────
-    {
-        let kind = ProviderKind::OpenAiCompat;
-        let model_slug = "gpt-4o-mini";
-        let server = spawn_scripted_server(vec![scripted_response(
-            200,
-            openai_hello_response(model_slug),
-        )]);
-        let started = Instant::now();
-        let agent = OpenAiAgent::new("test-key", model_slug).with_base_url(&server.base_url);
-        let result = agent.run(&probe_signal(), &Context::now()).await;
-        let elapsed = started.elapsed();
-        if result.success {
-            rows.push(ProviderProofRow::ok(
-                kind,
-                "http",
-                elapsed,
-                Some(model_slug.to_string()),
-                result.output.body.as_text().ok().map(|t| t.len()),
-                Some(result.usage.input_tokens as u64),
-                Some(result.usage.output_tokens as u64),
-                false,
-            ));
-        } else {
-            rows.push(ProviderProofRow::failed(
-                kind,
-                "http",
-                Some(elapsed),
-                result.output.body.as_text().unwrap_or("unknown error"),
-            ));
-        }
-        server.join();
-    }
+    rows.push(openai_wire_row(ProviderKind::OpenAiCompat, "/v1", "gpt-4o-mini").await);
 
     // ── AnthropicApi ────────────────────────────────────────────────
     {
@@ -1002,72 +1050,10 @@ async fn hermetic_full_proof_matrix() {
     }
 
     // ── CerebrasApi ─────────────────────────────────────────────────
-    {
-        let kind = ProviderKind::CerebrasApi;
-        let model_slug = "llama3.1-8b";
-        let server = spawn_scripted_server(vec![scripted_response(
-            200,
-            openai_hello_response(model_slug),
-        )]);
-        let started = Instant::now();
-        let agent = OpenAiAgent::new("cerebras-key", model_slug).with_base_url(&server.base_url);
-        let result = agent.run(&probe_signal(), &Context::now()).await;
-        let elapsed = started.elapsed();
-        if result.success {
-            rows.push(ProviderProofRow::ok(
-                kind,
-                "http",
-                elapsed,
-                Some(model_slug.to_string()),
-                result.output.body.as_text().ok().map(|t| t.len()),
-                Some(result.usage.input_tokens as u64),
-                Some(result.usage.output_tokens as u64),
-                false,
-            ));
-        } else {
-            rows.push(ProviderProofRow::failed(
-                kind,
-                "http",
-                Some(elapsed),
-                result.output.body.as_text().unwrap_or("unknown error"),
-            ));
-        }
-        server.join();
-    }
+    rows.push(openai_wire_row(ProviderKind::CerebrasApi, "/v1", "llama3.1-8b").await);
 
     // ── PerplexityApi ────────────────────────────────────────────────
-    {
-        let kind = ProviderKind::PerplexityApi;
-        let model_slug = "sonar-pro";
-        let server = spawn_scripted_server(vec![scripted_response(
-            200,
-            openai_hello_response(model_slug),
-        )]);
-        let started = Instant::now();
-        let agent = OpenAiAgent::new("perplexity-key", model_slug).with_base_url(&server.base_url);
-        let result = agent.run(&probe_signal(), &Context::now()).await;
-        let elapsed = started.elapsed();
-        if result.success {
-            rows.push(ProviderProofRow::ok(
-                kind,
-                "http",
-                elapsed,
-                Some(model_slug.to_string()),
-                result.output.body.as_text().ok().map(|t| t.len()),
-                Some(result.usage.input_tokens as u64),
-                Some(result.usage.output_tokens as u64),
-                false,
-            ));
-        } else {
-            rows.push(ProviderProofRow::failed(
-                kind,
-                "http",
-                Some(elapsed),
-                result.output.body.as_text().unwrap_or("unknown error"),
-            ));
-        }
-        server.join();
-    }
+    rows.push(openai_wire_row(ProviderKind::PerplexityApi, "", "sonar-pro").await);
 
     // ── GeminiApi ────────────────────────────────────────────────────
     {
@@ -1270,19 +1256,28 @@ async fn live_anthropic_api_probe() {
 #[tokio::test]
 #[ignore = "requires CEREBRAS_API_KEY; run with --ignored"]
 async fn live_cerebras_api_probe() {
-    let api_key = match std::env::var("CEREBRAS_API_KEY") {
-        Ok(k) if !k.trim().is_empty() => k,
+    match std::env::var("CEREBRAS_API_KEY") {
+        Ok(k) if !k.trim().is_empty() => {}
         _ => {
             eprintln!("[proof] SKIP live_cerebras_api_probe: CEREBRAS_API_KEY not set");
             return;
         }
-    };
-
-    use roko_agent::Agent;
-    use roko_agent::openai_agent::OpenAiAgent;
+    }
 
     let model_slug = "llama3.1-8b";
-    let agent = OpenAiAgent::new(api_key, model_slug).with_base_url("https://api.cerebras.ai/v1");
+    let provider = ProviderConfig {
+        base_url: Some("https://api.cerebras.ai/v1".to_string()),
+        api_key_env: Some("CEREBRAS_API_KEY".to_string()),
+        timeout_ms: Some(30_000),
+        ..dummy_provider_config(ProviderKind::CerebrasApi)
+    };
+    let agent = adapter_for_kind(ProviderKind::CerebrasApi)
+        .create_agent(
+            &provider,
+            &openai_compat_model(model_slug, false),
+            &AgentOptions::default(),
+        )
+        .expect("create Cerebras agent");
 
     let started = Instant::now();
     let result = agent.run(&probe_signal(), &Context::now()).await;
@@ -1389,19 +1384,28 @@ async fn live_gemini_api_probe() {
 #[tokio::test]
 #[ignore = "requires OPENAI_API_KEY; run with --ignored"]
 async fn live_openai_compat_probe() {
-    let api_key = match std::env::var("OPENAI_API_KEY") {
-        Ok(k) if !k.trim().is_empty() => k,
+    match std::env::var("OPENAI_API_KEY") {
+        Ok(k) if !k.trim().is_empty() => {}
         _ => {
             eprintln!("[proof] SKIP live_openai_compat_probe: OPENAI_API_KEY not set");
             return;
         }
-    };
-
-    use roko_agent::Agent;
-    use roko_agent::openai_agent::OpenAiAgent;
+    }
 
     let model_slug = "gpt-4o-mini";
-    let agent = OpenAiAgent::new(api_key, model_slug).with_base_url("https://api.openai.com/v1");
+    let provider = ProviderConfig {
+        base_url: Some("https://api.openai.com/v1".to_string()),
+        api_key_env: Some("OPENAI_API_KEY".to_string()),
+        timeout_ms: Some(30_000),
+        ..dummy_provider_config(ProviderKind::OpenAiCompat)
+    };
+    let agent = adapter_for_kind(ProviderKind::OpenAiCompat)
+        .create_agent(
+            &provider,
+            &openai_compat_model(model_slug, false),
+            &AgentOptions::default(),
+        )
+        .expect("create OpenAI-compatible agent");
 
     let started = Instant::now();
     let result = agent.run(&probe_signal(), &Context::now()).await;

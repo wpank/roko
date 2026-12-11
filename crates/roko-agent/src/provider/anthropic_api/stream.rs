@@ -122,7 +122,6 @@ struct ToolBlockState {
     id: String,
     name: String,
     json_acc: String,
-    started: bool,
 }
 
 /// Usage reported in `message_start`.
@@ -142,7 +141,8 @@ impl AnthropicStreamState {
         }
     }
 
-    /// Returns true if a `Done` event has been emitted.
+    /// Returns true if a `Done` event has been emitted, for the tests.
+    #[cfg(test)]
     pub fn is_done(&self) -> bool {
         self.done_emitted
     }
@@ -286,7 +286,6 @@ impl AnthropicStreamState {
                         id: id.clone(),
                         name: name.clone(),
                         json_acc: String::new(),
-                        started: true,
                     },
                 );
 

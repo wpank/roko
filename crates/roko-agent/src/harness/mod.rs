@@ -39,7 +39,7 @@ pub mod capability;
 pub mod service;
 
 // PR-1 re-exports
-pub use child_process_runner::{ChildProcessRunner, ScrubbedEnv, SpawnedChild};
+pub use child_process_runner::{ChildProcessRunner, ScrubbedEnv};
 pub use error::HarnessError;
 pub use events::{EventParser, HarnessEvent, harness_events_to_agent_result};
 

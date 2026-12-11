@@ -68,12 +68,8 @@ impl ProviderAdapter for CerebrasAdapter {
             let mut tool_loop_provider = provider.clone();
             tool_loop_provider.timeout_ms = Some(timeout);
             let poster = Arc::new(ReqwestPoster::new());
-            let backend = create_observed_openai_compat_backend(
-                &tool_loop_provider,
-                model,
-                poster,
-                options.live_output.clone(),
-            )?;
+            let backend =
+                create_observed_openai_compat_backend(&tool_loop_provider, model, poster, options)?;
 
             let tool_loop = ToolLoop::new(translator, dispatcher, backend)
                 .with_max_iterations(tool_loop_max_iterations_for_options(model, options))

@@ -40,21 +40,12 @@ struct CodexItem {
     /// Agent text message (on `agent_message` items).
     #[serde(default)]
     text: Option<String>,
-    /// Command string (on `command_execution` items).
-    #[serde(default)]
-    command: Option<String>,
     /// Command output (on completed `command_execution` items).
     #[serde(default)]
     aggregated_output: Option<String>,
-    /// Exit code (on completed `command_execution` items).
-    #[serde(default)]
-    exit_code: Option<i32>,
     /// File changes (on `file_change` items).
     #[serde(default)]
     changes: Option<Vec<CodexFileChange>>,
-    /// Item status (`in_progress`, `completed`).
-    #[serde(default)]
-    status: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

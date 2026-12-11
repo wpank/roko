@@ -1,26 +1,14 @@
+//! What Perplexity's chat completions add to the OpenAI wire: search options
+//! in the request body and search metadata in the answer. The request itself
+//! goes through roko's OpenAI-compatible client
+//! ([`crate::OpenAiCompatLlmBackend`]), like every OpenAI-compatible call.
+
 use crate::perplexity::types::{Annotation, PerplexityMetadata, SearchOptions, SearchResult};
 use serde_json::{Map, Value, json};
 
-pub(crate) fn chat_endpoint(base_url: &str) -> String {
-    let trimmed = base_url.trim_end_matches('/');
-    format!("{trimmed}/chat/completions")
-}
-
-pub(crate) fn headers(api_key: &str) -> Vec<(String, String)> {
-    vec![
-        ("Authorization".to_string(), format!("Bearer {api_key}")),
-        ("Content-Type".to_string(), "application/json".to_string()),
-    ]
-}
-
-pub(crate) fn base_chat_body(model_slug: &str, messages: Vec<Value>) -> Value {
-    json!({
-        "model": model_slug,
-        "messages": messages,
-    })
-}
-
-pub(crate) fn apply_search_options(body: &mut Map<String, Value>, opts: &SearchOptions) {
+/// `opts` as the chat-completions body parameters Perplexity reads them from.
+pub(crate) fn search_body(opts: &SearchOptions) -> Map<String, Value> {
+    let mut body = Map::new();
     if let Some(ref filter) = opts.search_domain_filter {
         body.insert("search_domain_filter".to_string(), json!(filter));
     }
@@ -57,6 +45,18 @@ pub(crate) fn apply_search_options(body: &mut Map<String, Value>, opts: &SearchO
     if let Some(ref location) = opts.user_location {
         body.insert("user_location".to_string(), json!(location));
     }
+    body
+}
+
+/// The error an answer with an `error` object reports, in its own words:
+/// Perplexity can answer a refused request with HTTP 200 and such a body.
+pub(crate) fn answer_error(raw: &Value) -> Option<String> {
+    let error = raw.get("error")?;
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown api error");
+    Some(format!("api error: {message}"))
 }
 
 pub(crate) fn parse_pplx_meta(raw: &Value) -> PerplexityMetadata {

@@ -30,7 +30,6 @@ pub mod merge;
 pub mod persist;
 pub mod plan_dag;
 pub mod plan_loader;
-pub mod preflight;
 pub mod projection;
 pub mod queue_manifest;
 pub mod sse_stream;

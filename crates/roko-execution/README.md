@@ -26,10 +26,9 @@ where it starts: the plan runner in `crates/roko-cli/src/graph_execution/plan_ru
   and the budget; `start` runs the graph on a `GraphEngine` with `default_registry` and returns an
   `AuthoredGraphReport`. `drive_controller` runs the two in order.
 - Callers: `crates/roko-cli/src/doctor.rs`, `crates/roko-cli/src/config_cmd.rs` and
-  `crates/roko-cli/src/chat_inline/commands.rs` call `DiagnosticService::run`. `run_preflight_checks` in
-  `crates/roko-cli/src/runner/preflight.rs` wraps it as a plan preflight, but nothing outside that file's tests
-  calls it. `cmd_graph_run` in `crates/roko-cli/src/commands/graph.rs` runs the controller's `preflight`, then
-  builds and runs the engine itself.
+  `crates/roko-cli/src/chat_inline/commands.rs` call `DiagnosticService::run`. `graph_run_preflight` in
+  `crates/roko-cli/src/commands/graph.rs` runs the controller's `preflight` for `roko graph run`, which then builds
+  and runs the engine itself.
 
 ## Invariants and files
 

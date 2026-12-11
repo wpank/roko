@@ -170,7 +170,6 @@ FAST operates under a strict bounded contract:
 | Concurrent tasks | 1 (default; `--max-tasks` override) | Prevents concurrent compiler owners |
 | Retries | 0 (default; `--max-retries` override) | Forces first-attempt success |
 | Gate mode | `ROKO_GATE_MODE=focused` | Task's authored `verify` command only |
-| Preflight | Skipped (`ROKO_SKIP_PREFLIGHT=1`) | No workspace-wide compilation |
 | Evidence | Structured event stream required | Durable run proof |
 
 FAST tells the provider to hand off after patching, captures a private evidence

@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -246,10 +247,13 @@ def verify_endpoints(base_url: str, deadline: float) -> list[str]:
     )
     checks.append("gates: /api/gates/summary")
 
-    status, body = request_json("GET", f"{base_url}/api/gates/history?limit=20")
-    assert_ok("gates history", status, body)
-    assert_shape("gates history", isinstance(body.get("history"), list) and len(body["history"]) > 0, body)
-    checks.append("gates: /api/gates/history")
+    # serve keeps a history per gate, at /api/gates/{gate_name}/history.
+    gate_name = next(key for key in body if key.startswith("shell"))
+    gate_path = urllib.parse.quote(gate_name, safe="")
+    status, body = request_json("GET", f"{base_url}/api/gates/{gate_path}/history")
+    assert_ok("gate history", status, body)
+    assert_shape("gate history", isinstance(body.get("history"), list) and len(body["history"]) > 0, body)
+    checks.append(f"gates: /api/gates/{gate_name}/history")
 
     status, body = request_json("GET", f"{base_url}/api/episodes")
     assert_ok("episodes", status, body)

@@ -7,7 +7,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Shared async runtime primitives for Bardo: typed event bus, process supervision, and cancellation."
+description = "Generic async infrastructure for roko: event buses, cancellation, process supervision, the dashboard state hub, runtime-event logs and telemetry lenses."
 
 [lints]
 workspace = true

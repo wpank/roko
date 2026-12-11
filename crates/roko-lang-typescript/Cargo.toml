@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "TypeScript/JavaScript language provider and build systems (npm/pnpm/yarn) for roko-core traits."
+description = "The TypeScript and JavaScript LanguageProvider for roko-core: imports and top-level symbols from TS and JS source text."
 
 [lints]
 workspace = true

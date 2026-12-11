@@ -56,7 +56,7 @@ members = [
     # Daimon subsystem — affect and motivation modeling.
     "crates/roko-daimon",
 
-    # Language providers — trait impls for specific languages/build systems.
+    # Language providers: roko-core's LanguageProvider for Rust, TypeScript and Go source.
     "crates/roko-lang-rust",
     "crates/roko-lang-typescript",
     "crates/roko-lang-go",

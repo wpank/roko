@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Go language provider and build system for roko-core traits."
+description = "The Go LanguageProvider for roko-core: imports and top-level symbols from Go source text."
 
 [lints]
 workspace = true

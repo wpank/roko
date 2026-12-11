@@ -34,7 +34,6 @@ uuid = { workspace = true }
 roko-graph = { path = "../roko-graph" }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
-tower = { workspace = true, features = ["util"] }
 
 [package.metadata.roko]
 layer = 3

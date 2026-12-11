@@ -47,9 +47,9 @@ here rather than in roko-serve because it needs the event bus and only roko-core
 
 ## Invariants and files
 
-- No domain types and no higher roko crate: roko-compose, roko-gate and roko-learn are dev-dependencies, for tests
-  only. The `contract_guards` tests in `src/lib.rs` fail if the crate defines its own copy of a roko-core foundation
-  contract, or if `JsonlLogger` formats events with `Debug` instead of serializing them.
+- No domain types and no higher roko crate, not even as a dev-dependency. The `contract_guards` tests in
+  `src/lib.rs` fail if the crate defines its own copy of a roko-core foundation contract, or if `JsonlLogger`
+  formats events with `Debug` instead of serializing them.
 - Every line serve's event logs persist (`JsonlLogger`, a StateHub's event log) goes through
   `roko_core::obs::scrub_secrets_in_jsonl` first, because an event can carry an agent's output.
 - `JsonlLogger` opens its log, its writer lease and each run's index without following a link, in directories that

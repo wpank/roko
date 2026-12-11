@@ -50,11 +50,7 @@ rustix = { version = "1.1.4", features = ["fs", "process"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-roko-compose = { path = "../roko-compose" }
-roko-learn = { path = "../roko-learn" }
-roko-gate = { path = "../roko-gate" }
 axum = { workspace = true }
-http-body-util = { workspace = true }
 
 [package.metadata.roko]
 layer = 1

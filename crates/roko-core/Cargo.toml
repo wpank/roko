@@ -40,7 +40,6 @@ tracing = { workspace = true }
 arc-swap = "1"
 notify = { workspace = true }
 uuid = { workspace = true }
-rand = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 # `roko_dir`: opening, judging and tightening `.roko` without following links.

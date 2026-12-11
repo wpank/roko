@@ -20,7 +20,7 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use axum::{
     extract::{Path, State},
@@ -30,7 +30,6 @@ use axum::{
 use chrono::{DateTime, Duration, Utc};
 use rand::RngCore;
 use rand::rngs::OsRng;
-use regex::Regex;
 use roko_core::obs::LogScrubber;
 use roko_core::runtime_event::{RuntimeEvent, RuntimeEventEnvelope, WorkflowOutcome};
 use serde::{Deserialize, Serialize};
@@ -627,6 +626,10 @@ async fn run_shared_prompt(
     })
 }
 
+/// `transcript` with every string in it redacted by roko-core's rule set for
+/// shared transcripts ([`LogScrubber::scrub_transcript`]), the one `roko run
+/// --share` redacts by too; `None` when it does not survive the trip through
+/// JSON.
 fn scrub_run_transcript(
     transcript: RunTranscript,
     scrubber: &LogScrubber,
@@ -639,7 +642,7 @@ fn scrub_run_transcript(
 fn scrub_json_value(value: &mut Value, scrubber: &LogScrubber) {
     match value {
         Value::String(text) => {
-            *text = scrub_share_text(text.as_str(), scrubber);
+            *text = scrubber.scrub_transcript(text.as_str());
         }
         Value::Array(items) => {
             for item in items {
@@ -679,34 +682,6 @@ fn expired_share_response(expires_at: DateTime<Utc>) -> Response {
         })),
     )
         .into_response()
-}
-
-fn scrub_share_text(text: &str, scrubber: &LogScrubber) -> String {
-    let redacted = scrubber.scrub(text);
-    scrub_long_secret_like_strings(&redacted)
-}
-
-fn scrub_long_secret_like_strings(text: &str) -> String {
-    let redacted = long_hex_secret_regex().replace_all(text, "$1[REDACTED]$3");
-    long_base64_secret_regex()
-        .replace_all(redacted.as_ref(), "$1[REDACTED]$3")
-        .into_owned()
-}
-
-fn long_hex_secret_regex() -> &'static Regex {
-    static REGEX: OnceLock<Regex> = OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"(^|[^0-9A-Fa-f])([0-9A-Fa-f]{32,})([^0-9A-Fa-f]|$)")
-            .expect("valid hex secret regex")
-    })
-}
-
-fn long_base64_secret_regex() -> &'static Regex {
-    static REGEX: OnceLock<Regex> = OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"(^|[^A-Za-z0-9+/=])([A-Za-z0-9+/=]{32,})([^A-Za-z0-9+/=]|$)")
-            .expect("valid base64 secret regex")
-    })
 }
 
 fn share_url_for(

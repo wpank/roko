@@ -35,6 +35,7 @@ use roko_learn::self_model::cascade::StepAction;
 use roko_learn::telemetry::{AttemptLadder, AttemptVerdictRecord, Blame, LadderReason};
 
 use super::attempt::AttemptContext;
+use super::call_failure::{CallFailure, OUTPUT_LIMIT};
 use super::retry_feedback::LadderStanding;
 use super::try_allowance::{RungAllowance, RungBounds};
 use super::*;
@@ -950,48 +951,44 @@ impl GraphTaskDispatcher {
 /// [`FAILURES_PER_RUNG`] failed checks (bug-9b65dc).
 const INFRA_FAILURES_PER_RUNG: u32 = 2;
 
-/// Failure kinds of the provider account, not of the model on the task:
-/// failover and the circuit breaker answer them, so a run of them never
-/// climbs.
-const ACCOUNT_FAILURES: [&str; 4] = [
-    "rate_limit",
-    "provider_exhausted",
-    "insufficient_credits",
-    "auth_failure",
-];
-
-/// What a try's failure reason says before the reason code of an immune
-/// denial of its provider result (the boundary's `denied_result`).
-const IMMUNE_DENIAL: &str = "denied by immune boundary (reason: ";
+/// The shared failure classifier's kinds of a failure of the provider
+/// account, not of the model on the task: failover and the circuit breaker
+/// answer them, so a run of them never climbs. A spent usage window and a
+/// refused bill have classes of their own ([`CallFailure`]).
+const ACCOUNT_FAILURES: [&str; 2] = ["rate_limit", "auth_failure"];
 
 /// The class of `settled`'s infra-blamed failure, as a run of them on one
-/// rung counts it (bug-9b65dc): an immune denial by its reason code
+/// rung counts it (bug-9b65dc), from the class its provider call failed with
+/// ([`SettledAttempt::call_failure`]): an immune denial by its reason code
 /// (`denied:provider_stream_limit_exceeded`), any other failure by its
-/// outcome and the shared failure classifier's kind (`provider_error:timeout`
-/// for a stream that stalled, `provider_error:server_error` for one that
-/// broke). `None` for a failover substitute's try and for a failure of the
-/// provider account ([`ACCOUNT_FAILURES`]).
+/// outcome and its kind (`provider_error:timeout` for a stream that stalled,
+/// `provider_error:server_error` for one that broke, `timeout:timeout` for an
+/// attempt that ran out of time or that the stall watchdog cancelled). A try
+/// that no provider call failed (the harness's own failure) counts by its
+/// outcome alone. `None` for a failover substitute's try, for a failure of
+/// the provider account ([`ACCOUNT_FAILURES`], a spent usage window, a
+/// refused bill), and for a denial no retry can change, which ends the task.
 fn infra_failure_class(settled: &SettledAttempt) -> Option<String> {
     let verdict = &settled.verdict;
     if !verdict.executed.failover_chain.is_empty() {
         return None;
     }
-    let reason = settled.failure_reason.as_deref().unwrap_or_default();
-    if let Some(code) = immune_denial(reason) {
-        return Some(format!("denied:{code}"));
-    }
-    let kind = crate::dispatch_v2::classify_provider_error(&reason.to_ascii_lowercase());
-    (!ACCOUNT_FAILURES.contains(&kind)).then(|| format!("{}:{kind}", wire_word(&verdict.outcome)))
-}
-
-/// The reason code of an immune denial of a try's provider result, from the
-/// try's `failure_reason` (`provider: provider result denied by immune
-/// boundary (reason: provider_stream_limit_exceeded)`); `None` for any other
-/// failure.
-fn immune_denial(failure_reason: &str) -> Option<&str> {
-    let (_, rest) = failure_reason.split_once(IMMUNE_DENIAL)?;
-    let reason = rest.split(')').next()?.trim();
-    (!reason.is_empty()).then_some(reason)
+    let outcome = wire_word(&verdict.outcome);
+    let Some(failure) = &settled.call_failure else {
+        return Some(outcome);
+    };
+    let kind = match failure {
+        CallFailure::ImmuneDenied { code } => return Some(format!("denied:{code}")),
+        CallFailure::ProviderExhausted | CallFailure::Billing | CallFailure::PermanentDenial(_) => {
+            return None;
+        }
+        CallFailure::Other { kind } if ACCOUNT_FAILURES.contains(kind) => return None,
+        CallFailure::Other { kind } => *kind,
+        CallFailure::Timeout | CallFailure::Stalled => "timeout",
+        CallFailure::TurnCap { .. } => "turn_cap",
+        CallFailure::OutputLimit => OUTPUT_LIMIT,
+    };
+    Some(format!("{outcome}:{kind}"))
 }
 
 /// `value`'s wire word, as its records spell it (`gate_failed`, `agent`).
@@ -1051,6 +1048,7 @@ mod tests {
     use roko_learn::cascade_router::CascadeRouter;
     use tempfile::tempdir;
 
+    use super::super::call_failure::FailedCall;
     use super::*;
     use crate::graph_task_dispatch::tests::{
         VERIFY_PROVIDER, cli_provider, make_scripted_batch_dispatcher, make_spec, model,
@@ -1441,6 +1439,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-l","model":"claude-sonnet-4-6
         SettledAttempt {
             verdict: Arc::new(verdict),
             failure_reason: None,
+            call_failure: Some(CallFailure::TurnCap { num_turns: None }),
             reflex_rule: None,
             live_tool_calls: LiveToolCalls::default(),
             harness: None,
@@ -2739,6 +2738,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-s","model":"claude-sonnet-4-6
         SettledAttempt {
             verdict: Arc::new(verdict),
             failure_reason: Some(failure.to_string()),
+            call_failure: Some(FailedCall::of_message(failure).failure),
             reflex_rule: None,
             live_tool_calls: LiveToolCalls::default(),
             harness: None,
@@ -2813,10 +2813,15 @@ printf '%s\n' '{"type":"result","session_id":"sess-s","model":"claude-sonnet-4-6
         assert_eq!(dispatcher.ladder_step(&spec, &pinned), 0);
         assert_eq!(dispatcher.ladder_step(&spec, &substituted), 0);
         assert_eq!(
-            immune_denial(STREAM),
-            Some("provider_stream_limit_exceeded")
+            FailedCall::of_message(STREAM).failure,
+            CallFailure::ImmuneDenied {
+                code: "provider_stream_limit_exceeded".to_string()
+            }
         );
-        assert_eq!(immune_denial(READ), None);
+        assert!(!matches!(
+            FailedCall::of_message(READ).failure,
+            CallFailure::ImmuneDenied { .. }
+        ));
 
         // A stalled stream twice, or a broken one twice, climbs as well; a
         // rate limit is the provider account's, and never does.
@@ -2913,7 +2918,11 @@ printf '%s\n' '{"type":"result","session_id":"sess-s","model":"claude-sonnet-4-6
                 },
                 false,
             );
-            let settled = attempt.settle(Settlement::provider_failure(CUT, true), CHEAP, None);
+            let settled = attempt.settle(
+                Settlement::provider_failure_of(&FailedCall::of_message(CUT), true),
+                CHEAP,
+                None,
+            );
             assert_eq!(settled.verdict.blame, Blame::Agent);
             assert!(
                 settled

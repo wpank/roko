@@ -59,6 +59,7 @@
 use super::attempt::{AttemptContext, AttemptSetup};
 use super::attempt_workspace::ScratchAttempt;
 use super::budget::{AttemptAllowance, GraphPlanBudgetReservation};
+use super::call_failure::{CallFailure, FailedCall};
 use super::checkout_writes::CheckoutWritten;
 use super::failover::{FailoverChain, LadderRoute};
 use super::hand_off::SendBack;
@@ -1444,8 +1445,8 @@ impl GraphTaskDispatcher {
 
         if let Some(error) = pinned_model_substituted {
             let end = TryEnd::Call {
-                settlement: Settlement::provider_failure(
-                    &error.to_string(),
+                settlement: Settlement::provider_failure_of(
+                    &FailedCall::of_message(error.to_string()),
                     first_token_seen(&dispatch),
                 ),
                 dispatch: &dispatch,
@@ -1457,22 +1458,30 @@ impl GraphTaskDispatcher {
             return Err(error);
         }
 
+        // An unsuccessful call is classified once, here (find-b8bbec): the
+        // bound it ended at, its verdict, its next try's note and its error
+        // all read the one class.
+        let failed = (!dispatch.result.success).then(|| FailedCall::of_result(&dispatch));
         let (bounded, call_bound) = self.judged_bound(
             run,
             prepared,
             &dispatch,
+            failed.as_ref(),
             bounded,
             has_checks,
             rung_allowance.as_ref(),
             max_turns,
         );
-        if !dispatch.result.success && bounded.is_none() {
+        if let Some(failed) = failed
+            && bounded.is_none()
+        {
             return Err(self
                 .end_unsuccessful_call(
                     run,
                     attempt,
                     prepared,
                     dispatch,
+                    failed,
                     call_bound,
                     max_turns,
                     wall_duration,
@@ -1490,8 +1499,8 @@ impl GraphTaskDispatcher {
 
     /// The bound the task's checks judge the try at (`bounded`, the one the
     /// watchdog stopped the call at, if any) and, for an unsuccessful call
-    /// the watchdog did not stop at one, the bound the call ended at: the
-    /// plan's budget, the rung's spend or time, or the rung's turns
+    /// (`failed`) the watchdog did not stop at one, the bound the call ended
+    /// at: the plan's budget, the rung's spend or time, or the rung's turns
     /// (`rung_allowance` and `max_turns`, the ones the call ran under).
     #[allow(clippy::too_many_arguments)]
     fn judged_bound(
@@ -1499,23 +1508,24 @@ impl GraphTaskDispatcher {
         run: &TryRun<'_>,
         prepared: &Prepared,
         dispatch: &AgentResultDispatch,
+        failed: Option<&FailedCall>,
         mut bounded: Option<TryBound>,
         has_checks: bool,
         rung_allowance: Option<&RungAllowance>,
         max_turns: u32,
     ) -> (Option<TryBound>, Option<TryBound>) {
         let spec = run.spec;
-        let call_bound = if bounded.is_none() && !dispatch.result.success {
-            self.call_bound(
+        let call_bound = match failed {
+            Some(failed) if bounded.is_none() => self.call_bound(
                 &spec.plan_id,
                 &run.task.id,
                 dispatch,
+                failed,
                 prepared.allowance.as_deref(),
                 rung_allowance,
                 max_turns,
-            )
-        } else {
-            None
+            ),
+            _ => None,
         };
         if let Some(bound) = &call_bound
             && bound.judged_by_checks(has_checks)
@@ -1610,12 +1620,12 @@ impl GraphTaskDispatcher {
         error
     }
 
-    /// End a try whose provider call returned unsuccessfully and that no
-    /// bound the task's checks judge explains: settle it at once (a
-    /// successful call settles after its checks), then leave the next try
-    /// what the failure says (a raised turn cap, more time, a shorter
-    /// reply) and return the error it fails with, which says whether the
-    /// engine retries it.
+    /// End a try whose provider call returned unsuccessfully, as `failed`
+    /// says, and that no bound the task's checks judge explains: settle it
+    /// at once (a successful call settles after its checks), then leave the
+    /// next try what the failure's class says (a raised turn cap, more time,
+    /// a shorter reply) and return the error it fails with, which says
+    /// whether the engine retries it.
     #[allow(clippy::too_many_arguments)]
     async fn end_unsuccessful_call(
         &self,
@@ -1623,21 +1633,15 @@ impl GraphTaskDispatcher {
         attempt: AttemptContext,
         prepared: &Prepared,
         dispatch: AgentResultDispatch,
+        failed: FailedCall,
         call_bound: Option<TryBound>,
         max_turns: u32,
         wall_duration: std::time::Duration,
     ) -> RokoError {
         let spec = run.spec;
-        let message = dispatch
-            .result
-            .output
-            .body
-            .as_text()
-            .unwrap_or("provider returned an unsuccessful result")
-            .to_string();
         // An agent that exited on its run's SIGTERM was cancelled, not a
         // failed provider (bug-28b604).
-        let stopped = self.stopped_call(&spec.plan_id, &run.task.id, &message);
+        let stopped = self.stopped_call(&spec.plan_id, &run.task.id, &failed.message);
         // A bound the task's checks do not judge: its plan budget stopped
         // an agent before a model call the budget could not pay for
         // (bug-4fabd0), or the agent stopped itself at the spend limit the
@@ -1651,7 +1655,7 @@ impl GraphTaskDispatcher {
         let settlement = match (&stopped, &unjudged) {
             (Some(cancelled), _) => Settlement::provider_call_error(cancelled),
             (None, Some(bound)) => Settlement::bounded(bound),
-            (None, None) => Settlement::provider_failure(&message, first_token_seen(&dispatch)),
+            (None, None) => Settlement::provider_failure_of(&failed, first_token_seen(&dispatch)),
         };
         let end = TryEnd::Call {
             settlement,
@@ -1687,14 +1691,12 @@ impl GraphTaskDispatcher {
             return bound.error(&dispatch.target.provider_id);
         }
 
-        // Detect billing/credit errors and log a clear warning so
-        // operators see the root cause. The in-memory health registry
-        // has already been updated by the dispatch layer (dispatch_v2),
-        // which marks the provider as Open-circuit with a 24-hour
-        // cooldown, so the next retry will route to a different provider
-        // through the cascade router.
-        let message_lower = message.to_ascii_lowercase();
-        if roko_agent::provider::error_classify::is_billing_message(&message_lower) {
+        // A billing refusal is logged so operators see the root cause. The
+        // in-memory health registry has already been updated by the
+        // dispatch layer (dispatch_v2), which marks the provider as
+        // Open-circuit with a 24-hour cooldown, so the next retry will route
+        // to a different provider through the cascade router.
+        if failed.failure == CallFailure::Billing {
             tracing::warn!(
                 plan_id = %spec.plan_id,
                 %task_id,
@@ -1702,42 +1704,17 @@ impl GraphTaskDispatcher {
                 "provider {} returned billing error: {}. \
                  Marking as unavailable for this run.",
                 dispatch.target.provider_id,
-                message
+                failed.message
             );
         }
-
-        if let Some(hit) = roko_agent::provider::error_classify::detect_turn_cap(&message) {
-            self.keep_turn_cap_retry(
-                &spec.plan_id,
-                task_id,
-                TurnCapRetry {
-                    cap: max_turns,
-                    num_turns: hit.num_turns,
-                },
-            );
-            return RokoError::TurnLimitReached {
-                backend: dispatch.target.provider_id,
-                limit: max_turns,
-                num_turns: hit.num_turns.unwrap_or(max_turns),
-            };
-        }
-        if roko_agent::provider::error_classify::detect_attempt_timeout(&message) {
-            self.keep_timeout_retry(&spec.plan_id, task_id, prepared.timeout_ms);
-        }
-        // A reply cut at the model's output limit failed on its rung; the
-        // next try is told to write less per turn (bug-f6b99f).
-        if roko_agent::provider::error_classify::detect_output_limit(&message) {
-            self.keep_allowance_stop(&spec.plan_id, task_id, turn_policy::OUTPUT_LIMIT_STOP);
-        }
-        // A denial no retry can change fails the task at once, saying how
-        // to recover (backlog 1116).
-        if let Some(denial) = failover::permanent_provider_denial(&dispatch) {
-            return denial;
-        }
-        RokoError::Agent {
-            backend: dispatch.target.provider_id,
-            message,
-        }
+        // The next try resumes as the class says: a raised turn cap, more
+        // time, or a note to write less per turn (bug-f6b99f).
+        self.keep_resume_notes(
+            &spec.plan_id,
+            task_id,
+            failed.failure.resume_notes(max_turns, prepared.timeout_ms),
+        );
+        failed.error(dispatch.target.provider_id, max_turns)
     }
 
     /// Judge the work the try left by the task's checks, and settle its

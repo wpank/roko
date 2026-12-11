@@ -2831,6 +2831,50 @@ mod tests {
         handle.join().expect("server thread");
     }
 
+    /// bug-3e0482: a Perplexity model that calls no tools gets the caller's
+    /// system prompt (a task's role prompt, the research prompt) as its
+    /// request's first message, as the tool-calling one does.
+    #[tokio::test]
+    async fn a_perplexity_model_without_tools_sends_the_system_prompt() {
+        let response = serde_json::json!({
+            "id": "chatcmpl-pplx",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "research-ok"},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 21, "completion_tokens": 9, "total_tokens": 30}
+        })
+        .to_string();
+        let (base_url, captured, handle) = spawn_chat_server(response);
+        let config = perplexity_config(Some(base_url), "sonar", false);
+        let options = AgentOptions {
+            timeout_ms: Some(45_000),
+            system_prompt: Some("Cite every source you use.".to_string()),
+            ..Default::default()
+        };
+
+        let agent = create_agent_for_model(&config, "sonar", options)
+            .expect("create perplexity chat agent");
+        let result = agent.run(&prompt("research"), &Context::now()).await;
+        assert!(result.success, "{:?}", result.output.body.as_text());
+
+        let request = captured
+            .lock()
+            .expect("capture lock")
+            .take()
+            .expect("captured request");
+        let body = request.split("\r\n\r\n").nth(1).expect("request body");
+        let parsed: serde_json::Value = serde_json::from_str(body).expect("json request body");
+        let messages = parsed["messages"].as_array().expect("messages");
+        assert_eq!(messages[0]["role"], "system", "{messages:?}");
+        assert_eq!(messages[0]["content"], "Cite every source you use.");
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(messages[1]["content"], "research");
+
+        handle.join().expect("server thread");
+    }
+
     #[test]
     fn create_agent_for_model_routes_perplexity_async_models_to_deep_research() {
         let config = perplexity_config(None, "sonar-deep-research", true);

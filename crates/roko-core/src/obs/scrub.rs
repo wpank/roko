@@ -207,6 +207,20 @@ impl LogScrubber {
         result
     }
 
+    /// Scrub text that leaves the machine, a shared run's transcript:
+    /// [`Self::scrub`], then any hex or base64 run of 32 characters or more,
+    /// the shape of a raw secret that no pattern knows. `roko run`'s shared
+    /// run (roko-cli) and `roko serve`'s share route both redact through it,
+    /// so a shared transcript loses the same secrets wherever it is made.
+    #[must_use]
+    pub fn scrub_transcript(&self, text: &str) -> String {
+        let redacted = self.scrub(text);
+        let redacted = long_hex_secret_regex().replace_all(&redacted, "$1[REDACTED]$3");
+        long_base64_secret_regex()
+            .replace_all(redacted.as_ref(), "$1[REDACTED]$3")
+            .into_owned()
+    }
+
     /// Scrub only the literal values added with
     /// [`LogScrubber::add_literal_value`], leaving the heuristic patterns
     /// out. Borrows `text` when no literal occurs in it.
@@ -244,6 +258,26 @@ impl Default for LogScrubber {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// A run of 32 or more hex digits, with the characters around it kept
+/// ([`LogScrubber::scrub_transcript`]).
+fn long_hex_secret_regex() -> &'static regex::Regex {
+    static REGEX: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    REGEX.get_or_init(|| {
+        regex::Regex::new(r"(^|[^0-9A-Fa-f])([0-9A-Fa-f]{32,})([^0-9A-Fa-f]|$)")
+            .expect("valid hex secret regex")
+    })
+}
+
+/// A run of 32 or more base64 characters, with the characters around it kept
+/// ([`LogScrubber::scrub_transcript`]).
+fn long_base64_secret_regex() -> &'static regex::Regex {
+    static REGEX: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    REGEX.get_or_init(|| {
+        regex::Regex::new(r"(^|[^A-Za-z0-9+/=])([A-Za-z0-9+/=]{32,})([^A-Za-z0-9+/=]|$)")
+            .expect("valid base64 secret regex")
+    })
 }
 
 // ─── The process's secret scrubber (T036) ────────────────────────────────────
@@ -419,6 +453,58 @@ fn scrub_json_strings(scrubber: &LogScrubber, value: &mut serde_json::Value) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// find-94b2e5: what a shared run's transcript loses, by the patterns
+    /// and by the long hex and base64 pass, and what it keeps.
+    #[test]
+    fn a_shared_transcript_loses_its_secrets() {
+        let scrubber = LogScrubber::new();
+        for (text, secret) in [
+            (
+                "Using ANTHROPIC_API_KEY=sk-ant-abc123xyz to call API",
+                "sk-ant-abc123xyz",
+            ),
+            (
+                "token: 0123456789abcdef0123456789abcdef end",
+                "0123456789abcdef0123456789abcdef",
+            ),
+            (
+                "digest 0123456789abcdef0123456789ABCDEF",
+                "0123456789abcdef0123456789ABCDEF",
+            ),
+            (
+                "value QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo= end",
+                "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=",
+            ),
+            (
+                "using key-abcdefghijklmnopqrstuvwxyz in Authorization header",
+                "key-abcdefghijklmnopqrstuvwxyz",
+            ),
+            (
+                "set PERPLEXITY_API_KEY=pplx-abc123xyzlongvalue0000",
+                "pplx-abc123xyzlongvalue0000",
+            ),
+            (
+                "CEREBRAS_API_KEY=csk-abcdefghijklmnopqrst123456",
+                "csk-abcdefghijklmnopqrst123456",
+            ),
+            (
+                "export GEMINI_API_KEY=AIzaSyAbcDefGhiJklMnoPqrStuvWxyz",
+                "AIzaSyAbcDefGhiJklMnoPqrStuvWxyz",
+            ),
+        ] {
+            let scrubbed = scrubber.scrub_transcript(text);
+            assert!(!scrubbed.contains(secret), "{text:?} -> {scrubbed:?}");
+            assert!(scrubbed.contains("[REDACTED"), "{text:?} -> {scrubbed:?}");
+        }
+        let clean = "Summarize the Q3 results for the engineering team.";
+        assert_eq!(scrubber.scrub_transcript(clean), clean);
+        // A hex run keeps the characters around it.
+        assert_eq!(
+            LogScrubber::empty().scrub_transcript("id=0123456789abcdef0123456789abcdef;"),
+            "id=[REDACTED];"
+        );
+    }
 
     #[test]
     fn scrubs_anthropic_api_key() {

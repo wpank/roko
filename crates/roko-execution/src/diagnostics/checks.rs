@@ -516,7 +516,11 @@ fn major_minor(version: &str) -> Option<(u32, u32)> {
 
 // ── lock ──────────────────────────────────────────────────────────────────
 
-/// Check for a stale workspace lock.
+/// Check the workspace lock, `.roko/runtime/roko.lock`.
+///
+/// It is absent or empty, held by this process, held exclusively by another
+/// (a conflict), or names a PID that holds no lock (stale, whether or not a
+/// process has that PID now).
 pub fn check_lock(workdir: &Path) -> Vec<DiagnosticFinding> {
     let lock_path = workdir.join(".roko").join("runtime").join("roko.lock");
     if !lock_path.exists() {
@@ -581,28 +585,24 @@ pub fn check_lock(workdir: &Path) -> Vec<DiagnosticFinding> {
         }];
     }
 
-    if is_pid_alive(pid) {
-        vec![DiagnosticFinding {
-            check_id: DiagnosticCheckId::Lock,
-            code: "lock_conflict".into(),
-            severity: DiagnosticSeverity::Error,
-            message: format!(
-                "another roko process is running (PID {pid}) -- wait for it to finish or kill it"
-            ),
-            remediation: Some(DiagnosticRemediation {
-                summary: "wait or kill the other process".into(),
-                command: Some(format!("kill {pid}")),
-                mutation_required: true,
-            }),
-            evidence: evidence([("pid", pid.to_string())]),
-        }]
-    } else {
-        vec![DiagnosticFinding {
+    vec![lock_holder_finding(&lock_path, pid)]
+}
+
+/// What the lock file at `lock_path`, which names `pid`, another process,
+/// says. The PID names who last took the lock, not who holds it: a clean
+/// release empties the file, but a crashed holder leaves its PID behind, and
+/// the OS later gives that number to an unrelated process (bug-ae2a69). Only
+/// a refused lock attempt says the lock is held; the PID's liveness decides
+/// alone when the file cannot be probed.
+fn lock_holder_finding(lock_path: &Path, pid: u32) -> DiagnosticFinding {
+    let alive = is_pid_alive(pid);
+    if !held_exclusively(lock_path).unwrap_or(alive) {
+        return DiagnosticFinding {
             check_id: DiagnosticCheckId::Lock,
             code: "lock_stale".into(),
             severity: DiagnosticSeverity::Warning,
             message: format!(
-                "stale lock from dead PID {pid} -- will be replaced on lock acquisition"
+                "stale lock: PID {pid} holds no lock -- it will be replaced on lock acquisition"
             ),
             remediation: Some(DiagnosticRemediation {
                 summary: "remove stale lock".into(),
@@ -610,7 +610,54 @@ pub fn check_lock(workdir: &Path) -> Vec<DiagnosticFinding> {
                 mutation_required: true,
             }),
             evidence: evidence([("pid", pid.to_string())]),
-        }]
+        };
+    }
+    // Held: by the PID in the file when it runs; otherwise by a process the
+    // file does not name, which no `kill` can point at.
+    let (message, remediation) = if alive {
+        (
+            format!(
+                "another roko process is running (PID {pid}) -- wait for it to finish or kill it"
+            ),
+            Some(DiagnosticRemediation {
+                summary: "wait or kill the other process".into(),
+                command: Some(format!("kill {pid}")),
+                mutation_required: true,
+            }),
+        )
+    } else {
+        (
+            format!(
+                "another process holds the workspace lock, and the PID its file names ({pid}) \
+                 is not running -- wait for it to finish"
+            ),
+            None,
+        )
+    };
+    DiagnosticFinding {
+        check_id: DiagnosticCheckId::Lock,
+        code: "lock_conflict".into(),
+        severity: DiagnosticSeverity::Error,
+        message,
+        remediation,
+        evidence: evidence([("pid", pid.to_string())]),
+    }
+}
+
+/// Whether some process holds the lock file at `lock_path` exclusively, as a
+/// plan runner or a serve holds the workspace lock: a shared lock attempt,
+/// which only an exclusive holder refuses, the probe roko-cli's
+/// `workspace_lock::workspace_lock_is_held` makes. It takes nothing it keeps
+/// and changes nothing. `None` when the file cannot be probed.
+fn held_exclusively(lock_path: &Path) -> Option<bool> {
+    let file = std::fs::File::open(lock_path).ok()?;
+    match file.try_lock_shared() {
+        Ok(()) => {
+            let _ = file.unlock();
+            Some(false)
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Some(true),
+        Err(std::fs::TryLockError::Error(_)) => None,
     }
 }
 
@@ -1082,5 +1129,70 @@ mod tests {
     fn an_unreadable_version_is_a_warning() {
         let finding = toolchain_finding("rustc version unknown");
         assert_eq!(finding.severity, DiagnosticSeverity::Warning, "{finding:?}");
+    }
+
+    /// A workspace whose `.roko/runtime/roko.lock` holds `pid`.
+    fn workspace_with_lock_pid(pid: u32) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = dir.path().join(".roko").join("runtime");
+        std::fs::create_dir_all(&runtime).expect("runtime dir");
+        let lock = runtime.join("roko.lock");
+        std::fs::write(&lock, format!("{pid}\n")).expect("write lock");
+        (dir, lock)
+    }
+
+    /// bug-ae2a69: a crashed holder leaves its PID in the lock file, and the
+    /// OS later gives that number to an unrelated process. A live PID in a
+    /// lock file nobody holds is stale: no conflict, and no `kill`.
+    #[cfg(unix)]
+    #[test]
+    fn lock_check_ignores_a_live_pid_that_holds_no_lock() {
+        let live = std::os::unix::process::parent_id();
+        let (dir, _lock) = workspace_with_lock_pid(live);
+
+        let findings = check_lock(dir.path());
+        assert!(
+            findings.iter().all(|f| f.code != "lock_conflict"),
+            "{findings:?}"
+        );
+        let stale = findings
+            .iter()
+            .find(|f| f.code == "lock_stale")
+            .expect("a stale lock finding");
+        let command = stale
+            .remediation
+            .as_ref()
+            .and_then(|r| r.command.as_deref());
+        assert!(
+            command.is_none_or(|command| !command.contains("kill")),
+            "{stale:?}"
+        );
+    }
+
+    /// The process that holds the lock exclusively is a conflict, named with
+    /// its `kill` when the PID in the file is alive; when that PID is not, the
+    /// holder is someone else, and no `kill` names it.
+    #[cfg(unix)]
+    #[test]
+    fn lock_check_reports_an_exclusive_holder() {
+        let live = std::os::unix::process::parent_id();
+        for (pid, kill) in [(live, true), (999_999_999, false)] {
+            let (dir, lock) = workspace_with_lock_pid(pid);
+            let held = std::fs::File::open(&lock).expect("open lock");
+            held.lock().expect("hold the lock exclusively");
+
+            let findings = check_lock(dir.path());
+            let conflict = findings
+                .iter()
+                .find(|f| f.code == "lock_conflict")
+                .unwrap_or_else(|| panic!("PID {pid}: {findings:?}"));
+            assert_eq!(conflict.severity, DiagnosticSeverity::Error);
+            let command = conflict
+                .remediation
+                .as_ref()
+                .and_then(|r| r.command.clone());
+            assert_eq!(command, kill.then(|| format!("kill {pid}")), "{conflict:?}");
+            held.unlock().expect("release the lock");
+        }
     }
 }

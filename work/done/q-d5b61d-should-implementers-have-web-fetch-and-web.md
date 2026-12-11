@@ -2,16 +2,27 @@
 id = "q-d5b61d"
 kind = "question"
 title = "Should implementers have web_fetch and web_search? Their contract forbids them, their roko-std tool profile allows them"
-status = "open"
+status = "done"
 triage = "verified"
-last_verified = 2026-12-09
+last_verified = 2026-12-11
+last_verified_rev = "68a058f16"
 severity = "p3"
 subsystem = ["roko-agent/safety"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-11
 source = "work/refactor-safety (RB2), audit SAFE-11"
 anchors = ["crates/roko-agent/src/safety/contracts/implementer.yaml", "crates/roko-std/src/roles.rs::IMPLEMENTER_TOOL_PROFILE"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "! grep -q 'asset.role == \"implementer\"' crates/roko-agent/src/safety/contract.rs && grep -rqw 'fn an_implementer_s_claude_menu_leaves_out_the_web_tools' crates/roko-agent/src && cargo test -p roko-agent --lib -- role_contracts_forbid_what_role_profiles_deny an_implementer_s_claude_menu_leaves_out_the_web_tools"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T17:18:24Z"
+commit = "68a058f16"
+forced = false
+evidence = "Will decided on 2026-12-11 (option B): implementers lose web_fetch and web_search on every path, and the researcher keeps them. roko-std IMPLEMENTER_TOOL_PROFILE denies WEB_TOOLS and denied_tools_for_role maps implementer to it (crates/roko-std/src/roles.rs); the Claude CLI menu, built from the task contract, leaves out WebFetch and WebSearch (an_implementer_s_claude_menu_leaves_out_the_web_tools in roko-agent provider/claude_cli.rs); role_contracts_forbid_what_role_profiles_deny has no exception and passes, with the roko-std, roko-agent and roko-cli suites."
 +++
 
 ## Problem
@@ -47,4 +58,5 @@ The parity test has no exception.
 
 ## Notes
 
-None.
+2026-12-11: Will decided option B: implementers lose web_fetch and web_search on every path; the researcher keeps
+them.

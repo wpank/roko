@@ -69,6 +69,7 @@ use roko_agent::live_output::{LiveAgentEvent, LiveOutput};
 use roko_core::config::schema::ConductorConfig;
 use roko_core::{DiagnosisSeverity, DiagnosisSummary};
 
+use super::call_failure::FailedCall;
 use super::failover::FailoverChain;
 use super::supervision::{AttemptFeed, ConductorRestart, SupervisedAttempt};
 use super::*;
@@ -676,8 +677,8 @@ pub(super) fn failed_call_settlement(
     progress: Option<&AttemptProgress>,
 ) -> Settlement {
     match interrupted {
-        Some(AttemptInterrupted::Stalled(_)) => Settlement::stalled(
-            &error.to_string(),
+        Some(AttemptInterrupted::Stalled(_)) => Settlement::provider_failure_of(
+            &FailedCall::stalled(error.to_string()),
             progress.is_some_and(AttemptProgress::reported_progress),
         ),
         Some(AttemptInterrupted::Bound(bound)) => Settlement::bounded(bound),

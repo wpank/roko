@@ -2,19 +2,28 @@
 id = "find-94b2e5"
 kind = "finding"
 title = "Two copies of the transcript secret scrubber, in roko-cli share.rs and roko-serve shared_runs.rs, decide what a shared run leaks"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-core/obs"]
 created = 2026-12-11
 updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "8e7f8182c"
 source = "tmp/refactor-2026-12-09/audit/cli-misc.md#MISC-17"
 anchors = ["crates/roko-cli/src/share.rs::scrub_share_text", "crates/roko-serve/src/routes/shared_runs.rs::scrub_share_text"]
 links = { depends_on = [], blocks = [], related = ["find-7242cd"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "test \"$(grep -rl 'fn long_hex_secret_regex' crates --include='*.rs' | wc -l | tr -d ' ')\" = 1 && grep -rq 'fn long_hex_secret_regex' crates/roko-core/src && cargo test -p roko-serve shared_runs && cargo test -p roko-cli --lib share"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T17:09:28Z"
+commit = "8e7f8182c"
+forced = false
+evidence = "roko-core LogScrubber::scrub_transcript (obs/scrub.rs) is the one transcript rule set (patterns and literals, then long hex and base64 runs); roko-cli share.rs (with its .env literal values) and roko-serve routes/shared_runs.rs redact through it, so fn long_hex_secret_regex is defined once, in roko-core. a_shared_transcript_loses_its_secrets (roko-core), the roko-serve shared_runs tests and the roko-cli share tests pass, with the three crates full suites."
 +++
 
 ## Problem

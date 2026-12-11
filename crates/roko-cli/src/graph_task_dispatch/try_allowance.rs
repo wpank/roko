@@ -29,6 +29,7 @@
 use std::time::Duration;
 
 use super::budget::AttemptAllowance;
+use super::call_failure::{CallFailure, FailedCall};
 use super::failover::FailoverChain;
 use super::watchdog::{AttemptInterrupted, AttemptProgress};
 use super::*;
@@ -427,17 +428,19 @@ impl CallAllowance for TryAllowance {
 
 impl GraphTaskDispatcher {
     /// The bound `dispatch`, an unsuccessful try of `task_id` that ran with
-    /// `max_turns` turns, ended at (gap-2c9412): the plan's budget could not
-    /// pay for its next call (bug-4fabd0, bug-3e04a6), its rung's spend
-    /// `allowance` or time bound stopped it (gap-3e770b, bug-f0007b), or it
-    /// used up the turns `rung` gave it. `None` for any other end: the run
-    /// stopping, a provider failure, or a turn cap that was the tier's, as
-    /// on the highest rung.
+    /// `max_turns` turns and failed as `failed` says, ended at (gap-2c9412):
+    /// the plan's budget could not pay for its next call (bug-4fabd0,
+    /// bug-3e04a6), its rung's spend `allowance` or time bound stopped it
+    /// (gap-3e770b, bug-f0007b), or it used up the turns `rung` gave it.
+    /// `None` for any other end: the run stopping, a provider failure, or a
+    /// turn cap that was the tier's, as on the highest rung.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn call_bound(
         &self,
         plan_id: &str,
         task_id: &str,
         dispatch: &crate::dispatch_v2::AgentResultDispatch,
+        failed: &FailedCall,
         allowance: Option<&TryAllowance>,
         rung: Option<&RungAllowance>,
         max_turns: u32,
@@ -453,11 +456,13 @@ impl GraphTaskDispatcher {
         if stop.is_some() {
             return stop;
         }
-        let hit = roko_agent::provider::error_classify::detect_turn_cap(message)?;
+        let CallFailure::TurnCap { num_turns } = &failed.failure else {
+            return None;
+        };
         (rung.and_then(|rung| rung.turns) == Some(max_turns)).then_some(TryBound::Turns(
             TurnCapRetry {
                 cap: max_turns,
-                num_turns: hit.num_turns,
+                num_turns: *num_turns,
             },
         ))
     }

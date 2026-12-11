@@ -625,7 +625,6 @@ plane (default `:6677`).
 | `POST` | `/api/feeds` | Register a new feed descriptor |
 | `GET` | `/api/feeds/{id}` | Get feed detail (enforces payment gate for paid feeds) |
 | `DELETE` | `/api/feeds/{id}` | Unregister a feed descriptor |
-| `GET` | `/api/feeds/catalog` | List built-in feed agents and descriptors |
 
 #### Runtime lifecycle
 

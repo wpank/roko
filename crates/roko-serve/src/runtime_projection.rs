@@ -230,16 +230,13 @@ impl RuntimeProjectionSet {
         })
     }
 
-    /// The projection `name` from the loaded inputs: the dashboard snapshot, and the
-    /// learning-policy, cost, provider, retry, runtime-feedback and executor states the learning
-    /// routes answer with (the executor state is the hub's plans, tasks, agents and gate rows).
-    /// 404 for any other name.
+    /// The projection `name` from the loaded inputs: the dashboard snapshot, and the cost, retry,
+    /// runtime-feedback and executor states the learning routes answer with (the executor state
+    /// is the hub's plans, tasks, agents and gate rows). 404 for any other name.
     pub fn project(&self, name: &str, query: &ProjectionQuery) -> Result<Value, ApiError> {
         match name {
             "dashboard" => Ok(json!(self.snapshot)),
-            "learning_policy_state" => Ok(self.learning_policy_state(query)),
             "cost_state" => Ok(self.cost_state(query)),
-            "provider_state" => Ok(self.provider_state(query)),
             "retry_state" => Ok(self.retry_state(query)),
             "runtime_feedback" => Ok(self.runtime_feedback(query)),
             "executor_state" => Ok(self.executor_state(query)),
@@ -311,38 +308,6 @@ impl RuntimeProjectionSet {
     /// Borrow durable efficiency events for metric endpoints.
     pub fn efficiency_events(&self) -> &[AgentEfficiencyEvent] {
         &self.feedback.efficiency_events
-    }
-
-    fn learning_policy_state(&self, query: &ProjectionQuery) -> Value {
-        json!({
-            "experiment_winners": {
-                "state": if self.snapshot.experiment_winners.is_empty() { "empty" } else { "available" },
-                "items": self.snapshot.experiment_winners,
-            },
-            "cascade_router": self.cascade_router_state(),
-            "gate_thresholds": self.gate_threshold_state(),
-            "efficiency_trend": {
-                "state": if self.snapshot.efficiency_trend.is_empty() { "empty" } else { "available" },
-                "items": self.snapshot.efficiency_trend,
-            },
-            "cfactor_trend": {
-                "state": if self.snapshot.cfactor_trend.is_empty() { "empty" } else { "available" },
-                "items": self.snapshot.cfactor_trend,
-            },
-            "episodes": self.recent_episodes(query),
-            "providers": self.provider_state(query),
-            "costs": self.cost_state(query),
-            "retries": self.retry_state(query),
-            "policy_updates": {
-                "state": "unavailable_in_statehub",
-                "reason": "policy update candidates are persisted in the learning store and exposed through stable projection endpoints instead of private prompt/context internals",
-                "endpoint": "/api/learning/runtime-feedback",
-            },
-            "stats": {
-                "episodes_total": self.snapshot.stats.episodes_total.max(self.feedback.episodes.len()),
-                "cost_usd_total": self.snapshot.stats.cost_usd_total,
-            },
-        })
     }
 
     fn recent_episodes(&self, query: &ProjectionQuery) -> Value {
@@ -512,7 +477,7 @@ impl RuntimeProjectionSet {
                 let mut node = json_blob_state(
                     self.snapshot.cascade_router_json.as_str(),
                     "cascade_router_not_loaded",
-                    "/api/learning/cascade-router",
+                    "/api/learn/cost-tiers",
                 );
                 if let Some(object) = node.as_object_mut() {
                     let data_quality = cascade_router_data_quality(object.get("value"));
@@ -526,7 +491,7 @@ impl RuntimeProjectionSet {
             None => json!({
                 "state": "missing",
                 "reason": "cascade_router_not_loaded",
-                "endpoint": "/api/learning/cascade-router",
+                "endpoint": "/api/learn/cost-tiers",
                 "source": self.feedback.cascade_router_path.display().to_string(),
                 "data_quality": DataQuality::default(),
             }),

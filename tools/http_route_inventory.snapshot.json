@@ -1,7 +1,7 @@
 {
-  "total_registrations": 415,
-  "canonical_registrations": 359,
-  "alias_count": 56,
+  "total_registrations": 403,
+  "canonical_registrations": 352,
+  "alias_count": 51,
   "conflict_count": 0,
   "unparsed_count": 0,
   "registrations": [
@@ -225,21 +225,13 @@
       "source_file": "crates/roko-serve/src/routes/aggregator.rs",
       "line": 58,
       "router_fn": "routes",
-      "path": "/knowledge/edges",
-      "method": "GET",
-      "handler": "list_knowledge_edges"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/aggregator.rs",
-      "line": 59,
-      "router_fn": "routes",
       "path": "/knowledge/search",
       "method": "GET",
       "handler": "search_knowledge"
     },
     {
       "source_file": "crates/roko-serve/src/routes/aggregator.rs",
-      "line": 60,
+      "line": 59,
       "router_fn": "routes",
       "path": "/knowledge/kinds",
       "method": "GET",
@@ -247,7 +239,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/aggregator.rs",
-      "line": 61,
+      "line": 60,
       "router_fn": "routes",
       "path": "/tasks",
       "method": "GET",
@@ -255,7 +247,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/aggregator.rs",
-      "line": 62,
+      "line": 61,
       "router_fn": "routes",
       "path": "/tasks/stats",
       "method": "GET",
@@ -263,7 +255,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/aggregator.rs",
-      "line": 63,
+      "line": 62,
       "router_fn": "routes",
       "path": "/tasks/{id}",
       "method": "GET",
@@ -271,7 +263,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/aggregator.rs",
-      "line": 64,
+      "line": 63,
       "router_fn": "routes",
       "path": "/ws",
       "method": "GET",
@@ -967,7 +959,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/feeds.rs",
-      "line": 32,
+      "line": 31,
       "router_fn": "routes",
       "path": "/feeds",
       "method": "GET",
@@ -975,7 +967,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/feeds.rs",
-      "line": 32,
+      "line": 31,
       "router_fn": "routes",
       "path": "/feeds",
       "method": "POST",
@@ -985,21 +977,13 @@
       "source_file": "crates/roko-serve/src/routes/feeds.rs",
       "line": 34,
       "router_fn": "routes",
-      "path": "/feeds/catalog",
-      "method": "GET",
-      "handler": "get_feed_catalog"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/feeds.rs",
-      "line": 37,
-      "router_fn": "routes",
       "path": "/feeds/runtime",
       "method": "GET",
       "handler": "list_runtime_feeds"
     },
     {
       "source_file": "crates/roko-serve/src/routes/feeds.rs",
-      "line": 38,
+      "line": 35,
       "router_fn": "routes",
       "path": "/feeds/runtime/{id}",
       "method": "GET",
@@ -1007,7 +991,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/feeds.rs",
-      "line": 39,
+      "line": 36,
       "router_fn": "routes",
       "path": "/feeds/discover",
       "method": "GET",
@@ -1015,7 +999,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/feeds.rs",
-      "line": 40,
+      "line": 37,
       "router_fn": "routes",
       "path": "/feeds/search",
       "method": "GET",
@@ -1023,7 +1007,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/feeds.rs",
-      "line": 41,
+      "line": 38,
       "router_fn": "routes",
       "path": "/feeds/health",
       "method": "GET",
@@ -1031,7 +1015,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/feeds.rs",
-      "line": 42,
+      "line": 39,
       "router_fn": "routes",
       "path": "/feeds/start/{id}",
       "method": "POST",
@@ -1039,7 +1023,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/feeds.rs",
-      "line": 43,
+      "line": 40,
       "router_fn": "routes",
       "path": "/feeds/stop/{id}",
       "method": "POST",
@@ -1047,7 +1031,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/feeds.rs",
-      "line": 44,
+      "line": 41,
       "router_fn": "routes",
       "path": "/feeds/{id}",
       "method": "DELETE",
@@ -1055,7 +1039,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/feeds.rs",
-      "line": 44,
+      "line": 41,
       "router_fn": "routes",
       "path": "/feeds/{id}",
       "method": "GET",
@@ -1463,7 +1447,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 29,
+      "line": 26,
       "router_fn": "routes",
       "path": "/learn/model-scorecard",
       "method": "GET",
@@ -1471,7 +1455,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 30,
+      "line": 27,
       "router_fn": "routes",
       "path": "/learn/rungs",
       "method": "GET",
@@ -1479,7 +1463,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 31,
+      "line": 28,
       "router_fn": "routes",
       "path": "/learning/model-scorecard",
       "method": "GET",
@@ -1487,7 +1471,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 32,
+      "line": 29,
       "router_fn": "routes",
       "path": "/learning/efficiency",
       "method": "GET",
@@ -1495,7 +1479,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 33,
+      "line": 30,
       "router_fn": "routes",
       "path": "/learn/efficiency",
       "method": "GET",
@@ -1503,7 +1487,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 34,
+      "line": 31,
       "router_fn": "routes",
       "path": "/learning/costs",
       "method": "GET",
@@ -1511,7 +1495,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 35,
+      "line": 32,
       "router_fn": "routes",
       "path": "/learn/costs",
       "method": "GET",
@@ -1519,23 +1503,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 36,
-      "router_fn": "routes",
-      "path": "/learning/provider-outcomes",
-      "method": "GET",
-      "handler": "provider_outcomes"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 37,
-      "router_fn": "routes",
-      "path": "/learn/provider-outcomes",
-      "method": "GET",
-      "handler": "provider_outcomes"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 38,
+      "line": 33,
       "router_fn": "routes",
       "path": "/learning/retries",
       "method": "GET",
@@ -1543,7 +1511,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 39,
+      "line": 34,
       "router_fn": "routes",
       "path": "/learn/retries",
       "method": "GET",
@@ -1551,7 +1519,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 40,
+      "line": 35,
       "router_fn": "routes",
       "path": "/learning/runtime-feedback",
       "method": "GET",
@@ -1559,7 +1527,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 41,
+      "line": 36,
       "router_fn": "routes",
       "path": "/learn/runtime-feedback",
       "method": "GET",
@@ -1567,31 +1535,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 42,
-      "router_fn": "routes",
-      "path": "/learning/cascade-router",
-      "method": "GET",
-      "handler": "learn_router_snapshot"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 43,
-      "router_fn": "routes",
-      "path": "/learn/cascade-router",
-      "method": "GET",
-      "handler": "learn_router_snapshot"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 44,
-      "router_fn": "routes",
-      "path": "/learning/cascade",
-      "method": "GET",
-      "handler": "router_state::cascade"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 45,
+      "line": 37,
       "router_fn": "routes",
       "path": "/learning/cost-tiers",
       "method": "GET",
@@ -1599,7 +1543,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 46,
+      "line": 38,
       "router_fn": "routes",
       "path": "/learn/cost-tiers",
       "method": "GET",
@@ -1607,31 +1551,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 47,
-      "router_fn": "routes",
-      "path": "/learn/cascade",
-      "method": "GET",
-      "handler": "router_state::cascade"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 48,
-      "router_fn": "routes",
-      "path": "/learn/experiments",
-      "method": "GET",
-      "handler": "experiments::experiments"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 49,
-      "router_fn": "routes",
-      "path": "/learning/experiments",
-      "method": "GET",
-      "handler": "experiments::experiments"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 50,
+      "line": 39,
       "router_fn": "routes",
       "path": "/learn/adaptive-thresholds",
       "method": "GET",
@@ -1639,7 +1559,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 51,
+      "line": 40,
       "router_fn": "routes",
       "path": "/learning/adaptive-thresholds",
       "method": "GET",
@@ -1647,15 +1567,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 52,
-      "router_fn": "routes",
-      "path": "/learn/router",
-      "method": "GET",
-      "handler": "learn_router_snapshot"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 53,
+      "line": 41,
       "router_fn": "routes",
       "path": "/executor/state",
       "method": "GET",
@@ -1663,7 +1575,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 55,
+      "line": 43,
       "router_fn": "routes",
       "path": "/learn/reflexes",
       "method": "GET",
@@ -1671,7 +1583,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 56,
+      "line": 44,
       "router_fn": "routes",
       "path": "/learning/reflexes",
       "method": "GET",
@@ -1679,7 +1591,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 58,
+      "line": 46,
       "router_fn": "routes",
       "path": "/learn/playbooks",
       "method": "GET",
@@ -1687,7 +1599,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 59,
+      "line": 47,
       "router_fn": "routes",
       "path": "/learning/playbooks",
       "method": "GET",
@@ -1695,7 +1607,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 61,
+      "line": 49,
       "router_fn": "routes",
       "path": "/learn/section-outcomes",
       "method": "GET",
@@ -1703,7 +1615,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 62,
+      "line": 50,
       "router_fn": "routes",
       "path": "/learning/section-outcomes",
       "method": "GET",
@@ -1711,7 +1623,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 64,
+      "line": 52,
       "router_fn": "routes",
       "path": "/learn/role-costs",
       "method": "GET",
@@ -1719,7 +1631,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 65,
+      "line": 53,
       "router_fn": "routes",
       "path": "/learning/role-costs",
       "method": "GET",
@@ -1727,7 +1639,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 67,
+      "line": 55,
       "router_fn": "routes",
       "path": "/learn/loops",
       "method": "GET",
@@ -1735,7 +1647,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 68,
+      "line": 56,
       "router_fn": "routes",
       "path": "/learn/loops/{id}",
       "method": "GET",
@@ -1743,7 +1655,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 69,
+      "line": 57,
       "router_fn": "routes",
       "path": "/learn/loops/{id}/decisions",
       "method": "GET",
@@ -1751,7 +1663,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 70,
+      "line": 58,
       "router_fn": "routes",
       "path": "/learn/loops/{id}/canary",
       "method": "POST",
@@ -1759,7 +1671,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 71,
+      "line": 59,
       "router_fn": "routes",
       "path": "/showcase/m2/loops",
       "method": "GET",
@@ -1767,7 +1679,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 72,
+      "line": 60,
       "router_fn": "routes",
       "path": "/showcase/m2/loops/{id}/ledger",
       "method": "GET",
@@ -1775,7 +1687,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 75,
+      "line": 63,
       "router_fn": "routes",
       "path": "/learn/homeostasis",
       "method": "GET",
@@ -1783,7 +1695,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 76,
+      "line": 64,
       "router_fn": "routes",
       "path": "/learn/homeostasis/mode",
       "method": "POST",
@@ -1791,7 +1703,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 77,
+      "line": 65,
       "router_fn": "routes",
       "path": "/learn/homeostasis/ack",
       "method": "POST",
@@ -1799,7 +1711,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 78,
+      "line": 66,
       "router_fn": "routes",
       "path": "/showcase/m1/essential-variables",
       "method": "GET",
@@ -1807,7 +1719,7 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 82,
+      "line": 70,
       "router_fn": "routes",
       "path": "/showcase/m1/episodes",
       "method": "GET",
@@ -2953,14 +2865,6 @@
       "source_file": "crates/roko-serve/src/routes/status/mod.rs",
       "line": 34,
       "router_fn": "routes",
-      "path": "/statehub/events",
-      "method": "GET",
-      "handler": "health::statehub_events"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/status/mod.rs",
-      "line": 35,
-      "router_fn": "routes",
       "path": "/status/disk",
       "method": "GET",
       "handler": "disk::disk_usage"
@@ -3476,119 +3380,84 @@
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 31,
+      "line": 28,
       "path": "/learning/model-scorecard",
       "method": "GET",
       "handler": "model_scorecard"
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 33,
+      "line": 30,
       "path": "/learn/efficiency",
       "method": "GET",
       "handler": "efficiency"
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 35,
+      "line": 32,
       "path": "/learn/costs",
       "method": "GET",
       "handler": "costs"
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 37,
-      "path": "/learn/provider-outcomes",
-      "method": "GET",
-      "handler": "provider_outcomes"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 39,
+      "line": 34,
       "path": "/learn/retries",
       "method": "GET",
       "handler": "retries"
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 41,
+      "line": 36,
       "path": "/learn/runtime-feedback",
       "method": "GET",
       "handler": "runtime_feedback"
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 43,
-      "path": "/learn/cascade-router",
-      "method": "GET",
-      "handler": "learn_router_snapshot"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 46,
+      "line": 38,
       "path": "/learn/cost-tiers",
       "method": "GET",
       "handler": "router_state::cost_tiers"
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 47,
-      "path": "/learn/cascade",
-      "method": "GET",
-      "handler": "router_state::cascade"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 49,
-      "path": "/learning/experiments",
-      "method": "GET",
-      "handler": "experiments::experiments"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 51,
+      "line": 40,
       "path": "/learning/adaptive-thresholds",
       "method": "GET",
       "handler": "adaptive_thresholds"
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 52,
-      "path": "/learn/router",
-      "method": "GET",
-      "handler": "learn_router_snapshot"
-    },
-    {
-      "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 56,
+      "line": 44,
       "path": "/learning/reflexes",
       "method": "GET",
       "handler": "reflexes"
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 59,
+      "line": 47,
       "path": "/learning/playbooks",
       "method": "GET",
       "handler": "playbooks"
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 62,
+      "line": 50,
       "path": "/learning/section-outcomes",
       "method": "GET",
       "handler": "section_outcomes"
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 65,
+      "line": 53,
       "path": "/learning/role-costs",
       "method": "GET",
       "handler": "role_costs"
     },
     {
       "source_file": "crates/roko-serve/src/routes/learning/mod.rs",
-      "line": 71,
+      "line": 59,
       "path": "/showcase/m2/loops",
       "method": "GET",
       "handler": "loops::loops"

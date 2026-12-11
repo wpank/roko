@@ -1131,31 +1131,16 @@ async fn subscriptions_returns_ok() {
 }
 
 // ---------------------------------------------------------------------------
-// Learning experiments & router
+// Learning cost tiers
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn learning_experiments_returns_ok() {
+async fn learning_cost_tiers_returns_ok() {
     let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/learning/experiments").await;
+    let (status, body) = get_json(&app, "/api/learning/cost-tiers").await;
 
     assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.is_object() || body.is_array(),
-        "learning experiments should return JSON"
-    );
-}
-
-#[tokio::test]
-async fn learning_cascade_router_returns_ok() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/learning/cascade-router").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.is_object() || body.is_array(),
-        "learning cascade-router should return JSON"
-    );
+    assert!(body.is_object(), "learning cost tiers should return JSON");
 }
 
 // ---------------------------------------------------------------------------

@@ -31,7 +31,6 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/retention", get(health::retention_handler))
         .route("/parity", get(health::parity_handler))
         .route("/statehub/snapshot", get(health::statehub_snapshot))
-        .route("/statehub/events", get(health::statehub_events))
         .route("/status/disk", get(disk::disk_usage))
 }
 

@@ -35,7 +35,7 @@ The script must:
      GET  /api/managed-agents            expected 200
      GET  /api/providers                 expected 200
      GET  /api/config                    expected 200
-     GET  /api/learn/cascade-router      expected 200
+     GET  /api/learn/cost-tiers          expected 200
      POST /api/run                       body: {"prompt":"hello"}   expected 200 or 202
      POST /api/plans/generate            body: {"prompt":"test plan"} expected 200 or 202
 4. Exit 0 if the failure counter is 0, otherwise exit 1.
@@ -92,7 +92,7 @@ fail_msg = "script must begin with #!/usr/bin/env bash"
 
 [[task.verify]]
 phase = "endpoints-covered"
-command = "grep -q '/api/health' demo/qa-validation/test-portal-api.sh && grep -q '/api/plans' demo/qa-validation/test-portal-api.sh && grep -q '/api/managed-agents' demo/qa-validation/test-portal-api.sh && grep -q '/api/providers' demo/qa-validation/test-portal-api.sh && grep -q '/api/config' demo/qa-validation/test-portal-api.sh && grep -q '/api/learn/cascade-router' demo/qa-validation/test-portal-api.sh && grep -q '/api/run' demo/qa-validation/test-portal-api.sh && grep -q '/api/plans/generate' demo/qa-validation/test-portal-api.sh"
+command = "grep -q '/api/health' demo/qa-validation/test-portal-api.sh && grep -q '/api/plans' demo/qa-validation/test-portal-api.sh && grep -q '/api/managed-agents' demo/qa-validation/test-portal-api.sh && grep -q '/api/providers' demo/qa-validation/test-portal-api.sh && grep -q '/api/config' demo/qa-validation/test-portal-api.sh && grep -q '/api/learn/cost-tiers' demo/qa-validation/test-portal-api.sh && grep -q '/api/run' demo/qa-validation/test-portal-api.sh && grep -q '/api/plans/generate' demo/qa-validation/test-portal-api.sh"
 fail_msg = "script must cover all 8 required endpoints"
 
 [[task.verify]]

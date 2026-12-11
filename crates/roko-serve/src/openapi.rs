@@ -153,10 +153,7 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         explain_routing,
         diagnosis_recent,
         learning_efficiency,
-        learning_cascade_router,
-        learning_cascade,
         learning_cost_tiers,
-        learning_experiments,
         learning_adaptive_thresholds,
         list_agents,
         agent_topology,
@@ -168,7 +165,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         get_prediction_session,
         list_prediction_claims,
         list_knowledge_entries,
-        list_knowledge_edges,
         search_knowledge,
         list_knowledge_kinds,
         list_tasks,
@@ -220,7 +216,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         execute_connector,
         list_feeds,
         create_feed,
-        get_feed_catalog,
         list_runtime_feeds,
         get_runtime_feed_status,
         discover_feeds,
@@ -367,26 +362,20 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         list_integrations,
         get_integration,
         adaptive_thresholds,
-        cascade,
-        learn_router_snapshot,
         cost_tiers,
         costs,
         efficiency,
-        experiments,
         model_scorecard,
         learn_rungs,
         playbooks,
-        provider_outcomes,
         reflexes,
         retries,
         role_costs,
-        learning_learn_router_snapshot,
         runtime_feedback,
         section_outcomes,
         learning_costs,
         learning_model_scorecard,
         learning_playbooks,
-        learning_provider_outcomes,
         learning_reflexes,
         learning_retries,
         learning_role_costs,
@@ -431,7 +420,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         prune_signal,
         promote_signal,
         sse_sse_handler,
-        statehub_events,
         statehub_snapshot,
         disk_usage,
         subscriptions_catalog,
@@ -833,14 +821,7 @@ doc_get!(explain_routing, "/routing/explain", "providers");
 doc_get!(diagnosis_recent, "/diagnosis/recent", "diagnosis");
 
 doc_get!(learning_efficiency, "/learning/efficiency", "learning");
-doc_get!(
-    learning_cascade_router,
-    "/learning/cascade-router",
-    "learning"
-);
-doc_get!(learning_cascade, "/learning/cascade", "learning");
 doc_get!(learning_cost_tiers, "/learning/cost-tiers", "learning");
-doc_get!(learning_experiments, "/learning/experiments", "learning");
 doc_get!(
     learning_adaptive_thresholds,
     "/learning/adaptive-thresholds",
@@ -871,7 +852,6 @@ doc_get_param!(
 );
 doc_get!(list_prediction_claims, "/predictions/claims", "aggregator");
 doc_get!(list_knowledge_entries, "/knowledge/entries", "aggregator");
-doc_get!(list_knowledge_edges, "/knowledge/edges", "aggregator");
 doc_get!(search_knowledge, "/knowledge/search", "aggregator");
 doc_get!(list_knowledge_kinds, "/knowledge/kinds", "aggregator");
 doc_get!(list_tasks, "/tasks", "aggregator");
@@ -1097,7 +1077,6 @@ doc_post_value!(
 // ── Feeds ─────────────────────────────────────────────────────────────────
 doc_get!(list_feeds, "/feeds", "feeds");
 doc_post_value!(create_feed, "/feeds", "feeds");
-doc_get!(get_feed_catalog, "/feeds/catalog", "feeds");
 doc_get!(list_runtime_feeds, "/feeds/runtime", "feeds");
 doc_get_param!(
     get_runtime_feed_status,
@@ -1550,20 +1529,15 @@ doc_get!(
     "/learn/adaptive-thresholds",
     "learning"
 );
-doc_get!(cascade, "/learn/cascade", "learning");
-doc_get!(learn_router_snapshot, "/learn/cascade-router", "learning");
 doc_get!(cost_tiers, "/learn/cost-tiers", "learning");
 doc_get!(costs, "/learn/costs", "learning");
 doc_get!(efficiency, "/learn/efficiency", "learning");
-doc_get!(experiments, "/learn/experiments", "learning");
 doc_get!(model_scorecard, "/learn/model-scorecard", "learning");
 doc_get!(learn_rungs, "/learn/rungs", "learning");
 doc_get!(playbooks, "/learn/playbooks", "learning");
-doc_get!(provider_outcomes, "/learn/provider-outcomes", "learning");
 doc_get!(reflexes, "/learn/reflexes", "learning");
 doc_get!(retries, "/learn/retries", "learning");
 doc_get!(role_costs, "/learn/role-costs", "learning");
-doc_get!(learning_learn_router_snapshot, "/learn/router", "learning");
 doc_get!(runtime_feedback, "/learn/runtime-feedback", "learning");
 doc_get!(section_outcomes, "/learn/section-outcomes", "learning");
 doc_get!(learning_costs, "/learning/costs", "learning");
@@ -1573,11 +1547,6 @@ doc_get!(
     "learning"
 );
 doc_get!(learning_playbooks, "/learning/playbooks", "learning");
-doc_get!(
-    learning_provider_outcomes,
-    "/learning/provider-outcomes",
-    "learning"
-);
 doc_get!(learning_reflexes, "/learning/reflexes", "learning");
 doc_get!(learning_retries, "/learning/retries", "learning");
 doc_get!(learning_role_costs, "/learning/role-costs", "learning");
@@ -1706,7 +1675,6 @@ doc_delete!(prune_signal, "/signals/{id}", "status");
     )
 )]
 fn promote_signal() {}
-doc_get!(statehub_events, "/statehub/events", "status");
 
 // ── aggregator (gap-c50b85) ────────────────────────────────────────────────────────
 doc_get!(ws_upgrade, "/ws", "aggregator");

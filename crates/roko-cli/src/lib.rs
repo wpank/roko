@@ -135,7 +135,10 @@ pub mod chat_history;
 pub mod chat_host;
 pub mod chat_inline;
 pub mod chat_session;
+/// roko-gate's check-environment probe: one file holds both crates' check paths to the same
+/// rules (bug-3c4600).
 #[cfg(all(test, unix))]
+#[path = "../../roko-gate/src/check_env_probe.rs"]
 mod check_env_probe;
 #[cfg(all(test, unix))]
 mod check_process_probe;

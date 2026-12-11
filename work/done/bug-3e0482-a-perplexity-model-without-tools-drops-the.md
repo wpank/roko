@@ -2,14 +2,16 @@
 id = "bug-3e0482"
 kind = "bug"
 title = "A Perplexity model without tools drops the caller's system prompt: PerplexityAdapter builds PerplexityChatAgent without with_system_prompt, so a no-tools Sonar model runs without the task's instructions"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
 subsystem = ["roko-agent/provider"]
 created = 2026-12-11
 updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "df58bce42"
 source = "agent:refactor-2026-12-09 RG1 (providers2)"
 discovered_from = "gap-38e879 (refactor round 2026-12-09)"
 anchors = ["crates/roko-agent/src/perplexity/adapter.rs::PerplexityAdapter", "crates/roko-agent/src/perplexity/chat.rs::PerplexityChatAgent"]
@@ -18,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["gap-38e879"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn a_perplexity_model_without_tools_sends_the_system_prompt' crates/roko-agent/src && cargo test -p roko-agent --lib a_perplexity_model_without_tools_sends_the_system_prompt"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T17:18:40Z"
+commit = "df58bce42"
+forced = false
+evidence = "PerplexityAdapter create_agent passes options.system_prompt to the no-tools PerplexityChatAgent with with_system_prompt (crates/roko-agent/src/perplexity/adapter.rs). Red first: a_perplexity_model_without_tools_sends_the_system_prompt (roko-agent provider/mod.rs, a scripted chat server behind create_agent_for_model) failed before (the request held only the user message) and passes; roko-agent perplexity tests and the full roko-agent suite pass."
 +++
 
 ## Problem

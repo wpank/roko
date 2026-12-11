@@ -2,9 +2,10 @@
 id = "find-b8bbec"
 kind = "finding"
 title = "A failed provider call is classified four times by three classifiers, mostly by substring, so its verdict, its next-try note and the ladder can disagree"
-status = "open"
+status = "done"
 triage = "verified"
 last_verified = 2026-12-11
+last_verified_rev = "ffc943096"
 severity = "p2"
 size = "M"
 subsystem = ["roko-cli/graph_task_dispatch"]
@@ -16,6 +17,13 @@ links = { depends_on = [], blocks = [], related = ["find-277ced"], supersedes = 
 
 [[verify]]
 command = "grep -rqw 'fn a_call_matching_two_detectors_leaves_its_one_class_s_note' crates/roko-cli/src/graph_task_dispatch && ! grep -q 'classify_provider_error' crates/roko-cli/src/graph_task_dispatch/ladder.rs && cargo test -p roko-cli --lib -- graph_task_dispatch::call_failure graph_task_dispatch::ladder"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T17:08:59Z"
+commit = "ffc943096"
+forced = false
+evidence = "graph_task_dispatch/call_failure.rs classifies a failed provider call once into a typed CallFailure (detectors once each, turn cap first); Settlement::provider_failure_of (same class: detail words when one detector matches), CallFailure::resume_notes, FailedCall::error, call_bound and the ladder read it, and infra_failure_class matches SettledAttempt::call_failure instead of parsing failure_reason. Red first: a_call_matching_two_detectors_leaves_its_one_class_s_note failed before (output limit plus timeout left a 120000 ms timeout raise) and passes; graph_task_dispatch call_failure and ladder tests and the full roko-cli suite pass. Step 4 filed as gap-4f5adb, harness failures on the ladder as find-b1c7a7."
 +++
 
 ## Problem

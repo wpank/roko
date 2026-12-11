@@ -2,7 +2,7 @@
 id = "bug-2b0db2"
 kind = "bug"
 title = "roko chat's /git and /diff and chat_host's roko.toml check write the person's .git/index: their git status and git diff refresh its stat data under index.lock (bug-c206ec's class)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/chat"]
 created = 2026-12-11
 updated = 2026-12-11
 last_verified = 2026-12-11
+last_verified_rev = "a4888fdde"
 source = "refactor round 2026-12-09, cross-cutting worker RG4 (xcut), 2026-12-11"
 discovered_from = "agent:refactor-2026-12-09 RG4 (xcut)"
 anchors = ["crates/roko-cli/src/chat_inline/commands.rs::shell_output", "crates/roko-cli/src/chat_host.rs::roko_toml_uncommitted"]
@@ -18,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["bug-c206ec", "bug-62760a"], 
 
 [[verify]]
 command = "grep -q -- '--no-optional-locks' crates/roko-cli/src/chat_host.rs && grep -q -- '--no-optional-locks' crates/roko-cli/src/chat_inline/commands.rs && grep -q 'diff.autoRefreshIndex=false' crates/roko-cli/src/chat_inline/commands.rs"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T17:09:13Z"
+commit = "a4888fdde"
+forced = false
+evidence = "roko chat /git and /diff run git through git_status_short (--no-optional-locks) and git_diff_stat (-c diff.autoRefreshIndex=false) in chat_inline/commands.rs, and chat_host::roko_toml_uncommitted passes --no-optional-locks. Red first: chat_git_reads_write_nothing (stale stat data; .git/index bytes, inode and time compared after each read) failed with all three reads rewriting .git/index and passes; the full roko-cli suite passes. /changes, which needs an output choice, is bug-6a3ff4."
 +++
 
 ## Problem

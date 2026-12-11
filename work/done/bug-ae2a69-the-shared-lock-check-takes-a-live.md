@@ -2,19 +2,28 @@
 id = "bug-ae2a69"
 kind = "bug"
 title = "The shared Lock check takes a live PID left in roko.lock for a lock holder, so roko doctor can fail with a conflict and print kill for an unrelated process"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-execution/diagnostics"]
 created = 2026-12-11
 updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "046008c7f"
 source = "tmp/refactor-2026-12-09/audit/cli-misc.md#MISC-07 (found while fixing bug-6065db)"
 anchors = ["crates/roko-execution/src/diagnostics/checks.rs::check_lock", "crates/roko-cli/src/workspace_lock.rs::workspace_lock_is_held"]
 links = { depends_on = [], blocks = [], related = ["bug-6065db", "bug-1f5406"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -rqw 'fn lock_check_ignores_a_live_pid_that_holds_no_lock' crates/roko-execution/src && cargo test -p roko-execution --lib lock_check_ignores_a_live_pid_that_holds_no_lock"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T17:09:44Z"
+commit = "046008c7f"
+forced = false
+evidence = "check_lock probes .roko/runtime/roko.lock with a shared lock attempt (lock_holder_finding and held_exclusively in crates/roko-execution/src/diagnostics/checks.rs): a PID in a lock nobody holds is lock_stale with no kill, whatever kill -0 says; a held lock is lock_conflict, with kill only for a live named PID. Red first: lock_check_ignores_a_live_pid_that_holds_no_lock and lock_check_reports_an_exclusive_holder failed before and pass; doctor_beside_serve_says_so_and_leaves_lock_files_alone now expects shared_lock_stale and no kill; roko-execution and roko-cli full suites pass."
 +++
 
 ## Problem

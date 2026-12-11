@@ -1879,58 +1879,61 @@ mod tests {
         );
     }
 
+    /// find-d03fcd: ingest keeps the tier an entry arrives with, whatever its
+    /// kind, support or confidence; only `PromotionRule` promotes. A
+    /// well-supported insight, a confident warning and a strategy fragment with
+    /// four sources, each arriving Transient, stay Transient, each with its
+    /// kind's half-life.
     #[test]
-    fn ingest_promotes_high_support_entries_to_longer_tiers() {
+    fn ingest_keeps_the_tier_an_entry_arrives_with() {
         let tmp = TempDir::new().expect("tempdir");
         let store = KnowledgeStore::new(tmp.path().join("neuro").join("knowledge.jsonl"));
         let now = Utc::now();
-
-        store
-            .add(KnowledgeEntry {
-                id: "tiered".to_owned(),
-                kind: KnowledgeKind::Insight,
-                source: None,
-                origin_taint: Default::default(),
-                classification: Default::default(),
-                content: "Repeatedly validated insight".to_owned(),
-                confidence: 0.92,
-                confidence_weight: 0.92,
-                refuted_insight_id: None,
-                refutation_evidence: None,
-                source_episodes: vec!["ep-a".to_owned(), "ep-b".to_owned(), "ep-c".to_owned()],
-                tags: vec!["tier".to_owned()],
-                source_model: None,
-                model_generality: 1.0,
-                created_at: now,
-                half_life_days: KnowledgeKind::Insight.default_half_life_days(),
-                tier: KnowledgeTier::Transient,
-                emotional_tag: None,
-                emotional_provenance: None,
-                hdc_vector: None,
-
-                confirmation_count: 0,
-
-                distinct_contexts: Vec::new(),
-
-                deprecated: false,
-                balance: 1.0,
-                frozen: false,
-                balance_depleted_at: None,
-                frozen_at: None,
-                falsifier: None,
-                catalytic_score: 0,
-                hdc_encoder_version: 0,
-                access_count: 0,
-                last_accessed: None,
-                contradiction_count: 0,
-                activation_conditions: Vec::new(),
-                commit_batch: None,
-            })
-            .expect("add tiered");
+        let arrivals = [
+            (
+                KnowledgeKind::Insight,
+                "insight",
+                "Repeatedly validated insight",
+                0.92,
+            ),
+            (
+                KnowledgeKind::Warning,
+                "warning",
+                "Never rerun a failed migration blind",
+                0.9,
+            ),
+            (
+                KnowledgeKind::StrategyFragment,
+                "fragment",
+                "Split the parser before the lexer",
+                0.6,
+            ),
+        ];
+        for (kind, id, content, confidence) in arrivals {
+            let mut arriving = entry(
+                kind,
+                id,
+                content,
+                &[id],
+                confidence,
+                &["ep-a", "ep-b", "ep-c", "ep-d"],
+                now,
+            );
+            arriving.tier = KnowledgeTier::Transient;
+            store.add(arriving).expect("add");
+        }
 
         let all = store.read_all().expect("read");
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].tier, KnowledgeTier::Consolidated);
+        assert_eq!(all.len(), 3);
+        for stored in &all {
+            assert_eq!(stored.tier, KnowledgeTier::Transient, "{}", stored.id);
+            assert_eq!(
+                stored.half_life_days,
+                stored.kind.default_half_life_days(),
+                "{}",
+                stored.id
+            );
+        }
     }
 
     #[test]
@@ -1993,7 +1996,6 @@ mod tests {
         let store = KnowledgeStore::new(tmp.path().join("neuro").join("knowledge.jsonl"));
         let now = Utc::now();
 
-        // Use low confidence so normalize_entry_tier does not auto-promote.
         let mut e1 = entry(
             KnowledgeKind::Insight,
             "k1",

@@ -2,20 +2,31 @@
 id = "find-d03fcd"
 kind = "finding"
 title = "Every runtime lesson enters the knowledge store Working whatever its confirmations: ingest lifts each entry to a kind-inferred tier (a StrategyFragment Working, Persistent at 3 sources; a Warning Working or Consolidated), so the memory spec's Transient stage never happens"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "learning"
 size = "M"
 subsystem = ["roko-neuro/tier-progression"]
 created = 2026-12-10
-updated = 2026-12-10
+updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "2f42005af"
 source = "refactor round 2026-12-09 (RE1, while fixing bug-fce0a7)"
 anchors = ["crates/roko-neuro/src/knowledge_store/scoring.rs::normalize_entry_tier", "crates/roko-neuro/src/knowledge_store/scoring.rs::inferred_retention_tier", "crates/roko-neuro/src/knowledge_store/mod.rs::maybe_adjust_tier"]
 links = { depends_on = [], blocks = [], related = ["bug-fce0a7"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -rqw 'fn a_lesson_admitted_on_its_own_pass_stays_transient' crates/roko-neuro/src && cargo test -p roko-neuro a_lesson_admitted_on_its_own_pass_stays_transient"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T17:42:32Z"
+commit = "2f42005af"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "2f42005af, Will decision of 2026-12-11 (spec everywhere): knowledge_store/scoring.rs normalize_entry_for_ingest keeps the tier an entry arrives with for every source; normalize_entry_tier and inferred_retention_tier are deleted, kind still sets the half-life, PromotionRule alone promotes. Red first: a_lesson_admitted_on_its_own_pass_stays_transient (Transient on its own pass, its warning too, Working after a later run confirmation) and ingest_keeps_the_tier_an_entry_arrives_with failed on the old ingest (Working, Consolidated) and pass. Green: rcargo test -p roko-neuro (232 lib, 15 integration), roko-dreams, roko-acp, roko-compose, roko-serve --lib, roko-cli --lib and its learning tests (learning_wiring_census 4 passed); clippy -D warnings. Replay on read-only copies: main checkout store 56 of 205 entries start lower (54 dream, 2 distilled), Undertow v7 copy 44 of 51 (41 run-time lessons). Existing stores keep their tiers. The two other tier movers are asked of Will in q-2f6253."
 +++
 
 ## Problem

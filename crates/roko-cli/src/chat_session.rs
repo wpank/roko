@@ -37,18 +37,14 @@ use roko_core::foundation::{
     ModelStreamEvent, TokenUsage, caller,
 };
 use roko_core::{AgentRole, Body, Context, Kind, OperatingFrequency, Signal};
-use roko_learn::cascade_router::CascadeRouter;
 use roko_learn::feedback_service::FeedbackService;
-use roko_learn::model_call_feedback::{ModelCallJournal, load_recovered_router};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command as TokioCommand;
 use tokio::signal;
 
 use crate::config::Config;
-use crate::learning_helpers::{
-    capture_runtime_model_slugs, provider_id_for_model, record_persisted_provider_outcome,
-};
+use crate::learning_helpers::{provider_id_for_model, record_persisted_provider_outcome};
 use crate::model_selection::EffectiveModelSelection;
 
 const CHAT_SYSTEM_PROMPT_TOKEN_BUDGET: usize = 4_000;
@@ -73,43 +69,22 @@ const SKIP_DIR_NAMES: [&str; 12] = [
     "venv",
 ];
 
+/// A chat turn's model-call feedback: its efficiency row and its cost row,
+/// through [`FeedbackService`]. A chat turn is a capture, so it trains
+/// nothing: the cascade router learns from settled verdicts on Graph runs
+/// (find-e6f156). Provider health is recorded apart
+/// (`record_chat_provider_health`).
 struct ChatFeedbackRuntime {
     sink: Arc<dyn FeedbackSink>,
-    cascade_router: Option<Arc<CascadeRouter>>,
-    cascade_journal: Arc<ModelCallJournal>,
 }
 
 impl ChatFeedbackRuntime {
-    fn new(workdir: &Path, config: &RokoConfig, model_slug: &str) -> Self {
-        let cascade_path = workdir
-            .join(".roko")
-            .join("learn")
-            .join("cascade-router.json");
-        let cascade_model_slugs = capture_runtime_model_slugs(config, model_slug);
-        // The snapshot first takes what a crashed writer journaled and never
-        // saved (bug-8a78e1).
-        let cascade_router = (!cascade_model_slugs.is_empty())
-            .then(|| Arc::new(load_recovered_router(&cascade_path, cascade_model_slugs)));
-        // Observations are journaled in the learning WAL until `flush` saves
-        // them (find-0dc1d5).
-        let cascade_journal = Arc::new(ModelCallJournal::for_snapshot(&cascade_path));
-
+    fn new(workdir: &Path) -> Self {
         // Nothing else costs a chat turn's model call (bug-724982).
-        let roko_dir = workdir.join(".roko");
-        let feedback_service = FeedbackService::from_roko_dir(&roko_dir).with_cost_records();
-        let sink: Arc<dyn FeedbackSink> = match &cascade_router {
-            Some(router) => Arc::new(
-                feedback_service
-                    .with_cascade_router(Arc::clone(router))
-                    .with_cascade_journal(Arc::clone(&cascade_journal)),
-            ),
-            None => Arc::new(feedback_service),
-        };
-
+        let feedback_service =
+            FeedbackService::from_roko_dir(&workdir.join(".roko")).with_cost_records();
         Self {
-            sink,
-            cascade_router,
-            cascade_journal,
+            sink: Arc::new(feedback_service),
         }
     }
 
@@ -119,16 +94,6 @@ impl ChatFeedbackRuntime {
                 error = %error,
                 context,
                 "failed to flush chat model-call feedback"
-            );
-        }
-        if let Some(router) = &self.cascade_router
-            && let Err(error) = self.cascade_journal.save(router)
-        {
-            tracing::warn!(
-                path = %self.cascade_journal.snapshot_path().display(),
-                error = %error,
-                context,
-                "failed to persist chat cascade observation"
             );
         }
     }
@@ -788,7 +753,7 @@ impl ChatAgentSession {
         });
 
         let config = self.model_call_config();
-        let feedback = ChatFeedbackRuntime::new(&self.workdir, &config, &model_slug);
+        let feedback = ChatFeedbackRuntime::new(&self.workdir);
         let mut caller = ModelCallService::new(model_slug.clone())
             .with_config(config.clone())
             .with_working_dir(&self.workdir)
@@ -2045,28 +2010,6 @@ mod tests {
         }
     }
 
-    /// bug-8a78e1: chat routes with what a crashed writer journaled and
-    /// never saved, replayed into the snapshot before chat loads it.
-    #[test]
-    fn chat_routes_with_what_a_crashed_writer_journaled() {
-        let workdir = tempdir().unwrap();
-        let learn_dir = workdir.path().join(".roko").join("learn");
-        let model = "chat-journal-model";
-        {
-            let router = CascadeRouter::new(vec![model.to_string()]);
-            let journal = ModelCallJournal::for_learn_dir(&learn_dir);
-            journal.observe_model_call(&router, model, "implementer", true, 1_000);
-            // The writer dies before it saves.
-        }
-
-        let feedback = ChatFeedbackRuntime::new(workdir.path(), &RokoConfig::default(), model);
-        let router = feedback.cascade_router.as_ref().expect("chat's router");
-        assert_eq!(
-            router.confidence_snapshot().get(model).copied(),
-            Some((1, 1))
-        );
-    }
-
     /// bug-a9a251: a chat session takes the workspace's MCP config or roko's
     /// own, never the user's Claude one. HOME is process-wide, so the check
     /// runs in a child test whose HOME holds that config.
@@ -2580,9 +2523,11 @@ max_output = 4096
             "{health}"
         );
 
-        let router =
-            std::fs::read_to_string(learn_dir.join("cascade-router.json")).expect("router log");
-        assert!(router.contains("mock-chat"), "{router}");
+        // A chat turn is a capture: it trains no router (find-e6f156).
+        assert!(
+            !learn_dir.join("cascade-router.json").exists(),
+            "a chat turn wrote the router"
+        );
     }
 
     /// bug-724982: a chat turn whose model call reported usage writes one

@@ -51,6 +51,8 @@ view: query, stats, gc, retire, backup and restore, export and import, sync.
 - A retired entry stays retired whatever writes it back (a restore, an import, a sync, a rollback): every read applies
   the retirement ledger. Retrieval skips retired entries, and other runs' uncommitted ones.
 - Only an episode that passed a gate is distilled, unless `[learning] distill_ungated`; a frozen workspace distils none.
+- An entry enters the store at the tier it arrives with, from any source (a run-time lesson enters Transient); only
+  `PromotionRule` moves it up. Its kind sets its half-life (`KnowledgeKind::default_half_life_days`), not its tier.
 
 Files:
 
@@ -98,5 +100,8 @@ knowledge sits among the other learning sinks.
   (bug-c4f0ed, bug-d81257).
 - The distiller writes through the guard as a batch of its own, and only for gate-passed episodes (bug-f8655e).
 - One promotion rule, the memory spec's, replaced two that disagreed (bug-fce0a7).
+- Ingest keeps an entry's arriving tier, whatever its kind: the memory spec starts knowledge Transient, and a tier
+  inferred from the kind made every run-time lesson Working on its own pass, with five times the half-life the spec
+  gives it (find-d03fcd, Will's decision of 2026-12-11).
 - serve's periodic demurrage is parked behind roko-serve's `knowledge-decay` feature: it lowered every entry's
   confidence and balance whether or not the entry was used (gap-8752ce; the held bugs bug-dd5dca and bug-429315).

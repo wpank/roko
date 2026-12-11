@@ -6,7 +6,12 @@
 **Parent:** [08-LEARNING](../../08-LEARNING.md)
 
 **Source:** `crates/roko-learn/src/task_metric.rs`,
-`crates/roko-learn/src/baseline.rs`, `crates/roko-learn/src/efficiency.rs`
+`crates/roko-learn/src/baseline.rs` (removed 2026-12-11, find-e6f156),
+`crates/roko-learn/src/efficiency.rs`
+
+> **Status (2026-12-11):** the per-slice baselines are not built. `baseline.rs`
+> served only the regression detector ([regression-detection](regression-detection.md)),
+> which had no caller, and was deleted with it; nothing writes `task-metrics.jsonl`.
 
 **Persistence:** `.roko/learn/task-metrics.jsonl`,
 `.roko/learn/efficiency.jsonl`

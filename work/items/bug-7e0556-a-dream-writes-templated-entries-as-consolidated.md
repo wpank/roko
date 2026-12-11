@@ -9,7 +9,7 @@ goal = "learning"
 size = "M"
 subsystem = ["roko-cli/dispatch"]
 created = 2026-10-16
-updated = 2026-10-27
+updated = 2026-12-11
 last_verified = 2026-10-27
 last_verified_rev = "15335e2f9"
 source = "round-v6-learning-research#3.6"
@@ -98,3 +98,10 @@ round v6 asks for dreams to be shown; if dreams stay held, put the same hold on 
 already makes dreams safe to run.
 
 Checked 2026-10-27: 2026-10-26 sweep: partial. Since filing, dream-written entries' hard-coded confidence dropped from 1.0 to 0.78 (imagination.rs hypothetical_entry) and 0.70 (hypnagogia.rs dali_insight) -- the one touching commit (b2496bc06) only changed loops.toml's L-sec floor policy and is unrelated to this change, so its source commit is unidentified in this sweep. The two root causes remain open: prompt_builder::scored_knowledge still does not withhold source=dream knowledge, and both dream writers still emit template-only text with no model content, now promoted at a lower but still-arbitrary fixed confidence rather than a working tier with discounted confidence.
+
+2026-12-11 (refactor round, RH1, commit 2f42005af, find-d03fcd): knowledge ingest no longer lifts an entry to a tier
+inferred from its kind, so a dream entry keeps the tier its writer gives it (Working for hypnagogia, imagination and
+threat entries) instead of becoming Consolidated at confidence 0.9 or four source episodes. On a copy of the main
+checkout's store, 54 of the 95 dream entries would have started a tier lower. Plan step 2's "start dream entries at a
+working tier" holds at ingest now; the confidence the writers hard-code and step 1 (the prompt-side withhold this
+item's verify checks) are unchanged.

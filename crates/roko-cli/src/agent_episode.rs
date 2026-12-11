@@ -196,15 +196,12 @@ mod tests {
         assert!(!episode.cost_known(), "a capture records no usage");
     }
 
-    /// Verify that plan generation episodes include all fields required by
-    /// `LearningRuntime::update_cascade_router` (P2-LRN-3).
-    ///
-    /// The cascade router update path reads `extra["role"]`, `extra["model"]`,
-    /// `extra["task_category"]`, `extra["complexity_band"]`, and
-    /// `episode.usage.wall_ms`.  All must be present in the episode produced
-    /// by a `plan-generate` dispatch.
+    /// A plan-generate capture's episode carries the metadata the records
+    /// derived from it read: the cost record takes `extra["role"]` and
+    /// `extra["complexity_band"]`, the provider/model outcome `extra["model"]`
+    /// and `extra["task_category"]`, and both the call's wall time.
     #[test]
-    fn plan_generate_episode_has_cascade_router_fields() {
+    fn plan_generate_episode_carries_its_record_fields() {
         let (episode, _provider) = build_capture_episode(
             "claude",
             Some("claude-opus-4-6"),
@@ -222,41 +219,40 @@ mod tests {
         assert_eq!(
             episode.extra.get("role"),
             Some(&serde_json::json!("Strategist")),
-            "cascade router needs `role` to pick the correct RoutingContext"
+            "the cost record names the capture's role"
         );
 
-        // model → must be the API slug so the router can look it up
+        // model → the API slug, as the records name it
         assert_eq!(
             episode.extra.get("model"),
             Some(&serde_json::json!("claude-opus-4-6")),
-            "cascade router needs `model` slug to call record_observation"
+            "the provider/model outcome names the model's API slug"
         );
 
         // task_category → should be "scaffolding" for plan generation
         assert_eq!(
             episode.extra.get("task_category"),
             Some(&serde_json::json!("scaffolding")),
-            "cascade router uses task_category for RoutingContext"
+            "the provider/model outcome names the task category"
         );
 
         // complexity_band → should be "standard"
         assert_eq!(
             episode.extra.get("complexity_band"),
             Some(&serde_json::json!("standard")),
-            "cascade router uses complexity_band for RoutingContext"
+            "the cost record names the complexity band"
         );
 
-        // wall_ms → latency is used in compute_routing_reward_with_latency
         assert_eq!(
             episode.usage.wall_ms, 15_000,
-            "cascade router uses wall_ms for latency-weighted reward"
+            "the records take the call's wall time"
         );
     }
 
-    /// Verify that a capture that is neither research nor planning (a docs
-    /// draft) also carries cascade router fields (P2-LRN-3).
+    /// A capture that is neither research nor planning (a docs draft) carries
+    /// the same record fields, as a docs task.
     #[test]
-    fn docs_capture_episode_has_cascade_router_fields() {
+    fn docs_capture_episode_carries_its_record_fields() {
         let (episode, _provider) = build_capture_episode(
             "claude",
             Some("claude-sonnet-4-6"),

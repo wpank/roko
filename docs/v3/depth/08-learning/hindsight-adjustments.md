@@ -331,6 +331,9 @@ miss most regression evidence.
 
 ## 8. Integration with LearningRuntime
 
+> **Status (2026-12-11):** stale. `LearningRuntime` records capture episodes and trains nothing (find-e6f156); a
+> Graph run's hindsight relabels come from roko-cli's `HindsightSink` (`crates/roko-cli/src/runtime_feedback/hindsight.rs`).
+
 The hindsight relabeler runs as part of the `LearningRuntime` batch update
 cycle, after all per-episode updates are complete:
 

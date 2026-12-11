@@ -1,4 +1,8 @@
 //! Experiment assignment, settlement, and cascade model routing for ACP.
+//!
+//! An ACP prompt reads the cascade router to pick its model and never
+//! trains it: a prompt is a capture, with no check to settle it, and the
+//! router learns from settled verdicts on Graph runs (find-e6f156).
 
 use std::{
     collections::HashMap,
@@ -9,8 +13,7 @@ use roko_agent::rate_limit::{ProviderRateLimitSnapshot, ProviderRateLimiter};
 use roko_core::agent::resolve_model;
 use roko_core::config::schema::RokoConfig;
 use roko_learn::{
-    model_call_feedback::{ModelCallJournal, load_recovered_router},
-    model_router::RoutingContext,
+    model_call_feedback::load_recovered_router,
     prompt_experiment::{
         AssignmentSettlement, ExperimentStatus, ExperimentStore, PromptAttemptKey,
         PromptExperimentAssignment,
@@ -19,14 +22,13 @@ use roko_learn::{
 };
 use std::collections::HashSet;
 use std::sync::Mutex;
-use tokio::task;
 use tracing::{debug, info, warn};
 
 use roko_core::agent::ResolvedModel;
 
 use super::cost::acp_role_for_mode;
 use super::cost::acp_routing_context;
-use super::protocol::{CASCADE_ROUTER_IO_LOCK, EXPERIMENT_STORE_IO_LOCK};
+use super::protocol::EXPERIMENT_STORE_IO_LOCK;
 
 #[derive(Clone)]
 pub(crate) struct AcpExperimentAssignment {
@@ -668,72 +670,6 @@ pub(crate) fn resolve_acp_dispatch_model(
 
     let dispatch_model_key = selected.model_key.clone();
     (selected, dispatch_model_key, Some(selection))
-}
-
-pub(crate) fn compute_acp_reward(success: bool, wall_ms: u64, output_tokens: Option<u64>) -> f64 {
-    if !success {
-        return 0.0;
-    }
-
-    let latency_bonus = if wall_ms < 5_000 {
-        0.15
-    } else if wall_ms < 15_000 {
-        0.05
-    } else {
-        0.0
-    };
-    let token_bonus = match output_tokens {
-        Some(tokens) if tokens < 2_000 => 0.05,
-        Some(tokens) if tokens < 5_000 => 0.02,
-        _ => 0.0,
-    };
-
-    let score: f64 = 0.8 + latency_bonus + token_bonus;
-    score.min(1.0)
-}
-
-pub(crate) fn record_cascade_observation(
-    router_path: PathBuf,
-    model_slug: String,
-    routing_ctx: RoutingContext,
-    success: bool,
-    wall_ms: u64,
-    output_tokens: Option<u64>,
-    model_slugs: Vec<String>,
-) -> task::JoinHandle<()> {
-    task::spawn_blocking(move || {
-        let _guard = CASCADE_ROUTER_IO_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-
-        let router = load_recovered_router(&router_path, model_slugs);
-
-        if router.model_index_for_slug(&model_slug).is_none() {
-            debug!(
-                model = %model_slug,
-                "skipping cascade observation: model not in router arms"
-            );
-            return;
-        }
-
-        let context_vec = routing_ctx.to_features();
-        let reward = compute_acp_reward(success, wall_ms, output_tokens);
-        // A failed dispatch is a trial without a success (bug-8da8ba). The
-        // journal makes the observation durable before it is applied, and
-        // `save` drops it from the journal once the snapshot holds it
-        // (find-0dc1d5).
-        let journal = ModelCallJournal::for_snapshot(&router_path);
-        journal.observe(&router, &model_slug, context_vec, reward, success);
-
-        if let Err(error) = journal.save(&router) {
-            warn!(
-                path = %router_path.display(),
-                error = %error,
-                "failed to persist cascade router after ACP observation"
-            );
-        }
-    })
 }
 
 /// Mark an ACP experiment attempt as dispatched with the final prompt hash.

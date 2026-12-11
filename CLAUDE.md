@@ -22,7 +22,7 @@ What each subsystem is and where it lives. The table makes no maturity or status
 | Kernel | `Signal` (`Engram` is its legacy alias) and the 8 kernel traits | `crates/roko-core/` (`src/signal.rs`, `src/traits.rs`) |
 | Graph engine | The only plan executor: a DAG of Cells with topology, cost state and checkpoints | `crates/roko-graph/` (`src/engine.rs`) |
 | Graph plan execution (host side) | Plan runner, control, delivery, feedback, workspaces and per-task dispatch for Graph runs | `crates/roko-cli/src/graph_execution/`, `crates/roko-cli/src/graph_task_dispatch.rs` |
-| Runner support modules | Gate dispatch, persistence (record paths, event log writers, gate thresholds), event line formatting, preflight, merge, plan loading/DAG, queue manifests. The Runner-v2 event loop was deleted on 2026-09-06, the `runner::run()` stub was removed in `725f21e05`, and its run-state, resume and output-sink modules on 2026-12-09 | `crates/roko-cli/src/runner/` |
+| Runner support modules | Gate dispatch, persistence (record paths, event log writers, gate thresholds), event line formatting, merge, plan loading/DAG, queue manifests. The Runner-v2 event loop was deleted on 2026-09-06, the `runner::run()` stub was removed in `725f21e05`, and its run-state, resume, output-sink and preflight modules in December 2026 | `crates/roko-cli/src/runner/` |
 | Agent dispatch | Provider-neutral dispatch, prompt building, model routing; provider adapters | `crates/roko-cli/src/dispatch/`, `crates/roko-agent/` (`src/dispatcher/mod.rs`) |
 | Gates | Gate implementations and the rung pipeline; a Graph run checks a task through its authored verify steps and then `[[gates.rungs]]` in `graph_task_dispatch/verification.rs`; `run_gate_once` is kept only for its own tests until gap-c42c8e removes it; `ProductionGateService` runs the rich-topology plan-gate cells and the audit re-run | `crates/roko-gate/`, `crates/roko-cli/src/graph_task_dispatch/verification.rs`, `crates/roko-cli/src/runner/gate_dispatch.rs` |
 | Prompt assembly | Layered system prompt builder; each role's identity text; `RoleSystemPromptSpec`, the one constructor of plan, editor and chat system prompts | `crates/roko-compose/` (`src/system_prompt_builder.rs`, `src/role_identity.rs`, `src/role_prompts.rs`), `crates/roko-cli/src/dispatch/prompt_builder.rs` |
@@ -425,8 +425,10 @@ Long-term priorities that still hold:
 2. **Learning loops on the Graph path**: several feedback paths were attached to the deleted
    Runner-v2 event loop and have not been re-attached to Graph runs. Graph runs emit
    `FeedbackEvent::PlanCompleted` once per plan again, now for the daimon sink alone (q-6b7cca
-   option 2). What is left is giving each `.roko/learn` store one owner, so Graph runs and
-   roko-learn's `LearningRuntime` stop writing the same stores under different rules (find-e6f156).
+   option 2). Each `.roko/learn` store has one owner now: Graph runs own the learned state and a
+   capture writes only its episode and costs (find-e6f156; the table is in roko-learn's README).
+   What is left: the vision loop, serve's bench dispatch and roko serve still write the router
+   (find-c4e0f8).
 3. **roko tracks its own work**: the `roko work` CLI (it extends `roko backlog`, per
    `work/README.md`) plus plan-task `closes = [...]` links, so that roko itself maintains the work
    graph.

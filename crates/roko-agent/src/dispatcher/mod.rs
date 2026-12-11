@@ -399,7 +399,8 @@ impl ToolDispatcher {
     /// Construct a dispatcher that skips safety enforcement (test-only).
     ///
     /// Use this in unit tests that need to call handlers directly without
-    /// interference from the default `BashPolicy` or network allowlist.
+    /// interference from the default network allowlist, contract or rate
+    /// limits. The shell-command policy still applies: it has no switch.
     /// Production code must use [`ToolDispatcher::new`], which initializes
     /// with [`SafetyLayer::with_defaults()`].
     #[cfg(test)]

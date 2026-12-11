@@ -10,7 +10,7 @@ rank = 4
 size = "L"
 subsystem = ["roko-cli/graph-execution"]
 created = 2026-10-02
-updated = 2026-10-16
+updated = 2026-12-11
 last_verified = 2026-10-02
 last_verified_rev = "e53136640"
 source = "tmp/backlog/2026-10-02-complete-and-wire PK04"
@@ -27,6 +27,8 @@ command = "grep -rqw 'fn agent_tool_loop_refuses_git_stash' crates/roko-cli/test
 
 [[verify]]
 command = "grep -q 'check_git_command' crates/roko-acp/src/builtin_tools.rs && grep -rqw 'fn acp_bash_refuses_git_stash' crates/roko-acp/ && cargo test -p roko-acp acp_bash_refuses_git_stash"
+superseded = "2026-12-11: gap-90a7b3 replaced ACP bash tool check_command and check_git_command calls with the one shell policy, check_shell_command; acp_bash_refuses_git_stash still runs, and acp_bash_gives_every_shell_policy_verdict runs the whole table"
+superseded_by = "ec66a29f0"
 
 [[verify]]
 command = "grep -q 'inherit_gate_env' crates/roko-cli/src/graph_execution/plan_verify.rs && grep -rqw 'fn plan_verify_step_sees_no_provider_key' crates/roko-cli/ && cargo test -p roko-cli plan_verify_step_sees_no_provider_key"
@@ -53,6 +55,9 @@ command = "grep -rqw 'fn default_config_builds_no_daimon_state' crates/roko-cli/
 
 [[verify]]
 command = "awk '/async fn regression_output/,/^    }$/' crates/roko-cli/src/graph_execution/delivery.rs | grep -q 'inherit_gate_env_from' && grep -rqw 'fn regression_command_sees_no_provider_key' crates/roko-cli/src/ && cargo test -p roko-cli --lib regression_command_sees_no_provider_key"
+
+[[verify]]
+command = "grep -q 'check_shell_command' crates/roko-acp/src/builtin_tools.rs && grep -rqw 'fn acp_bash_refuses_git_stash' crates/roko-acp/ && cargo test -p roko-acp acp_bash_refuses_git_stash"
 
 [closed]
 at = 2026-10-02

@@ -197,7 +197,7 @@ fn run_hook(hook: &str, cwd: &Path, command: &str, env: &[(&str, &Path)]) -> Opt
         shell.env(name, value);
     }
     let mut child = shell.spawn().expect("spawn hook");
-    // The hook may exit before it reads its input (no python3).
+    // The hook may exit before it reads its input (a binary that is gone).
     let _ = child
         .stdin
         .take()
@@ -293,18 +293,23 @@ fn secrets_and_git_guard_canary() {
             "the guard refused `{allowed}`"
         );
     }
-    // ...and it fails closed without python3.
-    let no_python = workspace.root.join("no-python");
-    fs::create_dir_all(&no_python).expect("empty PATH directory");
+    // ...and it needs nothing on PATH: the hook runs the roko binary that
+    // spawned the agent by its absolute path (`roko hook pre-tool-use`).
+    let empty_path = workspace.root.join("empty-path");
+    fs::create_dir_all(&empty_path).expect("empty PATH directory");
+    let bare = [
+        ("HOME", workspace.home.as_path()),
+        ("PATH", empty_path.as_path()),
+    ];
     assert_eq!(
-        run_hook(
-            bash_hook,
-            repo,
-            "echo ok",
-            &[("HOME", workspace.home.as_path()), ("PATH", &no_python)]
-        ),
+        run_hook(bash_hook, repo, "git stash", &bare),
         Some(2),
-        "the guard let a command through without python3 on PATH"
+        "the guard let `git stash` through with an empty PATH"
+    );
+    assert_eq!(
+        run_hook(bash_hook, repo, "echo ok", &bare),
+        Some(0),
+        "the guard refused `echo ok` with an empty PATH"
     );
 }
 

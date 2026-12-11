@@ -34,8 +34,8 @@ async fn exec_agent_blocks_direct_git_force_push_before_spawn() {
         "expected safety-layer failure, got: {output}"
     );
     assert!(
-        output.contains("block_force_push"),
-        "expected git policy rule in output, got: {output}"
+        output.contains("agents never push") && output.contains("`git push --force origin main`"),
+        "expected the shell policy's push rule and the refused command in output, got: {output}"
     );
 }
 

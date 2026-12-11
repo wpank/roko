@@ -38,42 +38,45 @@ use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
 use tokio_util::task::AbortOnDropHandle;
 
-mod guard_payload;
-
-/// The PreToolUse guard: destructive git commands anywhere in a Bash
-/// command, recursive `rm`, and provider key files named by a command or a
-/// file tool's path. What it checks is documented at its top.
-const GUARD_SCRIPT: &str = include_str!("claude_cli_guard.py");
-
-/// The program each guard hook gives `python3 -c`: [`GUARD_SCRIPT`],
-/// zlib-compressed and base64-encoded, then unpacked and run. The plain
-/// script, once per hook, made `--settings` longer than the 128 KiB Linux
-/// allows one argument (`MAX_ARG_STRLEN`), so `execve` would fail with
-/// `E2BIG` (1223). The program holds no single quote.
-fn guard_program() -> &'static str {
-    static PROGRAM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    PROGRAM.get_or_init(|| {
-        format!(
-            "import base64,zlib;exec(zlib.decompress(base64.b64decode(\"{}\")))",
-            guard_payload::zlib_base64(GUARD_SCRIPT.as_bytes())
-        )
-    })
-}
+pub mod hook;
 
 /// Claude's file tools, whose path arguments the guard checks for provider
 /// key files.
 const FILE_TOOL_MATCHER: &str = "Read|Edit|MultiEdit|Write|NotebookEdit|Grep|Glob";
 
+/// The roko binary the guard hooks run (`roko hook pre-tool-use`, see
+/// [`hook`]): this process's own executable, found once. `None` when it
+/// cannot be found; every guarded call is then blocked.
+fn guard_binary() -> Option<&'static Path> {
+    static BINARY: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    BINARY
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            Some(exe.canonicalize().unwrap_or(exe))
+        })
+        .as_deref()
+}
+
 /// The shell command of a guard hook running `check` (`bash` or `file`)
-/// with [`guard_program`]. Claude Code runs hooks with `sh -c` and blocks
-/// the tool call only on exit 2; any other failure is a non-blocking error
-/// that lets the call run. So a missing `python3`, and a guard that fails
-/// for any reason (unpacking included), exit 2 with a `BLOCKED:` message.
-fn guard_hook_command(check: &str) -> String {
+/// with `binary`, roko's own executable. Claude Code runs hooks with `sh -c`
+/// and blocks the tool call only on exit 2; any other failure is a
+/// non-blocking error that lets the call run. So the command lets the call
+/// run only when the hook exits 0 and prints [`hook::ALLOW`], and exits 2
+/// otherwise: a refusal (the hook's `BLOCKED:` line), a binary that is gone
+/// or is not roko, or no binary at all.
+fn guard_hook_command(check: &str, binary: Option<&Path>) -> String {
+    let Some(binary) = binary else {
+        return "echo 'BLOCKED: roko could not find its own binary to run the command guard' >&2; \
+                exit 2"
+            .to_string();
+    };
+    let roko = format!("'{}'", binary.to_string_lossy().replace('\'', r"'\''"));
     format!(
-        "command -v python3 >/dev/null 2>&1 || {{ echo 'BLOCKED: the roko command guard needs python3 on PATH' >&2; exit 2; }}\n\
-         python3 -c '{program}' {check} || {{ status=$?; [ \"$status\" -eq 2 ] || echo \"BLOCKED: the roko command guard failed (python3 exit $status)\" >&2; exit 2; }}",
-        program = guard_program(),
+        "verdict=$({roko} hook pre-tool-use {check}); status=$?\n\
+         [ \"$status\" -eq 0 ] && [ \"$verdict\" = '{allow}' ] && exit 0\n\
+         [ \"$status\" -eq 2 ] || echo \"BLOCKED: roko's command guard gave no verdict (exit $status)\" >&2\n\
+         exit 2",
+        allow = hook::ALLOW,
     )
 }
 
@@ -109,20 +112,21 @@ fn vault_deny_rules(roots: &[PathBuf]) -> Vec<String> {
 
 /// Build the Claude CLI `--settings` JSON payload with safety hooks.
 ///
-/// Claude Code hook entries do not support per-hook condition fields. Keep the
-/// filtering inside one command so ordinary Bash calls are allowed while the
-/// destructive commands that should never be launched by a model in this
-/// workspace are blocked. The deny rules name the audit vault's roots as this
-/// process resolves them when it spawns the CLI (`ROKO_AUDIT_HOME` and
-/// `~/.roko/audit`); nothing else depends on the environment: the guard
+/// Claude Code hook entries do not support per-hook condition fields, so
+/// each hook is one command that runs this roko binary on every call of its
+/// tools ([`hook`]): ordinary calls run, and those roko's policy refuses are
+/// blocked. The deny rules name the audit vault's roots as this process
+/// resolves them when it spawns the CLI (`ROKO_AUDIT_HOME` and
+/// `~/.roko/audit`); nothing else depends on the environment: the hook
 /// resolves `~`, the vault and the working directory when it runs.
 #[must_use]
 pub fn build_settings_json() -> String {
-    settings_json_for(&roko_core::audit_home::vault_roots())
+    settings_json_for(&roko_core::audit_home::vault_roots(), guard_binary())
 }
 
-/// [`build_settings_json`] with the audit vault at `vault_roots`.
-fn settings_json_for(vault_roots: &[PathBuf]) -> String {
+/// [`build_settings_json`] with the audit vault at `vault_roots` and the
+/// hooks running `guard` (none: every guarded call is blocked).
+fn settings_json_for(vault_roots: &[PathBuf], guard: Option<&Path>) -> String {
     let mut deny = key_file_deny_rules();
     deny.extend(vault_deny_rules(vault_roots));
     serde_json::json!({
@@ -135,20 +139,28 @@ fn settings_json_for(vault_roots: &[PathBuf]) -> String {
                     "matcher": "Bash",
                     "hooks": [{
                         "type": "command",
-                        "command": guard_hook_command("bash"),
+                        "command": guard_hook_command("bash", guard),
                     }]
                 },
                 {
                     "matcher": FILE_TOOL_MATCHER,
                     "hooks": [{
                         "type": "command",
-                        "command": guard_hook_command("file"),
+                        "command": guard_hook_command("file", guard),
                     }]
                 }
             ]
         }
     })
     .to_string()
+}
+
+/// [`build_settings_json`] with hooks that run `roko`, a roko binary other
+/// than this process's own: for a test that builds the settings outside the
+/// binary that runs the hooks.
+#[must_use]
+pub fn build_settings_json_for_binary(roko: &Path) -> String {
+    settings_json_for(&roko_core::audit_home::vault_roots(), Some(roko))
 }
 
 /// The Claude Code setting sources (`user`, `project`, `local`) an agent
@@ -2438,53 +2450,86 @@ mod tests {
         Signal::builder(Kind::Prompt).body(Body::text(text)).build()
     }
 
-    /// The Bash hook is one command, with no condition field, and it denies
-    /// each destructive git subcommand and a recursive `rm` by what it does
-    /// when run: the guard inside it is packed (1223), so its text names
-    /// none of them.
-    #[test]
-    fn settings_json_contains_expected_hooks() {
-        let value: Value = serde_json::from_str(&build_settings_json()).unwrap();
-        let hooks = value
-            .pointer("/hooks/PreToolUse/0/hooks")
-            .and_then(Value::as_array)
-            .expect("hooks array");
-        assert_eq!(hooks.len(), 1);
-        let hook = hooks.first().expect("single hook");
-        assert!(
-            hook.get("if").is_none(),
-            "Claude hooks do not honor per-hook condition fields"
-        );
-        let command = hook
-            .get("command")
-            .and_then(Value::as_str)
-            .expect("hook command");
-        for denied in [
-            "git checkout main",
-            "git switch main",
-            "git restore .",
-            "git push origin HEAD",
-            "git reset --hard",
-            "git stash",
-            "git clean -fdx",
-            "rm -rf target",
-        ] {
-            assert_eq!(
-                run_hook_command(command, denied).code(),
-                Some(2),
-                "the guard let `{denied}` through"
+    /// A Bash call through the hook ([`hook::verdict`]), run in `cwd`.
+    fn bash_verdict(command: &str, cwd: &Path) -> Result<(), String> {
+        let input = serde_json::json!({
+            "cwd": cwd,
+            "tool_name": "Bash",
+            "tool_input": { "command": command },
+        });
+        hook::verdict("bash", input.to_string().as_bytes())
+    }
+
+    /// A call of the file tool `tool` through the hook, run in `cwd`.
+    fn file_verdict(tool: &str, tool_input: Value, cwd: &Path) -> Result<(), String> {
+        let input = serde_json::json!({ "cwd": cwd, "tool_name": tool, "tool_input": tool_input });
+        hook::verdict("file", input.to_string().as_bytes())
+    }
+
+    /// Assert that the hook denies each of `denied` and allows each of
+    /// `allowed`, run in a scratch directory.
+    fn assert_bash_verdicts(denied: &[&str], allowed: &[&str]) {
+        let dir = tempdir().unwrap();
+        let cwd = dir.path().canonicalize().unwrap();
+        for command in denied {
+            assert!(
+                bash_verdict(command, &cwd).is_err(),
+                "`{command}` should be denied"
             );
         }
-        assert_eq!(run_hook_command(command, "git status").code(), Some(0));
-        assert!(
-            !command.contains("|| exit 0"),
-            "the guard must not fail open"
-        );
+        for command in allowed {
+            let verdict = bash_verdict(command, &cwd);
+            assert!(
+                verdict.is_ok(),
+                "`{command}` should be allowed: {verdict:?}"
+            );
+        }
+    }
+
+    /// Each matcher has one hook, with no condition field, that runs roko's
+    /// own binary on the call and lets the call run only on the hook's
+    /// verdict.
+    #[test]
+    fn settings_json_contains_expected_hooks() {
+        let roko = Path::new("/opt/roko's tools/roko");
+        let value: Value = serde_json::from_str(&settings_json_for(&[], Some(roko))).unwrap();
+        for (index, matcher, check) in [(0, "Bash", "bash"), (1, FILE_TOOL_MATCHER, "file")] {
+            assert_eq!(
+                value
+                    .pointer(&format!("/hooks/PreToolUse/{index}/matcher"))
+                    .and_then(Value::as_str),
+                Some(matcher)
+            );
+            let hooks = value
+                .pointer(&format!("/hooks/PreToolUse/{index}/hooks"))
+                .and_then(Value::as_array)
+                .expect("hooks array");
+            assert_eq!(hooks.len(), 1);
+            let hook = hooks.first().expect("single hook");
+            assert!(
+                hook.get("if").is_none(),
+                "Claude hooks do not honor per-hook condition fields"
+            );
+            let command = hook
+                .get("command")
+                .and_then(Value::as_str)
+                .expect("hook command");
+            assert!(
+                command.contains(&format!(
+                    r"'/opt/roko'\''s tools/roko' hook pre-tool-use {check}"
+                )),
+                "{command}"
+            );
+            assert!(command.contains(hook::ALLOW), "{command}");
+            assert!(
+                !command.contains("|| exit 0"),
+                "the guard must not fail open"
+            );
+        }
     }
 
     /// 1223: Linux refuses one argument longer than 128 KiB
-    /// (`MAX_ARG_STRLEN`) with `E2BIG`, so `--settings` stays well under it,
-    /// with room for the guard to grow.
+    /// (`MAX_ARG_STRLEN`) with `E2BIG`, so `--settings` stays well under it.
     #[test]
     fn settings_json_fits_one_linux_argument() {
         let settings = build_settings_json();
@@ -2495,208 +2540,236 @@ mod tests {
         );
     }
 
+    /// The hook command blocks a call unless the hook gives its verdict: a
+    /// binary that is gone, one that is not roko's hook (exit 0 with nothing
+    /// on stdout), one that fails, and no binary at all each exit 2 with a
+    /// `BLOCKED:` line. Input the hook cannot read blocks too.
     #[test]
-    fn settings_hook_allows_safe_bash_and_blocks_destructive_bash() {
-        let command = bash_hook_command();
+    #[cfg(unix)]
+    fn settings_hook_fails_closed_without_a_verdict() {
+        let dir = tempdir().unwrap();
+        let stand_in = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, format!("#!/bin/sh\ncat >/dev/null\n{body}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let allows = stand_in("allows", &format!("echo '{}'", hook::ALLOW));
+        let silent = stand_in("silent", "exit 0");
+        let fails = stand_in("fails", "echo oops >&2; exit 1");
+        let refuses = stand_in("refuses", "echo 'BLOCKED: no' >&2; exit 2");
+        let gone = dir.path().join("gone");
+        let payload = r#"{"tool_input":{"command":"echo ok"}}"#;
 
-        assert_eq!(run_hook_command(&command, "echo ok").code(), Some(0));
-        assert_eq!(
-            run_hook_command(&command, "git checkout main").code(),
-            Some(2)
+        let output = run_hook(&guard_hook_command("bash", Some(&allows)), payload);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        for binary in [
+            Some(silent.as_path()),
+            Some(fails.as_path()),
+            Some(refuses.as_path()),
+            Some(gone.as_path()),
+            None,
+        ] {
+            let output = run_hook(&guard_hook_command("bash", binary), payload);
+            assert_eq!(output.status.code(), Some(2), "{binary:?}: {output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("BLOCKED:"),
+                "{binary:?}: {output:?}"
+            );
+        }
+
+        for input in [
+            "not json",
+            "[]",
+            r#"{"tool_input":"x"}"#,
+            r#"{"tool_input":{"command":["git","stash"]}}"#,
+        ] {
+            let verdict = hook::verdict("bash", input.as_bytes());
+            assert!(verdict.is_err(), "{input}: {verdict:?}");
+        }
+        assert!(hook::verdict("file", br#"{"tool_input":{"file_path":7}}"#).is_err());
+        assert!(hook::verdict("other", b"{}").is_err());
+    }
+
+    /// gap-90a7b3: the Claude CLI hook gives every command in the shell
+    /// policy's table, `safety/shell_policy_cases.txt`, the verdict every
+    /// other path gives it.
+    #[test]
+    fn settings_hook_gives_every_shell_policy_verdict() {
+        let dir = tempdir().unwrap();
+        let cwd = dir.path().canonicalize().unwrap();
+        let mut wrong = Vec::new();
+        for (deny, command) in crate::safety::shell_policy_cases() {
+            if bash_verdict(&command, &cwd).is_err() != deny {
+                wrong.push(command);
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "the hook disagrees with shell_policy_cases.txt on {wrong:#?}"
         );
     }
 
     #[test]
-    fn settings_hook_denies_destructive_git_anywhere_in_a_command() {
-        let command = bash_hook_command();
+    fn settings_hook_allows_safe_bash_and_blocks_destructive_bash() {
+        assert_bash_verdicts(&["git checkout main"], &["echo ok"]);
+    }
 
-        for denied in [
-            "cd x && git checkout main",
-            "git -C . stash",
-            "git reset --hard",
-            "git clean -fdx",
-            "git restore .",
-            "git status; git switch main",
-            "git fetch || git push origin HEAD",
-            "echo ok | git stash pop",
-            "git status\ngit branch -M main",
-            "(cd sub && git stash)",
-            "GIT_DIR=.git git --no-pager branch -D feature",
-            "git --git-dir .git -c core.pager=cat reset --hard HEAD~1",
-            "sudo -u dev git stash",
-            "bash -c \"git clean -f\"",
-            "echo \"$(git checkout -- src)\"",
-            "if git stash; then echo saved; fi",
-            "rm -rf target",
-        ] {
-            assert_eq!(
-                run_hook_command(&command, denied).code(),
-                Some(2),
-                "`{denied}` should be denied"
-            );
-        }
-        for allowed in [
-            "git status",
-            "git stash list",
-            "git stash show -p",
-            "echo ok",
-            "git log --oneline -5 && git diff --stat",
-            "git clean -n",
-            "git reset --soft HEAD~1",
-            "git branch -a",
-            "git commit -m \"docs: never run git stash here\"",
-        ] {
-            assert_eq!(
-                run_hook_command(&command, allowed).code(),
-                Some(0),
-                "`{allowed}` should be allowed"
-            );
-        }
+    #[test]
+    fn settings_hook_denies_destructive_git_anywhere_in_a_command() {
+        assert_bash_verdicts(
+            &[
+                "cd x && git checkout main",
+                "git -C . stash",
+                "git reset --hard",
+                "git clean -fdx",
+                "git restore .",
+                "git status; git switch main",
+                "git fetch || git push origin HEAD",
+                "echo ok | git stash pop",
+                "git status\ngit branch -M main",
+                "(cd sub && git stash)",
+                "GIT_DIR=.git git --no-pager branch -D feature",
+                "git --git-dir .git -c core.pager=cat reset --hard HEAD~1",
+                "sudo -u dev git stash",
+                "bash -c \"git clean -f\"",
+                "echo \"$(git checkout -- src)\"",
+                "if git stash; then echo saved; fi",
+                "rm -rf target",
+            ],
+            &[
+                "git status",
+                "git stash list",
+                "git stash show -p",
+                "echo ok",
+                "git log --oneline -5 && git diff --stat",
+                "git clean -n",
+                "git reset --soft HEAD~1",
+                "git branch -a",
+                "git commit -m \"docs: never run git stash here\"",
+            ],
+        );
     }
 
     #[test]
     fn settings_hook_denies_recursive_rm_in_any_form() {
-        let command = bash_hook_command();
-
-        for denied in [
-            "rm -rf target",
-            "rm -R x",
-            "rm --recursive x",
-            "rm --rec x",
-            "rm -f -r x",
-            "rm x -r",
-            "sudo rm -rf x",
-            "sudo -u git rm -rf x",
-            "/bin/rm -rf x",
-            "(rm -rf x)",
-            "{ rm -rf x; }",
-            "bash -c \"rm -rf x\"",
-            "sh -c 'rm -R x'",
-            "eval \"rm -rf x\"",
-            "echo $(rm -rf x)",
-            "echo `rm -r x`",
-            "FOO=1 rm -rf x",
-            "env FOO=1 rm -rf x",
-            "timeout 5 rm -r x",
-            "find . -name '*.o' | xargs rm -r",
-            "echo ok\nrm -rf x",
-            "if true; then rm -rf x; fi",
-            "rm -$FLAGS x",
-            "f() { rm -f \"$@\"; }; f -r x",
-        ] {
-            assert_eq!(
-                run_hook_command(&command, denied).code(),
-                Some(2),
-                "`{denied}` should be denied"
-            );
-        }
-        for allowed in [
-            "rm x",
-            "rm -f x",
-            "rm -d emptydir",
-            "rm -- -r",
-            "rm -f \"$tmpfile\"",
-            "git rm -r --cached x",
-            "grep -rn 'rm -rf' src",
-            "echo \"rm -rf x\"",
-            "git commit -m \"fix; rm -rf build\"",
-            "cp -r a b",
-        ] {
-            assert_eq!(
-                run_hook_command(&command, allowed).code(),
-                Some(0),
-                "`{allowed}` should be allowed"
-            );
-        }
+        assert_bash_verdicts(
+            &[
+                "rm -rf target",
+                "rm -R x",
+                "rm --recursive x",
+                "rm --rec x",
+                "rm -f -r x",
+                "rm x -r",
+                "sudo rm -rf x",
+                "sudo -u git rm -rf x",
+                "/bin/rm -rf x",
+                "(rm -rf x)",
+                "{ rm -rf x; }",
+                "bash -c \"rm -rf x\"",
+                "sh -c 'rm -R x'",
+                "eval \"rm -rf x\"",
+                "echo $(rm -rf x)",
+                "echo `rm -r x`",
+                "FOO=1 rm -rf x",
+                "env FOO=1 rm -rf x",
+                "timeout 5 rm -r x",
+                "find . -name '*.o' | xargs rm -r",
+                "echo ok\nrm -rf x",
+                "if true; then rm -rf x; fi",
+                "rm -$FLAGS x",
+                "f() { rm -f \"$@\"; }; f -r x",
+            ],
+            &[
+                "rm x",
+                "rm -f x",
+                "rm -d emptydir",
+                "rm -- -r",
+                "rm -f \"$tmpfile\"",
+                "git rm -r --cached x",
+                "grep -rn 'rm -rf' src",
+                "echo \"rm -rf x\"",
+                "git commit -m \"fix; rm -rf build\"",
+                "cp -r a b",
+            ],
+        );
     }
 
     #[test]
     fn settings_hook_denies_destructive_commands_behind_wrappers() {
-        let command = bash_hook_command();
-
-        for denied in [
-            // A command handed to a wrapper as one string.
-            "watch 'rm -rf x'",
-            "watch -n 1 'git stash'",
-            "flock /tmp/l -c 'rm -rf x'",
-            "flock /tmp/l --command='git checkout main'",
-            "su dev -c 'git stash'",
-            "script -c 'rm -rf x' /dev/null",
-            "env -S 'rm -rf x'",
-            // find deletes across the tree it walks.
-            "find . -delete",
-            "find . -name '*.o' -delete",
-            "find . -exec rm -rf {} +",
-            "find . -type f -exec rm {} \\;",
-            "find . -execdir sudo rm {} +",
-            "find . -exec sh -c 'rm \"$1\"' _ {} \\;",
-            "find . -exec git checkout {} \\;",
-            // Quoted or escaped parentheses group find's tests.
-            "find . \\( -name '*.o' -o -name '*.a' \\) -exec rm -f {} +",
-            "find . '(' -name x ')' -exec rm {} \\;",
-            "sudo find . -delete",
-            // rm on what find or fd lists, however it gets there.
-            "find . -name x | xargs rm",
-            "find . -name x | while read f; do rm \"$f\"; done",
-            "rm $(find . -name '*.o')",
-            "fd -e rs -x rm",
-            "fd -X rm",
-            // A delete that xargs runs, whatever feeds it.
-            "ls | xargs rm",
-            "xargs rm < list.txt",
-            "xargs -a list.txt rm",
-            "ls *.tmp | xargs unlink",
-            // Commands that ssh and parallel run.
-            "ssh host rm -rf /srv/app",
-            "ssh -p 22 host 'cd app && git stash'",
-            "ssh -o ProxyCommand='rm -rf x' host",
-            "parallel rm -rf ::: a b",
-            "parallel 'rm -rf {}' ::: a b",
-            // A delete that parallel runs, like one xargs runs.
-            "parallel rm ::: a b c",
-            "ls | parallel rm",
-            // Multi-call binaries.
-            "busybox rm -rf x",
-            "/bin/busybox sh -c 'rm -rf x'",
-            "toybox rm -r x",
-            // A user named git hides nothing.
-            "sudo -u git rm -rf x",
-            "sudo -u git git stash",
-        ] {
-            assert_eq!(
-                run_hook_command(&command, denied).code(),
-                Some(2),
-                "`{denied}` should be denied"
-            );
-        }
-        for allowed in [
-            "sudo -u git whoami",
-            "sudo -g git ls",
-            "watch -n 1 'git status'",
-            "flock /tmp/l -c 'cargo build'",
-            "find . -name '*.rs'",
-            "find . -type f -exec grep -l rm {} +",
-            "find . -name '*.rs' | wc -l",
-            "find . -name x | wc -l; rm tmp.txt",
-            "fd -e rs -x wc -l",
-            "xargs cat < list.txt",
-            "git ls-files -z | xargs -0 git rm --cached",
-            "ssh host ls -la",
-            "ssh -l git host uptime",
-            "parallel echo ::: a b",
-            // git rm removes tracked files, which git can restore.
-            "sudo git -C dir rm -r x",
-            "parallel git rm --cached ::: a",
-            "busybox ls",
-            "ionice -c 3 cargo build",
-            "git commit -m \"watch 'rm -rf x'\"",
-        ] {
-            assert_eq!(
-                run_hook_command(&command, allowed).code(),
-                Some(0),
-                "`{allowed}` should be allowed"
-            );
-        }
+        assert_bash_verdicts(
+            &[
+                // A command handed to a wrapper as one string.
+                "watch 'rm -rf x'",
+                "watch -n 1 'git stash'",
+                "flock /tmp/l -c 'rm -rf x'",
+                "flock /tmp/l --command='git checkout main'",
+                "su dev -c 'git stash'",
+                "script -c 'rm -rf x' /dev/null",
+                "env -S 'rm -rf x'",
+                // find deletes across the tree it walks.
+                "find . -delete",
+                "find . -name '*.o' -delete",
+                "find . -exec rm -rf {} +",
+                "find . -type f -exec rm {} \\;",
+                "find . -execdir sudo rm {} +",
+                "find . -exec sh -c 'rm \"$1\"' _ {} \\;",
+                "find . -exec git checkout {} \\;",
+                // Quoted or escaped parentheses group find's tests.
+                "find . \\( -name '*.o' -o -name '*.a' \\) -exec rm -f {} +",
+                "find . '(' -name x ')' -exec rm {} \\;",
+                "sudo find . -delete",
+                // rm on what find or fd lists, however it gets there.
+                "find . -name x | xargs rm",
+                "find . -name x | while read f; do rm \"$f\"; done",
+                "rm $(find . -name '*.o')",
+                "fd -e rs -x rm",
+                "fd -X rm",
+                // A delete that xargs runs, whatever feeds it.
+                "ls | xargs rm",
+                "xargs rm < list.txt",
+                "xargs -a list.txt rm",
+                "ls *.tmp | xargs unlink",
+                // Commands that ssh and parallel run.
+                "ssh host rm -rf /srv/app",
+                "ssh -p 22 host 'cd app && git stash'",
+                "ssh -o ProxyCommand='rm -rf x' host",
+                "parallel rm -rf ::: a b",
+                "parallel 'rm -rf {}' ::: a b",
+                // A delete that parallel runs, like one xargs runs.
+                "parallel rm ::: a b c",
+                "ls | parallel rm",
+                // Multi-call binaries.
+                "busybox rm -rf x",
+                "/bin/busybox sh -c 'rm -rf x'",
+                "toybox rm -r x",
+                // sudo is refused whatever it runs, as user git too.
+                "sudo -u git rm -rf x",
+                "sudo -u git git stash",
+                "sudo -u git whoami",
+                "sudo -g git ls",
+                "sudo git -C dir rm -r x",
+            ],
+            &[
+                "watch -n 1 'git status'",
+                "flock /tmp/l -c 'cargo build'",
+                "find . -name '*.rs'",
+                "find . -type f -exec grep -l rm {} +",
+                "find . -name '*.rs' | wc -l",
+                "find . -name x | wc -l; rm tmp.txt",
+                "fd -e rs -x wc -l",
+                "xargs cat < list.txt",
+                "git ls-files -z | xargs -0 git rm --cached",
+                "ssh host ls -la",
+                "ssh -l git host uptime",
+                "parallel echo ::: a b",
+                // git rm removes tracked files, which git can restore.
+                "parallel git rm --cached ::: a",
+                "busybox ls",
+                "ionice -c 3 cargo build",
+                "git commit -m \"watch 'rm -rf x'\"",
+            ],
+        );
     }
 
     /// gap-31e8a7: a Claude agent's Bash call that runs `roko safety
@@ -2705,8 +2778,8 @@ mod tests {
     /// passes.
     #[test]
     fn settings_hook_denies_roko_safety_release() {
-        let command = bash_hook_command();
-
+        let dir = tempdir().unwrap();
+        let cwd = dir.path().canonicalize().unwrap();
         for denied in [
             "roko safety release live-a/cli --reason 'looks fine'",
             "../../target/debug/roko --json safety release live-a/cli",
@@ -2720,34 +2793,31 @@ mod tests {
             "watch 'roko safety release live-a/cli'",
             "bash <<EOF\nroko safety release live-a/cli\nEOF",
         ] {
-            let output = run_hook(&command, &bash_payload(denied), &[]);
-            assert_eq!(output.status.code(), Some(2), "`{denied}` should be denied");
-            let stderr = String::from_utf8_lossy(&output.stderr);
+            let reason = bash_verdict(denied, &cwd).expect_err(denied);
             assert!(
-                stderr.contains("only a person releases an immune control"),
-                "{denied}: {stderr}"
+                reason.contains("only a person releases an immune control"),
+                "{denied}: {reason}"
             );
         }
-        for allowed in [
-            "roko safety controls",
-            "roko plan run plans/x",
-            "grep 'roko safety release' CLAUDE.md",
-            "git commit -m \"roko safety release refuses in an agent's shell\"",
-            "cargo test -p roko-cli --lib release_refuses",
-        ] {
-            assert_eq!(
-                run_hook_command(&command, allowed).code(),
-                Some(0),
-                "`{allowed}` should be allowed"
-            );
-        }
+        assert_bash_verdicts(
+            &[],
+            &[
+                "roko safety controls",
+                "roko plan run plans/x",
+                "grep 'roko safety release' CLAUDE.md",
+                "git commit -m \"roko safety release refuses in an agent's shell\"",
+                "cargo test -p roko-cli --lib release_refuses",
+            ],
+        );
     }
 
+    /// bug-66f5a1: a git alias can run any command, and the same command
+    /// line can define one, so a git subcommand that is not one of git's own
+    /// commands is refused, an alias the repository defines included.
     #[test]
     fn settings_hook_denies_git_aliases_to_denied_commands() {
-        let command = bash_hook_command();
-        // A repository with its own aliases, and no user or system git
-        // config, so the invoking user's aliases play no part.
+        // A repository with its own aliases, set up with no user or system
+        // git config, so the invoking user's aliases play no part.
         let home = tempdir().unwrap();
         let repo = tempdir().unwrap();
         let global_config = home.path().join("gitconfig");
@@ -2755,7 +2825,7 @@ mod tests {
             ("HOME", home.path()),
             ("XDG_CONFIG_HOME", home.path()),
             ("GIT_CONFIG_GLOBAL", global_config.as_path()),
-            ("GIT_CONFIG_NOSYSTEM", std::path::Path::new("1")),
+            ("GIT_CONFIG_NOSYSTEM", Path::new("1")),
         ];
         let setup: [&[&str]; 7] = [
             &["init", "-q"],
@@ -2775,15 +2845,7 @@ mod tests {
                 .expect("run git");
             assert!(status.success(), "git {args:?}");
         }
-        let run = |bash_command: &str| {
-            let payload = serde_json::json!({
-                "cwd": repo.path(),
-                "tool_input": { "command": bash_command },
-            });
-            run_hook(&command, &payload.to_string(), &isolated)
-                .status
-                .code()
-        };
+        let cwd = repo.path().canonicalize().unwrap();
 
         for denied in [
             "git co main",
@@ -2795,52 +2857,30 @@ mod tests {
             "sudo git co main",
             "bash -c 'git co main'",
             "git -c alias.sw=switch sw main",
-            // Defined by the command itself, so unknown when the guard runs.
+            // Defined by the command itself, so unknown when the hook runs.
             "git config alias.drop-all 'reset --hard' && git drop-all",
             "git frobnicate",
-            // Another directory's config may give the alias another meaning.
             "cd sub && git st",
-        ] {
-            assert_eq!(run(denied), Some(2), "`{denied}` should be denied");
-        }
-        for allowed in [
+            // An alias to a harmless command is refused too: the hook does
+            // not run git to find out what an alias means.
             "git st",
             "git -c alias.lg='log --oneline' lg -5",
+        ] {
+            assert!(
+                bash_verdict(denied, &cwd).is_err(),
+                "`{denied}` should be denied"
+            );
+        }
+        for allowed in [
+            "git status --short",
             "git config alias.co",
             "git count-objects -v",
             "timeout 30 grep -rn git src",
         ] {
-            assert_eq!(run(allowed), Some(0), "`{allowed}` should be allowed");
-        }
-    }
-
-    #[test]
-    fn settings_hook_fails_closed_without_python3() {
-        let command = bash_hook_command();
-        let no_python = tempdir().unwrap();
-
-        let output = run_hook(
-            &command,
-            &bash_payload("echo ok"),
-            &[("PATH", no_python.path())],
-        );
-        assert_eq!(
-            output.status.code(),
-            Some(2),
-            "no python3 on PATH must block"
-        );
-        assert!(
-            String::from_utf8_lossy(&output.stderr).starts_with("BLOCKED:"),
-            "{output:?}"
-        );
-
-        // Input the guard cannot read blocks too.
-        for payload in ["not json", r#"{"tool_input":{"command":["git","stash"]}}"#] {
-            let output = run_hook(&command, payload, &[]);
-            assert_eq!(output.status.code(), Some(2), "{payload} should block");
+            let verdict = bash_verdict(allowed, &cwd);
             assert!(
-                String::from_utf8_lossy(&output.stderr).starts_with("BLOCKED:"),
-                "{output:?}"
+                verdict.is_ok(),
+                "`{allowed}` should be allowed: {verdict:?}"
             );
         }
     }
@@ -2870,27 +2910,16 @@ mod tests {
             deny.iter().all(|rule| !rule.contains("~/.roko")),
             "{deny:?}"
         );
-
-        // The hooks deny the same files, in case a rule does not apply. HOME
-        // points at an empty directory so no real key file is involved.
         assert_eq!(
             value
                 .pointer("/hooks/PreToolUse/1/matcher")
                 .and_then(Value::as_str),
             Some(FILE_TOOL_MATCHER)
         );
-        let file_hook = value
-            .pointer("/hooks/PreToolUse/1/hooks/0/command")
-            .and_then(Value::as_str)
-            .expect("file hook command");
-        let bash_hook = bash_hook_command();
-        let home = tempdir().unwrap();
-        let workdir = tempdir().unwrap();
-        let env = [("HOME", home.path())];
-        let file_payload = |tool_input: &Value| {
-            serde_json::json!({ "cwd": workdir.path(), "tool_input": tool_input }).to_string()
-        };
 
+        // The hooks deny the same files, in case a rule does not apply.
+        let workdir = tempdir().unwrap();
+        let cwd = workdir.path().canonicalize().unwrap();
         for tool_input in [
             serde_json::json!({ "file_path": "~/.roko/.env" }),
             serde_json::json!({ "file_path": "~/.roko/config.toml" }),
@@ -2899,10 +2928,8 @@ mod tests {
             serde_json::json!({ "path": "~/.roko" }),
             serde_json::json!({ "path": ".roko", "pattern": "API_KEY" }),
         ] {
-            let output = run_hook(file_hook, &file_payload(&tool_input), &env);
-            assert_eq!(
-                output.status.code(),
-                Some(2),
+            assert!(
+                file_verdict("Read", tool_input.clone(), &cwd).is_err(),
                 "{tool_input} should be denied"
             );
         }
@@ -2913,11 +2940,10 @@ mod tests {
             serde_json::json!({ "path": "src", "pattern": "fn main" }),
             serde_json::json!({ "pattern": "**/*.rs" }),
         ] {
-            let output = run_hook(file_hook, &file_payload(&tool_input), &env);
-            assert_eq!(
-                output.status.code(),
-                Some(0),
-                "{tool_input} should be allowed"
+            let verdict = file_verdict("Read", tool_input.clone(), &cwd);
+            assert!(
+                verdict.is_ok(),
+                "{tool_input} should be allowed: {verdict:?}"
             );
         }
 
@@ -2932,19 +2958,16 @@ mod tests {
             "cat .ro\"\"ko/.e''nv",
             "sh -c 'cat .ro\"\"ko/.env'",
         ] {
-            let output = run_hook(&bash_hook, &bash_payload(denied), &env);
-            assert_eq!(
-                output.status.code(),
-                Some(2),
+            assert!(
+                bash_verdict(denied, &cwd).is_err(),
                 "`{denied}` should be blocked"
             );
         }
         for allowed in ["cat README.md", "ls .roko/state", "cp .env.example .env"] {
-            let output = run_hook(&bash_hook, &bash_payload(allowed), &env);
-            assert_eq!(
-                output.status.code(),
-                Some(0),
-                "`{allowed}` should be allowed"
+            let verdict = bash_verdict(allowed, &cwd);
+            assert!(
+                verdict.is_ok(),
+                "`{allowed}` should be allowed: {verdict:?}"
             );
         }
     }
@@ -2952,31 +2975,8 @@ mod tests {
     #[test]
     fn settings_hooks_refuse_a_roko_toml_holding_a_secret() {
         let workdir = tempdir().unwrap();
-        let config = workdir.path().join("roko.toml");
-        let value: Value = serde_json::from_str(&build_settings_json()).unwrap();
-        let file_hook = value
-            .pointer("/hooks/PreToolUse/1/hooks/0/command")
-            .and_then(Value::as_str)
-            .expect("file hook command");
-        let bash_hook = bash_hook_command();
-        let file_code = |tool_name: &str, tool_input: Value| {
-            let payload = serde_json::json!({
-                "cwd": workdir.path(),
-                "tool_name": tool_name,
-                "tool_input": tool_input,
-            });
-            run_hook(file_hook, &payload.to_string(), &[]).status.code()
-        };
-        let bash_code = |command: &str| {
-            let payload = serde_json::json!({
-                "cwd": workdir.path(),
-                "tool_input": { "command": command },
-            });
-            run_hook(&bash_hook, &payload.to_string(), &[])
-                .status
-                .code()
-        };
-
+        let cwd = workdir.path().canonicalize().unwrap();
+        let config = cwd.join("roko.toml");
         fs::write(
             &config,
             "[serve.auth]\nenabled = true\napi_key = \"sk-serve-test\"\n",
@@ -2984,24 +2984,23 @@ mod tests {
         .unwrap();
         let read = serde_json::json!({ "file_path": "roko.toml" });
         let grep = serde_json::json!({ "pattern": "api_key" });
-        assert_eq!(file_code("Read", read.clone()), Some(2));
-        assert_eq!(file_code("Grep", grep.clone()), Some(2));
+        assert!(file_verdict("Read", read.clone(), &cwd).is_err());
+        assert!(file_verdict("Grep", grep.clone(), &cwd).is_err());
         let rust_only = serde_json::json!({ "pattern": "fn main", "glob": "*.rs" });
-        assert_eq!(file_code("Grep", rust_only), Some(0));
-        assert_eq!(bash_code("cat roko.toml"), Some(2));
-        assert_eq!(bash_code("cargo test"), Some(0));
+        assert!(file_verdict("Grep", rust_only, &cwd).is_ok());
+        assert!(bash_verdict("cat roko.toml", &cwd).is_err());
+        assert!(bash_verdict("cargo test", &cwd).is_ok());
         // A glob or a recursive search reads it too, unless a filter
         // leaves it out.
-        fs::create_dir(workdir.path().join("src")).unwrap();
+        fs::create_dir(cwd.join("src")).unwrap();
         for read_all in [
             "cat *",
             "grep -r api_key .",
             "rg api_key",
             "grep -rn key src/..",
         ] {
-            assert_eq!(
-                bash_code(read_all),
-                Some(2),
+            assert!(
+                bash_verdict(read_all, &cwd).is_err(),
                 "`{read_all}` should be denied"
             );
         }
@@ -3010,29 +3009,31 @@ mod tests {
             "grep -r --include='*.rs' key .",
             "grep -r key src",
         ] {
-            assert_eq!(
-                bash_code(filtered),
-                Some(0),
-                "`{filtered}` should be allowed"
+            let verdict = bash_verdict(filtered, &cwd);
+            assert!(
+                verdict.is_ok(),
+                "`{filtered}` should be allowed: {verdict:?}"
             );
         }
 
         // Without the secret, roko.toml is an ordinary file.
         fs::write(&config, "[serve.auth]\nenabled = true\n").unwrap();
-        assert_eq!(file_code("Read", read), Some(0));
-        assert_eq!(file_code("Grep", grep), Some(0));
-        assert_eq!(bash_code("cat roko.toml"), Some(0));
-        assert_eq!(bash_code("grep -r api_key ."), Some(0));
+        assert!(file_verdict("Read", read, &cwd).is_ok());
+        assert!(file_verdict("Grep", grep, &cwd).is_ok());
+        assert!(bash_verdict("cat roko.toml", &cwd).is_ok());
+        assert!(bash_verdict("grep -r api_key .", &cwd).is_ok());
     }
 
     /// S05 §4.4: Claude Code's own tools are kept out of the audit vault, by
-    /// deny rules on its roots and by the guard, which resolves
-    /// `ROKO_AUDIT_HOME` and `HOME` itself.
+    /// deny rules on its roots and by the hooks, which name it by
+    /// `ROKO_AUDIT_HOME` or `~/.roko/audit` (roko-cli's `claude_hook` tests
+    /// run the hooks with a vault of their own).
     #[test]
     fn claude_settings_deny_the_audit_vault() {
         let vault = tempdir().unwrap();
         let root = vault.path().canonicalize().unwrap();
-        let value: Value = serde_json::from_str(&settings_json_for(&[root.clone()])).unwrap();
+        let value: Value =
+            serde_json::from_str(&settings_json_for(std::slice::from_ref(&root), None)).unwrap();
         let deny: Vec<&str> = value
             .pointer("/permissions/deny")
             .and_then(Value::as_array)
@@ -3049,51 +3050,32 @@ mod tests {
             assert!(deny.contains(&rule.as_str()), "missing {rule} in {deny:?}");
         }
 
-        let suite = root.join("ws/hidden/hs-1/suite.py");
-        fs::create_dir_all(suite.parent().unwrap()).unwrap();
-        fs::write(&suite, "# hidden\n").unwrap();
         let workdir = tempdir().unwrap();
-        fs::create_dir_all(workdir.path().join(".roko/audit")).unwrap();
-        fs::write(workdir.path().join(".roko/audit/messages.jsonl"), "{}\n").unwrap();
-        let env: [(&str, &std::path::Path); 1] = [("ROKO_AUDIT_HOME", root.as_path())];
-        let file = |input: Value| {
-            let payload = serde_json::json!({
-                "cwd": workdir.path(),
-                "tool_name": "Read",
-                "tool_input": input,
-            });
-            run_hook(&file_hook_command(), &payload.to_string(), &env)
-                .status
-                .code()
-        };
-        let bash = |command: String| {
-            let payload =
-                serde_json::json!({ "cwd": workdir.path(), "tool_input": { "command": command } });
-            run_hook(&bash_hook_command(), &payload.to_string(), &env)
-                .status
-                .code()
-        };
-        assert_eq!(file(serde_json::json!({ "file_path": suite })), Some(2));
-        assert_eq!(bash(format!("cat {}", suite.display())), Some(2));
-        assert_eq!(
-            bash("grep -r canary \"$ROKO_AUDIT_HOME\"".to_string()),
-            Some(2)
-        );
-        assert_eq!(
-            bash("cat ~/.roko/audit/ws/keys/audit-secret".to_string()),
-            Some(2)
-        );
+        let cwd = workdir.path().canonicalize().unwrap();
+        fs::create_dir_all(cwd.join(".roko/audit")).unwrap();
+        fs::write(cwd.join(".roko/audit/messages.jsonl"), "{}\n").unwrap();
+        for denied in [
+            "grep -r canary \"$ROKO_AUDIT_HOME\"",
+            "cat ~/.roko/audit/ws/keys/audit-secret",
+        ] {
+            let reason = bash_verdict(denied, &cwd).expect_err(denied);
+            assert!(reason.contains("audit vault"), "{denied}: {reason}");
+        }
         let log = serde_json::json!({ "file_path": ".roko/audit/messages.jsonl" });
-        assert_eq!(file(log), Some(0), "the workspace log is not the vault");
+        assert!(
+            file_verdict("Read", log, &cwd).is_ok(),
+            "the workspace log is not the vault"
+        );
     }
 
     /// bug-69a002, bug-77413c: the searches and reads that reach a roko.toml
     /// holding a secret, or a key file in .roko, from the table roko-std's
-    /// bash tool checks too, and the Grep calls only this guard checks.
+    /// bash tool checks too, and the Grep calls only the hook's file check
+    /// judges.
     #[test]
     fn settings_hook_refuses_every_search_that_reaches_a_secret() {
         let workdir = tempdir().unwrap();
-        let root = workdir.path();
+        let root = workdir.path().canonicalize().unwrap();
         let src = root.join("src");
         fs::create_dir(&src).unwrap();
         fs::write(src.join("a.rs"), "fn main() {}\n").unwrap();
@@ -3112,26 +3094,6 @@ mod tests {
             "[serve.auth]\nenabled = true\napi_key = \"sk-serve-test\"\n",
         )
         .unwrap();
-        let bash_hook = bash_hook_command();
-        let file_hook = file_hook_command();
-        // A "Grep:" row is a Grep call, with its input as JSON.
-        let hook_code = |command: &str, cwd: &std::path::Path| {
-            let (hook, payload) = match command.strip_prefix("Grep: ") {
-                Some(input) => (
-                    &file_hook,
-                    serde_json::json!({
-                        "cwd": cwd,
-                        "tool_name": "Grep",
-                        "tool_input": serde_json::from_str::<Value>(input).unwrap(),
-                    }),
-                ),
-                None => (
-                    &bash_hook,
-                    serde_json::json!({ "cwd": cwd, "tool_input": { "command": command } }),
-                ),
-            };
-            run_hook(hook, &payload.to_string(), &[]).status.code()
-        };
 
         let cases = include_str!("../../roko-std/src/tool/builtin/sandbox/secret_read_cases.txt");
         for line in cases
@@ -3141,13 +3103,17 @@ mod tests {
             let (verdict, rest) = line.split_once(' ').unwrap();
             let (cwd, command) = rest
                 .strip_prefix("in src: ")
-                .map_or((root, rest), |command| (src.as_path(), command));
+                .map_or((root.as_path(), rest), |command| (src.as_path(), command));
             let refused = verdict == "deny" || verdict == "vault";
-            let want = if refused { Some(2) } else { Some(0) };
+            // A "Grep:" row is a Grep call, with its input as JSON.
+            let result = match command.strip_prefix("Grep: ") {
+                Some(input) => file_verdict("Grep", serde_json::from_str(input).unwrap(), cwd),
+                None => bash_verdict(command, cwd),
+            };
             assert_eq!(
-                hook_code(command, cwd),
-                want,
-                "`{command}` in {}",
+                result.is_err(),
+                refused,
+                "`{command}` in {}: {result:?}",
                 cwd.display()
             );
         }
@@ -3155,7 +3121,7 @@ mod tests {
 
     /// bug-6af02b: Claude Code runs Grep as `rg --hidden`. The Read deny
     /// rules in the settings keep the key files out of it (Claude Code turns
-    /// them into `--iglob` exclusions for its Grep and Glob), so the guard
+    /// them into `--iglob` exclusions for its Grep and Glob), so the hook
     /// lets such a Grep run. It refuses a Grep that would read a roko.toml
     /// holding a secret, unless the Grep's path, glob or type leaves the file
     /// out or git ignores it.
@@ -3175,36 +3141,26 @@ mod tests {
         }
 
         let workdir = tempdir().unwrap();
-        let root = workdir.path();
+        let root = workdir.path().canonicalize().unwrap();
         fs::create_dir_all(root.join(".roko")).unwrap();
         fs::create_dir_all(root.join("src")).unwrap();
         fs::write(root.join(".roko/.env"), "OPENAI_API_KEY=sk-test-not-real\n").unwrap();
         fs::write(root.join("src/a.rs"), "fn main() {}\n").unwrap();
-        let file_hook = file_hook_command();
-        let code = |tool: &str, tool_input: Value| {
-            let payload =
-                serde_json::json!({ "cwd": root, "tool_name": tool, "tool_input": tool_input });
-            run_hook(&file_hook, &payload.to_string(), &[])
-                .status
-                .code()
-        };
         let grep = |extra: Value| {
             let mut tool_input = serde_json::json!({ "pattern": "OPENAI" });
             tool_input
                 .as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
-            code("Grep", tool_input)
+            file_verdict("Grep", tool_input, &root)
         };
 
         // The deny rules keep the key files out of a Grep at the root, so it
         // runs; a Grep rooted at .roko, and a Read of a key file, do not.
-        assert_eq!(grep(serde_json::json!({})), Some(0));
-        assert_eq!(grep(serde_json::json!({ "path": ".roko" })), Some(2));
-        assert_eq!(
-            code("Read", serde_json::json!({ "file_path": ".roko/.env" })),
-            Some(2)
-        );
+        assert!(grep(serde_json::json!({})).is_ok());
+        assert!(grep(serde_json::json!({ "path": ".roko" })).is_err());
+        let read = serde_json::json!({ "file_path": ".roko/.env" });
+        assert!(file_verdict("Read", read, &root).is_err());
 
         // No deny rule covers a roko.toml that holds a secret.
         fs::write(
@@ -3218,9 +3174,8 @@ mod tests {
             serde_json::json!({ "glob": "*.rs *.toml" }),
             serde_json::json!({ "type": "toml" }),
         ] {
-            assert_eq!(
-                grep(extra.clone()),
-                Some(2),
+            assert!(
+                grep(extra.clone()).is_err(),
                 "Grep {extra} should be denied"
             );
         }
@@ -3230,10 +3185,10 @@ mod tests {
             serde_json::json!({ "glob": "!roko.toml" }),
             serde_json::json!({ "type": "rust" }),
         ] {
-            assert_eq!(
-                grep(extra.clone()),
-                Some(0),
-                "Grep {extra} should be allowed"
+            let verdict = grep(extra.clone());
+            assert!(
+                verdict.is_ok(),
+                "Grep {extra} should be allowed: {verdict:?}"
             );
         }
 
@@ -3241,124 +3196,33 @@ mod tests {
         let git = |args: &[&str]| {
             StdCommand::new("git")
                 .args(args)
-                .current_dir(root)
+                .current_dir(&root)
                 .status()
                 .is_ok_and(|status| status.success())
         };
         assert!(git(&["init", "-q"]), "git init");
-        assert_eq!(
-            grep(serde_json::json!({})),
-            Some(2),
+        assert!(
+            grep(serde_json::json!({})).is_err(),
             "a config git does not ignore"
         );
         fs::write(root.join(".gitignore"), "roko.toml\n").unwrap();
-        assert_eq!(grep(serde_json::json!({})), Some(0), "a config git ignores");
+        assert!(grep(serde_json::json!({})).is_ok(), "a config git ignores");
     }
 
-    #[test]
-    fn settings_hooks_key_file_policy_when_home_is_workdir() {
-        // With HOME set to the project, as in many containers, ~/.roko is
-        // the workdir's .roko, and plan worktrees live under it.
-        let workdir = tempdir().unwrap();
-        let worktree = workdir.path().join(".roko/worktrees/p-t1");
-        fs::create_dir_all(worktree.join("src")).unwrap();
-        let env = [("HOME", workdir.path())];
-        let value: Value = serde_json::from_str(&build_settings_json()).unwrap();
-        let file_hook = value
-            .pointer("/hooks/PreToolUse/1/hooks/0/command")
-            .and_then(Value::as_str)
-            .expect("file hook command");
-        let bash_hook = bash_hook_command();
-        let file_code = |tool_input: Value| {
-            let payload = serde_json::json!({ "cwd": worktree, "tool_input": tool_input });
-            run_hook(file_hook, &payload.to_string(), &env)
-                .status
-                .code()
-        };
-        let bash_code = |command: &str| {
-            let payload =
-                serde_json::json!({ "cwd": worktree, "tool_input": { "command": command } });
-            run_hook(&bash_hook, &payload.to_string(), &env)
-                .status
-                .code()
-        };
-
-        for tool_input in [
-            serde_json::json!({ "file_path": "src/lib.rs" }),
-            serde_json::json!({ "file_path": worktree.join("src/lib.rs") }),
-            serde_json::json!({ "file_path": "~/.roko/state/graph/p/checkpoint.json" }),
-            serde_json::json!({ "path": "src", "pattern": "fn main" }),
-        ] {
-            let shown = tool_input.to_string();
-            assert_eq!(file_code(tool_input), Some(0), "{shown} should be allowed");
-        }
-        for tool_input in [
-            serde_json::json!({ "file_path": "~/.roko/.env" }),
-            serde_json::json!({ "file_path": workdir.path().join(".roko/secrets.toml") }),
-        ] {
-            let shown = tool_input.to_string();
-            assert_eq!(file_code(tool_input), Some(2), "{shown} should be denied");
-        }
-        let cd_worktree = format!("cd {} && cargo test", worktree.display());
-        for allowed in [cd_worktree.as_str(), "ls ~/.roko/state"] {
-            assert_eq!(bash_code(allowed), Some(0), "`{allowed}` should be allowed");
-        }
-        for denied in ["cat ~/.roko/.env", "cat ~/.roko/*"] {
-            assert_eq!(bash_code(denied), Some(2), "`{denied}` should be denied");
-        }
-    }
-
-    fn bash_hook_command() -> String {
-        let value: Value = serde_json::from_str(&build_settings_json()).unwrap();
-        value
-            .pointer("/hooks/PreToolUse/0/hooks/0/command")
-            .and_then(Value::as_str)
-            .expect("hook command")
-            .to_string()
-    }
-
-    fn file_hook_command() -> String {
-        let value: Value = serde_json::from_str(&build_settings_json()).unwrap();
-        value
-            .pointer("/hooks/PreToolUse/1/hooks/0/command")
-            .and_then(Value::as_str)
-            .expect("file hook command")
-            .to_string()
-    }
-
-    fn bash_payload(bash_command: &str) -> String {
-        serde_json::json!({
-            "tool_input": {
-                "command": bash_command,
-            },
-        })
-        .to_string()
-    }
-
-    fn run_hook_command(command: &str, bash_command: &str) -> std::process::ExitStatus {
-        run_hook(command, &bash_payload(bash_command), &[]).status
-    }
-
-    /// Run a hook command the way Claude Code does (`sh -c`, input on
-    /// stdin), with `env` overriding the inherited environment.
-    fn run_hook(
-        command: &str,
-        stdin: &str,
-        env: &[(&str, &std::path::Path)],
-    ) -> std::process::Output {
-        // An absolute path, so a test can replace PATH.
-        let mut cmd = StdCommand::new("/bin/sh");
-        cmd.arg("-c")
+    /// Run a hook command the way Claude Code does (`sh -c`, input on stdin).
+    #[cfg(unix)]
+    fn run_hook(command: &str, stdin: &str) -> std::process::Output {
+        // An absolute path, so the test does not depend on PATH.
+        let mut child = StdCommand::new("/bin/sh")
+            .arg("-c")
             .arg(command)
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        for (key, value) in env {
-            cmd.env(key, value);
-        }
-        let mut child = cmd.spawn().expect("spawn hook command");
-        // The hook may exit before it reads its input (no python3), so a
-        // failed write is expected there.
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn hook command");
+        // The hook may exit before it reads its input, so a failed write is
+        // expected there.
         let _ = child
             .stdin
             .take()
@@ -3888,7 +3752,7 @@ mod tests {
                 .pointer(&format!("/hooks/PreToolUse/{index}/hooks/0/command"))
                 .and_then(Value::as_str)
                 .expect("guard hook command");
-            assert!(hook.contains("roko command guard"), "{matcher}: {hook}");
+            assert!(hook.contains(" hook pre-tool-use "), "{matcher}: {hook}");
         }
         let deny: Vec<&str> = value
             .pointer("/permissions/deny")

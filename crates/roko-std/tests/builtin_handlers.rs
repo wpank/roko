@@ -551,6 +551,38 @@ async fn grep_count_mode() {
     }
 }
 
+/// bug-83f399: grep reads a symlinked file only when the link resolves
+/// inside the worktree; a link to a file outside contributes no lines.
+#[cfg(unix)]
+#[tokio::test]
+async fn grep_skips_a_symlink_out_of_the_worktree() {
+    let outside = tempfile::tempdir().expect("tempdir");
+    let secret = outside.path().join("notes.txt");
+    std::fs::write(&secret, "needle outside\n").expect("write outside");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let worktree = tmp.path();
+    std::fs::write(worktree.join("inside.txt"), "needle inside\n").expect("write inside");
+    std::os::unix::fs::symlink(&secret, worktree.join("escape.txt")).expect("symlink out");
+    std::os::unix::fs::symlink(worktree.join("inside.txt"), worktree.join("alias.txt"))
+        .expect("symlink in");
+
+    let handler = handler_for("grep").expect("grep");
+    let ctx = ToolContext::testing(worktree);
+    let call = call_with_args("grep", serde_json::json!({ "pattern": "needle" }));
+    let result = handler.execute(call, &ctx).await;
+    assert!(result.is_ok(), "{result:?}");
+    let content = result.text_content();
+    assert!(
+        !content.contains("outside"),
+        "read through the link: {content}"
+    );
+    assert!(content.contains("inside.txt:1:needle inside"), "{content}");
+    assert!(
+        content.contains("alias.txt:1:needle inside"),
+        "a link inside the worktree is read: {content}"
+    );
+}
+
 #[tokio::test]
 async fn apply_patch_applies_simple_diff() {
     let tmp = tempfile::tempdir().expect("tempdir");

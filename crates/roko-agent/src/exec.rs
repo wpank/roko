@@ -17,14 +17,13 @@ use crate::provider::codex_cli::stream::parse_stream_line as parse_codex_line;
 use crate::provider::error_classify::{ProviderExhaustion, detect_provider_exhaustion};
 use crate::runtime_events::AgentRuntimeEvent;
 use crate::safety::SafetyLayer;
-use crate::safety::git::check_git_command;
 use crate::usage::{Usage, UsageObservation, UsageSource};
 use async_trait::async_trait;
 use roko_core::child_env::CredentialScrub;
 use roko_core::defaults::DEFAULT_REQUEST_TIMEOUT_MS;
 use roko_core::tool::ToolResult;
 use roko_core::{Body, Context, Kind, Provenance, Signal};
-use roko_std::tool::builtin::sandbox::refuse_key_file_in_command;
+use roko_std::tool::builtin::sandbox::check_shell_command;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -298,7 +297,7 @@ fn codex_line_violation(
     if !policy.permits(&op) {
         return Some(denied_operation(&op, item));
     }
-    // A permitted command must still pass roko's key-file and git guards.
+    // A permitted command must still pass roko's shell policy.
     if op == CodexOperationType::CommandExecution {
         let command = item.get("command").and_then(|v| v.as_str())?;
         return guarded_command_violation(command, write_root.unwrap_or(Path::new(".")));
@@ -358,13 +357,13 @@ fn file_change_paths(item: &serde_json::Value) -> Vec<&str> {
         .unwrap_or_default()
 }
 
-/// Whether roko's own guards refuse `command`, a command Codex runs in `cwd`:
-/// a read of a key file such as `~/.roko/.env`, or of the audit vault by a
-/// path or variable that names it (`ROKO_AUDIT_HOME`, `~/.roko/audit`)
-/// ([`refuse_key_file_in_command`]), or a git command the default git policy
-/// denies, such as `git stash` ([`check_git_command`]), in the command or in
-/// the script of a shell it starts (Codex reports a command as
-/// `bash -lc '…'`).
+/// Whether roko's shell policy refuses `command`, a command Codex runs in
+/// `cwd` ([`check_shell_command`]): a read of a key file such as
+/// `~/.roko/.env`, or of the audit vault by a path or variable that names it
+/// (`ROKO_AUDIT_HOME`, `~/.roko/audit`), a git command that discards work
+/// such as `git stash`, a recursive delete, and the rest of the policy, in
+/// the command or in the script of a shell it starts (Codex reports a
+/// command as `bash -lc '…'`).
 ///
 /// The broker sees a command in Codex's `item.started` event, so the command
 /// has already started when roko stops the run. Stopping it at once keeps a
@@ -375,104 +374,11 @@ fn file_change_paths(item: &serde_json::Value) -> Vec<&str> {
 /// sandbox mode workspace-write does not confine reads (`codex_sandbox_args`
 /// in `provider/claude_cli.rs`), so a command that reaches the vault without
 /// naming it, such as a script that builds the path, runs (gap-0714c4).
-fn guarded_command_violation(command: &str, cwd: &Path) -> Option<String> {
-    let git_refusal = || {
-        shell_scripts(command)
-            .iter()
-            .find_map(|script| check_git_command(script).err())
-    };
-    let refusal = refuse_key_file_in_command(command, cwd)
-        .err()
-        .or_else(git_refusal)?;
+pub(crate) fn guarded_command_violation(command: &str, cwd: &Path) -> Option<String> {
+    let refusal = check_shell_command(command, cwd).err()?;
     Some(format!(
         "command_execution denied by roko's guard: {refusal}"
     ))
-}
-
-/// How deep [`shell_scripts`] reads shells started by shells.
-const MAX_SHELL_NESTING: usize = 4;
-
-/// `command` and the script of each shell it starts with `-c`, nested up to
-/// [`MAX_SHELL_NESTING`] deep: `bash -lc 'cd src && git stash'` yields both
-/// command lines.
-fn shell_scripts(command: &str) -> Vec<String> {
-    let mut scripts = vec![command.to_string()];
-    while scripts.len() <= MAX_SHELL_NESTING {
-        let Some(script) = scripts.last().map(String::as_str).and_then(shell_script) else {
-            break;
-        };
-        scripts.push(script);
-    }
-    scripts
-}
-
-/// The script of `command` when it starts a shell with `-c` (`bash -lc '…'`,
-/// `/bin/zsh -c '…'`); `None` for any other command, or one whose quotes do
-/// not close.
-fn shell_script(command: &str) -> Option<String> {
-    let mut words = shell_words(command)?.into_iter();
-    let shell = words.next()?;
-    let name = shell.rsplit('/').next().unwrap_or_default();
-    if !matches!(name, "sh" | "bash" | "zsh" | "dash" | "ksh") {
-        return None;
-    }
-    let mut runs_script = false;
-    for word in words {
-        let Some(options) = word.strip_prefix('-') else {
-            return runs_script.then_some(word);
-        };
-        // Short options (`-lc`) may include `c`; long ones (`--login`) don't.
-        runs_script |= !options.starts_with('-') && options.contains('c');
-    }
-    None
-}
-
-/// The words of `command`, a shell command line, with quotes and escapes
-/// removed; `None` when a quote is left open. Words are split at whitespace
-/// only, which is enough to find a shell's `-c` script.
-fn shell_words(command: &str) -> Option<Vec<String>> {
-    let mut words = Vec::new();
-    let mut word: Option<String> = None;
-    let mut chars = command.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\'' => {
-                let current = word.get_or_insert_with(String::new);
-                loop {
-                    match chars.next()? {
-                        '\'' => break,
-                        c => current.push(c),
-                    }
-                }
-            }
-            '"' => {
-                let current = word.get_or_insert_with(String::new);
-                loop {
-                    match chars.next()? {
-                        '"' => break,
-                        // Inside double quotes a backslash escapes only these.
-                        '\\' => match chars.next()? {
-                            '\n' => {}
-                            c @ ('"' | '\\' | '$' | '`') => current.push(c),
-                            c => {
-                                current.push('\\');
-                                current.push(c);
-                            }
-                        },
-                        c => current.push(c),
-                    }
-                }
-            }
-            '\\' => match chars.next() {
-                Some('\n') | None => {}
-                Some(c) => word.get_or_insert_with(String::new).push(c),
-            },
-            c if c.is_whitespace() => words.extend(word.take()),
-            c => word.get_or_insert_with(String::new).push(c),
-        }
-    }
-    words.extend(word);
-    Some(words)
 }
 
 /// Checks Codex's JSONL while the process runs, so that `ExecAgent` can stop
@@ -667,8 +573,8 @@ impl ExecAgent {
 
     /// When enabled, parse stdout as Codex CLI JSONL (`--json` output) and
     /// extract `agent_message` text from `item.completed` events. Each
-    /// command Codex runs is checked against roko's key-file and git guards
-    /// as it starts, and the first one they refuse stops the run.
+    /// command Codex runs is checked against roko's shell policy
+    /// as it starts, and the first one it refuses stops the run.
     #[must_use]
     pub const fn with_extract_codex_jsonl(mut self, extract: bool) -> Self {
         self.extract_codex_jsonl = extract;
@@ -766,7 +672,16 @@ fn estimated_tokens(text: &str) -> u64 {
 impl Agent for ExecAgent {
     async fn run(&self, input: &Signal, _ctx: &Context) -> AgentResult {
         let started = Instant::now();
-        if let Err(err) = self.safety.check_exec_command(&self.program, &self.args) {
+        // The process starts in its own directory, else in roko's.
+        let cwd = self
+            .current_dir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        if let Err(err) = self
+            .safety
+            .check_exec_command(&self.program, &self.args, &cwd)
+        {
             return self.failure_signal(
                 input,
                 &format!("exec blocked by safety layer: {err}"),
@@ -1951,7 +1866,7 @@ printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_inp
         assert!(broker.denied.is_none());
     }
 
-    /// 1215: the broker runs roko's own key-file and git guards on each
+    /// 1215: the broker runs roko's shell policy on each
     /// command Codex starts, whatever the run's policy permits, so a Codex
     /// agent is stopped when it reads a key file or stashes the checkout.
     #[test]
@@ -2028,37 +1943,35 @@ printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_inp
     }
 
     /// Codex reports a command as the shell line it runs (`bash -lc '…'`):
-    /// the git guard reads the script inside, however it is quoted.
+    /// the broker reads the script inside, however deep and however quoted,
+    /// with roko's shell policy.
     #[test]
     fn codex_commands_are_read_through_their_shell() {
-        assert_eq!(
-            shell_script("bash -lc 'git stash'").as_deref(),
-            Some("git stash")
-        );
-        assert_eq!(
-            shell_script(r#"/bin/zsh --login -c "git -C \"a b\" stash""#).as_deref(),
-            Some(r#"git -C "a b" stash"#)
-        );
-        assert_eq!(
-            shell_script(r#"bash -lc 'echo '"'"'hi'"'"''"#).as_deref(),
-            Some("echo 'hi'")
-        );
+        let cwd = tempfile::tempdir().expect("tempdir");
+        for command in [
+            "bash -lc 'git stash'",
+            r#"/bin/zsh --login -c "git -C \"a b\" stash""#,
+            r#"sh -c "bash -lc 'git stash'""#,
+            "bash -lc 'rm -rf src'",
+            "bash -lc 'sudo ls'",
+        ] {
+            assert!(
+                guarded_command_violation(command, cwd.path()).is_some(),
+                "{command}"
+            );
+        }
         for command in [
             "echo 'git stash'",
             "bash script.sh",
-            "bash -lc 'unclosed",
+            "bash -lc 'cargo test'",
             "python -c 'x'",
         ] {
-            assert_eq!(shell_script(command), None, "{command}");
+            assert_eq!(
+                guarded_command_violation(command, cwd.path()),
+                None,
+                "{command}"
+            );
         }
-        assert_eq!(
-            shell_scripts(r#"sh -c "bash -lc 'git stash'""#),
-            [
-                r#"sh -c "bash -lc 'git stash'""#,
-                "bash -lc 'git stash'",
-                "git stash",
-            ]
-        );
     }
 
     /// gap-baab0a: the broker stops Codex when an operation its contract

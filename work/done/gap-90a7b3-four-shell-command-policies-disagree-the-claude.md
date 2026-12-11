@@ -2,20 +2,30 @@
 id = "gap-90a7b3"
 kind = "gap"
 title = "Four shell-command policies disagree: the Claude CLI Python guard refuses recursive rm and find -delete that the in-process Rust policy allows, and allows sudo and curl|sh that it refuses"
-status = "open"
+status = "done"
 triage = "verified"
-last_verified = 2026-12-09
+last_verified = 2026-12-11
+last_verified_rev = "ec66a29f0"
 severity = "p1"
 size = "L"
 subsystem = ["roko-agent/safety"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-11
 source = "tmp/refactor-2026-12-09/audit/agent-safety.md#SAFE-05"
 anchors = ["crates/roko-agent/src/claude_cli_guard.py", "crates/roko-agent/src/safety/bash.rs::check_command_with_policy", "crates/roko-agent/src/safety/git.rs::check_git_command_with_policy", "crates/roko-std/src/tool/builtin/sandbox.rs::refuse_key_file_in_command"]
 links = { depends_on = [], blocks = [], related = ["spec-ba7bea", "gap-8f8544"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "test -f crates/roko-agent/src/safety/shell_policy_cases.txt && grep -rq 'shell_policy_cases.txt' crates/roko-agent/src/claude_cli_agent.rs && grep -rqw 'fn shell_policy_cases_agree' crates/roko-agent/src && cargo test -p roko-agent --lib shell_policy_cases"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-10T23:12:49Z"
+commit = "ec66a29f0"
+by = "RF1 (refactor round 2026-12-09)"
+executor = "claude-agent"
+forced = false
+evidence = "One shell-command policy, written once in roko-std (crates/roko-std/src/tool/builtin/sandbox/shell.rs, entry check_shell_command; its module doc lists the rules), holds the union of the Python guard's rules and safety/bash.rs plus safety/git.rs. Every path calls it: SafetyLayer::check_pre_execution and check_exec_command, the roko-std bash tool, ACP's bash tool, the Codex broker, and the Claude CLI hooks, which run roko hook pre-tool-use on the roko binary that spawned the agent (crates/roko-agent/src/claude_cli_agent/hook.rs) and block unless it prints its allow line. claude_cli_guard.py, guard_payload.rs, safety/bash.rs and safety/git.rs are deleted. One table, crates/roko-agent/src/safety/shell_policy_cases.txt, runs through SafetyLayer, the hook, the broker and an agent launch (shell_policy_cases_agree), ACP's bash (acp_bash_gives_every_shell_policy_verdict) and the real hook on the built binary (roko-cli tests/claude_hook.rs). Red first: 126 disagreements on the old paths. Green: roko-std sandbox 73, roko-agent 349, roko-acp bash 6, roko-cli claude_hook 5, safety_cli 5, safety_funnel 7 passed."
 +++
 
 ## Problem

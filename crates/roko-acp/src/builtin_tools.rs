@@ -4,13 +4,14 @@
 //! plus [`execute_acp_builtin_tool`] which dispatches tool calls to async handlers.
 //!
 //! The tools keep agents away from provider keys as roko-std's tools do: the
-//! file tools, `grep` and `bash` refuse key files such as `.roko/.env`
-//! ([`refuse_key_file`], [`refuse_key_file_in_command`]), and `bash` runs with
-//! the gate policy's environment, as roko-std's `bash` does
+//! file tools and `grep` refuse key files such as `.roko/.env`
+//! ([`refuse_key_file`]). `bash` applies roko's one shell policy
+//! ([`check_shell_command`]), as roko's own tool loop and the Claude CLI hook
+//! do: key files, recursive deletes, git commands that discard work or move
+//! branches, `sudo`, `curl | sh` and the rest. It runs with the gate
+//! policy's environment, as roko-std's `bash` does
 //! ([`roko_gate::gate_env::inherit_tool_env_from`]), marked as the session
-//! agent's ([`roko_core::child_env::mark_agent_process`]). `bash` also refuses
-//! the git commands that discard work or move branches ([`check_git_command`]),
-//! as roko's own tool loop does.
+//! agent's ([`roko_core::child_env::mark_agent_process`]).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -19,11 +20,9 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
-use roko_agent::safety::bash::check_command;
-use roko_agent::safety::git::check_git_command;
 use roko_agent::safety::network::check_url;
 use roko_std::tool::builtin::sandbox::{
-    refuse_key_file, refuse_key_file_in_command, require_within_worktree,
+    check_shell_command, refuse_key_file, require_within_worktree,
 };
 
 use crate::bridge_events::CognitiveEvent;
@@ -932,6 +931,13 @@ async fn manual_grep(path: &Path, pattern: &str) -> Result<String, String> {
     .map_err(|e| format!("grep: join: {e}"))?
 }
 
+/// Refuse `command`, run in `workdir`, when roko's shell policy refuses it
+/// ([`check_shell_command`]), before anything is spawned.
+fn bash_refusal(command: &str, workdir: &Path) -> Result<(), String> {
+    check_shell_command(command, workdir)
+        .map_err(|e| format!("bash: blocked by safety policy: {e}"))
+}
+
 /// Run the `bash` tool for agent `agent_id`. The command inherits
 /// `parent_env` in place of the ACP server's own environment when given,
 /// filtered by the same policy.
@@ -945,14 +951,7 @@ async fn exec_bash(
     let command = require_str(args, "command")?;
     let timeout_ms = opt_u64(args, "timeout").unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS);
 
-    // Safety gate: run command through the roko-agent bash denylist and git
-    // policy before spawning. This ensures ACP sessions honor the same policy
-    // as the agent tool dispatcher (rm -rf /, sudo, curl|sh, fork bombs, and
-    // git stash, clean, checkout, restore or push in the user's checkout).
-    check_command(&command).map_err(|e| format!("bash: blocked by safety policy: {e}"))?;
-    check_git_command(&command).map_err(|e| format!("bash: blocked by safety policy: {e}"))?;
-    refuse_key_file_in_command(&command, workdir)
-        .map_err(|e| format!("bash: blocked by safety policy: {e}"))?;
+    bash_refusal(&command, workdir)?;
 
     let mut cmd = tokio::process::Command::new("bash");
     cmd.arg("-c")
@@ -1334,6 +1333,27 @@ mod tests {
             result.is_ok(),
             "expected echo hello to pass safety check, got: {result:?}"
         );
+    }
+
+    /// gap-90a7b3: ACP's `bash` gives every command in roko's shell policy
+    /// table the verdict every other path gives it.
+    #[test]
+    fn acp_bash_gives_every_shell_policy_verdict() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = dir.path().canonicalize().expect("canonical tempdir");
+        let cases = include_str!("../../roko-agent/src/safety/shell_policy_cases.txt");
+        let mut wrong = Vec::new();
+        for line in cases
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            let (verdict, command) = line.split_once(' ').unwrap_or((line, ""));
+            let command = command.replace("\\n", "\n").replace("\\t", "\t");
+            if bash_refusal(&command, &cwd).is_err() != (verdict == "deny") {
+                wrong.push(line);
+            }
+        }
+        assert!(wrong.is_empty(), "ACP's bash disagrees on {wrong:#?}");
     }
 
     #[test]

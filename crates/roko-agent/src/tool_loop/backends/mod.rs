@@ -100,9 +100,6 @@ pub(crate) fn openai_compat_client(
             .with_disable_parallel_tool_calls(true)
             .with_normalize_tool_call_content(true);
     }
-    if let Some(env_var) = &provider.api_key_env {
-        backend = backend.with_api_key_env(env_var.clone());
-    }
     Ok(Some(backend))
 }
 

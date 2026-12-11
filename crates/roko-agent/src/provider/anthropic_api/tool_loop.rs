@@ -17,7 +17,7 @@ use crate::model_call_service::{ProviderOutcomeRecorder, provider_error_kind};
 use crate::provider::openai_compat::tool_registry_for_options;
 use crate::provider::{
     AgentCreationError, AgentOptions, ProviderError, ProviderSemaphores,
-    build_provider_tool_dispatcher, error_classify, map_provider_error,
+    build_provider_tool_dispatcher, describe_failed_call, error_classify,
     tool_loop_max_iterations_for_options, with_tool_call_settings,
 };
 use crate::rate_limit::ProviderRateLimiter;
@@ -178,9 +178,6 @@ fn create_tool_loop_backend_with_api_key(
     } else if let Some(budget) = thinking_budget(model, options.thinking.as_ref(), max_tokens) {
         backend = backend.with_thinking_budget(budget);
     }
-    if let Some(ref env_var) = provider.api_key_env {
-        backend = backend.with_api_key_env(env_var.clone());
-    }
     if let Some(provider_semaphores) = options.provider_semaphores.clone() {
         backend = backend.with_provider_semaphores(provider_semaphores);
     }
@@ -337,8 +334,6 @@ struct AnthropicMessagesBackend {
     rate_limiter: Option<Arc<ProviderRateLimiter>>,
     outcome_recorder: Option<Arc<dyn ProviderOutcomeRecorder>>,
     poster: Box<dyn HttpPoster>,
-    /// Environment variable name for the API key (used in error messages).
-    api_key_env: Option<String>,
     /// When `Some`, the backend includes the `thinking` block in requests
     /// and sends the `anthropic-beta: extended-thinking-*` header.
     thinking_budget: Option<u32>,
@@ -363,15 +358,9 @@ impl AnthropicMessagesBackend {
             rate_limiter: None,
             outcome_recorder: None,
             poster: Box::new(ReqwestPoster::new()),
-            api_key_env: None,
             thinking_budget: None,
             adaptive_thinking: None,
         }
-    }
-
-    fn with_api_key_env(mut self, env_var: impl Into<String>) -> Self {
-        self.api_key_env = Some(env_var.into());
-        self
     }
 
     fn with_thinking_budget(mut self, budget: u32) -> Self {
@@ -607,7 +596,7 @@ impl AnthropicMessagesBackend {
     /// OpenAI-compatible backend applies too): a 429 or 529 whose words say
     /// the credit is spent is a billing refusal, a 400 that says the prompt is
     /// too long a context overflow, a 5xx a server error. A call that got no
-    /// answer keeps [`map_provider_error`]'s words, which say what to check.
+    /// answer keeps [`describe_failed_call`]'s words, which say what to check.
     fn classify_failure(&self, error: &HttpPostError) -> LlmError {
         let retry_after_ms = error.retry_after_secs.map(|secs| secs * 1000);
         match error.status.and_then(|status| {
@@ -619,10 +608,9 @@ impl AnthropicMessagesBackend {
             )
         }) {
             Some(classified) => LlmError::Provider(classified),
-            None => LlmError::Network(map_provider_error(
+            None => LlmError::Network(describe_failed_call(
                 ProviderKind::AnthropicApi,
                 &self.provider_id,
-                self.api_key_env.as_deref(),
                 Some(&self.base_url),
                 error,
             )),

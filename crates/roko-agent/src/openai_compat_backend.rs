@@ -23,7 +23,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use crate::http::{HttpPoster, ReqwestPoster};
 use crate::model_call_service::{ProviderOutcomeRecorder, provider_error_kind};
 use crate::multimodal::wire_messages_contain_images;
-use crate::provider::{ProviderError, ProviderSemaphores, map_provider_error};
+use crate::provider::{ProviderError, ProviderSemaphores, describe_failed_call};
 use crate::rate_limit::ProviderRateLimiter;
 use crate::streaming::{SseError, SseLine, UNKNOWN_FINISH_REASON, parse_sse_frame};
 use crate::tool_loop::{LlmBackend, LlmError, StreamEvent, StreamEventKind};
@@ -302,8 +302,6 @@ pub struct OpenAiCompatLlmBackend {
     stream_usage: bool,
     /// Provider kind used for error mapping to user-friendly messages.
     provider_kind: ProviderKind,
-    /// Environment variable name holding the API key (for error messages).
-    api_key_env: Option<String>,
     /// Optional metric registry for emitting TTFT and request duration histograms.
     metrics: Option<Arc<roko_core::obs::metrics::MetricRegistry>>,
     /// When true, image blocks in incoming messages are preserved as
@@ -353,7 +351,6 @@ impl OpenAiCompatLlmBackend {
             use_max_completion_tokens: false,
             stream_usage: true,
             provider_kind: ProviderKind::OpenAiCompat,
-            api_key_env: None,
             metrics: None,
             supports_vision: false,
             outcome_recorder: None,
@@ -555,13 +552,6 @@ impl OpenAiCompatLlmBackend {
         self
     }
 
-    /// Set the env var name for the API key (used in error messages).
-    #[must_use]
-    pub fn with_api_key_env(mut self, env_var: impl Into<String>) -> Self {
-        self.api_key_env = Some(env_var.into());
-        self
-    }
-
     /// Attach a circuit-breaker outcome recorder.
     #[must_use]
     pub fn with_outcome_recorder(mut self, recorder: Arc<dyn ProviderOutcomeRecorder>) -> Self {
@@ -600,10 +590,9 @@ impl OpenAiCompatLlmBackend {
 
     /// Map a raw error into a user-friendly message using provider context.
     fn decorate_error(&self, raw_err: &dyn std::fmt::Display) -> String {
-        map_provider_error(
+        describe_failed_call(
             self.provider_kind,
             &self.provider_id,
-            self.api_key_env.as_deref(),
             Some(&self.base_url),
             raw_err,
         )

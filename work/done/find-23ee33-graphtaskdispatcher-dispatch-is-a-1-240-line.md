@@ -2,19 +2,30 @@
 id = "find-23ee33"
 kind = "finding"
 title = "GraphTaskDispatcher::dispatch is a 1,240-line function with more than ten hand-rolled exits that each redo settle, feedback, lease release and dashboard close"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p1"
 size = "L"
 subsystem = ["roko-cli/graph_task_dispatch"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "e3b0c1fec"
 source = "tmp/refactor-2026-12-09/audit/cli-task.md#TASK-01"
 anchors = ["crates/roko-cli/src/graph_task_dispatch.rs::dispatch"]
 links = { depends_on = ["find-d8f350"], blocks = [], related = ["find-d8f350", "find-b8bbec"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "python3 -c \"import re,sys; s=open('crates/roko-cli/src/graph_task_dispatch.rs').read(); i=s.index('    async fn dispatch('); j=s.index('\\n    }\\n', i); sys.exit(0 if s.count('\\n', i, j) < 200 else 1)\" && cargo test -p roko-cli --lib graph_task_dispatch"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T00:10:32Z"
+commit = "e3b0c1fec"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "e3b0c1fec: dispatch is a 43-line list of phases defined in graph_task_dispatch/try_run.rs (admit, reflex_match and serve_by_reflex, acquire_checkout, open_try, prepare_try, call_agent, account_call, verify_try, land), each documented with the incident ids beside its branches. Every end of an opened try goes through finish: the dashboard row closes once, the attempt settles once, then emit_feedback or publish_settlement. end_failed adds the RetainForFailure release, awaited, on every failing exit, which covers TASK-04: the plan_dispatch and budget-settle exits now release, and the detached tokio::spawn copy and fail_attempt are gone. Red first: a_try_refused_before_its_agent_runs_keeps_its_worktree failed on 33bb8d75a and passes now. The static verify passes (dispatch is 43 lines). rcargo test -p roko-cli --no-fail-fast: 4526 passed, 0 failed, 24 ignored, which is the main baseline binary for binary plus 5 new tests. clippy -D warnings is clean, and no function in graph_task_dispatch.rs or try_run.rs is over the 100-line limit."
 +++
 
 ## Problem

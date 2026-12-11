@@ -235,7 +235,6 @@ host layers without modifying the graph-core schema.
 |---|---|
 | Graph checkpoints | `.roko/state/graph/` |
 | Activity recordings | `.roko/state/graph/<run-id>/activities/*.jsonl` |
-| Legacy Runner-v2 snapshot | `.roko/state/state-snapshot.json` |
 | Episode log | `.roko/episodes.jsonl` |
 | Signal log | `.roko/engrams.jsonl` |
 

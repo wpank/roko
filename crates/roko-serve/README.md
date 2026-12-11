@@ -124,7 +124,10 @@ all Agent credentials are bound to the `{id}` in the request path.
 Dashboards read the StateHub through `GET /api/statehub/snapshot` (the
 materialized dashboard state in a frame with `name`, `version`, `cursor`,
 `computed_at`, `recovered`, `freshness` and `state`) and `GET /api/statehub/events`
-(bounded replay). The status and learning routes build their answers from the
+(bounded replay). At startup the hub is rebuilt from the workspace's durable stores
+(gate verdicts, episodes, efficiency totals, the cascade router and gate thresholds;
+run state arrives only as events): `recovered` is true, and `freshness.state` is
+`recovered`, until the first live event, then `live`. The status and learning routes build their answers from the
 same runtime projection inputs (`src/runtime_projection.rs`). Missing data is
 represented as `{"state":"missing", ...}` or `{"state":"empty", ...}` with a
 reason and, when applicable, the endpoint that owns the data.

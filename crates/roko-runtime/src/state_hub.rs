@@ -301,7 +301,7 @@ pub struct StateHubCursorSnapshot {
     pub next_seq: u64,
     /// Materialized state after every event below `next_seq` was applied.
     pub snapshot: DashboardSnapshot,
-    /// Durable generation captured with `snapshot` and `next_seq`.
+    /// Provenance captured with `snapshot` and `next_seq`.
     pub provenance: StateHubSnapshotProvenance,
     /// Number of replay-ring entries at the same cursor boundary.
     pub ring_len: usize,
@@ -495,55 +495,29 @@ pub trait LensRuntimeControl: Send + Sync {
 
 type SharedLensRuntimes = Arc<Mutex<BTreeMap<String, Weak<dyn LensRuntimeControl>>>>;
 
-/// Durable generation captured atomically with a materialized dashboard snapshot.
-#[derive(Clone, Debug, Default)]
+/// How the materialized snapshot was built, captured atomically with it.
+///
+/// A hub starts from the durable stores under its workspace
+/// ([`SharedStateHub::bootstrap_from_workdir`]) and from then on changes only
+/// by live events. A bootstrap installs only while the provenance it read
+/// before loading is still current, so a live event that lands during the
+/// load is never overwritten.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StateHubSnapshotProvenance {
-    /// Whether a workspace bootstrap has completed, including a missing source.
+    /// Whether a workspace bootstrap has completed.
     pub bootstrapped: bool,
-    /// Whether the snapshot includes a successfully recovered durable baseline.
-    pub recovered: bool,
-    /// Exact verified Runner generation used to build the recovered baseline.
-    pub runner: Option<crate::DurableRunnerProjection>,
-    /// Stable source status when no verified Runner generation is available.
-    pub source_status: Option<String>,
-    /// Canonical source path used for missing/invalid diagnostics.
-    pub source_path: Option<PathBuf>,
-    /// Loader error retained instead of being discarded at bootstrap.
-    pub source_error: Option<String>,
-    /// Whether live dashboard events have been applied after recovery.
+    /// Whether live dashboard events have been applied since.
     pub live_events_applied: bool,
     /// Monotonic materialized-state revision used for compare-and-install.
     pub revision: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct RecoveryInstallToken {
-    bootstrapped: bool,
-    live_events_applied: bool,
-    revision: u64,
-    generation: Option<String>,
-}
-
-impl From<&StateHubSnapshotProvenance> for RecoveryInstallToken {
-    fn from(provenance: &StateHubSnapshotProvenance) -> Self {
-        Self {
-            bootstrapped: provenance.bootstrapped,
-            live_events_applied: provenance.live_events_applied,
-            revision: provenance.revision,
-            generation: provenance
-                .runner
-                .as_ref()
-                .map(|runner| runner.generation.clone()),
-        }
-    }
-}
-
-/// One coherent StateHub read: dashboard and the durable generation that built it.
+/// One coherent StateHub read: dashboard and how it was built.
 #[derive(Clone, Debug)]
 pub struct StateHubMaterializedSnapshot {
     /// Dashboard state captured under the StateHub publication lock.
     pub snapshot: DashboardSnapshot,
-    /// Durable-source metadata captured at the same publication boundary.
+    /// Provenance captured at the same publication boundary.
     pub provenance: StateHubSnapshotProvenance,
 }
 
@@ -822,11 +796,13 @@ impl StateHub {
         });
     }
 
+    /// Install `snapshot` as the bootstrap baseline, unless the provenance
+    /// has moved on from `expected` (a live event or another bootstrap landed
+    /// while it was loading). Returns whether it installed.
     fn apply_recovered_snapshot_if_unchanged(
         &self,
-        expected: &RecoveryInstallToken,
+        expected: &StateHubSnapshotProvenance,
         snapshot: DashboardSnapshot,
-        mut provenance: StateHubSnapshotProvenance,
     ) -> bool {
         let _publish = self
             .publish_lock
@@ -836,22 +812,23 @@ impl StateHub {
             .provenance
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if RecoveryInstallToken::from(&*current) != *expected {
+        if *current != *expected {
             return false;
         }
-        provenance.revision = current.revision.saturating_add(1);
-        let revision = provenance.revision;
-        let source = provenance
-            .source_status
-            .clone()
-            .unwrap_or_else(|| "recovery".to_string());
+        let revision = current.revision.saturating_add(1);
         let _ = self.snapshot_tx.send(snapshot);
-        *current = provenance;
+        *current = StateHubSnapshotProvenance {
+            bootstrapped: true,
+            live_events_applied: false,
+            revision,
+        };
         // Advance the event-bus cursor so SSE/WS consumers learn about the
         // baseline replacement.  Must happen while `publish_lock` is held so
         // the cursor and snapshot stay in sync.
-        self.event_bus
-            .emit(DashboardEvent::SnapshotRebased { revision, source });
+        self.event_bus.emit(DashboardEvent::SnapshotRebased {
+            revision,
+            source: "workdir".to_string(),
+        });
         true
     }
 
@@ -1427,128 +1404,22 @@ impl SharedStateHub {
         Self::new(StateHub::default_capacity())
     }
 
-    /// Seed the materialized snapshot from a workspace root.
+    /// Seed the materialized snapshot from the durable stores under
+    /// `workdir` ([`DashboardSnapshot::load_from_workdir`]): what a dashboard
+    /// shows before the first live event. Run state is not among them: it
+    /// reaches the hub as live events, or from the event log a follower
+    /// replays.
     ///
-    /// Missing or unreadable sources are handled by loading an empty
-    /// snapshot and warning, so standalone consumers keep running.
-    pub fn bootstrap_from_workdir(&self, workdir: &Path) -> Result<(), std::io::Error> {
-        let expected =
-            RecoveryInstallToken::from(&self.0.current_snapshot_with_provenance().provenance);
+    /// Does nothing once the hub has bootstrapped or applied a live event,
+    /// and never overwrites a live event that lands while the stores load.
+    pub fn bootstrap_from_workdir(&self, workdir: &Path) {
+        let expected = self.0.current_snapshot_with_provenance().provenance;
         if expected.bootstrapped || expected.live_events_applied {
-            return Ok(());
+            return;
         }
-        match crate::state_snapshot::load_durable_dashboard_projection(workdir) {
-            Ok(projection) => {
-                let runner = projection.runner;
-                self.0.apply_recovered_snapshot_if_unchanged(
-                    &expected,
-                    projection.dashboard,
-                    StateHubSnapshotProvenance {
-                        bootstrapped: true,
-                        recovered: runner.is_some(),
-                        source_status: Some(
-                            runner
-                                .as_ref()
-                                .map_or("missing", |runner| runner.source.label())
-                                .to_string(),
-                        ),
-                        source_path: Some(runner.as_ref().map_or_else(
-                            || workdir.join(crate::STATE_SNAPSHOT_RELATIVE_PATH),
-                            |runner| runner.source_path.clone(),
-                        )),
-                        runner,
-                        source_error: None,
-                        live_events_applied: false,
-                        revision: 0,
-                    },
-                );
-                Ok(())
-            }
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    workdir = %workdir.display(),
-                    "failed to bootstrap dashboard snapshot from workdir; using empty snapshot"
-                );
-                self.0.apply_recovered_snapshot_if_unchanged(
-                    &expected,
-                    DashboardSnapshot::default(),
-                    StateHubSnapshotProvenance {
-                        bootstrapped: true,
-                        recovered: false,
-                        runner: None,
-                        source_status: Some("invalid".to_string()),
-                        source_path: Some(workdir.join(crate::STATE_SNAPSHOT_RELATIVE_PATH)),
-                        source_error: Some(err.to_string()),
-                        live_events_applied: false,
-                        revision: 0,
-                    },
-                );
-                Err(err)
-            }
-        }
-    }
-
-    /// Refresh a purely recovered hub from one newer atomic durable generation.
-    /// Live event overlays are never discarded.
-    pub fn refresh_recovered_from_workdir(&self, workdir: &Path) -> Result<(), std::io::Error> {
-        let current = self.0.current_snapshot_with_provenance();
-        if !current.provenance.bootstrapped || current.provenance.live_events_applied {
-            return Ok(());
-        }
-        let projection = match crate::state_snapshot::load_durable_dashboard_projection(workdir) {
-            Ok(projection) => projection,
-            Err(error) => {
-                self.0.apply_recovered_snapshot_if_unchanged(
-                    &RecoveryInstallToken::from(&current.provenance),
-                    DashboardSnapshot::default(),
-                    StateHubSnapshotProvenance {
-                        bootstrapped: true,
-                        recovered: false,
-                        runner: None,
-                        source_status: Some("invalid".to_string()),
-                        source_path: Some(workdir.join(crate::STATE_SNAPSHOT_RELATIVE_PATH)),
-                        source_error: Some(error.to_string()),
-                        live_events_applied: false,
-                        revision: 0,
-                    },
-                );
-                return Err(error);
-            }
-        };
-        let runner = projection.runner;
-        let current_generation = current
-            .provenance
-            .runner
-            .as_ref()
-            .map(|runner| runner.generation.as_str());
-        let next_generation = runner.as_ref().map(|runner| runner.generation.as_str());
-        if current_generation == next_generation {
-            return Ok(());
-        }
-        self.0.apply_recovered_snapshot_if_unchanged(
-            &RecoveryInstallToken::from(&current.provenance),
-            projection.dashboard,
-            StateHubSnapshotProvenance {
-                bootstrapped: true,
-                recovered: runner.is_some(),
-                source_status: Some(
-                    runner
-                        .as_ref()
-                        .map_or("missing", |runner| runner.source.label())
-                        .to_string(),
-                ),
-                source_path: Some(runner.as_ref().map_or_else(
-                    || workdir.join(crate::STATE_SNAPSHOT_RELATIVE_PATH),
-                    |runner| runner.source_path.clone(),
-                )),
-                runner,
-                source_error: None,
-                live_events_applied: false,
-                revision: 0,
-            },
-        );
-        Ok(())
+        let snapshot = DashboardSnapshot::load_from_workdir(workdir);
+        self.0
+            .apply_recovered_snapshot_if_unchanged(&expected, snapshot);
     }
 }
 
@@ -1602,42 +1473,50 @@ mod tests {
         (hub, count)
     }
 
-    fn unified_fixture(plan_id: &str) -> crate::StateSnapshot {
-        let executor = serde_json::json!({
-            "schema_version": 1,
-            "plan_states": {(plan_id): {"plan_id": plan_id, "current_phase": {"kind": "implementing"}}},
-            "queue_order": [plan_id],
-            "speculative_executions": {},
-            "timestamp_ms": 42
-        });
-        crate::StateSnapshot::new(
-            42,
-            executor.to_string(),
-            serde_json::json!({"schema_version": 1, "executor": executor, "timestamp_ms": 42})
-                .to_string(),
+    /// A workspace whose durable stores hold one failed gate verdict (the
+    /// signal log) and one error (the event snapshot), as a bootstrap reads
+    /// them, plus the Runner-v2 state files an older roko left, which no
+    /// bootstrap reads.
+    fn workdir_with_stores() -> tempfile::TempDir {
+        let tmpdir = tempfile::tempdir().expect("tempdir");
+        let roko = tmpdir.path().join(".roko");
+        let state_dir = roko.join("state");
+        std::fs::create_dir_all(&state_dir).expect("state dir");
+        std::fs::write(
+            roko.join("signals.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "kind": "gate:compile",
+                    "created_at_ms": 7,
+                    "tags": {"plan_id": "plan-a", "task_id": "task-a", "passed": "false"}
+                })
+            ),
+        )
+        .expect("signal log");
+        std::fs::write(
+            state_dir.join("events.json"),
             serde_json::json!({
-                "schema_version": 1,
-                "run_id": "run-1",
-                "timestamp_ms": 42,
-                "tasks_total": 0,
-                "tasks_completed": 0,
-                "tasks_failed": 0,
-                "total_tokens_in": 0,
-                "total_tokens_out": 0,
-                "total_cost_usd": 0.0,
-                "total_agent_calls": 0,
-                "replan_ledger": {}
+                "entries": [
+                    {"timestamp_ms": 100, "event_kind": "ErrorOccurred", "payload": {"message": "boom"}}
+                ]
             })
             .to_string(),
-            serde_json::json!({"rungs": {}}).to_string(),
         )
+        .expect("event snapshot");
+        let runner_state = serde_json::json!({
+            "plan_states": {"disk": {"current_phase": {"kind": "implementing"}}}
+        })
+        .to_string();
+        std::fs::write(state_dir.join("executor.json"), &runner_state).expect("executor");
+        std::fs::write(state_dir.join("state-snapshot.json"), &runner_state).expect("snapshot");
+        tmpdir
     }
 
     #[test]
     fn recovery_compare_install_never_overwrites_intervening_live_publish() {
         let hub = StateHub::default_capacity();
-        let expected =
-            RecoveryInstallToken::from(&hub.current_snapshot_with_provenance().provenance);
+        let expected = hub.current_snapshot_with_provenance().provenance;
         hub.publish(DashboardEvent::PlanStarted {
             plan_id: "live".to_string(),
             tasks_total: 0,
@@ -1655,15 +1534,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(!hub.apply_recovered_snapshot_if_unchanged(
-            &expected,
-            stale,
-            StateHubSnapshotProvenance {
-                bootstrapped: true,
-                recovered: true,
-                ..StateHubSnapshotProvenance::default()
-            },
-        ));
+        assert!(!hub.apply_recovered_snapshot_if_unchanged(&expected, stale));
         let captured = hub.cursor_snapshot();
         assert!(captured.snapshot.plans.contains_key("live"));
         assert!(!captured.snapshot.plans.contains_key("stale"));
@@ -1674,19 +1545,16 @@ mod tests {
 
     #[test]
     fn request_fallback_bootstrap_never_overwrites_preexisting_live_state() {
-        let tmpdir = tempfile::tempdir().unwrap();
-        let path = tmpdir.path().join(crate::STATE_SNAPSHOT_RELATIVE_PATH);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, serde_json::to_vec(&unified_fixture("disk")).unwrap()).unwrap();
+        let tmpdir = workdir_with_stores();
         let hub = SharedStateHub::new_in_process();
         hub.publish(DashboardEvent::PlanStarted {
             plan_id: "live".to_string(),
             tasks_total: 0,
         });
-        hub.bootstrap_from_workdir(tmpdir.path()).unwrap();
+        hub.bootstrap_from_workdir(tmpdir.path());
         let captured = hub.cursor_snapshot();
         assert!(captured.snapshot.plans.contains_key("live"));
-        assert!(!captured.snapshot.plans.contains_key("disk"));
+        assert!(captured.snapshot.gates.is_empty());
         assert!(!captured.provenance.bootstrapped);
     }
 
@@ -2164,89 +2032,30 @@ mod tests {
 
     #[test]
     fn in_process_bootstrap_populates_live_receiver() {
-        let tmpdir = tempfile::tempdir().expect("tempdir");
-        let state_dir = tmpdir.path().join(".roko/state");
-        std::fs::create_dir_all(&state_dir).expect("state dir");
-
-        let executor_state = serde_json::json!({
-            "plan_states": {
-                "plan-a": {
-                    "current_phase": { "kind": "implementing" },
-                    "task_id": "task-a",
-                    "assigned_agents": ["agent-a"],
-                    "gate_results": [
-                        {
-                            "gate_name": "compile",
-                            "passed": true,
-                            "duration_ms": 42
-                        }
-                    ],
-                    "last_error": "boom"
-                }
-            }
-        });
-        std::fs::write(
-            state_dir.join("executor.json"),
-            serde_json::to_vec(&executor_state).expect("executor json"),
-        )
-        .expect("write executor state");
-
+        let tmpdir = workdir_with_stores();
         let hub = SharedStateHub::new_in_process();
         let rx = hub.snapshot();
-        assert!(rx.borrow().plans.is_empty());
+        assert!(rx.borrow().gates.is_empty());
 
-        hub.bootstrap_from_workdir(tmpdir.path())
-            .expect("bootstrap workdir");
+        hub.bootstrap_from_workdir(tmpdir.path());
 
-        let snapshot = rx.borrow();
-        assert!(snapshot.plans.contains_key("plan-a"));
-        assert!(snapshot.tasks.contains_key("plan-a/task-a"));
-        assert!(snapshot.agents.contains_key("agent-a"));
-        assert_eq!(snapshot.stats.gates_passed, 1);
-        assert_eq!(snapshot.stats.errors_total, 1);
-    }
+        {
+            let snapshot = rx.borrow();
+            assert_eq!(snapshot.gates.len(), 1);
+            assert_eq!(snapshot.stats.gates_failed, 1);
+            assert_eq!(snapshot.stats.errors_total, 1);
+            // The Runner-v2 state files add no run state.
+            assert!(snapshot.plans.is_empty());
+        }
+        let captured = hub.cursor_snapshot();
+        assert!(captured.provenance.bootstrapped);
+        assert!(!captured.provenance.live_events_applied);
+        // The bootstrap emits one SnapshotRebased event, advancing the cursor.
+        assert_eq!(captured.next_seq, 1);
 
-    #[test]
-    fn bootstrap_prefers_verified_snapshot_and_fails_closed_on_corruption() {
-        let tmpdir = tempfile::tempdir().expect("tempdir");
-        let state_dir = tmpdir.path().join(".roko/state");
-        std::fs::create_dir_all(&state_dir).expect("state dir");
-        std::fs::write(
-            state_dir.join("executor.json"),
-            serde_json::json!({
-                "plan_states": {"legacy": {"current_phase": {"kind": "implementing"}}}
-            })
-            .to_string(),
-        )
-        .expect("legacy executor");
-        let mut unified = unified_fixture("canonical");
-        std::fs::write(
-            state_dir.join("state-snapshot.json"),
-            serde_json::to_vec(&unified).unwrap(),
-        )
-        .expect("unified snapshot");
-
-        let hub = SharedStateHub::new_in_process();
-        hub.bootstrap_from_workdir(tmpdir.path()).unwrap();
-        assert!(hub.current_snapshot().plans.contains_key("canonical"));
-        assert!(!hub.current_snapshot().plans.contains_key("legacy"));
-        let materialized = hub.current_snapshot_with_provenance();
-        assert!(materialized.provenance.recovered);
-        assert_eq!(
-            materialized.provenance.source_status.as_deref(),
-            Some("state_snapshot")
-        );
-        assert!(materialized.provenance.runner.is_some());
-
-        unified.checksum = "0".repeat(64);
-        std::fs::write(
-            state_dir.join("state-snapshot.json"),
-            serde_json::to_vec(&unified).unwrap(),
-        )
-        .expect("corrupt unified snapshot");
-        let corrupt_hub = SharedStateHub::new_in_process();
-        assert!(corrupt_hub.bootstrap_from_workdir(tmpdir.path()).is_err());
-        assert!(corrupt_hub.current_snapshot().plans.is_empty());
+        // A second bootstrap changes nothing.
+        hub.bootstrap_from_workdir(tmpdir.path());
+        assert_eq!(hub.cursor_snapshot().next_seq, 1);
     }
 
     #[test]

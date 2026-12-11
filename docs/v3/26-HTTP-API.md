@@ -690,7 +690,7 @@ All routes have both `/learning/` and `/learn/` prefix forms.
 | GET | `/api/learning/reflexes` | T0 reflex rules |
 | GET | `/api/learning/playbooks` | Playbook store |
 | GET | `/api/learning/model-scorecard` | Per-model scorecard |
-| GET | `/api/executor/state` | Executor snapshot |
+| GET | `/api/executor/state` | The hub's plans, tasks, agents and gate rows |
 
 ### 8.13 Research
 

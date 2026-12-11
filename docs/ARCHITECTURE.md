@@ -708,7 +708,7 @@ it starts (`crates/roko-serve/src/state.rs`).
 |---|---|---|
 | CLI | `crates/roko-cli/src/main.rs` (`Cli`, `Command`, one dispatch `match`); handlers in `src/commands/` | A removed command keeps a hidden variant that prints its replacement and exits 1 (`removed_command`). Anything a user must see is printed, not logged. Bare `roko` on a terminal starts the chat REPL (`unified.rs`) |
 | Run view | `crates/roko-cli/src/graph_execution/run_view.rs` | What `roko run` and `roko plan run` draw on a terminal, from the run's dashboard events. The summary goes to stdout |
-| Dashboard | `roko dashboard` (`commands/dashboard.rs`, `src/tui/`) | Mirrors a running plan through `.roko/runtime/hub.sock` (`state_hub_ipc.rs`), or rebuilds state from `.roko/state/state-snapshot.json` and `.roko/events.jsonl` |
+| Dashboard | `roko dashboard` (`commands/dashboard.rs`, `src/tui/`) | Mirrors a running plan through `.roko/runtime/hub.sock` (`state_hub_ipc.rs`), or rebuilds state from `.roko/events.jsonl` |
 | HTTP control plane | `roko serve`, `crates/roko-serve/` (`routes::build_router`) | REST, SSE and WebSocket, on :6677 by default. Embeds the portal |
 | MCP for chat hosts | `POST /mcp`, `crates/roko-serve/src/routes/mcp.rs` | Streamable HTTP: one JSON reply per request, no SSE (9114) |
 | ACP for editors | `roko acp`, `crates/roko-acp/` | JSON-RPC over stdio |

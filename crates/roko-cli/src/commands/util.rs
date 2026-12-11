@@ -336,17 +336,6 @@ pub(crate) async fn cmd_init(
         }
     }
 
-    // Check for interrupted session from a previous run.
-    let snapshot = roko_dir.join("state").join("executor.json");
-    if snapshot.is_file() {
-        println!();
-        println!("interrupted session found: {}", snapshot.display());
-        println!(
-            "resume with: roko plan run plans/ --resume {}",
-            snapshot.display()
-        );
-    }
-
     // Validate provider readiness (informational only — never fail init).
     let auth = roko_cli::auth_detect::detect_auth_from_config(&target);
     println!();

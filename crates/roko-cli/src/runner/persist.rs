@@ -21,8 +21,6 @@ use serde::{Deserialize, Serialize};
 /// Paths for all persistent state files.
 #[derive(Debug, Clone)]
 pub struct PersistPaths {
-    /// `.roko/state/executor.json` — executor snapshot.
-    pub executor_json: PathBuf,
     /// `.roko/state/orchestrator.json` — aggregate orchestrator snapshot.
     pub orchestrator_json: PathBuf,
     /// `.roko/state/run-state.json` — runner-owned cost/token/completed-task snapshot.
@@ -33,8 +31,6 @@ pub struct PersistPaths {
     pub efficiency_jsonl: PathBuf,
     /// `.roko/learn/cascade-router.json` — cascade router learning state.
     pub cascade_router_json: PathBuf,
-    /// `.roko/state/state-snapshot.json` — unified, checksummed state snapshot.
-    pub state_snapshot_json: PathBuf,
     /// `.roko/runtime/agent-pids.json` — live agent PIDs.
     pub agent_pids_json: PathBuf,
     /// `.roko/state/events.json` — event log for replay.
@@ -61,10 +57,8 @@ impl PersistPaths {
         }
 
         Ok(Self {
-            executor_json: layout.executor_snapshot(),
             orchestrator_json: layout.orchestrator_snapshot(),
             run_state_json: layout.run_state_path(),
-            state_snapshot_json: state.join("state-snapshot.json"),
             episodes_jsonl: layout.root_episodes_path(),
             efficiency_jsonl: layout.efficiency_path(),
             cascade_router_json: layout.cascade_router_path(),
@@ -558,7 +552,8 @@ mod tests {
     fn persist_paths_creates_dirs() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = PersistPaths::from_workdir(tmp.path()).unwrap();
-        assert!(paths.executor_json.parent().unwrap().is_dir());
+        assert!(paths.events_jsonl.parent().unwrap().is_dir());
+        assert!(paths.status_json.parent().unwrap().is_dir());
         assert!(paths.efficiency_jsonl.parent().unwrap().is_dir());
         assert!(paths.agent_pids_json.parent().unwrap().is_dir());
     }

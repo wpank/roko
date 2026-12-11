@@ -340,14 +340,11 @@ If the process crashes, the next run recovers via:
 1. **Graph checkpoints**: load from `.roko/state/graph/` (atomic-write protected,
    the plan's spend in the checkpoint manifest, graph-fingerprinted Activity resume)
 
-2. **Legacy executor state**: `.roko/state/state-snapshot.json`, the Runner-v2
-   snapshot. Runner-v2 was deleted on 2026-09-06 (`6b5da8616`), so only a run from
-   before then leaves one; `roko diagnose` and the dashboard still read it
-3. **Episode log**: read from `.roko/episodes.jsonl` (append-only, skip corrupt lines)
-4. **Signal log**: read from `.roko/engrams.jsonl` (append-only, skip corrupt lines)
-5. **Learning state**: load from `.roko/learn/*.json` files. Missing files initialize
+2. **Episode log**: read from `.roko/episodes.jsonl` (append-only, skip corrupt lines)
+3. **Signal log**: read from `.roko/engrams.jsonl` (append-only, skip corrupt lines)
+4. **Learning state**: load from `.roko/learn/*.json` files. Missing files initialize
    to defaults
-6. **Agent state**: not recoverable. Running agents are lost on crash. The graph
+5. **Agent state**: not recoverable. Running agents are lost on crash. The graph
    executor re-dispatches tasks that were in-progress
 
 State persistence uses atomic writes (write to temp file, then rename) to prevent

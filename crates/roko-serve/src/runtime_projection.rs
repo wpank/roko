@@ -1,9 +1,9 @@
 //! The runtime inputs the status and learning routes read, loaded once per request.
 //!
-//! [`RuntimeProjectionSet::load`] joins the StateHub's dashboard snapshot (live, or recovered from
-//! disk after a restart) with the durable learning feedback under `.roko/` (episodes, efficiency
-//! and cost records, provider outcomes, the cascade router, gate thresholds, the runner's state)
-//! and provider health. The routes then answer from that one view: `GET /api/statehub/snapshot`
+//! [`RuntimeProjectionSet::load`] joins the StateHub's dashboard snapshot (live, or rebuilt from the
+//! workspace's durable stores until the first live event) with the durable learning feedback under
+//! `.roko/` (episodes, efficiency and cost records, provider outcomes, the cascade router, gate
+//! thresholds) and provider health. The routes then answer from that one view: `GET /api/statehub/snapshot`
 //! (the dashboard in a [`RuntimeProjectionSet::state_frame`]), the `/api/learn*` states
 //! ([`RuntimeProjectionSet::project`]), the gate summary and history, and the episode rows. Each
 //! answer names its sources (`evidence`), and data that is missing or unreadable says so
@@ -28,7 +28,6 @@ use roko_learn::provider_model_outcome::{
 use roko_learn::runtime_feedback::{
     read_project_efficiency_events, read_project_episodes_lossy, resolve_project_episode_path,
 };
-use roko_runtime::{DurableRunnerProjection, RunnerProjectionSource};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
@@ -128,7 +127,8 @@ pub struct RuntimeProjectionSet {
     pub ring_len: usize,
     /// Wall-clock timestamp when this projection set was built.
     pub computed_at: DateTime<Utc>,
-    /// Whether the dashboard snapshot was recovered from disk.
+    /// Whether the dashboard snapshot is still the one rebuilt from disk at
+    /// startup: no live event has reached the hub since.
     pub recovered: bool,
     /// Durable runtime feedback loaded from `.roko/learn` and related stores.
     pub feedback: RuntimeFeedbackProjection,
@@ -155,16 +155,6 @@ pub struct RuntimeFeedbackProjection {
     pub cascade_router_json: Option<Value>,
     /// Parsed gate-threshold state when present.
     pub gate_thresholds_json: Option<Value>,
-    /// Parsed executor state when present.
-    pub executor_state_json: Option<Value>,
-    /// Durable format supplying executor state.
-    pub runner_projection_source: Option<RunnerProjectionSource>,
-    /// Stable identity of the exact Runner generation joined to StateHub.
-    pub runner_projection_generation: Option<String>,
-    /// Stable source status: state_snapshot, legacy_executor, missing, or invalid.
-    pub runner_projection_status: String,
-    /// Durable loader failure retained for every HTTP projection surface.
-    pub runner_projection_error: Option<String>,
     /// Count of durable neuro knowledge entries.
     pub knowledge_entries: usize,
     /// Episode store paths that contributed durable records.
@@ -179,8 +169,6 @@ pub struct RuntimeFeedbackProjection {
     pub cascade_router_path: PathBuf,
     /// Gate thresholds JSON path.
     pub gate_thresholds_path: PathBuf,
-    /// Executor state JSON path.
-    pub executor_state_path: PathBuf,
     /// Durable knowledge JSONL path.
     pub knowledge_path: PathBuf,
     /// Durable runner event JSONL path.
@@ -198,19 +186,11 @@ impl RuntimeProjectionSet {
             .provenance
             .bootstrapped
         {
-            let _ = state.state_hub.bootstrap_from_workdir(&state.workdir);
+            state.state_hub.bootstrap_from_workdir(&state.workdir);
         }
-        // A recovered-only hub may advance to a newer atomic disk generation.
-        // Once live events exist, retain the captured baseline rather than
-        // joining live state to unrelated newer raw files.
-        let _ = state
-            .state_hub
-            .refresh_recovered_from_workdir(&state.workdir);
         let captured = state.state_hub.cursor_snapshot();
-        let recovered = captured.provenance.recovered && !captured.provenance.live_events_applied;
-        let runner = captured.provenance.runner.clone();
-        let source_status = captured.provenance.source_status.clone();
-        let source_error = captured.provenance.source_error.clone();
+        let recovered =
+            captured.provenance.bootstrapped && !captured.provenance.live_events_applied;
 
         Ok(Self {
             snapshot: captured.snapshot,
@@ -218,13 +198,7 @@ impl RuntimeProjectionSet {
             ring_len: captured.ring_len,
             computed_at: Utc::now(),
             recovered,
-            feedback: RuntimeFeedbackProjection::load(
-                &state.workdir,
-                runner.as_ref(),
-                source_status.as_deref(),
-                source_error.as_deref(),
-            )
-            .await?,
+            feedback: RuntimeFeedbackProjection::load(&state.workdir).await?,
             provider_health: state
                 .provider_health
                 .snapshot()
@@ -247,15 +221,7 @@ impl RuntimeProjectionSet {
             "computed_at": self.computed_at.to_rfc3339(),
             "recovered": self.recovered,
             "freshness": {
-                "state": if self.recovered {
-                    "recovered"
-                } else if self.feedback.runner_projection_status == "invalid" {
-                    "invalid"
-                } else if self.feedback.runner_projection_status == "missing" {
-                    "missing"
-                } else {
-                    "live"
-                },
+                "state": if self.recovered { "recovered" } else { "live" },
                 "cursor": cursor,
             },
             "evidence": self.evidence(),
@@ -266,7 +232,8 @@ impl RuntimeProjectionSet {
 
     /// The projection `name` from the loaded inputs: the dashboard snapshot, and the
     /// learning-policy, cost, provider, retry, runtime-feedback and executor states the learning
-    /// routes answer with. 404 for any other name.
+    /// routes answer with (the executor state is the hub's plans, tasks, agents and gate rows).
+    /// 404 for any other name.
     pub fn project(&self, name: &str, query: &ProjectionQuery) -> Result<Value, ApiError> {
         match name {
             "dashboard" => Ok(json!(self.snapshot)),
@@ -309,14 +276,6 @@ impl RuntimeProjectionSet {
                 },
                 "cascade_router": json_source_state(&self.feedback.cascade_router_path, self.feedback.cascade_router_json.is_some()),
                 "gate_thresholds": json_source_state(&self.feedback.gate_thresholds_path, self.feedback.gate_thresholds_json.is_some()),
-                "executor_state": runner_json_source_state(
-                    &self.feedback.executor_state_path,
-                    self.feedback.executor_state_json.is_some(),
-                    self.feedback.runner_projection_source,
-                    &self.feedback.runner_projection_status,
-                    self.feedback.runner_projection_generation.as_deref(),
-                    self.feedback.runner_projection_error.as_deref(),
-                ),
                 "knowledge": {
                     "path": self.feedback.knowledge_path.display().to_string(),
                     "records": self.feedback.knowledge_entries,
@@ -509,17 +468,9 @@ impl RuntimeProjectionSet {
         })
     }
 
+    /// The hub's plans, tasks and agents and the gate rows, filtered by `query`.
     fn executor_state(&self, query: &ProjectionQuery) -> Value {
         json!({
-            "source": runner_json_source_state(
-                &self.feedback.executor_state_path,
-                self.feedback.executor_state_json.is_some(),
-                self.feedback.runner_projection_source,
-                &self.feedback.runner_projection_status,
-                self.feedback.runner_projection_generation.as_deref(),
-                self.feedback.runner_projection_error.as_deref(),
-            ),
-            "raw": self.feedback.executor_state_json,
             "plans": self
                 .snapshot
                 .plans
@@ -998,30 +949,14 @@ impl RuntimeProjectionSet {
 }
 
 impl RuntimeFeedbackProjection {
-    async fn load(
-        workdir: &Path,
-        runner_projection: Option<&DurableRunnerProjection>,
-        source_status: Option<&str>,
-        source_error: Option<&str>,
-    ) -> Result<Self, ApiError> {
+    async fn load(workdir: &Path) -> Result<Self, ApiError> {
         let roko = workdir.join(".roko");
         let learn = roko.join("learn");
         let efficiency_path = learn.join("efficiency.jsonl");
         let costs_path = learn.join("costs.jsonl");
         let provider_model_outcomes_path = learn.join("provider-model-outcomes.jsonl");
         let cascade_router_path = learn.join("cascade-router.json");
-        let standalone_gate_thresholds_path = learn.join("gate-thresholds.json");
-        let canonical_executor_state_path = roko.join("state").join("state-snapshot.json");
-        let executor_state_path = runner_projection.map_or_else(
-            || canonical_executor_state_path.clone(),
-            |projection| projection.source_path.clone(),
-        );
-        let gate_thresholds_path = runner_projection
-            .filter(|projection| projection.gate_thresholds.is_some())
-            .map_or_else(
-                || standalone_gate_thresholds_path.clone(),
-                |projection| projection.source_path.clone(),
-            );
+        let gate_thresholds_path = learn.join("gate-thresholds.json");
         let knowledge_path = roko.join("neuro").join("knowledge.jsonl");
         let runner_events_path = roko.join("events.jsonl");
         let signal_log_path = roko.join("signals.jsonl");
@@ -1073,24 +1008,12 @@ impl RuntimeFeedbackProjection {
                     tracing::warn!(%error, path = %cascade_router_path.display(), "runtime projection auxiliary cascade router unavailable");
                     None
                 }),
-            gate_thresholds_json: match runner_projection
-                .and_then(|projection| projection.gate_thresholds.as_ref())
-            {
-                Some(thresholds) => Some(thresholds.clone()),
-                None if source_status == Some("invalid") => None,
-                None => read_optional_json(&standalone_gate_thresholds_path)
-                    .await
-                    .unwrap_or_else(|error| {
-                        tracing::warn!(%error, path = %standalone_gate_thresholds_path.display(), "runtime projection auxiliary gate thresholds unavailable");
-                        None
-                    }),
-            },
-            executor_state_json: runner_projection.map(|projection| projection.executor.clone()),
-            runner_projection_source: runner_projection.map(|projection| projection.source),
-            runner_projection_generation: runner_projection
-                .map(|projection| projection.generation.clone()),
-            runner_projection_status: source_status.unwrap_or("missing").to_string(),
-            runner_projection_error: source_error.map(ToOwned::to_owned),
+            gate_thresholds_json: read_optional_json(&gate_thresholds_path)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, path = %gate_thresholds_path.display(), "runtime projection auxiliary gate thresholds unavailable");
+                    None
+                }),
             knowledge_entries: count_jsonl_records(&knowledge_path)
                 .await
                 .unwrap_or_else(|error| {
@@ -1106,7 +1029,6 @@ impl RuntimeFeedbackProjection {
             provider_model_outcomes_path,
             cascade_router_path,
             gate_thresholds_path,
-            executor_state_path,
             knowledge_path,
             runner_events_path,
             signal_log_path,
@@ -1249,26 +1171,6 @@ fn json_source_state(path: &Path, available: bool) -> Value {
     json!({
         "path": path.display().to_string(),
         "state": if available { "available" } else { "missing" },
-    })
-}
-
-fn runner_json_source_state(
-    path: &Path,
-    available: bool,
-    source: Option<RunnerProjectionSource>,
-    status: &str,
-    generation: Option<&str>,
-    error: Option<&str>,
-) -> Value {
-    json!({
-        "path": path.display().to_string(),
-        "state": if available { "available" } else { status },
-        "format": source.map_or_else(
-            || status.to_string(),
-            |source| source.label().to_string(),
-        ),
-        "generation": generation,
-        "error": error,
     })
 }
 
@@ -2219,61 +2121,19 @@ fn ratio(numer: u64, denom: u64) -> f64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn runner_source_state_reports_missing_and_invalid_without_format_drift() {
-        let path = Path::new(".roko/state/state-snapshot.json");
-        let missing = runner_json_source_state(path, false, None, "missing", None, None);
-        assert_eq!(missing["state"], "missing");
-        assert_eq!(missing["format"], "missing");
-
-        let invalid = runner_json_source_state(
-            path,
-            false,
-            None,
-            "invalid",
-            None,
-            Some("checksum mismatch"),
-        );
-        assert_eq!(invalid["state"], "invalid");
-        assert_eq!(invalid["format"], "invalid");
-        assert_eq!(invalid["error"], "checksum mismatch");
-
-        let canonical = runner_json_source_state(
-            path,
-            true,
-            Some(RunnerProjectionSource::StateSnapshot),
-            "state_snapshot",
-            Some("generation"),
-            None,
-        );
-        assert_eq!(canonical["state"], "available");
-        assert_eq!(canonical["format"], "state_snapshot");
-    }
-
     #[tokio::test]
-    async fn invalid_authoritative_runner_never_falls_back_to_standalone_thresholds() {
+    async fn gate_thresholds_come_from_the_learn_store() {
         let dir = tempfile::tempdir().unwrap();
         let learn = dir.path().join(".roko/learn");
         std::fs::create_dir_all(&learn).unwrap();
-        std::fs::write(
-            learn.join("gate-thresholds.json"),
-            serde_json::json!({"rungs": {"1": {"pass_count": 9}}}).to_string(),
-        )
-        .unwrap();
+        let thresholds = serde_json::json!({"rungs": {"1": {"pass_count": 9}}});
+        std::fs::write(learn.join("gate-thresholds.json"), thresholds.to_string()).unwrap();
 
-        let feedback = RuntimeFeedbackProjection::load(
-            dir.path(),
-            None,
-            Some("invalid"),
-            Some("checksum mismatch"),
-        )
-        .await
-        .unwrap();
-        assert!(feedback.gate_thresholds_json.is_none());
-        assert_eq!(feedback.runner_projection_status, "invalid");
+        let feedback = RuntimeFeedbackProjection::load(dir.path()).await.unwrap();
+        assert_eq!(feedback.gate_thresholds_json, Some(thresholds));
         assert_eq!(
-            feedback.runner_projection_error.as_deref(),
-            Some("checksum mismatch")
+            feedback.gate_thresholds_path,
+            learn.join("gate-thresholds.json")
         );
     }
 

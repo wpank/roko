@@ -166,7 +166,7 @@ async fn learn_router_snapshot(
     Ok(Json(payload))
 }
 
-/// `GET /api/executor/state` — return the executor snapshot as JSON.
+/// `GET /api/executor/state` — the hub's plans, tasks, agents and gate rows.
 async fn executor_state(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
     let projections = RuntimeProjectionSet::load(&state).await?;
     Ok(Json(

@@ -816,7 +816,6 @@ No global database, no external server dependency.
     |     |     +-- <run-id>/      Per-plan-run state
     |     |           +-- wave-N.json     Completed wave state
     |     |           +-- final.json      Final plan state
-    |     +-- state-snapshot.json  Legacy Runner-v2 snapshot (deprecated)
     |
     +-- learn/
     |     +-- cascade-router.json  Model routing state

@@ -648,7 +648,7 @@ cmd_status() {
   if [ -d "$ROKO_DIR" ]; then
     for f in "$ROKO_DIR"/signals.jsonl "$ROKO_DIR"/episodes.jsonl "$ROKO_DIR"/learn/efficiency.jsonl \
              "$ROKO_DIR"/learn/cascade-router.json "$ROKO_DIR"/learn/gate-thresholds.json \
-             "$ROKO_DIR"/learn/experiments.json "$ROKO_DIR"/state/executor.json; do
+             "$ROKO_DIR"/learn/experiments.json; do
       if [ -f "$f" ]; then
         local sz
         sz=$(stat -f%z "$f" 2>/dev/null || stat -c%s "$f" 2>/dev/null || echo 0)

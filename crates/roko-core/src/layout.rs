@@ -488,18 +488,6 @@ impl RokoLayout {
         self.cache_dir().join("context-pack-cache")
     }
 
-    /// `.roko/state/executor.json` — executor snapshot for crash recovery.
-    #[must_use]
-    pub fn executor_snapshot(&self) -> PathBuf {
-        self.state_dir().join("executor.json")
-    }
-
-    /// `.roko/state/executor.json` — executor snapshot for crash recovery.
-    #[must_use]
-    pub fn executor_snapshot_path(&self) -> PathBuf {
-        self.executor_snapshot()
-    }
-
     /// `.roko/state/orchestrator.json` — aggregate orchestrator snapshot.
     #[must_use]
     pub fn orchestrator_snapshot(&self) -> PathBuf {

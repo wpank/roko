@@ -265,7 +265,7 @@ pub(crate) async fn run_slash_command(
         }
         "plan-resume" => {
             let path = if args.is_empty() {
-                ".roko/state/executor.json"
+                ".roko/state/graph"
             } else {
                 args
             };

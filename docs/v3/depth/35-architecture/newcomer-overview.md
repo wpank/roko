@@ -518,7 +518,6 @@ roko/
   |
   |  state/
   |  |  graph/           Graph engine checkpoints (per-plan, per-run)
-  |  |  state-snapshot.json  Legacy Runner-v2 snapshot (deprecated)
   |
   |  learn/
   |  |  cascade-router.json  Model routing state (arm statistics, pass rates)

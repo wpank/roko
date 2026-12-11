@@ -504,8 +504,7 @@ The report is built from the plan's Graph checkpoint under `.roko/state/graph/<p
 `.roko/learn/gate-failures.jsonl` (failed verify steps) and `.roko/episodes.jsonl` (failure reasons). Its JSON lists
 every task as `completed`, `failed`,
 `incomplete` or `never_ran` (with the failed dependencies that blocked it), and previews what
-`roko plan run <plan dir>` would resume. The Runner-v2 `.roko/state/state-snapshot.json` is
-read only for a plan without a Graph checkpoint.
+`roko plan run <plan dir>` would resume. A plan without a Graph checkpoint has no run to report.
 
 | Arg/Flag | Description |
 |---|---|
@@ -2598,7 +2597,6 @@ All runtime data lives under `.roko/` in the workspace root.
 +-- engrams.jsonl           # Signal log (FileSubstrate hot store)
 +-- notes/                  # Quick notes (roko note)
 +-- state/
-|   +-- state-snapshot.json # Legacy Runner-v2 snapshot (deprecated)
 |   +-- graph/              # Graph engine checkpoints (resume state)
 |   +-- control.json        # Pause/cancel/retry control signals
 |   +-- status.json         # Lightweight runner status (<500 bytes)

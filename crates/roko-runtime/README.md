@@ -25,14 +25,13 @@ here rather than in roko-serve because it needs the event bus and only roko-core
 - `StateHub`, `SharedStateHub` and `StateHubSender` (`src/state_hub.rs`): `DashboardEvent`s go in; a `watch` channel
   of the folded `DashboardSnapshot`, a broadcast channel of events and a replay ring for late subscribers come out.
   `StateHub::with_event_log` also appends each event to a JSONL log. A plan run's hub feeds the run view and the
-  dashboard; serve's feeds `GET /api/events`.
+  dashboard; serve's feeds `GET /api/events`. `SharedStateHub::bootstrap_from_workdir` seeds a hub from the durable
+  stores a dashboard shows before its first live event (roko-core's `DashboardSnapshot::load_from_workdir`); run
+  state reaches a hub only as events.
 - `RuntimeEventDashboardProjector` (`src/runtime_event_dashboard.rs`): the one mapping from a runtime-event envelope
   to dashboard events, deduplicated by event id.
 - `JsonlLogger` (`src/jsonl_logger.rs`): serve's runtime-event log, with a per-run index. `HttpEventSink`
   (`src/http_event_sink.rs`) forwards runtime events over HTTP; `crates/roko-acp/src/event_forward.rs` uses it.
-- `StateSnapshot` (`src/state_snapshot.rs`): the checksummed orchestration snapshot.
-  `load_durable_dashboard_projection` and `load_durable_runner_projection` read it for
-  `SharedStateHub::bootstrap_from_workdir`, serve's workspace routes and the dashboard.
 - `WorkflowRunReport` (`src/run_report.rs`): the report of a one-task `roko run`, built by
   `crates/roko-cli/src/run.rs`. It is not a run record.
 - `LensExecutor` (`src/lens_executor.rs`), the built-in lenses (`src/builtin_lenses_derived.rs`,
@@ -66,8 +65,6 @@ Files it reads and writes:
   run's events reach the same file through roko-cli's own writer (`crates/roko-cli/src/graph_execution/event_log.rs`).
 - `.roko/state/process-sessions.json`: `ProcessSessionLedger`, at `default_process_session_ledger_path`, for serve's
   agent routes.
-- `.roko/state/state-snapshot.json`: read by the two `load_durable_*` functions when it exists. No production code
-  writes it (the deleted Runner-v2 loop did), so a workspace has one only from an older roko.
 
 ## Cargo features
 

@@ -181,13 +181,10 @@ Code that references Runner-v2 concepts should be updated:
 
 ## Remaining Runner-v2 Code
 
-It doesn't run a plan; it outlived the event loop's deletion:
-
-- the reader of Runner-v2's snapshot, `.roko/state/state-snapshot.json`
-  (`crates/roko-runtime/src/state_snapshot.rs`), still read when an older run
-  left one
-
-New features should not target them.
+None reads Runner-v2's state any more: the readers of its snapshot,
+`.roko/state/state-snapshot.json`, and of the older executor file went on
+2026-12-11 (find-0d4b9c). A workspace an older roko used may still hold them;
+nothing looks at them.
 
 ---
 

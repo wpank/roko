@@ -540,7 +540,7 @@ fn cli_parses_run_of_a_plan_directory() {
         Some(Command::Run {
             resume_plan: Some(ref path),
             ..
-        }) if path == &PathBuf::from(".roko/state/state-snapshot.json")
+        }) if path == &PathBuf::from(".roko/state/graph")
     ));
 }
 
@@ -1273,10 +1273,7 @@ fn cli_parses_plan_resume_flag() {
     else {
         panic!("expected plan run");
     };
-    assert_eq!(
-        resume_plan,
-        Some(PathBuf::from(".roko/state/state-snapshot.json"))
-    );
+    assert_eq!(resume_plan, Some(PathBuf::from(".roko/state/graph")));
 }
 
 #[test]
@@ -3076,9 +3073,8 @@ async fn dashboard_output_renders_snapshot_for_health_and_falls_back_for_other_p
     .await
     .unwrap();
     assert!(fallback.contains("Plan View (plan-view)"));
-    // render_plan_view_page now returns Some("source: missing") instead
-    // of None, so the scaffold widget list fallback is no longer reached.
-    assert!(fallback.contains("source: missing") || fallback.contains("widgets (2):"));
+    // The page lists the workspace's plans and their Graph checkpoints.
+    assert!(fallback.contains("source: plans/ and the Graph checkpoints"));
 }
 
 #[test]
@@ -4142,42 +4138,9 @@ fn cli_flags_role_propagates_to_plan_context() {
 // ── #326: error_hint accuracy tests ────────────────────────────
 
 #[test]
-fn error_hint_state_recovery_required() {
-    let hint = error_hint("state recovery required: snapshot corrupt");
-    assert!(hint.is_some());
-    assert!(hint.unwrap().contains("--fresh"));
-}
-
-#[test]
-fn error_hint_state_snapshot_corrupt() {
-    let hint = error_hint("state snapshot corrupt; trying backup");
-    assert!(hint.is_some());
-    assert!(hint.unwrap().contains("--fresh"));
-}
-
-#[test]
-fn error_hint_authoritative_with_state_recovery() {
-    // The word "authoritative" inside a StateRecoveryRequired message
-    // must get the state recovery hint, not the API key hint.
-    let hint = error_hint(
-        "state recovery required: the snapshot at /tmp/state-snapshot.json is corrupt \
-             (validate authoritative snapshot failed)",
-    );
-    assert!(hint.is_some());
-    let h = hint.unwrap();
-    assert!(
-        !h.contains("API key"),
-        "authoritative must not trigger API key hint, got: {h}"
-    );
-    assert!(h.contains("--fresh"), "should recommend --fresh, got: {h}");
-}
-
-#[test]
 fn error_hint_authoritative_alone_no_api_key() {
     // "authoritative" alone must not produce an API key hint.
-    let hint = error_hint(
-        "resume validation failed: validate authoritative snapshot /tmp/state-snapshot.json",
-    );
+    let hint = error_hint("resume validation failed: validate authoritative checkpoint");
     assert!(
         hint.is_none() || !hint.unwrap().contains("API key"),
         "authoritative alone must not trigger API key hint"

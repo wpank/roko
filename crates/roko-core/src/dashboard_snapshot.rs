@@ -1138,7 +1138,7 @@ pub enum DashboardEvent {
     SnapshotRebased {
         /// Provenance revision of the new baseline.
         revision: u64,
-        /// Human-readable source label (e.g. "state-snapshot", "recovery").
+        /// Human-readable source label (e.g. "workdir", "apply_snapshot").
         #[serde(default)]
         source: String,
     },
@@ -1831,6 +1831,13 @@ impl PlanSetState {
             })
         })
     }
+}
+
+fn is_terminal_phase(phase: &str) -> bool {
+    matches!(
+        phase.trim().to_ascii_lowercase().as_str(),
+        "completed" | "complete" | "failed" | "skipped"
+    )
 }
 
 /// A single task's live state.
@@ -4224,44 +4231,29 @@ impl DashboardSnapshot {
         None
     }
 
-    #[cfg(test)]
-    pub(crate) fn load_from_workdir(workdir: &Path) -> Result<Self, io::Error> {
-        let root = resolve_snapshot_root(workdir);
-        let state = read_json_value(&root.join(".roko/state/executor.json"))?
-            .unwrap_or(serde_json::Value::Null);
-        Self::load_from_workdir_with_runner_projection(&root, &state, None)
-    }
-
-    /// Build a dashboard snapshot from an already validated Runner projection.
+    /// The dashboard a hub starts from before any live event arrives, read
+    /// from the durable stores under `workdir`'s `.roko/`: gate verdicts from
+    /// the signal log, errors and diagnoses from the event snapshot
+    /// (`state/events.json`), prompt-experiment winners, the c-factor history,
+    /// the cascade router and gate thresholds (`learn/`), episodes and the
+    /// efficiency totals. Run state (plans, tasks, agents) is not among them:
+    /// it reaches a hub as live events, or from the event log a follower
+    /// replays.
     ///
-    /// Higher layers own the unified Runner-v2 snapshot format and checksum.
-    /// Supplying its parsed executor and gate-threshold payloads here keeps the
-    /// domain projection in `roko-core` without introducing an upward crate
-    /// dependency. Other durable dashboard inputs retain their normal paths.
-    pub fn load_from_workdir_with_runner_projection(
-        workdir: &Path,
-        executor_state: &serde_json::Value,
-        gate_thresholds_json: Option<&str>,
-    ) -> Result<Self, io::Error> {
+    /// A store that is missing or unreadable is left out with a warning, so
+    /// the load never fails.
+    pub fn load_from_workdir(workdir: &Path) -> Self {
         let root = resolve_snapshot_root(workdir);
 
         let layout = crate::layout::RokoLayout::for_project(&root);
-        let (roko_dir, state_dir, learn_dir, engrams_path) = (
+        let (roko_dir, state_dir, learn_dir, signals_path) = (
             layout.root().to_path_buf(),
             layout.state_dir(),
             layout.learn_dir(),
             layout.signals_path(),
         );
 
-        let task_trackers = if executor_state.get("_runner_projection").is_some() {
-            HashMap::new()
-        } else {
-            read_task_trackers(&state_dir.join("task-trackers.json")).unwrap_or_else(|error| {
-                tracing::warn!(%error, "dashboard auxiliary task tracker unavailable");
-                HashMap::new()
-            })
-        };
-        let signal_gates = read_signal_gates(&engrams_path).unwrap_or_else(|error| {
+        let signal_gates = read_signal_gates(&signals_path).unwrap_or_else(|error| {
             tracing::warn!(%error, "dashboard auxiliary signal gates unavailable");
             Vec::new()
         });
@@ -4281,33 +4273,26 @@ impl DashboardSnapshot {
                 Vec::new()
             });
 
-        let mut snapshot = snapshot_from_workdir_parts(
-            executor_state,
-            &task_trackers,
-            &signal_gates,
-            &event_entries,
-            &experiment_winners,
-            &cfactor_trend,
-        );
+        let mut snapshot = DashboardSnapshot {
+            experiment_winners,
+            cfactor_trend,
+            ..DashboardSnapshot::default()
+        };
+        for gate in signal_gates {
+            push_gate(&mut snapshot, gate);
+        }
+        append_event_diagnoses(&mut snapshot, &event_entries);
+        append_event_errors(&mut snapshot, &event_entries);
 
-        // Bootstrap new fields from persisted files.
         snapshot.cascade_router_json =
             read_bounded_dashboard_text(&learn_dir.join("cascade-router.json")).unwrap_or_default();
-        snapshot.gate_thresholds_json = gate_thresholds_json.map_or_else(
-            || {
-                read_bounded_dashboard_text(&learn_dir.join("gate-thresholds.json"))
-                    .unwrap_or_default()
-            },
-            ToOwned::to_owned,
-        );
-
-        // Bootstrap episodes from JSONL.
+        snapshot.gate_thresholds_json =
+            read_bounded_dashboard_text(&learn_dir.join("gate-thresholds.json"))
+                .unwrap_or_default();
         bootstrap_episodes(&mut snapshot, &roko_dir);
-
-        // Bootstrap efficiency stats (aggregate token/cost) from JSONL.
         bootstrap_efficiency_stats(&mut snapshot, &learn_dir);
 
-        Ok(snapshot)
+        snapshot
     }
 }
 
@@ -4368,77 +4353,6 @@ fn read_bounded_dashboard_text(path: &Path) -> Result<String, io::Error> {
             format!("{} is not UTF-8: {error}", path.display()),
         )
     })
-}
-
-#[derive(Debug, Default)]
-struct TaskTrackerSnapshot {
-    completed: Vec<String>,
-    failed: Vec<String>,
-}
-
-fn snapshot_from_workdir_parts(
-    state: &serde_json::Value,
-    task_trackers: &HashMap<String, TaskTrackerSnapshot>,
-    signal_gates: &[GateVerdictView],
-    event_entries: &[serde_json::Value],
-    experiment_winners: &[ExperimentWinnerSummary],
-    cfactor_trend: &[CFactorBucket],
-) -> DashboardSnapshot {
-    let mut snapshot = DashboardSnapshot {
-        experiment_winners: experiment_winners.to_vec(),
-        cfactor_trend: cfactor_trend.to_vec(),
-        ..DashboardSnapshot::default()
-    };
-    let Some(plan_states) = state
-        .get("plan_states")
-        .and_then(serde_json::Value::as_object)
-    else {
-        for gate in signal_gates {
-            push_gate(&mut snapshot, gate.clone());
-        }
-        append_event_diagnoses(&mut snapshot, event_entries);
-        append_event_errors(&mut snapshot, event_entries);
-        return snapshot;
-    };
-
-    let agent_roles = collect_agent_roles(event_entries);
-    let mut plan_ids = plan_states.keys().cloned().collect::<Vec<_>>();
-    plan_ids.sort();
-    let mut plan_gate_results = 0usize;
-
-    for plan_id in plan_ids {
-        if let Some(plan_state) = plan_states.get(&plan_id) {
-            bootstrap_plan_state(
-                &mut snapshot,
-                &plan_id,
-                plan_state,
-                state
-                    .get("_runner_projection")
-                    .is_none()
-                    .then(|| task_trackers.get(&plan_id))
-                    .flatten(),
-                &agent_roles,
-                &mut plan_gate_results,
-            );
-        }
-    }
-
-    apply_runner_lifecycle_projection(&mut snapshot, state, &agent_roles);
-
-    if plan_gate_results == 0 {
-        for gate in signal_gates {
-            push_gate(&mut snapshot, gate.clone());
-        }
-    }
-    append_event_diagnoses(&mut snapshot, event_entries);
-    append_event_errors(&mut snapshot, event_entries);
-    let fallback_gates = if signal_gates.is_empty() {
-        snapshot.gates.clone()
-    } else {
-        signal_gates.to_vec()
-    };
-    rebuild_gate_observability(&mut snapshot, &fallback_gates);
-    snapshot
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -4742,676 +4656,6 @@ fn wilson_confidence_interval(stats: &PersistedVariantStats) -> (f64, f64) {
     )
 }
 
-fn bootstrap_plan_state(
-    snapshot: &mut DashboardSnapshot,
-    plan_id: &str,
-    plan_state: &serde_json::Value,
-    task_tracker: Option<&TaskTrackerSnapshot>,
-    agent_roles: &HashMap<String, String>,
-    plan_gate_results: &mut usize,
-) {
-    let phase = current_phase_label(plan_state).unwrap_or_else(|| String::from("pending"));
-    let terminal = is_terminal_phase(&phase);
-    let paused = plan_state
-        .get("paused")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let active = !terminal && !paused && !phase.eq_ignore_ascii_case("queued");
-    let active_task_id = plan_state
-        .get("task_id")
-        .and_then(serde_json::Value::as_str)
-        .or_else(|| plan_state.get("id").and_then(serde_json::Value::as_str))
-        .filter(|task_id| !task_id.trim().is_empty());
-    let completed_tasks = task_tracker
-        .map(|tracker| tracker.completed.clone())
-        .unwrap_or_default();
-    let failed_tasks = task_tracker
-        .map(|tracker| tracker.failed.clone())
-        .unwrap_or_default();
-    let mut seen_task_ids = HashSet::new();
-    let mut tasks_done = 0usize;
-    let mut tasks_failed = 0usize;
-
-    for task_id in completed_tasks {
-        if !seen_task_ids.insert(task_id.clone()) {
-            continue;
-        }
-        tasks_done += 1;
-        snapshot.stats.tasks_completed += 1;
-        snapshot.tasks.insert(
-            format!("{plan_id}/{task_id}"),
-            TaskState {
-                task_id,
-                title: String::new(),
-                plan_id: plan_id.to_string(),
-                phase: String::from("completed"),
-                outcome: Some(String::from("success")),
-                blocked_by: None,
-                blocked_reason: None,
-                started_at_ms: None,
-                finished_at_ms: None,
-            },
-        );
-    }
-
-    for task_id in failed_tasks {
-        if !seen_task_ids.insert(task_id.clone()) {
-            continue;
-        }
-        tasks_failed += 1;
-        snapshot.stats.tasks_failed += 1;
-        snapshot.tasks.insert(
-            format!("{plan_id}/{task_id}"),
-            TaskState {
-                task_id,
-                title: String::new(),
-                plan_id: plan_id.to_string(),
-                phase: String::from("completed"),
-                outcome: Some(String::from("failed")),
-                blocked_by: None,
-                blocked_reason: None,
-                started_at_ms: None,
-                finished_at_ms: None,
-            },
-        );
-    }
-
-    if active {
-        if let Some(task_id) = active_task_id
-            && seen_task_ids.insert(task_id.to_string())
-        {
-            snapshot.stats.tasks_active += 1;
-            snapshot.tasks.insert(
-                format!("{plan_id}/{task_id}"),
-                TaskState {
-                    task_id: task_id.to_string(),
-                    title: String::new(),
-                    plan_id: plan_id.to_string(),
-                    phase: phase.clone(),
-                    outcome: None,
-                    blocked_by: None,
-                    blocked_reason: None,
-                    started_at_ms: None,
-                    finished_at_ms: None,
-                },
-            );
-        }
-    } else if terminal
-        && let Some(task_id) = active_task_id
-        && seen_task_ids.insert(task_id.to_string())
-    {
-        let failed = phase.eq_ignore_ascii_case("failed") || phase.eq_ignore_ascii_case("error");
-        if failed {
-            tasks_failed += 1;
-            snapshot.stats.tasks_failed += 1;
-        } else {
-            tasks_done += 1;
-            snapshot.stats.tasks_completed += 1;
-        }
-        snapshot.tasks.insert(
-            format!("{plan_id}/{task_id}"),
-            TaskState {
-                task_id: task_id.to_string(),
-                title: String::new(),
-                plan_id: plan_id.to_string(),
-                phase: String::from("completed"),
-                outcome: Some(if failed {
-                    String::from("failed")
-                } else {
-                    String::from("success")
-                }),
-                blocked_by: None,
-                blocked_reason: None,
-                started_at_ms: None,
-                finished_at_ms: None,
-            },
-        );
-    }
-
-    snapshot.plans.insert(
-        plan_id.to_string(),
-        PlanState {
-            plan_id: plan_id.to_string(),
-            phase: phase.clone(),
-            tasks_total: seen_task_ids.len(),
-            tasks_done,
-            tasks_failed,
-            // Every done task of a legacy state file is a success.
-            tasks_passed: tasks_done,
-            active,
-            ..PlanState::default()
-        },
-    );
-
-    if active {
-        snapshot.stats.plans_active += 1;
-    } else if phase.eq_ignore_ascii_case("failed") || phase.eq_ignore_ascii_case("error") {
-        snapshot.stats.plans_failed += 1;
-    } else if terminal {
-        snapshot.stats.plans_completed += 1;
-    }
-
-    if let Some(agents) = plan_state
-        .get("assigned_agents")
-        .and_then(serde_json::Value::as_array)
-    {
-        for agent in agents {
-            let Some(agent_id) = agent.as_str() else {
-                continue;
-            };
-            let role = agent_roles
-                .get(agent_id)
-                .cloned()
-                .unwrap_or_else(|| String::from("unknown"));
-            let entry = snapshot
-                .agents
-                .entry(agent_id.to_string())
-                .or_insert_with(|| AgentState {
-                    agent_id: agent_id.to_string(),
-                    role: role.clone(),
-                    active: false,
-                    output_bytes: 0,
-                    model: String::new(),
-                    provider: String::new(),
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    cache_read_tokens: 0,
-                    cache_write_tokens: 0,
-                    cost_usd: 0.0,
-                    current_task: String::new(),
-                    current_plan: String::new(),
-                    attempt: 0,
-                    spawned_at_ms: 0,
-                    last_event_at_ms: 0,
-                    elapsed_ms: 0,
-                });
-            if entry.role == "unknown" && role != "unknown" {
-                entry.role = role;
-            }
-            if active && !entry.active {
-                entry.active = true;
-                entry.current_plan = plan_id.to_string();
-                entry.current_task = active_task_id.unwrap_or_default().to_string();
-                snapshot.stats.agents_active += 1;
-            }
-        }
-    }
-
-    if let Some(results) = plan_state
-        .get("gate_results")
-        .and_then(serde_json::Value::as_array)
-    {
-        for result in results {
-            *plan_gate_results += 1;
-            push_gate(
-                snapshot,
-                GateVerdictView {
-                    plan_id: plan_id.to_string(),
-                    task_id: result
-                        .get("task_id")
-                        .and_then(serde_json::Value::as_str)
-                        .or(active_task_id)
-                        .unwrap_or(plan_id)
-                        .to_string(),
-                    gate: result
-                        .get("gate_name")
-                        .and_then(serde_json::Value::as_str)
-                        .or_else(|| result.get("gate").and_then(serde_json::Value::as_str))
-                        .unwrap_or("unknown")
-                        .to_string(),
-                    passed: result
-                        .get("passed")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false),
-                    ts_millis: result
-                        .get("timestamp_ms")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or_default(),
-                },
-            );
-        }
-    }
-
-    if let Some(message) = plan_state
-        .get("last_error")
-        .and_then(serde_json::Value::as_str)
-        .or_else(|| {
-            plan_state
-                .pointer("/error/message")
-                .and_then(serde_json::Value::as_str)
-        })
-        .or_else(|| plan_state.get("error").and_then(serde_json::Value::as_str))
-        .filter(|message| !message.trim().is_empty())
-    {
-        push_error(
-            snapshot,
-            ErrorEntry {
-                message: message.to_string(),
-                ts_millis: plan_state
-                    .get("timestamp_ms")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or_default(),
-            },
-        );
-    }
-}
-
-fn current_phase_label(plan_state: &serde_json::Value) -> Option<String> {
-    plan_state
-        .pointer("/current_phase/kind")
-        .and_then(serde_json::Value::as_str)
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            plan_state
-                .get("current_phase")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned)
-        })
-        .or_else(|| {
-            plan_state
-                .pointer("/phase/kind")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned)
-        })
-        .or_else(|| {
-            plan_state
-                .get("phase")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned)
-        })
-}
-
-fn is_terminal_phase(phase: &str) -> bool {
-    matches!(
-        phase.trim().to_ascii_lowercase().as_str(),
-        "completed" | "complete" | "failed" | "skipped"
-    )
-}
-
-fn apply_runner_lifecycle_projection(
-    snapshot: &mut DashboardSnapshot,
-    state: &serde_json::Value,
-    agent_roles: &HashMap<String, String>,
-) {
-    let Some(runner) = state
-        .get("_runner_projection")
-        .and_then(serde_json::Value::as_object)
-    else {
-        return;
-    };
-
-    snapshot.tasks.clear();
-    snapshot.agents.clear();
-    snapshot.stats.tasks_active = 0;
-    snapshot.stats.tasks_completed = 0;
-    snapshot.stats.tasks_failed = 0;
-    snapshot.stats.tasks_already_satisfied = 0;
-    snapshot.stats.tasks_unverified = 0;
-    snapshot.stats.tasks_skipped = 0;
-    snapshot.stats.agents_active = 0;
-    for plan in snapshot.plans.values_mut() {
-        plan.tasks_total = 0;
-        plan.tasks_done = 0;
-        plan.tasks_failed = 0;
-        plan.tasks_accepted_with_failures = 0;
-        plan.tasks_passed = 0;
-        plan.tasks_already_satisfied = 0;
-        plan.tasks_unverified = 0;
-        plan.tasks_skipped = 0;
-    }
-
-    let lifecycle = runner
-        .get("lifecycle")
-        .and_then(serde_json::Value::as_object);
-    if let Some(plan_lifecycle) = lifecycle
-        .and_then(|lifecycle| lifecycle.get("plans"))
-        .and_then(serde_json::Value::as_object)
-    {
-        snapshot.stats.plans_active = 0;
-        snapshot.stats.plans_completed = 0;
-        snapshot.stats.plans_failed = 0;
-        for (plan_id, plan) in &mut snapshot.plans {
-            let paused = !plan.active
-                && !is_terminal_phase(&plan.phase)
-                && !plan.phase.eq_ignore_ascii_case("queued");
-            match plan_lifecycle
-                .get(plan_id)
-                .and_then(serde_json::Value::as_str)
-            {
-                Some("started") => {
-                    plan.active = !paused;
-                    if plan.active {
-                        snapshot.stats.plans_active += 1;
-                    }
-                }
-                Some("succeeded") => {
-                    plan.active = false;
-                    plan.phase = "complete".to_string();
-                    snapshot.stats.plans_completed += 1;
-                }
-                Some("failed") => {
-                    plan.active = false;
-                    plan.phase = "failed".to_string();
-                    snapshot.stats.plans_failed += 1;
-                }
-                Some("skipped") => {
-                    plan.active = false;
-                    plan.phase = "skipped".to_string();
-                    snapshot.stats.plans_completed += 1;
-                }
-                _ if plan.active => snapshot.stats.plans_active += 1,
-                _ if plan.phase.eq_ignore_ascii_case("failed") => {
-                    snapshot.stats.plans_failed += 1;
-                }
-                _ if is_terminal_phase(&plan.phase) => snapshot.stats.plans_completed += 1,
-                _ => {}
-            }
-        }
-    }
-    let tasks = lifecycle
-        .and_then(|lifecycle| lifecycle.get("tasks"))
-        .and_then(serde_json::Value::as_object);
-    if let Some(tasks) = tasks {
-        let mut task_keys = tasks.keys().collect::<Vec<_>>();
-        task_keys.sort();
-        for key in task_keys {
-            let task = &tasks[key];
-            let Some(plan_id) = task.get("plan_id").and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            let Some(task_id) = task.get("task_id").and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            let status = task
-                .get("status")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("started");
-            let paused = snapshot
-                .plans
-                .get(plan_id)
-                .is_some_and(|plan| !plan.active && !is_terminal_phase(&plan.phase));
-            let active = matches!(status, "started" | "running" | "retrying") && !paused;
-            let outcome = runner_terminal_task_outcome(runner, plan_id, task_id).or(match status {
-                "passed" => Some("success"),
-                "failed" | "exhausted" | "timed_out" => Some("failed"),
-                "cancelled" => Some("cancelled"),
-                _ => None,
-            });
-            snapshot.tasks.insert(
-                format!("{plan_id}/{task_id}"),
-                TaskState {
-                    task_id: task_id.to_string(),
-                    title: String::new(),
-                    plan_id: plan_id.to_string(),
-                    phase: if paused { "paused" } else { status }.to_string(),
-                    outcome: outcome.map(str::to_string),
-                    blocked_by: None,
-                    blocked_reason: None,
-                    started_at_ms: None,
-                    finished_at_ms: None,
-                },
-            );
-            if let Some(plan) = snapshot.plans.get_mut(plan_id) {
-                plan.tasks_total += 1;
-                match outcome {
-                    Some("success") => {
-                        plan.tasks_done += 1;
-                        plan.tasks_passed += 1;
-                    }
-                    Some("failed" | "cancelled") => plan.tasks_failed += 1,
-                    _ => {}
-                }
-            }
-            if active {
-                snapshot.stats.tasks_active += 1;
-            } else {
-                match outcome {
-                    Some("success") => snapshot.stats.tasks_completed += 1,
-                    Some("failed" | "cancelled") => snapshot.stats.tasks_failed += 1,
-                    _ => {}
-                }
-            }
-        }
-    } else {
-        apply_runner_terminal_task_maps(snapshot, runner);
-    }
-
-    let attempts = lifecycle
-        .and_then(|lifecycle| lifecycle.get("task_attempts"))
-        .and_then(serde_json::Value::as_object);
-    let Some(attempts) = attempts else {
-        return;
-    };
-    let mut latest = HashMap::<String, &serde_json::Value>::new();
-    for attempt in attempts.values() {
-        let Some(plan_id) = attempt.get("plan_id").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let Some(task_id) = attempt.get("task_id").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let attempt_number = attempt
-            .get("attempt")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or_default();
-        if tasks
-            .and_then(|tasks| tasks.get(&format!("{plan_id}:{task_id}")))
-            .and_then(|task| task.get("current_attempt"))
-            .and_then(serde_json::Value::as_u64)
-            != Some(attempt_number)
-        {
-            continue;
-        }
-        let Some(agent_id) = attempt.get("agent_id").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let replace = latest.get(agent_id).is_none_or(|current| {
-            let current_rank = (
-                current
-                    .get("started_at_ms")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or_default(),
-                current
-                    .get("attempt")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or_default(),
-                current
-                    .get("plan_id")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default(),
-                current
-                    .get("task_id")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default(),
-            );
-            let next_rank = (
-                attempt
-                    .get("started_at_ms")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or_default(),
-                attempt_number,
-                attempt
-                    .get("plan_id")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default(),
-                attempt
-                    .get("task_id")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default(),
-            );
-            current_rank <= next_rank
-        });
-        if replace {
-            latest.insert(agent_id.to_string(), attempt);
-        }
-    }
-    let mut agent_ids = latest.keys().cloned().collect::<Vec<_>>();
-    agent_ids.sort();
-    for agent_id in agent_ids {
-        let attempt = latest[&agent_id];
-        let plan_id = attempt
-            .get("plan_id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        let task_id = attempt
-            .get("task_id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        let status = attempt
-            .get("status")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("started");
-        let task_active = snapshot
-            .tasks
-            .get(&format!("{plan_id}/{task_id}"))
-            .is_some_and(|task| task.outcome.is_none() && task.phase != "paused");
-        let active = matches!(
-            status,
-            "agent_running" | "cancelling" | "cancellation_failed"
-        ) && task_active;
-        snapshot.agents.insert(
-            agent_id.clone(),
-            AgentState {
-                agent_id: agent_id.clone(),
-                role: agent_roles
-                    .get(&agent_id)
-                    .cloned()
-                    .unwrap_or_else(|| "unknown".to_string()),
-                active,
-                output_bytes: 0,
-                model: String::new(),
-                provider: String::new(),
-                input_tokens: 0,
-                output_tokens: 0,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-                cost_usd: 0.0,
-                current_task: task_id.to_string(),
-                current_plan: plan_id.to_string(),
-                attempt: attempt
-                    .get("attempt")
-                    .and_then(serde_json::Value::as_u64)
-                    .and_then(|attempt| u32::try_from(attempt).ok())
-                    .unwrap_or_default(),
-                spawned_at_ms: attempt
-                    .get("started_at_ms")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or_default(),
-                last_event_at_ms: attempt
-                    .get("completed_at_ms")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or_default(),
-                elapsed_ms: 0,
-            },
-        );
-        if active {
-            snapshot.stats.agents_active += 1;
-        }
-    }
-}
-
-fn runner_terminal_task_outcome<'a>(
-    runner: &'a serde_json::Map<String, serde_json::Value>,
-    plan_id: &str,
-    task_id: &str,
-) -> Option<&'a str> {
-    if runner
-        .get("completed_tasks")
-        .and_then(|plans| plans.get(plan_id))
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|tasks| tasks.iter().any(|task| task.as_str() == Some(task_id)))
-    {
-        return Some("success");
-    }
-    if runner
-        .get("failed_tasks")
-        .and_then(|plans| plans.get(plan_id))
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|tasks| tasks.iter().any(|task| task.as_str() == Some(task_id)))
-    {
-        return Some("failed");
-    }
-    runner
-        .get("skipped_tasks")
-        .and_then(|plans| plans.get(plan_id))
-        .and_then(serde_json::Value::as_object)
-        .filter(|tasks| tasks.contains_key(task_id))
-        .map(|_| "skipped")
-}
-
-fn apply_runner_terminal_task_maps(
-    snapshot: &mut DashboardSnapshot,
-    runner: &serde_json::Map<String, serde_json::Value>,
-) {
-    for (field, outcome) in [("completed_tasks", "success"), ("failed_tasks", "failed")] {
-        let Some(plans) = runner.get(field).and_then(serde_json::Value::as_object) else {
-            continue;
-        };
-        for (plan_id, tasks) in plans {
-            let Some(tasks) = tasks.as_array() else {
-                continue;
-            };
-            for task_id in tasks.iter().filter_map(serde_json::Value::as_str) {
-                snapshot.tasks.insert(
-                    format!("{plan_id}/{task_id}"),
-                    TaskState {
-                        task_id: task_id.to_string(),
-                        title: String::new(),
-                        plan_id: plan_id.clone(),
-                        phase: "completed".to_string(),
-                        outcome: Some(outcome.to_string()),
-                        blocked_by: None,
-                        blocked_reason: None,
-                        started_at_ms: None,
-                        finished_at_ms: None,
-                    },
-                );
-                if let Some(plan) = snapshot.plans.get_mut(plan_id) {
-                    plan.tasks_total += 1;
-                    if outcome == "success" {
-                        plan.tasks_done += 1;
-                        plan.tasks_passed += 1;
-                        snapshot.stats.tasks_completed += 1;
-                    } else {
-                        plan.tasks_failed += 1;
-                        snapshot.stats.tasks_failed += 1;
-                    }
-                }
-            }
-        }
-    }
-    let Some(plans) = runner
-        .get("skipped_tasks")
-        .and_then(serde_json::Value::as_object)
-    else {
-        return;
-    };
-    for (plan_id, tasks) in plans {
-        let Some(tasks) = tasks.as_object() else {
-            continue;
-        };
-        for task_id in tasks.keys() {
-            snapshot.tasks.insert(
-                format!("{plan_id}/{task_id}"),
-                TaskState {
-                    task_id: task_id.clone(),
-                    title: String::new(),
-                    plan_id: plan_id.clone(),
-                    phase: "completed".to_string(),
-                    outcome: Some("skipped".to_string()),
-                    blocked_by: None,
-                    blocked_reason: None,
-                    started_at_ms: None,
-                    finished_at_ms: None,
-                },
-            );
-            if let Some(plan) = snapshot.plans.get_mut(plan_id) {
-                plan.tasks_total += 1;
-            }
-        }
-    }
-}
-
 fn resolve_snapshot_root(start: &Path) -> PathBuf {
     let mut cursor = Some(start);
     while let Some(dir) = cursor {
@@ -5421,41 +4665,6 @@ fn resolve_snapshot_root(start: &Path) -> PathBuf {
         cursor = dir.parent();
     }
     start.to_path_buf()
-}
-
-fn read_task_trackers(path: &Path) -> Result<HashMap<String, TaskTrackerSnapshot>, io::Error> {
-    let mut trackers = HashMap::new();
-    let Some(value) = read_json_value(path)? else {
-        return Ok(trackers);
-    };
-    let Some(entries) = value.as_array() else {
-        return Ok(trackers);
-    };
-
-    for entry in entries {
-        let Some(plan_id) = entry.get("plan_id").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        if plan_id.trim().is_empty() {
-            continue;
-        }
-        let completed = entry
-            .get("completed")
-            .and_then(serde_json::Value::as_array)
-            .map(|values| string_array(values))
-            .unwrap_or_default();
-        let failed = entry
-            .get("failed")
-            .and_then(serde_json::Value::as_array)
-            .map(|values| string_array(values))
-            .unwrap_or_default();
-        trackers.insert(
-            plan_id.to_string(),
-            TaskTrackerSnapshot { completed, failed },
-        );
-    }
-
-    Ok(trackers)
 }
 
 fn read_signal_gates(path: &Path) -> Result<Vec<GateVerdictView>, io::Error> {
@@ -5552,53 +4761,6 @@ fn extract_event_entries(value: &serde_json::Value) -> Vec<serde_json::Value> {
         return entries.clone();
     }
     vec![value.clone()]
-}
-
-fn collect_agent_roles(event_entries: &[serde_json::Value]) -> HashMap<String, String> {
-    let mut roles = HashMap::new();
-
-    for entry in event_entries {
-        let event_kind = event_kind_label(entry);
-        if !matches!(
-            event_kind.as_deref(),
-            Some("AgentSpawned" | "agent.spawned" | "agent_spawned")
-        ) {
-            continue;
-        }
-
-        let payload = entry.get("payload").unwrap_or(entry);
-        let plan_id = payload
-            .get("plan_id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        let task = payload
-            .get("task")
-            .or_else(|| payload.get("task_id"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        let agent_id = payload
-            .get("agent_id")
-            .and_then(serde_json::Value::as_str)
-            .filter(|agent_id| !agent_id.trim().is_empty())
-            .map(ToOwned::to_owned)
-            .or_else(|| {
-                if plan_id.is_empty() || task.is_empty() {
-                    None
-                } else {
-                    Some(format!("{plan_id}:{task}"))
-                }
-            });
-        let role = payload
-            .get("role")
-            .and_then(serde_json::Value::as_str)
-            .filter(|role| !role.trim().is_empty());
-
-        if let (Some(agent_id), Some(role)) = (agent_id, role) {
-            roles.insert(agent_id, role.to_string());
-        }
-    }
-
-    roles
 }
 
 fn append_event_errors(snapshot: &mut DashboardSnapshot, event_entries: &[serde_json::Value]) {
@@ -5809,39 +4971,6 @@ fn push_gate_failure(snapshot: &mut DashboardSnapshot, failure: FailureEntry) {
     snapshot.gate_recent_failures.push(failure);
 }
 
-fn rebuild_gate_observability(snapshot: &mut DashboardSnapshot, gates: &[GateVerdictView]) {
-    snapshot.gate_trends.clear();
-    snapshot.gate_recent_failures.clear();
-
-    let reference = Utc::now();
-    for gate in gates {
-        let ts = timestamp_from_millis(i64::try_from(gate.ts_millis).unwrap_or_default());
-        record_gate_trend(snapshot, &gate.gate, ts, gate.passed);
-        if !gate.passed {
-            let summary = snapshot
-                .task_gate_step_output(&gate.plan_id, &gate.task_id, &gate.gate)
-                .filter(|output| !output.passed)
-                .map(|output| summarize_gate_lines(output.lines.iter().map(String::as_str)))
-                .unwrap_or_default();
-            push_gate_failure(
-                snapshot,
-                FailureEntry {
-                    ts,
-                    plan_id: gate.plan_id.clone(),
-                    task_id: gate.task_id.clone(),
-                    gate: gate.gate.clone(),
-                    summary,
-                    artifacts: None,
-                },
-            );
-        }
-    }
-
-    for trend in snapshot.gate_trends.values_mut() {
-        trend.align_to(reference);
-    }
-}
-
 fn push_error(snapshot: &mut DashboardSnapshot, error: ErrorEntry) {
     snapshot.stats.errors_total += 1;
     if snapshot.errors.len() >= MAX_ERRORS {
@@ -6009,14 +5138,6 @@ fn titleize_token(value: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn string_array(values: &[serde_json::Value]) -> Vec<String> {
-    values
-        .iter()
-        .filter_map(serde_json::Value::as_str)
-        .map(ToOwned::to_owned)
-        .collect()
 }
 
 fn is_gate_result_kind(kind: &str) -> bool {
@@ -7774,38 +6895,22 @@ mod tests {
     }
 
     #[test]
-    fn load_from_workdir_bootstraps_executor_trackers_and_events() {
+    fn load_from_workdir_reads_events_and_thresholds_and_no_run_state() {
         let dir = tempdir().unwrap();
         let roko_dir = dir.path().join(".roko");
         let state_dir = roko_dir.join("state");
+        let learn_dir = roko_dir.join("learn");
         std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(&learn_dir).unwrap();
 
+        // An executor snapshot an older roko left: nothing reads it.
         std::fs::write(
             state_dir.join("executor.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
                 "plan_states": {
-                    "plan-1": {
-                        "current_phase": { "kind": "implementing" },
-                        "task_id": "task-2",
-                        "assigned_agents": ["plan-1:task-2"],
-                        "gate_results": [
-                            { "gate_name": "compile", "passed": true, "timestamp_ms": 42 }
-                        ]
-                    }
+                    "plan-1": { "current_phase": { "kind": "implementing" }, "task_id": "task-2" }
                 }
             }))
-            .unwrap(),
-        )
-        .unwrap();
-        std::fs::write(
-            state_dir.join("task-trackers.json"),
-            serde_json::to_vec_pretty(&serde_json::json!([
-                {
-                    "plan_id": "plan-1",
-                    "completed": ["task-0"],
-                    "failed": ["task-1"]
-                }
-            ]))
             .unwrap(),
         )
         .unwrap();
@@ -7813,11 +6918,6 @@ mod tests {
             state_dir.join("events.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
                 "entries": [
-                    {
-                        "timestamp_ms": 99,
-                        "event_kind": "AgentSpawned",
-                        "payload": { "plan_id": "plan-1", "task": "task-2", "role": "Implementer" }
-                    },
                     {
                         "timestamp_ms": 100,
                         "event_kind": "ErrorOccurred",
@@ -7843,122 +6943,26 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        let gate_thresholds = serde_json::json!({"rungs": {"compile": 0.9}}).to_string();
+        std::fs::write(learn_dir.join("gate-thresholds.json"), &gate_thresholds).unwrap();
 
-        let snapshot = DashboardSnapshot::load_from_workdir(dir.path()).unwrap();
-        assert_eq!(snapshot.stats.plans_active, 1);
-        assert_eq!(snapshot.stats.tasks_active, 1);
-        assert_eq!(snapshot.stats.tasks_completed, 1);
-        assert_eq!(snapshot.stats.tasks_failed, 1);
-        assert_eq!(snapshot.stats.agents_active, 1);
-        assert_eq!(snapshot.stats.gates_passed, 1);
+        let snapshot = DashboardSnapshot::load_from_workdir(dir.path());
+        assert!(snapshot.plans.is_empty());
+        assert!(snapshot.tasks.is_empty());
+        assert!(snapshot.agents.is_empty());
         assert_eq!(snapshot.stats.errors_total, 1);
-        assert_eq!(snapshot.plans["plan-1"].tasks_total, 3);
-        assert_eq!(snapshot.agents["plan-1:task-2"].role, "Implementer");
-        assert_eq!(snapshot.tasks["plan-1/task-2"].phase, "implementing");
         assert_eq!(snapshot.errors[0].message, "boom");
         assert_eq!(snapshot.diagnoses.len(), 1);
         assert_eq!(snapshot.diagnoses[0].severity, DiagnosisSeverity::Alert);
         assert!(snapshot.diagnoses[0].subject.contains("Circuit Breaker"));
-    }
-
-    #[test]
-    fn supplied_runner_projection_bypasses_conflicting_legacy_executor() {
-        let dir = tempdir().unwrap();
-        let state_dir = dir.path().join(".roko/state");
-        std::fs::create_dir_all(&state_dir).unwrap();
-        std::fs::write(
-            state_dir.join("executor.json"),
-            serde_json::json!({
-                "plan_states": {"legacy": {"current_phase": {"kind": "implementing"}}}
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let canonical = serde_json::json!({
-            "plan_states": {
-                "canonical": {
-                    "current_phase": {"kind": "implementing"},
-                    "task_id": "task-1",
-                    "assigned_agents": ["agent-1"]
-                }
-            }
-        });
-        let gate_thresholds = serde_json::json!({"rungs": {"compile": 0.9}}).to_string();
-
-        let snapshot = DashboardSnapshot::load_from_workdir_with_runner_projection(
-            dir.path(),
-            &canonical,
-            Some(&gate_thresholds),
-        )
-        .unwrap();
-        assert!(snapshot.plans.contains_key("canonical"));
-        assert!(!snapshot.plans.contains_key("legacy"));
         assert_eq!(snapshot.gate_thresholds_json, gate_thresholds);
     }
 
     #[test]
-    fn runner_projection_aligns_queued_started_terminal_and_skipped_semantics() {
-        let dir = tempdir().unwrap();
-        let runner = serde_json::json!({
-            "plan_states": {
-                "queued": {"plan_id": "queued", "current_phase": {"kind": "queued"}},
-                "started": {"plan_id": "started", "current_phase": {"kind": "implementing"}},
-                "terminal": {"plan_id": "terminal", "current_phase": {"kind": "done"}}
-            },
-            "_runner_projection": {
-                "completed_tasks": {"terminal": ["passed"]},
-                "failed_tasks": {"terminal": ["failed"]},
-                "skipped_tasks": {"terminal": {"skipped": {"PrerequisiteFailed": {"prerequisite": "failed"}}}},
-                "lifecycle": {
-                    "plans": {"started": "started", "terminal": "succeeded"},
-                    "tasks": {
-                        "terminal:passed": {"plan_id": "terminal", "task_id": "passed", "status": "passed"},
-                        "terminal:failed": {"plan_id": "terminal", "task_id": "failed", "status": "failed"},
-                        "terminal:skipped": {"plan_id": "terminal", "task_id": "skipped", "status": "cancelled"}
-                    },
-                    "task_attempts": {}
-                }
-            }
-        });
-        let snapshot =
-            DashboardSnapshot::load_from_workdir_with_runner_projection(dir.path(), &runner, None)
-                .unwrap();
-
-        assert!(!snapshot.plans["queued"].active);
-        assert!(snapshot.plans["started"].active);
-        assert!(!snapshot.plans["terminal"].active);
-        assert_eq!(snapshot.stats.plans_active, 1);
-        assert_eq!(snapshot.plans["terminal"].tasks_total, 3);
-        assert_eq!(snapshot.plans["terminal"].tasks_done, 1);
-        assert_eq!(snapshot.plans["terminal"].tasks_failed, 1);
-        assert_eq!(snapshot.stats.tasks_completed, 1);
-        assert_eq!(snapshot.stats.tasks_failed, 1);
-        assert_eq!(
-            snapshot.tasks["terminal/skipped"].outcome.as_deref(),
-            Some("skipped")
-        );
-    }
-
-    #[test]
-    fn load_from_workdir_uses_signal_gates_when_executor_has_none() {
+    fn load_from_workdir_reads_gate_verdicts_from_the_signal_log() {
         let dir = tempdir().unwrap();
         let roko_dir = dir.path().join(".roko");
-        let state_dir = roko_dir.join("state");
-        std::fs::create_dir_all(&state_dir).unwrap();
-
-        std::fs::write(
-            state_dir.join("executor.json"),
-            serde_json::to_vec_pretty(&serde_json::json!({
-                "plan_states": {
-                    "plan-1": {
-                        "current_phase": { "kind": "failed" },
-                        "task_id": "task-1"
-                    }
-                }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+        std::fs::create_dir_all(&roko_dir).unwrap();
         // The canonical signal file is signals.jsonl (Workspace::signals_path).
         std::fs::write(
             roko_dir.join("signals.jsonl"),
@@ -7977,8 +6981,7 @@ mod tests {
         )
         .unwrap();
 
-        let snapshot = DashboardSnapshot::load_from_workdir(dir.path()).unwrap();
-        assert_eq!(snapshot.stats.plans_failed, 1);
+        let snapshot = DashboardSnapshot::load_from_workdir(dir.path());
         assert_eq!(snapshot.stats.gates_failed, 1);
         assert_eq!(snapshot.gates.len(), 1);
         assert_eq!(snapshot.gates[0].gate, "compile");
@@ -8025,7 +7028,7 @@ mod tests {
         )
         .unwrap();
 
-        let snapshot = DashboardSnapshot::load_from_workdir(dir.path()).unwrap();
+        let snapshot = DashboardSnapshot::load_from_workdir(dir.path());
         assert_eq!(snapshot.experiment_winners.len(), 1);
         assert_eq!(snapshot.experiment_winners[0].experiment_id, "exp-01");
         assert_eq!(snapshot.experiment_winners[0].winner, "claude-opus-4-6");

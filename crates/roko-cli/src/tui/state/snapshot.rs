@@ -37,42 +37,37 @@ impl TuiState {
     /// this: its run state comes from the hub alone, and it takes only
     /// [`Self::apply_learning_files`] from disk.
     pub fn update_from_snapshot(&mut self, data: &DashboardData) {
-        let executor_summary = data.executor_summary();
-        if executor_summary.orchestrator_state.is_empty() {
-            // Try to derive orchestrator state from status.json when the
-            // executor summary is empty (standalone TUI without a live hub).
-            if !self.workdir.as_os_str().is_empty() {
-                let state_dir = self.workdir.join(".roko").join("state");
-                let runner_read = crate::runner::status_file::read_runner_status(&state_dir);
-                match &runner_read {
-                    crate::runner::status_file::RunnerStatusRead::Live(s) => {
-                        self.orchestrator_state = if s.current_phase.is_empty() {
-                            s.phase.clone()
-                        } else {
-                            s.current_phase.clone()
-                        };
-                    }
-                    // A finished run shows how it ended (bug-f7f3bb).
-                    crate::runner::status_file::RunnerStatusRead::Finished(s) => {
-                        self.orchestrator_state = s.phase.clone();
-                    }
-                    crate::runner::status_file::RunnerStatusRead::Stale(_) => {
-                        self.orchestrator_state = String::from("stale/offline");
-                    }
-                    crate::runner::status_file::RunnerStatusRead::Missing => {
-                        if self.orchestrator_state.is_empty() {
-                            self.orchestrator_state = String::from("idle");
-                        }
+        // The orchestrator state of a state built without a hub comes from
+        // the runner status file.
+        if !self.workdir.as_os_str().is_empty() {
+            let state_dir = self.workdir.join(".roko").join("state");
+            let runner_read = crate::runner::status_file::read_runner_status(&state_dir);
+            match &runner_read {
+                crate::runner::status_file::RunnerStatusRead::Live(s) => {
+                    self.orchestrator_state = if s.current_phase.is_empty() {
+                        s.phase.clone()
+                    } else {
+                        s.current_phase.clone()
+                    };
+                }
+                // A finished run shows how it ended (bug-f7f3bb).
+                crate::runner::status_file::RunnerStatusRead::Finished(s) => {
+                    self.orchestrator_state = s.phase.clone();
+                }
+                crate::runner::status_file::RunnerStatusRead::Stale(_) => {
+                    self.orchestrator_state = String::from("stale/offline");
+                }
+                crate::runner::status_file::RunnerStatusRead::Missing => {
+                    if self.orchestrator_state.is_empty() {
+                        self.orchestrator_state = String::from("idle");
                     }
                 }
-            } else if self.orchestrator_state.is_empty() {
-                self.orchestrator_state = String::from("idle");
             }
-        } else {
-            self.orchestrator_state = executor_summary.orchestrator_state;
+        } else if self.orchestrator_state.is_empty() {
+            self.orchestrator_state = String::from("idle");
         }
-        self.current_iteration = executor_summary.current_iteration;
-        self.current_phase = executor_summary.current_phase;
+        self.current_iteration = 0;
+        self.current_phase.clear();
         let latest_events = latest_agent_events(&data.efficiency_events);
         let latest_route_metrics = latest_route_metrics(&data.efficiency_events, data);
         self.gate_trends.clear();

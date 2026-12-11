@@ -156,40 +156,46 @@ The `X-Auth-Method` response header is set for client introspection.
 
 ## Scope Enforcement
 
-The `require_scope` middleware maps each API path to a required scope:
+The `require_scope` middleware checks the scope of the request's row in
+`ROUTE_GUARDS` (`routes/route_guard.rs`), the one table both authorization layers
+read. A row names the methods and path pattern it covers, the scope a key or
+session needs and the RBAC permission the caller's role needs; the first row that
+matches the path the client sent wins (the guards read axum's `OriginalUri`,
+since the nested `/api` router's middleware sees the path with `/api` stripped).
 
 | Scope | Route Pattern |
 |---|---|
-| `read` | `GET /api/health`, `GET /api/status`, `GET /api/learning/*` |
+| `read` | Every GET/HEAD/OPTIONS except `GET /ws/terminal/*` |
 | `write` | Most mutation endpoints |
-| `admin` | `POST /api/config`, `DELETE /api/agents/*` |
-| `agent:write` | Agent observation and inference endpoints |
+| `admin` | Keys, tokens, secrets, `/api/config`, `/api/registries`, `/api/safety`, the loop audit's canary and fault routes, minting a share link |
+| `agent:write` | Agent registration and control, event ingest, the relay |
 | `plan:write` | Plan creation and execution |
 | `terminal:write` | PTY terminal sessions |
 
-Extension routes register their scope requirements at startup via
-`register_extension_route_scopes()`. Unrecognised routes fall through to a
-fail-closed `SCOPE_WRITE_UNCLASSIFIED` sentinel.
+Scopes plugins declare for their webhook routes are registered at startup via
+`register_extension_route_scopes()` and read only for a path no row matches. A
+mutating route with no row falls to `UNCLASSIFIED`: `write:unclassified` (acting as
+`write`) and `config:edit`, so it fails closed. The tests walk every route of
+`tools/http_route_inventory.snapshot.json`: none may fall to `UNCLASSIFIED`, and
+`route_guard.snapshot` lists what each one needs.
 
 ## RBAC Permission Enforcement
 
-The typed RBAC layer (`require_route_permission` in `rbac_middleware.rs`) maps
-routes to specific permissions. This runs after credential and scope checks:
+The typed RBAC layer (`require_route_permission` in `rbac_middleware.rs`) checks
+the permission of the same `ROUTE_GUARDS` row against the caller's role. This runs
+after credential and scope checks:
 
 ```rust
-const ROUTE_PERMISSION_MANIFEST: &[RoutePermission] = &[
-    RoutePermission { prefix: "/api/auth/audit",   permission: Permission::SecretsRead },
-    RoutePermission { prefix: "/api/api-keys",      permission: Permission::ApiKeyCreate },
-    RoutePermission { prefix: "/api/agent-tokens",  permission: Permission::TokenIssue },
-    RoutePermission { prefix: "/api/team",          permission: Permission::TeamManage },
-    RoutePermission { prefix: "/api/secrets",       permission: Permission::SecretsWrite },
-    RoutePermission { prefix: "/api/config",        permission: Permission::ConfigEdit },
-    RoutePermission { prefix: "/api/plans",         permission: Permission::PlanCreate },
-    RoutePermission { prefix: "/api/agents",        permission: Permission::AgentSpawn },
-    RoutePermission { prefix: "/api/arenas",        permission: Permission::PlanCreate },
-    RoutePermission { prefix: "/api/defi",          permission: Permission::PlanExecute },
-    RoutePermission { prefix: "/api/terminal",      permission: Permission::AgentSpawn },
-    // ... more entries
+pub(crate) const ROUTE_GUARDS: &[RouteGuard] = &[
+    reads("/api/auth/audit/**", Some(SecretsRead)),
+    // ... the other read exceptions, then every other read: `read`, no permission
+    reads("/**", None),
+    writes("/api/api-keys/**", "admin", ApiKeyCreate),
+    writes("/api/agents/*/stop", "agent:write", AgentStop),
+    writes("/api/agents/**", "agent:write", AgentSpawn),
+    writes("/api/plans/*/execute", "plan:write", PlanExecute),
+    writes("/api/plans/**", "plan:write", PlanCreate),
+    // ... more rows
 ];
 ```
 
@@ -244,7 +250,7 @@ The global 4 MiB cap applies to all routes. Webhook routes that accept opaque
 
 ## Source
 
-- `crates/roko-serve/src/routes/mod.rs` -- Layer stacking and rate limiter construction
+- `crates/roko-serve/src/routes/mod.rs` -- Layer stacking (`guarded`) and rate limiter construction
 - `crates/roko-serve/src/routes/middleware.rs` -- Auth, CORS, scope, scrubbing
 - `crates/roko-serve/src/routes/rbac_middleware.rs` -- Typed RBAC enforcement
-- `crates/roko-serve/src/routes/route_permissions.rs` -- Route-to-permission manifest
+- `crates/roko-serve/src/routes/route_guard.rs` -- The route guard table: each route's scope and permission

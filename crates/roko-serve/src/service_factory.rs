@@ -13,9 +13,8 @@ use async_trait::async_trait;
 use roko_agent::{GatewayEventWriter, InferenceObserver, ModelCallService, ProviderRateLimiter};
 use roko_core::agent::resolve_model;
 use roko_core::config::schema::RokoConfig;
-use roko_core::foundation::{AffectPolicy, FeedbackEvent, FeedbackSink, GateRunner};
+use roko_core::foundation::{FeedbackEvent, FeedbackSink, GateRunner};
 use roko_core::{AgentRole, Result, RokoError, RuntimeEvent};
-use roko_daimon::policy::DaimonPolicy;
 use roko_gate::gate_service::GateService;
 use roko_learn::cascade_router::CascadeRouter;
 use roko_learn::feedback_service::FeedbackService;
@@ -157,8 +156,6 @@ pub struct ServiceConfig {
     pub mcp_config: Option<PathBuf>,
     /// Whether feedback should persist through `FeedbackService`.
     pub feedback_enabled: bool,
-    /// Whether affect modulation should be backed by Daimon state.
-    pub affect_enabled: bool,
     /// Whether cascade routing and cascade learning should be active.
     pub cascade_enabled: bool,
     /// Stable run id used by service-level event and feedback records.
@@ -181,7 +178,6 @@ impl ServiceConfig {
             model_key: None,
             mcp_config: None,
             feedback_enabled: true,
-            affect_enabled: true,
             cascade_enabled: true,
             run_id: None,
             inference_observer: Some(Arc::new(RuntimeBusInferenceObserver)),
@@ -202,8 +198,6 @@ pub struct ServiceBundle {
     pub feedback_sink: Arc<dyn FeedbackSink>,
     /// Gate execution service exposed as the foundation trait.
     pub gate_runner: Arc<dyn GateRunner>,
-    /// Optional affect policy shared with the effect driver.
-    pub affect_policy: Option<Arc<tokio::sync::Mutex<dyn AffectPolicy>>>,
     /// Cascade router the model-call service routes with, and that its
     /// feedback observes each call's outcome into; `None` when cascade
     /// routing is off. Hand it to every other surface that routes or
@@ -336,29 +330,6 @@ impl ServiceFactory {
 
         let gate_runner: Arc<dyn GateRunner> =
             Arc::new(GateService::new().with_env_passthrough(gate_env_passthrough));
-        let affect_policy = config.affect_enabled.then(|| {
-            // Canonical path: .roko/daimon/affect.json (matches serve).
-            // Fall back to legacy .roko/state/daimon.json for old workspaces
-            // that haven't migrated yet.
-            let canonical = config.roko_dir.join("daimon").join("affect.json");
-            let state_path = if canonical.exists() {
-                canonical
-            } else {
-                let legacy = config.roko_dir.join("state").join("daimon.json");
-                if legacy.exists() {
-                    // Migrate: copy legacy to canonical location.
-                    if let Some(parent) = canonical.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    let _ = std::fs::copy(&legacy, &canonical);
-                    canonical
-                } else {
-                    canonical
-                }
-            };
-            Arc::new(tokio::sync::Mutex::new(DaimonPolicy::new(state_path)))
-                as Arc<tokio::sync::Mutex<dyn AffectPolicy>>
-        });
 
         Ok(ServiceBundle {
             model,
@@ -366,7 +337,6 @@ impl ServiceFactory {
             provider_health_registry,
             feedback_sink,
             gate_runner,
-            affect_policy,
             cascade_router,
             cascade_journal,
         })
@@ -548,7 +518,6 @@ mod tests {
 
     fn service_config(tmp: &TempDir, workspace_config: RokoConfig) -> ServiceConfig {
         let mut config = ServiceConfig::production(tmp.path(), workspace_config);
-        config.affect_enabled = false;
         config.cascade_enabled = false;
         config.feedback_enabled = false;
         config

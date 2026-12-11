@@ -2,15 +2,16 @@
 id = "find-485382"
 kind = "finding"
 title = "roko-serve builds ServiceBundle.affect_policy (a DaimonPolicy that may copy a legacy affect file into place) on every start and nothing reads it"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "truth"
 size = "S"
 subsystem = ["roko-serve"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "5bc7f5468"
 source = "found by RE3 while deleting ServiceBundle.prompt_assembler (COMP-08, refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE3 (services)"
 anchors = ["crates/roko-serve/src/service_factory.rs::ServiceFactory::build"]
@@ -19,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["find-f02fd0", "find-b2f845"]
 
 [[verify]]
 command = "! grep -q 'pub affect_policy' crates/roko-serve/src/service_factory.rs || grep -rq 'bundle.affect_policy' crates/roko-serve/src"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T00:57:06Z"
+commit = "5bc7f5468"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "ServiceBundle.affect_policy, its build block (with the legacy affect.json copy) and ServiceConfig::affect_enabled are deleted from crates/roko-serve/src/service_factory.rs; serve's affect stays AppState.affect_engine. rcargo test -p roko-serve --lib service_factory: 6 passed; the verify passes."
 +++
 
 ## Problem

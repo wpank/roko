@@ -3,9 +3,9 @@
 //!
 //! Fly's proxy starts the Machine again on the next request, and `[[restart]] policy =
 //! "on-failure"` leaves a Machine that exited 0 stopped, so the showcase costs only the time it is
-//! used. Every request but the health checks marks serve active ([`track_activity`]). A run, a
-//! plan, a bench or matrix run still going, a hold file younger than two hours (sftp uploads
-//! bypass HTTP), or a registered [`IdleBlocker`] keeps it up. The live slices' showcase stream,
+//! used. Every request but the health checks marks serve active ([`track_activity`]). A run or a
+//! plan still going, a hold file younger than two hours (sftp uploads bypass HTTP), or a
+//! registered [`IdleBlocker`] keeps it up. The live slices' showcase stream,
 //! which closes after `sse_max_idle_secs` of silence, lands with that stream.
 //!
 //! `roko serve --idle-exit SECS` uses the same timer outside showcase mode (gap-fb1594): serve
@@ -252,7 +252,7 @@ pub async fn run_idle_timer(state: Arc<AppState>) {
 /// Whether serve should exit at `now`.
 ///
 /// A showcase serve exits once idle for `exit_after_secs`, with no blocker, no fresh hold file,
-/// and no run, plan, bench or matrix run going. Outside showcase mode, a serve started with
+/// and no run or plan going. Outside showcase mode, a serve started with
 /// `--idle-exit` exits once idle that long with no blocker, nothing going, and no [`OpenStream`].
 pub async fn should_exit(state: &AppState, now: DateTime<Utc>) -> bool {
     let config = state.load_roko_config();
@@ -292,7 +292,7 @@ fn hold_file(state: &AppState, hold_file: &str) -> PathBuf {
     }
 }
 
-/// Whether a run, plan, bench run or matrix run is still going.
+/// Whether a run or plan is still going.
 async fn work_in_flight(state: &AppState) -> bool {
     let running = |run: &RunHandle| matches!(run.status, OperationStatus::Running);
     let runs = state.active_runs.read().await;
@@ -301,12 +301,7 @@ async fn work_in_flight(state: &AppState) -> bool {
     }
     drop(runs);
     let plans = state.active_plans.read().await;
-    if plans.values().any(PlanHandle::is_live) {
-        return true;
-    }
-    drop(plans);
-    !state.active_bench_runs.read().await.is_empty()
-        || !state.active_matrix_runs.read().await.is_empty()
+    plans.values().any(PlanHandle::is_live)
 }
 
 #[cfg(test)]

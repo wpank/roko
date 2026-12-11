@@ -17,12 +17,10 @@ use roko_agent::provider::is_known_protocol_command;
 use roko_core::DashboardSnapshot;
 use roko_core::agent::resolve_model;
 use roko_core::config::schema::RokoConfig;
-use roko_learn::episode_logger::{Episode, EpisodeLogger};
-use roko_learn::playbook::Playbook;
+use roko_learn::episode_logger::Episode;
 use roko_runtime::run_report::{GateOutcome, WorkflowRunReport};
-use roko_serve::bench::BenchStrategy;
 use roko_serve::runtime::RunOrigin;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Summary of a single `run` invocation.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1189,7 +1187,6 @@ pub async fn run_once(
     workdir: &Path,
     config: &Config,
     prompt_text: &str,
-    _strategy: Option<BenchStrategy>,
     _external_hub: Option<&StateHub>,
 ) -> Result<RunReport> {
     let result =
@@ -1211,83 +1208,6 @@ pub async fn run_once(
             output_tokens: result.output_tokens,
         }),
     })
-}
-
-/// Extract a playbook for a successful bench run, using structured output
-/// when available and otherwise falling back to the latest episode log entry.
-pub(crate) async fn extract_bench_playbook(
-    workdir: &Path,
-    prompt: &str,
-    output_text: Option<&str>,
-) -> Result<Option<Playbook>> {
-    if let Some(playbook) = extract_playbook_from_output_text(prompt, output_text) {
-        return Ok(Some(playbook));
-    }
-
-    let Some(episode) = latest_learning_episode(workdir).await? else {
-        return Ok(None);
-    };
-    let tool_calls = roko_learn::playbook::extract_tool_calls_from_episode(&episode);
-    if tool_calls.is_empty() {
-        return Ok(None);
-    }
-
-    let task_id = non_empty(&episode.task_id).unwrap_or("bench-episode");
-    Ok(roko_learn::playbook::extract_playbook_from_episode(
-        task_id,
-        prompt,
-        &tool_calls,
-    ))
-}
-
-fn extract_playbook_from_output_text(prompt: &str, output_text: Option<&str>) -> Option<Playbook> {
-    let tool_calls = extract_tool_calls_from_output_text(output_text)?;
-    roko_learn::playbook::extract_playbook_from_episode("bench-output", prompt, &tool_calls)
-}
-
-fn extract_tool_calls_from_output_text(output_text: Option<&str>) -> Option<Vec<(String, String)>> {
-    let text = non_empty(output_text?)?;
-    let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
-    if !value.is_array() && !value.is_object() {
-        return None;
-    }
-
-    let mut episode = Episode::new("bench-output", "bench-output");
-    episode.extra.insert("tool_calls".to_string(), value);
-    let tool_calls = roko_learn::playbook::extract_tool_calls_from_episode(&episode);
-    (!tool_calls.is_empty()).then_some(tool_calls)
-}
-
-async fn latest_learning_episode(workdir: &Path) -> Result<Option<Episode>> {
-    let mut last_error: Option<anyhow::Error> = None;
-    for path in learning_episode_paths(workdir) {
-        match EpisodeLogger::read_all_lossy(&path).await {
-            Ok(episodes) => {
-                if let Some(episode) = episodes.last().cloned() {
-                    return Ok(Some(episode));
-                }
-            }
-            Err(err) => {
-                last_error = Some(anyhow!("read {}: {err}", path.display()));
-            }
-        }
-    }
-
-    if let Some(err) = last_error {
-        Err(err)
-    } else {
-        Ok(None)
-    }
-}
-
-fn learning_episode_paths(workdir: &Path) -> Vec<PathBuf> {
-    let roko = workdir.join(".roko");
-    // Prefer the canonical root log; keep pre-V3 locations as fallbacks.
-    vec![
-        roko.join("episodes.jsonl"),
-        roko.join("learn").join("episodes.jsonl"),
-        roko.join("memory").join("episodes.jsonl"),
-    ]
 }
 
 #[cfg(test)]

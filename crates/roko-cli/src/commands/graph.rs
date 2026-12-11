@@ -67,15 +67,18 @@ pub async fn cmd_graph(cmd: GraphCmd, workdir: &Path, json: bool) -> Result<i32>
     }
 }
 
-/// Execute a graph: load the TOML, build the runtime profile, validate
-/// capabilities, build the engine with the default registry, run all nodes,
-/// and print the results.
-///
-/// Uses the `AuthoredGraphController` lifecycle (#267) for pre-start
-/// capability validation and the `AuthoredGraphProfile` for capability
-/// scoping.
-async fn cmd_graph_run(path: &Path, workdir: &Path, json: bool, quiet: bool) -> Result<i32> {
-    use roko_execution::authored_graph::{AuthoredGraphConfig, AuthoredGraphController};
+/// The checks `roko graph run` makes before any node runs: the graph loads,
+/// it starts no agent work without `llm` ([`entry_cell_refusal`]), the
+/// authored-graph preflight passes (each elevated capability a cell needs,
+/// such as a gate cell's `shell`, is declared under `[graph.policy]
+/// capabilities` and is in the command's grant; the cells, the structure and
+/// the budget are valid), and the profile that scopes the run builds.
+/// Returns that profile. A graph with a stub cell passes these checks; the
+/// run's start refuses it ([`execute_graph`]).
+fn graph_run_preflight(path: &Path, json: bool, quiet: bool) -> Result<AuthoredGraphProfile> {
+    use roko_execution::authored_graph::{
+        AuthoredGraphConfig, AuthoredGraphController, ControllerLifecycle,
+    };
 
     // Load the graph to inspect its policy and metadata before building the
     // profile.
@@ -109,7 +112,6 @@ async fn cmd_graph_run(path: &Path, workdir: &Path, json: bool, quiet: bool) -> 
 
     // Run preflight validation: capability intersection + cell checks + graph
     // structural validation + budget validation.
-    use roko_execution::authored_graph::ControllerLifecycle;
     let preflight_errors = controller.preflight(&config);
     if !preflight_errors.is_empty() {
         let detail = preflight_errors
@@ -146,6 +148,14 @@ async fn cmd_graph_run(path: &Path, workdir: &Path, json: bool, quiet: bool) -> 
             cell_denials.len()
         ));
     }
+
+    Ok(profile)
+}
+
+/// Execute a graph: [`graph_run_preflight`], then every node, on the engine
+/// and cells [`execute_graph`] builds, and print the results.
+async fn cmd_graph_run(path: &Path, workdir: &Path, json: bool, quiet: bool) -> Result<i32> {
+    let profile = graph_run_preflight(path, json, quiet)?;
 
     let telemetry_hub = SharedStateHub::new_in_process();
     let output = execute_graph(
@@ -573,6 +583,67 @@ config = { prompt = "summarise the inbox", max_usd = 0.5 }
         let graph = loader::load_from_file(&graph_path).expect("load graph");
         let with_llm = CapabilitySet::from([roko_core::Capability::Llm]);
         assert_eq!(entry_cell_refusal(&graph, &with_llm), None);
+    }
+
+    /// bug-55c9fb: every graph in `examples/graphs/` goes through the checks
+    /// `roko graph run` makes before a node runs. The gate graphs, the one the
+    /// command's help shows among them, declare the `shell` their gate cells
+    /// need and pass with no stub cell, so they run. The graphs that start
+    /// agent work are refused for `llm`, which `roko graph run` never grants
+    /// (gap-1a4563). The graphs with stub cells pass these checks and are
+    /// refused when the run starts, as `roko graph validate` reports.
+    #[test]
+    fn example_gate_graphs_pass_graph_run_preflight() {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/graphs");
+        let workdir = tempfile::tempdir().expect("tempdir");
+        let expected = [
+            ("single-gate.toml", "runs"),
+            ("linear-gates.toml", "runs"),
+            ("parallel-gates.toml", "runs"),
+            ("task-execution.toml", "needs llm"),
+            ("trigger-agent-task.toml", "needs llm"),
+            ("cognitive-loop.toml", "has stub cells"),
+            ("conditional-branch.toml", "has stub cells"),
+            ("observed-cost.toml", "has stub cells"),
+            ("score-compose.toml", "has stub cells"),
+        ];
+        let mut files: Vec<String> = std::fs::read_dir(&examples)
+            .expect("examples/graphs")
+            .map(|entry| entry.expect("dir entry").file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".toml"))
+            .collect();
+        files.sort();
+        let mut listed: Vec<&str> = expected.iter().map(|(name, _)| *name).collect();
+        listed.sort_unstable();
+        assert_eq!(files, listed, "each example graph has its outcome here");
+
+        for (name, outcome) in expected {
+            let path = examples.join(name);
+            let preflight = graph_run_preflight(&path, false, true);
+            let graph = loader::load_from_file(&path).expect("load graph");
+            let stub_issues: Vec<String> =
+                GraphEngine::new(graph, inspection_registry(workdir.path()))
+                    .validate()
+                    .into_iter()
+                    .filter(|issue| issue.contains("stub cell"))
+                    .collect();
+            match outcome {
+                "runs" => {
+                    let profile = preflight.unwrap_or_else(|error| panic!("{name}: {error:#}"));
+                    assert!(profile.permits(roko_core::Capability::Shell), "{name}");
+                    assert!(stub_issues.is_empty(), "{name}: {stub_issues:?}");
+                }
+                "needs llm" => {
+                    let refusal = preflight.expect_err(name).to_string();
+                    assert!(refusal.contains("`llm`"), "{name}: {refusal}");
+                }
+                _ => {
+                    preflight.unwrap_or_else(|error| panic!("{name}: {error:#}"));
+                    assert!(!stub_issues.is_empty(), "{name}");
+                }
+            }
+        }
     }
 
     #[test]

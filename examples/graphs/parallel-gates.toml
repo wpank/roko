@@ -9,6 +9,11 @@
 name = "parallel-gates"
 description = "Run multiple validation gates in parallel after prompt assembly"
 
+# Gate cells run commands, which needs `shell`. `roko graph run` grants that
+# elevated capability only to a graph that declares it here.
+[graph.policy]
+capabilities = ["read_fs", "shell"]
+
 # ─── Nodes ───────────────────────────────────────────────────────────────────
 
 [[nodes]]

@@ -126,26 +126,6 @@ struct PromptResponse {
     stop_reason: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
-struct RequestPrompt<'a> {
-    role: &'a str,
-    content: &'a str,
-}
-
-#[derive(Debug, Serialize)]
-struct PromptRequest<'a> {
-    protocol: &'a str,
-    model: &'a str,
-    prompt: RequestPrompt<'a>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct StreamResponseMetadata {
-    response_id: Option<String>,
-    session_id: Option<String>,
-    thread_id: Option<String>,
-}
-
 // ─── CursorAgent ───────────────────────────────────────────────────────────
 
 /// An [`Agent`] that calls Cursor's ACP-over-HTTP `/v1/prompt` endpoint.
@@ -343,30 +323,6 @@ impl CursorAgent {
         serde_json::to_vec(&body).map_err(|err| LlmError::Backend(format!("serialize: {err}")))
     }
 
-    fn capture_stream_metadata(line: &[u8], metadata: &mut StreamResponseMetadata) {
-        let raw = String::from_utf8_lossy(line);
-        let trimmed = raw.trim_end_matches(['\r', '\n']);
-        // extract_sse_data strips "data:" with RFC 8895-correct whitespace and
-        // returns None for non-data: lines, empty values, and the [DONE] sentinel.
-        let Some(line) = extract_sse_data(trimmed).filter(|v| !v.is_empty()) else {
-            return;
-        };
-
-        let Ok(json) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
-
-        if let Some(response_id) = json.get("id").and_then(Value::as_str) {
-            metadata.response_id = Some(response_id.to_string());
-        }
-        if let Some(session_id) = json.get("session_id").and_then(Value::as_str) {
-            metadata.session_id = Some(session_id.to_string());
-        }
-        if let Some(thread_id) = json.get("thread_id").and_then(Value::as_str) {
-            metadata.thread_id = Some(thread_id.to_string());
-        }
-    }
-
     async fn push_stream_line(
         line: &[u8],
         tx: &tokio::sync::mpsc::Sender<Result<StreamEvent, LlmError>>,
@@ -393,40 +349,6 @@ impl CursorAgent {
         {
             tracing::warn!("dropping malformed Cursor SSE frame: {}", data);
         }
-    }
-
-    fn stream_response_to_json(
-        response: crate::chat_types::ChatResponse,
-        metadata: StreamResponseMetadata,
-    ) -> Result<Value, LlmError> {
-        let message = response
-            .raw_assistant_message
-            .clone()
-            .unwrap_or_else(|| response.as_assistant_message());
-        let message = serde_json::to_value(message)
-            .map_err(|err| LlmError::Backend(format!("serialize streamed response: {err}")))?;
-
-        let mut json = serde_json::json!({
-            "choices": [{
-                "index": 0,
-                "message": message,
-                "finish_reason": response.finish_reason.as_str(),
-            }],
-            "usage": crate::translate::openai::usage_to_wire(&response.usage),
-        });
-        if let Some(body) = json.as_object_mut() {
-            if let Some(response_id) = metadata.response_id {
-                body.insert("id".to_string(), Value::String(response_id));
-            }
-            if let Some(session_id) = metadata.session_id {
-                body.insert("session_id".to_string(), Value::String(session_id));
-            }
-            if let Some(thread_id) = metadata.thread_id {
-                body.insert("thread_id".to_string(), Value::String(thread_id));
-            }
-        }
-
-        Ok(json)
     }
 
     fn fail(&self, input: &Signal, reason: &str, started: Instant) -> AgentResult {

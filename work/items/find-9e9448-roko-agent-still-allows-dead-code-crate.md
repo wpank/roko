@@ -82,6 +82,15 @@ The crate-wide allow is why about 5,300 lines of dead code went unnoticed; with 
 The first batch (ollama/, composition, session, harness registry and Claude parser, four dispatcher modules,
 streaming.rs's unified parsers) is deleted on work/refactor-providers (see the closed PROV-06 batch item).
 
+Done on work/refactor-providers2 (2026-12-11, RG1): `lib.rs` no longer allows `dead_code`. `OpenAiAgent` is deleted
+and the tests that stood it in for real clients (provider_proof_matrix, provider_integration, cerebras_integration,
+timeout_simulation) drive the production adapters (`adapter_for_kind`) against scripted servers. `metamorphosis.rs`
+keeps `role_transition_allowed` and its matrix. `task_runner.rs` is deleted: `CostTable` and `ModelPricing` live in
+`cost_table.rs` (still `roko_agent::CostTable`), the task checkpoint path in `tool_loop::checkpoint`.
+`spawn_persistent`, `SpawnedChild` and `run_one_shot`'s unread cancel parameter are deleted. The 33 dead items are
+deleted, or `cfg(test)` where only tests use them; `NetworkConfinement`'s launchers allow dead code only off their
+own platform.
+
 ## Plan
 
 Delete items 1, 3, 4 and 5 (moving what is live first), port the proof-matrix tests and delete `OpenAiAgent`, then

@@ -101,10 +101,9 @@ async fn retry_chain_429_then_200_produces_usage_from_success() {
         }
     });
 
-    // Use the mock provider through wiremock for a cleaner approach.
-    // The `OpenAiAgent` does not retry on its own (it's a single-shot poster),
-    // so we test the retry *policy* logic independently and verify the
-    // error classification feeds into should_retry correctly.
+    // The retry *policy* logic is tested on its own here, and the raw HTTP
+    // exchange below checks the server's 429-then-200 script; the tool loop's
+    // own retries are tested with the OpenAI-compatible backend.
     let policy = RetryPolicy::for_rate_limit();
 
     // Simulate: first call fails with 429.

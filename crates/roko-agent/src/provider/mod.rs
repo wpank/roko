@@ -798,11 +798,6 @@ fn apply_temperament_to_iteration_cap(base: usize) -> usize {
     }
 }
 
-#[must_use]
-pub(crate) fn tool_loop_max_iterations() -> usize {
-    tool_loop_max_iterations_for_profile(None)
-}
-
 /// Per-model iteration cap with temperament adjustment.
 ///
 /// When a `ModelProfile` is provided and has `max_tool_iterations` set,
@@ -856,23 +851,6 @@ fn provider_kind_for_known_protocol_command(command: &str) -> Option<ProviderKin
         "cursor-agent" | "cursor_agent" => Some(ProviderKind::CursorAcp),
         _ => None,
     }
-}
-
-/// Find the first configured provider matching a given kind.
-fn provider_for_kind(
-    providers: &IndexMap<String, ProviderConfig>,
-    kind: ProviderKind,
-) -> Option<(String, &ProviderConfig)> {
-    let exact_key = kind.label();
-    if let Some(provider) = providers.get(exact_key)
-        && provider.kind == kind
-    {
-        return Some((exact_key.to_string(), provider));
-    }
-    providers
-        .iter()
-        .find(|(_, p)| p.kind == kind)
-        .map(|(k, p)| (k.clone(), p))
 }
 
 /// Shared semaphores that cap in-flight requests per provider.
@@ -2415,17 +2393,18 @@ mod tests {
 
     #[test]
     fn tool_loop_iterations_derive_from_workspace_default() {
-        assert_eq!(tool_loop_max_iterations(), DEFAULT_MAX_TOOL_ITERATIONS);
+        let workspace_default = || tool_loop_max_iterations_for_profile(None);
+        assert_eq!(workspace_default(), DEFAULT_MAX_TOOL_ITERATIONS);
         assert_eq!(
-            with_temperament(Some(Temperament::Conservative), tool_loop_max_iterations),
+            with_temperament(Some(Temperament::Conservative), workspace_default),
             DEFAULT_MAX_TOOL_ITERATIONS + 10
         );
         assert_eq!(
-            with_temperament(Some(Temperament::Aggressive), tool_loop_max_iterations),
+            with_temperament(Some(Temperament::Aggressive), workspace_default),
             DEFAULT_MAX_TOOL_ITERATIONS - 15
         );
         assert_eq!(
-            with_temperament(Some(Temperament::Exploratory), tool_loop_max_iterations),
+            with_temperament(Some(Temperament::Exploratory), workspace_default),
             DEFAULT_MAX_TOOL_ITERATIONS + 20
         );
     }

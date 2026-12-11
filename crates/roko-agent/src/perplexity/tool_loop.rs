@@ -18,7 +18,6 @@ use roko_core::tool::{
     ToolContext, ToolDef, TraceSink,
 };
 use roko_core::{Body, Context, Kind, Provenance, Signal};
-use roko_fs::RokoLayout;
 use serde_json::Value;
 
 use super::types::{PerplexityMetadata, SearchOptions};
@@ -220,17 +219,7 @@ impl PerplexityToolLoopAgent {
     }
 
     fn checkpoint_path(&self, ctx: &Context) -> Option<PathBuf> {
-        let task_id = crate::task_runner::task_id_from_context(ctx);
-        if task_id.is_empty() {
-            return None;
-        }
-
-        let safe_task_id = task_id.replace(['/', '\\'], "_");
-        Some(
-            RokoLayout::for_project(&self.worktree_path)
-                .state_dir()
-                .join(format!("tool-loop-{safe_task_id}.json")),
-        )
+        crate::tool_loop::checkpoint::task_checkpoint_path(&self.worktree_path, ctx)
     }
 }
 

@@ -31,18 +31,10 @@ use crate::translate::{BackendResponse, RenderedTools, SessionState, convert_ima
 use roko_core::agent::ProviderKind;
 use roko_core::config::schema::OpenAiApi;
 use roko_core::defaults::{DEFAULT_PROVIDER_RPM, DEFAULT_REQUEST_TIMEOUT_MS};
-use roko_core::sse::extract_sse_data;
 
 use crate::openai_responses::{ReasoningLedger, ResponsesRequest, ResponsesTurn};
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
-
-#[derive(Debug, Clone, Default)]
-struct StreamResponseMetadata {
-    response_id: Option<String>,
-    session_id: Option<String>,
-    thread_id: Option<String>,
-}
 
 /// How long a call the rate limiter holds back waits for a slot at its
 /// provider before it fails as rate-limited, without calling the provider
@@ -718,7 +710,8 @@ impl OpenAiCompatLlmBackend {
         }
     }
 
-    /// Return a clone of the cached request headers.
+    /// A clone of the cached request headers, for the tests that check them.
+    #[cfg(test)]
     fn headers(&self) -> Vec<(String, String)> {
         self.computed_headers.clone()
     }
@@ -862,64 +855,6 @@ impl OpenAiCompatLlmBackend {
         }
 
         serde_json::to_vec(&body).map_err(|e| LlmError::Backend(format!("serialize: {e}")))
-    }
-
-    fn capture_stream_metadata(line: &[u8], metadata: &mut StreamResponseMetadata) {
-        let raw = String::from_utf8_lossy(line);
-        let trimmed = raw.trim_end_matches(['\r', '\n']);
-        // extract_sse_data strips "data:" with RFC 8895-correct whitespace and
-        // returns None for non-data: lines and the [DONE] sentinel.
-        let Some(line) = extract_sse_data(trimmed) else {
-            return;
-        };
-
-        let Ok(json) = serde_json::from_str::<Value>(line) else {
-            return;
-        };
-
-        if let Some(response_id) = json.get("id").and_then(Value::as_str) {
-            metadata.response_id = Some(response_id.to_string());
-        }
-        if let Some(session_id) = json.get("session_id").and_then(Value::as_str) {
-            metadata.session_id = Some(session_id.to_string());
-        }
-        if let Some(thread_id) = json.get("thread_id").and_then(Value::as_str) {
-            metadata.thread_id = Some(thread_id.to_string());
-        }
-    }
-
-    fn stream_response_to_json(
-        response: crate::chat_types::ChatResponse,
-        metadata: StreamResponseMetadata,
-    ) -> Result<Value, LlmError> {
-        let message = response
-            .raw_assistant_message
-            .clone()
-            .unwrap_or_else(|| response.as_assistant_message());
-        let message = serde_json::to_value(message)
-            .map_err(|e| LlmError::Backend(format!("serialize streamed response: {e}")))?;
-
-        let mut json = serde_json::json!({
-            "choices": [{
-                "index": 0,
-                "message": message,
-                "finish_reason": response.finish_reason.as_str(),
-            }],
-            "usage": crate::translate::openai::usage_to_wire(&response.usage),
-        });
-        if let Some(body) = json.as_object_mut() {
-            if let Some(response_id) = metadata.response_id {
-                body.insert("id".to_string(), Value::String(response_id));
-            }
-            if let Some(session_id) = metadata.session_id {
-                body.insert("session_id".to_string(), Value::String(session_id));
-            }
-            if let Some(thread_id) = metadata.thread_id {
-                body.insert("thread_id".to_string(), Value::String(thread_id));
-            }
-        }
-
-        Ok(json)
     }
 }
 

@@ -827,6 +827,9 @@ pub(crate) fn get_agent_control(
     )
 }
 
+/// The evidence signal stored under `id`, for the tests that read the
+/// ledger back.
+#[cfg(test)]
 pub(crate) fn get_evidence_signal(
     workspace_root: &Path,
     id: &ContentHash,
@@ -842,6 +845,9 @@ pub(crate) fn get_evidence_signal(
     )
 }
 
+/// Up to `limit` evidence signals of `kind` (with `required_tag`, when
+/// given), for the tests that read the ledger back.
+#[cfg(test)]
 pub(crate) fn query_evidence_signals(
     workspace_root: &Path,
     kind: &Kind,

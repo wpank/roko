@@ -1097,13 +1097,6 @@ fn is_shell_program(program: &str) -> bool {
     matches!(name, "sh" | "bash" | "zsh" | "dash" | "ksh")
 }
 
-fn is_git_program(program: &str) -> bool {
-    Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        == Some("git")
-}
-
 fn is_shell_command_flag(flag: &str) -> bool {
     flag.starts_with('-') && flag.contains('c')
 }

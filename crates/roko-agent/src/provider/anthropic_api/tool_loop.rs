@@ -1111,9 +1111,7 @@ mod tests {
     use crate::provider::openai_compat::tool_registry_for_options;
     use crate::tool_loop::{LlmBackend, ToolLoop};
     use crate::translate::Translator;
-    use roko_core::tool::{
-        ToolCategory, ToolConcurrency, ToolContext, ToolDef, ToolHandler, ToolPermission,
-    };
+    use roko_core::tool::{ToolCategory, ToolConcurrency, ToolContext, ToolDef, ToolPermission};
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -1149,10 +1147,8 @@ mod tests {
 
     #[derive(Clone, Debug)]
     struct RecordedRequest {
-        url: String,
         headers: Vec<(String, String)>,
         body: Value,
-        timeout_ms: u64,
     }
 
     struct MockPoster {
@@ -1195,39 +1191,24 @@ mod tests {
     impl HttpPoster for MockPoster {
         async fn post_json(
             &self,
-            url: &str,
+            _url: &str,
             headers: &[(String, String)],
             body: &[u8],
-            timeout_ms: u64,
+            _timeout_ms: u64,
         ) -> Result<String, HttpPostError> {
             let body: Value = serde_json::from_slice(body).expect("request body must be json");
             self.requests
                 .lock()
                 .expect("requests lock")
                 .push(RecordedRequest {
-                    url: url.to_string(),
                     headers: headers.to_vec(),
                     body,
-                    timeout_ms,
                 });
             self.responses
                 .lock()
                 .expect("responses lock")
                 .pop_front()
                 .expect("queued response")
-        }
-    }
-
-    struct EchoHandler;
-
-    #[async_trait]
-    impl ToolHandler for EchoHandler {
-        fn name(&self) -> &str {
-            "echo"
-        }
-
-        async fn execute(&self, call: ToolCall, _ctx: &ToolContext) -> ToolResult {
-            ToolResult::text(call.arguments.to_string())
         }
     }
 
@@ -2451,20 +2432,18 @@ data: {}\n\
     impl HttpPoster for RecordingPoster {
         async fn post_json(
             &self,
-            url: &str,
+            _url: &str,
             headers: &[(String, String)],
             body: &[u8],
-            timeout_ms: u64,
+            _timeout_ms: u64,
         ) -> Result<String, HttpPostError> {
             let body = serde_json::from_slice(body).expect("request body must be json");
             self.requests
                 .lock()
                 .expect("requests lock")
                 .push(RecordedRequest {
-                    url: url.to_string(),
                     headers: headers.to_vec(),
                     body,
-                    timeout_ms,
                 });
             Ok(json!({
                 "id": "msg_1",

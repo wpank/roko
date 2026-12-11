@@ -12,14 +12,13 @@ use roko_core::tool::{
     NoopMetricsSink, NoopTraceSink, ToolContext, ToolDef, ToolPermission, TraceSink,
 };
 use roko_core::{Body, Context, Kind, Signal};
-use roko_fs::RokoLayout;
 
 use crate::agent::{Agent, AgentResult, derived_output};
 use crate::multimodal::{anthropic_messages, gemini_messages, openai_messages};
-use crate::task_runner::task_id_from_context;
 use crate::tool_loop::StreamEvent;
 use roko_core::{ModelInputMessage, validate_model_input_messages};
 
+use super::checkpoint::task_checkpoint_path;
 use super::context_factory::ToolExecutionContextFactory;
 use super::max_iter::exhausted_message;
 use super::{StopReason, ToolLoop, ToolLoopOutput, ToolLoopTurnTrace};
@@ -351,17 +350,7 @@ impl ToolLoopAgent {
     }
 
     fn checkpoint_path(&self, ctx: &Context) -> Option<PathBuf> {
-        let task_id = task_id_from_context(ctx);
-        if task_id.is_empty() {
-            return None;
-        }
-
-        let safe_task_id = task_id.replace(['/', '\\'], "_");
-        Some(
-            RokoLayout::for_project(&self.worktree_path)
-                .state_dir()
-                .join(format!("tool-loop-{safe_task_id}.json")),
-        )
+        task_checkpoint_path(&self.worktree_path, ctx)
     }
 
     fn attach_trace_metadata(

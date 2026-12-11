@@ -29,7 +29,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 use tokio_util::task::AbortOnDropHandle;
@@ -1206,20 +1206,6 @@ fn stderr_trace(name: &str, stderr: &str) -> Vec<Signal> {
                 .build()
         })
         .collect()
-}
-
-async fn read_pipe_to_string<R>(pipe: &mut Option<R>) -> String
-where
-    R: AsyncRead + Unpin,
-{
-    let Some(reader) = pipe.as_mut() else {
-        return String::new();
-    };
-    let mut bytes = Vec::new();
-    if reader.read_to_end(&mut bytes).await.is_err() {
-        return String::new();
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 #[cfg(test)]

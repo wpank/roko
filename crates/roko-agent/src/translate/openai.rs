@@ -366,14 +366,6 @@ pub(crate) fn usage_to_wire(usage: &Usage) -> serde_json::Value {
 }
 
 #[must_use]
-pub(crate) fn parse_glm_response(json: &serde_json::Value) -> (String, Option<String>) {
-    let message = &json["choices"][0]["message"];
-    let content = message["content"].as_str().unwrap_or("").to_string();
-    let reasoning = message["reasoning_content"].as_str().map(|s| s.to_string());
-    (content, reasoning)
-}
-
-#[must_use]
 pub fn parse_glm_metadata(json: &serde_json::Value) -> crate::translate::ResponseMetadata {
     crate::translate::ResponseMetadata {
         model_used: json
@@ -1061,31 +1053,6 @@ mod tests {
     }
 
     #[test]
-    fn glm_reasoning_parse() {
-        let raw = serde_json::json!({
-            "choices": [{
-                "message": {
-                    "content": "The answer is 42.",
-                    "reasoning_content": "Let me think step by step..."
-                }
-            }]
-        });
-
-        let (content, reasoning) = parse_glm_response(&raw);
-        let response = crate::translate::ChatResponse {
-            content,
-            reasoning,
-            ..Default::default()
-        };
-
-        assert_eq!(response.content, "The answer is 42.");
-        assert_eq!(
-            response.reasoning,
-            Some("Let me think step by step...".to_string())
-        );
-    }
-
-    #[test]
     fn glm_content_filter() {
         let raw = serde_json::json!({
             "choices": [{
@@ -1099,10 +1066,7 @@ mod tests {
             ]
         });
 
-        let (content, reasoning) = parse_glm_response(&raw);
         let response = crate::translate::ChatResponse {
-            content,
-            reasoning,
             metadata: parse_glm_metadata(&raw),
             ..Default::default()
         };

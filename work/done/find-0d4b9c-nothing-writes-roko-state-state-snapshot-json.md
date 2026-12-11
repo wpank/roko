@@ -2,7 +2,7 @@
 id = "find-0d4b9c"
 kind = "finding"
 title = "Nothing writes .roko/state/state-snapshot.json or executor.json since Runner-v2 went, yet roko-runtime, serve, the TUI, roko diagnose and roko-core still read them"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/tui"]
 created = 2026-12-11
 updated = 2026-12-11
 last_verified = 2026-12-11
+last_verified_rev = "6b6ff0849"
 source = "refactor round 2026-12-09, cross-cutting worker RG4 (xcut), 2026-12-11"
 discovered_from = "agent:refactor-2026-12-09 RG4 (xcut)"
 anchors = ["crates/roko-runtime/src/state_snapshot.rs::load_durable_runner_projection", "crates/roko-serve/src/runtime_projection.rs", "crates/roko-cli/src/tui/dashboard.rs", "crates/roko-cli/src/commands/diagnose.rs", "crates/roko-core/src/dashboard_snapshot.rs"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test ! -e crates/roko-runtime/src/state_snapshot.rs && ! grep -rqE 'STATE_SNAPSHOT_RELATIVE_PATH|load_durable_runner_projection|LEGACY_EXECUTOR_RELATIVE_PATH' crates/ && cargo check --workspace --all-targets"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T16:37:21Z"
+commit = "6b6ff0849"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "6b6ff0849 deletes roko-runtime's state_snapshot.rs and every reader of state-snapshot.json and executor.json (hub bootstrap, serve runtime projection, TUI, diagnose, show, status, plan list/show, resume, init, roko-core's dashboard loader); the hub seeds from the durable stores, and the views take run state from the Graph checkpoints and the hub. Verify: the static part passes and cargo check --workspace --all-targets is clean; roko-core, roko-runtime, roko-serve, roko-acp and roko-cli tests pass."
 +++
 
 ## Problem

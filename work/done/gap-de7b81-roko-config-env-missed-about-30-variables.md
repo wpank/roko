@@ -2,7 +2,7 @@
 id = "gap-de7b81"
 kind = "gap"
 title = "roko config env missed 27 variables roko reads, secrets among them, listed 10 nothing reads, and nothing kept the env registry whole (XCUT-11)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["roko-core/config"]
 created = 2026-12-11
 updated = 2026-12-11
 last_verified = 2026-12-11
+last_verified_rev = "ccadb9e21"
 source = "tmp/refactor-2026-12-09/audit/xcut.md XCUT-11"
 discovered_from = "agent:audit-xcut (refactor round 2026-12-09)"
 anchors = ["crates/roko-core/src/config/env_registry.rs::env_registry"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-5ee40c", "gap-362b00"], 
 
 [[verify]]
 command = "grep -rqw 'fn registry_covers_every_variable_roko_reads' crates/roko-core/src && cargo test -p roko-core --lib registry_covers_every_variable_roko_reads"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T01:51:06Z"
+commit = "ccadb9e21"
+by = "agent:refactor-2026-12-09 RG4 (xcut)"
+executor = "claude-agent"
+forced = false
+evidence = "ccadb9e21 on work/refactor-xcut: the registry registers the 27 variables roko reads by name that it missed (secrets marked, child-process names as Stability::Internal), drops 10 entries and 17 helpers nothing used, and registry_covers_every_variable_roko_reads scans the production source under crates/ and fails on an unregistered read. Red first: the same scan, as a Python port, reports the 27 names against the previous registry and none now. roko-core: lib 1975 passed, integration tests passed."
 +++
 
 ## Problem

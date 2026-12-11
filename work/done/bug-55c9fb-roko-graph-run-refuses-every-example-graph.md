@@ -2,19 +2,30 @@
 id = "bug-55c9fb"
 kind = "bug"
 title = "roko graph run refuses every example graph, the one its help shows included: the gate graphs declare no shell capability"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["examples"]
 created = 2026-12-10
-updated = 2026-12-10
+updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "2cda669a3"
 source = "work/refactor-readmes: writing examples/README.md, 2026-12-10"
 anchors = ["crates/roko-cli/src/commands/graph.rs::cmd_graph_run", "examples/graphs/linear-gates.toml", "crates/roko-graph/src/profile.rs::cell_type_required_capabilities"]
 links = { depends_on = [], blocks = [], related = ["gap-1a4563"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -rqw 'fn example_gate_graphs_pass_graph_run_preflight' crates/ && cargo test -p roko-cli example_gate_graphs_pass_graph_run_preflight"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T01:50:58Z"
+commit = "2cda669a3"
+by = "agent:refactor-2026-12-09 RG4 (xcut)"
+executor = "claude-agent"
+forced = false
+evidence = "2cda669a3 on work/refactor-xcut: single-gate, linear-gates and parallel-gates declare capabilities = [read_fs, shell] under [graph.policy]; graph_run_preflight holds the checks roko graph run makes before a node runs. Red first: example_gate_graphs_pass_graph_run_preflight failed on single-gate.toml (cell-capability-denied: requires Shell) and passed with the examples fixed, as did the other 7 commands::graph tests; roko-cli's lib and bin tests pass."
 +++
 
 ## Problem

@@ -154,7 +154,7 @@ rejected: in the inline TUI (y or n), with `roko plan review`, or with the porta
         /// Resume from engine state. Bare `--resume-plan` resumes the canonical
         /// Graph checkpoints under `.roko/state/graph/` (any number of plans);
         /// pass a checkpoint directory, or a checkpoint file for a single plan.
-        #[arg(long = "resume-plan", visible_alias = "resume-state", num_args = 0..=1, default_missing_value = ".roko/state/state-snapshot.json")]
+        #[arg(long = "resume-plan", visible_alias = "resume-state", num_args = 0..=1, default_missing_value = ".roko/state/graph")]
         resume_plan: Option<PathBuf>,
         /// Open the full-screen dashboard (the TUI) on a terminal, which shows
         /// agent output, tokens and check progress live and closes when the
@@ -628,32 +628,14 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             let _lock = roko_cli::serve_client::read_lock_unless_served(&wd)?;
             let summaries =
                 roko_cli::plan::summarize_discovered_plans(&wd).map_err(|e| anyhow!("{e}"))?;
-            let executor_state = read_executor_state(&wd);
-            // A plan has run state if either the legacy executor snapshot
-            // exists OR any graph-engine checkpoint directory is present.
-            let has_graph_checkpoints = {
+            // A plan has run state when it has a Graph checkpoint.
+            let has_run_state = {
                 let graph_root = wd.join(".roko/state/graph");
                 graph_root.is_dir()
                     && std::fs::read_dir(&graph_root)
                         .map(|mut rd| rd.next().is_some())
                         .unwrap_or(false)
             };
-            let has_run_state = executor_state.is_some() || has_graph_checkpoints;
-            let state_entries = executor_state.clone().unwrap_or_default();
-            let state_map: std::collections::HashMap<String, (usize, usize)> = state_entries
-                .iter()
-                .cloned()
-                .map(|(id, done, total)| (id, (done, total)))
-                .collect();
-
-            let mut summaries = summaries;
-            for summary in &mut summaries {
-                if let Some((tasks_done, tasks_total)) = state_map.get(&summary.id).copied() {
-                    summary.tasks_done = tasks_done;
-                    summary.task_count = tasks_total;
-                    summary.completed = tasks_total > 0 && tasks_done == tasks_total;
-                }
-            }
 
             if waves {
                 // Load plans via runner plan_loader for cross-plan DAG analysis.
@@ -778,14 +760,6 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
                     reporter.table(&["ID", "TITLE", "PROGRESS", "STATUS"], &rows);
                     if !has_run_state {
                         reporter.note("(no run state found — counts from tasks.toml files)");
-                    }
-                }
-
-                for (plan_id, _, _) in &state_entries {
-                    if !plan_path_exists(&wd, plan_id) {
-                        reporter.warn(&format!(
-                            "state references missing plan: {plan_id} (not found in plans/ or .roko/plans/)"
-                        ));
                     }
                 }
             }
@@ -1836,13 +1810,6 @@ async fn cmd_plan_dir_status(
     let tasks_file = roko_cli::task_parser::TasksFile::parse(&tasks_path)
         .with_context(|| format!("parse {}", tasks_path.display()))?;
 
-    // Build per-plan completion counts from the executor snapshot.
-    let state_map: std::collections::HashMap<String, (usize, usize)> = read_executor_state(workdir)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(id, done, total)| (id, (done, total)))
-        .collect();
-
     let plan_id_from_toml = tasks_file.meta.plan.as_str();
     let plan_id = if plan_id_from_toml.is_empty() {
         plan_id_raw
@@ -1859,21 +1826,13 @@ async fn cmd_plan_dir_status(
         })
         .count();
 
-    let (mut done_tasks, total_from_state) = state_map
-        .get(plan_id)
-        .copied()
-        .unwrap_or((done_from_toml, total_tasks));
-
-    let effective_total = if total_from_state > 0 {
-        total_from_state
-    } else {
-        total_tasks
-    };
+    let mut done_tasks = done_from_toml;
+    let effective_total = total_tasks;
 
     // Overlay the Graph engine checkpoint status. The graph engine writes
     // terminal state to `.roko/state/graph/<safe-plan-id>/checkpoint.json`
-    // rather than updating tasks.toml or the legacy executor snapshot. Read it
-    // here so that `plan status` reflects the same data as `plan list`.
+    // rather than updating tasks.toml. Read it here so that `plan status`
+    // reflects the same data as `plan list`.
     // A run whose process died reads interrupted, as serve says it
     // (bug-df0e79).
     let graph_status =
@@ -2116,28 +2075,10 @@ pub(crate) async fn cmd_resume(cli: &Cli, run_id: Option<String>, max_tasks: usi
     {
         return resume_graph_run(cli, &workdir, &plan_id, id, max_tasks).await;
     }
-    let snapshot = if let Some(ref id) = run_id {
-        // Try a named checkpoint, then the authoritative unified snapshot,
-        // then the legacy executor only when the unified file is absent.
-        let specific = workdir.join(format!(".roko/state/{id}.json"));
-        if specific.exists() {
-            specific
-        } else if workdir.join(".roko/state/state-snapshot.json").exists() {
-            workdir.join(".roko/state/state-snapshot.json")
-        } else {
-            workdir.join(".roko/state/executor.json")
-        }
-    } else {
-        let unified = workdir.join(".roko/state/state-snapshot.json");
-        // Graph engine runs checkpoint each plan under this root.
-        let graph_root = workdir.join(".roko/state/graph");
-        if unified.exists() {
-            unified
-        } else if graph_root.is_dir() {
-            graph_root
-        } else {
-            workdir.join(".roko/state/executor.json")
-        }
+    // A named checkpoint file, or the Graph checkpoints of every plan.
+    let snapshot = match run_id.as_deref() {
+        Some(id) => workdir.join(format!(".roko/state/{id}.json")),
+        None => workdir.join(".roko/state/graph"),
     };
 
     if !snapshot.exists() {
@@ -3038,157 +2979,6 @@ fn print_dag_analysis(dag_dir: &Path, json: bool) -> Result<Option<i32>> {
     }
 }
 
-pub(crate) fn read_executor_state(
-    workdir: &std::path::Path,
-) -> Option<Vec<(String, usize, usize)>> {
-    let executor_path = RokoLayout::for_project(workdir).executor_snapshot();
-    if !executor_path.is_file() {
-        return None;
-    }
-
-    let contents = std::fs::read_to_string(&executor_path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&contents).ok()?;
-
-    if let Some(plans) = value.get("plans").and_then(serde_json::Value::as_array) {
-        let mut entries = Vec::with_capacity(plans.len());
-        for plan in plans {
-            let id = json_str_field(plan, &["plan_id", "id"]).unwrap_or("unknown");
-            let tasks_done =
-                json_usize_field(plan, &["tasks_completed", "completed_tasks"]).unwrap_or(0);
-            let tasks_total =
-                json_usize_field(plan, &["tasks_total", "total_tasks", "task_count"]).unwrap_or(0);
-            entries.push((id.to_string(), tasks_done, tasks_total));
-        }
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        return Some(entries);
-    }
-
-    if let Some(plan_states) = value
-        .get("plan_states")
-        .and_then(serde_json::Value::as_object)
-    {
-        let completed_counts = read_run_state_completed_counts(workdir);
-        let discovered_totals = discovered_plan_totals(workdir);
-        let mut entries = Vec::with_capacity(plan_states.len());
-
-        for (plan_id, plan_state) in plan_states {
-            let tasks_total = discovered_totals.get(plan_id).copied().unwrap_or_else(|| {
-                json_usize_field(plan_state, &["tasks_total", "total_tasks", "task_count"])
-                    .unwrap_or(0)
-            });
-            let mut tasks_done = completed_counts.get(plan_id).copied().unwrap_or(0);
-            if tasks_done == 0
-                && tasks_total > 0
-                && json_str_field(
-                    plan_state
-                        .get("current_phase")
-                        .unwrap_or(&serde_json::Value::Null),
-                    &["kind"],
-                )
-                .is_some_and(|kind| {
-                    kind.eq_ignore_ascii_case("complete") || kind.eq_ignore_ascii_case("completed")
-                })
-            {
-                tasks_done = tasks_total;
-            }
-            entries.push((plan_id.clone(), tasks_done, tasks_total));
-        }
-
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        return Some(entries);
-    }
-
-    if let Some(tasks) = value.get("tasks").and_then(serde_json::Value::as_array) {
-        let mut progress: std::collections::BTreeMap<String, (usize, usize)> =
-            std::collections::BTreeMap::new();
-        for task in tasks {
-            let Some(plan_id) = json_str_field(task, &["plan", "plan_id"]) else {
-                continue;
-            };
-            let entry = progress.entry(plan_id.to_string()).or_insert((0, 0));
-            entry.0 += 1;
-
-            let status = task
-                .get("status")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if matches!(
-                status.as_str(),
-                "done" | "complete" | "completed" | "passed" | "skipped"
-            ) {
-                entry.1 += 1;
-            }
-        }
-
-        return Some(
-            progress
-                .into_iter()
-                .map(|(plan_id, (tasks_total, tasks_done))| (plan_id, tasks_done, tasks_total))
-                .collect(),
-        );
-    }
-
-    Some(Vec::new())
-}
-
-fn discovered_plan_totals(workdir: &std::path::Path) -> std::collections::HashMap<String, usize> {
-    roko_cli::plan::summarize_discovered_plans(workdir)
-        .ok()
-        .map(|summaries| {
-            summaries
-                .into_iter()
-                .map(|summary| (summary.id, summary.task_count))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn read_run_state_completed_counts(
-    workdir: &std::path::Path,
-) -> std::collections::HashMap<String, usize> {
-    let run_state_path = RokoLayout::for_project(workdir).run_state_path();
-    let Ok(contents) = std::fs::read_to_string(&run_state_path) else {
-        return std::collections::HashMap::new();
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
-        return std::collections::HashMap::new();
-    };
-    let Some(completed_tasks) = value
-        .get("completed_tasks")
-        .and_then(serde_json::Value::as_object)
-    else {
-        return std::collections::HashMap::new();
-    };
-
-    completed_tasks
-        .iter()
-        .map(|(plan_id, tasks)| {
-            (
-                plan_id.clone(),
-                tasks.as_array().map_or(0, std::vec::Vec::len),
-            )
-        })
-        .collect()
-}
-
-fn json_str_field<'a>(value: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|key| value.get(*key).and_then(serde_json::Value::as_str))
-}
-
-fn json_usize_field(value: &serde_json::Value, keys: &[&str]) -> Option<usize> {
-    keys.iter()
-        .find_map(|key| value.get(*key).and_then(serde_json::Value::as_u64))
-        .map(|count| count as usize)
-}
-
-pub(crate) fn plan_path_exists(workdir: &std::path::Path, plan_id: &str) -> bool {
-    let plan_dir = workdir.join("plans").join(plan_id);
-    let roko_plan_dir = RokoLayout::for_project(workdir).plan_dir(plan_id);
-    plan_dir.exists() || roko_plan_dir.exists()
-}
-
 /// Format validation diagnostics for a tasks.toml file into a string context
 /// block suitable for embedding in agent prompts and error messages.
 fn format_pre_validation_context(
@@ -3571,12 +3361,6 @@ mod tests {
         assert_ne!(outcome(None), roko_cli::spec_red_on_base::Outcome::Pass);
     }
 
-    #[test]
-    fn read_executor_state_returns_none_without_snapshot() {
-        let dir = tempdir().expect("tempdir");
-        assert!(read_executor_state(dir.path()).is_none());
-    }
-
     /// gap-20ab07: `plan status` shows an interrupted or cancelled Graph run
     /// as such, not through the task statuses in tasks.toml.
     #[test]
@@ -3652,21 +3436,6 @@ mod tests {
         assert_eq!(status_now(), "interrupted");
         run_by(std::process::id(), chrono::Utc::now().to_rfc3339());
         assert_eq!(status_now(), "running");
-    }
-
-    #[test]
-    fn read_executor_state_parses_plans_array() {
-        let dir = tempdir().expect("tempdir");
-        let state_dir = RokoLayout::for_project(dir.path()).state_dir();
-        std::fs::create_dir_all(&state_dir).expect("state dir");
-        std::fs::write(
-            state_dir.join("executor.json"),
-            r#"{"plans":[{"plan_id":"plan-a","tasks_completed":1,"tasks_total":3}]}"#,
-        )
-        .expect("write executor state");
-
-        let state = read_executor_state(dir.path()).expect("state");
-        assert_eq!(state, vec![("plan-a".to_string(), 1, 3)]);
     }
 
     #[test]

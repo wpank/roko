@@ -1434,7 +1434,7 @@ pub fn refresh_correction_audit() -> Vec<RefreshCorrection> {
         // ── DashboardData.tick() standalone fallback ──
         RefreshCorrection {
             location: "tui/dashboard.rs::DashboardData::tick".into(),
-            reads: "executor.json, efficiency.jsonl, experiments.json, \
+            reads: "efficiency.jsonl, experiments.json, \
                     gate-thresholds.json, cascade-router.json, signals.jsonl, \
                     episodes.jsonl, events.jsonl, task-outputs/"
                 .into(),

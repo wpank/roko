@@ -633,7 +633,6 @@ Data aggregated from all discovered sidecars in parallel.
 | GET | `/api/predictions/claims` | Prediction claims |
 | GET | `/api/predictions/calibration/{agent_id}` | Calibration for an agent |
 | GET | `/api/knowledge/entries` | Knowledge entries (TTL-cached 30s) |
-| GET | `/api/knowledge/edges` | Knowledge graph edges |
 | GET | `/api/knowledge/search` | Search knowledge (`?q=<query>`) |
 | GET | `/api/knowledge/kinds` | Known knowledge kinds |
 | GET | `/api/tasks` | Tasks from all sidecars (TTL-cached 30s) |
@@ -679,18 +678,14 @@ All routes have both `/learning/` and `/learn/` prefix forms.
 |--------|------|-------------|
 | GET | `/api/learning/efficiency` | Task-level cost and timing |
 | GET | `/api/learning/costs` | Canonical runtime cost projection |
-| GET | `/api/learning/provider-outcomes` | Provider health for dashboards |
 | GET | `/api/learning/retries` | Retry attempt proof surface |
 | GET | `/api/learning/runtime-feedback` | Joined feedback store overview |
-| GET | `/api/learning/cascade-router` | Raw cascade router state |
-| GET | `/api/learning/cascade` | Model weights and routing stats |
 | GET | `/api/learning/cost-tiers` | T0/T1/T2 routing distribution |
-| GET | `/api/learning/experiments` | Full experiment store |
 | GET | `/api/learning/adaptive-thresholds` | EMA-based adaptive gate thresholds |
 | GET | `/api/learning/reflexes` | T0 reflex rules |
 | GET | `/api/learning/playbooks` | Playbook store |
 | GET | `/api/learning/model-scorecard` | Per-model scorecard |
-| GET | `/api/executor/state` | Executor snapshot |
+| GET | `/api/executor/state` | The hub's plans, tasks, agents and gate rows |
 
 ### 8.13 Research
 
@@ -729,7 +724,6 @@ Cell-composed runtime feeds with discovery, lifecycle, and Bus bridging.
 | Method | Path | Description |
 |--------|------|-------------|
 | GET/POST | `/api/feeds` | List / register feeds (`?kind=&agent_id=`) |
-| GET | `/api/feeds/catalog` | Built-in feed agents and descriptors |
 | GET | `/api/feeds/runtime` | All runtime feeds with status |
 | GET | `/api/feeds/runtime/{id}` | Detailed runtime status |
 | GET | `/api/feeds/discover` | Discover available feeds |
@@ -774,7 +768,6 @@ The StateHub reads a client uses are in 8.19.
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/statehub/snapshot` | Current StateHub projection snapshot |
-| GET | `/api/statehub/events` | Bounded replay from ring buffer (`?after_seq=&limit=&run_id=&type=`) |
 
 ### 8.20 Inference Gateway
 
@@ -1275,8 +1268,7 @@ curl -s -H "X-Api-Key: sk-test-key" http://127.0.0.1:6677/api/plans | jq .
 ### 12.5 Learning data
 
 ```bash
-curl -s http://127.0.0.1:6677/api/learning/cascade | jq .current_stage
-curl -s http://127.0.0.1:6677/api/learning/experiments | jq .running_experiments
+curl -s http://127.0.0.1:6677/api/learning/cost-tiers | jq .total
 curl -s http://127.0.0.1:6677/api/learning/adaptive-thresholds | jq .tracked_rungs
 ```
 

@@ -37,42 +37,37 @@ impl TuiState {
     /// this: its run state comes from the hub alone, and it takes only
     /// [`Self::apply_learning_files`] from disk.
     pub fn update_from_snapshot(&mut self, data: &DashboardData) {
-        let executor_summary = data.executor_summary();
-        if executor_summary.orchestrator_state.is_empty() {
-            // Try to derive orchestrator state from status.json when the
-            // executor summary is empty (standalone TUI without a live hub).
-            if !self.workdir.as_os_str().is_empty() {
-                let state_dir = self.workdir.join(".roko").join("state");
-                let runner_read = crate::runner::status_file::read_runner_status(&state_dir);
-                match &runner_read {
-                    crate::runner::status_file::RunnerStatusRead::Live(s) => {
-                        self.orchestrator_state = if s.current_phase.is_empty() {
-                            s.phase.clone()
-                        } else {
-                            s.current_phase.clone()
-                        };
-                    }
-                    // A finished run shows how it ended (bug-f7f3bb).
-                    crate::runner::status_file::RunnerStatusRead::Finished(s) => {
-                        self.orchestrator_state = s.phase.clone();
-                    }
-                    crate::runner::status_file::RunnerStatusRead::Stale(_) => {
-                        self.orchestrator_state = String::from("stale/offline");
-                    }
-                    crate::runner::status_file::RunnerStatusRead::Missing => {
-                        if self.orchestrator_state.is_empty() {
-                            self.orchestrator_state = String::from("idle");
-                        }
+        // The orchestrator state of a state built without a hub comes from
+        // the runner status file.
+        if !self.workdir.as_os_str().is_empty() {
+            let state_dir = self.workdir.join(".roko").join("state");
+            let runner_read = crate::runner::status_file::read_runner_status(&state_dir);
+            match &runner_read {
+                crate::runner::status_file::RunnerStatusRead::Live(s) => {
+                    self.orchestrator_state = if s.current_phase.is_empty() {
+                        s.phase.clone()
+                    } else {
+                        s.current_phase.clone()
+                    };
+                }
+                // A finished run shows how it ended (bug-f7f3bb).
+                crate::runner::status_file::RunnerStatusRead::Finished(s) => {
+                    self.orchestrator_state = s.phase.clone();
+                }
+                crate::runner::status_file::RunnerStatusRead::Stale(_) => {
+                    self.orchestrator_state = String::from("stale/offline");
+                }
+                crate::runner::status_file::RunnerStatusRead::Missing => {
+                    if self.orchestrator_state.is_empty() {
+                        self.orchestrator_state = String::from("idle");
                     }
                 }
-            } else if self.orchestrator_state.is_empty() {
-                self.orchestrator_state = String::from("idle");
             }
-        } else {
-            self.orchestrator_state = executor_summary.orchestrator_state;
+        } else if self.orchestrator_state.is_empty() {
+            self.orchestrator_state = String::from("idle");
         }
-        self.current_iteration = executor_summary.current_iteration;
-        self.current_phase = executor_summary.current_phase;
+        self.current_iteration = 0;
+        self.current_phase.clear();
         let latest_events = latest_agent_events(&data.efficiency_events);
         let latest_route_metrics = latest_route_metrics(&data.efficiency_events, data);
         self.gate_trends.clear();
@@ -485,9 +480,35 @@ impl TuiState {
     /// per-event payloads the snapshot cannot carry (efficiency events,
     /// experiment store) are tailed from the local `.roko/learn/` files by
     /// [`Self::sync_connected_learning_files`].
+    ///
+    /// It runs one applier per concern, each owning the fields its doc names,
+    /// in a fixed order: later appliers read what earlier ones wrote (the cost
+    /// totals sum the agent rows, the summaries and waves read the plan list),
+    /// and the selections are restored by id last, from the rows captured in
+    /// [`PriorRows`] before anything changed.
     pub fn update_from_dashboard_snapshot(&mut self, snap: &roko_core::DashboardSnapshot) {
-        // One run clock spans the whole announced plan set, including the
-        // gaps between plans when nothing is active.
+        self.apply_snapshot_run_clock(snap);
+        let prior = PriorRows::capture(self);
+        self.apply_snapshot_plans(snap, &prior);
+        self.apply_snapshot_agents(snap, &prior);
+        self.apply_snapshot_gates(snap);
+        self.event_log = snap.event_log.iter().cloned().collect();
+        self.rev_event_log.bump();
+        self.apply_snapshot_learning_json(snap);
+        self.apply_snapshot_costs(snap);
+        self.apply_snapshot_summaries(snap);
+        self.apply_snapshot_orchestration(snap, prior);
+        self.apply_snapshot_outputs(snap);
+        // Learning files the snapshot cannot carry (per-event payloads).
+        self.sync_connected_learning_files();
+        self.apply_snapshot_provider_statuses();
+        self.refresh_cached_unified_log();
+    }
+
+    /// The run clock: one clock spans the whole announced plan set, including
+    /// the gaps between plans when nothing is active. Owns `plan_set_running`,
+    /// `plan_set`, `run_duration_secs` and `run_started`.
+    fn apply_snapshot_run_clock(&mut self, snap: &roko_core::DashboardSnapshot) {
         self.plan_set_running = snap.plan_set.is_some() && !snap.plan_set_complete();
         self.plan_set = snap
             .plan_set
@@ -516,64 +537,14 @@ impl TuiState {
             self.run_duration_secs = None;
             self.run_started = None;
         }
-        let prev_selected_plan_id = self
-            .plans
-            .get(self.selected_plan_idx)
-            .map(|plan| plan.id.clone());
-        let prev_current_plan_id = self
-            .plans
-            .get(self.current_plan_idx)
-            .map(|plan| plan.id.clone());
-        let prev_selected_agent_id = self
-            .agents
-            .get(self.selected_agent)
-            .map(|agent| agent.id.clone());
-        let prev_plan_order: HashMap<String, usize> = self
-            .plans
-            .iter()
-            .enumerate()
-            .map(|(idx, plan)| (plan.id.clone(), idx))
-            .collect();
-        let prev_agent_order: HashMap<String, usize> = self
-            .agents
-            .iter()
-            .enumerate()
-            .map(|(idx, agent)| (agent.id.clone(), idx))
-            .collect();
-        let prev_plan_expanded: HashMap<String, bool> = self
-            .plans
-            .iter()
-            .map(|plan| (plan.id.clone(), plan.expanded))
-            .collect();
-        let prev_plan_elapsed: HashMap<String, f64> = self
-            .plans
-            .iter()
-            .map(|plan| (plan.id.clone(), plan.elapsed_secs))
-            .collect();
-        // P5.5: preserve per-plan started_at so the live elapsed timer is not
-        // reset to Instant::now() on every snapshot update for active plans.
-        let prev_plan_started_at: HashMap<String, Instant> = self
-            .plans
-            .iter()
-            .filter_map(|plan| plan.started_at.map(|t| (plan.id.clone(), t)))
-            .collect();
-        let prev_plan_wave: HashMap<String, Option<usize>> = self
-            .plans
-            .iter()
-            .map(|plan| (plan.id.clone(), plan.wave))
-            .collect();
-        let prev_task_elapsed: HashMap<String, f64> = self
-            .current_task_checklist
-            .iter()
-            .map(|task| (task.id.clone(), task.elapsed_secs))
-            .collect();
-        let prev_agent_rows: HashMap<String, AgentRow> = self
-            .agents
-            .iter()
-            .cloned()
-            .map(|agent| (agent.id.clone(), agent))
-            .collect();
-        let prev_route_metrics = self.route_metrics.clone();
+    }
+
+    /// The task checklist and the plan list: the snapshot's plans (an
+    /// announced plan set's members in execution order, grouped by wave),
+    /// then plans that only tasks name. Rows keep what the snapshot does not
+    /// carry (elapsed time, wave, expansion, start instant) from `prior`.
+    /// Owns `current_task_checklist` and `plans`.
+    fn apply_snapshot_plans(&mut self, snap: &roko_core::DashboardSnapshot, prior: &PriorRows) {
         let mut snapshot_tasks: Vec<&roko_core::dashboard_snapshot::TaskState> =
             snap.tasks.values().collect();
         snapshot_tasks.sort_by(|lhs, rhs| {
@@ -613,7 +584,11 @@ impl TuiState {
                         task.title.clone()
                     },
                     status,
-                    elapsed_secs: prev_task_elapsed.get(&task.task_id).copied().unwrap_or(0.0),
+                    elapsed_secs: prior
+                        .task_elapsed
+                        .get(&task.task_id)
+                        .copied()
+                        .unwrap_or(0.0),
                     depends_on,
                     acceptance_text: None,
                     verify_command: None,
@@ -642,11 +617,12 @@ impl TuiState {
             plan_set_position(lhs)
                 .cmp(&plan_set_position(rhs))
                 .then_with(|| {
-                    prev_plan_order
+                    prior
+                        .plan_order
                         .get(lhs)
                         .copied()
                         .unwrap_or(usize::MAX)
-                        .cmp(&prev_plan_order.get(rhs).copied().unwrap_or(usize::MAX))
+                        .cmp(&prior.plan_order.get(rhs).copied().unwrap_or(usize::MAX))
                 })
                 .then_with(|| lhs.cmp(rhs))
         });
@@ -676,10 +652,10 @@ impl TuiState {
                     tasks_total,
                     tasks_done: plan.tasks_done.min(tasks_total),
                     tasks_failed: plan.tasks_failed.min(tasks_total),
-                    elapsed_secs: prev_plan_elapsed.get(plan_id).copied().unwrap_or(0.0),
+                    elapsed_secs: prior.plan_elapsed.get(plan_id).copied().unwrap_or(0.0),
                     wave: plan_set_wave(plan_id)
-                        .or_else(|| prev_plan_wave.get(plan_id).copied().flatten()),
-                    expanded: prev_plan_expanded.get(plan_id).copied().unwrap_or(false),
+                        .or_else(|| prior.plan_wave.get(plan_id).copied().flatten()),
+                    expanded: prior.plan_expanded.get(plan_id).copied().unwrap_or(false),
                     tasks,
                     branch: Some(crate::orchestrator::worktree::format_branch_name(plan_id)),
                     worktree_path: None,
@@ -692,7 +668,8 @@ impl TuiState {
                     // transitions into the active state for the first time.
                     started_at: if plan.active {
                         Some(
-                            prev_plan_started_at
+                            prior
+                                .plan_started_at
                                 .get(plan_id)
                                 .copied()
                                 .unwrap_or_else(Instant::now),
@@ -739,9 +716,9 @@ impl TuiState {
                 tasks_total,
                 tasks_done,
                 tasks_failed,
-                elapsed_secs: prev_plan_elapsed.get(&plan_id).copied().unwrap_or(0.0),
-                wave: prev_plan_wave.get(&plan_id).copied().flatten(),
-                expanded: prev_plan_expanded.get(&plan_id).copied().unwrap_or(false),
+                elapsed_secs: prior.plan_elapsed.get(&plan_id).copied().unwrap_or(0.0),
+                wave: prior.plan_wave.get(&plan_id).copied().flatten(),
+                expanded: prior.plan_expanded.get(&plan_id).copied().unwrap_or(false),
                 tasks,
                 branch: Some(crate::orchestrator::worktree::format_branch_name(&plan_id)),
                 worktree_path: None,
@@ -752,7 +729,8 @@ impl TuiState {
                 // P5.5: preserve existing Instant for plans already tracked.
                 started_at: if active {
                     Some(
-                        prev_plan_started_at
+                        prior
+                            .plan_started_at
                             .get(&plan_id)
                             .copied()
                             .unwrap_or_else(Instant::now),
@@ -765,14 +743,21 @@ impl TuiState {
 
         // Populate task detail fields (P5.1-P5.2) from plan TaskEntry data.
         populate_task_row_details(&mut self.current_task_checklist, &self.plans);
+    }
 
+    /// The agent rows, their route metrics and output history. A snapshot
+    /// field left empty falls back to the agent's previous row in `prior`.
+    /// Owns `agents` and `route_metrics`, feeds `agent_output_history`, and
+    /// prunes the agent output caches and streams.
+    fn apply_snapshot_agents(&mut self, snap: &roko_core::DashboardSnapshot, prior: &PriorRows) {
         let mut agent_ids: Vec<String> = snap.agents.keys().cloned().collect();
         agent_ids.sort_by(|lhs, rhs| {
-            prev_agent_order
+            prior
+                .agent_order
                 .get(lhs)
                 .copied()
                 .unwrap_or(usize::MAX)
-                .cmp(&prev_agent_order.get(rhs).copied().unwrap_or(usize::MAX))
+                .cmp(&prior.agent_order.get(rhs).copied().unwrap_or(usize::MAX))
                 .then_with(|| lhs.cmp(rhs))
         });
 
@@ -780,7 +765,7 @@ impl TuiState {
             .iter()
             .map(|agent_id| {
                 let agent = &snap.agents[agent_id];
-                let prev_row = prev_agent_rows.get(agent_id);
+                let prev_row = prior.agent_rows.get(agent_id);
                 let model = prev_row.map(|row| row.model.clone()).unwrap_or_default();
                 let context_limit = prev_row
                     .map(|row| row.context_limit)
@@ -867,7 +852,8 @@ impl TuiState {
             .agents
             .iter()
             .map(|agent| {
-                let metrics = prev_route_metrics
+                let metrics = prior
+                    .route_metrics
                     .get(&agent.id)
                     .cloned()
                     .map(|mut metrics| {
@@ -898,7 +884,13 @@ impl TuiState {
 
         self.prune_agent_output_cache();
         self.prune_agent_streams();
+    }
 
+    /// Gate verdicts and what goes with them: the active rung, diagnoses,
+    /// experiment winners, gate trends and failures, per-task gate output,
+    /// affect, the critical-path ETA and the agent topology. Owns those
+    /// fields (`gate_results` through `agent_topology_status`).
+    fn apply_snapshot_gates(&mut self, snap: &roko_core::DashboardSnapshot) {
         self.gate_results = snap
             .gates
             .iter()
@@ -948,12 +940,13 @@ impl TuiState {
         } else if !matches!(self.agent_topology_status, AgentTopologyStatus::Ready) {
             self.agent_topology = snap.agent_topology.clone();
         }
+    }
 
-        // --- Event log from snapshot ---
-        self.event_log = snap.event_log.iter().cloned().collect();
-        self.rev_event_log.bump();
-
-        // --- Learning data (pushed JSON parsed into the typed view structs) ---
+    /// The learning data the snapshot pushes as JSON, parsed into the typed
+    /// view structs. It re-parses only on change: the stored strings double
+    /// as change detectors. Owns `cascade_router_json`, `cascade_router`,
+    /// `gate_thresholds_json` and `gate_results_page.threshold_rows`.
+    fn apply_snapshot_learning_json(&mut self, snap: &roko_core::DashboardSnapshot) {
         // Re-parse only on change; the stored strings double as change detectors.
         if snap.cascade_router_json != self.cascade_router_json {
             self.cascade_router_json
@@ -992,8 +985,13 @@ impl TuiState {
                 }
             }
         }
+    }
 
-        // --- Token/cost aggregation across agents ---
+    /// Token and cost totals across the agents [`Self::apply_snapshot_agents`]
+    /// wrote, SPENT, and the token history. Owns `cumulative_input_tokens`,
+    /// `cumulative_output_tokens`, `token_total`, `cost_dollars` and
+    /// `token_history`, and refreshes the efficiency rates when a total moved.
+    fn apply_snapshot_costs(&mut self, snap: &roko_core::DashboardSnapshot) {
         self.cumulative_input_tokens = self.agents.iter().map(|a| a.input_tokens).sum();
         self.cumulative_output_tokens = self.agents.iter().map(|a| a.output_tokens).sum();
         self.token_total = self.cumulative_input_tokens + self.cumulative_output_tokens;
@@ -1027,8 +1025,13 @@ impl TuiState {
         {
             self.update_efficiency_rates();
         }
+    }
 
-        // -- network stats --
+    /// Network stats and the summary rows the left and right panels read in
+    /// approval mode, built from the plans and agents written above. Owns
+    /// `agents_online`, `gate_pass_rate`, `plan_groups`, `plan_summaries`,
+    /// `agent_summaries` and `gate_result_summaries`.
+    fn apply_snapshot_summaries(&mut self, snap: &roko_core::DashboardSnapshot) {
         self.agents_online = snap.agents.values().filter(|agent| agent.active).count();
         self.gate_pass_rate = snapshot_gate_pass_rate(&snap.gates);
 
@@ -1114,7 +1117,17 @@ impl TuiState {
                 },
             })
             .collect();
+    }
 
+    /// The phase pipeline, execution waves, orchestrator state and current
+    /// phase, then the selections restored by id from `prior`. Owns
+    /// `phase_pipeline`, `execution_waves`, `orchestrator_state`,
+    /// `current_phase`, `filter` and the selected plan, agent and wave.
+    fn apply_snapshot_orchestration(
+        &mut self,
+        snap: &roko_core::DashboardSnapshot,
+        prior: PriorRows,
+    ) {
         self.phase_pipeline = build_phase_pipeline_from_dashboard_snapshot(snap);
         self.execution_waves = rebuild_execution_waves(&self.plans, &self.execution_waves);
 
@@ -1139,22 +1152,27 @@ impl TuiState {
         restore_selected_plan_idx(
             &self.plans,
             &mut self.selected_plan_idx,
-            prev_selected_plan_id,
+            prior.selected_plan_id,
         );
         restore_selected_plan_idx(
             &self.plans,
             &mut self.current_plan_idx,
-            prev_current_plan_id,
+            prior.current_plan_id,
         );
         restore_selected_agent_idx(
             &self.agents,
             &mut self.selected_agent,
-            prev_selected_agent_id,
+            prior.selected_agent_id,
         );
         self.selected_agent_tab = self.selected_agent_tab.min(6);
         self.selected_wave_idx =
             clamp_selected_wave_idx(self.selected_wave_idx, self.execution_waves.len());
+    }
 
+    /// What the snapshot carries for display as is: task output tails, the
+    /// marketplace jobs, knowledge entries, the efficiency and c-factor
+    /// trends, gate output lines and the inbox. Owns those fields.
+    fn apply_snapshot_outputs(&mut self, snap: &roko_core::DashboardSnapshot) {
         // The connected snapshot is authoritative. Rebuild instead of only
         // inserting so completed/removed tasks do not leak entries forever.
         self.task_output_tails = snap
@@ -1265,11 +1283,11 @@ impl TuiState {
         // Sort by received_at_ms so the oldest pending items appear at the top.
         self.inbox_items = snap.inbox_items.values().cloned().collect();
         self.inbox_items.sort_by_key(|item| item.received_at_ms);
+    }
 
-        // --- Learning files the snapshot cannot carry (per-event payloads) ---
-        self.sync_connected_learning_files();
-
-        // --- Provider statuses (F10) ---
+    /// The provider statuses (F10), from the efficiency events the learning
+    /// files gave. Owns `provider_statuses` and clamps `providers_selected`.
+    fn apply_snapshot_provider_statuses(&mut self) {
         if !self.workdir.as_os_str().is_empty() {
             self.provider_statuses =
                 populate_provider_statuses(&self.workdir, &self.efficiency_events);
@@ -1279,8 +1297,90 @@ impl TuiState {
                 self.providers_selected = self.provider_statuses.len() - 1;
             }
         }
+    }
+}
 
-        self.refresh_cached_unified_log();
+/// What a hub snapshot leaves out of the rows it replaces, taken from the
+/// state before [`TuiState::update_from_dashboard_snapshot`] rewrites it: the
+/// selections by id, the order of plans and agents, and per-row fields the
+/// snapshot does not carry.
+struct PriorRows {
+    selected_plan_id: Option<String>,
+    current_plan_id: Option<String>,
+    selected_agent_id: Option<String>,
+    plan_order: HashMap<String, usize>,
+    agent_order: HashMap<String, usize>,
+    plan_expanded: HashMap<String, bool>,
+    plan_elapsed: HashMap<String, f64>,
+    /// P5.5: each active plan's start instant, so the live elapsed timer is
+    /// not reset to `Instant::now()` on every snapshot.
+    plan_started_at: HashMap<String, Instant>,
+    plan_wave: HashMap<String, Option<usize>>,
+    task_elapsed: HashMap<String, f64>,
+    agent_rows: HashMap<String, AgentRow>,
+    route_metrics: HashMap<String, super::RouteMetrics>,
+}
+
+impl PriorRows {
+    fn capture(state: &TuiState) -> Self {
+        Self {
+            selected_plan_id: state
+                .plans
+                .get(state.selected_plan_idx)
+                .map(|plan| plan.id.clone()),
+            current_plan_id: state
+                .plans
+                .get(state.current_plan_idx)
+                .map(|plan| plan.id.clone()),
+            selected_agent_id: state
+                .agents
+                .get(state.selected_agent)
+                .map(|agent| agent.id.clone()),
+            plan_order: state
+                .plans
+                .iter()
+                .enumerate()
+                .map(|(idx, plan)| (plan.id.clone(), idx))
+                .collect(),
+            agent_order: state
+                .agents
+                .iter()
+                .enumerate()
+                .map(|(idx, agent)| (agent.id.clone(), idx))
+                .collect(),
+            plan_expanded: state
+                .plans
+                .iter()
+                .map(|plan| (plan.id.clone(), plan.expanded))
+                .collect(),
+            plan_elapsed: state
+                .plans
+                .iter()
+                .map(|plan| (plan.id.clone(), plan.elapsed_secs))
+                .collect(),
+            plan_started_at: state
+                .plans
+                .iter()
+                .filter_map(|plan| plan.started_at.map(|t| (plan.id.clone(), t)))
+                .collect(),
+            plan_wave: state
+                .plans
+                .iter()
+                .map(|plan| (plan.id.clone(), plan.wave))
+                .collect(),
+            task_elapsed: state
+                .current_task_checklist
+                .iter()
+                .map(|task| (task.id.clone(), task.elapsed_secs))
+                .collect(),
+            agent_rows: state
+                .agents
+                .iter()
+                .cloned()
+                .map(|agent| (agent.id.clone(), agent))
+                .collect(),
+            route_metrics: state.route_metrics.clone(),
+        }
     }
 }
 

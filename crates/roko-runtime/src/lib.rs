@@ -7,8 +7,7 @@
 //! - **[`cancel`]**: cooperative cancellation tokens and shutdown
 //!   coordination.
 //! - **[`state_hub`]**: the push dashboard state (`DashboardEvent` in, a
-//!   `watch` snapshot out) the TUI, SSE and WebSocket read, and
-//!   [`state_snapshot`], the checksummed orchestration state snapshot.
+//!   `watch` snapshot out) the TUI, SSE and WebSocket read.
 //! - **[`run_report`]**: the report of a one-task `roko run`.
 //! - **[`jsonl_logger`]**: serve's runtime-event log
 //!   (`.roko/runtime-events.jsonl`); [`http_event_sink`] forwards events.
@@ -66,7 +65,6 @@ pub mod reactive_agent;
 pub mod run_report;
 pub mod runtime_event_dashboard;
 pub mod state_hub;
-pub mod state_snapshot;
 pub mod telemetry_projection_aggregator;
 #[cfg(feature = "cognitive-clock")]
 pub mod theta_consumer;
@@ -125,12 +123,6 @@ pub use state_hub::{
     LensQueueSnapshot, LensRuntimeControl, LensRuntimeSnapshot, ProjectionState, SharedStateHub,
     StateHub, StateHubMaterializedSnapshot, StateHubSender, StateHubSnapshotProvenance,
     shared_state_hub,
-};
-pub use state_snapshot::{
-    DurableDashboardProjection, DurableRunnerProjection, LEGACY_EXECUTOR_RELATIVE_PATH,
-    MAX_DURABLE_RUNNER_PROJECTION_BYTES, RunnerProjectionSource, STATE_SNAPSHOT_RELATIVE_PATH,
-    STATE_SNAPSHOT_VERSION, StateSnapshot, load_durable_dashboard_projection,
-    load_durable_runner_projection, validate_state_snapshot,
 };
 // task_scheduler retired with WorkflowEngine
 pub use telemetry_projection_aggregator::{

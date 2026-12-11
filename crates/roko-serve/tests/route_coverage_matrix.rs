@@ -223,11 +223,7 @@ fn matrix() -> Vec<MatrixRow> {
         // -- Learning --
         MatrixRow {
             method: Method::GET,
-            path: "/api/learning/experiments",
-        },
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/learning/cascade-router",
+            path: "/api/learning/cost-tiers",
         },
         // -- Marketplace (501 stubs) --
         MatrixRow {

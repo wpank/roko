@@ -525,26 +525,6 @@ fn render_knowledge(state: &ShowState) -> String {
 
 fn render_plans(state: &ShowState) -> String {
     let mut out = header(state, "plans");
-    if let Some(current) = &state.data.current_plan_execution {
-        push_section(&mut out, "current");
-        push_kv(
-            &mut out,
-            "plan",
-            &format!("{} | {}", current.plan_id, current.plan_title),
-        );
-        push_kv(
-            &mut out,
-            "tasks",
-            &format!("{}/{}", current.tasks_done, current.tasks_total),
-        );
-        if let Some(task) = &current.current_task {
-            push_kv(
-                &mut out,
-                "current task",
-                &format!("{} | {}", task.task_id, task.description),
-            );
-        }
-    }
 
     push_section(&mut out, "all plans");
     if state.data.plans.is_empty() {
@@ -1022,17 +1002,6 @@ fn knowledge_json(state: &ShowState) -> Value {
 }
 
 fn plans_json(state: &ShowState) -> Value {
-    let current = state.data.current_plan_execution.as_ref().map(|current| {
-        serde_json::json!({
-            "plan_id": current.plan_id,
-            "title": current.plan_title,
-            "tasks_done": current.tasks_done,
-            "tasks_total": current.tasks_total,
-            "current_task": current.current_task.as_ref().map(|task| {
-                serde_json::json!({ "task_id": task.task_id, "description": task.description })
-            }),
-        })
-    });
     let plans: Vec<Value> = state
         .data
         .plans
@@ -1049,7 +1018,7 @@ fn plans_json(state: &ShowState) -> Value {
             })
         })
         .collect();
-    serde_json::json!({ "current": current, "plans": plans })
+    serde_json::json!({ "plans": plans })
 }
 
 fn learning_json(state: &ShowState) -> Value {
@@ -1227,30 +1196,6 @@ fn collect_work_items(
         if let Some(item) = work_item_from_json_path(&path, "work") {
             items.insert(item.id.clone(), item);
         }
-    }
-
-    if let Some(current) = &data.current_plan_execution
-        && !current.plan_id.is_empty()
-    {
-        let runner_source = data
-            .runner_projection_path()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| workdir.join(roko_runtime::STATE_SNAPSHOT_RELATIVE_PATH));
-        items.insert(
-            current.plan_id.clone(),
-            WorkItemSummary {
-                id: current.plan_id.clone(),
-                kind: String::from("current-plan"),
-                status: String::from("running"),
-                prompt: current.plan_title.clone(),
-                tasks_done: Some(current.tasks_done),
-                tasks_total: Some(current.tasks_total),
-                cost_usd: plan_costs.get(&current.plan_id).copied(),
-                created: None,
-                source: runner_source.clone(),
-                modified_ms: path_modified_ms(&runner_source),
-            },
-        );
     }
 
     let mut values = items.into_values().collect::<Vec<_>>();
@@ -1580,20 +1525,6 @@ fn header(state: &ShowState, title: &str) -> String {
     let _ = writeln!(out, "roko show {title}");
     let _ = writeln!(out, "workspace: {}", state.workdir.display());
     let _ = writeln!(out, "state: {}", state.layout.root().display());
-    let _ = writeln!(
-        out,
-        "runner projection: {}",
-        state.data.runner_projection_status()
-    );
-    if let Some(path) = state.data.runner_projection_path() {
-        let _ = writeln!(out, "runner source: {}", path.display());
-    }
-    if let Some(generation) = state.data.runner_projection_generation() {
-        let _ = writeln!(out, "runner generation: {generation}");
-    }
-    if let Some(error) = state.data.runner_projection_error() {
-        let _ = writeln!(out, "runner error: {error}");
-    }
     out
 }
 

@@ -87,14 +87,6 @@ const MIN_SUPPORTED_SCHEMA_VERSION: u32 = 2;
 
 /// Schema version of the cost ledger files checkpoints before v5 wrote.
 const COST_LEDGER_SCHEMA_VERSION: u32 = 1;
-/// Runner-v2 snapshot paths that a bare `--resume-plan` (or `roko resume`)
-/// may pass: the clap `default_missing_value` and the legacy executor file.
-/// Both mean "resume from the canonical Graph checkpoint root".
-const DEFAULT_RUNNER_RESUME_PATHS: [&str; 2] = [
-    ".roko/state/state-snapshot.json",
-    ".roko/state/executor.json",
-];
-
 /// Known extension namespace for workspace/attempt state (#249).
 pub const WORKSPACE_ATTEMPT_EXTENSION: &str = "roko.workspace.attempt@1";
 
@@ -2552,16 +2544,7 @@ fn resolve_checkpoint_paths(
             workdir.join(path)
         }
     });
-    let is_runner_default = |path: &Path| {
-        DEFAULT_RUNNER_RESUME_PATHS
-            .iter()
-            .any(|default| path == workdir.join(default))
-    };
-    let base = match requested {
-        None => canonical_graph_root,
-        Some(path) if is_runner_default(&path) => canonical_graph_root,
-        Some(path) => path,
-    };
+    let base = requested.unwrap_or(canonical_graph_root);
 
     let is_manifest = base
         .extension()
@@ -5424,11 +5407,10 @@ depends_on = ["T1"]
         let dir = tempdir().expect("tempdir");
         let canonical = dir.path().join(".roko/state/graph/p/checkpoint.json");
         // The clap `default_missing_value`, relative and as `roko resume`
-        // passes it (absolute), plus the legacy executor path.
+        // passes it (absolute).
         for requested in [
-            PathBuf::from(".roko/state/state-snapshot.json"),
-            dir.path().join(".roko/state/state-snapshot.json"),
-            PathBuf::from("./.roko/state/executor.json"),
+            PathBuf::from(".roko/state/graph"),
+            dir.path().join(".roko/state/graph"),
         ] {
             for plan_count in [1, 8] {
                 let paths = resolve_checkpoint_paths(dir.path(), Some(&requested), "p", plan_count)

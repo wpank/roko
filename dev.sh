@@ -238,9 +238,7 @@ event log (--log-file {bundle}/events.jsonl), and these environment variables:
   ROKO_FAST_PLAN_DEADLINE_SECS=<deadline minus settlement headroom>
   ROKO_GATE_MODE=focused
   ROKO_COMPILE_CONCURRENCY=1
-  ROKO_FAST_SETTLEMENT_HEADROOM_SECS=<reserved settlement seconds>
   ROKO_TASK_VERIFY_ONLY=1
-  ROKO_SKIP_PREFLIGHT=1
 
 On the Graph engine, ROKO_FAST_MODE bounds prompt context, enforces the
 one-verify plan contract, and stops the run at ROKO_FAST_PLAN_DEADLINE_SECS
@@ -353,9 +351,7 @@ HELP
   export ROKO_FAST_PLAN_DEADLINE_SECS="$runner_deadline"
   export ROKO_GATE_MODE=focused
   export ROKO_COMPILE_CONCURRENCY=1
-  export ROKO_FAST_SETTLEMENT_HEADROOM_SECS="$settlement_headroom"
   export ROKO_TASK_VERIFY_ONLY=1
-  export ROKO_SKIP_PREFLIGHT=1
 
   info "FAST mode is opt-in: prebuilt binary, bounded context, bounded run, evidence capture"
   info "Plan: $plans_dir (run budget=${runner_deadline}s + settlement headroom=${settlement_headroom}s, retries=$max_retries)"
@@ -648,7 +644,7 @@ cmd_status() {
   if [ -d "$ROKO_DIR" ]; then
     for f in "$ROKO_DIR"/signals.jsonl "$ROKO_DIR"/episodes.jsonl "$ROKO_DIR"/learn/efficiency.jsonl \
              "$ROKO_DIR"/learn/cascade-router.json "$ROKO_DIR"/learn/gate-thresholds.json \
-             "$ROKO_DIR"/learn/experiments.json "$ROKO_DIR"/state/executor.json; do
+             "$ROKO_DIR"/learn/experiments.json; do
       if [ -f "$f" ]; then
         local sz
         sz=$(stat -f%z "$f" 2>/dev/null || stat -c%s "$f" 2>/dev/null || echo 0)

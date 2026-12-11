@@ -606,7 +606,7 @@ Examples:
             long = "resume-plan",
             value_name = "PATH",
             num_args = 0..=1,
-            default_missing_value = ".roko/state/state-snapshot.json"
+            default_missing_value = ".roko/state/graph"
         )]
         resume_plan: Option<PathBuf>,
         /// Maximize mode for this run alone, as `roko plan run --no-holdout`
@@ -1636,17 +1636,6 @@ fn format_error_with_hint(err: &anyhow::Error) -> String {
 /// Return an optional hint string based on common error patterns.
 fn error_hint(msg: &str) -> Option<&'static str> {
     let lower = msg.to_lowercase();
-
-    // State recovery errors must be checked before the generic auth pattern
-    // to prevent "authoritative" from matching the "auth" substring.
-    if lower.contains("state recovery required") || lower.contains("state snapshot corrupt") {
-        return Some(
-            "run with `--fresh` to archive prior state and start a new run. \
-             The corrupt snapshot has been preserved for diagnosis. \
-             (--fresh is a temporary compatibility escape; a future release \
-             will replace it with plan-scoped run management)",
-        );
-    }
 
     if lower.contains("no .roko directory")
         || lower.contains(".roko/")

@@ -28,10 +28,6 @@ use roko_learn::episode_logger::Episode;
 use roko_learn::prompt_experiment::ExperimentStore;
 #[cfg(test)]
 use roko_learn::skill_library::Skill;
-use roko_runtime::{
-    LEGACY_EXECUTOR_RELATIVE_PATH, RunnerProjectionSource, STATE_SNAPSHOT_RELATIVE_PATH,
-    load_durable_runner_projection,
-};
 
 use super::cursors::{EpisodeCursor, EventLogCursor, SignalCursor};
 use super::display_utils::truncate as truncate_str;
@@ -97,12 +93,6 @@ pub(super) fn resolve_episodes_path(root: &Path) -> PathBuf {
 pub(super) struct FileStamp {
     pub(super) modified: Option<SystemTime>,
     pub(super) len: u64,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-struct RunnerProjectionStamp {
-    state_snapshot: FileStamp,
-    legacy_executor: FileStamp,
 }
 
 impl FileStamp {
@@ -330,25 +320,14 @@ pub struct DashboardData {
     /// Effective `[gates]` configuration. It bounds the retry budgets the gate
     /// pages show, as it bounds those of plan runs.
     gates: roko_core::config::GatesConfig,
-    /// Cached executor state from the canonical durable Runner projection.
-    executor_state: Value,
-    /// Durable source supplying `executor_state`.
-    runner_projection_source: Option<RunnerProjectionSource>,
-    /// Exact durable source path supplying `executor_state`.
-    runner_projection_path: Option<PathBuf>,
-    /// Stable identity of the exact durable generation.
-    runner_projection_generation: Option<String>,
-    /// Missing/invalid loader status retained for TUI and `roko show`.
-    runner_projection_status: String,
-    /// Loader failure retained instead of silently becoming empty state.
-    runner_projection_error: Option<String>,
-    /// Last observed canonical and legacy state file metadata.
-    executor_state_stamp: RunnerProjectionStamp,
-    /// Plans from executor state.
+    /// The plans under `plans/`, with the status of their Graph checkpoints.
     pub plans: Vec<PlanSummary>,
-    /// Currently executing tasks.
+    /// Currently executing tasks. A load from disk leaves this empty, as it
+    /// does [`Self::current_plan_execution`]: run state reaches the TUI from
+    /// the hub. Only states built from fixtures
+    /// ([`super::state::TuiState::from_dashboard_data`]) fill them.
     pub active_tasks: Vec<TaskSummary>,
-    /// Agents tracked by the process supervisor.
+    /// The running `roko agent` sidecars (`.roko/runtime/agents.json`).
     pub agents: Vec<AgentSummary>,
     /// Verify verdicts collected from signals.
     pub gate_results: Vec<GateResultSummary>,
@@ -380,13 +359,14 @@ pub struct DashboardData {
     gate_thresholds_stamp: FileStamp,
     /// Most recent signals from `.roko/signals.jsonl`.
     pub recent_signals: Vec<SignalSummary>,
-    /// Cached signal-derived gate results when executor state does not provide them.
+    /// Cached signal-derived gate results.
     signal_gate_results: Vec<GateResultSummary>,
     /// Parsed gate-related signals for the gate-results page.
     gate_signal_summaries: Vec<GateSignalSummary>,
     /// Incremental cursor over `.roko/signals.jsonl`.
     signal_cursor: SignalCursor,
-    /// Snapshot of the currently executing plan for the Plan Execution page.
+    /// Snapshot of the currently executing plan for the Plan Execution page;
+    /// see [`Self::active_tasks`] for who fills it.
     pub current_plan_execution: Option<PlanExecutionSnapshot>,
     /// Incremental cursor over `.roko/episodes.jsonl`.
     episode_cursor: EpisodeCursor,
@@ -422,14 +402,6 @@ pub struct DashboardData {
     cfactor_tailer: super::jsonl_tailer::IncrementalTailer<CFactor>,
 }
 
-/// Derived executor snapshot fields used by TUI orchestration chrome.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ExecutorSummary {
-    pub orchestrator_state: String,
-    pub current_iteration: usize,
-    pub current_phase: String,
-}
-
 impl DashboardData {
     /// Load dashboard data from a workspace root, falling back to empty data on errors.
     #[must_use]
@@ -449,44 +421,6 @@ impl DashboardData {
             .map(|config| (config.budget, config.gates))
             .unwrap_or_default();
 
-        let (runner_projection, runner_projection_status, runner_projection_error) =
-            match load_durable_runner_projection(&root) {
-                Ok(projection) => {
-                    let status = projection
-                        .as_ref()
-                        .map_or("missing", |projection| projection.source.label())
-                        .to_string();
-                    (projection, status, None)
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        error = %error,
-                        workdir = %root.display(),
-                        "failed to load durable Runner projection; using empty state"
-                    );
-                    (None, "invalid".to_string(), Some(error.to_string()))
-                }
-            };
-        let state = runner_projection
-            .as_ref()
-            .map_or(Value::Null, |projection| {
-                projection.executor_projection.clone()
-            });
-        let runner_projection_source = runner_projection
-            .as_ref()
-            .map(|projection| projection.source);
-        let runner_projection_path = runner_projection
-            .as_ref()
-            .map(|projection| projection.source_path.clone())
-            .or_else(|| {
-                (runner_projection_status == "invalid")
-                    .then(|| root.join(roko_runtime::STATE_SNAPSHOT_RELATIVE_PATH))
-            });
-        let runner_projection_generation = runner_projection
-            .as_ref()
-            .map(|projection| projection.generation.clone());
-        let state_stamp = runner_projection_stamp(&root);
-
         let mut signal_cursor = SignalCursor::new(&signals_path);
         let _ = signal_cursor.tick();
         let recent_signals = signal_cursor.recent_signals().to_vec();
@@ -501,30 +435,9 @@ impl DashboardData {
         let _ = event_log_cursor.tick();
         let event_log = event_log_cursor.event_log().to_vec();
 
-        let runner_projection_valid = runner_projection_status != "invalid";
-        let plans = if runner_projection_valid {
-            load_plan_summaries(&root, &state)
-        } else {
-            Vec::new()
-        };
-        let active_tasks = if runner_projection_valid {
-            load_active_tasks(&state)
-        } else {
-            Vec::new()
-        };
-        let mut agents = if runner_projection_valid {
-            load_agents(&state)
-        } else {
-            Vec::new()
-        };
-        if runner_projection_valid {
-            merge_runtime_agents(&mut agents, &root);
-        }
-        let gate_results = if runner_projection_valid {
-            load_gate_results(&state, &signal_gate_results)
-        } else {
-            Vec::new()
-        };
+        let plans = load_plan_summaries(&root);
+        let agents = load_runtime_agents(&root);
+        let gate_results = load_gate_results(&signal_gate_results);
         let efficiency_events = read_efficiency_events_sync(&efficiency_path);
         let efficiency = load_efficiency_summary(&efficiency_path);
         let efficiency_trend = load_efficiency_trend(&efficiency_path);
@@ -541,21 +454,11 @@ impl DashboardData {
             .collect::<Vec<_>>();
         experiments.sort_by(|a, b| a.experiment_id.cmp(&b.experiment_id));
         let experiment_winners = experiment_store.winner_summaries();
-        let adaptive_thresholds = match runner_projection
-            .as_ref()
-            .and_then(|projection| projection.gate_thresholds.as_ref())
-        {
-            Some(thresholds) => serde_json::from_value(thresholds.clone()).ok(),
-            None if runner_projection_status == "invalid" => None,
-            None => load_json_opt::<AdaptiveThresholds>(&gate_thresholds_path),
-        }
-        .map(|thresholds| bounded_by_gates(thresholds, &gates));
+        let adaptive_thresholds = load_json_opt::<AdaptiveThresholds>(&gate_thresholds_path)
+            .map(|thresholds| bounded_by_gates(thresholds, &gates));
         let gate_thresholds_stamp = file_stamp(&gate_thresholds_path);
-        let gate_results_page = if runner_projection_status == "invalid" {
-            GateResultsPageData::default()
-        } else {
-            build_gate_results_page_data(&gate_signal_summaries, adaptive_thresholds.as_ref())
-        };
+        let gate_results_page =
+            build_gate_results_page_data(&gate_signal_summaries, adaptive_thresholds.as_ref());
         let conductor_alerts = recent_signals
             .iter()
             .filter(|signal| signal.kind.starts_with("conductor:alert:"))
@@ -570,12 +473,7 @@ impl DashboardData {
         let _ = task_output_cursors.tick();
         let task_outputs = task_output_cursors.snapshot();
 
-        let current_plan_execution = load_current_plan_execution(&root, &state, &episodes);
         let efficiency_stamp = file_stamp(&efficiency_path);
-
-        // Backfill agent_output_tail from task-outputs if episode didn't provide it.
-        let current_plan_execution =
-            backfill_agent_output_tail(current_plan_execution, &mut task_output_cursors);
 
         let (git_diff, git_diff_is_staged) = load_dashboard_git_diff(&root);
 
@@ -594,15 +492,8 @@ impl DashboardData {
             generation: 0,
             budget,
             gates,
-            executor_state: state,
-            runner_projection_source,
-            runner_projection_path,
-            runner_projection_generation,
-            runner_projection_status,
-            runner_projection_error,
-            executor_state_stamp: state_stamp,
             plans,
-            active_tasks,
+            active_tasks: Vec::new(),
             agents,
             gate_results,
             efficiency,
@@ -622,7 +513,7 @@ impl DashboardData {
             signal_gate_results,
             gate_signal_summaries,
             signal_cursor,
-            current_plan_execution,
+            current_plan_execution: None,
             episode_cursor,
             episodes,
             conductor_alerts,
@@ -669,54 +560,8 @@ impl DashboardData {
         let cascade_router_path = roko_dir.join("learn").join(CASCADE_ROUTER_FILE);
         let cfactor_path = roko_dir.join("learn").join("c-factor.jsonl");
 
-        let mut state_changed = false;
         let mut generation_changed = false;
         let mut episodes_changed = false;
-        let stamp = runner_projection_stamp(&self.root);
-        if stamp != self.executor_state_stamp {
-            let projection = load_durable_runner_projection(&self.root);
-            self.executor_state_stamp = stamp;
-            match projection {
-                Ok(projection) => {
-                    self.executor_state = projection.as_ref().map_or(Value::Null, |projection| {
-                        projection.executor_projection.clone()
-                    });
-                    self.runner_projection_source =
-                        projection.as_ref().map(|projection| projection.source);
-                    self.runner_projection_path = projection
-                        .as_ref()
-                        .map(|projection| projection.source_path.clone());
-                    self.runner_projection_generation = projection
-                        .as_ref()
-                        .map(|projection| projection.generation.clone());
-                    self.runner_projection_status = projection
-                        .as_ref()
-                        .map_or("missing", |projection| projection.source.label())
-                        .to_string();
-                    self.runner_projection_error = None;
-                    self.adaptive_thresholds = match projection
-                        .as_ref()
-                        .and_then(|projection| projection.gate_thresholds.as_ref())
-                    {
-                        Some(thresholds) => serde_json::from_value(thresholds.clone()).ok(),
-                        None => load_json_opt::<AdaptiveThresholds>(&gate_thresholds_path),
-                    }
-                    .map(|thresholds| bounded_by_gates(thresholds, &self.gates));
-                }
-                Err(error) => {
-                    self.executor_state = Value::Null;
-                    self.runner_projection_source = None;
-                    self.runner_projection_path =
-                        Some(self.root.join(roko_runtime::STATE_SNAPSHOT_RELATIVE_PATH));
-                    self.runner_projection_generation = None;
-                    self.runner_projection_status = "invalid".to_string();
-                    self.runner_projection_error = Some(error.to_string());
-                    self.adaptive_thresholds = None;
-                }
-            }
-            state_changed = true;
-            generation_changed = true;
-        }
 
         if self.signal_cursor.tick()? {
             self.recent_signals = self.signal_cursor.recent_signals().to_vec();
@@ -760,10 +605,7 @@ impl DashboardData {
         }
 
         let stamp = file_stamp(&gate_thresholds_path);
-        if stamp != self.gate_thresholds_stamp
-            && self.runner_projection_source != Some(RunnerProjectionSource::StateSnapshot)
-            && self.runner_projection_status != "invalid"
-        {
+        if stamp != self.gate_thresholds_stamp {
             self.gate_thresholds_stamp = stamp;
             self.adaptive_thresholds = load_json_opt::<AdaptiveThresholds>(&gate_thresholds_path)
                 .map(|thresholds| bounded_by_gates(thresholds, &self.gates));
@@ -809,26 +651,10 @@ impl DashboardData {
         // `git diff` subprocess calls.  Git diff data is now refreshed only
         // via the watcher-driven background path in App::drain_background_channels().
 
-        if state_changed || episodes_changed || task_outputs_changed {
-            if self.runner_projection_status == "invalid" {
-                self.plans.clear();
-                self.active_tasks.clear();
-                self.agents.clear();
-                self.gate_results.clear();
-                self.gate_results_page = GateResultsPageData::default();
-                self.current_plan_execution = None;
-            } else {
-                self.plans = load_plan_summaries(&self.root, &self.executor_state);
-                self.active_tasks = load_active_tasks(&self.executor_state);
-                self.agents = load_agents(&self.executor_state);
-                merge_runtime_agents(&mut self.agents, &self.root);
-                self.gate_results =
-                    load_gate_results(&self.executor_state, &self.signal_gate_results);
-                self.current_plan_execution = backfill_agent_output_tail(
-                    load_current_plan_execution(&self.root, &self.executor_state, &self.episodes),
-                    &mut self.task_output_cursors,
-                );
-            }
+        if episodes_changed || task_outputs_changed {
+            self.plans = load_plan_summaries(&self.root);
+            self.agents = load_runtime_agents(&self.root);
+            self.gate_results = load_gate_results(&self.signal_gate_results);
         }
 
         // Refresh marketplace jobs each tick.
@@ -842,7 +668,7 @@ impl DashboardData {
     }
 
     fn rebuild_signal_dependent_fields(&mut self) {
-        self.gate_results = load_gate_results(&self.executor_state, &self.signal_gate_results);
+        self.gate_results = load_gate_results(&self.signal_gate_results);
         self.rebuild_gate_results_page();
         self.conductor_alerts = self
             .recent_signals
@@ -865,40 +691,6 @@ impl DashboardData {
         &self.root
     }
 
-    /// Durable Runner source used for plan/task/agent/gate state.
-    #[must_use]
-    pub fn runner_projection_source(&self) -> Option<RunnerProjectionSource> {
-        self.runner_projection_source
-    }
-
-    /// Exact durable Runner source path used by this snapshot.
-    #[must_use]
-    pub fn runner_projection_path(&self) -> Option<&Path> {
-        self.runner_projection_path.as_deref()
-    }
-
-    /// Stable durable generation used by this snapshot.
-    #[must_use]
-    pub fn runner_projection_generation(&self) -> Option<&str> {
-        self.runner_projection_generation.as_deref()
-    }
-
-    /// Stable source status exposed by TUI and `roko show`.
-    #[must_use]
-    pub fn runner_projection_status(&self) -> &str {
-        if self.runner_projection_status.is_empty() {
-            "missing"
-        } else {
-            &self.runner_projection_status
-        }
-    }
-
-    /// Durable loader error, when the authoritative snapshot is invalid.
-    #[must_use]
-    pub fn runner_projection_error(&self) -> Option<&str> {
-        self.runner_projection_error.as_deref()
-    }
-
     /// Cached episodes for log display.
     #[must_use]
     pub(crate) fn episodes(&self) -> &[Episode] {
@@ -909,12 +701,6 @@ impl DashboardData {
     #[must_use]
     pub(crate) fn task_outputs(&self) -> &HashMap<String, Vec<String>> {
         &self.task_outputs
-    }
-
-    /// Executor-level summary derived from the canonical durable Runner projection.
-    #[must_use]
-    pub(crate) fn executor_summary(&self) -> ExecutorSummary {
-        summarize_executor_state(&self.executor_state)
     }
 
     #[must_use]
@@ -929,13 +715,7 @@ impl DashboardData {
     /// Plan/task snapshots for the interactive plans tree and detail panes.
     #[must_use]
     pub(crate) fn plan_task_snapshots(&self) -> HashMap<String, PlanTaskListSnapshot> {
-        build_plan_task_snapshots(
-            &self.root,
-            &self.executor_state,
-            &self.plans,
-            &self.active_tasks,
-            &self.episodes,
-        )
+        build_plan_task_snapshots(&self.root, &self.plans, &self.active_tasks, &self.episodes)
     }
 }
 
@@ -1173,71 +953,30 @@ fn parse_event_entry(value: &Value) -> Option<EventLogEntry> {
     })
 }
 
-/// Backfill `agent_output_tail` from task-outputs when episodes didn't provide it.
-fn backfill_agent_output_tail(
-    mut snapshot: Option<PlanExecutionSnapshot>,
-    task_outputs: &mut TaskOutputCursors,
-) -> Option<PlanExecutionSnapshot> {
-    let exec = snapshot.as_mut()?;
-    if exec.agent_output_tail.is_empty() {
-        // Try current task first
-        if let Some(detail) = &exec.current_task {
-            if let Some(output) = task_outputs.tail_for(&detail.task_id) {
-                exec.agent_output_tail = output.to_vec();
-            }
-        }
-        // If still empty, try any task in the execution that has output
-        if exec.agent_output_tail.is_empty() {
-            for task_row in exec.tasks.iter().rev() {
-                if let Some(output) = task_outputs.tail_for(&task_row.task_id) {
-                    if !output.is_empty() {
-                        exec.agent_output_tail = output.to_vec();
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    snapshot
-}
-
-fn load_plan_summaries(root: &Path, state: &Value) -> Vec<PlanSummary> {
-    let mut ids = std::collections::BTreeSet::new();
-    let canonical_runner = state.get("_runner_projection").is_some();
-    let trackers = if canonical_runner {
-        HashMap::new()
-    } else {
-        load_task_trackers(root)
-    };
-    // The same recursive discovery as `roko plan list`: plans inside plan
-    // sets (e.g. `plans/portal-programme/01-*`) are found and keyed by id.
+/// The plans under `plans/` (found recursively, as `roko plan list` finds
+/// them, so plans inside plan sets count), their task counts from
+/// `tasks.toml` and the task trackers, and the status of their Graph
+/// checkpoints (`tasks.toml` never records a Graph run's progress).
+fn load_plan_summaries(root: &Path) -> Vec<PlanSummary> {
+    let trackers = load_task_trackers(root);
     let plan_dirs = crate::plan::plan_dirs_by_id(root);
-    if let Some(plan_states) = state.get("plan_states").and_then(Value::as_object) {
-        ids.extend(plan_states.keys().cloned());
-    }
-    if ids.is_empty() {
-        ids.extend(
-            plan_dirs
-                .values()
-                .filter(|plan_dir| plan_dir.has_tasks())
-                .map(|plan_dir| plan_dir.id.clone()),
-        );
-    }
 
     let mut summaries = Vec::new();
-    for id in ids {
+    for (id, plan_dir) in plan_dirs
+        .iter()
+        .filter(|(_, plan_dir)| plan_dir.has_tasks())
+    {
         let mut title = id.clone();
         let mut task_count = 0usize;
         let mut tasks_done = 0usize;
         let mut tasks_failed = 0usize;
-        let tasks_path = plan_dir_for(root, &plan_dirs, &id).join("tasks.toml");
-        if let Ok(tasks_file) = TasksFile::parse(&tasks_path) {
+        if let Ok(tasks_file) = TasksFile::parse(&plan_dir.dir.join("tasks.toml")) {
             if !tasks_file.meta.plan.trim().is_empty() {
                 title = tasks_file.meta.plan.clone();
             }
             task_count = tasks_file.tasks.len();
 
-            let tracker = trackers.get(&id);
+            let tracker = trackers.get(id);
             let completed: HashSet<String> = tracker
                 .map(|tracker| tracker.completed.iter().cloned().collect())
                 .unwrap_or_default();
@@ -1254,137 +993,22 @@ fn load_plan_summaries(root: &Path, state: &Value) -> Vec<PlanSummary> {
             }
         }
 
-        if let Some(task_outcomes) = runner_task_outcomes_for_plan(state, &id) {
-            task_count = task_outcomes.len();
-            tasks_done = task_outcomes
-                .iter()
-                .filter(|(_, status)| status == "passed")
-                .count();
-            tasks_failed = task_outcomes
-                .iter()
-                .filter(|(_, status)| {
-                    matches!(
-                        status.as_str(),
-                        "failed" | "exhausted" | "cancelled" | "timed_out"
-                    )
-                })
-                .count();
-        }
-
-        let phase = state
-            .get("plan_states")
-            .and_then(Value::as_object)
-            .and_then(|plans| plans.get(&id))
-            .and_then(current_phase_label)
-            .unwrap_or_default();
-        let runner_plan_status = state
-            .pointer("/_runner_projection/lifecycle/plans")
-            .and_then(Value::as_object)
-            .and_then(|plans| plans.get(&id))
-            .and_then(Value::as_str);
-        let completed = runner_plan_status.is_some_and(|status| status != "started")
-            || state
-                .get("plan_states")
-                .and_then(Value::as_object)
-                .and_then(|plans| plans.get(&id))
-                .is_some_and(plan_state_is_terminal);
-        if task_count > 0
-            && tasks_done == 0
-            && tasks_failed == 0
-            && phase.eq_ignore_ascii_case("complete")
-        {
-            tasks_done = task_count;
-        }
-
-        let tasks_done = (!canonical_runner)
-            .then(|| {
-                state
-                    .get("plan_states")
-                    .and_then(Value::as_object)
-                    .and_then(|plans| plans.get(&id))
-                    .and_then(|plan_state| {
-                        plan_state
-                            .get("done")
-                            .and_then(Value::as_u64)
-                            .or_else(|| plan_state.get("tasks_done").and_then(Value::as_u64))
-                    })
-                    .unwrap_or(tasks_done as u64) as usize
-            })
-            .unwrap_or(tasks_done);
-
-        let tasks_failed = (!canonical_runner)
-            .then(|| {
-                state
-                    .get("plan_states")
-                    .and_then(Value::as_object)
-                    .and_then(|plans| plans.get(&id))
-                    .and_then(|plan_state| {
-                        plan_state
-                            .get("failed")
-                            .and_then(Value::as_u64)
-                            .or_else(|| plan_state.get("tasks_failed").and_then(Value::as_u64))
-                    })
-                    .unwrap_or(tasks_failed as u64) as usize
-            })
-            .unwrap_or(tasks_failed);
-
-        let last_error = state
-            .get("plan_states")
-            .and_then(Value::as_object)
-            .and_then(|plans| plans.get(&id))
-            .and_then(|plan_state| {
-                plan_state
-                    .get("last_error")
-                    .and_then(Value::as_str)
-                    .or_else(|| plan_state.pointer("/error/message").and_then(Value::as_str))
-                    .or_else(|| plan_state.get("error").and_then(Value::as_str))
-            })
-            .map(ToOwned::to_owned);
-
         summaries.push(PlanSummary {
             id: id.clone(),
             title,
             task_count,
             tasks_done,
             tasks_failed,
-            completed,
-            status: if completed {
-                if runner_plan_status == Some("failed") || phase.eq_ignore_ascii_case("failed") {
-                    "failed"
-                } else {
-                    "done"
-                }
-            } else if state
-                .get("plan_states")
-                .and_then(Value::as_object)
-                .and_then(|plans| plans.get(&id))
-                .is_some_and(plan_state_is_paused)
-            {
-                "paused"
-            } else if state
-                .get("plan_states")
-                .and_then(Value::as_object)
-                .and_then(|plans| plans.get(&id))
-                .is_some_and(|plan_state| runner_plan_is_started(state, &id, plan_state))
-            {
-                "running"
-            } else {
-                "ready"
-            }
-            .into(),
+            completed: false,
+            status: "ready".into(),
             superseded_by: None,
             fixture: false,
             old_format: false,
-            last_error,
-            group: plan_dirs
-                .get(&id)
-                .and_then(|plan_dir| plan_dir.group.clone()),
+            last_error: None,
+            group: plan_dir.group.clone(),
         });
     }
 
-    // Overlay Graph Engine checkpoint status so that plans executed via
-    // `roko plan run` (Graph engine) show their terminal state even though
-    // `tasks.toml` is never updated by the engine.
     crate::plan::overlay_graph_checkpoint_status(root, &mut summaries);
 
     summaries.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1392,6 +1016,7 @@ fn load_plan_summaries(root: &Path, state: &Value) -> Vec<PlanSummary> {
 }
 
 /// Directory of plan `plan_id`: where discovery found it (possibly inside a
+/// plan set), else `plans/<plan_id>`./// Directory of plan `plan_id`: where discovery found it (possibly inside a
 /// plan set), else `plans/<plan_id>` for plans known only from runner state.
 fn plan_dir_for(
     root: &Path,
@@ -1404,103 +1029,14 @@ fn plan_dir_for(
     )
 }
 
-pub(super) fn runner_task_outcomes_for_plan(
-    state: &Value,
-    plan_id: &str,
-) -> Option<Vec<(String, String)>> {
-    let runner = state.get("_runner_projection")?;
-    if let Some(tasks) = runner
-        .pointer("/lifecycle/tasks")
-        .and_then(Value::as_object)
-    {
-        return Some(
-            tasks
-                .values()
-                .filter(|task| task.get("plan_id").and_then(Value::as_str) == Some(plan_id))
-                .filter_map(|task| {
-                    let task_id = task.get("task_id")?.as_str()?;
-                    Some((
-                        task_id.to_string(),
-                        runner_terminal_task_outcome(runner, plan_id, task_id)
-                            .unwrap_or_else(|| {
-                                task.get("status")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("started")
-                            })
-                            .to_string(),
-                    ))
-                })
-                .collect(),
-        );
-    }
-    let mut outcomes = Vec::new();
-    for (field, status) in [("completed_tasks", "passed"), ("failed_tasks", "failed")] {
-        outcomes.extend(
-            runner
-                .get(field)
-                .and_then(|plans| plans.get(plan_id))
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(|task_id| (task_id.to_string(), status.to_string())),
-        );
-    }
-    outcomes.extend(
-        runner
-            .get("skipped_tasks")
-            .and_then(|plans| plans.get(plan_id))
-            .and_then(Value::as_object)
-            .into_iter()
-            .flat_map(|tasks| tasks.keys())
-            .map(|task_id| (task_id.clone(), "skipped".to_string())),
-    );
-    Some(outcomes)
-}
-
-pub(super) fn runner_terminal_task_outcome<'a>(
-    runner: &'a Value,
-    plan_id: &str,
-    task_id: &str,
-) -> Option<&'a str> {
-    if runner
-        .get("completed_tasks")
-        .and_then(|plans| plans.get(plan_id))
-        .and_then(Value::as_array)
-        .is_some_and(|tasks| tasks.iter().any(|task| task.as_str() == Some(task_id)))
-    {
-        return Some("passed");
-    }
-    if runner
-        .get("failed_tasks")
-        .and_then(|plans| plans.get(plan_id))
-        .and_then(Value::as_array)
-        .is_some_and(|tasks| tasks.iter().any(|task| task.as_str() == Some(task_id)))
-    {
-        return Some("failed");
-    }
-    runner
-        .get("skipped_tasks")
-        .and_then(|plans| plans.get(plan_id))
-        .and_then(Value::as_object)
-        .filter(|tasks| tasks.contains_key(task_id))
-        .map(|_| "skipped")
-}
-
 fn build_plan_task_snapshots(
     root: &Path,
-    state: &Value,
     plans: &[PlanSummary],
     active_tasks: &[TaskSummary],
     episodes: &[Episode],
 ) -> HashMap<String, PlanTaskListSnapshot> {
-    let trackers = if state.get("_runner_projection").is_some() {
-        HashMap::new()
-    } else {
-        load_task_trackers(root)
-    };
+    let trackers = load_task_trackers(root);
     let plan_dirs = crate::plan::plan_dirs_by_id(root);
-    let plan_states = state.get("plan_states").and_then(Value::as_object);
     let active_by_key: HashMap<(String, String), &TaskSummary> = active_tasks
         .iter()
         .map(|task| ((task.plan_id.clone(), task.task_id.clone()), task))
@@ -1512,18 +1048,13 @@ fn build_plan_task_snapshots(
     let mut snapshots = HashMap::new();
 
     for plan in plans {
-        let plan_state = plan_states.and_then(|states| states.get(&plan.id));
-        let phase = plan_state.and_then(current_phase_label).unwrap_or_else(|| {
-            if plan.completed {
-                String::from("done")
-            } else {
-                String::from("pending")
-            }
-        });
+        let phase = if plan.completed {
+            String::from("done")
+        } else {
+            String::from("pending")
+        };
         let plan_succeeded = PlanPhase::from(phase.as_str()).is_done();
-        let active = plan_state
-            .map(|plan_state| runner_plan_is_started(state, &plan.id, plan_state))
-            .unwrap_or(!plan.completed);
+        let active = !plan.completed;
         let elapsed_secs = episodes
             .iter()
             .filter(|episode| episode_matches_plan(episode, &plan.id, None))
@@ -1562,30 +1093,12 @@ fn build_plan_task_snapshots(
         }
 
         let tracker = trackers.get(&plan.id);
-        let mut completed: HashSet<String> = tracker
+        let completed: HashSet<String> = tracker
             .map(|tracker| tracker.completed.iter().cloned().collect())
             .unwrap_or_default();
-        let mut failed: HashSet<String> = tracker
+        let failed: HashSet<String> = tracker
             .map(|tracker| tracker.failed.iter().cloned().collect())
             .unwrap_or_default();
-        let runner_outcomes = runner_task_outcomes_for_plan(state, &plan.id).unwrap_or_default();
-        if !runner_outcomes.is_empty() || state.get("_runner_projection").is_some() {
-            completed = runner_outcomes
-                .iter()
-                .filter(|(_, status)| status == "passed")
-                .map(|(task_id, _)| task_id.clone())
-                .collect();
-            failed = runner_outcomes
-                .iter()
-                .filter(|(_, status)| {
-                    matches!(
-                        status.as_str(),
-                        "failed" | "exhausted" | "cancelled" | "timed_out"
-                    )
-                })
-                .map(|(task_id, _)| task_id.clone())
-                .collect();
-        }
         let current_task_id = current_task_by_plan
             .get(plan.id.as_str())
             .map(|task_id| (*task_id).to_string())
@@ -1600,13 +1113,7 @@ fn build_plan_task_snapshots(
                 let active_task = active_by_key
                     .get(&(plan.id.clone(), task.id.clone()))
                     .copied();
-                let runner_outcome = runner_outcomes
-                    .iter()
-                    .find(|(task_id, _)| task_id == &task.id)
-                    .map(|(_, status)| status.as_str());
-                let status = if runner_outcome == Some("skipped") {
-                    String::from("skipped")
-                } else if completed.contains(&task.id) {
+                let status = if completed.contains(&task.id) {
                     String::from("done")
                 } else if failed.contains(&task.id) {
                     String::from("failed")
@@ -1802,270 +1309,6 @@ fn is_task_failed_status(status: &str) -> bool {
     )
 }
 
-fn load_active_tasks(state: &Value) -> Vec<TaskSummary> {
-    if let Some(tasks) = state
-        .pointer("/_runner_projection/lifecycle/tasks")
-        .and_then(Value::as_object)
-    {
-        let attempts = state
-            .pointer("/_runner_projection/lifecycle/task_attempts")
-            .and_then(Value::as_object);
-        let plan_states = state.get("plan_states").and_then(Value::as_object);
-        let mut projected = tasks
-            .values()
-            .filter_map(|task| {
-                let plan_id = task.get("plan_id")?.as_str()?;
-                let task_id = task.get("task_id")?.as_str()?;
-                let status = task.get("status")?.as_str()?;
-                let paused = plan_states
-                    .and_then(|states| states.get(plan_id))
-                    .is_some_and(plan_state_is_paused);
-                let plan_started = plan_states
-                    .and_then(|states| states.get(plan_id))
-                    .is_some_and(|plan_state| runner_plan_is_started(state, plan_id, plan_state));
-                if paused || !plan_started || !matches!(status, "started" | "running" | "retrying")
-                {
-                    return None;
-                }
-                let current_attempt = task
-                    .get("current_attempt")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(1);
-                let mut assigned_agents = attempts
-                    .into_iter()
-                    .flat_map(|attempts| attempts.values())
-                    .filter(|attempt| {
-                        attempt.get("plan_id").and_then(Value::as_str) == Some(plan_id)
-                            && attempt.get("task_id").and_then(Value::as_str) == Some(task_id)
-                            && attempt.get("attempt").and_then(Value::as_u64)
-                                == Some(current_attempt)
-                            && matches!(
-                                attempt.get("status").and_then(Value::as_str),
-                                Some("agent_running" | "cancelling" | "cancellation_failed")
-                            )
-                    })
-                    .filter_map(|attempt| attempt.get("agent_id").and_then(Value::as_str))
-                    .map(str::to_string)
-                    .collect::<Vec<_>>();
-                assigned_agents.sort();
-                assigned_agents.dedup();
-                Some(TaskSummary {
-                    plan_id: plan_id.to_string(),
-                    task_id: task_id.to_string(),
-                    status: status.to_string(),
-                    iteration: u32::try_from(current_attempt).unwrap_or(1),
-                    assigned_agents,
-                    latest_gate: None,
-                })
-            })
-            .collect::<Vec<_>>();
-        projected.sort_by(|left, right| {
-            left.plan_id
-                .cmp(&right.plan_id)
-                .then_with(|| left.task_id.cmp(&right.task_id))
-        });
-        return projected;
-    }
-    let Some(plan_states) = state.get("plan_states").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-
-    let mut tasks = Vec::new();
-    for (plan_id, plan_state) in plan_states {
-        let status = current_phase_label(plan_state).unwrap_or_else(|| "unknown".to_string());
-        if !runner_plan_is_started(state, plan_id, plan_state) {
-            continue;
-        }
-        let Some(task_id) = plan_state
-            .get("task_id")
-            .and_then(Value::as_str)
-            .or_else(|| plan_state.get("id").and_then(Value::as_str))
-            .filter(|task_id| !task_id.trim().is_empty())
-        else {
-            continue;
-        };
-        let task_id = task_id.to_string();
-        let iteration = plan_state
-            .get("iteration")
-            .and_then(Value::as_u64)
-            .unwrap_or(1) as u32;
-        let assigned_agents = plan_state
-            .get("assigned_agents")
-            .and_then(Value::as_array)
-            .map(|agents| {
-                agents
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let latest_gate = plan_state
-            .get("gate_results")
-            .and_then(Value::as_array)
-            .and_then(|results| results.last())
-            .and_then(|result| result.get("gate_name"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
-
-        tasks.push(TaskSummary {
-            plan_id: plan_id.clone(),
-            task_id,
-            status,
-            iteration,
-            assigned_agents,
-            latest_gate,
-        });
-    }
-
-    tasks.sort_by(|a, b| {
-        a.plan_id
-            .cmp(&b.plan_id)
-            .then_with(|| a.task_id.cmp(&b.task_id))
-    });
-    tasks
-}
-
-fn load_agents(state: &Value) -> Vec<AgentSummary> {
-    if let Some(attempts) = state
-        .pointer("/_runner_projection/lifecycle/task_attempts")
-        .and_then(Value::as_object)
-    {
-        let tasks = state
-            .pointer("/_runner_projection/lifecycle/tasks")
-            .and_then(Value::as_object);
-        let plan_states = state.get("plan_states").and_then(Value::as_object);
-        let mut latest = HashMap::<String, &Value>::new();
-        for attempt in attempts.values() {
-            let Some(plan_id) = attempt.get("plan_id").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(task_id) = attempt.get("task_id").and_then(Value::as_str) else {
-                continue;
-            };
-            let number = attempt
-                .get("attempt")
-                .and_then(Value::as_u64)
-                .unwrap_or_default();
-            let current_attempt = tasks
-                .and_then(|tasks| tasks.get(&format!("{plan_id}:{task_id}")))
-                .and_then(|task| task.get("current_attempt"))
-                .and_then(Value::as_u64);
-            let plan_started = plan_states
-                .and_then(|plans| plans.get(plan_id))
-                .is_some_and(|plan_state| runner_plan_is_started(state, plan_id, plan_state));
-            if current_attempt != Some(number) || !plan_started {
-                continue;
-            }
-            let Some(agent_id) = attempt.get("agent_id").and_then(Value::as_str) else {
-                continue;
-            };
-            if latest.get(agent_id).is_none_or(|current| {
-                let current_rank = (
-                    current
-                        .get("started_at_ms")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_default(),
-                    current
-                        .get("attempt")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_default(),
-                    current
-                        .get("plan_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                    current
-                        .get("task_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                );
-                let next_rank = (
-                    attempt
-                        .get("started_at_ms")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_default(),
-                    number,
-                    attempt
-                        .get("plan_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                    attempt
-                        .get("task_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                );
-                current_rank <= next_rank
-            }) {
-                latest.insert(agent_id.to_string(), attempt);
-            }
-        }
-        let mut agents = latest
-            .into_iter()
-            .filter(|(_, attempt)| {
-                matches!(
-                    attempt.get("status").and_then(Value::as_str),
-                    Some("agent_running" | "cancelling" | "cancellation_failed")
-                )
-            })
-            .map(|(agent_id, attempt)| AgentSummary {
-                id: agent_id.clone(),
-                label: agent_id,
-                plan_id: attempt
-                    .get("plan_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                status: attempt
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_string(),
-            })
-            .collect::<Vec<_>>();
-        agents.sort_by(|left, right| left.id.cmp(&right.id));
-        return agents;
-    }
-    let Some(plan_states) = state.get("plan_states").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-
-    let mut agents = Vec::new();
-    for (plan_id, plan_state) in plan_states {
-        let status = current_phase_label(plan_state).unwrap_or_else(|| "unknown".to_string());
-        let assigned_agents = plan_state
-            .get("assigned_agents")
-            .and_then(Value::as_array)
-            .map(|agents| {
-                agents
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        for agent in assigned_agents {
-            agents.push(AgentSummary {
-                id: agent.clone(),
-                label: agent,
-                plan_id: Some(plan_id.clone()),
-                status: status.clone(),
-            });
-        }
-    }
-
-    agents.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.plan_id.cmp(&b.plan_id)));
-    agents
-}
-
-/// Runtime entry from `.roko/runtime/agents.json`.
-#[derive(Debug, Deserialize)]
-struct RuntimeAgentEntry {
-    name: String,
-    pid: u32,
-    // Present in agents.json; required for deserialization but not read.
-    #[allow(dead_code)]
-    bind: String,
-}
-
 /// Check whether a process with the given PID is alive.
 #[cfg(unix)]
 #[allow(unsafe_code, clippy::cast_possible_wrap)]
@@ -2079,22 +1322,17 @@ fn is_process_alive(_pid: u32) -> bool {
     false
 }
 
-/// Merge agents from `.roko/runtime/agents.json` (alive PIDs) into the
-/// agent list, deduplicating by ID.
-fn merge_runtime_agents(agents: &mut Vec<AgentSummary>, workdir: &Path) {
-    let path = workdir.join(".roko").join("runtime").join("agents.json");
-    let Ok(contents) = std::fs::read_to_string(&path) else {
-        return;
-    };
-    let Ok(entries) = serde_json::from_str::<Vec<RuntimeAgentEntry>>(&contents) else {
-        return;
-    };
-    let existing: HashSet<String> = agents.iter().map(|a| a.id.clone()).collect();
+/// The `roko agent` sidecars the registry (`crate::agents_registry`) lists
+/// whose process is alive, by name. A registry that cannot be read lists
+/// none, with a warning.
+fn load_runtime_agents(workdir: &Path) -> Vec<AgentSummary> {
+    let entries = crate::agents_registry::read(workdir).unwrap_or_else(|error| {
+        tracing::warn!(%error, "dashboard could not read the sidecar registry");
+        Vec::new()
+    });
+    let mut agents: Vec<AgentSummary> = Vec::new();
     for entry in entries {
-        if !is_process_alive(entry.pid) {
-            continue;
-        }
-        if existing.contains(&entry.name) {
+        if !is_process_alive(entry.pid) || agents.iter().any(|agent| agent.id == entry.name) {
             continue;
         }
         agents.push(AgentSummary {
@@ -2104,54 +1342,13 @@ fn merge_runtime_agents(agents: &mut Vec<AgentSummary>, workdir: &Path) {
             status: "running".to_string(),
         });
     }
-    agents.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.plan_id.cmp(&b.plan_id)));
+    agents.sort_by(|a, b| a.id.cmp(&b.id));
+    agents
 }
 
-fn load_gate_results(
-    state: &Value,
-    signal_gate_results: &[GateResultSummary],
-) -> Vec<GateResultSummary> {
-    let mut gate_results = Vec::new();
-
-    if let Some(plan_states) = state.get("plan_states").and_then(Value::as_object) {
-        for (plan_id, plan_state) in plan_states {
-            let Some(results) = plan_state.get("gate_results").and_then(Value::as_array) else {
-                continue;
-            };
-            for result in results {
-                gate_results.push(GateResultSummary {
-                    plan_id: plan_id.clone(),
-                    gate_name: result
-                        .get("gate_name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown")
-                        .to_string(),
-                    passed: result
-                        .get("passed")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    rung: result
-                        .get("rung")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_default() as u32,
-                    duration_ms: result
-                        .get("duration_ms")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_default(),
-                    summary: result
-                        .get("summary")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                });
-            }
-        }
-    }
-
-    if gate_results.is_empty() {
-        gate_results.extend(signal_gate_results.iter().cloned());
-    }
-
+/// The gate verdicts from the signal log, by plan, gate and rung.
+fn load_gate_results(signal_gate_results: &[GateResultSummary]) -> Vec<GateResultSummary> {
+    let mut gate_results = signal_gate_results.to_vec();
     gate_results.sort_by(|a, b| {
         a.plan_id
             .cmp(&b.plan_id)
@@ -2193,181 +1390,6 @@ fn load_task_trackers(root: &Path) -> HashMap<String, TaskTrackerSnapshot> {
     trackers
 }
 
-fn load_current_plan_execution(
-    root: &Path,
-    state: &Value,
-    episodes: &[Episode],
-) -> Option<PlanExecutionSnapshot> {
-    let plan_states = state.get("plan_states").and_then(Value::as_object)?;
-    let trackers = if state.get("_runner_projection").is_some() {
-        HashMap::new()
-    } else {
-        load_task_trackers(root)
-    };
-
-    let mut candidates = plan_states
-        .iter()
-        .filter_map(|(plan_id, plan_state)| {
-            let phase = current_phase_label(plan_state)?;
-            if !runner_plan_is_started(state, plan_id, plan_state) {
-                return None;
-            }
-            let priority = execution_phase_priority(&phase);
-            let started_at_ms = plan_state
-                .get("started_at_ms")
-                .and_then(Value::as_u64)
-                .unwrap_or_default();
-            Some((priority, started_at_ms, plan_id.clone()))
-        })
-        .collect::<Vec<_>>();
-    candidates.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.2.cmp(&b.2))
-    });
-
-    let plan_id = candidates
-        .first()
-        .map(|(_, _, plan_id)| plan_id.clone())
-        .or_else(|| trackers.keys().next().cloned())?;
-
-    let plan_state = plan_states.get(&plan_id)?;
-    let plan_phase = current_phase_label(plan_state).unwrap_or_else(|| String::from("queued"));
-    let plan_dir = plan_dir_for(root, &crate::plan::plan_dirs_by_id(root), &plan_id);
-    let tasks_file = TasksFile::parse(&plan_dir.join("tasks.toml")).ok()?;
-    let tracker = trackers.get(&plan_id);
-    let mut completed: HashSet<String> = tracker
-        .map(|tracker| tracker.completed.iter().cloned().collect())
-        .unwrap_or_default();
-    let mut failed: HashSet<String> = tracker
-        .map(|tracker| tracker.failed.iter().cloned().collect())
-        .unwrap_or_default();
-    if let Some(tasks) = runner_task_outcomes_for_plan(state, &plan_id) {
-        completed = tasks
-            .iter()
-            .filter(|(_, status)| status == "passed")
-            .map(|(task_id, _)| task_id.clone())
-            .collect();
-        failed = tasks
-            .iter()
-            .filter(|(_, status)| {
-                matches!(
-                    status.as_str(),
-                    "failed" | "exhausted" | "cancelled" | "timed_out"
-                )
-            })
-            .map(|(task_id, _)| task_id.clone())
-            .collect();
-    }
-    let current_task_id = load_active_tasks(state)
-        .into_iter()
-        .find(|task| task.plan_id == plan_id)
-        .map(|task| task.task_id)
-        .or_else(|| current_task_id(&tasks_file, tracker, &completed, &failed));
-    let plan_title = if tasks_file.meta.plan.trim().is_empty() {
-        plan_id.clone()
-    } else {
-        tasks_file.meta.plan.clone()
-    };
-    let current_episode = latest_episode_for_plan(&episodes, &plan_id, current_task_id.as_deref())
-        .or_else(|| latest_episode_for_plan(&episodes, &plan_id, None));
-    let agent_output_tail = current_episode
-        .as_ref()
-        .and_then(extract_episode_output_text)
-        .map(|text| tail_lines(&text, 20))
-        .unwrap_or_default()
-        .lines()
-        .map(|line| line.to_string())
-        .collect::<Vec<_>>();
-
-    let current_task = current_task_id.as_ref().and_then(|task_id| {
-        tasks_file
-            .tasks
-            .iter()
-            .find(|task| task.id == *task_id)
-            .map(|task| build_task_detail(task))
-    });
-
-    let mut tasks = Vec::with_capacity(tasks_file.tasks.len());
-    for task in &tasks_file.tasks {
-        let phase = task_phase_label(
-            task,
-            &plan_phase,
-            current_task_id.as_deref(),
-            tracker,
-            &completed,
-            &failed,
-        );
-        let model = task
-            .model_hint
-            .clone()
-            .unwrap_or_else(|| default_model_for_tier(&task.tier));
-        let duration = latest_episode_for_task(&episodes, &plan_id, &task.id)
-            .map(|episode| format_duration_ms(episode.usage.wall_ms))
-            .unwrap_or_else(|| String::from("--"));
-
-        tasks.push(PlanExecutionTaskRow {
-            task_id: task.id.clone(),
-            title: task.title.clone(),
-            phase,
-            model,
-            duration,
-            is_current: current_task_id.as_deref() == Some(task.id.as_str()),
-        });
-    }
-
-    Some(PlanExecutionSnapshot {
-        plan_id: plan_id.clone(),
-        plan_title,
-        tasks_done: completed.len(),
-        tasks_total: tasks_file.tasks.len(),
-        tasks,
-        current_task,
-        agent_output_tail,
-    })
-}
-
-fn summarize_executor_state(state: &Value) -> ExecutorSummary {
-    let Some(plan_states) = state.get("plan_states").and_then(Value::as_object) else {
-        return ExecutorSummary::default();
-    };
-
-    if plan_states.is_empty() {
-        return ExecutorSummary::default();
-    }
-
-    let has_running = plan_states
-        .iter()
-        .any(|(plan_id, plan_state)| runner_plan_is_started(state, plan_id, plan_state));
-    let has_paused = plan_states
-        .values()
-        .any(|plan_state| !plan_state_is_terminal(plan_state) && plan_state_is_paused(plan_state));
-    let has_error = plan_states.values().any(plan_state_has_error);
-
-    let mut summary = ExecutorSummary {
-        orchestrator_state: if has_running {
-            String::from("running")
-        } else if has_paused {
-            String::from("paused")
-        } else if has_error {
-            String::from("error")
-        } else {
-            String::from("idle")
-        },
-        ..ExecutorSummary::default()
-    };
-
-    if let Some((_, plan_state)) = most_advanced_active_plan_state(state) {
-        summary.current_iteration = plan_state
-            .get("iteration")
-            .and_then(Value::as_u64)
-            .unwrap_or_default() as usize;
-        summary.current_phase = current_phase_label(plan_state).unwrap_or_default();
-    }
-
-    summary
-}
-
 fn current_task_id(
     tasks_file: &TasksFile,
     tracker: Option<&TaskTrackerSnapshot>,
@@ -2400,30 +1422,6 @@ fn current_task_id(
         .map(|task| task.id.clone())
 }
 
-fn build_task_detail(task: &TaskDef) -> PlanExecutionTaskDetail {
-    let read_files = task
-        .context
-        .as_ref()
-        .map(|ctx| {
-            ctx.read_files
-                .iter()
-                .map(|rf| ReadFileSnapshot {
-                    path: rf.path.clone(),
-                    lines: rf.lines.clone(),
-                    why: rf.why.clone(),
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    PlanExecutionTaskDetail {
-        task_id: task.id.clone(),
-        description: task.title.clone(),
-        read_files,
-        write_files: task.files.clone(),
-    }
-}
-
 fn task_phase_label(
     task: &TaskDef,
     plan_phase: &str,
@@ -2454,67 +1452,6 @@ fn task_phase_label(
     String::from("Queued")
 }
 
-fn plan_state_is_terminal(plan_state: &Value) -> bool {
-    current_phase_label(plan_state)
-        .map(|phase| {
-            matches!(
-                phase.to_ascii_lowercase().as_str(),
-                "complete" | "failed" | "skipped"
-            )
-        })
-        .unwrap_or(false)
-}
-
-fn plan_state_is_paused(plan_state: &Value) -> bool {
-    plan_state
-        .get("paused")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-fn plan_state_is_started(plan_state: &Value) -> bool {
-    if plan_state_is_terminal(plan_state) || plan_state_is_paused(plan_state) {
-        return false;
-    }
-    current_phase_label(plan_state).is_some_and(|phase| {
-        !matches!(
-            phase.trim().to_ascii_lowercase().as_str(),
-            "queued" | "pending" | "ready"
-        )
-    })
-}
-
-fn runner_plan_is_started(state: &Value, plan_id: &str, plan_state: &Value) -> bool {
-    match state
-        .pointer("/_runner_projection/lifecycle/plans")
-        .and_then(Value::as_object)
-        .and_then(|plans| plans.get(plan_id))
-        .and_then(Value::as_str)
-    {
-        Some("started") => !plan_state_is_paused(plan_state),
-        Some("succeeded" | "failed" | "skipped") => false,
-        _ => plan_state_is_started(plan_state),
-    }
-}
-
-fn plan_state_has_error(plan_state: &Value) -> bool {
-    current_phase_label(plan_state)
-        .map(|phase| phase.eq_ignore_ascii_case("failed"))
-        .unwrap_or(false)
-        || plan_state
-            .get("last_error")
-            .and_then(Value::as_str)
-            .is_some_and(|err| !err.trim().is_empty())
-        || plan_state
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .is_some_and(|err| !err.trim().is_empty())
-        || plan_state
-            .get("error")
-            .and_then(Value::as_str)
-            .is_some_and(|err| !err.trim().is_empty())
-}
-
 fn title_case_phase(phase: &str) -> String {
     let mut out = String::new();
     let mut capitalize = true;
@@ -2538,85 +1475,6 @@ fn title_case_phase(phase: &str) -> String {
     }
 }
 
-fn execution_phase_priority(phase: &str) -> u8 {
-    match phase.to_ascii_lowercase().as_str() {
-        "implementing" => 5,
-        "gating" => 4,
-        "verifying" => 3,
-        "reviewing" => 2,
-        "doc-revision" => 2,
-        "auto-fixing" => 2,
-        "regenerating-verify" => 1,
-        "enriching" => 1,
-        "queued" => 0,
-        _ => 0,
-    }
-}
-
-fn most_advanced_active_plan_state<'a>(state: &'a Value) -> Option<(&'a str, &'a Value)> {
-    let plan_states = state.get("plan_states").and_then(Value::as_object)?;
-
-    let mut candidates = plan_states
-        .iter()
-        .filter_map(|(plan_id, plan_state)| {
-            if !runner_plan_is_started(state, plan_id, plan_state) {
-                return None;
-            }
-            let phase = current_phase_label(plan_state)?;
-            let started_at_ms = plan_state
-                .get("started_at_ms")
-                .and_then(Value::as_u64)
-                .unwrap_or_default();
-            Some((
-                execution_phase_priority(&phase),
-                started_at_ms,
-                plan_id.as_str(),
-                plan_state,
-            ))
-        })
-        .collect::<Vec<_>>();
-
-    candidates.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.2.cmp(b.2))
-    });
-
-    candidates
-        .into_iter()
-        .next()
-        .map(|(_, _, plan_id, plan_state)| (plan_id, plan_state))
-}
-
-fn default_model_for_tier(tier: &str) -> String {
-    match tier.to_ascii_lowercase().as_str() {
-        "mechanical" => String::from("claude-haiku-4-5"),
-        "focused" | "integrative" => String::from("claude-sonnet-4-6"),
-        "architectural" => String::from("claude-opus-4-6"),
-        _ => String::from("claude-sonnet-4-6"),
-    }
-}
-
-fn latest_episode_for_plan(
-    episodes: &[Episode],
-    plan_id: &str,
-    task_id: Option<&str>,
-) -> Option<Episode> {
-    episodes
-        .iter()
-        .rev()
-        .find(|episode| episode_matches_plan(episode, plan_id, task_id))
-        .cloned()
-}
-
-fn latest_episode_for_task(episodes: &[Episode], plan_id: &str, task_id: &str) -> Option<Episode> {
-    episodes
-        .iter()
-        .rev()
-        .find(|episode| episode_matches_plan(episode, plan_id, Some(task_id)))
-        .cloned()
-}
-
 fn episode_matches_plan(episode: &Episode, plan_id: &str, task_id: Option<&str>) -> bool {
     let matches_plan = episode.input_signal_hash == plan_id
         || episode.extra.get("plan_id").and_then(Value::as_str) == Some(plan_id);
@@ -2630,52 +1488,6 @@ fn episode_matches_plan(episode: &Episode, plan_id: &str, task_id: Option<&str>)
     }
 
     true
-}
-
-fn extract_episode_output_text(episode: &Episode) -> Option<String> {
-    for key in [
-        "stderr",
-        "agent_stderr",
-        "output",
-        "stdout",
-        "agent_output",
-        "output_tail",
-        "detail",
-        "text",
-    ] {
-        if let Some(value) = episode.extra.get(key).and_then(json_value_to_text) {
-            if !value.trim().is_empty() {
-                return Some(value);
-            }
-        }
-    }
-
-    episode
-        .failure_reason
-        .as_deref()
-        .map(ToOwned::to_owned)
-        .filter(|text| !text.trim().is_empty())
-}
-
-fn json_value_to_text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) => Some(text.clone()),
-        Value::Array(items) => Some(
-            items
-                .iter()
-                .filter_map(json_value_to_text)
-                .collect::<Vec<_>>()
-                .join("\n"),
-        ),
-        Value::Null => None,
-        other => Some(other.to_string()),
-    }
-}
-
-fn tail_lines(text: &str, line_count: usize) -> String {
-    let mut lines: Vec<&str> = text.lines().rev().take(line_count).collect();
-    lines.reverse();
-    lines.join("\n")
 }
 
 pub(super) fn format_duration_ms(duration_ms: u64) -> String {
@@ -2887,13 +1699,6 @@ fn load_latest_jsonl_value<T: serde::de::DeserializeOwned>(path: &Path) -> Optio
 
 pub(super) fn file_stamp(path: &Path) -> FileStamp {
     FileStamp::from_path(path).unwrap_or_default()
-}
-
-fn runner_projection_stamp(root: &Path) -> RunnerProjectionStamp {
-    RunnerProjectionStamp {
-        state_snapshot: file_stamp(&root.join(STATE_SNAPSHOT_RELATIVE_PATH)),
-        legacy_executor: file_stamp(&root.join(LEGACY_EXECUTOR_RELATIVE_PATH)),
-    }
 }
 
 pub(crate) fn signal_gate_result_from_value(value: &Value) -> Option<GateResultSummary> {
@@ -3185,31 +1990,6 @@ fn value_as_f64(value: &Value) -> Option<f64> {
         .or_else(|| value.as_str().and_then(|text| text.parse::<f64>().ok()))
 }
 
-fn current_phase_label(plan_state: &Value) -> Option<String> {
-    plan_state
-        .pointer("/current_phase/kind")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            plan_state
-                .get("current_phase")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-        })
-        .or_else(|| {
-            plan_state
-                .pointer("/phase/kind")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-        })
-        .or_else(|| {
-            plan_state
-                .get("phase")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-        })
-}
-
 fn is_gate_result_kind(kind: &str) -> bool {
     kind == "gate_verdict" || kind.starts_with("gate:") || kind.starts_with("gate_")
 }
@@ -3242,118 +2022,6 @@ mod tests {
         let root = tempdir().expect("tempdir");
         let dashboard = DashboardScaffold::new_in(root.path());
         (root, dashboard)
-    }
-
-    fn write_runner_snapshot(root: &Path, executor: &Value) {
-        let mut executor = executor.clone();
-        if let Some(object) = executor.as_object_mut() {
-            object.entry("schema_version").or_insert(Value::from(1));
-            object
-                .entry("queue_order")
-                .or_insert_with(|| Value::Array(Vec::new()));
-            object
-                .entry("speculative_executions")
-                .or_insert_with(|| Value::Object(Default::default()));
-            object.entry("timestamp_ms").or_insert(Value::from(42));
-        }
-        let fallback_plan = executor
-            .get("plan_states")
-            .and_then(Value::as_object)
-            .and_then(|plans| plans.keys().next())
-            .cloned()
-            .unwrap_or_else(|| "test-plan".to_string());
-        let mut lifecycle_tasks = serde_json::Map::new();
-        let mut completed = HashMap::<String, Vec<String>>::new();
-        let mut failed = HashMap::<String, Vec<String>>::new();
-        let mut skipped = HashMap::<String, HashMap<String, Value>>::new();
-        for task in executor
-            .get("tasks")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let Some(task_id) = task
-                .get("task_id")
-                .or_else(|| task.get("id"))
-                .and_then(Value::as_str)
-            else {
-                continue;
-            };
-            let plan_id = task
-                .get("plan_id")
-                .or_else(|| task.get("plan"))
-                .and_then(Value::as_str)
-                .unwrap_or(&fallback_plan);
-            let status = match task.get("status").and_then(Value::as_str) {
-                Some("done" | "complete" | "completed" | "passed") => "passed",
-                Some("failed" | "exhausted" | "timed_out") => "failed",
-                Some("skipped") => "cancelled",
-                Some("running") => "running",
-                _ => "started",
-            };
-            match status {
-                "passed" => completed
-                    .entry(plan_id.to_string())
-                    .or_default()
-                    .push(task_id.to_string()),
-                "failed" => failed
-                    .entry(plan_id.to_string())
-                    .or_default()
-                    .push(task_id.to_string()),
-                "cancelled" => {
-                    skipped
-                        .entry(plan_id.to_string())
-                        .or_default()
-                        .insert(task_id.to_string(), serde_json::json!({"reason": "test"}));
-                }
-                _ => {}
-            }
-            lifecycle_tasks.insert(
-                format!("{plan_id}:{task_id}"),
-                serde_json::json!({
-                    "plan_id": plan_id,
-                    "task_id": task_id,
-                    "status": status,
-                    "current_attempt": 1,
-                    "next_attempt": 2,
-                    "started_at_ms": 42
-                }),
-            );
-        }
-        let tasks_total = lifecycle_tasks.len();
-        let run_state = serde_json::json!({
-            "schema_version": 1,
-            "run_id": "tui-test",
-            "timestamp_ms": 42,
-            "tasks_total": tasks_total,
-            "tasks_completed": completed.values().map(Vec::len).sum::<usize>(),
-            "tasks_failed": failed.values().map(Vec::len).sum::<usize>(),
-            "total_tokens_in": 0,
-            "total_tokens_out": 0,
-            "total_cost_usd": 0.0,
-            "total_agent_calls": 0,
-            "completed_tasks": completed,
-            "failed_tasks": failed,
-            "skipped_tasks": skipped,
-            "lifecycle": {
-                "run_id": "tui-test",
-                "status": "running",
-                "total_tasks": tasks_total,
-                "plans": {},
-                "tasks": lifecycle_tasks,
-                "task_attempts": {}
-            },
-            "replan_ledger": {}
-        });
-        let snapshot = roko_runtime::StateSnapshot::new(
-            42,
-            executor.to_string(),
-            serde_json::json!({"schema_version": 1, "executor": executor, "timestamp_ms": 42})
-                .to_string(),
-            run_state.to_string(),
-            serde_json::json!({"rungs": {}}).to_string(),
-        );
-        write_json(&root.join(STATE_SNAPSHOT_RELATIVE_PATH), &snapshot);
     }
 
     #[test]
@@ -4371,241 +3039,51 @@ mod tests {
         assert!(!row.cost_estimated);
     }
 
+    /// The Plan View page lists the plans under `plans/` with the status of
+    /// their Graph checkpoints; a Runner-v2 snapshot an older roko left adds
+    /// nothing to it.
     #[test]
-    fn plan_view_normalizes_legacy_task_executor_without_inventing_task_rows() {
-        let tmpdir = tempdir().expect("tempdir");
-        let state_dir = tmpdir.path().join(".roko/state");
-        fs::create_dir_all(&state_dir).expect("state dir");
-
-        let executor_state = serde_json::json!({
-            "tasks": [
-                { "id": "task-1", "status": "done", "plan": "plan-a" },
-                { "id": "task-2", "status": "running", "plan": "plan-a" },
-                { "id": "task-3", "status": "pending", "plan": "plan-a" }
-            ]
-        });
-        write_json(&state_dir.join("executor.json"), &executor_state);
-
-        let memory_dir = tmpdir.path().join(MEMORY_DIR);
-        fs::create_dir_all(&memory_dir).expect("memory dir");
-        fs::write(memory_dir.join(EPISODES_FILE), "").expect("empty episodes");
-
-        let dashboard = DashboardScaffold::new_in(tmpdir.path());
-        let rendered = dashboard
-            .render_page_text(PageId::PlanView)
-            .expect("plan view page should render");
-        assert!(rendered.contains("Plan View"));
-        assert!(rendered.contains("legacy_executor"));
-        assert!(rendered.contains("no task data"));
-        assert!(!rendered.contains("task-1"));
-    }
-
-    #[test]
-    fn plan_view_and_dashboard_data_prefer_verified_snapshot_over_legacy() {
+    fn plan_view_lists_plans_with_their_graph_checkpoint_status() {
         let tmpdir = tempdir().expect("tempdir");
         let root = tmpdir.path();
-        let state_dir = root.join(".roko/state");
-        fs::create_dir_all(&state_dir).expect("state dir");
+        let tasks = "[meta]\nplan = \"Plan\"\n\n[[task]]\nid = \"T1\"\ntitle = \"Task\"\n";
+        for plan in ["plan-a", "plan-b"] {
+            let dir = root.join("plans").join(plan);
+            fs::create_dir_all(&dir).expect("plan dir");
+            fs::write(dir.join("tasks.toml"), tasks).expect("tasks.toml");
+        }
+        let checkpoint = root.join(".roko/state/graph/plan-a/checkpoint.json");
+        fs::create_dir_all(checkpoint.parent().expect("checkpoint dir")).expect("graph dir");
+        write_json(&checkpoint, &serde_json::json!({"status": "succeeded"}));
         write_json(
-            &state_dir.join("executor.json"),
+            &root.join(".roko/state/executor.json"),
             &serde_json::json!({
-                "tasks": [{"id": "stale-task", "status": "running"}],
                 "plan_states": {"stale-plan": {"current_phase": {"kind": "implementing"}}}
-            }),
-        );
-        write_runner_snapshot(
-            root,
-            &serde_json::json!({
-                "tasks": [{"id": "canonical-task", "status": "running"}],
-                "plan_states": {"canonical-plan": {"current_phase": {"kind": "implementing"}}}
-            }),
-        );
-        let memory_dir = root.join(MEMORY_DIR);
-        fs::create_dir_all(&memory_dir).expect("memory dir");
-        fs::write(memory_dir.join(EPISODES_FILE), "").expect("empty episodes");
-
-        let dashboard = DashboardScaffold::new_in(root);
-        let rendered = dashboard
-            .render_page_text(PageId::PlanView)
-            .expect("plan view page should render");
-        assert!(rendered.contains("canonical-task"));
-        assert!(!rendered.contains("stale-task"));
-        assert!(rendered.contains("state_snapshot"));
-
-        let data = DashboardData::load_best_effort(root);
-        assert_eq!(
-            data.runner_projection_source(),
-            Some(RunnerProjectionSource::StateSnapshot)
-        );
-        assert!(data.plans.iter().any(|plan| plan.id == "canonical-plan"));
-        assert!(!data.plans.iter().any(|plan| plan.id == "stale-plan"));
-    }
-
-    #[test]
-    fn plan_view_uses_skipped_terminal_map_over_cancelled_lifecycle_status() {
-        let tmpdir = tempdir().expect("tempdir");
-        let root = tmpdir.path();
-        write_runner_snapshot(
-            root,
-            &serde_json::json!({
-                "tasks": [
-                    {"id": "passed", "plan": "plan-a", "status": "passed"},
-                    {"id": "failed", "plan": "plan-a", "status": "failed"},
-                    {"id": "skipped", "plan": "plan-a", "status": "skipped"}
-                ],
-                "plan_states": {"plan-a": {"current_phase": {"kind": "done"}}}
             }),
         );
 
         let rendered = DashboardScaffold::new_in(root)
             .render_page_text(PageId::PlanView)
             .expect("plan view page should render");
-        assert!(rendered.contains("tasks: 3 total, 1 done, 1 failed, 1 skipped"));
-        assert!(rendered.contains("skipped"));
-    }
-
-    #[test]
-    fn corrupt_snapshot_fails_closed_without_legacy_dashboard_fallback() {
-        let tmpdir = tempdir().expect("tempdir");
-        let root = tmpdir.path();
-        let state_dir = root.join(".roko/state");
-        fs::create_dir_all(&state_dir).expect("state dir");
-        write_json(
-            &state_dir.join("executor.json"),
-            &serde_json::json!({
-                "plan_states": {"legacy-plan": {"current_phase": {"kind": "implementing"}}}
-            }),
-        );
-        let mut snapshot = roko_runtime::StateSnapshot::new(
-            42,
-            serde_json::json!({"plan_states": {"canonical-plan": {}}}).to_string(),
-            "{}".to_string(),
-            "{}".to_string(),
-            "{}".to_string(),
-        );
-        snapshot.checksum = "0".repeat(64);
-        write_json(&state_dir.join("state-snapshot.json"), &snapshot);
-        let learn_dir = root.join(".roko/learn");
-        fs::create_dir_all(&learn_dir).expect("learn dir");
-        write_json(
-            &learn_dir.join(GATE_THRESHOLDS_FILE),
-            &AdaptiveThresholds::default(),
-        );
-
-        let data = DashboardData::load_best_effort(root);
-        assert!(data.plans.is_empty());
-        assert!(data.active_tasks.is_empty());
-        assert!(data.agents.is_empty());
-        assert!(data.gate_results.is_empty());
-        assert!(data.adaptive_thresholds.is_none());
-        assert_eq!(data.gate_results_page, GateResultsPageData::default());
-        assert_eq!(data.runner_projection_source(), None);
-        assert_eq!(
-            data.runner_projection_path(),
-            Some(state_dir.join("state-snapshot.json").as_path())
-        );
-        assert_eq!(data.runner_projection_status(), "invalid");
-        assert!(data.runner_projection_error().is_some());
-        assert!(
-            load_durable_runner_projection(root)
-                .unwrap_err()
+        assert!(rendered.contains("Plan View"), "{rendered}");
+        assert!(rendered.contains("plan-a"), "{rendered}");
+        assert!(rendered.contains("plan-b"), "{rendered}");
+        assert!(!rendered.contains("stale-plan"), "{rendered}");
+        let line = |id: &str| {
+            rendered
+                .lines()
+                .find(|line| line.split_whitespace().any(|word| word == id))
+                .unwrap_or_else(|| panic!("no row for {id}: {rendered}"))
                 .to_string()
-                .contains("checksum mismatch")
-        );
-    }
+        };
+        assert!(line("plan-a").contains("done 1/1"), "{rendered}");
+        assert!(line("plan-b").contains("pending 0/1"), "{rendered}");
 
-    #[test]
-    fn dashboard_tick_clears_runner_fields_when_canonical_snapshot_becomes_invalid() {
-        let tmpdir = tempdir().expect("tempdir");
-        let root = tmpdir.path();
-        write_runner_snapshot(
-            root,
-            &serde_json::json!({
-                "tasks": [{"id": "task-a", "plan": "plan-a", "status": "running"}],
-                "plan_states": {"plan-a": {"current_phase": {"kind": "implementing"}}}
-            }),
-        );
-        let mut data = DashboardData::load_best_effort(root);
-        assert_eq!(data.runner_projection_status(), "state_snapshot");
-        assert!(!data.plans.is_empty());
-        assert!(!data.active_tasks.is_empty());
-
-        let snapshot_path = root.join(roko_runtime::STATE_SNAPSHOT_RELATIVE_PATH);
-        let mut snapshot: roko_runtime::StateSnapshot =
-            serde_json::from_slice(&fs::read(&snapshot_path).expect("read snapshot"))
-                .expect("parse snapshot");
-        snapshot.checksum = "bad".to_string();
-        write_json(&snapshot_path, &snapshot);
-        let learn_dir = root.join(".roko/learn");
-        fs::create_dir_all(&learn_dir).expect("learn dir");
-        write_json(
-            &learn_dir.join(GATE_THRESHOLDS_FILE),
-            &AdaptiveThresholds::default(),
-        );
-
-        data.tick().expect("tick invalid snapshot");
-        assert_eq!(data.runner_projection_status(), "invalid");
-        assert_eq!(data.runner_projection_path(), Some(snapshot_path.as_path()));
-        assert!(data.plans.is_empty());
-        assert!(data.active_tasks.is_empty());
-        assert!(data.agents.is_empty());
-        assert!(data.gate_results.is_empty());
-        assert!(data.adaptive_thresholds.is_none());
-        assert_eq!(data.gate_results_page, GateResultsPageData::default());
-        assert!(data.current_plan_execution.is_none());
-    }
-
-    #[test]
-    fn canonical_lifecycle_distinguishes_queued_started_terminal_and_skipped_counts() {
-        let tmpdir = tempdir().unwrap();
-        let state = serde_json::json!({
-            "plan_states": {
-                "queued": {"plan_id": "queued", "current_phase": {"kind": "queued"}},
-                "started": {"plan_id": "started", "current_phase": {"kind": "implementing"}},
-                "terminal": {"plan_id": "terminal", "current_phase": {"kind": "done"}}
-            },
-            "_runner_projection": {
-                "completed_tasks": {"terminal": ["passed"]},
-                "failed_tasks": {"terminal": ["failed"]},
-                "skipped_tasks": {"terminal": {"skipped": {"PrerequisiteFailed": {"prerequisite": "failed"}}}},
-                "lifecycle": {
-                    "plans": {
-                        "queued": "started",
-                        "started": "started",
-                        "terminal": "succeeded"
-                    },
-                    "tasks": {
-                        "terminal:passed": {"plan_id": "terminal", "task_id": "passed", "status": "passed"},
-                        "terminal:failed": {"plan_id": "terminal", "task_id": "failed", "status": "failed"},
-                        "terminal:skipped": {"plan_id": "terminal", "task_id": "skipped", "status": "cancelled"}
-                    },
-                    "task_attempts": {}
-                }
-            }
-        });
-        let summaries = load_plan_summaries(tmpdir.path(), &state);
-        let queued = summaries.iter().find(|plan| plan.id == "queued").unwrap();
-        let started = summaries.iter().find(|plan| plan.id == "started").unwrap();
-        let terminal = summaries.iter().find(|plan| plan.id == "terminal").unwrap();
-        assert_eq!(
-            queued.status, "running",
-            "lifecycle started is authoritative"
-        );
-        assert_eq!(started.status, "running");
-        assert_eq!(terminal.status, "done");
-        assert_eq!(terminal.task_count, 3);
-        assert_eq!(terminal.tasks_done, 1);
-        assert_eq!(terminal.tasks_failed, 1, "skipped is not failed");
-
-        let no_lifecycle = serde_json::json!({
-            "plan_states": {"queued": {"current_phase": {"kind": "queued"}}}
-        });
-        let queued = load_plan_summaries(tmpdir.path(), &no_lifecycle)
-            .into_iter()
-            .find(|plan| plan.id == "queued")
-            .unwrap();
-        assert_eq!(queued.status, "ready");
-        assert!(load_current_plan_execution(tmpdir.path(), &no_lifecycle, &[]).is_none());
+        let empty = tempdir().expect("tempdir");
+        let rendered = DashboardScaffold::new_in(empty.path())
+            .render_page_text(PageId::PlanView)
+            .expect("plan view page should render");
+        assert!(rendered.contains("no plans found"), "{rendered}");
     }
 
     #[test]
@@ -4622,7 +3100,7 @@ mod tests {
             std::fs::write(root.join(dir).join("tasks.toml"), tasks).unwrap();
         }
 
-        let summaries = load_plan_summaries(root, &serde_json::json!({}));
+        let summaries = load_plan_summaries(root);
         let found: Vec<(&str, Option<&str>, usize)> = summaries
             .iter()
             .map(|plan| (plan.id.as_str(), plan.group.as_deref(), plan.task_count))
@@ -4631,138 +3109,6 @@ mod tests {
             found,
             vec![("01-backend", Some("programme"), 1), ("solo", None, 1)]
         );
-
-        // Runner state naming a nested plan still resolves its tasks.toml.
-        let state = serde_json::json!({ "plan_states": { "01-backend": {} } });
-        let summaries = load_plan_summaries(root, &state);
-        assert_eq!(summaries.len(), 1);
-        assert_eq!(summaries[0].task_count, 1);
-        assert_eq!(summaries[0].group.as_deref(), Some("programme"));
-    }
-
-    #[test]
-    fn current_plan_execution_snapshot_uses_tracker_and_episode_tail() {
-        let tmpdir = tempdir().expect("tempdir");
-        let root = tmpdir.path();
-        let state_dir = root.join(".roko/state");
-        let plan_dir = crate::workspace_paths::plans_dir(root).join("plan-a");
-        fs::create_dir_all(&state_dir).expect("state dir");
-        fs::create_dir_all(&plan_dir).expect("plan dir");
-
-        let executor_state = serde_json::json!({
-            "plan_states": {
-                "plan-a": {
-                    "current_phase": { "kind": "implementing" },
-                    "started_at_ms": 1_700_000_000_000u64,
-                    "assigned_agents": ["agent-a"]
-                }
-            }
-        });
-        write_json(&state_dir.join("executor.json"), &executor_state);
-
-        let tracker_state = serde_json::json!([
-            {
-                "plan_id": "plan-a",
-                "completed": ["task-1"],
-                "failed": [],
-                "current_group_index": 0
-            }
-        ]);
-        write_json(&state_dir.join("task-trackers.json"), &tracker_state);
-
-        fs::write(
-            plan_dir.join("tasks.toml"),
-            r#"
-[meta]
-plan = "Plan A"
-iteration = 1
-total = 2
-done = 1
-status = "running"
-
-[[task]]
-id = "task-1"
-title = "Bootstrap"
-status = "done"
-tier = "focused"
-files = ["src/bootstrap.rs"]
-
-  [[task.context.read_files]]
-  path = "src/bootstrap.rs"
-  why = "history"
-
-[[task]]
-id = "task-2"
-title = "Wire dashboard"
-status = "ready"
-tier = "focused"
-files = ["src/dashboard.rs"]
-
-  [[task.context.read_files]]
-  path = "src/dashboard.rs"
-  lines = "1-20"
-  why = "current work"
-"#,
-        )
-        .expect("tasks.toml");
-
-        let ep_dir = root.join(MEMORY_DIR);
-        fs::create_dir_all(&ep_dir).expect("memory dir");
-
-        let mut episode = Episode::new("agent-a", "task-2");
-        episode.input_signal_hash = "plan-a".to_string();
-        episode
-            .extra
-            .insert("plan_id".to_string(), serde_json::json!("plan-a"));
-        episode
-            .extra
-            .insert("task_id".to_string(), serde_json::json!("task-2"));
-        episode.extra.insert(
-            "stderr".to_string(),
-            serde_json::json!(
-                (1..=25)
-                    .map(|n| format!("stderr line {n}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            ),
-        );
-        write_jsonl(
-            &ep_dir.join(EPISODES_FILE),
-            &[serde_json::to_string(&episode).expect("episode json")],
-        );
-
-        let data = DashboardData::load_best_effort(root);
-        let execution = data
-            .current_plan_execution
-            .expect("plan execution snapshot should be present");
-
-        assert_eq!(execution.plan_id, "plan-a");
-        assert_eq!(execution.plan_title, "Plan A");
-        assert_eq!(execution.tasks_done, 1);
-        assert_eq!(execution.tasks_total, 2);
-        assert_eq!(execution.tasks.len(), 2);
-        assert_eq!(
-            execution
-                .current_task
-                .as_ref()
-                .expect("current task")
-                .task_id,
-            "task-2"
-        );
-        // The agent_output_tail is populated from episode stderr when episodes
-        // are matched to the plan. If empty, the episode wasn't found (episodes
-        // need to match via input_signal_hash or extra.plan_id).
-        if !execution.agent_output_tail.is_empty() {
-            assert_eq!(execution.agent_output_tail.len(), 20);
-            assert_eq!(
-                execution.agent_output_tail.first().expect("tail head"),
-                "stderr line 6"
-            );
-            assert_eq!(
-                execution.agent_output_tail.last().expect("tail last"),
-                "stderr line 25"
-            );
-        }
     }
 
     #[test]
@@ -4852,8 +3198,6 @@ files = ["src/dashboard.rs"]
         fs::create_dir_all(&state_dir).expect("state dir");
         fs::create_dir_all(&task_outputs_dir).expect("task outputs dir");
 
-        write_json(&state_dir.join("executor.json"), &serde_json::json!({}));
-
         let path = task_outputs_dir.join("task-1.txt");
         fs::write(&path, "").expect("seed empty task output");
 
@@ -4892,15 +3236,6 @@ files = ["src/dashboard.rs"]
         let plan_dir = crate::workspace_paths::plans_dir(root).join("plan-a");
         fs::create_dir_all(&state_dir).expect("state dir");
         fs::create_dir_all(&plan_dir).expect("plan dir");
-
-        let executor_state = serde_json::json!({
-            "plan_states": {
-                "plan-a": {
-                    "current_phase": { "kind": "implementing" }
-                }
-            }
-        });
-        write_json(&state_dir.join("executor.json"), &executor_state);
 
         fs::write(
             plan_dir.join("tasks.toml"),
@@ -4973,14 +3308,6 @@ tier = "focused"
         fs::create_dir_all(&state_dir).expect("state dir");
         fs::create_dir_all(&plan_dir).expect("plan dir");
 
-        let executor_state = serde_json::json!({
-            "plan_states": {
-                "plan-a": {
-                    "current_phase": { "kind": "implementing" }
-                }
-            }
-        });
-        write_json(&state_dir.join("executor.json"), &executor_state);
         fs::write(plan_dir.join("tasks.toml"), "[meta]\nplan = ").expect("invalid tasks.toml");
 
         let data = DashboardData::load_best_effort(root);

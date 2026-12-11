@@ -55,7 +55,6 @@ pub fn routes() -> Router<Arc<AppState>> {
             get(prediction_calibration),
         )
         .route("/knowledge/entries", get(list_knowledge_entries))
-        .route("/knowledge/edges", get(list_knowledge_edges))
         .route("/knowledge/search", get(search_knowledge))
         .route("/knowledge/kinds", get(list_knowledge_kinds))
         .route("/tasks", get(list_tasks))
@@ -471,72 +470,6 @@ async fn list_knowledge_entries(
         .collect();
     let total = items.len();
     let body = json!(PaginatedResponse::new(items, total, 0, total));
-    state
-        .put_cached_json(cache_key, KNOWLEDGE_TTL, body.clone())
-        .await;
-    Ok(Json(body))
-}
-
-async fn list_knowledge_edges(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
-    let cache_key = "aggregator:knowledge:edges";
-    if let Some(cached) = state.cached_json(cache_key).await {
-        return Ok(Json(cached));
-    }
-    let store = roko_neuro::knowledge_store::KnowledgeStore::for_layout(&state.layout);
-    let all = store.read_all().unwrap_or_default();
-    let mut edges: Vec<Value> = Vec::new();
-    // Build edges from refutation links (anti-knowledge → refuted entry).
-    for entry in &all {
-        if let Some(ref target) = entry.refuted_insight_id {
-            edges.push(json!({
-                "source": entry.id,
-                "target": target,
-                "frequency": 1,
-            }));
-        }
-    }
-    // Build edges from shared source episodes and shared semantic tags.
-    // Entries sharing an episode or a meaningful tag (plan:*, agent:*, gate:*)
-    // are connected; frequency counts shared dimensions.
-    let mut group_to_entries: HashMap<String, Vec<&str>> = HashMap::new();
-    for entry in &all {
-        for ep in &entry.source_episodes {
-            group_to_entries
-                .entry(format!("ep:{ep}"))
-                .or_default()
-                .push(&entry.id);
-        }
-        for tag in &entry.tags {
-            if tag.starts_with("plan:") || tag.starts_with("agent:") || tag.starts_with("model:") {
-                group_to_entries
-                    .entry(tag.clone())
-                    .or_default()
-                    .push(&entry.id);
-            }
-        }
-    }
-    let mut pair_freq: HashMap<(&str, &str), u32> = HashMap::new();
-    for ids in group_to_entries.values() {
-        for i in 0..ids.len() {
-            for j in (i + 1)..ids.len() {
-                let pair = if ids[i] < ids[j] {
-                    (ids[i], ids[j])
-                } else {
-                    (ids[j], ids[i])
-                };
-                *pair_freq.entry(pair).or_insert(0) += 1;
-            }
-        }
-    }
-    for (pair, freq) in &pair_freq {
-        edges.push(json!({
-            "source": pair.0,
-            "target": pair.1,
-            "frequency": freq,
-        }));
-    }
-    let total = edges.len();
-    let body = json!(PaginatedResponse::new(edges, total, 0, total));
     state
         .put_cached_json(cache_key, KNOWLEDGE_TTL, body.clone())
         .await;

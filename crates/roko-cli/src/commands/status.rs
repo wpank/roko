@@ -104,8 +104,6 @@ struct StatusDetails {
     efficiency_by_role: Vec<RoleCostProfile>,
     /// Agent pid files under `.roko/runtime/`.
     agent_pids: usize,
-    /// The plans of the executor snapshot (`.roko/state/executor.json`), when there is one.
-    executor_plans: Option<Vec<ExecutorPlan>>,
     /// The newest run (`.roko/events.jsonl`) or episode on record, whichever is newer.
     latest: Option<Latest>,
     /// Episodes on record: the substrate's, else `.roko/episodes.jsonl`'s.
@@ -124,16 +122,6 @@ struct StatusDetails {
     cfactor: Option<CFactorDetails>,
     /// What could not be read.
     diagnostics: Vec<StatusDiagnostic>,
-}
-
-/// One plan of the executor snapshot.
-#[derive(Debug, Serialize)]
-struct ExecutorPlan {
-    plan_id: String,
-    tasks_done: usize,
-    tasks_total: usize,
-    /// The snapshot names a plan that is under neither `plans/` nor `.roko/plans/`.
-    missing: bool,
 }
 
 /// The newest run or episode on record.
@@ -230,32 +218,7 @@ impl StatusDetails {
         }
 
         out.push(String::new());
-        match &self.executor_plans {
-            Some(plans) => {
-                out.push(format!(
-                    "workspace: {} agent pid(s), {} plan(s) in executor snapshot",
-                    self.agent_pids,
-                    plans.len()
-                ));
-                for plan in plans {
-                    out.push(format!(
-                        "  plan {}: {}/{} tasks completed",
-                        plan.plan_id, plan.tasks_done, plan.tasks_total
-                    ));
-                }
-                for plan in plans.iter().filter(|plan| plan.missing) {
-                    out.push(format!(
-                        "  warning: state references missing plan: {} (not found in plans/ or \
-                         .roko/plans/)",
-                        plan.plan_id
-                    ));
-                }
-            }
-            None => out.push(format!(
-                "workspace: {} agent pid(s), no run state found",
-                self.agent_pids
-            )),
-        }
+        out.push(format!("workspace: {} agent pid(s)", self.agent_pids));
 
         out.push(String::new());
         let passed =
@@ -521,17 +484,6 @@ async fn collect_details(workdir: &Path, with_cfactor: bool) -> Result<StatusDet
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".pid"))
             .count()
     });
-    let executor_plans = crate::commands::plan::read_executor_state(workdir).map(|entries| {
-        entries
-            .into_iter()
-            .map(|(plan_id, tasks_done, tasks_total)| ExecutorPlan {
-                missing: !crate::commands::plan::plan_path_exists(workdir, &plan_id),
-                plan_id,
-                tasks_done,
-                tasks_total,
-            })
-            .collect()
-    });
 
     let experiment_store = ExperimentStore::load_or_new(&learn_dir.join("experiments.json"));
     let experiments = ExperimentCounts {
@@ -581,7 +533,6 @@ async fn collect_details(workdir: &Path, with_cfactor: bool) -> Result<StatusDet
         efficiency_events: efficiency.len(),
         efficiency_by_role: compute_role_profiles(&efficiency),
         agent_pids,
-        executor_plans,
         latest,
         episodes: episode_count,
         gates,

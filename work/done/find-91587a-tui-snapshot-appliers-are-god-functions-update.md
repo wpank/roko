@@ -2,7 +2,7 @@
 id = "find-91587a"
 kind = "finding"
 title = "TUI snapshot appliers are god functions: update_from_dashboard_snapshot (about 800 lines) and update_from_snapshot (about 440) should be split per concern"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -10,7 +10,8 @@ size = "M"
 subsystem = ["roko-cli/tui"]
 created = 2026-12-09
 updated = 2026-12-11
-last_verified = 2026-12-10
+last_verified = 2026-12-11
+last_verified_rev = "e10109e71"
 source = "audit cli-tui TUI-14 part 2 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD3 (tui)"
 anchors = ["crates/roko-cli/src/tui/state/snapshot.rs::TuiState::update_from_dashboard_snapshot", "crates/roko-cli/src/tui/state/snapshot.rs::TuiState::update_from_snapshot"]
@@ -19,6 +20,14 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "python3 -c \"import re,sys; L=open('crates/roko-cli/src/tui/state/snapshot.rs').read().split(chr(10)); s=[i for i,l in enumerate(L) if re.match(r'    pub(\\(crate\\))? fn update_from_dashboard_snapshot', l)][0]; e=next(j for j in range(s+1,len(L)) if L[j]=='    }'); sys.exit(0 if e-s<200 else 1)\" && cargo test -p roko-cli --lib tui::state"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T17:34:10Z"
+commit = "e10109e71"
+executor = "claude-agent"
+forced = false
+evidence = "update_from_dashboard_snapshot is 17 lines calling one applier per concern in the old order (run clock, plans, agents, gates, event log, learning JSON, costs, summaries, orchestration, outputs, learning files, provider statuses), each documented with the fields it owns, prior rows in PriorRows; longest new method 199 lines. update_from_snapshot (384 lines, the fixture-only applier) stays per plan step 3. rcargo test -p roko-cli --lib tui:: 695 passed, clippy clean"
 +++
 
 ## Problem

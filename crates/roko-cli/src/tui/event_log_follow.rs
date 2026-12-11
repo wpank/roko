@@ -64,31 +64,17 @@ pub(crate) struct EventLogFollower {
 
 impl EventLogFollower {
     /// Fold the log at `path` into `hub` and return a follower placed after
-    /// what it read. A hub bootstrapped from `state-snapshot.json` already
-    /// holds what the log says up to now, so the lines there now are passed
-    /// over, not applied.
+    /// what it read. The hub's workspace bootstrap holds no run state, so
+    /// every line there now is applied.
     pub(crate) fn start(hub: &StateHub, path: PathBuf) -> Self {
         let mut follower = Self {
             path,
             offset: 0,
             recent: VecDeque::new(),
         };
-        let covered = hub
-            .current_snapshot_with_provenance()
-            .provenance
-            .runner
-            .is_some_and(|runner| {
-                runner.source == roko_runtime::RunnerProjectionSource::StateSnapshot
-            });
-        if covered {
-            if let Err(error) = follower.read_new_lines() {
-                follower.warn(&error);
-            }
-        } else {
-            let count = follower.follow(hub);
-            if count > 0 {
-                tracing::info!(count, path = %follower.path.display(), "replayed events from log");
-            }
+        let count = follower.follow(hub);
+        if count > 0 {
+            tracing::info!(count, path = %follower.path.display(), "replayed events from log");
         }
         follower
     }

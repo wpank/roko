@@ -2251,69 +2251,33 @@ fn standalone_dashboard_follows_a_compacted_or_rotated_log() {
     assert_eq!(hub_totals(&app), (3.0, 3, 3), "the new file's events count");
 }
 
-/// A Runner-v2 durable projection (`.roko/state/state-snapshot.json`) as an
-/// older workspace holds it, of one plan, `plan_id`, implementing.
-fn seed_projection(plan_id: &str) -> roko_runtime::StateSnapshot {
-    let executor = serde_json::json!({
-        "schema_version": 1,
-        "plan_states": {(plan_id): {"plan_id": plan_id, "current_phase": {"kind": "implementing"}}},
-        "queue_order": [plan_id],
-        "speculative_executions": {},
-        "timestamp_ms": 42
-    });
-    roko_runtime::StateSnapshot::new(
-        42,
-        executor.to_string(),
-        serde_json::json!({"schema_version": 1, "executor": executor, "timestamp_ms": 42})
-            .to_string(),
-        serde_json::json!({
-            "schema_version": 1,
-            "run_id": "run-1",
-            "timestamp_ms": 42,
-            "tasks_total": 0,
-            "tasks_completed": 0,
-            "tasks_failed": 0,
-            "total_tokens_in": 0,
-            "total_tokens_out": 0,
-            "total_cost_usd": 0.0,
-            "total_agent_calls": 0,
-            "replan_ledger": {}
-        })
-        .to_string(),
-        serde_json::json!({"rungs": {}}).to_string(),
-    )
-}
-
-/// A hub seeded from a durable projection holds what the event log said up
-/// to then, so the follower passes over the log's lines when the dashboard
-/// opens and applies only those appended after.
+/// The Runner-v2 state files an older roko left (`state-snapshot.json`,
+/// `executor.json`) neither seed the standalone dashboard's hub nor stop its
+/// follower from applying the event log when the dashboard opens.
 #[test]
-fn standalone_dashboard_passes_over_the_log_its_seed_already_holds() {
+fn standalone_dashboard_applies_the_log_whatever_runner_state_is_left() {
     let dir = tempdir().unwrap();
     let state_dir = dir.path().join(".roko").join("state");
     std::fs::create_dir_all(&state_dir).unwrap();
-    std::fs::write(
-        state_dir.join("state-snapshot.json"),
-        serde_json::to_vec(&seed_projection("p1")).unwrap(),
-    )
-    .unwrap();
+    let runner_state = serde_json::json!({
+        "plan_states": {"old": {"plan_id": "old", "current_phase": {"kind": "implementing"}}}
+    })
+    .to_string();
+    std::fs::write(state_dir.join("state-snapshot.json"), &runner_state).unwrap();
+    std::fs::write(state_dir.join("executor.json"), &runner_state).unwrap();
     let log = dir.path().join(".roko").join("events.jsonl");
     std::fs::write(&log, event_lines(&logged_run_events())).unwrap();
 
     let mut app = App::new(dir.path());
     let snapshot = app.state_hub.current_snapshot();
-    assert!(snapshot.plans.contains_key("p1"), "the seed loaded");
-    assert_eq!(
-        hub_totals(&app),
-        (0.0, 0, 0),
-        "the seed holds the logged run"
-    );
+    assert!(!snapshot.plans.contains_key("old"), "no Runner-v2 seed");
+    assert_eq!(hub_totals(&app), (1.0, 1, 1), "the logged run counts");
 
     append_text(&log, &event_lines(&logged_run_events()));
     wake(&mut app);
     assert_eq!(
         hub_totals(&app),
-        (1.0, 1, 1),
+        (2.0, 2, 2),
         "the appended run counts once"
     );
 }

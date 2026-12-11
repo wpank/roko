@@ -1510,10 +1510,10 @@ fn build_app_state(
         }
     }
 
-    let _ = state.state_hub.bootstrap_from_workdir(&state.workdir);
-    // Hydrate remaining disk-backed surfaces as part of the recovered
-    // generation. This intentionally emits no live events and preserves
-    // restart provenance.
+    state.state_hub.bootstrap_from_workdir(&state.workdir);
+    // Hydrate remaining disk-backed surfaces into the bootstrapped snapshot.
+    // This intentionally emits no live events, so the snapshot still reads
+    // as rebuilt from disk.
     let jobs = scan_marketplace_jobs(&state.workdir);
     if !jobs.is_empty() {
         info!(
@@ -4417,52 +4417,30 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn production_construction_preserves_verified_restart_provenance() {
+    async fn production_construction_bootstraps_the_hub_from_the_workspace() {
         let dir = tempdir().unwrap();
         let workdir = dir.path().to_path_buf();
-        let state_dir = workdir.join(".roko/state");
-        std::fs::create_dir_all(&state_dir).unwrap();
-        let executor = serde_json::json!({
-            "schema_version": 1,
-            "plan_states": {
-                "restart": {
-                    "plan_id": "restart",
-                    "current_phase": {"kind": "implementing"},
-                    "assigned_agents": []
-                }
-            },
-            "queue_order": ["restart"],
-            "speculative_executions": {},
-            "timestamp_ms": 42
-        });
-        let snapshot = roko_runtime::StateSnapshot::new(
-            42,
-            executor.to_string(),
-            serde_json::json!({
-                "schema_version": 1,
-                "executor": executor,
-                "timestamp_ms": 42
-            })
-            .to_string(),
-            serde_json::json!({
-                "schema_version": 1,
-                "run_id": "restart-run",
-                "timestamp_ms": 42,
-                "tasks_total": 0,
-                "tasks_completed": 0,
-                "tasks_failed": 0,
-                "total_tokens_in": 0,
-                "total_tokens_out": 0,
-                "total_cost_usd": 0.0,
-                "total_agent_calls": 0,
-                "replan_ledger": {}
-            })
-            .to_string(),
-            serde_json::json!({"rungs": {}}).to_string(),
-        );
+        let roko = workdir.join(".roko");
+        std::fs::create_dir_all(roko.join("state")).unwrap();
         std::fs::write(
-            state_dir.join("state-snapshot.json"),
-            serde_json::to_vec(&snapshot).unwrap(),
+            roko.join("signals.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "kind": "gate:compile",
+                    "created_at_ms": 7,
+                    "tags": {"plan_id": "restart", "task_id": "t1", "passed": "true"}
+                })
+            ),
+        )
+        .unwrap();
+        // A Runner-v2 executor snapshot an older roko left adds no run state.
+        std::fs::write(
+            roko.join("state/executor.json"),
+            serde_json::json!({
+                "plan_states": {"restart": {"current_phase": {"kind": "implementing"}}}
+            })
+            .to_string(),
         )
         .unwrap();
 
@@ -4476,15 +4454,10 @@ mod tests {
         )
         .unwrap();
         let captured = state.state_hub.cursor_snapshot();
-        assert!(captured.snapshot.plans.contains_key("restart"));
+        assert_eq!(captured.snapshot.gates.len(), 1);
+        assert!(captured.snapshot.plans.is_empty());
         assert!(captured.provenance.bootstrapped);
-        assert!(captured.provenance.recovered);
         assert!(!captured.provenance.live_events_applied);
-        assert_eq!(
-            captured.provenance.source_status.as_deref(),
-            Some("state_snapshot")
-        );
-        assert!(captured.provenance.runner.is_some());
         // bootstrap_from_workdir emits a SnapshotRebased event advancing the
         // cursor by one; the first live-observable sequence is therefore 1.
         assert_eq!(captured.next_seq, 1);

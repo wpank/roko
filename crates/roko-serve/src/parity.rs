@@ -349,9 +349,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
         // -- Cost tier / model routing --
         ParityEntry {
             feature: "Cost tiers / model routing".into(),
-            dashboard_route: Some(
-                "GET /api/learn/cost-tiers, GET /api/learn/cascade-router".into(),
-            ),
+            dashboard_route: Some("GET /api/learn/cost-tiers".into()),
             tui_tab: None,
             tui_subview: None,
             cli_fallback: None,
@@ -411,7 +409,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
         // -- Experiments --
         ParityEntry {
             feature: "Prompt experiments (A/B)".into(),
-            dashboard_route: Some("GET /api/learn/experiments".into()),
+            dashboard_route: None,
             tui_tab: None,
             tui_subview: None,
             cli_fallback: None,

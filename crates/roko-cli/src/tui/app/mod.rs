@@ -1039,9 +1039,9 @@ impl App {
     pub fn new_with_page(root: impl AsRef<Path>, initial_page: Option<PageId>) -> Self {
         let state_hub = crate::state_hub::SharedStateHub::new_in_process();
         // Seeded once: bootstrap is once-only, and the event log carries
-        // everything after it. On an unreadable workspace it logs why and
-        // the hub starts empty.
-        let _ = state_hub.bootstrap_from_workdir(root.as_ref());
+        // everything after it. A store it cannot read is left out with a
+        // warning.
+        state_hub.bootstrap_from_workdir(root.as_ref());
         let event_log =
             EventLogFollower::start(&state_hub, root.as_ref().join(".roko").join("events.jsonl"));
         let mut app = Self::new_on_hub(root, initial_page, state_hub);

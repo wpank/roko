@@ -123,7 +123,7 @@ pub fn spawn_all(state: Arc<AppState>) -> Vec<JoinHandle<()>> {
 
     let agents = builtin_agents();
 
-    // Build catalog snapshot for the /api/feeds/catalog endpoint.
+    // Build the catalog snapshot the feed monitors read.
     let catalog_agents: Vec<FeedCatalogAgent> = agents
         .iter()
         .map(|a| FeedCatalogAgent {

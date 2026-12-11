@@ -556,44 +556,11 @@ fn phase_pipeline_marks_failed_gate_from_task_data() {
     assert_eq!(pipeline[4].pct, 0.0);
 }
 
+/// A state built from disk takes a plan's tasks from its `tasks.toml` and its
+/// task tracker. An executor snapshot an older roko left adds nothing: run
+/// state reaches the TUI from the hub.
 #[test]
-fn from_dashboard_data_populates_orchestrator_fields_from_executor_state() {
-    let tmpdir = tempdir().expect("tempdir");
-    let state_dir = tmpdir.path().join(".roko/state");
-    fs::create_dir_all(&state_dir).expect("state dir");
-
-    let executor_state = serde_json::json!({
-        "plan_states": {
-            "plan-a": {
-                "current_phase": { "kind": "gating" },
-                "iteration": 3,
-                "started_at_ms": 10,
-                "paused": false
-            },
-            "plan-b": {
-                "current_phase": { "kind": "implementing" },
-                "iteration": 2,
-                "started_at_ms": 20,
-                "paused": false
-            }
-        }
-    });
-    fs::write(
-        state_dir.join("executor.json"),
-        serde_json::to_vec(&executor_state).expect("executor json"),
-    )
-    .expect("write executor state");
-
-    let data = DashboardData::load_best_effort(tmpdir.path());
-    let state = TuiState::from_dashboard_data(&data);
-
-    assert_eq!(state.orchestrator_state, "running");
-    assert_eq!(state.current_iteration, 2);
-    assert_eq!(state.current_phase, "implementing");
-}
-
-#[test]
-fn from_dashboard_data_populates_plan_tasks_from_tracker_and_episodes() {
+fn from_dashboard_data_populates_plan_tasks_from_tracker_and_tasks_toml() {
     let tmpdir = tempdir().expect("tempdir");
     let root = tmpdir.path();
     let state_dir = root.join(".roko/state");
@@ -708,20 +675,26 @@ tier = "focused"
         .find(|plan| plan.id == "plan-a")
         .expect("plan-a");
 
-    assert_eq!(plan.status, PlanPhase::Active);
-    assert_eq!(plan.phase, "implementing");
-    assert!(plan.active);
+    assert_ne!(
+        plan.phase, "implementing",
+        "no phase from the executor snapshot"
+    );
     assert_eq!(plan.tasks_total, 3);
     assert_eq!(plan.tasks_done, 1);
     assert_eq!(plan.tasks_failed, 1);
     assert!((plan.elapsed_secs - 7.0).abs() < f64::EPSILON);
-    assert_eq!(plan.wave, Some(2));
     assert_eq!(plan.tasks.len(), 3);
     assert_eq!(plan.tasks[0].id, "task-1");
     assert_eq!(plan.tasks[0].status, TaskStatus::Done);
     assert_eq!(plan.tasks[1].id, "task-2");
-    assert_eq!(plan.tasks[1].status, TaskStatus::Active);
-    assert_eq!(plan.tasks[1].agent_id.as_deref(), Some("agent-a"));
+    assert!(
+        !plan.tasks[1].status.is_active(),
+        "no task runs without run state"
+    );
+    assert_eq!(
+        plan.tasks[1].agent_id, None,
+        "no agent from the executor snapshot"
+    );
     assert_eq!(plan.tasks[2].id, "task-3");
     assert_eq!(plan.tasks[2].status, TaskStatus::Failed);
 }

@@ -98,7 +98,6 @@ a stale snapshot.
 | What | Path |
 |---|---|
 | Graph checkpoints | `.roko/state/graph/` |
-| Legacy Runner-v2 snapshot | `.roko/state/state-snapshot.json` |
 | Activity recordings | `.roko/state/graph/<run-id>/activities/*.jsonl` |
 | Episode log | `.roko/episodes.jsonl` |
 | Signal log | `.roko/engrams.jsonl` |

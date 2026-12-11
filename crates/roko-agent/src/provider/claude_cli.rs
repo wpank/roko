@@ -665,6 +665,27 @@ mod tests {
         assert!(roots.is_empty(), "{roots:?}");
     }
 
+    /// q-d5b61d: an implementer's Claude CLI menu leaves out WebFetch and
+    /// WebSearch, from its contract as graph dispatch composes it (the
+    /// bundled contract narrowed by the role profile's denials), and offers
+    /// every other tool: no `--tools` allowlist.
+    #[test]
+    fn an_implementer_s_claude_menu_leaves_out_the_web_tools() {
+        let denied: Vec<String> = roko_std::denied_tools_for_role("implementer")
+            .unwrap_or_default()
+            .iter()
+            .map(|tool| (*tool).to_string())
+            .collect();
+        let contract = AgentContract::load_for_role("implementer")
+            .expect("bundled contract")
+            .with_tool_restrictions(None, Some(&denied));
+        assert_eq!(contract.allowed_tools, None);
+        assert_eq!(
+            render_claude_tool_policy(&contract.forbidden_tool_names()),
+            "WebFetch,WebSearch"
+        );
+    }
+
     #[test]
     fn chain_tools_never_reach_the_claude_tool_flags() {
         let tools = [

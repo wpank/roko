@@ -279,7 +279,7 @@ The `for_role()` method filters tools by agent role:
 
 | Role | Available Tools | Rationale |
 |---|---|---|
-| **Implementer** | read + write + exec | Full access for code writing |
+| **Implementer** | read + write + exec, no web | What code work needs; the web is the researcher's (q-d5b61d) |
 | **Reviewer** | read-only (no write, no exec) | Can inspect but not modify |
 | **Researcher** | read + web | Can search and read, no write |
 | **Architect** | read + search | Can inspect and plan |

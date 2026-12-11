@@ -45,7 +45,7 @@ pub const EXEC_TOOLS: [&str; 2] = [bash::NAME, run_tests::NAME];
 /// Named tool-profile archetypes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RoleToolProfileKind {
-    /// Code-producing role. No extra filtering beyond the global registry.
+    /// Code-producing role. Every tool except the web tools.
     Implementer,
     /// Evidence-gathering role. Read-only tools only.
     Researcher,
@@ -71,12 +71,12 @@ pub struct RoleToolProfile {
 }
 
 impl RoleToolProfile {
-    /// Construct a profile with no allowlist and no denylist.
-    pub const fn allow_all(kind: RoleToolProfileKind) -> Self {
+    /// Construct a profile with no allowlist and an explicit denylist.
+    pub const fn deny(kind: RoleToolProfileKind, denied_tools: &'static [&'static str]) -> Self {
         Self {
             kind,
             allowed_tools: None,
-            denied_tools: &[],
+            denied_tools,
         }
     }
 
@@ -142,9 +142,14 @@ pub const DESTRUCTIVE_TOOLS: [&str; 7] = [
     run_tests::NAME,
 ];
 
-/// Implementer: all tools allowed.
+/// The web tools, which an implementer may not run: it works from the
+/// checkout and the task's prompt, and the researcher is the role that reads
+/// the web (q-d5b61d, Will's decision of 2026-12-11).
+pub const WEB_TOOLS: [&str; 2] = [web_fetch::NAME, web_search::NAME];
+
+/// Implementer: every tool except the web tools.
 pub const IMPLEMENTER_TOOL_PROFILE: RoleToolProfile =
-    RoleToolProfile::allow_all(RoleToolProfileKind::Implementer);
+    RoleToolProfile::deny(RoleToolProfileKind::Implementer, &WEB_TOOLS);
 
 /// Researcher: read-only tools only, with mutation and shell commands blocked.
 pub const RESEARCHER_TOOL_PROFILE: RoleToolProfile = RoleToolProfile::allow_deny(
@@ -415,18 +420,19 @@ pub fn compose_profile(
 ///
 /// Maps the kebab-case role label (as it appears in `tasks.toml`) to the
 /// canonical [`RoleToolProfile`] denied-tool list. Returns `None` for roles
-/// that have no profile-level denied tools (e.g. `"implementer"`) or for
+/// that have no profile-level denied tools (e.g. `"auto-fixer"`) or for
 /// unknown role strings.
 ///
 /// This is the single authoritative mapping from role strings to denied
 /// tools, consumed by the task parser's `apply_role_tool_defaults`.
 pub fn denied_tools_for_role(role: &str) -> Option<&'static [&'static str]> {
     let profile = match role.to_ascii_lowercase().as_str() {
+        "implementer" => &IMPLEMENTER_TOOL_PROFILE,
         "researcher" => &RESEARCHER_TOOL_PROFILE,
         "reviewer" | "auditor" | "quick-reviewer" | "critic" => &REVIEWER_TOOL_PROFILE,
         "strategist" | "architect" | "pre-planner" => &STRATEGIST_TOOL_PROFILE,
         "scribe" | "doc-verifier" => &SCRIBE_TOOL_PROFILE,
-        // Implementer, auto-fixer, refactorer, etc. — full access, no denials.
+        // Auto-fixer, refactorer, etc. — full access, no denials.
         _ => return None,
     };
     if profile.denied_tools.is_empty() {
@@ -518,8 +524,9 @@ mod tests {
         assert!(denied.contains(&run_tests::NAME));
         assert!(!denied.contains(&write_file::NAME));
 
-        // Implementer has no denials.
-        assert!(denied_tools_for_role("implementer").is_none());
+        // Implementer denies the web tools (q-d5b61d), and nothing else.
+        assert_eq!(denied_tools_for_role("implementer"), Some(&WEB_TOOLS[..]));
+        assert!(denied_tools_for_role("auto-fixer").is_none());
         // Unknown role has no denials.
         assert!(denied_tools_for_role("unknown-role").is_none());
     }
@@ -618,9 +625,19 @@ mod tests {
             &CODING_DOMAIN_PROFILE,
             &ToolOverrides::default(),
         );
-        // Implementer (allow all) + coding (no exclusions): should have everything.
-        assert!(effective.denied_tools.is_empty());
-        assert!(!effective.allowed_tools.is_empty());
+        // Implementer + coding (no exclusions): everything but the web tools.
+        let denied: HashSet<&str> = effective.denied_tools.iter().map(String::as_str).collect();
+        assert_eq!(denied, WEB_TOOLS.into_iter().collect());
+        assert!(
+            effective
+                .allowed_tools
+                .contains(&write_file::NAME.to_string())
+        );
+        assert!(
+            !effective
+                .allowed_tools
+                .contains(&web_fetch::NAME.to_string())
+        );
     }
 
     #[test]

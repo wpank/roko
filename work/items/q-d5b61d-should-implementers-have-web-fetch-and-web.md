@@ -12,6 +12,9 @@ updated = 2026-12-09
 source = "work/refactor-safety (RB2), audit SAFE-11"
 anchors = ["crates/roko-agent/src/safety/contracts/implementer.yaml", "crates/roko-std/src/roles.rs::IMPLEMENTER_TOOL_PROFILE"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "! grep -q 'asset.role == \"implementer\"' crates/roko-agent/src/safety/contract.rs && grep -rqw 'fn an_implementer_s_claude_menu_leaves_out_the_web_tools' crates/roko-agent/src && cargo test -p roko-agent --lib -- role_contracts_forbid_what_role_profiles_deny an_implementer_s_claude_menu_leaves_out_the_web_tools"
 +++
 
 ## Problem
@@ -47,4 +50,5 @@ The parity test has no exception.
 
 ## Notes
 
-None.
+2026-12-11: Will decided option B: implementers lose web_fetch and web_search on every path; the researcher keeps
+them.

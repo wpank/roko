@@ -3334,8 +3334,9 @@ depends_on = []
         assert!(!denied.contains(&"edit_file".to_string()));
     }
 
+    /// q-d5b61d: an implementer is denied the web tools, and nothing else.
     #[test]
-    fn apply_role_tool_defaults_implementer_has_no_denials() {
+    fn apply_role_tool_defaults_implementer_loses_the_web_tools() {
         let toml = r#"
 [meta]
 plan = "test"
@@ -3349,9 +3350,9 @@ depends_on = []
 "#;
         let parsed: TasksFile = toml::from_str(toml).unwrap();
         let task = &parsed.tasks[0];
-        assert!(
-            task.denied_tools.is_none(),
-            "implementer should have no denied tools"
+        assert_eq!(
+            task.denied_tools,
+            Some(vec!["web_fetch".to_string(), "web_search".to_string()])
         );
     }
 

@@ -764,8 +764,8 @@ mod tests {
             "x-forwarded-for",
             format!(
                 "10.{}.{}.{}",
-                caller >> 16 & 255,
-                caller >> 8 & 255,
+                (caller >> 16) & 255,
+                (caller >> 8) & 255,
                 caller & 255
             ),
         );

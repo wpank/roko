@@ -15,7 +15,6 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use http_body_util::BodyExt;
 use roko_core::config::ServeAuthConfig;
 use roko_core::config::schema::RokoConfig;
 use roko_serve::deploy::create_backend;
@@ -264,31 +263,6 @@ fn matrix() -> Vec<MatrixRow> {
             method: Method::GET,
             path: "/api/defi/risk/portfolio",
         },
-        // -- Bench --
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/bench/provider-status",
-        },
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/bench/runs",
-        },
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/bench/suites",
-        },
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/bench/models",
-        },
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/bench/pareto",
-        },
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/bench/cost-summary",
-        },
         // -- Neuro --
         MatrixRow {
             method: Method::GET,
@@ -417,24 +391,6 @@ fn matrix() -> Vec<MatrixRow> {
         MatrixRow {
             method: Method::GET,
             path: "/api/team/members",
-        },
-        // -- Workspaces --
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/workspaces",
-        },
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/workspaces/default",
-        },
-        // -- SWE bench --
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/bench/swe/runs",
-        },
-        MatrixRow {
-            method: Method::GET,
-            path: "/api/bench/swe/datasets",
         },
         // -- Vision loop --
         MatrixRow {
@@ -641,6 +597,8 @@ async fn stub_mutation_routes_produce_no_side_effects() {
 #[cfg(feature = "chain")]
 #[tokio::test]
 async fn stub_envelope_is_machine_readable() {
+    use http_body_util::BodyExt as _;
+
     let (_dir, router) = test_router();
 
     let req = Request::builder()
@@ -661,111 +619,6 @@ async fn stub_envelope_is_machine_readable() {
     assert!(
         json["message"].as_str().is_some_and(|m| !m.is_empty()),
         "message must be non-empty"
-    );
-}
-
-/// Bench routes respond with meaningful handler output (not 404).
-#[tokio::test]
-async fn bench_list_routes_return_structured_responses() {
-    let (_dir, router) = test_router();
-
-    // GET /api/bench/provider-status
-    let req = Request::builder()
-        .uri("/api/bench/provider-status")
-        .body(Body::empty())
-        .expect("build request");
-    let resp = router.clone().oneshot(req).await.expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = resp
-        .into_body()
-        .collect()
-        .await
-        .expect("collect body")
-        .to_bytes();
-    let json: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
-    assert!(json.get("has_providers").is_some());
-    assert!(json.get("demo_available").is_some());
-
-    // GET /api/bench/runs — empty list
-    let req = Request::builder()
-        .uri("/api/bench/runs")
-        .body(Body::empty())
-        .expect("build request");
-    let resp = router.clone().oneshot(req).await.expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = resp
-        .into_body()
-        .collect()
-        .await
-        .expect("collect body")
-        .to_bytes();
-    let json: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
-    assert_eq!(json["total"], 0);
-    assert!(json["runs"].is_array());
-
-    // GET /api/bench/models
-    let req = Request::builder()
-        .uri("/api/bench/models")
-        .body(Body::empty())
-        .expect("build request");
-    let resp = router.clone().oneshot(req).await.expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = resp
-        .into_body()
-        .collect()
-        .await
-        .expect("collect body")
-        .to_bytes();
-    let json: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
-    assert!(json.get("models").is_some());
-
-    // GET /api/bench/cost-summary
-    let req = Request::builder()
-        .uri("/api/bench/cost-summary")
-        .body(Body::empty())
-        .expect("build request");
-    let resp = router.clone().oneshot(req).await.expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = resp
-        .into_body()
-        .collect()
-        .await
-        .expect("collect body")
-        .to_bytes();
-    let json: serde_json::Value = serde_json::from_slice(&body).expect("parse JSON");
-    assert!(json.get("models").is_some());
-}
-
-/// Bench run lookup for non-existent ID returns 404.
-#[tokio::test]
-async fn bench_run_not_found_returns_404() {
-    let (_dir, router) = test_router();
-
-    let req = Request::builder()
-        .uri("/api/bench/run/nonexistent-id")
-        .body(Body::empty())
-        .expect("build request");
-    let resp = router.clone().oneshot(req).await.expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-}
-
-/// Bench suite upload rejects empty/invalid input.
-#[tokio::test]
-async fn bench_suite_upload_rejects_invalid_input() {
-    let (_dir, router) = test_router();
-
-    // Missing required fields.
-    let req = Request::builder()
-        .method("POST")
-        .uri("/api/bench/suites")
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"id":"","tasks":[]}"#))
-        .expect("build request");
-    let resp = router.clone().oneshot(req).await.expect("oneshot");
-    assert!(
-        resp.status().is_client_error(),
-        "empty suite should be rejected, got {}",
-        resp.status()
     );
 }
 

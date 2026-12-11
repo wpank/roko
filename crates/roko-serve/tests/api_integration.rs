@@ -958,62 +958,6 @@ async fn team_members_returns_ok() {
 }
 
 // ---------------------------------------------------------------------------
-// Workspaces
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn list_workspaces_returns_ok() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/workspaces").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.is_array() || body.is_object(),
-        "workspaces should return JSON"
-    );
-}
-
-#[tokio::test]
-async fn default_workspace_returns_ok() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/workspaces/default").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.is_object(),
-        "default workspace should return an object"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// SWE bench
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn swe_bench_runs_returns_ok() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/bench/swe/runs").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.is_array() || body.is_object(),
-        "swe runs should return JSON"
-    );
-}
-
-#[tokio::test]
-async fn swe_bench_datasets_returns_ok() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/bench/swe/datasets").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.is_array() || body.is_object(),
-        "swe datasets should return JSON"
-    );
-}
-
-// ---------------------------------------------------------------------------
 // Aggregator
 // ---------------------------------------------------------------------------
 

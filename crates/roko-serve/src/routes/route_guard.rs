@@ -178,7 +178,6 @@ pub(crate) const ROUTE_GUARDS: &[RouteGuard] = &[
     writes("/api/research/**", "write", PlanExecute),
     writes("/api/inference/**", "write", PlanExecute),
     writes("/api/gateway/**", "write", PlanExecute),
-    writes("/api/bench/**", "write", PlanExecute),
     writes("/api/rpc/**", "write", PlanExecute),
     writes("/api/vision-loop/**", "write", PlanExecute),
     writes("/api/defi/**", "write", PlanExecute),
@@ -191,7 +190,6 @@ pub(crate) const ROUTE_GUARDS: &[RouteGuard] = &[
     writes("/api/groups/**", "write", PlanCreate),
     writes("/api/invitations/**", "write", PlanCreate),
     // --- writes: workspace state ---------------------------------------------------------
-    writes("/api/workspaces/**", "write", ConfigEdit),
     writes("/api/deployments/**", "write", ConfigEdit),
     writes("/api/subscriptions/**", "write", ConfigEdit),
     writes("/api/triggers/**", "write", ConfigEdit),
@@ -225,7 +223,10 @@ pub(crate) const UNCLASSIFIED: RouteGuard = RouteGuard {
 /// [`UNCLASSIFIED`] with the scope a plugin declared for the path, if any. `path` is the path
 /// the client sent ([`request_path`]).
 pub(crate) fn route_guard_for(method: &Method, path: &str) -> RouteGuard {
-    if let Some(guard) = ROUTE_GUARDS.iter().find(|guard| guard.matches(method, path)) {
+    if let Some(guard) = ROUTE_GUARDS
+        .iter()
+        .find(|guard| guard.matches(method, path))
+    {
         return *guard;
     }
     match extension_scope_for(path) {
@@ -367,11 +368,31 @@ mod tests {
         ("routes/ws.rs", "routes", "", Mount::ApiKey),
         ("terminal.rs", "routes", "", Mount::Guarded),
         ("routes/relay_proxy.rs", "routes", "", Mount::Guarded),
-        ("routes/chain_disabled.rs", "relay_routes", "", Mount::Guarded),
+        (
+            "routes/chain_disabled.rs",
+            "relay_routes",
+            "",
+            Mount::Guarded,
+        ),
         ("routes/mcp.rs", "routes", "", Mount::Guarded),
-        ("routes/providers.rs", "router", "/api/providers", Mount::Guarded),
-        ("routes/providers.rs", "models_router", "/api/models", Mount::Guarded),
-        ("routes/providers.rs", "routing_router", "/api/routing", Mount::Guarded),
+        (
+            "routes/providers.rs",
+            "router",
+            "/api/providers",
+            Mount::Guarded,
+        ),
+        (
+            "routes/providers.rs",
+            "models_router",
+            "/api/models",
+            Mount::Guarded,
+        ),
+        (
+            "routes/providers.rs",
+            "routing_router",
+            "/api/routing",
+            Mount::Guarded,
+        ),
         ("routes/platforms.rs", "routes", "", Mount::Unmounted),
     ];
 
@@ -533,7 +554,10 @@ mod tests {
             .map(str::trim_end)
             .collect::<Vec<_>>();
         let actual = snapshot_lines();
-        let actual = actual.iter().map(|line| line.trim_end()).collect::<Vec<_>>();
+        let actual = actual
+            .iter()
+            .map(|line| line.trim_end())
+            .collect::<Vec<_>>();
         if actual != expected {
             let written = std::env::temp_dir().join("route_guard.snapshot");
             let mut text = header.join("\n");
@@ -624,11 +648,7 @@ mod tests {
             ("/mcp", "/mcp/x", false),
             ("/**", "/anything/at/all", true),
         ] {
-            assert_eq!(
-                path_matches(pattern, path),
-                expected,
-                "{pattern} vs {path}"
-            );
+            assert_eq!(path_matches(pattern, path), expected, "{pattern} vs {path}");
         }
     }
 
@@ -666,9 +686,15 @@ mod tests {
             ("/hooks/test-plugin".to_string(), "write".to_string()),
             ("/api/secrets".to_string(), "read".to_string()),
         ]);
-        assert_eq!(route_guard_for(&Method::POST, "/api/secrets").scope, "admin");
+        assert_eq!(
+            route_guard_for(&Method::POST, "/api/secrets").scope,
+            "admin"
+        );
         let plugin = route_guard_for(&Method::POST, "/hooks/test-plugin/run");
-        assert_eq!((plugin.scope, plugin.permission), ("write", Some(ConfigEdit)));
+        assert_eq!(
+            (plugin.scope, plugin.permission),
+            ("write", Some(ConfigEdit))
+        );
         assert_eq!(known_scope("superuser"), SCOPE_WRITE_UNCLASSIFIED);
     }
 
@@ -728,14 +754,21 @@ mod tests {
 
     /// Send `method path` with no credential, as caller number `caller` (its own address, so
     /// the per-caller rate limits stay out of the way); the status and the error message.
-    async fn anonymous(router: &Router, method: &Method, path: &str, caller: usize) -> (StatusCode, String) {
-        let mut request = Request::builder()
-            .method(method.clone())
-            .uri(path)
-            .header(
-                "x-forwarded-for",
-                format!("10.{}.{}.{}", caller >> 16 & 255, caller >> 8 & 255, caller & 255),
-            );
+    async fn anonymous(
+        router: &Router,
+        method: &Method,
+        path: &str,
+        caller: usize,
+    ) -> (StatusCode, String) {
+        let mut request = Request::builder().method(method.clone()).uri(path).header(
+            "x-forwarded-for",
+            format!(
+                "10.{}.{}.{}",
+                caller >> 16 & 255,
+                caller >> 8 & 255,
+                caller & 255
+            ),
+        );
         let body = if is_read(method) {
             Body::empty()
         } else {
@@ -768,8 +801,8 @@ mod tests {
         let mut failures = Vec::new();
         let mut caller = 0;
         for route in inventory() {
-            let left_out = NOT_IN_THIS_BUILD
-                .contains(&(route.source.as_str(), route.router_fn.as_str()));
+            let left_out =
+                NOT_IN_THIS_BUILD.contains(&(route.source.as_str(), route.router_fn.as_str()));
             // The disabled terminal's public answers stand in for the terminal only when it is
             // off; see the next test.
             let disabled_terminal = (route.source.as_str(), route.router_fn.as_str())
@@ -793,7 +826,10 @@ mod tests {
                 }
             }
         }
-        assert!(caller > 300, "only {caller} requests: is the inventory read?");
+        assert!(
+            caller > 300,
+            "only {caller} requests: is the inventory read?"
+        );
         assert!(failures.is_empty(), "{failures:#?}");
     }
 

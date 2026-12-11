@@ -10,7 +10,6 @@ mod aggregator;
 #[cfg(feature = "chain")]
 pub(crate) mod arenas;
 pub(crate) mod auth;
-mod bench;
 mod cancel;
 #[cfg(feature = "alloy-backend")]
 mod chain;
@@ -62,13 +61,11 @@ pub(crate) mod showcase;
 pub(crate) mod sse;
 mod status;
 mod subscriptions;
-mod swe_bench;
 mod team;
 mod templates;
 mod triggers;
 mod vision_loop;
 mod webhooks;
-mod workspaces;
 mod ws;
 
 mod auth_session;
@@ -387,10 +384,7 @@ pub fn build_router(
         .merge(vision_loop::routes())
         .merge(team::routes())
         .merge(team::join_routes())
-        .merge(bench::routes())
-        .merge(swe_bench::routes())
         .merge(triggers::routes())
-        .merge(workspaces::routes())
         .merge(history::routes())
         .merge(cache::routes())
         .merge(doctor::routes())

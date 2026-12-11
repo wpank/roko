@@ -1669,6 +1669,11 @@ const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
         "resources.auto_cleanup_on_complete",
         "resources.auto_cleanup_on_complete was removed because no plan run read it",
     ),
+    (
+        "server.workspace_gc_interval_secs",
+        "server.workspace_gc_interval_secs was removed with the ephemeral workspace \
+         routes it collected (/api/workspaces, gap-814eb8)",
+    ),
 ];
 
 /// Why the dotted `key` was removed, when [`REMOVED_CONFIG_KEYS`] lists it
@@ -5014,8 +5019,13 @@ target_cleanup_enabled = true
 worktree_cleanup_on_complete = true
 worktree_cleanup_on_failure = false
 auto_cleanup_on_complete = true
+
+[server]
+port = 7001
+workspace_gc_interval_secs = 300
 "#;
         let config = RokoConfig::from_toml(text).expect("a config setting removed keys loads");
+        assert_eq!(config.server.port, 7001);
         assert_eq!(config.resources.min_free_disk_mb, 1024);
         assert_eq!(config.conductor.max_auto_fix_attempts, 2);
         let critical = config.conductor.watchers.cost_overrun.as_ref();
@@ -5050,6 +5060,7 @@ auto_cleanup_on_complete = true
             "resources.worktree_cleanup_on_complete",
             "resources.worktree_cleanup_on_failure",
             "resources.auto_cleanup_on_complete",
+            "server.workspace_gc_interval_secs",
         ];
         let mut removed_sorted = removed.clone();
         removed_sorted.sort_unstable();

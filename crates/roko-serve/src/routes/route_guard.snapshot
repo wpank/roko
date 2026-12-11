@@ -53,30 +53,6 @@ GET     /api/auth/audit                                          guarded   read 
 DELETE  /api/auth/session                                        public
 GET     /api/auth/session                                        public
 POST    /api/auth/session                                        public
-GET     /api/bench/cost-summary                                  guarded   read               -              -
-GET     /api/bench/events                                        guarded   read               -              -
-GET     /api/bench/export/{id}                                   guarded   read               -              -
-POST    /api/bench/matrix                                        guarded   write              plan:execute   -
-GET     /api/bench/models                                        guarded   read               -              -
-GET     /api/bench/pareto                                        guarded   read               -              -
-GET     /api/bench/provider-status                               guarded   read               -              -
-POST    /api/bench/run                                           guarded   write              plan:execute   -
-DELETE  /api/bench/run/{id}                                      guarded   write              plan:execute   -
-GET     /api/bench/run/{id}                                      guarded   read               -              -
-GET     /api/bench/run/{id}/status                               guarded   read               -              -
-GET     /api/bench/runs                                          guarded   read               -              -
-POST    /api/bench/runs                                          guarded   write              plan:execute   -
-GET     /api/bench/runs/compare                                  guarded   read               -              -
-DELETE  /api/bench/runs/{id}                                     guarded   write              plan:execute   -
-GET     /api/bench/runs/{id}                                     guarded   read               -              -
-POST    /api/bench/runs/{id}/cancel                              guarded   write              plan:execute   -
-GET     /api/bench/suites                                        guarded   read               -              -
-POST    /api/bench/suites                                        guarded   write              plan:execute   -
-GET     /api/bench/suites/{id}                                   guarded   read               -              -
-GET     /api/bench/swe/datasets                                  guarded   read               -              -
-POST    /api/bench/swe/run                                       guarded   write              plan:execute   -
-GET     /api/bench/swe/runs                                      guarded   read               -              -
-GET     /api/bench/swe/runs/{id}                                 guarded   read               -              -
 POST    /api/cache/prune                                         guarded   write              config:edit    -
 GET     /api/cache/status                                        guarded   read               -              -
 GET     /api/chain/agents                                        guarded   read               -              -
@@ -463,11 +439,6 @@ POST    /api/vision-loop                                         guarded   write
 POST    /api/vision-loop/{run_id}/cancel                         guarded   write              plan:execute   -
 GET     /api/vision-loop/{run_id}/status                         guarded   read               -              -
 POST    /api/webhooks/generic                                    guarded   write              config:edit    -
-GET     /api/workspaces                                          guarded   read               -              -
-POST    /api/workspaces                                          guarded   write              config:edit    -
-GET     /api/workspaces/default                                  guarded   read               -              -
-DELETE  /api/workspaces/{id}                                     guarded   write              config:edit    -
-GET     /api/workspaces/{id}                                     guarded   read               -              -
 GET     /api/ws                                                  guarded   read               -              -
 GET     /health                                                  public
 POST    /mcp                                                     guarded   read               dashboard:view -

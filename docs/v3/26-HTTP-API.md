@@ -320,10 +320,6 @@ data: {"type":"task_started","plan_id":"...","task_id":"..."}
 Each `data:` frame is a JSON-serialized `DashboardEvent`. Keep-alive pings are
 sent periodically. On reconnect, send `Last-Event-ID` to replay missed events.
 
-**`GET /api/bench/events`** -- Bench-only event SSE stream.
-
-**`GET /api/bench/runs/{id}/events`** -- Run-specific bench SSE stream.
-
 **`GET /api/runs/{run_id}/events/stream`** -- Run-filtered SSE with bounded
 durable replay and live frames.
 
@@ -468,11 +464,6 @@ as soon as it is published; heartbeats, efficiency rows and gate output lines re
 | `knowledge_entries_updated` | entries array |
 | `somatic_marker_fired` | `plan_id`, `task_id`, `valence`, `intensity` |
 | `config_reloaded` | `applied_sections`, `restart_required` |
-
-**Bench events** (PascalCase):
-
-`BenchRunStarted`, `BenchTaskStarted`, `BenchTaskCompleted`,
-`BenchLearningEvent`, `BenchProgress`, `BenchRunCompleted`.
 
 **System events:**
 
@@ -941,29 +932,7 @@ State machine: `open -> assigned/in_progress -> submitted -> completed/failed`.
 | POST | `/api/jobs/{id}/evaluate` | Evaluate submission |
 | POST | `/api/jobs/{id}/execute` | Execute using local agent (202) |
 
-### 8.31 Benchmarks
-
-| Method | Path | Description |
-|--------|------|-------------|
-| POST | `/api/bench/run` | Start benchmark run (202) |
-| POST | `/api/bench/runs` | (alias) |
-| GET | `/api/bench/runs` | List runs (`?suite_id=&status=&limit=&offset=`) |
-| GET | `/api/bench/run/{id}` | Full run with task results |
-| GET | `/api/bench/runs/{id}` | (alias) |
-| GET | `/api/bench/run/{id}/status` | Lightweight status poll |
-| DELETE | `/api/bench/run/{id}` | Cancel or delete run |
-| POST | `/api/bench/runs/{id}/cancel` | Cancel running run |
-| GET | `/api/bench/runs/compare` | Compare runs (`?ids=a,b`) |
-| GET | `/api/bench/suites` | Available suites |
-| GET | `/api/bench/suites/{id}` | Full suite with tasks |
-| POST | `/api/bench/suites` | Upload custom suite |
-| GET | `/api/bench/models` | Models with pricing |
-| GET | `/api/bench/pareto` | Pareto frontier (pass rate vs cost) |
-| GET | `/api/bench/export/{id}` | Export run as JSON |
-| GET | `/api/bench/events` | Bench-only SSE stream |
-| GET | `/api/bench/runs/{id}/events` | Run-specific bench SSE |
-
-### 8.32 Deployments
+### 8.31 Deployments
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -975,7 +944,7 @@ State machine: `open -> assigned/in_progress -> submitted -> completed/failed`.
 | POST | `/api/deployments/{id}/task` | Proxy task to worker |
 | POST | `/api/deployments/{id}/callback` | Receive worker callback |
 
-### 8.33 Auth and Secrets
+### 8.32 Auth and Secrets
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -989,7 +958,7 @@ State machine: `open -> assigned/in_progress -> submitted -> completed/failed`.
 | POST | `/api/api-keys` | Create API key |
 | DELETE | `/api/api-keys/{name}` | Revoke API key |
 
-### 8.34 Subscriptions and Workflows
+### 8.33 Subscriptions and Workflows
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -1002,7 +971,7 @@ State machine: `open -> assigned/in_progress -> submitted -> completed/failed`.
 | POST | `/api/subscriptions/{id}/enable` | Enable subscription |
 | POST | `/api/subscriptions/{id}/disable` | Disable subscription |
 
-### 8.35 Team
+### 8.34 Team
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -1010,20 +979,20 @@ State machine: `open -> assigned/in_progress -> submitted -> completed/failed`.
 | POST | `/api/team/invite` | Create secure invitation |
 | POST | `/api/team/join` | Join with invitation token (public) |
 
-### 8.36 Extensions
+### 8.35 Extensions
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/extensions` | Extensions with layer, tier, version, circuit health |
 | GET | `/api/extensions/{name}` | Inspect one extension |
 
-### 8.37 Heartbeats
+### 8.36 Heartbeats
 
 | Method | Path | Description |
 |--------|------|-------------|
 | POST | `/api/heartbeats` | Agent liveness heartbeat |
 
-### 8.38 Webhooks
+### 8.37 Webhooks
 
 Always public (no `/api/` prefix, no auth).
 
@@ -1033,7 +1002,7 @@ Always public (no `/api/` prefix, no auth).
 | POST | `/webhooks/slack` | Slack webhook (verified) |
 | POST | `/api/webhooks/generic` | Authenticated generic webhook |
 
-### 8.39 Terminal
+### 8.38 Terminal
 
 Disabled by default (`serve.terminal_enabled = false`). When enabled, the
 routes require auth even on a loopback bind. Creating, deleting or writing to a
@@ -1063,7 +1032,7 @@ The defaults are the safe choice, and each opt-out is an explicit `[serve]` key:
 | POST | `/api/terminal/sessions/{id}/input` | Write input to a session (256 KiB body cap) |
 | GET | `/ws/terminal/{id}` | WebSocket PTY stream; reattaches to `{id}` or starts a login-shell session |
 
-### 8.40 Miscellaneous
+### 8.39 Miscellaneous
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -1077,10 +1046,8 @@ The defaults are the safe choice, and each opt-out is an explicit `[serve]` key:
 | GET/POST | `/api/integrations/*` | External integrations |
 | GET | `/api/openapi.json` | OpenAPI 3.0 spec |
 | POST | `/api/event-ingest` | Event ingestion endpoint |
-| GET/POST | `/api/workspaces` | Multi-workspace management |
-| GET | `/api/swe-bench/*` | SWE-bench evaluation routes |
 
-### 8.41 MCP for chat hosts
+### 8.40 MCP for chat hosts
 
 `POST /mcp` (no `/api/` prefix) lets a host such as Hermes or OpenClaw call Roko
 as an MCP tool server. It speaks MCP's Streamable HTTP transport with one JSON

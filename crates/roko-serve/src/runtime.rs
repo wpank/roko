@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::bench::BenchConfigOverrides;
 use crate::plan_types::{
     CreatePlanOutcome, PlanSourceDto, PlanSummaryDto, PlanTasksDto, PlanValidationDto, RevisionDto,
 };
@@ -24,9 +23,8 @@ pub struct RunResultUsage {
     pub input_tokens: u64,
     /// Number of output (completion) tokens generated.
     pub output_tokens: u64,
-    /// The model the provider reported serving the call, when it named one:
-    /// what `roko serve`'s bench prices a task's tokens at, never the model it
-    /// asked for (3343).
+    /// The model the provider reported serving the call, when it named one,
+    /// never the model it asked for (3343).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 }
@@ -57,7 +55,7 @@ impl RunResult {
     /// gate rejected it, `unverified` when no gate checked its output,
     /// whatever the runtime says, as `roko run` ends work nothing can check
     /// (bug-1410e8), and `succeeded` only when gates passed it. A provider
-    /// that answered a bench prompt is not a pass (9319).
+    /// that answered a prompt is not a pass (9319).
     #[must_use]
     pub fn verdict(&self) -> RunState {
         if !self.success || self.gate_results.iter().any(|gate| !gate.passed) {
@@ -413,88 +411,6 @@ pub struct RepoInfo {
     pub branch: String,
 }
 
-/// Options for starting a SWE-bench run via the HTTP API.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SweBenchRunOptions {
-    /// Optional path to a local JSONL dataset.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dataset_path: Option<PathBuf>,
-    /// Agent mode (e.g. "gold", "empty", "command").
-    #[serde(default = "default_agent_mode")]
-    pub agent_mode: String,
-    /// Maximum number of instances to run.
-    #[serde(default = "default_batch_size")]
-    pub batch_size: usize,
-    /// Offset into the dataset.
-    #[serde(default)]
-    pub offset: usize,
-    /// Whether to record learning episodes.
-    #[serde(default)]
-    pub record_learning: bool,
-}
-
-fn default_agent_mode() -> String {
-    "gold".to_string()
-}
-
-fn default_batch_size() -> usize {
-    10
-}
-
-/// Per-instance result from a SWE-bench run.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)]
-pub struct SweBenchInstanceResult {
-    /// SWE-bench instance id.
-    pub instance_id: String,
-    /// Repository label.
-    #[serde(default)]
-    pub repo: String,
-    /// Whether the patch was a valid unified diff.
-    #[serde(default)]
-    pub format_valid: bool,
-    /// Whether `git apply --check` accepted the patch.
-    #[serde(default)]
-    pub apply_check: bool,
-    /// Whether the test command passed.
-    #[serde(default)]
-    pub tests_passed: bool,
-    /// Final proxy outcome.
-    #[serde(default)]
-    pub resolved: bool,
-    /// Patch size in bytes.
-    #[serde(default)]
-    pub patch_bytes: usize,
-    /// Wall-clock runtime in milliseconds.
-    #[serde(default)]
-    pub duration_ms: u64,
-    /// Short failure reason.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure_reason: Option<String>,
-}
-
-/// Result of a SWE-bench run.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SweBenchRunResult {
-    /// Stable run id.
-    pub run_id: String,
-    /// Dataset label.
-    #[serde(default)]
-    pub dataset: String,
-    /// Agent mode used.
-    #[serde(default)]
-    pub agent_mode: String,
-    /// Number of instances evaluated.
-    pub total: usize,
-    /// Number of instances resolved.
-    pub resolved: usize,
-    /// Pass rate (resolved / total).
-    pub pass_rate: f64,
-    /// Per-instance results.
-    #[serde(default)]
-    pub instances: Vec<SweBenchInstanceResult>,
-}
-
 /// Snapshot of session status (mirrors `roko_cli::SessionStatus` fields).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionStatusInfo {
@@ -626,20 +542,6 @@ impl CliRuntime for NoOpRuntime {
 pub trait CliRuntime: Send + Sync + 'static {
     /// Run a single prompt through the universal loop.
     async fn run_once(&self, workdir: &std::path::Path, prompt: &str) -> anyhow::Result<RunResult>;
-
-    /// Run a single prompt with bench config overrides.
-    ///
-    /// The default ignores the overrides and delegates to `run_once`.
-    /// The real CLI runtime applies model/backend overrides and can inspect
-    /// the bench strategy hint carried in those overrides.
-    async fn run_once_with_config(
-        &self,
-        workdir: &std::path::Path,
-        prompt: &str,
-        _overrides: &BenchConfigOverrides,
-    ) -> anyhow::Result<RunResult> {
-        self.run_once(workdir, prompt).await
-    }
 
     /// Run `prompt` as a gated one-task plan through the Graph engine, as
     /// `roko run` does, under `options.run_id` when it is set: the route of
@@ -1036,17 +938,6 @@ pub trait CliRuntime: Send + Sync + 'static {
     ) -> anyhow::Result<CreatePlanOutcome> {
         let _ = (workdir, slug, title);
         anyhow::bail!("runtime does not support plan creation")
-    }
-
-    /// Run a SWE-bench evaluation. Returns per-instance results.
-    ///
-    /// The default returns an error since not all runtimes support SWE-bench.
-    async fn run_swe_bench(
-        &self,
-        _workdir: &std::path::Path,
-        _options: SweBenchRunOptions,
-    ) -> anyhow::Result<SweBenchRunResult> {
-        anyhow::bail!("runtime does not support SWE-bench")
     }
 
     /// The staged outbound effects of the workspace at `workdir` (9133):

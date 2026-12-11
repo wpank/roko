@@ -1583,11 +1583,6 @@ impl RokoConfig {
         let _ = writeln!(out, "[server]");
         let _ = writeln!(out, "bind = \"{}\"", c.server.bind);
         let _ = writeln!(out, "port = {}", c.server.port);
-        let _ = writeln!(
-            out,
-            "workspace_gc_interval_secs = {}",
-            c.server.workspace_gc_interval_secs
-        );
         let _ = writeln!(out, "\n# -- Cloud deployment --");
         let _ = writeln!(out, "[serve.deploy]");
         let _ = writeln!(out, "provider = \"{}\"", c.serve.deploy.provider);

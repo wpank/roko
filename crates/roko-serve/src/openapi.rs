@@ -297,30 +297,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         revoke_api_key,
         rotate_api_key,
         query_auth_audit,
-        cost_summary,
-        bench_events_sse,
-        export_bench_run,
-        start_matrix_run,
-        bench_list_models,
-        pareto_frontier,
-        provider_status,
-        start_bench_run,
-        delete_bench_run,
-        get_bench_run,
-        bench_run_status,
-        list_bench_runs,
-        bench_start_bench_run,
-        compare_bench_runs,
-        bench_delete_bench_run,
-        bench_get_bench_run,
-        cancel_bench_run,
-        list_suites,
-        upload_suite,
-        get_suite,
-        list_swe_datasets,
-        start_swe_run,
-        list_swe_runs,
-        get_swe_run,
         cache_prune,
         cache_status,
         chain_agents,
@@ -475,11 +451,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         start_vision_loop,
         cancel_vision_loop,
         vision_loop_status,
-        list_workspaces,
-        create_workspace,
-        get_default_workspace,
-        delete_workspace,
-        get_workspace_state,
         ws_upgrade
     ),
     components(schemas(
@@ -1378,38 +1349,10 @@ doc_delete_param!(revoke_api_key, "/api-keys/{name}", "auth", "name");
 doc_post_value!(rotate_api_key, "/api-keys/{name}/rotate", "auth");
 doc_get!(query_auth_audit, "/auth/audit", "auth");
 
-// ── bench (gap-c50b85) ─────────────────────────────────────────────────────────────
-doc_get!(cost_summary, "/bench/cost-summary", "bench");
-doc_get!(bench_events_sse, "/bench/events", "bench");
-doc_get_param!(export_bench_run, "/bench/export/{id}", "bench", "id");
-doc_post_value!(start_matrix_run, "/bench/matrix", "bench");
-doc_get!(bench_list_models, "/bench/models", "bench");
-doc_get!(pareto_frontier, "/bench/pareto", "bench");
-doc_get!(provider_status, "/bench/provider-status", "bench");
-doc_post_value!(start_bench_run, "/bench/run", "bench");
-doc_delete!(delete_bench_run, "/bench/run/{id}", "bench");
-doc_get_param!(get_bench_run, "/bench/run/{id}", "bench", "id");
-doc_get_param!(bench_run_status, "/bench/run/{id}/status", "bench", "id");
-doc_get!(list_bench_runs, "/bench/runs", "bench");
-doc_post_value!(bench_start_bench_run, "/bench/runs", "bench");
-doc_get!(compare_bench_runs, "/bench/runs/compare", "bench");
-doc_delete!(bench_delete_bench_run, "/bench/runs/{id}", "bench");
-doc_get_param!(bench_get_bench_run, "/bench/runs/{id}", "bench", "id");
-doc_post_value!(cancel_bench_run, "/bench/runs/{id}/cancel", "bench");
-doc_get!(list_suites, "/bench/suites", "bench");
-doc_post_value!(upload_suite, "/bench/suites", "bench");
-doc_get_param!(get_suite, "/bench/suites/{id}", "bench", "id");
-
 // ── cache (gap-c50b85) ─────────────────────────────────────────────────────────────
 doc_post_value!(cache_prune, "/cache/prune", "cache");
 
 // ── learning (gap-c50b85) ──────────────────────────────────────────────────────────
-
-// ── swe_bench (gap-c50b85) ─────────────────────────────────────────────────────────
-doc_get!(list_swe_datasets, "/bench/swe/datasets", "swe_bench");
-doc_post_value!(start_swe_run, "/bench/swe/run", "swe_bench");
-doc_get!(list_swe_runs, "/bench/swe/runs", "swe_bench");
-doc_get_param!(get_swe_run, "/bench/swe/runs/{id}", "swe_bench", "id");
 
 // ── cache (gap-c50b85) ─────────────────────────────────────────────────────────────
 doc_get!(cache_status, "/cache/status", "cache");
@@ -1811,13 +1754,6 @@ doc_get_param!(
     "vision_loop",
     "run_id"
 );
-
-// ── workspaces (gap-c50b85) ────────────────────────────────────────────────────────
-doc_get!(list_workspaces, "/workspaces", "workspaces");
-doc_post_value!(create_workspace, "/workspaces", "workspaces");
-doc_get!(get_default_workspace, "/workspaces/default", "workspaces");
-doc_delete!(delete_workspace, "/workspaces/{id}", "workspaces");
-doc_get_param!(get_workspace_state, "/workspaces/{id}", "workspaces", "id");
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ApiErrorResponse {

@@ -32,10 +32,6 @@ use super::wire::{
     serialize_generate_content_request,
 };
 
-use roko_core::defaults::DEFAULT_REQUEST_TIMEOUT_MS;
-
-const DEFAULT_TIMEOUT_MS: u64 = DEFAULT_REQUEST_TIMEOUT_MS;
-
 pub(crate) fn system_instruction_from_segments(segments: Vec<String>) -> Option<Content> {
     let segments: Vec<String> = segments
         .into_iter()
@@ -548,10 +544,6 @@ impl Agent for GeminiNativeAgent {
     fn supports_streaming(&self) -> bool {
         false
     }
-}
-
-fn saturating_u64_to_u32(value: u64) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
 }
 
 /// Build a canonical [`UsageObservation`] from Gemini's `usageMetadata`.

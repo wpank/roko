@@ -1,8 +1,8 @@
 //! T3: Timeout simulation test.
 //!
-//! Starts a mock HTTP server that sleeps for 10 s, then configures an
-//! `OpenAiAgent` with a 100 ms timeout. Asserts that the call fails
-//! within ~200 ms with an error mentioning timeout.
+//! Starts a mock HTTP server that sleeps for 10 s, then builds the
+//! OpenAI-compatible provider's agent with a 100 ms timeout. Asserts that the
+//! call fails within ~200 ms with an error mentioning timeout.
 
 #![allow(missing_docs)]
 
@@ -11,8 +11,9 @@ use std::net::TcpListener;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use roko_agent::Agent;
-use roko_agent::openai_agent::OpenAiAgent;
+use roko_agent::provider::{AgentOptions, adapter_for_kind};
+use roko_core::agent::ProviderKind;
+use roko_core::config::schema::{ModelProfile, ProviderConfig};
 use roko_core::{Body, Context, Kind, Signal};
 
 fn prompt(text: &str) -> Signal {
@@ -57,9 +58,27 @@ async fn timeout_triggers_within_expected_window() {
     let base_url = spawn_slow_server(Duration::from_secs(10));
     let timeout_ms = 100;
 
-    let agent = OpenAiAgent::new("test-key", "test-model")
-        .with_base_url(base_url)
-        .with_timeout_ms(timeout_ms);
+    let provider = ProviderConfig {
+        kind: ProviderKind::OpenAiCompat,
+        base_url: Some(base_url),
+        api_key_env: Some("PATH".to_string()),
+        timeout_ms: Some(timeout_ms),
+        ..ProviderConfig::default()
+    };
+    let model = ModelProfile {
+        provider: "test".to_string(),
+        slug: "test-model".to_string(),
+        context_window: 128_000,
+        tool_format: "openai_json".to_string(),
+        ..ModelProfile::default()
+    };
+    let options = AgentOptions {
+        timeout_ms: Some(timeout_ms),
+        ..AgentOptions::default()
+    };
+    let agent = adapter_for_kind(ProviderKind::OpenAiCompat)
+        .create_agent(&provider, &model, &options)
+        .expect("create agent");
 
     let started = Instant::now();
     let result = agent

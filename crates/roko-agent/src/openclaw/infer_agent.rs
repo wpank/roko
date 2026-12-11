@@ -137,10 +137,15 @@ impl Agent for OpenClawInferAgent {
     /// 2. Build argv via `config.build_argv(&prompt)`.
     /// 3. Convert `Vec<String>` to `Vec<&str>` for `run_one_shot`.
     /// 4. Create a mutable `InferEventParser`.
-    /// 5. Call `runner.run_one_shot(args, None, &mut parser, None)`.
+    /// 5. Call `runner.run_one_shot(args, None, &mut parser)`.
     /// 6. Process the returned `Vec<HarnessEvent>`.
     /// 7. Estimate token usage via `prompt_chars / 4`, `output_chars / 4`.
     /// 8. Convert to `AgentResult`.
+    ///
+    /// The prompt goes on the command line (`--prompt`), where any local
+    /// user can read it with `ps` while the run lasts, and Linux caps one
+    /// argument at 128 KiB: nothing in this repo shows `openclaw infer`
+    /// reading its prompt from stdin, so it cannot go there (PROV-10).
     async fn run(&self, input: &Signal, _ctx: &Context) -> AgentResult {
         let prompt = Self::extract_prompt(input);
         let argv_owned = self.config.build_argv(&prompt);
@@ -150,19 +155,11 @@ impl Agent for OpenClawInferAgent {
 
         let mut parser = InferEventParser::new();
 
-        // Spawn the child process and collect events.
-        // - args: &[&str] of CLI arguments after the binary name
-        // - stdin_data: None (infer uses --prompt, not stdin)
-        // - parser: &mut InferEventParser
-        // - cancel: None (orchestrator can wire cancellation in v2)
+        // Spawn the child process and collect events; `openclaw infer`
+        // takes its prompt from `--prompt`, so stdin stays empty.
         let result = self
             .runner
-            .run_one_shot(
-                &argv_refs,
-                None, // stdin_data: openclaw infer uses --prompt flag
-                &mut parser,
-                None, // cancel: no cancellation token for v1
-            )
+            .run_one_shot(&argv_refs, None, &mut parser)
             .await;
 
         match result {

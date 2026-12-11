@@ -17,7 +17,7 @@ use crate::model_call_service::{ProviderOutcomeRecorder, provider_error_kind};
 use crate::provider::openai_compat::tool_registry_for_options;
 use crate::provider::{
     AgentCreationError, AgentOptions, ProviderError, ProviderSemaphores,
-    build_provider_tool_dispatcher, error_classify, map_provider_error,
+    build_provider_tool_dispatcher, describe_failed_call, error_classify,
     tool_loop_max_iterations_for_options, with_tool_call_settings,
 };
 use crate::rate_limit::ProviderRateLimiter;
@@ -178,9 +178,6 @@ fn create_tool_loop_backend_with_api_key(
     } else if let Some(budget) = thinking_budget(model, options.thinking.as_ref(), max_tokens) {
         backend = backend.with_thinking_budget(budget);
     }
-    if let Some(ref env_var) = provider.api_key_env {
-        backend = backend.with_api_key_env(env_var.clone());
-    }
     if let Some(provider_semaphores) = options.provider_semaphores.clone() {
         backend = backend.with_provider_semaphores(provider_semaphores);
     }
@@ -337,8 +334,6 @@ struct AnthropicMessagesBackend {
     rate_limiter: Option<Arc<ProviderRateLimiter>>,
     outcome_recorder: Option<Arc<dyn ProviderOutcomeRecorder>>,
     poster: Box<dyn HttpPoster>,
-    /// Environment variable name for the API key (used in error messages).
-    api_key_env: Option<String>,
     /// When `Some`, the backend includes the `thinking` block in requests
     /// and sends the `anthropic-beta: extended-thinking-*` header.
     thinking_budget: Option<u32>,
@@ -363,15 +358,9 @@ impl AnthropicMessagesBackend {
             rate_limiter: None,
             outcome_recorder: None,
             poster: Box::new(ReqwestPoster::new()),
-            api_key_env: None,
             thinking_budget: None,
             adaptive_thinking: None,
         }
-    }
-
-    fn with_api_key_env(mut self, env_var: impl Into<String>) -> Self {
-        self.api_key_env = Some(env_var.into());
-        self
     }
 
     fn with_thinking_budget(mut self, budget: u32) -> Self {
@@ -607,7 +596,7 @@ impl AnthropicMessagesBackend {
     /// OpenAI-compatible backend applies too): a 429 or 529 whose words say
     /// the credit is spent is a billing refusal, a 400 that says the prompt is
     /// too long a context overflow, a 5xx a server error. A call that got no
-    /// answer keeps [`map_provider_error`]'s words, which say what to check.
+    /// answer keeps [`describe_failed_call`]'s words, which say what to check.
     fn classify_failure(&self, error: &HttpPostError) -> LlmError {
         let retry_after_ms = error.retry_after_secs.map(|secs| secs * 1000);
         match error.status.and_then(|status| {
@@ -619,10 +608,9 @@ impl AnthropicMessagesBackend {
             )
         }) {
             Some(classified) => LlmError::Provider(classified),
-            None => LlmError::Network(map_provider_error(
+            None => LlmError::Network(describe_failed_call(
                 ProviderKind::AnthropicApi,
                 &self.provider_id,
-                self.api_key_env.as_deref(),
                 Some(&self.base_url),
                 error,
             )),
@@ -1111,9 +1099,7 @@ mod tests {
     use crate::provider::openai_compat::tool_registry_for_options;
     use crate::tool_loop::{LlmBackend, ToolLoop};
     use crate::translate::Translator;
-    use roko_core::tool::{
-        ToolCategory, ToolConcurrency, ToolContext, ToolDef, ToolHandler, ToolPermission,
-    };
+    use roko_core::tool::{ToolCategory, ToolConcurrency, ToolContext, ToolDef, ToolPermission};
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -1149,10 +1135,8 @@ mod tests {
 
     #[derive(Clone, Debug)]
     struct RecordedRequest {
-        url: String,
         headers: Vec<(String, String)>,
         body: Value,
-        timeout_ms: u64,
     }
 
     struct MockPoster {
@@ -1195,39 +1179,24 @@ mod tests {
     impl HttpPoster for MockPoster {
         async fn post_json(
             &self,
-            url: &str,
+            _url: &str,
             headers: &[(String, String)],
             body: &[u8],
-            timeout_ms: u64,
+            _timeout_ms: u64,
         ) -> Result<String, HttpPostError> {
             let body: Value = serde_json::from_slice(body).expect("request body must be json");
             self.requests
                 .lock()
                 .expect("requests lock")
                 .push(RecordedRequest {
-                    url: url.to_string(),
                     headers: headers.to_vec(),
                     body,
-                    timeout_ms,
                 });
             self.responses
                 .lock()
                 .expect("responses lock")
                 .pop_front()
                 .expect("queued response")
-        }
-    }
-
-    struct EchoHandler;
-
-    #[async_trait]
-    impl ToolHandler for EchoHandler {
-        fn name(&self) -> &str {
-            "echo"
-        }
-
-        async fn execute(&self, call: ToolCall, _ctx: &ToolContext) -> ToolResult {
-            ToolResult::text(call.arguments.to_string())
         }
     }
 
@@ -2451,20 +2420,18 @@ data: {}\n\
     impl HttpPoster for RecordingPoster {
         async fn post_json(
             &self,
-            url: &str,
+            _url: &str,
             headers: &[(String, String)],
             body: &[u8],
-            timeout_ms: u64,
+            _timeout_ms: u64,
         ) -> Result<String, HttpPostError> {
             let body = serde_json::from_slice(body).expect("request body must be json");
             self.requests
                 .lock()
                 .expect("requests lock")
                 .push(RecordedRequest {
-                    url: url.to_string(),
                     headers: headers.to_vec(),
                     body,
-                    timeout_ms,
                 });
             Ok(json!({
                 "id": "msg_1",

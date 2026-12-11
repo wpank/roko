@@ -2,14 +2,16 @@
 id = "gap-38e879"
 kind = "gap"
 title = "Four OpenAI-compatible chat clients with two URL rules: a model without tools on base_url https://api.openai.com/v1/ posts to /v1/v1/chat/completions (and z.ai's base to .../v4/v1/...), and its 429s bypass the shared rate limiter, circuit breaker and provider health"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "L"
 subsystem = ["roko-agent/provider"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "3bc73b928"
 source = "audit agent-providers PROV-07 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RB1 (providers)"
 anchors = ["crates/roko-agent/src/openai_compat_backend.rs::OpenAiCompatLlmBackend", "crates/roko-agent/src/codex_agent.rs::CodexAgent", "crates/roko-agent/src/provider/openai_compat.rs::base_url_for_codex", "crates/roko-agent/src/gemini/compat.rs::GeminiCompatAgent", "crates/roko-agent/src/hermes/http_adapter.rs::HermesHttpAgent"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["find-9e9448", "bug-cdf0a9"],
 
 [[verify]]
 command = "! grep -rqw 'fn base_url_for_codex' crates/roko-agent/src && grep -rqw 'fn a_no_tools_model_on_a_v1_base_with_a_trailing_slash_posts_to_v1_chat_completions' crates/roko-agent/src && cargo test -p roko-agent --lib a_no_tools_model_on_a_v1_base_with_a_trailing_slash_posts_to_v1_chat_completions"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T01:48:50Z"
+commit = "3bc73b928"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "OpenAiCompatLlmBackend is the one OpenAI-compatible client with one URL rule (chat_endpoint): OpenAiCompatAdapter builds the same ToolLoopAgent for models without tools (no tools, one iteration); CodexAgent, GeminiCompatAgent, base_url_for_codex and base_url_for_tool_loop are deleted; tool_loop::backends::openai_compat_client configures every OpenAI-wire kind; Perplexity chat and tool loop call through it; the client holds the provider max_concurrent permit. Red first: a_no_tools_model_on_a_v1_base_with_a_trailing_slash_posts_to_v1_chat_completions failed with POST /v1/v1/chat/completions and the no-v1 case with POST /api/paas/v4/v1/chat/completions; both pass. rcargo test -p roko-agent: lib 2067 passed, integration targets pass; clippy -D warnings clean."
 +++
 
 ## Problem
@@ -59,7 +70,18 @@ provider health cover only the tool-loop path.
 
 ## Current state
 
-Unchanged. Filed by the refactor round's providers worker (RB1) with design notes; not started.
+Done on work/refactor-providers2 (2026-12-11, RG1). `OpenAiCompatLlmBackend` is the one OpenAI-compatible
+client and `chat_endpoint` its one URL rule. The OpenAI-compatible (and Cerebras) adapter builds the same
+`ToolLoopAgent` for every model; a model without tools gets no tools, one iteration and no hand-off check.
+`CodexAgent`, `GeminiCompatAgent` (its Gemini no-tools path is `gemini_tool_loop_agent` with no tools, at the same
+`/v1beta/openai/v1/chat/completions`), `base_url_for_codex` and `base_url_for_tool_loop` are deleted.
+`tool_loop::backends::openai_compat_client` configures the client for every OpenAI-wire kind; Perplexity's chat and
+tool-loop backend call through it; the client holds the provider's `max_concurrent` permit per call. Hermes HTTP
+already wrapped the backend (the table above was wrong about its limiter). Red first: the verify's test failed with
+`POST /v1/v1/chat/completions` and a z.ai-shaped base with `POST /api/paas/v4/v1/chat/completions`.
+
+Left for later: `PerplexityChatAgent` and `PerplexityToolLoopAgent` could become `ToolLoopAgent` plus a
+`pplx_meta` post-processor (bug-3e0482 is a no-tools system-prompt drop found on the way).
 
 ## Plan
 

@@ -3,7 +3,8 @@
 //! Spawns `hermes` CLI commands via [`ChildProcessRunner`] for single-turn
 //! prompt dispatch. Two flavors:
 //!
-//! - [`HermesFlavor::ChatQuiet`] -- `hermes chat -q "<prompt>" -Q --source roko`
+//! - [`HermesFlavor::ChatQuiet`] -- `hermes chat --query-file - -Q --source roko`, the
+//!   prompt on stdin
 //! - [`HermesFlavor::Z`] -- `hermes -z "<prompt>"` (minimal, no extra flags)
 
 use std::path::Path;
@@ -31,7 +32,7 @@ use crate::process::ResourceLimits;
 /// Which CLI invocation style to use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HermesFlavor {
-    /// `hermes chat -q "<prompt>" -Q --source roko`
+    /// `hermes chat --query-file - -Q --source roko`, the prompt on stdin
     ChatQuiet,
     /// `hermes -z "<prompt>"`
     Z,
@@ -120,7 +121,7 @@ impl EventParser for HermesZParser {
     }
 }
 
-/// Parser for `hermes chat -q ... -Q` output: accumulates stdout and stderr.
+/// Parser for `hermes chat ... -Q` output: accumulates stdout and stderr.
 ///
 /// On `finalize()`:
 /// - Joins stdout lines with `"\n"` and emits [`HarnessEvent::Output`].
@@ -208,7 +209,11 @@ impl HermesOneShotAgent {
         }
     }
 
-    /// Build the argument vector for the CLI invocation.
+    /// Build the argument vector for the CLI invocation. `chat` reads its
+    /// prompt from stdin (`--query-file -`, [`Self::stdin_prompt`]), so the
+    /// prompt stays off the command line, where any local user could read
+    /// it with `ps` and where Linux caps one argument at 128 KiB (PROV-10).
+    /// `-z` takes its prompt only as an argument.
     fn build_argv(&self, prompt: &str) -> Vec<String> {
         match self.config.flavor {
             HermesFlavor::Z => {
@@ -218,8 +223,8 @@ impl HermesOneShotAgent {
             HermesFlavor::ChatQuiet => {
                 let mut argv = vec![
                     "chat".to_string(),
-                    "-q".to_string(),
-                    prompt.to_string(),
+                    "--query-file".to_string(),
+                    "-".to_string(),
                     "-Q".to_string(),
                 ];
 
@@ -243,12 +248,20 @@ impl HermesOneShotAgent {
         }
     }
 
+    /// What the CLI reads on stdin: the prompt for `chat`, nothing for `-z`.
+    fn stdin_prompt<'a>(&self, prompt: &'a str) -> Option<&'a [u8]> {
+        match self.config.flavor {
+            HermesFlavor::ChatQuiet => Some(prompt.as_bytes()),
+            HermesFlavor::Z => None,
+        }
+    }
+
     /// Build capabilities based on the flavor.
     fn build_capabilities(flavor: HermesFlavor) -> HarnessCapabilities {
         match flavor {
             HermesFlavor::ChatQuiet => HarnessCapabilities {
                 one_shot: OneShotMode::CliCommand {
-                    subcommand: "chat -q",
+                    subcommand: "chat --query-file -",
                     output: CliOutput::PlainText,
                 },
                 streaming: StreamingMode::None,
@@ -315,7 +328,7 @@ impl Agent for HermesOneShotAgent {
 
         let events = match self
             .runner
-            .run_one_shot(&argv_refs, None, parser.as_mut(), None)
+            .run_one_shot(&argv_refs, self.stdin_prompt(&prompt), parser.as_mut())
             .await
         {
             Ok(events) => events,
@@ -436,8 +449,8 @@ mod tests {
             argv,
             vec![
                 "chat",
-                "-q",
-                "hello world",
+                "--query-file",
+                "-",
                 "-Q",
                 "--source",
                 "roko",
@@ -458,8 +471,8 @@ mod tests {
             argv,
             vec![
                 "chat",
-                "-q",
-                "test prompt",
+                "--query-file",
+                "-",
                 "-Q",
                 "--source",
                 "roko",
@@ -482,8 +495,8 @@ mod tests {
             argv,
             vec![
                 "chat",
-                "-q",
-                "test prompt",
+                "--query-file",
+                "-",
                 "-Q",
                 "--source",
                 "roko",
@@ -538,7 +551,7 @@ mod tests {
         let argv = agent.build_argv("prompt");
         assert_eq!(
             argv,
-            vec!["chat", "-q", "prompt", "-Q", "--verbose", "--no-cache"]
+            vec!["chat", "--query-file", "-", "-Q", "--verbose", "--no-cache"]
         );
     }
 
@@ -551,16 +564,58 @@ mod tests {
         };
         let agent = HermesOneShotAgent::new(config);
         let argv = agent.build_argv("hello");
-        assert_eq!(argv, vec!["chat", "-q", "hello", "-Q"]);
+        assert_eq!(argv, vec!["chat", "--query-file", "-", "-Q"]);
     }
 
+    /// PROV-10: `chat` reads its prompt from stdin, so the prompt never
+    /// reaches the command line; `-z` takes it only as an argument.
     #[test]
-    fn build_argv_chat_quiet_empty_prompt() {
-        let config = HermesOneShotConfig::default();
-        let agent = HermesOneShotAgent::new(config);
-        let argv = agent.build_argv("");
-        // Empty prompt is still passed as the argument
-        assert_eq!(argv[2], "");
+    fn the_chat_prompt_goes_on_stdin_and_never_on_the_command_line() {
+        let chat = HermesOneShotAgent::new(HermesOneShotConfig::default());
+        let prompt = "secret diff and a long prompt";
+        assert!(
+            !chat
+                .build_argv(prompt)
+                .iter()
+                .any(|arg| arg.contains(prompt))
+        );
+        assert_eq!(chat.stdin_prompt(prompt), Some(prompt.as_bytes()));
+
+        let z = HermesOneShotAgent::new(HermesOneShotConfig {
+            flavor: HermesFlavor::Z,
+            ..Default::default()
+        });
+        assert_eq!(z.stdin_prompt(prompt), None);
+    }
+
+    /// PROV-10: a run of the `chat` flavor hands the CLI its prompt on stdin.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_chat_run_writes_its_prompt_to_the_clis_stdin() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("hermes");
+        std::fs::write(&script, "#!/bin/sh\nprintf 'args: %s\\n' \"$*\"\ncat\n")
+            .expect("write fake hermes");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake hermes");
+        let agent = HermesOneShotAgent::new(HermesOneShotConfig {
+            binary: script.to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+        let input = roko_core::Signal::builder(roko_core::Kind::Prompt)
+            .body(roko_core::Body::text("summarize the diff"))
+            .build();
+
+        let result = agent.run(&input, &roko_core::Context::now()).await;
+
+        let output = result.output.body.as_text().unwrap_or_default().to_string();
+        assert!(result.success, "{output}");
+        assert!(output.contains("args: chat --query-file - -Q"), "{output}");
+        assert!(output.contains("summarize the diff"), "{output}");
+        let args_line = output.lines().next().unwrap_or_default();
+        assert!(!args_line.contains("summarize the diff"), "{output}");
     }
 
     // ---- Parser tests ------------------------------------------------------
@@ -722,7 +777,7 @@ mod tests {
         assert!(matches!(
             caps.one_shot,
             OneShotMode::CliCommand {
-                subcommand: "chat -q",
+                subcommand: "chat --query-file -",
                 output: CliOutput::PlainText,
             }
         ));

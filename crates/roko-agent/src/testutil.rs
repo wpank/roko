@@ -288,18 +288,12 @@ struct ExecErrorScenario {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum StreamFrame {
     ReasoningDelta {
-        #[serde(default)]
-        turn: usize,
         text: String,
     },
     Draft {
-        #[serde(default)]
-        turn: usize,
         text: String,
     },
     ToolCall {
-        #[serde(default)]
-        turn: usize,
         index: usize,
         #[serde(default)]
         id: Option<String>,
@@ -309,8 +303,6 @@ enum StreamFrame {
         arguments_delta: String,
     },
     Final {
-        #[serde(default)]
-        turn: usize,
         finish_reason: String,
         response_id: String,
         session_id: String,
@@ -325,17 +317,6 @@ struct FixtureUsage {
     completion_tokens: u32,
     #[serde(default)]
     cached_tokens: u32,
-}
-
-impl FixtureUsage {
-    fn as_usage(&self) -> crate::Usage {
-        crate::Usage {
-            input_tokens: self.prompt_tokens,
-            output_tokens: self.completion_tokens,
-            cache_read_tokens: self.cached_tokens,
-            ..crate::Usage::default()
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

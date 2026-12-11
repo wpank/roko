@@ -324,57 +324,83 @@ async fn send_and_receive(
     }
 
     if let Some(run_id) = resp.run_id.filter(|s| !s.trim().is_empty()) {
-        // Poll for completion
-        let status_url = format!(
-            "{}/api/run/{run_id}/status",
-            poll_base.trim_end_matches('/'),
-        );
-        loop {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let status_resp = client
-                .get(&status_url)
-                .send()
-                .await
-                .context("poll status")?;
-
-            #[derive(Deserialize)]
-            struct StatusResp {
-                #[serde(default)]
-                finished: bool,
-                #[serde(default)]
-                output_text: Option<String>,
-                #[serde(default)]
-                error: Option<String>,
-                #[serde(default)]
-                model: Option<String>,
-                #[serde(default)]
-                input_tokens: Option<u64>,
-                #[serde(default)]
-                output_tokens: Option<u64>,
-            }
-
-            let status: StatusResp = status_resp.json().await.context("decode status")?;
-            if status.finished {
-                if let Some(err) = status.error.filter(|s| !s.trim().is_empty()) {
-                    bail!("agent error: {err}");
-                }
-                let text = status.output_text.unwrap_or_default();
-                let input_tokens = status
-                    .input_tokens
-                    .unwrap_or_else(|| (message.len() as u64) / 4);
-                let output_tokens = status
-                    .output_tokens
-                    .unwrap_or_else(|| (text.len() as u64) / 4);
-                let model = status.model.unwrap_or_else(|| "http".to_string());
-                return Ok(HttpResponse {
-                    text,
-                    model,
-                    input_tokens,
-                    output_tokens,
-                });
-            }
+        let status = crate::serve_client::wait_for_run(
+            client,
+            poll_base,
+            &run_id,
+            Duration::from_secs(roko_core::config::timeouts::DEFAULT_AGENT_TIMEOUT_SECS),
+        )
+        .await?;
+        if let Some(err) = status.error.filter(|s| !s.trim().is_empty()) {
+            bail!("agent error: {err}");
         }
+        let text = status.output_text.unwrap_or_default();
+        let input_tokens = status
+            .input_tokens
+            .unwrap_or_else(|| (message.len() as u64) / 4);
+        let output_tokens = status
+            .output_tokens
+            .unwrap_or_else(|| (text.len() as u64) / 4);
+        let model = status.model.unwrap_or_else(|| "http".to_string());
+        return Ok(HttpResponse {
+            text,
+            model,
+            input_tokens,
+            output_tokens,
+        });
     }
 
     bail!("no response or run_id in reply");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A serve stand-in whose message route answers with a background run id
+    /// and whose status route answers that run with 404 and a JSON error body,
+    /// as a restarted serve does for a run it no longer knows.
+    async fn serve_that_forgot_the_run() -> String {
+        use axum::Json;
+        use axum::http::StatusCode;
+        use axum::routing::{get, post};
+
+        let app = axum::Router::new()
+            .route(
+                "/api/agents/{id}/message",
+                post(|| async { Json(json!({ "run_id": "run-1" })) }),
+            )
+            .route(
+                "/api/run/{id}/status",
+                get(|| async {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({ "error": "run not found" })),
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    /// MISC-04: a status poll serve answers with 404 ends the turn with that
+    /// error instead of polling every 500 ms forever.
+    #[tokio::test]
+    async fn a_run_serve_forgot_fails_the_turn_instead_of_polling_forever() {
+        let url = serve_that_forgot_the_run().await;
+        let client = reqwest::Client::new();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(10),
+            send_and_receive(&client, &url, "agent-1", "hi", false),
+        )
+        .await;
+        let error = match outcome {
+            Ok(Err(error)) => error,
+            Ok(Ok(_)) => panic!("a 404 status poll is no reply"),
+            Err(_) => panic!("still polling after 10 s a run serve answers 404 for"),
+        };
+        assert!(format!("{error:#}").contains("404"), "{error:#}");
+    }
 }

@@ -3,12 +3,12 @@
 //! Wraps the existing provider dispatch (`create_agent_for_model`) with model
 //! resolution, cost tracking, event emission, and feedback recording.
 
+use crate::cost_table::CostTable;
 use crate::gateway_events::{GatewayEvent, GatewayEventWriter};
 use crate::multimodal::contains_images;
 use crate::observer::InferenceObserver;
 use crate::provider::{AgentOptions, LocalToolRuntime, create_agent_for_model};
 use crate::rate_limit::ProviderRateLimiter;
-use crate::task_runner::CostTable;
 use async_trait::async_trait;
 use chrono::Utc;
 use roko_core::config::schema::RokoConfig;
@@ -1177,7 +1177,6 @@ impl ModelCallService {
                     model_slug: slug.clone(),
                     score: score.clamp(-0.3, 0.3),
                     supporting_entries: supporting,
-                    reason: format!("{supporting} knowledge entries for {slug}"),
                 });
             }
         }
@@ -1197,7 +1196,6 @@ struct KnowledgeHint {
     model_slug: String,
     score: f64,
     supporting_entries: u32,
-    reason: String,
 }
 
 #[derive(Debug, Clone)]
@@ -1771,7 +1769,8 @@ impl BudgetCell {
             .fetch_add(usd_to_micro_usd(cost_usd), Ordering::Relaxed);
     }
 
-    /// Current cumulative cost in USD.
+    /// Current cumulative cost in USD, for the tests that check the record.
+    #[cfg(test)]
     fn cumulative_cost_usd(&self) -> f64 {
         micro_usd_to_usd(self.cumulative_cost_micro_usd.load(Ordering::Relaxed))
     }
@@ -2135,7 +2134,6 @@ impl ProviderCallCell {
                     usage: result.usage,
                     cost_usd,
                     latency_ms: (total_start.elapsed().as_millis() as u64).max(1),
-                    fallback_used: attempt_index > 0,
                     agent_traces,
                 });
             }
@@ -2193,7 +2191,6 @@ struct CellOutput {
     usage: Usage,
     cost_usd: f64,
     latency_ms: u64,
-    fallback_used: bool,
     agent_traces: Vec<AgentTracePayload>,
 }
 
@@ -2720,7 +2717,7 @@ impl ModelCaller for ModelCallService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::task_runner::ModelPricing;
+    use crate::cost_table::ModelPricing;
     use futures::StreamExt;
     use roko_core::tool::{ToolCategory, ToolDef, ToolPermission};
     use roko_core::{

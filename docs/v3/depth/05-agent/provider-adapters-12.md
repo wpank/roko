@@ -98,7 +98,7 @@ pub struct AgentOptions {
 | Field | Value |
 |-------|-------|
 | **Config key** | `kind = "openai_compat"` (alias: `open_ai_compat`) |
-| **Protocol** | OpenAI Chat Completions API (`/v1/chat/completions`) |
+| **Protocol** | OpenAI Chat Completions API at `{base_url}/chat/completions`: the base names the version path (`https://api.openai.com/v1`, z.ai's `https://api.z.ai/api/paas/v4`), for models with and without tools alike |
 | **Capabilities** | Tool calling (function calling), streaming (SSE), reasoning_content parsing, image inputs (when `supports_vision = true`), provider routing (OpenRouter) |
 | **Models** | Any model via OpenAI-compatible endpoint: GPT-5, DeepSeek, ZhipuAI GLM, Moonshot Kimi, OpenRouter, local models |
 | **Tool format** | `openai_json` |

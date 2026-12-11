@@ -1673,6 +1673,11 @@ const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
         "the [retrieval] section was removed because nothing read it: no retrieval step took \
          its mode, result counts, score threshold or token budgets",
     ),
+    (
+        "server.workspace_gc_interval_secs",
+        "server.workspace_gc_interval_secs was removed with the ephemeral workspace \
+         routes it collected (/api/workspaces, gap-814eb8)",
+    ),
 ];
 
 /// Why the dotted `key` was removed, when [`REMOVED_CONFIG_KEYS`] lists it
@@ -5015,8 +5020,13 @@ token_budget = 4000
 
 [retrieval.role_token_budgets]
 implementer = 4000
+
+[server]
+port = 7001
+workspace_gc_interval_secs = 300
 "#;
         let config = RokoConfig::from_toml(text).expect("a config setting removed keys loads");
+        assert_eq!(config.server.port, 7001);
         assert_eq!(config.resources.min_free_disk_mb, 1024);
         assert_eq!(config.conductor.max_auto_fix_attempts, 2);
         let critical = config.conductor.watchers.cost_overrun.as_ref();
@@ -5052,6 +5062,7 @@ implementer = 4000
             "resources.worktree_cleanup_on_failure",
             "resources.auto_cleanup_on_complete",
             "retrieval",
+            "server.workspace_gc_interval_secs",
         ];
         let mut removed_sorted = removed.clone();
         removed_sorted.sort_unstable();

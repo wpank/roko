@@ -151,8 +151,9 @@ pub fn credentials_finding(available: &[String]) -> DiagnosticFinding {
 
 // ── disk ──────────────────────────────────────────────────────────────────
 
-/// Minimum free disk space required (2 GB).
-const MIN_FREE_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Minimum free disk space required (2 GB). `roko doctor`'s own disk line
+/// fails below it too.
+pub const MIN_FREE_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Check that there is at least 2 GB of free disk space.
 pub fn check_disk(workdir: &Path) -> Vec<DiagnosticFinding> {
@@ -420,44 +421,17 @@ pub fn check_plans(workdir: &Path) -> Vec<DiagnosticFinding> {
 
 // ── toolchain ────────────────────────────────────────────────────────────
 
-/// Check that `rustc` is available and meets the minimum version (1.91).
+/// Check that `rustc` is on PATH and at least [`MIN_RUSTC`]. Every finding is a
+/// warning at worst (see [`toolchain_finding`]).
 pub fn check_toolchain(_workdir: &Path) -> Vec<DiagnosticFinding> {
     match std::process::Command::new("rustc")
         .arg("--version")
         .output()
     {
         Ok(output) if output.status.success() => {
-            let version_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            let minor = version_str
-                .split_whitespace()
-                .nth(1)
-                .and_then(|v| v.split('.').nth(1))
-                .and_then(|m| m.parse::<u32>().ok())
-                .unwrap_or(0);
-
-            if minor >= 91 {
-                vec![DiagnosticFinding {
-                    check_id: DiagnosticCheckId::Toolchain,
-                    code: "toolchain_ok".into(),
-                    severity: DiagnosticSeverity::Info,
-                    message: version_str,
-                    remediation: None,
-                    evidence: evidence([("minor", minor.to_string())]),
-                }]
-            } else {
-                vec![DiagnosticFinding {
-                    check_id: DiagnosticCheckId::Toolchain,
-                    code: "toolchain_version_low".into(),
-                    severity: DiagnosticSeverity::Error,
-                    message: format!("Rust version below 1.91 ({version_str})"),
-                    remediation: Some(DiagnosticRemediation {
-                        summary: "update Rust toolchain".into(),
-                        command: Some("rustup update stable".into()),
-                        mutation_required: true,
-                    }),
-                    evidence: evidence([("version", version_str), ("minor", minor.to_string())]),
-                }]
-            }
+            vec![toolchain_finding(
+                String::from_utf8_lossy(&output.stdout).trim(),
+            )]
         }
         Ok(_) => vec![DiagnosticFinding {
             check_id: DiagnosticCheckId::Toolchain,
@@ -484,6 +458,60 @@ pub fn check_toolchain(_workdir: &Path) -> Vec<DiagnosticFinding> {
             evidence: BTreeMap::new(),
         }],
     }
+}
+
+/// The oldest rustc that builds roko itself (`rust-toolchain.toml` pins the
+/// version roko is built with).
+const MIN_RUSTC: (u32, u32) = (1, 91);
+
+/// The toolchain finding for `rustc --version` output: `toolchain_ok` from
+/// [`MIN_RUSTC`] on, and a warning, never an error, for an older or unreadable
+/// version. Only building roko from source needs 1.91; a prebuilt roko never
+/// compiles Rust, and a project's own checks need whatever rustc the project
+/// needs, so an old rustc must not fail `roko doctor`.
+fn toolchain_finding(version_str: &str) -> DiagnosticFinding {
+    let version = version_str.split_whitespace().nth(1).and_then(major_minor);
+    match version {
+        Some(version) if version >= MIN_RUSTC => DiagnosticFinding {
+            check_id: DiagnosticCheckId::Toolchain,
+            code: "toolchain_ok".into(),
+            severity: DiagnosticSeverity::Info,
+            message: version_str.to_string(),
+            remediation: None,
+            evidence: evidence([("version", format!("{}.{}", version.0, version.1))]),
+        },
+        Some(_) => DiagnosticFinding {
+            check_id: DiagnosticCheckId::Toolchain,
+            code: "toolchain_version_low".into(),
+            severity: DiagnosticSeverity::Warning,
+            message: format!(
+                "Rust version below 1.91 ({version_str}): building roko from source needs 1.91 or \
+                 newer"
+            ),
+            remediation: Some(DiagnosticRemediation {
+                summary: "update Rust toolchain".into(),
+                command: Some("rustup update stable".into()),
+                mutation_required: true,
+            }),
+            evidence: evidence([("version", version_str.to_string())]),
+        },
+        None => DiagnosticFinding {
+            check_id: DiagnosticCheckId::Toolchain,
+            code: "toolchain_version_unknown".into(),
+            severity: DiagnosticSeverity::Warning,
+            message: format!("could not read the Rust version from `{version_str}`"),
+            remediation: None,
+            evidence: evidence([("version", version_str.to_string())]),
+        },
+    }
+}
+
+/// `(major, minor)` of a version such as `1.96.1` or `1.97.0-nightly`.
+fn major_minor(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.split(['.', '-']);
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
 }
 
 // ── lock ──────────────────────────────────────────────────────────────────
@@ -1016,5 +1044,43 @@ fn shell_word(word: &str) -> String {
         word.to_string()
     } else {
         format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An old rustc is a warning: a prebuilt roko never compiles Rust, and a
+    /// project's own Rust version is its own business, so it must not fail
+    /// `roko doctor` (MISC-07).
+    #[test]
+    fn an_old_rustc_is_a_warning() {
+        let finding = toolchain_finding("rustc 1.80.0 (051478957 2024-07-21)");
+        assert_eq!(finding.code, "toolchain_version_low");
+        assert_eq!(finding.severity, DiagnosticSeverity::Warning);
+    }
+
+    #[test]
+    fn a_newer_major_version_is_recent_enough() {
+        let finding = toolchain_finding("rustc 2.0.0 (0123456ab 2030-01-01)");
+        assert_eq!(finding.code, "toolchain_ok", "{finding:?}");
+    }
+
+    #[test]
+    fn a_current_rustc_is_recent_enough() {
+        for version in [
+            "rustc 1.91.0 (f8297e351 2025-10-28)",
+            "rustc 1.96.1 (0123456ab 2026-11-01)",
+            "rustc 1.97.0-nightly (0123456ab 2026-11-20)",
+        ] {
+            assert_eq!(toolchain_finding(version).code, "toolchain_ok", "{version}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_version_is_a_warning() {
+        let finding = toolchain_finding("rustc version unknown");
+        assert_eq!(finding.severity, DiagnosticSeverity::Warning, "{finding:?}");
     }
 }

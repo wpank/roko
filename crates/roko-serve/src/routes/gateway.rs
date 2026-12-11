@@ -1068,7 +1068,7 @@ mod tests {
     use axum::http::Request;
     use roko_agent::GatewayEvent;
     use roko_agent::ModelCallService;
-    use roko_agent::task_runner::{CostTable, ModelPricing};
+    use roko_agent::{CostTable, ModelPricing};
     use roko_core::agent::ProviderKind;
     use roko_core::config::ServeAuthConfig;
     use roko_core::config::schema::{ModelProfile, ProviderConfig};

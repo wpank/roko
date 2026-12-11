@@ -2,14 +2,16 @@
 id = "gap-fd6772"
 kind = "gap"
 title = "Serve classifies every route twice, by two hand-kept prefix tables (scope and RBAC permission), and pastes its three-layer guard stack four times, so a new route can fall to a default unnoticed"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-serve/auth"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "fbe637a85"
 source = "refactor round 2026-12-09, audit finding SERVE-03 (tmp/refactor-2026-12-09/audit/serve.md)"
 discovered_from = "agent:audit-serve (refactor round 2026-12-09)"
 anchors = ["crates/roko-serve/src/routes/middleware.rs::required_scope_for", "crates/roko-serve/src/routes/route_permissions.rs::required_permission_for", "crates/roko-serve/src/routes/mod.rs::build_router"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-2c1b76"], supersedes = [
 
 [[verify]]
 command = "! grep -rq 'ROUTE_PERMISSION_MANIFEST\\|fn require_permission' crates/roko-serve/src && grep -rqw 'fn route_guard_for' crates/roko-serve/src && cargo test -p roko-serve --lib -- route_guard"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T01:19:27Z"
+commit = "fbe637a85"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "fbe637a85: routes/route_guard.rs holds ROUTE_GUARDS, one table of {methods, path pattern, scope, permission} rows read by require_scope and require_route_permission through route_guard_for, which classifies the path the client sent (OriginalUri); routes::guarded adds the three layers for the api, terminal, relay and MCP routers; route_permissions.rs, ROUTE_SCOPE_MANIFEST, required_scope_for and require_permission are deleted. 7822e10c6 characterized the old lookups in route_guard.snapshot; the refactor without the new rows left it unchanged. rcargo test -p roko-serve --lib route_guard: 10 passed, incl. the end-to-end walk refusing unauthenticated requests to every guarded route; lib 1016 passed."
 +++
 
 ## Problem

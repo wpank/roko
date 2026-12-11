@@ -52,7 +52,7 @@ pub struct ProviderConfig {
 | Field | Required for | Purpose |
 |-------|-------------|---------|
 | `kind` | All providers | Selects the `ProviderAdapter` via `adapter_for_kind()` |
-| `base_url` | HTTP providers | API endpoint root; the adapter appends the path |
+| `base_url` | HTTP providers | API endpoint root, the adapter appending the path; for the OpenAI-compatible kinds the root names the version path (`https://api.openai.com/v1`) and the client appends `/chat/completions` |
 | `api_key_env` | HTTP providers | Env var name; resolved at runtime |
 | `command` | CLI providers | Binary name (e.g., `"claude"`, `"gemini"`) |
 | `args` | CLI providers | Default arguments appended to every invocation |

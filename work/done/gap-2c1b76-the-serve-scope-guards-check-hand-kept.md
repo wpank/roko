@@ -2,15 +2,16 @@
 id = "gap-2c1b76"
 kind = "gap"
 title = "The serve scope guards check hand-kept route lists, so eleven mutating routes, the safety release among them, resolve to write:unclassified unnoticed"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "release"
 size = "S"
 subsystem = ["roko-serve/auth"]
 created = 2026-10-26
-updated = 2026-10-26
-last_verified = 2026-10-26
+updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "fbe637a85"
 source = "gap-fd9dfb (2026-10-26)"
 discovered_from = "gap-fd9dfb"
 anchors = ["crates/roko-serve/src/routes/middleware.rs::ROUTE_SCOPE_MANIFEST", "crates/roko-serve/src/routes/middleware.rs::required_scope_for", "crates/roko-serve/src/routes/mod.rs::route_scope_manifest_matches_router"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-fd9dfb"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn every_inventoried_mutating_route_is_classified' crates/roko-serve/src && cargo test -p roko-serve --lib every_inventoried_mutating_route_is_classified"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T01:19:27Z"
+commit = "fbe637a85"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "fbe637a85: every_inventoried_mutating_route_is_classified walks tools/http_route_inventory.snapshot.json and failed on exactly eight routes before the rows were added (cache prune, homeostasis mode and ack, surface-events, the three trigger mutations, the safety release); they now have rows (write and config:edit; the release admin and config:edit). rcargo test -p roko-serve --lib every_inventoried_mutating_route_is_classified passes."
 +++
 
 ## Problem

@@ -581,7 +581,7 @@ impl PluginManifestFile {
     /// Extract the route-scope pairs declared by this plugin's webhook triggers.
     ///
     /// Returns a `Vec<(path_prefix, required_scope)>` suitable for passing to
-    /// `roko_serve::routes::middleware::register_extension_route_scopes`. Only
+    /// `roko_serve::routes::route_guard::register_extension_route_scopes`. Only
     /// [`TriggerDef::Webhook`] entries are included; cron and file-watch
     /// triggers do not register HTTP routes.
     pub fn webhook_route_scopes(&self) -> Vec<(String, String)> {

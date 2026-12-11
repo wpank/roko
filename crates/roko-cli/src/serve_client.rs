@@ -23,6 +23,12 @@
 //! - [`WorkspaceServerClient::pause_plan_run`]
 //! - [`WorkspaceServerClient::resume_plan_run`]
 //! - [`WorkspaceServerClient::plan_run_finished`]
+//!
+//! # Background chat runs
+//!
+//! [`wait_for_run`] is how both chat front ends that talk to serve (`roko
+//! agent chat`'s line mode and its inline UI) wait for a message serve
+//! answered with a run id instead of a reply.
 
 use std::path::Path;
 use std::time::Duration;
@@ -64,6 +70,88 @@ pub enum ServeClientError {
     /// Any other HTTP or network error.
     #[error(transparent)]
     Other(#[from] anyhow::Error),
+}
+
+// ---------------------------------------------------------------------------
+// Background chat runs
+// ---------------------------------------------------------------------------
+
+/// What `GET /api/run/{id}/status` says of a background run.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct RunStatus {
+    /// Whether the run has ended.
+    #[serde(default)]
+    pub finished: bool,
+    /// Its status word (`completed`, `failed`, ...).
+    #[serde(default)]
+    pub status: String,
+    /// What the agent answered.
+    #[serde(default)]
+    pub output_text: Option<String>,
+    /// Why it failed.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// The model that answered.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Input tokens, when serve knows them.
+    #[serde(default)]
+    pub input_tokens: Option<u64>,
+    /// Output tokens, when serve knows them.
+    #[serde(default)]
+    pub output_tokens: Option<u64>,
+}
+
+/// Poll `GET {base}/api/run/{run_id}/status` every 500 ms until the run
+/// finishes, and return what serve says of it.
+///
+/// # Errors
+///
+/// A request that fails, an answer that is not 2xx (serve answers 404 for a
+/// run it does not know, as after a restart), a body that does not decode, or
+/// `timeout` passing first. Each ends the wait: a poll must never go on
+/// forever.
+pub async fn wait_for_run(
+    client: &Client,
+    base: &str,
+    run_id: &str,
+    timeout: Duration,
+) -> anyhow::Result<RunStatus> {
+    use anyhow::Context as _;
+
+    let url = format!("{}/api/run/{run_id}/status", base.trim_end_matches('/'));
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let response = client
+            .get(&url)
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("run {run_id}: {status}: {}", error_detail(&body));
+        }
+        let run: RunStatus = response
+            .json()
+            .await
+            .with_context(|| format!("decode {url}"))?;
+        if run.finished {
+            return Ok(run);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            anyhow::bail!("run {run_id} did not finish within {} s", timeout.as_secs());
+        }
+    }
+}
+
+/// The `error` field of a JSON error body, or the body itself.
+fn error_detail(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| value.get("error")?.as_str().map(str::to_string))
+        .unwrap_or_else(|| body.trim().to_string())
 }
 
 // ---------------------------------------------------------------------------

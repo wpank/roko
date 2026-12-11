@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
@@ -2416,20 +2416,6 @@ pub(crate) async fn drain_killed_output(reader: tokio::task::JoinHandle<String>)
         .ok()
         .and_then(Result::ok)
         .unwrap_or_default()
-}
-
-async fn read_pipe_to_string<R>(pipe: &mut Option<R>) -> String
-where
-    R: AsyncRead + Unpin,
-{
-    let Some(reader) = pipe.as_mut() else {
-        return String::new();
-    };
-    let mut bytes = Vec::new();
-    if reader.read_to_end(&mut bytes).await.is_err() {
-        return String::new();
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 const fn track_pids() -> bool {

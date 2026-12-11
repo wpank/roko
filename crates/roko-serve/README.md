@@ -177,6 +177,18 @@ role morphs narrow with exact rollback, and deactivation is descendant-safe.
 | `GET` | `/api/events` | SSE stream of platform events |
 | `POST` | `/webhooks/github`, `/webhooks/slack`, `/webhooks/generic` | webhook ingestion |
 
+### Authorization
+
+With `serve.auth` on (the default), the `/api` router, the relay and `/mcp` sit behind three
+layers, outermost first: `require_api_key` (who is calling), `require_scope` (the key's or
+session's scope) and `require_route_permission` (the caller's RBAC role); the terminal always
+does, and the event sockets take only `require_api_key`. What a request to each route needs is
+one row of `ROUTE_GUARDS` (`src/routes/route_guard.rs`), read by both authorization layers.
+`src/routes/route_guard.snapshot` lists every inventoried route with how it is mounted
+(guarded, api-key or public) and, when guarded, its scope and permission; the public routes are
+the probes, the signed webhooks, share links and session minting, each group only when
+`serve.public_routes` lists it.
+
 ## Smoke-test recipe
 
 ```bash

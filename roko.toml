@@ -506,7 +506,6 @@ bind = "127.0.0.1"
 port = 6677
 cors_origins = []
 unsafe_public_cors = false
-workspace_gc_interval_secs = 300
 rate_limit_per_sec = 100
 rate_limit_per_key_per_sec = 30
 

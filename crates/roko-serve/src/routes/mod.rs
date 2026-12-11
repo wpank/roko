@@ -10,7 +10,6 @@ mod aggregator;
 #[cfg(feature = "chain")]
 pub(crate) mod arenas;
 pub(crate) mod auth;
-mod bench;
 mod cancel;
 #[cfg(feature = "alloy-backend")]
 mod chain;
@@ -51,7 +50,7 @@ mod recipes;
 #[cfg(feature = "chain")]
 pub(crate) mod registries;
 mod research;
-mod route_permissions;
+pub(crate) mod route_guard;
 mod run;
 mod run_result;
 mod runs;
@@ -62,13 +61,11 @@ pub(crate) mod showcase;
 pub(crate) mod sse;
 mod status;
 mod subscriptions;
-mod swe_bench;
 mod team;
 mod templates;
 mod triggers;
 mod vision_loop;
 mod webhooks;
-mod workspaces;
 mod ws;
 
 mod auth_session;
@@ -387,10 +384,7 @@ pub fn build_router(
         .merge(vision_loop::routes())
         .merge(team::routes())
         .merge(team::join_routes())
-        .merge(bench::routes())
-        .merge(swe_bench::routes())
         .merge(triggers::routes())
-        .merge(workspaces::routes())
         .merge(history::routes())
         .merge(cache::routes())
         .merge(doctor::routes())
@@ -406,18 +400,7 @@ pub fn build_router(
         .merge(sse::routes());
 
     let api = if api_auth.enabled {
-        api.layer(axum::middleware::from_fn_with_state(
-            Arc::clone(&state),
-            rbac_middleware::require_route_permission,
-        ))
-        .layer(axum::middleware::from_fn_with_state(
-            Arc::clone(&state),
-            middleware::require_scope,
-        ))
-        .layer(axum::middleware::from_fn_with_state(
-            Arc::clone(&state),
-            middleware::require_api_key,
-        ))
+        guarded(api, &state)
     } else {
         api
     };
@@ -436,19 +419,7 @@ pub fn build_router(
     // Terminal routes always require auth + scope when enabled, even on loopback.
     let terminal = if terminal_enabled {
         crate::terminal::start_session_reaper(&state);
-        crate::terminal::routes()
-            .layer(axum::middleware::from_fn_with_state(
-                Arc::clone(&state),
-                rbac_middleware::require_route_permission,
-            ))
-            .layer(axum::middleware::from_fn_with_state(
-                Arc::clone(&state),
-                middleware::require_scope,
-            ))
-            .layer(axum::middleware::from_fn_with_state(
-                Arc::clone(&state),
-                middleware::require_api_key,
-            ))
+        guarded(crate::terminal::routes(), &state)
             // Per-route rate limiter applied outermost so it runs before auth.
             .layer(axum::middleware::from_fn_with_state(
                 terminal_create_limiter,
@@ -470,19 +441,7 @@ pub fn build_router(
     };
 
     let relay = if api_auth.enabled {
-        relay_routes()
-            .layer(axum::middleware::from_fn_with_state(
-                Arc::clone(&state),
-                rbac_middleware::require_route_permission,
-            ))
-            .layer(axum::middleware::from_fn_with_state(
-                Arc::clone(&state),
-                middleware::require_scope,
-            ))
-            .layer(axum::middleware::from_fn_with_state(
-                Arc::clone(&state),
-                middleware::require_api_key,
-            ))
+        guarded(relay_routes(), &state)
     } else {
         relay_routes()
     };
@@ -490,19 +449,7 @@ pub fn build_router(
     // MCP for chat hosts (9114), at the root like the relay: the API's auth
     // layers when auth is on, and its secret scrubbing always.
     let mcp = if api_auth.enabled {
-        mcp::routes()
-            .layer(axum::middleware::from_fn_with_state(
-                Arc::clone(&state),
-                rbac_middleware::require_route_permission,
-            ))
-            .layer(axum::middleware::from_fn_with_state(
-                Arc::clone(&state),
-                middleware::require_scope,
-            ))
-            .layer(axum::middleware::from_fn_with_state(
-                Arc::clone(&state),
-                middleware::require_api_key,
-            ))
+        guarded(mcp::routes(), &state)
     } else {
         mcp::routes()
     };
@@ -569,6 +516,25 @@ pub fn build_router(
         .layer(TraceLayer::new_for_http())
         .layer(cors)
         .with_state(state)
+}
+
+/// `router` behind serve's three guard layers, outermost first: `require_api_key`
+/// (authentication), `require_scope` and `require_route_permission`. Both authorization
+/// layers classify a request by its row in `route_guard::ROUTE_GUARDS`.
+fn guarded(router: Router<Arc<AppState>>, state: &Arc<AppState>) -> Router<Arc<AppState>> {
+    router
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(state),
+            rbac_middleware::require_route_permission,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(state),
+            middleware::require_scope,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(state),
+            middleware::require_api_key,
+        ))
 }
 
 /// The relay proxy, mounted at the server root. A build without `relay`
@@ -2296,27 +2262,25 @@ mod tests {
     }
 
     /// Terminal routes require `terminal:write` (or `write`/`admin`) scope.
-    #[tokio::test]
-    async fn terminal_requires_scope() {
-        use crate::routes::middleware::required_scope_for;
+    #[test]
+    fn terminal_requires_scope() {
+        use crate::routes::route_guard::route_guard_for;
         use axum::http::Method;
 
-        // POST to terminal sessions requires terminal:write scope.
-        let scope = required_scope_for(&Method::POST, "/api/terminal/sessions");
-        assert_eq!(scope, "terminal:write");
-
-        // Opening the WebSocket is a GET, but it starts a shell, so it needs
-        // terminal:write too (bug-af1020).
-        let ws_scope = required_scope_for(&Method::GET, "/ws/terminal/abc-123");
-        assert_eq!(ws_scope, "terminal:write");
-
-        // DELETE (destroy session) requires terminal:write.
-        let del_scope = required_scope_for(&Method::DELETE, "/api/terminal/sessions/abc-123");
-        assert_eq!(del_scope, "terminal:write");
-
-        // POST to terminal input requires terminal:write.
-        let input_scope = required_scope_for(&Method::POST, "/api/terminal/sessions/abc-123/input");
-        assert_eq!(input_scope, "terminal:write");
+        for (method, path) in [
+            (Method::POST, "/api/terminal/sessions"),
+            // Opening the WebSocket is a GET, but it starts a shell, so it
+            // needs terminal:write too (bug-af1020).
+            (Method::GET, "/ws/terminal/abc-123"),
+            (Method::DELETE, "/api/terminal/sessions/abc-123"),
+            (Method::POST, "/api/terminal/sessions/abc-123/input"),
+        ] {
+            assert_eq!(
+                route_guard_for(&method, path).scope,
+                "terminal:write",
+                "{method} {path}"
+            );
+        }
     }
 
     /// Verify that `DefaultBodyLimit::max(4 MiB)` rejects a 4 MiB + 1 byte
@@ -2741,142 +2705,6 @@ mod tests {
             .to_bytes();
         let json: Value = serde_json::from_slice(&body).expect("json body");
         assert_eq!(json["code"], "rate_limited");
-    }
-
-    // --- E04-T19: route-to-scope manifest ------------------------------------
-
-    /// Every mutating route registered in `build_router` must be explicitly
-    /// classified by [`middleware::ROUTE_SCOPE_MANIFEST`].
-    #[test]
-    fn route_scope_manifest_matches_router() {
-        use axum::http::Method;
-        use middleware::{ROUTE_SCOPE_MANIFEST, required_scope_for};
-
-        let router_routes: &[(&str, &str)] = &[
-            // admin
-            ("/api/api-keys", "admin"),
-            ("/api/api-keys/test-key", "admin"),
-            ("/api/secrets/ns/key", "admin"),
-            ("/api/secrets/ns/key/test", "admin"),
-            ("/api/config", "admin"),
-            ("/api/config/reload", "admin"),
-            ("/api/relay-tokens", "admin"),
-            ("/api/relay-tokens/tok-1", "admin"),
-            ("/api/learn/loops/L-know/canary", "admin"),
-            ("/api/learn/loops/L-know/fault", "admin"),
-            ("/api/showcase/m2/loops/L-know/break", "admin"),
-            ("/api/showcase/admin/bundles/reload", "admin"),
-            ("/api/showcase/admin/login-unlock", "admin"),
-            // agent:write
-            ("/api/agents/register", "agent:write"),
-            ("/api/agents/create", "agent:write"),
-            ("/api/agents/123/stop", "agent:write"),
-            ("/api/agents/123/message", "agent:write"),
-            ("/api/agents/123/start", "agent:write"),
-            ("/api/agents/123/restart", "agent:write"),
-            ("/api/agents/123/token", "agent:write"),
-            ("/api/events/ingest", "agent:write"),
-            ("/api/events/ingest/batch", "agent:write"),
-            ("/relay/agents", "agent:write"),
-            ("/relay/agents/123", "agent:write"),
-            // plan:write
-            ("/api/plans", "plan:write"),
-            ("/api/plans/generate", "plan:write"),
-            ("/api/plans/123/execute", "plan:write"),
-            ("/api/plans/123/pause", "plan:write"),
-            ("/api/plans/123/resume", "plan:write"),
-            ("/api/plans/123/chat", "plan:write"),
-            ("/api/plans/123/estimate", "plan:write"),
-            ("/api/plans/123/tasks/t1/review", "plan:write"),
-            // terminal:write
-            ("/api/terminal/sessions", "terminal:write"),
-            ("/ws/terminal/abc-123", "terminal:write"),
-            // write (explicit in manifest)
-            ("/api/workspaces", "write"),
-            ("/api/workspaces/abc", "write"),
-            ("/api/jobs", "write"),
-            ("/api/jobs/match", "write"),
-            ("/api/jobs/123/assign", "write"),
-            ("/api/jobs/123/execute", "write"),
-            ("/api/jobs/123/cancel", "write"),
-            ("/api/run", "write"),
-            ("/api/runs/123/share", "admin"),
-            ("/api/deployments", "write"),
-            ("/api/deployments/123/task", "write"),
-            ("/api/deployments/123/callback", "write"),
-            ("/api/research/topic", "write"),
-            ("/api/research/enhance-plan/my-plan", "write"),
-            ("/api/research/analyze", "write"),
-            ("/api/subscriptions", "write"),
-            ("/api/subscriptions/123/enable", "write"),
-            ("/api/subscriptions/123/disable", "write"),
-            ("/api/templates", "write"),
-            ("/api/templates/my-tmpl/deploy", "write"),
-            ("/api/heartbeats", "write"),
-            ("/api/neuro/query", "write"),
-            ("/api/inference/complete", "write"),
-            ("/api/inference/batch/submit", "write"),
-            ("/api/bench/run", "write"),
-            ("/api/bench/runs", "write"),
-            ("/api/bench/runs/123/cancel", "write"),
-            ("/api/bench/suites", "write"),
-            ("/api/bench/swe/run", "write"),
-            ("/api/connectors", "write"),
-            ("/api/feeds", "write"),
-            ("/api/feeds/123", "write"),
-            ("/api/groups", "write"),
-            ("/api/groups/grp-123/invite", "write"),
-            ("/api/groups/grp-123/members/agent-1", "write"),
-            ("/api/groups/grp-123/knowledge", "write"),
-            ("/api/groups/grp-123/pheromones", "write"),
-            ("/api/groups/grp-123/message", "write"),
-            ("/api/invitations/inv-123/accept", "write"),
-            ("/api/invitations/inv-123/reject", "write"),
-            ("/api/rpc", "write"),
-            ("/api/vision-loop", "write"),
-            ("/api/vision-loop/run123/cancel", "write"),
-            ("/api/team/join", "read"),
-            ("/api/team/invite", "write"),
-            ("/api/team/members/did:test", "write"),
-            ("/api/webhooks/generic", "write"),
-            ("/api/providers/openai/test", "write"),
-            // read: tools/call checks each MCP tool's own scope
-            ("/mcp", "read"),
-        ];
-
-        for (path, expected_scope) in router_routes {
-            let got = required_scope_for(&Method::POST, path);
-            assert_eq!(
-                got, *expected_scope,
-                "POST {path}: expected scope '{expected_scope}', got '{got}'"
-            );
-        }
-
-        // Read-only methods return "read", except on a route whose GET opens
-        // an interactive session, which keeps its table scope.
-        for method in [Method::GET, Method::HEAD, Method::OPTIONS] {
-            for (path, scope) in router_routes {
-                let expected = if route_permissions::opens_interactive_session(path) {
-                    *scope
-                } else {
-                    "read"
-                };
-                assert_eq!(
-                    required_scope_for(&method, path),
-                    expected,
-                    "{method} {path} must be '{expected}'"
-                );
-            }
-        }
-
-        // No duplicate prefixes in the manifest (structural guard).
-        let prefixes: Vec<&str> = ROUTE_SCOPE_MANIFEST.iter().map(|e| e.prefix).collect();
-        for (i, p) in prefixes.iter().enumerate() {
-            assert!(
-                !prefixes[i + 1..].contains(p),
-                "duplicate manifest prefix: {p}"
-            );
-        }
     }
 
     // --- Route smoke tests: /api/health and /api/status ---------------------

@@ -28,27 +28,6 @@ struct SendMessageResponse {
     reasoning: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct RunStatusResponse {
-    #[serde(default)]
-    finished: bool,
-    #[serde(default)]
-    status: String,
-    #[serde(default)]
-    output_text: Option<String>,
-    #[serde(default)]
-    error: Option<String>,
-}
-
-/// Runtime entry from `.roko/runtime/agents.json`.
-#[derive(Debug, Deserialize)]
-struct AgentEntry {
-    name: String,
-    #[serde(rename = "pid")]
-    _pid: u32,
-    bind: String,
-}
-
 /// Which backend the REPL is talking to.
 #[derive(Debug)]
 enum ChatBackend {
@@ -79,17 +58,18 @@ pub fn lookup_sidecar_url(agent_id: &str, workdir: &Path) -> Option<String> {
 
 /// Try to find the agent's sidecar bind address from `.roko/runtime/agents.json`.
 fn lookup_sidecar(agent_id: &str, workdir: &Path) -> Option<String> {
-    let path = workdir.join(".roko/runtime/agents.json");
-    let contents = std::fs::read_to_string(path).ok()?;
-    let entries: Vec<AgentEntry> = serde_json::from_str(&contents).ok()?;
-    let entry = entries.iter().find(|e| e.name == agent_id)?;
-    let bind = &entry.bind;
-    // Ensure it's a full URL.
-    if bind.starts_with("http") {
-        Some(bind.clone())
-    } else {
-        Some(format!("http://{bind}"))
-    }
+    let entries = crate::agents_registry::read(workdir)
+        .inspect_err(|error| {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "cannot read the sidecar registry"
+            );
+        })
+        .ok()?;
+    entries
+        .iter()
+        .find(|e| e.name == agent_id)
+        .map(crate::agents_registry::AgentEntry::url)
 }
 
 /// Run the chat REPL against a roko-serve instance.
@@ -545,54 +525,32 @@ async fn wait_for_run_completion(
     serve_url: &str,
     run_id: &str,
 ) -> Result<()> {
-    let status_url = format!(
-        "{}/api/run/{run_id}/status",
-        serve_url.trim_end_matches('/')
-    );
-
-    loop {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let response = client
-            .get(&status_url)
-            .send()
-            .await
-            .context("poll run status")?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            bail!("run status request failed: {status} {body}");
+    let status = crate::serve_client::wait_for_run(
+        client,
+        serve_url,
+        run_id,
+        Duration::from_secs(roko_core::config::timeouts::DEFAULT_AGENT_TIMEOUT_SECS),
+    )
+    .await?;
+    if status.status.eq_ignore_ascii_case("failed") {
+        match status
+            .error
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            Some(error) => println!("[failed] {error}"),
+            None => println!("[failed]"),
         }
-
-        let status: RunStatusResponse = response
-            .json()
-            .await
-            .context("decode run status response")?;
-        if status.finished {
-            if status.status.eq_ignore_ascii_case("failed") {
-                if let Some(error) = status
-                    .error
-                    .as_deref()
-                    .filter(|value| !value.trim().is_empty())
-                {
-                    println!("[failed] {error}");
-                } else {
-                    println!("[failed]");
-                }
-            } else {
-                match status
-                    .output_text
-                    .as_deref()
-                    .filter(|value| !value.trim().is_empty())
-                {
-                    Some(output) => println!("{output}"),
-                    None => println!("[completed]"),
-                }
-            }
-            break;
+    } else {
+        match status
+            .output_text
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            Some(output) => println!("{output}"),
+            None => println!("[completed]"),
         }
     }
-
     Ok(())
 }
 
@@ -759,7 +717,7 @@ mod tests {
 
     #[test]
     fn run_status_defaults_deserialize() {
-        let status: RunStatusResponse =
+        let status: crate::serve_client::RunStatus =
             serde_json::from_value(json!({ "finished": true })).expect("decode run status");
         assert!(status.finished);
         assert!(status.status.is_empty());
@@ -869,15 +827,20 @@ mod tests {
     }
 
     #[test]
-    fn sidecar_url_gets_http_prefix() {
-        // Simulate what lookup_sidecar would return for a bare bind address.
-        let bind = "127.0.0.1:8081";
-        let url = if bind.starts_with("http") {
-            bind.to_string()
-        } else {
-            format!("http://{bind}")
-        };
-        assert_eq!(url, "http://127.0.0.1:8081");
+    fn sidecar_lookup_reads_the_registry_and_adds_the_scheme() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::agents_registry::registry_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"[{"name":"bare","pid":1,"bind":"127.0.0.1:8081","domain":"general","started_at":"2026-01-01T00:00:00Z"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            lookup_sidecar("bare", dir.path()).as_deref(),
+            Some("http://127.0.0.1:8081")
+        );
+        assert_eq!(lookup_sidecar("other", dir.path()), None);
     }
 
     #[test]

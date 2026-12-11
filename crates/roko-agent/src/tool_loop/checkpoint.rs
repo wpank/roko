@@ -5,17 +5,40 @@
 //! loop can be serialized to disk and resumed later — e.g. after a
 //! crash, manual pause, or context-window rotation.
 
-use roko_core::Result;
 use roko_core::tool::ToolCall;
+use roko_core::{Context, Result};
+use roko_fs::RokoLayout;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::dispatcher::truncate::bounded_serialized_bytes;
 use crate::translate::SessionState;
 
 /// Absolute on-disk and in-memory serialization limit for a checkpoint.
 pub const MAX_CHECKPOINT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Where the tool loop of the task `ctx` names keeps its checkpoint when it
+/// runs in `worktree`: the project's state directory, as
+/// `tool-loop-<task>.json` with the task id's slashes made underscores.
+/// `None` when `ctx` names no task: no `task_id` attribute, no `task`
+/// attribute and no session.
+pub(crate) fn task_checkpoint_path(worktree: &Path, ctx: &Context) -> Option<PathBuf> {
+    let task_id = ctx
+        .attr("task_id")
+        .or_else(|| ctx.attr("task"))
+        .or(ctx.session.as_deref())
+        .unwrap_or_default();
+    if task_id.is_empty() {
+        return None;
+    }
+    let safe_task_id = task_id.replace(['/', '\\'], "_");
+    Some(
+        RokoLayout::for_project(worktree)
+            .state_dir()
+            .join(format!("tool-loop-{safe_task_id}.json")),
+    )
+}
 
 /// Serializable snapshot of a [`ToolLoop`](super::ToolLoop) mid-execution.
 ///

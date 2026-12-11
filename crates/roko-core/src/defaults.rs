@@ -167,9 +167,6 @@ pub const DEFAULT_MAX_DEDUP_ENTRIES: usize = 512;
 /// Max entries in result cache.
 pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 256;
 
-/// Workspace GC interval (seconds). 5 minutes for dev, configurable for prod.
-pub const DEFAULT_WORKSPACE_GC_INTERVAL_SECS: u64 = 300;
-
 /// Pointer GC: max age in turns before eviction.
 pub const DEFAULT_POINTER_MAX_AGE_TURNS: u32 = 10;
 

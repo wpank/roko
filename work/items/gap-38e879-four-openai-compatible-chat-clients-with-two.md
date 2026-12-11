@@ -59,7 +59,18 @@ provider health cover only the tool-loop path.
 
 ## Current state
 
-Unchanged. Filed by the refactor round's providers worker (RB1) with design notes; not started.
+Done on work/refactor-providers2 (2026-12-11, RG1). `OpenAiCompatLlmBackend` is the one OpenAI-compatible
+client and `chat_endpoint` its one URL rule. The OpenAI-compatible (and Cerebras) adapter builds the same
+`ToolLoopAgent` for every model; a model without tools gets no tools, one iteration and no hand-off check.
+`CodexAgent`, `GeminiCompatAgent` (its Gemini no-tools path is `gemini_tool_loop_agent` with no tools, at the same
+`/v1beta/openai/v1/chat/completions`), `base_url_for_codex` and `base_url_for_tool_loop` are deleted.
+`tool_loop::backends::openai_compat_client` configures the client for every OpenAI-wire kind; Perplexity's chat and
+tool-loop backend call through it; the client holds the provider's `max_concurrent` permit per call. Hermes HTTP
+already wrapped the backend (the table above was wrong about its limiter). Red first: the verify's test failed with
+`POST /v1/v1/chat/completions` and a z.ai-shaped base with `POST /api/paas/v4/v1/chat/completions`.
+
+Left for later: `PerplexityChatAgent` and `PerplexityToolLoopAgent` could become `ToolLoopAgent` plus a
+`pplx_meta` post-processor (bug-3e0482 is a no-tools system-prompt drop found on the way).
 
 ## Plan
 

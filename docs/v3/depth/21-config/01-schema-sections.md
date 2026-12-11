@@ -132,7 +132,7 @@ connect_timeout_ms = 5000
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `kind` | ProviderKind | *required* | Provider type (see below) |
-| `base_url` | Option\<String\> | None | API base URL |
+| `base_url` | Option\<String\> | None | API base URL, naming the API's version path (`https://api.openai.com/v1`); OpenAI-compatible calls go to `{base_url}/chat/completions` whether or not the model calls tools |
 | `api_key_env` | Option\<String\> | None | Environment variable holding the API key |
 | `command` | Option\<String\> | None | CLI binary name (for CLI providers) |
 | `args` | Option\<Vec\<String\>\> | None | CLI arguments |

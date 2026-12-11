@@ -64,7 +64,6 @@ pub mod capability_state;
 pub mod chat_types;
 pub mod claude_agent;
 pub mod claude_cli_agent;
-pub mod codex_agent;
 pub mod cursor_agent;
 pub mod cursor_cli_agent;
 pub mod dispatcher;
@@ -121,7 +120,7 @@ pub use error::AgentError;
 pub use exec::{CodexOperationPolicy, CodexOperationType, ExecAgent};
 pub use gateway_events::{AggregateStats, GatewayEvent, GatewayEventWriter, GatewayProjection};
 pub use gemini::{
-    GeminiCompatAgent, GeminiEmbedAgent, GeminiMetadata, GeminiNativeAgent, GenerateContentRequest,
+    GeminiEmbedAgent, GeminiMetadata, GeminiNativeAgent, GenerateContentRequest,
     GenerateContentResponse, GroundingMetadata,
 };
 pub use harness::{

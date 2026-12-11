@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::agent::{Agent, AgentResult, derived_output};
-use crate::http::{HttpPoster, ReqwestPoster};
+use crate::openai_compat_backend::OpenAiCompatLlmBackend;
 use crate::tool_loop::max_iter::exhausted_message;
 use crate::tool_loop::{LlmBackend, LlmError, StopReason, ToolLoop};
 use crate::translate::{BackendResponse, RenderedTools, SessionState};
@@ -22,71 +22,29 @@ use roko_fs::RokoLayout;
 use serde_json::Value;
 
 use super::types::{PerplexityMetadata, SearchOptions};
-use super::wire::{
-    apply_search_options, base_chat_body, chat_endpoint, headers, metadata_is_empty,
-    parse_pplx_meta,
-};
+use super::wire::{answer_error, metadata_is_empty, parse_pplx_meta, search_body};
 
 pub trait PerplexityMetadataSource: Send + Sync {
     fn take_last_metadata(&self) -> Option<PerplexityMetadata>;
 }
 
+/// Perplexity's tool-loop backend: each turn goes through the OpenAI-compatible
+/// client (the shared rate limiter, concurrency permits and HTTP failure
+/// classifier with it), the search options riding in every request, and the
+/// last answer's search metadata is kept for the agent's output.
 pub struct PerplexityToolLoopBackend {
-    api_key: String,
-    base_url: String,
-    model_slug: String,
-    search_options: SearchOptions,
-    timeout_ms: u64,
-    poster: Box<dyn HttpPoster>,
+    client: OpenAiCompatLlmBackend,
     last_metadata: Mutex<Option<PerplexityMetadata>>,
 }
 
 impl PerplexityToolLoopBackend {
+    /// A backend whose turns go through `client`, with `search_options` in
+    /// every request.
     #[must_use]
-    pub fn new(
-        api_key: impl Into<String>,
-        base_url: impl Into<String>,
-        model_slug: impl Into<String>,
-        search_options: SearchOptions,
-        timeout_ms: u64,
-    ) -> Self {
+    pub fn new(client: OpenAiCompatLlmBackend, search_options: &SearchOptions) -> Self {
         Self {
-            api_key: api_key.into(),
-            base_url: base_url.into(),
-            model_slug: model_slug.into(),
-            search_options,
-            timeout_ms,
-            poster: Box::new(ReqwestPoster::new()),
+            client: client.with_extra_body_params(search_body(search_options)),
             last_metadata: Mutex::new(None),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_poster(mut self, poster: Box<dyn HttpPoster>) -> Self {
-        self.poster = poster;
-        self
-    }
-
-    fn endpoint(&self) -> String {
-        chat_endpoint(&self.base_url)
-    }
-
-    fn request_body(&self, messages: &[Value], tools: &RenderedTools) -> Result<Value, LlmError> {
-        let mut body = base_chat_body(&self.model_slug, messages.to_vec());
-        let Some(map) = body.as_object_mut() else {
-            return Err(LlmError::Backend(
-                "perplexity request body malformed".into(),
-            ));
-        };
-        apply_search_options(map, &self.search_options);
-        match tools {
-            RenderedTools::JsonArray(value) => {
-                map.insert("tools".to_string(), value.clone());
-                Ok(body)
-            }
-            RenderedTools::CliFlag(_) | RenderedTools::SystemPromptBlock(_) => Err(
-                LlmError::Backend("perplexity tool loop requires JSON tool rendering".into()),
-            ),
         }
     }
 }
@@ -103,40 +61,19 @@ impl LlmBackend for PerplexityToolLoopBackend {
         &self,
         messages: &[Value],
         tools: &RenderedTools,
-        _session: &SessionState,
+        session: &SessionState,
     ) -> Result<BackendResponse, LlmError> {
-        let body = self.request_body(messages, tools)?;
-        let body_bytes = serde_json::to_vec(&body)
-            .map_err(|e| LlmError::Backend(format!("serialize request failed: {e}")))?;
-
-        let response_text = self
-            .poster
-            .post_json(
-                &self.endpoint(),
-                &headers(&self.api_key),
-                &body_bytes,
-                self.timeout_ms,
-            )
-            .await
-            .map_err(|e| LlmError::Network(e.to_string()))?;
-
-        let parsed: Value = serde_json::from_str(&response_text)
-            .map_err(|e| LlmError::Backend(format!("malformed response json: {e}")))?;
-
-        if let Some(err) = parsed.get("error") {
-            let msg = err
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown api error");
-            return Err(LlmError::Backend(format!("api error: {msg}")));
+        let response = self.client.send_turn(messages, tools, session).await?;
+        if let BackendResponse::Json(parsed) = &response {
+            if let Some(error) = answer_error(parsed) {
+                return Err(LlmError::Backend(error));
+            }
+            let meta = parse_pplx_meta(parsed);
+            if !metadata_is_empty(&meta) {
+                *self.last_metadata.lock().expect("metadata lock") = Some(meta);
+            }
         }
-
-        let meta = parse_pplx_meta(&parsed);
-        if !metadata_is_empty(&meta) {
-            *self.last_metadata.lock().expect("metadata lock") = Some(meta);
-        }
-
-        Ok(BackendResponse::Json(parsed))
+        Ok(response)
     }
 
     fn backend_id(&self) -> &'static str {
@@ -388,7 +325,7 @@ impl Agent for PerplexityToolLoopAgent {
 mod tests {
     use super::*;
     use crate::dispatcher::{HandlerResolver, ToolDispatcher};
-    use crate::http::HttpPostError;
+    use crate::http::{HttpPostError, HttpPoster};
     use crate::tool_loop::{LlmBackend, LlmError, ToolLoop};
     use crate::translate::{
         BackendResponse, RenderedResults, RenderedTools, SessionState, Translator, TranslatorError,
@@ -662,10 +599,10 @@ mod tests {
         .to_string();
         let (poster, captured) = MockPoster::ok(response);
         let backend = PerplexityToolLoopBackend::new(
-            "pplx-key",
-            "https://api.perplexity.ai",
-            "sonar",
-            SearchOptions {
+            OpenAiCompatLlmBackend::new("pplx-key", "sonar")
+                .with_base_url("https://api.perplexity.ai")
+                .with_poster(Box::new(poster)),
+            &SearchOptions {
                 search_domain_filter: Some(vec!["arxiv.org".into()]),
                 search_recency_filter: Some("week".into()),
                 search_context_size: Some("high".into()),
@@ -678,9 +615,7 @@ mod tests {
                 }),
                 ..Default::default()
             },
-            60_000,
-        )
-        .with_poster(Box::new(poster));
+        );
 
         let tools = RenderedTools::JsonArray(json!([{
             "type": "function",

@@ -7,16 +7,49 @@ use std::thread;
 use std::time::Duration;
 
 use roko_agent::Agent;
-use roko_agent::perplexity::PerplexityChatAgent;
 use roko_agent::perplexity::deep_research::PerplexityDeepResearchAgent;
 use roko_agent::perplexity::embed::PerplexityEmbedAgent;
 use roko_agent::perplexity::search::{PerplexitySearchClient, SearchQuery};
 use roko_agent::perplexity::types::{PerplexityMetadata, SearchOptions};
+use roko_agent::provider::{AgentOptions, adapter_for_kind};
+use roko_core::agent::ProviderKind;
+use roko_core::config::schema::{ModelProfile, ProviderConfig};
 use roko_core::{Body, Context, Kind, Signal};
 use serde_json::{Value, json};
 
 fn prompt(text: &str) -> Signal {
     Signal::builder(Kind::Prompt).body(Body::text(text)).build()
+}
+
+/// The Perplexity provider's agent for `slug`, a model without tools, at
+/// `base_url`, sending `search_options` with each request.
+fn perplexity_chat_agent(
+    base_url: &str,
+    slug: &str,
+    search_options: SearchOptions,
+) -> Box<dyn Agent> {
+    let provider = ProviderConfig {
+        kind: ProviderKind::PerplexityApi,
+        base_url: Some(base_url.to_string()),
+        api_key_env: Some("PATH".to_string()),
+        timeout_ms: Some(60_000),
+        ..ProviderConfig::default()
+    };
+    let model = ModelProfile {
+        provider: "perplexity".to_string(),
+        slug: slug.to_string(),
+        context_window: 127_072,
+        tool_format: "openai_json".to_string(),
+        ..ModelProfile::default()
+    };
+    let options = AgentOptions {
+        name: format!("perplexity:{slug}"),
+        ..AgentOptions::default()
+    }
+    .with_perplexity_search_options(search_options);
+    adapter_for_kind(ProviderKind::PerplexityApi)
+        .create_agent(&provider, &model, &options)
+        .expect("create Perplexity agent")
 }
 
 #[derive(Debug, Clone)]
@@ -201,13 +234,7 @@ async fn perplexity_chat_completions_preserve_citations_and_annotations() {
         })),
     )]);
 
-    let agent = PerplexityChatAgent::new(
-        "pplx-key",
-        server.base_url(),
-        "sonar-pro",
-        "perplexity:sonar-pro",
-        60_000,
-    );
+    let agent = perplexity_chat_agent(server.base_url(), "sonar-pro", SearchOptions::default());
 
     let result = agent
         .run(&prompt("Summarize context engineering."), &Context::now())
@@ -269,14 +296,7 @@ async fn perplexity_chat_academic_search_mode_is_injected() {
         search_mode: Some("academic".to_string()),
         ..Default::default()
     };
-    let agent = PerplexityChatAgent::new(
-        "pplx-key",
-        server.base_url(),
-        "sonar",
-        "perplexity:sonar",
-        60_000,
-    )
-    .with_search_options(opts);
+    let agent = perplexity_chat_agent(server.base_url(), "sonar", opts);
 
     let result = agent
         .run(&prompt("Find recent papers."), &Context::now())
@@ -540,14 +560,7 @@ async fn perplexity_domain_and_recency_filters_are_injected() {
         search_recency_filter: Some("week".to_string()),
         ..Default::default()
     };
-    let agent = PerplexityChatAgent::new(
-        "pplx-key",
-        server.base_url(),
-        "sonar",
-        "perplexity:sonar",
-        60_000,
-    )
-    .with_search_options(opts);
+    let agent = perplexity_chat_agent(server.base_url(), "sonar", opts);
 
     let result = agent
         .run(&prompt("Find relevant research."), &Context::now())

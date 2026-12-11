@@ -1,5 +1,16 @@
-//! `OpenAiCompatLlmBackend` — HTTP adapter implementing [`LlmBackend`]
-//! for OpenAI-compatible chat-completions endpoints.
+//! `OpenAiCompatLlmBackend`: roko's one client for OpenAI-compatible chat
+//! completions, an [`LlmBackend`] for its tool loop.
+//!
+//! Every OpenAI-compatible path calls a model through it: the
+//! OpenAI-compatible and Cerebras adapters (models with and without tools,
+//! through `tool_loop::backends`), Perplexity's chat and tool loop, the Gemini
+//! adapter's OpenAI-compatible surface, the Hermes gateway and ACP's chat.
+//! One client means one URL rule, [`chat_endpoint`]: a provider's `base_url`
+//! names the API's version path (`https://api.openai.com/v1`, z.ai's
+//! `.../paas/v4`) and the client adds `/chat/completions` (gap-38e879). It
+//! also means every call shares the process-wide rate limiter
+//! ([`shared_rate_limiter`]), the provider's `max_concurrent` permits and the
+//! one HTTP failure classifier (`error_classify::classify_http_failure`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -7,11 +18,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Map, Value};
+use tokio::sync::OwnedSemaphorePermit;
 
 use crate::http::{HttpPoster, ReqwestPoster};
 use crate::model_call_service::{ProviderOutcomeRecorder, provider_error_kind};
 use crate::multimodal::wire_messages_contain_images;
-use crate::provider::{ProviderError, map_provider_error};
+use crate::provider::{ProviderError, ProviderSemaphores, map_provider_error};
 use crate::rate_limit::ProviderRateLimiter;
 use crate::streaming::{SseError, SseLine, UNKNOWN_FINISH_REASON, parse_sse_frame};
 use crate::tool_loop::{LlmBackend, LlmError, StreamEvent, StreamEventKind};
@@ -268,6 +280,9 @@ pub struct OpenAiCompatLlmBackend {
     extra_headers: Vec<(String, String)>,
     extra_body_params: Map<String, Value>,
     rate_limiter: Arc<ProviderRateLimiter>,
+    /// The run's `max_concurrent` permits per provider, keyed by
+    /// `provider_id`: each call holds one until its answer or stream ends.
+    provider_semaphores: Option<Arc<ProviderSemaphores>>,
     poster: Box<dyn HttpPoster>,
     /// Pre-computed HTTP headers (Content-Type + Auth + extras).
     computed_headers: Vec<(String, String)>,
@@ -336,6 +351,7 @@ impl OpenAiCompatLlmBackend {
             extra_headers: Vec::new(),
             extra_body_params: Map::new(),
             rate_limiter: shared_rate_limiter(),
+            provider_semaphores: None,
             poster: Box::new(ReqwestPoster::new()),
             computed_headers,
             skip_session_fields: false,
@@ -424,6 +440,15 @@ impl OpenAiCompatLlmBackend {
     #[must_use]
     pub fn with_rate_limiter(mut self, rate_limiter: Arc<ProviderRateLimiter>) -> Self {
         self.rate_limiter = rate_limiter;
+        self
+    }
+
+    /// Hold one of the provider's `max_concurrent` permits
+    /// ([`ProviderSemaphores`]) for each call, until its answer or stream
+    /// ends. `None` leaves the provider's concurrency uncapped.
+    #[must_use]
+    pub fn with_provider_semaphores(mut self, semaphores: Option<Arc<ProviderSemaphores>>) -> Self {
+        self.provider_semaphores = semaphores;
         self
     }
 
@@ -603,6 +628,13 @@ impl OpenAiCompatLlmBackend {
     /// chat endpoint, whichever API a call goes to (bug-4b6844).
     fn limiter_key(&self) -> String {
         chat_endpoint(&self.base_url)
+    }
+
+    /// One of the provider's `max_concurrent` permits, waited for, when the
+    /// run caps its concurrency ([`Self::with_provider_semaphores`]).
+    async fn concurrency_permit(&self) -> Option<OwnedSemaphorePermit> {
+        let semaphores = self.provider_semaphores.as_ref()?;
+        semaphores.acquire(&self.provider_id).await.ok()
     }
 
     /// Admit a call to the endpoint. While the provider is at the calls at
@@ -943,6 +975,7 @@ impl LlmBackend for OpenAiCompatLlmBackend {
         session: &SessionState,
     ) -> Result<BackendResponse, LlmError> {
         let body_bytes = self.build_body(messages, tools, session, false)?;
+        let _permit = self.concurrency_permit().await;
         self.rate_limiter.acquire(&self.provider_id).await;
         let _admitted = self.admit().await?;
 
@@ -1007,6 +1040,7 @@ impl LlmBackend for OpenAiCompatLlmBackend {
         LlmError,
     > {
         let body_bytes = self.build_body(messages, tools, session, true)?;
+        let permit = self.concurrency_permit().await;
         self.rate_limiter.acquire(&self.provider_id).await;
         let admitted = self.admit().await?;
 
@@ -1082,6 +1116,7 @@ impl LlmBackend for OpenAiCompatLlmBackend {
         tokio::spawn(async move {
             // The call is in flight until its stream ends.
             let _admitted = admitted;
+            let _permit = permit;
             let mut response = response;
             let mut pending = Vec::new();
             let mut first_chunk = true;
@@ -1296,9 +1331,11 @@ impl std::fmt::Debug for OpenAiCompatLlmBackend {
     }
 }
 
-/// The chat endpoint of the OpenAI-compatible provider at `base_url`: the key
-/// [`shared_rate_limiter`] learns that provider's calls at once by
-/// (bug-4b6844, bug-62ae1e).
+/// The chat endpoint of the OpenAI-compatible provider at `base_url`, the one
+/// URL rule of every OpenAI-compatible call: `base_url` (a trailing slash
+/// dropped) and `/chat/completions`, the base naming the API's version path
+/// (gap-38e879). It is also the key [`shared_rate_limiter`] learns that
+/// provider's calls at once by (bug-4b6844, bug-62ae1e).
 #[must_use]
 pub fn chat_endpoint(base_url: &str) -> String {
     format!("{}/chat/completions", base_url.trim_end_matches('/'))
@@ -3522,6 +3559,73 @@ mod tests {
             said[..said.len() - 1].iter().all(|waiting| *waiting),
             "{said:?}"
         );
+    }
+
+    /// Each call holds one of its provider's `max_concurrent` permits until
+    /// its answer: with one permit, a second call to the provider goes out
+    /// only once the first has ended.
+    #[tokio::test]
+    async fn a_call_waits_for_its_providers_concurrency_permit() {
+        let answer = serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}]
+        })
+        .to_string();
+        let configs = indexmap::IndexMap::from([(
+            "zai".to_string(),
+            roko_core::config::schema::ProviderConfig {
+                max_concurrent: Some(1),
+                ..roko_core::config::schema::ProviderConfig::default()
+            },
+        )]);
+        let semaphores = Some(Arc::new(ProviderSemaphores::new(&configs)));
+        let limiter = Arc::new(ProviderRateLimiter::new(6_000));
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let first = OpenAiCompatLlmBackend::new("test-key", "glm-5.1")
+            .with_provider_id("zai")
+            .with_rate_limiter(Arc::clone(&limiter))
+            .with_provider_semaphores(semaphores.clone())
+            .with_poster(Box::new(GatedPoster {
+                gate: Arc::clone(&gate),
+                answer: answer.clone(),
+            }));
+        let (poster, requests) = MockPoster::new(vec![Ok(answer)]);
+        let second = OpenAiCompatLlmBackend::new("test-key", "glm-5.1")
+            .with_provider_id("zai")
+            .with_rate_limiter(limiter)
+            .with_provider_semaphores(semaphores)
+            .with_poster(Box::new(poster));
+        let call = |backend: OpenAiCompatLlmBackend| {
+            tokio::spawn(async move {
+                backend
+                    .send_turn(
+                        &[serde_json::json!({"role": "user", "content": "hi"})],
+                        &RenderedTools::JsonArray(serde_json::json!([])),
+                        &SessionState::default(),
+                    )
+                    .await
+            })
+        };
+
+        let in_flight = call(first);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let waiting = call(second);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            requests.lock().expect("requests lock").is_empty(),
+            "the second call waits for the provider's one permit"
+        );
+
+        gate.notify_one();
+        in_flight
+            .await
+            .expect("the first call's task")
+            .expect("the first call is served");
+        timeout(test_timeout(2_000), waiting)
+            .await
+            .expect("the second call goes out once the first has ended")
+            .expect("the second call's task")
+            .expect("the second call is served");
+        assert_eq!(requests.lock().expect("requests lock").len(), 1);
     }
 
     #[tokio::test]

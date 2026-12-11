@@ -4,12 +4,8 @@ mod mock_provider;
 
 use std::sync::{Arc, Mutex};
 
-use async_trait::async_trait;
-use roko_agent::Agent;
-use roko_agent::codex_agent::CodexAgent;
-use roko_agent::http::{HttpPostError, HttpPoster};
-use roko_agent::openai_agent::OpenAiAgent;
-use roko_agent::provider::{AgentOptions, create_agent_for_model};
+use roko_agent::AgentResult;
+use roko_agent::provider::{AgentOptions, adapter_for_kind, create_agent_for_model};
 use roko_core::agent::ProviderKind;
 use roko_core::config::DEFAULT_TTFT_TIMEOUT_MS;
 use roko_core::config::schema::{ModelProfile, ProviderConfig, RokoConfig};
@@ -24,11 +20,36 @@ fn prompt(text: &str) -> Signal {
     Signal::builder(Kind::Prompt).body(Body::text(text)).build()
 }
 
+/// The user message's text among a request body's `messages`.
+fn user_message(body: &Value) -> &Value {
+    let messages = body["messages"].as_array().expect("messages");
+    &messages
+        .iter()
+        .find(|message| message["role"] == "user")
+        .expect("a user message")["content"]
+}
+
 #[tokio::test]
 async fn mock_provider_openai_compat_responds_to_chat_completion_requests() {
     let (server, base_url) = mock_provider::mock_openai_compat().await;
 
-    let agent = OpenAiAgent::new("test-key", "glm-5.1").with_base_url(base_url);
+    let provider = ProviderConfig {
+        kind: ProviderKind::OpenAiCompat,
+        base_url: Some(base_url),
+        api_key_env: Some("PATH".to_string()),
+        timeout_ms: Some(5_000),
+        ..ProviderConfig::default()
+    };
+    let model = ModelProfile {
+        provider: "zai".to_string(),
+        slug: "glm-5.1".to_string(),
+        context_window: 200_000,
+        tool_format: "openai_json".to_string(),
+        ..ModelProfile::default()
+    };
+    let agent = adapter_for_kind(ProviderKind::OpenAiCompat)
+        .create_agent(&provider, &model, &AgentOptions::default())
+        .expect("create agent");
     let result = agent
         .run(&prompt("Reply with the single word pong."), &Context::now())
         .await;
@@ -50,7 +71,7 @@ async fn mock_provider_openai_compat_responds_to_chat_completion_requests() {
         serde_json::from_slice(&requests[0].body).expect("captured request body json");
     assert_eq!(request_body["model"], "glm-5.1");
     assert_eq!(
-        request_body["messages"][0]["content"],
+        user_message(&request_body),
         "Reply with the single word pong."
     );
 }
@@ -237,53 +258,10 @@ fn spawn_chat_server(
     (format!("http://{}", addr), captured, handle)
 }
 
-#[derive(Debug, Clone)]
-struct RecordedRequest {
-    url: String,
-    headers: Vec<(String, String)>,
-    body: String,
-    timeout_ms: u64,
-}
-
-#[derive(Debug)]
-struct MockPoster {
-    response: String,
-    captured: Arc<Mutex<Option<RecordedRequest>>>,
-}
-
-impl MockPoster {
-    fn new(response: impl Into<String>) -> (Arc<Self>, Arc<Mutex<Option<RecordedRequest>>>) {
-        let captured = Arc::new(Mutex::new(None));
-        let poster = Arc::new(Self {
-            response: response.into(),
-            captured: Arc::clone(&captured),
-        });
-        (poster, captured)
-    }
-}
-
-#[async_trait]
-impl HttpPoster for MockPoster {
-    async fn post_json(
-        &self,
-        url: &str,
-        headers: &[(String, String)],
-        body: &[u8],
-        timeout_ms: u64,
-    ) -> Result<String, HttpPostError> {
-        let request = RecordedRequest {
-            url: url.to_string(),
-            headers: headers.to_vec(),
-            body: String::from_utf8(body.to_vec()).expect("request body is utf8"),
-            timeout_ms,
-        };
-        *self.captured.lock().expect("capture lock") = Some(request);
-        Ok(self.response.clone())
-    }
-}
-
-#[tokio::test]
-async fn glm_zai_direct() {
+/// One run of a model without tools, `slug`, on an OpenAI-compatible provider
+/// whose `base_url` is the test server's address followed by `base_path`:
+/// the agent's result and the raw request the server received.
+async fn no_tools_run(base_path: &str, slug: &str) -> (AgentResult, String) {
     let response = serde_json::json!({
         "id": "chatcmpl-test",
         "choices": [{
@@ -298,186 +276,77 @@ async fn glm_zai_direct() {
         }
     })
     .to_string();
-    let (poster, captured) = MockPoster::new(response);
-
-    let agent = CodexAgent::new("test-key", "glm-5.1")
-        .with_base_url("https://api.z.ai/api/paas/v4")
-        .with_http_poster(poster)
-        .with_name("glm-zai-direct");
-
+    let (base_url, captured, handle) = spawn_chat_server(response);
+    let provider = ProviderConfig {
+        api_key_env: Some("PATH".to_string()),
+        ..zai_provider_config(format!("{base_url}{base_path}"))
+    };
+    let model = ModelProfile {
+        slug: slug.to_string(),
+        supports_tools: false,
+        ..glm_5_1_model()
+    };
+    let agent = adapter_for_kind(ProviderKind::OpenAiCompat)
+        .create_agent(&provider, &model, &AgentOptions::default())
+        .expect("create agent");
     let result = agent
         .run(&prompt("Reply with the single word pong."), &Context::now())
         .await;
-    assert!(
-        result.success,
-        "{}",
-        result.output.body.as_text().unwrap_or("unknown")
-    );
-    assert_eq!(result.output.body.as_text().unwrap_or(""), "pong");
-    assert_eq!(result.usage.input_tokens, 11);
-    assert_eq!(result.usage.output_tokens, 7);
-
+    handle.join().expect("server thread");
     let request = captured
         .lock()
         .expect("capture lock")
-        .clone()
+        .take()
         .expect("captured request");
-    assert_eq!(
-        request.url,
-        "https://api.z.ai/api/paas/v4/v1/chat/completions"
-    );
-    assert_eq!(request.timeout_ms, 120_000);
-
-    let parsed: Value = serde_json::from_str(&request.body).expect("request json");
-    assert_eq!(parsed["model"], "glm-5.1");
-    assert_eq!(
-        parsed["messages"][0]["content"],
-        "Reply with the single word pong."
-    );
-    assert!(
-        request
-            .headers
-            .iter()
-            .any(|(name, value)| name.eq_ignore_ascii_case("authorization")
-                && value == "Bearer test-key")
-    );
-    assert!(
-        request
-            .headers
-            .iter()
-            .any(|(name, value)| name.eq_ignore_ascii_case("content-type")
-                && value == "application/json")
-    );
+    (result, request)
 }
 
+/// An OpenAI-compatible provider is called at its `base_url` and
+/// `/chat/completions`, the base carrying the API's version path as each
+/// provider documents it (gap-38e879): z.ai's `/api/paas/v4`, OpenRouter's
+/// `/api/v1`, Moonshot's `/v1` (a trailing slash changes nothing).
 #[tokio::test]
-async fn glm_openrouter() {
-    let response = serde_json::json!({
-        "id": "chatcmpl-test",
-        "choices": [{
-            "index": 0,
-            "message": {"role": "assistant", "content": "pong"},
-            "finish_reason": "stop"
-        }],
-        "usage": {
-            "prompt_tokens": 15,
-            "completion_tokens": 8,
-            "total_tokens": 23
-        }
-    })
-    .to_string();
-    let (poster, captured) = MockPoster::new(response);
+async fn openai_compatible_providers_are_called_at_their_base_url_chat_completions() {
+    for (base_path, slug) in [
+        ("/api/paas/v4", "glm-5.1"),
+        ("/api/v1", "z-ai/glm-5.1"),
+        ("/v1/", "kimi-k2.5"),
+    ] {
+        let (result, request) = no_tools_run(base_path, slug).await;
+        assert!(
+            result.success,
+            "{slug}: {}",
+            result.output.body.as_text().unwrap_or("unknown")
+        );
+        assert_eq!(result.output.body.as_text().unwrap_or(""), "pong");
+        assert_eq!(result.usage.input_tokens, 11);
+        assert_eq!(result.usage.output_tokens, 7);
 
-    let agent = CodexAgent::new("test-key", "z-ai/glm-5.1")
-        .with_base_url("https://openrouter.ai/api")
-        .with_http_poster(poster)
-        .with_name("glm-openrouter");
-
-    let result = agent
-        .run(&prompt("Reply with the single word pong."), &Context::now())
-        .await;
-    assert!(
-        result.success,
-        "{}",
-        result.output.body.as_text().unwrap_or("unknown")
-    );
-    assert_eq!(result.output.body.as_text().unwrap_or(""), "pong");
-    assert_eq!(result.usage.input_tokens, 15);
-    assert_eq!(result.usage.output_tokens, 8);
-
-    let request = captured
-        .lock()
-        .expect("capture lock")
-        .clone()
-        .expect("captured request");
-    assert_eq!(request.url, "https://openrouter.ai/api/v1/chat/completions");
-    assert_eq!(request.timeout_ms, 120_000);
-
-    let parsed: Value = serde_json::from_str(&request.body).expect("request json");
-    assert_eq!(parsed["model"], "z-ai/glm-5.1");
-    assert_eq!(
-        parsed["messages"][0]["content"],
-        "Reply with the single word pong."
-    );
-    assert!(
-        request
-            .headers
-            .iter()
-            .any(|(name, value)| name.eq_ignore_ascii_case("authorization")
-                && value == "Bearer test-key")
-    );
-    assert!(
-        request
-            .headers
-            .iter()
-            .any(|(name, value)| name.eq_ignore_ascii_case("content-type")
-                && value == "application/json")
-    );
-}
-
-#[tokio::test]
-async fn kimi_moonshot_direct() {
-    let response = serde_json::json!({
-        "id": "chatcmpl-test",
-        "choices": [{
-            "index": 0,
-            "message": {"role": "assistant", "content": "pong"},
-            "finish_reason": "stop"
-        }],
-        "usage": {
-            "prompt_tokens": 13,
-            "completion_tokens": 9,
-            "total_tokens": 22
-        }
-    })
-    .to_string();
-    let (poster, captured) = MockPoster::new(response);
-
-    let agent = CodexAgent::new("test-key", "kimi-k2.5")
-        .with_base_url("https://api.moonshot.ai")
-        .with_http_poster(poster)
-        .with_name("kimi-moonshot-direct");
-
-    let result = agent
-        .run(&prompt("Reply with the single word pong."), &Context::now())
-        .await;
-    assert!(
-        result.success,
-        "{}",
-        result.output.body.as_text().unwrap_or("unknown")
-    );
-    assert_eq!(result.output.body.as_text().unwrap_or(""), "pong");
-    assert_eq!(result.usage.input_tokens, 13);
-    assert_eq!(result.usage.output_tokens, 9);
-
-    let request = captured
-        .lock()
-        .expect("capture lock")
-        .clone()
-        .expect("captured request");
-    assert_eq!(request.url, "https://api.moonshot.ai/v1/chat/completions");
-    assert_eq!(request.timeout_ms, 120_000);
-
-    let parsed: Value = serde_json::from_str(&request.body).expect("request json");
-    assert_eq!(parsed["model"], "kimi-k2.5");
-    assert_eq!(
-        parsed["messages"][0]["content"],
-        "Reply with the single word pong."
-    );
-    assert!(
-        request
-            .headers
-            .iter()
-            .any(|(name, value)| name.eq_ignore_ascii_case("authorization")
-                && value == "Bearer test-key")
-    );
-    assert!(
-        request
-            .headers
-            .iter()
-            .any(|(name, value)| name.eq_ignore_ascii_case("content-type")
-                && value == "application/json")
-    );
+        let expected = format!(
+            "POST {}/chat/completions HTTP/1.1",
+            base_path.trim_end_matches('/')
+        );
+        assert_eq!(request.lines().next(), Some(expected.as_str()), "{slug}");
+        let headers = request.split("\r\n\r\n").next().unwrap_or_default();
+        assert!(
+            headers.lines().any(|line| {
+                let line = line.to_ascii_lowercase();
+                line.starts_with("authorization: bearer ")
+            }),
+            "{slug}: {headers}"
+        );
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("content-type: application/json"),
+            "{slug}: {headers}"
+        );
+        let body: Value =
+            serde_json::from_str(request.split("\r\n\r\n").nth(1).expect("request body"))
+                .expect("request json");
+        assert_eq!(body["model"], slug);
+        assert_eq!(user_message(&body), "Reply with the single word pong.");
+    }
 }
 
 #[tokio::test]

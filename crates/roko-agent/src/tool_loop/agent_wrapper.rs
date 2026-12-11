@@ -261,17 +261,19 @@ impl ToolLoopAgent {
     }
 
     fn structured_messages(&self) -> Vec<serde_json::Value> {
-        let mut messages = match self.input_format {
-            MultimodalInputFormat::Anthropic => anthropic_messages(&self.input_messages),
-            MultimodalInputFormat::OpenAi => openai_messages(&self.input_messages),
-            MultimodalInputFormat::Gemini => gemini_messages(&self.input_messages),
-        };
-        if let Some(system) = self
+        let system = self
             .system_prompt
             .as_deref()
             .map(str::trim)
-            .filter(|system| !system.is_empty())
-        {
+            .filter(|system| !system.is_empty());
+        let mut messages = match self.input_format {
+            MultimodalInputFormat::Anthropic => anthropic_messages(&self.input_messages),
+            MultimodalInputFormat::OpenAi => {
+                return openai_structured_messages(system, &self.input_messages);
+            }
+            MultimodalInputFormat::Gemini => gemini_messages(&self.input_messages),
+        };
+        if let Some(system) = system {
             messages.insert(0, serde_json::json!({"role": "system", "content": system}));
         }
         messages
@@ -513,6 +515,53 @@ impl Agent for ToolLoopAgent {
         };
         self.loop_result(input, &output)
     }
+}
+
+/// The OpenAI-wire opening messages of a run with a structured history: the
+/// system guidance (`system`, then the text of each system message in
+/// `history`) once, as one leading system message, each distinct segment kept
+/// once, and the rest of `history` after it. OpenAI-compatible servers take
+/// one leading system message; a caller that passes its guidance both as the
+/// system prompt and as a system message in the history must not send it
+/// twice.
+fn openai_structured_messages(
+    system: Option<&str>,
+    history: &[ModelInputMessage],
+) -> Vec<serde_json::Value> {
+    let mut segments: Vec<String> = Vec::new();
+    let mut keep = |segment: &str| {
+        let segment = segment.trim();
+        if !segment.is_empty() && !segments.iter().any(|kept| kept == segment) {
+            segments.push(segment.to_string());
+        }
+    };
+    if let Some(system) = system {
+        keep(system);
+    }
+    let (guidance, rest): (Vec<_>, Vec<_>) = history
+        .iter()
+        .cloned()
+        .partition(|message| message.role == roko_core::MessageRole::System);
+    for message in &guidance {
+        let text = message
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                roko_core::ModelInputBlock::Text { text } => Some(text.as_str()),
+                roko_core::ModelInputBlock::Image { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        keep(&text);
+    }
+    let mut messages = openai_messages(&rest);
+    if !segments.is_empty() {
+        messages.insert(
+            0,
+            serde_json::json!({"role": "system", "content": segments.join("\n\n")}),
+        );
+    }
+    messages
 }
 
 /// Every model the provider named across the loop's turns, in order of
@@ -784,6 +833,44 @@ mod tests {
         assert_eq!(gemini[0]["parts"][0]["text"], "before");
         assert_eq!(gemini[0]["parts"][1]["inlineData"]["data"], "aGVsbG8=");
         assert_eq!(gemini[0]["parts"][2]["text"], "after");
+    }
+
+    /// On the OpenAI wire, guidance given both as the system prompt and as a
+    /// system message in the history goes once, in one leading system
+    /// message, and the images keep their place and bytes.
+    #[test]
+    fn openai_structured_messages_send_system_guidance_once() {
+        let input = vec![
+            roko_core::ModelInputMessage::new(
+                roko_core::MessageRole::System,
+                vec![roko_core::ModelInputBlock::text("shared guidance")],
+            ),
+            roko_core::ModelInputMessage::new(
+                roko_core::MessageRole::User,
+                vec![
+                    roko_core::ModelInputBlock::text("before"),
+                    roko_core::ModelInputBlock::image("image/webp", "aGVsbG8="),
+                    roko_core::ModelInputBlock::text("after"),
+                ],
+            ),
+        ];
+        let messages = ToolLoopAgent::new(make_tool_loop(Arc::new(ErrorBackend)))
+            .with_system_prompt("shared guidance")
+            .with_input_messages(input)
+            .with_multimodal_input_format(MultimodalInputFormat::OpenAi)
+            .structured_messages();
+
+        let system: Vec<_> = messages
+            .iter()
+            .filter(|message| message["role"] == "system")
+            .collect();
+        assert_eq!(system.len(), 1, "{messages:?}");
+        assert_eq!(messages[0]["content"], "shared guidance");
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(
+            messages[1]["content"][1]["image_url"]["url"],
+            "data:image/webp;base64,aGVsbG8="
+        );
     }
 
     #[tokio::test]

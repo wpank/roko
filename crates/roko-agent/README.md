@@ -25,14 +25,16 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Ag
   and wraps the agent in the immune boundary.
 - The adapters come in two families:
   - **Opaque harnesses** run their own tool loop, and roko reads their event stream: `ClaudeCliAgent`
-    (`src/claude_cli_agent.rs`), `CodexAgent` (`src/codex_agent.rs`, `src/provider/codex_cli/`), `CursorCliAgent`
-    and `CursorAgent` (`src/cursor_cli_agent.rs`, `src/cursor_agent.rs`), the Gemini CLI
+    (`src/claude_cli_agent.rs`), the Codex CLI (`ExecAgent` with `src/provider/codex_cli/`), `CursorCliAgent` and
+    `CursorAgent` (`src/cursor_cli_agent.rs`, `src/cursor_agent.rs`), the Gemini CLI
     (`src/provider/gemini_cli.rs`), Hermes (`src/hermes/`) and OpenClaw (`src/openclaw/`). Shared harness pieces
     (ACP client, child-process runner, capability probes) are in `src/harness/`.
   - **HTTP model APIs** that roko drives with its own tool loop: Anthropic (`src/provider/anthropic_api.rs`),
     OpenAI-compatible (`OpenAiCompatLlmBackend` in `src/openai_compat_backend.rs`; OpenAI's reasoning models use the
     Responses API, `src/openai_responses.rs`), Cerebras (`src/provider/cerebras.rs`), Gemini (`src/gemini/`) and
-    Perplexity (`src/perplexity/`).
+    Perplexity (`src/perplexity/`). `OpenAiCompatLlmBackend` is the one OpenAI-compatible client: it calls
+    `{base_url}/chat/completions`, the base naming the API's version path, and a model without tools runs the same
+    loop with nothing to call.
 - `ExecAgent` (`src/exec.rs`): any CLI that reads a prompt on stdin. `MockAgent` (`src/mock.rs`): scripted replies
   for tests.
 - `ToolLoopAgent` and `ToolLoop` (`src/tool_loop/`): the multi-turn loop of prompt, model, tool calls and results

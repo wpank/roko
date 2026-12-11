@@ -7,7 +7,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
@@ -981,21 +980,15 @@ fn load_dashboard_git_diff(root: &Path) -> (String, bool) {
     (run_dashboard_git_diff(root, false), false)
 }
 
+/// The staged diff, or the worktree's diff against `HEAD`, through the git view's
+/// [`run_git`](super::views::git_view::run_git), which never writes `.git/index`.
 fn run_dashboard_git_diff(root: &Path, staged: bool) -> String {
     let args: &[&str] = if staged {
         &["diff", "--cached"]
     } else {
         &["diff", "HEAD"]
     };
-
-    Command::new("git")
-        .args(args)
-        .current_dir(root)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .unwrap_or_default()
+    super::views::git_view::run_git(root, args).unwrap_or_default()
 }
 
 impl SignalSummary {
@@ -5176,5 +5169,68 @@ tier = "focused"
             .expect("config view page should render");
         assert!(rendered.contains("Config View"));
         assert!(rendered.contains("[agent]"));
+    }
+
+    /// The dashboard only reads the person's checkout (bug-399240's rule, a view never
+    /// writes). The index holds stale stat data for a committed file, which a plain
+    /// `git status` or `git diff` refreshes and writes back to `.git/index` under
+    /// `index.lock`. The dashboard's diff and its git view still show a clean tree, and
+    /// `.git/index` keeps its bytes, its inode and its time.
+    #[cfg(unix)]
+    #[test]
+    fn dashboard_git_reads_write_nothing() {
+        use std::os::unix::fs::MetadataExt;
+
+        let tmpdir = tempdir().expect("tempdir");
+        let repo = tmpdir.path();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .current_dir(repo)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_OPTIONAL_LOCKS")
+                .status()
+                .expect("run git");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        fs::write(repo.join("README.md"), "hello\n").expect("write");
+        git(&["add", "README.md"]);
+        git(&["commit", "-q", "-m", "init"]);
+        // The file's time moves and its bytes stay.
+        fs::File::options()
+            .write(true)
+            .open(repo.join("README.md"))
+            .expect("open README.md")
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+            .expect("set its time");
+        let index = repo.join(".git/index");
+        let index_state = || {
+            let metadata = fs::metadata(&index).expect("index metadata");
+            let modified = metadata.modified().expect("index time");
+            (
+                fs::read(&index).expect("read index"),
+                metadata.ino(),
+                modified,
+            )
+        };
+        let before = index_state();
+
+        assert_eq!(load_dashboard_git_diff(repo), (String::new(), false));
+        let view = crate::tui::views::git_view::collect_git_data(repo);
+        assert!(view.status_lines.is_empty(), "{:?}", view.status_lines);
+        assert!(view.diff_text.is_empty(), "{}", view.diff_text);
+        assert!(view.numstat.is_empty(), "{:?}", view.numstat);
+
+        assert!(before == index_state(), "the dashboard rewrote .git/index");
     }
 }

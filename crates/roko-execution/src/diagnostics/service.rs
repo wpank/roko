@@ -441,6 +441,77 @@ mod tests {
         );
     }
 
+    /// The git check only reads: `roko doctor` and the Graph preflight run it on the person's
+    /// own checkout (bug-399240's rule, a view never writes). The index holds stale stat data
+    /// for a committed file, which a plain `git status` refreshes and writes back to
+    /// `.git/index` under `index.lock`; after the check `.git/index` keeps its bytes, its inode
+    /// and its time.
+    #[cfg(unix)]
+    #[test]
+    fn git_check_writes_nothing() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=doctor",
+                    "-c",
+                    "user.email=doctor@example.invalid",
+                ])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .current_dir(repo)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_OPTIONAL_LOCKS")
+                .status()
+                .expect("run git");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("README.md"), "hello\n").expect("write");
+        git(&["add", "README.md"]);
+        git(&["commit", "-q", "-m", "init"]);
+        // The file's time moves and its bytes stay.
+        std::fs::File::options()
+            .write(true)
+            .open(repo.join("README.md"))
+            .expect("open README.md")
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+            .expect("set its time");
+        let index = repo.join(".git/index");
+        let index_state = || {
+            let metadata = std::fs::metadata(&index).expect("index metadata");
+            let modified = metadata.modified().expect("index time");
+            (
+                std::fs::read(&index).expect("read index"),
+                metadata.ino(),
+                modified,
+            )
+        };
+        let before = index_state();
+
+        let report = DiagnosticService::run(&DiagnosticRequest {
+            workdir: repo.to_path_buf(),
+            selected: BTreeSet::from([DiagnosticCheckId::Git]),
+            profile: None,
+            allow_repairs: false,
+        });
+
+        assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
+        assert_eq!(report.findings[0].code, "git_clean");
+        assert!(before == index_state(), "the git check rewrote .git/index");
+    }
+
     #[test]
     fn findings_are_sorted_by_check_id_code_message() {
         let dir = tempfile::tempdir().expect("tempdir");

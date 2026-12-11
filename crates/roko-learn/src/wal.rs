@@ -47,11 +47,11 @@
 //!
 //! | Variant | What it records |
 //! |---------|----------------|
-//! | `CascadeObservation` | One cascade router LinUCB arm update (model slug, context features, reward) |
-//! | `ModelCallObservation` | The same update, journaled by a model-call surface (see below) |
+//! | `CascadeObservation` | One cascade router LinUCB arm update (model slug, context features, reward); nothing writes it, and an older WAL's entries are replayed |
+//! | `ModelCallObservation` | The same update, journaled by a Graph run or a model-call surface (see below) |
 //! | `ModelCallObservationsFolded` | Ids of model-call observations already in a snapshot |
 //! | `SuccessRetraction` | A routing success that a hindsight relabel retracted (model slug, task category) |
-//! | `ExperimentOutcome` | One A/B prompt experiment trial (variant ID, success flag) |
+//! | `ExperimentOutcome` | One A/B prompt experiment trial (variant ID, success flag); nothing writes it, and an older WAL's entries are replayed |
 //! | `GateThresholdUpdate` | One gate rung EMA update (rung index, passed flag); nothing writes or replays it |
 //!
 //! Each variant carries exactly the fields needed to replay the in-memory update,
@@ -59,9 +59,9 @@
 //!
 //! # Model-call observations
 //!
-//! Model-call surfaces (feedback Path B: chat, direct dispatch, ACP, the
-//! vision loop, serve) journal each observation with an `id` before they
-//! apply it. In the shared `wal.jsonl` they wrote, a
+//! A Graph run's routing sink and the model-call surfaces that observe the
+//! router (feedback Path B: the vision loop, serve) journal each observation
+//! with an `id` before they apply it. In the shared `wal.jsonl` they wrote, a
 //! `ModelCallObservationsFolded` marker names the ids a saved snapshot
 //! contains, and replay skips those. Segments need no markers: a writer
 //! truncates its segment once a saved snapshot holds its entries.

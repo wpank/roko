@@ -1,7 +1,9 @@
-//! Durable record types and event vocabulary for the runtime feedback layer.
+//! Durable record types for the capture path (`super::LearningRuntime`).
 //!
 //! These are the serialized JSONL schemas for efficiency summaries, gate
-//! outcomes, retry outcomes, knowledge seeds, and the runner event envelope.
+//! outcomes, retry outcomes and knowledge seeds, the input and result of
+//! [`super::LearningRuntime::record_completed_run`], and the `.roko/learn`
+//! path layout.
 
 use std::io;
 use std::path::PathBuf;
@@ -13,9 +15,6 @@ use thiserror::Error;
 use crate::efficiency::AgentEfficiencyEvent;
 use crate::episode_logger::{Episode, LoggerError};
 use crate::provider_model_outcome::ProviderModelOutcomeRecord;
-use crate::regression::{RegressionReport, RegressionThresholds};
-use crate::skill_library::SkillLibraryError;
-use roko_core::metric::TaskMetric;
 
 use super::episode_helpers::{
     GateCounts, episode_model, episode_provider, episode_role, episode_run_id, episode_source_id,
@@ -33,7 +32,8 @@ pub const RUNTIME_FEEDBACK_SCHEMA_VERSION: u32 = 1;
 
 use std::path::Path;
 
-/// Well-known paths used by the learning runtime for persistence.
+/// Well-known `.roko/learn` paths: the stores [`super::LearningRuntime`]
+/// appends to, and those the loop census and the WAL replay read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LearningPaths {
     /// Root directory for runtime-managed learning artifacts.
@@ -42,14 +42,8 @@ pub struct LearningPaths {
     pub episodes_jsonl: PathBuf,
     /// Append-only cost log.
     pub costs_jsonl: PathBuf,
-    /// JSON map of extracted skills.
-    pub skills_json: PathBuf,
     /// Playbook JSON directory.
     pub playbooks_dir: PathBuf,
-    /// TOML rules file for playbook rule confidence tracking.
-    pub playbook_rules_toml: PathBuf,
-    /// Append-only `TaskMetric` JSONL file used for regression checks.
-    pub task_metrics_jsonl: PathBuf,
     /// Append-only efficiency events JSONL file.
     pub efficiency_jsonl: PathBuf,
     /// Append-only normalized efficiency summaries JSONL file.
@@ -60,26 +54,17 @@ pub struct LearningPaths {
     pub retry_outcomes_jsonl: PathBuf,
     /// Append-only knowledge seed JSONL file for neuro ingestion.
     pub knowledge_seeds_jsonl: PathBuf,
-    /// Persisted latency registry snapshot.
-    pub latency_stats_json: PathBuf,
     /// Append-only C-Factor history JSONL file.
     pub cfactor_jsonl: PathBuf,
     /// Cascade router persisted observations JSON.
     pub cascade_router_json: PathBuf,
     /// Prompt experiment store JSON.
     pub experiments_json: PathBuf,
-    /// Operator-facing summary of concluded experiment winners.
-    pub experiment_winners_json: PathBuf,
-    /// Per-subsystem local reward functions JSON.
-    pub local_rewards_json: PathBuf,
-    /// Learned prompt section effectiveness snapshot.
-    pub section_effects_json: PathBuf,
-    /// Structured post-gate reflection records and candidates.
-    pub post_gate_reflections_json: PathBuf,
     /// Append-only provider/model outcome telemetry for future bandits.
     pub provider_model_outcomes_jsonl: PathBuf,
     /// Shared Write-Ahead Log that writers used before per-writer segments.
-    /// It is still replayed when a runtime opens.
+    /// It is still replayed when the router is loaded
+    /// (`crate::model_call_feedback::load_recovered_router`).
     pub wal_jsonl: PathBuf,
     /// Write-Ahead Log segments, one per writer (`crate::wal::WalSegment`).
     pub wal_segments_dir: PathBuf,
@@ -93,23 +78,15 @@ impl LearningPaths {
         Self {
             episodes_jsonl: root.join("episodes.jsonl"),
             costs_jsonl: root.join("costs.jsonl"),
-            skills_json: root.join("skills.json"),
             playbooks_dir: root.join("playbooks"),
-            playbook_rules_toml: root.join("playbook-rules.toml"),
-            task_metrics_jsonl: root.join("task-metrics.jsonl"),
             efficiency_jsonl: root.join("efficiency.jsonl"),
             efficiency_summaries_jsonl: root.join("efficiency-summaries.jsonl"),
             gate_outcomes_jsonl: root.join("gate-outcomes.jsonl"),
             retry_outcomes_jsonl: root.join("retry-outcomes.jsonl"),
             knowledge_seeds_jsonl: root.join("knowledge-seeds.jsonl"),
-            latency_stats_json: root.join("latency-stats.json"),
             cfactor_jsonl: root.join("c-factor.jsonl"),
             cascade_router_json: root.join("cascade-router.json"),
             experiments_json: root.join("experiments.json"),
-            experiment_winners_json: root.join("experiment-winners.json"),
-            local_rewards_json: root.join("local-rewards.json"),
-            section_effects_json: root.join("section-effects.json"),
-            post_gate_reflections_json: root.join("post-gate-reflections.json"),
             provider_model_outcomes_jsonl: root.join("provider-model-outcomes.jsonl"),
             wal_jsonl: root.join("wal.jsonl"),
             wal_segments_dir: root.join(crate::wal::SEGMENTS_DIR),
@@ -148,77 +125,9 @@ impl LearningPaths {
     }
 }
 
-// ── Config types ──────────────────────────────────────────────────────
-
-/// Optional knobs for regression detection in [`super::LearningRuntime`].
-#[derive(Debug, Clone)]
-pub struct RegressionConfig {
-    /// Thresholds used by [`crate::regression::detect_regressions`].
-    pub thresholds: RegressionThresholds,
-    /// Number of latest metrics used as the "current" sample.
-    pub current_window: usize,
-}
-
-impl Default for RegressionConfig {
-    fn default() -> Self {
-        Self {
-            thresholds: RegressionThresholds::default(),
-            current_window: 20,
-        }
-    }
-}
-
-/// Cadence controls for learning subsystems that should not all react on the
-/// same episode boundary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UpdateFrequency {
-    /// Cascade router observation cadence.
-    pub router_every_n_episodes: u32,
-    /// Prompt experiment outcome cadence.
-    pub experiments_every_n: u32,
-    /// Skill extraction cadence.
-    pub skill_mining_every_n: u32,
-    /// Cross-episode consolidation cadence.
-    pub distiller_every_n: u32,
-}
-
-impl UpdateFrequency {
-    pub(crate) fn due(episode_count: u64, every_n: u32) -> bool {
-        let cadence = u64::from(every_n.max(1));
-        episode_count.is_multiple_of(cadence)
-    }
-
-    pub(crate) fn router_due(self, episode_count: u64) -> bool {
-        Self::due(episode_count, self.router_every_n_episodes)
-    }
-
-    pub(crate) fn experiments_due(self, episode_count: u64) -> bool {
-        Self::due(episode_count, self.experiments_every_n)
-    }
-
-    pub(crate) fn skill_mining_due(self, episode_count: u64) -> bool {
-        Self::due(episode_count, self.skill_mining_every_n)
-    }
-
-    pub(crate) fn distiller_due(self, episode_count: u64) -> bool {
-        Self::due(episode_count, self.distiller_every_n)
-    }
-}
-
-impl Default for UpdateFrequency {
-    fn default() -> Self {
-        Self {
-            router_every_n_episodes: 1,
-            experiments_every_n: 1,
-            skill_mining_every_n: 10,
-            distiller_every_n: 50,
-        }
-    }
-}
-
 // ── CompletedRunInput ─────────────────────────────────────────────────
 
-/// Input payload for one completed runtime run.
+/// One capture for [`super::LearningRuntime::record_completed_run`].
 #[derive(Debug, Clone)]
 pub struct CompletedRunInput {
     /// Canonical episode for this run.
@@ -227,20 +136,6 @@ pub struct CompletedRunInput {
     pub cost_record: Option<crate::costs_db::CostRecord>,
     /// Optional provider name when no explicit cost record is supplied.
     pub provider: Option<String>,
-    /// Optional playbook id to update outcome counters.
-    pub playbook_id: Option<String>,
-    /// Optional playbook rule id to update confidence.
-    pub playbook_rule_id: Option<String>,
-    /// Optional skill id injected into prompt; updates validation counters.
-    pub matched_skill_id: Option<String>,
-    /// Optional metric for regression history.
-    pub task_metric: Option<TaskMetric>,
-    /// Optional prompt experiment variant id for A/B outcome recording.
-    pub experiment_variant_id: Option<String>,
-    /// Optional prompt experiment id paired with `experiment_variant_id`.
-    /// When present, outcome recording is scoped to this experiment so
-    /// duplicate variant ids in other experiments cannot be updated.
-    pub experiment_id: Option<String>,
 }
 
 impl CompletedRunInput {
@@ -251,12 +146,6 @@ impl CompletedRunInput {
             episode,
             cost_record: None,
             provider: None,
-            playbook_id: None,
-            playbook_rule_id: None,
-            matched_skill_id: None,
-            task_metric: None,
-            experiment_variant_id: None,
-            experiment_id: None,
         }
     }
 
@@ -266,64 +155,27 @@ impl CompletedRunInput {
         self.cost_record = Some(record);
         self
     }
-
-    /// Attach a task metric to update regression history.
-    #[must_use]
-    pub fn with_task_metric(mut self, metric: TaskMetric) -> Self {
-        self.task_metric = Some(metric);
-        self
-    }
-
-    /// Attach an experiment-scoped variant assignment.
-    #[must_use]
-    pub fn with_experiment_assignment(
-        mut self,
-        experiment_id: impl Into<String>,
-        variant_id: impl Into<String>,
-    ) -> Self {
-        self.experiment_id = Some(experiment_id.into());
-        self.experiment_variant_id = Some(variant_id.into());
-        self
-    }
 }
 
 // ── ApplyStatus / LearningUpdate ──────────────────────────────────────
 
-/// Status of a specific learning side effect.
+/// Whether a record was written for a capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ApplyStatus {
-    /// The subsystem was not updated for this run.
+    /// The record was not written for this capture.
     #[default]
     Skipped,
-    /// The subsystem was updated.
+    /// The record was written.
     Applied,
 }
 
-/// Summary of side effects produced by [`super::LearningRuntime::record_completed_run`].
+/// What [`super::LearningRuntime::record_completed_run`] wrote.
 #[derive(Debug, Clone, Default)]
 pub struct LearningUpdate {
     /// Whether the episode was persisted.
     pub episode_logged: ApplyStatus,
     /// Whether a cost record was persisted.
     pub cost_logged: ApplyStatus,
-    /// Whether provider health state was updated.
-    pub provider_updated: ApplyStatus,
-    /// Whether a playbook outcome was updated.
-    pub playbook_updated: ApplyStatus,
-    /// Whether a playbook rule outcome was updated.
-    pub playbook_rule_updated: ApplyStatus,
-    /// Newly extracted skill id, if extraction succeeded.
-    pub extracted_skill_id: Option<String>,
-    /// Whether an existing matched skill outcome was recorded.
-    pub matched_skill_updated: ApplyStatus,
-    /// Regression report when a task metric was provided and sufficient data exists.
-    pub regression_report: Option<RegressionReport>,
-    /// Whether the cascade router was updated with an observation.
-    pub router_updated: bool,
-    /// Whether a post-gate reflection record was persisted.
-    pub reflection_recorded: ApplyStatus,
-    /// Whether a reflection-derived playbook candidate was updated.
-    pub reflection_candidate_updated: ApplyStatus,
     /// Whether a provider/model outcome record was persisted.
     pub provider_model_outcome_recorded: ApplyStatus,
     /// Whether a normalized efficiency summary was persisted.
@@ -568,7 +420,7 @@ impl EfficiencySummaryRecord {
             agent_id: event.agent_id.clone(),
             role: event.role.clone(),
             provider: event.backend.clone(),
-            model: super::routing::latency_model_slug(event).to_string(),
+            model: efficiency_event_model(event).to_string(),
             iteration: event.iteration,
             input_tokens: event.input_tokens,
             output_tokens: event.output_tokens,
@@ -603,6 +455,17 @@ impl EfficiencySummaryRecord {
                 "gate_errors": event.gate_errors.clone(),
             }),
         }
+    }
+}
+
+/// The model an efficiency event ran on: the one the provider reported
+/// serving, else the one it asked for.
+fn efficiency_event_model(event: &AgentEfficiencyEvent) -> &str {
+    let model = event.model_used.trim();
+    if model.is_empty() {
+        event.model.trim()
+    } else {
+        model
     }
 }
 
@@ -1218,9 +1081,6 @@ pub enum LearningRuntimeError {
     /// Episode logger errors.
     #[error("learning runtime episode error: {0}")]
     Episode(#[from] LoggerError),
-    /// Skill library errors.
-    #[error("learning runtime skill error: {0}")]
-    Skill(#[from] SkillLibraryError),
     /// JSON serialization/parsing errors.
     #[error("learning runtime serde error: {0}")]
     Serde(#[from] serde_json::Error),

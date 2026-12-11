@@ -491,8 +491,8 @@ impl CascadeRouter {
 
     /// Set config-sourced tier assignments (mutable version).
     ///
-    /// Use this when the router is already constructed (e.g. after
-    /// `LearningRuntime::open`) and you want to inject config tiers.
+    /// Use this when the router is already constructed (e.g. loaded from
+    /// its snapshot) and you want to inject config tiers.
     pub fn set_model_tiers(&mut self, models: &IndexMap<String, roko_core::config::ModelProfile>) {
         self.tier_map = models
             .values()

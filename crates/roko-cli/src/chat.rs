@@ -229,7 +229,6 @@ pub async fn run_direct_provider_chat(
     config: &roko_core::config::schema::RokoConfig,
     workdir: &Path,
 ) -> Result<()> {
-    use crate::learning_helpers::capture_runtime_model_slugs;
     use roko_agent::provider::{AgentOptions, create_agent_for_model};
     use roko_core::agent::resolve_model;
     use roko_core::{Body, Context, Kind, Signal};
@@ -241,10 +240,13 @@ pub async fn run_direct_provider_chat(
         )
     })?;
     let model_slug = resolve_model(config, &model_key).slug;
-    let cascade_model_slugs = capture_runtime_model_slugs(config, &model_slug);
-    let feedback_recorder = ModelCallFeedbackRecorder::from_workdir(workdir, cascade_model_slugs);
-    // Nothing else costs a direct chat turn's model call (bug-724982).
-    let feedback_recorder = feedback_recorder.with_cost_records();
+    // A chat turn is a capture: its cost, efficiency row and provider health
+    // are recorded, and the cascade router, which learns from settled
+    // verdicts on Graph runs, is left alone (find-e6f156). Nothing else
+    // costs a direct chat turn's model call (bug-724982).
+    let feedback_recorder =
+        ModelCallFeedbackRecorder::without_cascade_router(workdir.join(".roko").join("learn"))
+            .with_cost_records();
 
     let llm_timeout_ms = config.timeouts.llm_call().as_millis() as u64;
     let options = AgentOptions {

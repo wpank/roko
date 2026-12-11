@@ -27,9 +27,9 @@
 //!   [`oracles`], [`tier_limits`], [`task_estimate`].
 //!
 //! Capture episodes (research, plan writing, agent exec, bench): [`runtime_feedback`]'s
-//! `LearningRuntime`, a second pipeline over the same stores (find-e6f156).
+//! `LearningRuntime`, which records a capture and trains nothing.
 //!
-//! Views and roko serve: [`aggregate`], [`anomaly`], [`baseline`], [`regression`],
+//! Views and roko serve: [`aggregate`], [`anomaly`],
 //! [`cfactor`], [`cost_projection`], [`cost_table`], [`events`], [`feedback_service`],
 //! [`gate_gaming`], [`model_experiment`], [`post_gate_reflection`],
 //! [`provider_model_outcome`], [`retrieval_outcome`], [`section_outcome`].
@@ -40,9 +40,32 @@
 //!
 //! Internal helpers: [`bandits`] (the EWC regularizer LinUCB's arms carry),
 //! [`bayesian_confidence`], [`calibration_policy`], [`pareto`], [`verdict_scorer`],
-//! [`prediction`], [`timeout_tracker`], [`local_reward`], [`context_pack_cache`],
-//! [`playbook_rules`], [`error`]; `active_inference` behind the
-//! `active-inference` feature.
+//! [`prediction`], [`timeout_tracker`], [`playbook_rules`], [`error`];
+//! `active_inference` behind the `active-inference` feature.
+//!
+//! # Who writes each store
+//!
+//! Learned state, what a later dispatch reads back to choose, changes only
+//! from a settled verdict on the Graph path. A capture (research, plan
+//! writing, agent exec, bench, chat, an ACP prompt) has no verdict: its
+//! caller sets `success`. It records what it can know (its episode, its
+//! cost, its provider's health) and trains nothing (find-e6f156, decided
+//! 2026-12-11). Paths are under `.roko/learn/` unless they say otherwise.
+//!
+//! | Store | Writer | Rule |
+//! |---|---|---|
+//! | `.roko/episodes.jsonl` | Graph runs (roko-cli `EpisodeSink`); captures ([`runtime_feedback::LearningRuntime`], ACP) | append-only; a learner reads the episode's `learning_label` |
+//! | `costs.jsonl`, `efficiency.jsonl` | every priced model call: Graph runs, captures, chat, distillation | append-only, a row per call |
+//! | `efficiency-summaries.jsonl`, `gate-outcomes.jsonl`, `retry-outcomes.jsonl`, `knowledge-seeds.jsonl`, `provider-model-outcomes.jsonl` | captures ([`runtime_feedback::LearningRuntime`]) | append-only records derived from the capture's episode |
+//! | `provider-health.json` | the provider-call boundary: Graph dispatch, captures, ACP, serve ([`provider_health`]) | locked merge; the newest record per provider wins |
+//! | `cascade-router.json`, `wal/` | Graph runs: the routing sink journals each settled outcome, and the run saves the router at its end ([`model_call_feedback::ModelCallJournal`]); roko serve and the vision loop observe their own calls too (find-c4e0f8) | the router learns from its own picks' learning labels (decision 4111); a locked delta merge |
+//! | `experiments.json` | Graph runs (roko-cli `graph_task_dispatch/prompt_experiment.rs`); roko serve and ACP prompts settle their own trials too (find-c4e0f8) | a locked transaction; a trial settles once |
+//! | `playbooks/` | Graph runs (`VerifiedPlaybookSink`, attempt outcomes, hindsight) | verified passes |
+//! | `section-effects.json` | Graph runs, through [`feedback_service`] | model-call outcomes by prompt section |
+//! | `gate-thresholds.json` | Graph runs (roko-cli `graph_task_dispatch/gate_learning.rs`) | `GateThresholds::update_locked` |
+//! | the controllers' and auditors' stores (homeostasis, self-model, loop audit, run metrics, section bandit, reflexes, error patterns, knowledge feedback) | Graph runs | settled verdicts |
+//! | `c-factor.jsonl` | `roko status`, `roko knowledge`, `roko bench` ([`runtime_feedback::refresh_cfactor_snapshot`]) | a snapshot appended on request |
+//! | `skills.json`, `playbook-rules.toml`, `post-gate-reflections.json`, `latency-stats.json` | none: prompting, `roko learn` and model routing read them | learned state that no Graph-path learner writes |
 
 #![deny(missing_docs)]
 // Learning crate: numerics/telemetry-heavy with many trait impls returning literal &str,
@@ -76,7 +99,6 @@ pub mod active_inference;
 pub mod aggregate;
 pub mod anomaly;
 pub mod bandits;
-pub mod baseline;
 /// Bayesian confidence updating using Beta-Binomial conjugate model (AS-07).
 pub mod bayesian_confidence;
 /// Budget tracking and enforcement guardrails for routing decisions.
@@ -89,7 +111,6 @@ pub mod cascade_router;
 pub mod cfactor;
 /// Learned intervention policy for conductor retries and aborts.
 pub mod conductor;
-pub mod context_pack_cache;
 /// Pre-dispatch cost projection for budget estimation.
 pub mod cost_projection;
 pub mod cost_table;
@@ -125,7 +146,6 @@ pub mod hindsight;
 pub mod homeostasis;
 /// Rolling latency EMAs and percentiles for routing feedback.
 pub mod latency;
-pub mod local_reward;
 pub mod loop_audit;
 /// Durable direct model-call feedback recorder.
 pub mod model_call_feedback;
@@ -148,7 +168,6 @@ pub mod provider_health;
 pub mod provider_model_outcome;
 /// T0 reflex store — condition-action pairs learned from T2 episode promotions.
 pub mod reflex_store;
-pub mod regression;
 /// RAG-10: Retrieval outcome JSONL telemetry with gate-pass correlation.
 pub mod retrieval_outcome;
 /// Guarded commit for the cascade router: held-out and anchor checks before

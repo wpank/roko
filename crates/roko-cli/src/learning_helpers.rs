@@ -43,7 +43,9 @@ pub(crate) fn provider_id_for_model(
         .filter(|provider| !provider.trim().is_empty())
 }
 
-/// Return the stable cascade model universe for a direct one-shot capture.
+/// Return the cascade model universe of a direct model-call surface that
+/// observes the router (the vision loop, serve's bench dispatch): the
+/// configured cascade models and the model it calls.
 pub(crate) fn capture_runtime_model_slugs(config: &RokoConfig, episode_model: &str) -> Vec<String> {
     let mut model_slugs = config.model_slugs_for_cascade();
     if !episode_model.trim().is_empty() && !model_slugs.iter().any(|slug| slug == episode_model) {
@@ -60,9 +62,10 @@ pub(crate) fn capture_runtime_model_slugs(config: &RokoConfig, episode_model: &s
 /// its calls' (bug-9ca6d7). Text the classifier does not know is
 /// [`ErrorClass::Unknown`].
 ///
-/// This writes the serialized registry used by config and TUI surfaces; it is
-/// intentionally separate from the short-lived in-memory `ProviderHealthTracker`
-/// used by `LearningRuntime` during a process.
+/// This writes the serialized registry used by config and TUI surfaces. It
+/// is a capture's one provider-health write: `LearningRuntime` records the
+/// episode and its cost, and leaves provider health to the caller, which has
+/// the failure's text.
 pub(crate) fn record_persisted_provider_outcome(
     workdir: &Path,
     provider: &str,

@@ -12,10 +12,8 @@ use roko_agent::Usage as AgentUsage;
 use roko_core::config::schema::{ModelProfile, ProviderConfig, RokoConfig};
 use roko_core::{ContentHash, ProviderKind};
 use roko_learn::{
-    cascade_router::CascadeRouter,
     cost_table::CostTable,
     episode_logger::{Episode, EpisodeLogger, Usage as EpisodeUsage},
-    model_router::{RoutingContext, compute_routing_reward_v2, normalized_cost},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -154,18 +152,10 @@ impl TestSession {
             bail!("pipeline dispatch needs at least one phase response");
         }
 
+        // A pipeline prompt is a capture, so the mock trains no cascade router
+        // (find-e6f156).
         let episodes_path = self.workdir.join(".roko").join("episodes.jsonl");
-        let router_path = self
-            .workdir
-            .join(".roko")
-            .join("learn")
-            .join("cascade-router.json");
         let logger = EpisodeLogger::new(&episodes_path);
-        let router = CascadeRouter::load_or_new(&router_path, vec![self.model.clone()]);
-        let model_idx = router
-            .model_index_for_slug(&self.model)
-            .context("mock pipeline model missing from cascade router")?;
-        let context = RoutingContext::default().to_features();
         let cost_table = CostTable::from_config(&indexmap::IndexMap::new()).with_defaults();
 
         let mut assistant_text = String::new();
@@ -173,7 +163,7 @@ impl TestSession {
         let mut total_output_tokens = 0u64;
         let mut phase_count = 0usize;
 
-        for (idx, phase) in phases.iter().enumerate() {
+        for phase in &phases {
             match phase {
                 MockPhaseResponse::Implement(text, input_tokens, output_tokens)
                 | MockPhaseResponse::ReviewApprove(text, input_tokens, output_tokens) => {
@@ -181,16 +171,6 @@ impl TestSession {
                     assistant_text.push('\n');
                     total_input_tokens += input_tokens;
                     total_output_tokens += output_tokens;
-
-                    let phase_latency_ms = 120 + (idx as u64 * 25);
-                    let normalized = normalized_cost(&self.model, &cost_table);
-                    let reward = compute_routing_reward_v2(
-                        1.0,
-                        normalized,
-                        phase_latency_ms as f64,
-                        1_000.0,
-                    );
-                    router.observe(context.clone(), model_idx, reward);
                     phase_count += 1;
                 }
                 MockPhaseResponse::GatePass => {
@@ -207,9 +187,6 @@ impl TestSession {
             ..AgentUsage::default()
         };
         let total_cost_usd = cost_table.calculate(&self.model, &agent_usage);
-        router
-            .save(&router_path)
-            .context("save mock cascade router")?;
 
         let mut episode = Episode::new(self.mode.clone(), format!("pipeline-{}", self.workflow));
         episode.kind = format!("acp-pipeline-{}", self.workflow);

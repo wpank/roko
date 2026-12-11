@@ -3,8 +3,15 @@
 //! This module centralizes the common persistence sequence used by direct
 //! model-call surfaces: write efficiency feedback, update provider health, and
 //! save cascade-router observations under `.roko/learn`. [`ModelCallJournal`]
-//! journals those observations in the learning WAL before they are applied.
+//! journals those observations in the learning WAL before they are applied,
+//! and [`load_recovered_router`] replays what a writer that is gone journaled
+//! but never saved.
+//!
+//! A capture (chat, an ACP prompt, `roko research`, plan writing) records its
+//! call without the router: [`ModelCallFeedbackRecorder::without_cascade_router`].
+//! The router is learned state, and the Graph path owns it (find-e6f156).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,6 +29,7 @@ use crate::guarded_commit::CommitDecision;
 use crate::model_router::{
     CONTEXT_DIM, RewardWeights, RoutingContext, compute_routing_reward_with_weights,
 };
+use crate::prompt_experiment::ExperimentStore;
 use crate::provider_health::{ErrorClass, ProviderHealthRegistry};
 use crate::router_commit::RouterGuard;
 use crate::runtime_feedback::LearningPaths;
@@ -342,9 +350,9 @@ struct JournaledOutcome {
     category: Option<TaskCategory>,
 }
 
-/// Write-ahead journal for the cascade observations of model-call surfaces
-/// (feedback Path B: chat, direct dispatch, ACP, the vision loop, serve), and
-/// of a Graph run's routing outcomes (bug-dfb28f).
+/// Write-ahead journal for the cascade observations of a Graph run's routing
+/// outcomes (bug-dfb28f) and of the model-call surfaces that observe the
+/// router (feedback Path B: the vision loop, serve).
 ///
 /// Those surfaces load `cascade-router.json`, observe calls and save the
 /// snapshot again. An observation applied but not yet saved used to be lost
@@ -352,9 +360,9 @@ struct JournaledOutcome {
 /// observation to its own WAL segment beside the snapshot before applying
 /// it, and truncates the segment once a saved snapshot holds its
 /// observations. The segment stays locked while the journal lives, so
-/// `LearningRuntime` and [`load_recovered_router`] replay it only once its
-/// writer is gone: each observation is saved by its writer or replayed after
-/// a crash, never both (bug-84de98).
+/// [`load_recovered_router`] replays it only once its writer is gone: each
+/// observation is saved by its writer or replayed after a crash, never both
+/// (bug-84de98).
 #[derive(Debug)]
 pub struct ModelCallJournal {
     snapshot_path: PathBuf,
@@ -633,9 +641,8 @@ impl ModelCallJournal {
     /// # Errors
     ///
     /// Returns an error when the snapshot cannot be written. The segment then
-    /// keeps the observations, and `LearningRuntime` or
-    /// [`load_recovered_router`] replays them if this writer is gone before a
-    /// later save holds them.
+    /// keeps the observations, and [`load_recovered_router`] replays them if
+    /// this writer is gone before a later save holds them.
     pub fn save(&self, router: &CascadeRouter) -> std::result::Result<(), LearnError> {
         let mut segment = self.segment.lock();
         router.save(&self.snapshot_path)?;
@@ -682,15 +689,13 @@ fn truncate_segment(segment: &mut Option<WalSegment>) {
 /// snapshot holds what the learning WAL beside it journaled but no snapshot
 /// saved: the observations of writers that are gone, such as a Graph run
 /// that crashed before it saved its router (bug-dfb28f). A live writer's
-/// segment is left to that writer, as [`LearningRuntime`] leaves it.
-///
-/// [`LearningRuntime`]: crate::runtime_feedback::LearningRuntime
+/// segment is left to that writer.
 #[must_use]
 pub fn load_recovered_router(snapshot_path: &Path, model_slugs: Vec<String>) -> CascadeRouter {
     if let Some(learn_dir) = snapshot_path.parent() {
         let mut paths = LearningPaths::under(learn_dir);
         paths.cascade_router_json = snapshot_path.to_path_buf();
-        crate::runtime_feedback::recover_wal(&paths);
+        recover_wal(&paths);
     }
     CascadeRouter::load_or_new(snapshot_path, model_slugs)
 }
@@ -706,7 +711,278 @@ pub fn discard_unsaved_router_observations(snapshot_path: &Path) {
     if let Some(learn_dir) = snapshot_path.parent() {
         let mut paths = LearningPaths::under(learn_dir);
         paths.cascade_router_json = snapshot_path.to_path_buf();
-        crate::runtime_feedback::discard_router_wal(&paths);
+        discard_router_wal(&paths);
+    }
+}
+
+/// Save what the learning WAL beside `paths.cascade_router_json` holds but
+/// no snapshot does yet. [`load_recovered_router`] calls it before it loads
+/// the router.
+///
+/// The WAL is the shared `wal.jsonl` and the segments whose writers are gone.
+/// A live writer's segment is left to that writer, which saves its entries
+/// itself; replaying them as well would count them twice (bug-84de98).
+/// Cascade observations are replayed by a router that tracks every model the
+/// entries name, not the models the loader routes between, so a loader with
+/// a narrower model list keeps the other models' entries (bug-7a2630); the
+/// snapshot merge leaves the models it does not track alone. The WAL is
+/// emptied only once the snapshots that hold its entries are saved.
+///
+/// No writer produces `CascadeObservation` or `ExperimentOutcome` entries; an
+/// older WAL can hold them, and they are replayed with the rest.
+fn recover_wal(paths: &LearningPaths) {
+    replay_learning_wal(paths, true);
+}
+
+/// Empty the learning WAL of the router's observations without replaying
+/// them, once a person has rolled the router back to a kept version
+/// (gap-775aa6): replayed over the restored snapshot, a gone writer's
+/// observations would undo the rollback. The WAL's other entries are
+/// replayed as [`recover_wal`] replays them, and a live writer's segment is
+/// left to that writer, whose next save merges only what it learns after.
+fn discard_router_wal(paths: &LearningPaths) {
+    replay_learning_wal(paths, false);
+}
+
+/// [`recover_wal`], replaying the router's observations or, without
+/// `replay_router`, dropping them.
+fn replay_learning_wal(paths: &LearningPaths, replay_router: bool) {
+    let mut entries = wal::replay_wal(&paths.wal_jsonl).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "[wal] shared WAL unreadable -- leaving it");
+        Vec::new()
+    });
+    let shared_entries = entries.len();
+    let orphans = wal::orphaned_segments(&paths.wal_segments_dir).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "[wal] segment scan failed -- replaying the shared WAL only");
+        Vec::new()
+    });
+    for orphan in &orphans {
+        entries.extend(orphan.entries().iter().cloned());
+    }
+
+    if !entries.is_empty() {
+        tracing::info!(entries = entries.len(), "[wal] replaying learning WAL");
+        let cascade_saved =
+            !replay_router || save_recovered_observations(&paths.cascade_router_json, &entries);
+        let experiments_saved =
+            save_recovered_experiment_outcomes(&paths.experiments_json, &entries);
+        if !(cascade_saved && experiments_saved) {
+            tracing::warn!(
+                "[wal] retaining entries because one or more replay snapshots did not commit"
+            );
+            return;
+        }
+    }
+    if shared_entries > 0
+        && let Err(e) = wal::truncate_wal(&paths.wal_jsonl)
+    {
+        tracing::warn!(error = %e, "[wal] truncate after replay failed");
+    }
+    for orphan in orphans {
+        if let Err(e) = orphan.remove() {
+            tracing::warn!(error = %e, "[wal] replayed segment not removed");
+        }
+    }
+}
+
+/// A cascade router update journaled in the WAL.
+enum RecoveredUpdate<'a> {
+    /// An observation.
+    Observation(RecoveredObservation<'a>),
+    /// A success that a hindsight relabel retracted from the model's
+    /// confidence stats (bug-583e50), and from `category`'s counts when the
+    /// entry names one (bug-a6a3cd).
+    Retraction {
+        model_slug: &'a str,
+        category: Option<TaskCategory>,
+    },
+}
+
+impl<'a> RecoveredUpdate<'a> {
+    /// The model the update is for.
+    fn model_slug(&self) -> &'a str {
+        match self {
+            Self::Observation(observation) => observation.model_slug,
+            Self::Retraction { model_slug, .. } => model_slug,
+        }
+    }
+}
+
+/// A cascade observation journaled in the WAL.
+struct RecoveredObservation<'a> {
+    model_slug: &'a str,
+    context_features: &'a [f64],
+    reward: f64,
+    success: bool,
+    /// Share of a full observation its `LinUCB` update carried.
+    weight: f64,
+    /// Task category whose per-category counts it moved too (bug-a6a3cd).
+    category: Option<TaskCategory>,
+}
+
+/// The cascade router update `entry` journals, unless a saved snapshot
+/// already holds it.
+fn recovered_update<'a>(
+    entry: &'a WalEntry,
+    folded: &HashSet<&str>,
+) -> Option<RecoveredUpdate<'a>> {
+    // A retraction undoes a success replayed before it, or one that the
+    // snapshot holds already.
+    if let WalEntry::SuccessRetraction {
+        model_slug,
+        category,
+        ..
+    } = entry
+    {
+        return Some(RecoveredUpdate::Retraction {
+            model_slug,
+            category: *category,
+        });
+    }
+    recovered_observation(entry, folded).map(RecoveredUpdate::Observation)
+}
+
+/// The cascade observation `entry` journals, unless a saved snapshot already
+/// holds it.
+fn recovered_observation<'a>(
+    entry: &'a WalEntry,
+    folded: &HashSet<&str>,
+) -> Option<RecoveredObservation<'a>> {
+    match entry {
+        WalEntry::CascadeObservation {
+            model_slug,
+            context_features,
+            reward,
+            success,
+            category,
+            ..
+        } => Some(RecoveredObservation {
+            model_slug,
+            context_features,
+            reward: *reward,
+            success: *success,
+            weight: 1.0,
+            category: *category,
+        }),
+        // A model-call surface or a Graph run journaled this observation,
+        // but no saved snapshot contains it (find-0dc1d5, bug-dfb28f).
+        WalEntry::ModelCallObservation {
+            id,
+            model_slug,
+            context_features,
+            reward,
+            success,
+            weight,
+            category,
+            ..
+        } if !folded.contains(id.as_str()) => Some(RecoveredObservation {
+            model_slug,
+            context_features,
+            reward: *reward,
+            success: *success,
+            weight: *weight,
+            category: *category,
+        }),
+        _ => None,
+    }
+}
+
+/// Replay the cascade router updates in `entries`, in order, into the
+/// snapshot at `snapshot_path`, and report whether the snapshot now holds
+/// them.
+///
+/// The replaying router tracks exactly the models the entries name, so no
+/// entry is skipped as an unknown model (bug-7a2630).
+fn save_recovered_observations(snapshot_path: &Path, entries: &[WalEntry]) -> bool {
+    let folded = wal::folded_model_call_ids(entries);
+    let updates = entries
+        .iter()
+        .filter_map(|entry| recovered_update(entry, &folded))
+        .collect::<Vec<_>>();
+    let mut models: Vec<String> = Vec::new();
+    for update in &updates {
+        if !models.iter().any(|model| model == update.model_slug()) {
+            models.push(update.model_slug().to_string());
+        }
+    }
+    if models.is_empty() {
+        return true;
+    }
+
+    let router = CascadeRouter::load_or_new(snapshot_path, models);
+    for update in &updates {
+        let observation = match update {
+            RecoveredUpdate::Observation(observation) => observation,
+            RecoveredUpdate::Retraction {
+                model_slug,
+                category: Some(category),
+            } => {
+                router.retract_success(model_slug, *category);
+                continue;
+            }
+            RecoveredUpdate::Retraction {
+                model_slug,
+                category: None,
+            } => {
+                router.replay_retraction(model_slug);
+                continue;
+            }
+        };
+        let Some(model_idx) = router.model_index_for_slug(observation.model_slug) else {
+            continue;
+        };
+        router.replay_weighted_observation(
+            observation.model_slug,
+            observation.context_features,
+            model_idx,
+            observation.reward,
+            observation.success,
+            observation.weight,
+        );
+        if let Some(category) = observation.category {
+            router.record_category_outcome(observation.model_slug, category, observation.success);
+        }
+    }
+    match router.save(snapshot_path) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(error = %e, "[wal] cascade-router snapshot after replay failed");
+            false
+        }
+    }
+}
+
+/// Replay the prompt experiment outcomes in `entries` into the store at
+/// `experiments_path`, and report whether the store now holds them.
+fn save_recovered_experiment_outcomes(experiments_path: &Path, entries: &[WalEntry]) -> bool {
+    let outcomes = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            WalEntry::ExperimentOutcome {
+                variant_id,
+                success,
+                ..
+            } => Some((variant_id.as_str(), *success)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if outcomes.is_empty() {
+        return true;
+    }
+    match ExperimentStore::transaction(experiments_path, |latest| {
+        // Legacy WAL records predate attempt/experiment scoping. Preserve
+        // their historical global lookup during replay; new assignments
+        // settle through the scoped attempt API.
+        for (variant_id, success) in &outcomes {
+            latest.replay_outcome(variant_id, *success);
+        }
+        Ok(())
+    }) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(error = %e, "[wal] experiment transaction after replay failed");
+            false
+        }
     }
 }
 
@@ -754,7 +1030,6 @@ mod tests {
     use crate::cascade_router::CascadeRouter;
     use crate::feedback_service::FeedbackService;
     use crate::model_router::RoutingContext;
-    use crate::runtime_feedback::LearningRuntime;
     use crate::wal::replay_wal;
 
     fn model_call(model: &str, success: bool) -> FeedbackEvent {
@@ -780,10 +1055,11 @@ mod tests {
         }
     }
 
-    async fn reopen(learn_dir: &Path, models: Vec<String>) -> LearningRuntime {
-        LearningRuntime::open_under_with_models(learn_dir, models)
-            .await
-            .expect("open learning runtime")
+    /// The router a process that starts after the writers above loads: the
+    /// snapshot under `learn_dir`, once it holds what a writer that is gone
+    /// journaled ([`super::load_recovered_router`]).
+    fn reopen(learn_dir: &Path, models: Vec<String>) -> CascadeRouter {
+        super::load_recovered_router(&learn_dir.join("cascade-router.json"), models)
     }
 
     /// Entries journaled in the WAL segments under `learn_dir`, whether their
@@ -825,8 +1101,7 @@ mod tests {
             assert_eq!(router.total_observations(), 2, "applied in memory");
         }
 
-        let runtime = reopen(&learn_dir, models).await;
-        let router = runtime.cascade_router();
+        let router = reopen(&learn_dir, models);
         assert_eq!(router.total_observations(), 2);
         let confidence = router.confidence_snapshot();
         assert_eq!(confidence["model-a"], (1, 0));
@@ -854,12 +1129,9 @@ mod tests {
         // The process dies before the failure reaches a snapshot.
         drop(journal);
 
-        let runtime = reopen(&learn_dir, models).await;
-        assert_eq!(runtime.cascade_router().total_observations(), 2);
-        assert_eq!(
-            runtime.cascade_router().confidence_snapshot()["model-a"],
-            (2, 1)
-        );
+        let reloaded = reopen(&learn_dir, models);
+        assert_eq!(reloaded.total_observations(), 2);
+        assert_eq!(reloaded.confidence_snapshot()["model-a"], (2, 1));
     }
 
     #[tokio::test]
@@ -888,11 +1160,8 @@ mod tests {
             // The run dies before it saves its router.
         }
 
-        let runtime = reopen(&learn_dir, models).await;
-        assert_eq!(
-            runtime.cascade_router().confidence_snapshot()["model-a"],
-            (2, 0)
-        );
+        let reloaded = reopen(&learn_dir, models);
+        assert_eq!(reloaded.confidence_snapshot()["model-a"], (2, 0));
         assert_eq!(
             journaled_entries(&learn_dir),
             0,
@@ -926,11 +1195,8 @@ mod tests {
             // The run dies before it saves its router.
         }
 
-        let runtime = reopen(&learn_dir, models).await;
-        assert_eq!(
-            runtime.cascade_router().category_stats_snapshot()[&key],
-            (2, 0)
-        );
+        let reloaded = reopen(&learn_dir, models);
+        assert_eq!(reloaded.category_stats_snapshot()[&key], (2, 0));
     }
 
     #[tokio::test]
@@ -957,15 +1223,9 @@ mod tests {
             // The run dies before it saves again.
         }
 
-        let runtime = reopen(&learn_dir, models).await;
-        assert_eq!(
-            runtime.cascade_router().category_stats_snapshot()[&key],
-            (2, 1)
-        );
-        assert_eq!(
-            runtime.cascade_router().confidence_snapshot()["model-a"],
-            (2, 1)
-        );
+        let reloaded = reopen(&learn_dir, models);
+        assert_eq!(reloaded.category_stats_snapshot()[&key], (2, 1));
+        assert_eq!(reloaded.confidence_snapshot()["model-a"], (2, 1));
     }
 
     #[tokio::test]
@@ -981,9 +1241,9 @@ mod tests {
         journal.observe_model_call(&router, "model-a", "implementer", false, 1_000);
 
         // Another process opens its learning runtime while the writer runs.
-        let opener = reopen(&learn_dir, models.clone()).await;
+        let opener = reopen(&learn_dir, models.clone());
         assert_eq!(
-            opener.cascade_router().total_observations(),
+            opener.total_observations(),
             0,
             "a live writer's entries are its own to save"
         );
@@ -991,9 +1251,9 @@ mod tests {
 
         journal.save(&router).expect("the writer saves");
         drop(journal);
-        let after = reopen(&learn_dir, models).await;
-        assert_eq!(after.cascade_router().total_observations(), 2);
-        let confidence = after.cascade_router().confidence_snapshot();
+        let after = reopen(&learn_dir, models);
+        assert_eq!(after.total_observations(), 2);
+        let confidence = after.confidence_snapshot();
         assert_eq!(confidence["model-a"], (2, 1));
     }
 
@@ -1040,20 +1300,60 @@ mod tests {
             // The writer dies before it saves.
         }
 
-        let narrow = reopen(&learn_dir, vec!["model-a".to_string()]).await;
-        let narrow_confidence = narrow.cascade_router().confidence_snapshot();
+        let narrow = reopen(&learn_dir, vec!["model-a".to_string()]);
+        let narrow_confidence = narrow.confidence_snapshot();
         assert_eq!(narrow_confidence["model-a"], (1, 1));
         drop(narrow);
 
-        let wide = reopen(&learn_dir, models).await;
-        let confidence = wide.cascade_router().confidence_snapshot();
+        let wide = reopen(&learn_dir, models);
+        let confidence = wide.confidence_snapshot();
         assert_eq!(confidence["model-a"], (1, 1));
         assert_eq!(
             confidence["model-b"],
             (1, 0),
             "the narrower opener kept model-b's entry"
         );
-        assert_eq!(wide.cascade_router().total_observations(), 2);
+        assert_eq!(wide.total_observations(), 2);
+    }
+
+    #[test]
+    fn a_shared_wal_of_cascade_observations_is_replayed_once() {
+        // No writer produces `CascadeObservation` entries, but a shared
+        // `wal.jsonl` from before per-writer segments can hold them: the
+        // first load replays them into the snapshot and empties the WAL.
+        use crate::wal::{WalEntry, WalWriter};
+
+        let tmp = tempdir().expect("tempdir");
+        let learn_dir = tmp.path().join("learn");
+        std::fs::create_dir_all(&learn_dir).expect("learn dir");
+        let wal_path = learn_dir.join("wal.jsonl");
+        {
+            let mut writer = WalWriter::open(&wal_path).expect("open the shared WAL");
+            for i in 0..5_i64 {
+                writer
+                    .append(&WalEntry::CascadeObservation {
+                        model_slug: "claude-sonnet-4-5".into(),
+                        context_features: vec![0.0; 18],
+                        model_idx: 0,
+                        reward: 0.8,
+                        success: i % 2 == 0,
+                        category: None,
+                        ts_ms: 1000 + i,
+                    })
+                    .expect("append");
+            }
+        }
+
+        let models = || vec!["claude-sonnet-4-5".to_string()];
+        let router = reopen(&learn_dir, models());
+        assert_eq!(router.total_observations(), 5);
+        assert_eq!(router.confidence_snapshot()["claude-sonnet-4-5"], (5, 3));
+        assert_eq!(
+            WalWriter::open(&wal_path).expect("reopen").entry_count(),
+            0,
+            "the replayed WAL is emptied"
+        );
+        assert_eq!(reopen(&learn_dir, models()).total_observations(), 5);
     }
 
     #[test]

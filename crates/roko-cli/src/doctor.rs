@@ -3709,6 +3709,8 @@ mod tests {
             "{text}"
         );
 
+        // Without serve, nothing holds the lock: the live PID in its file is
+        // stale (bug-ae2a69), and no line says to kill that process.
         let report = run_doctor(&test_options(temp.path()))
             .await
             .expect("a report");
@@ -3718,7 +3720,20 @@ mod tests {
                 .iter()
                 .all(|check| check.id != "workspace_lock")
         );
-        assert!(conflict(&report), "an unknown live holder is a conflict");
+        assert!(
+            !conflict(&report),
+            "a live PID that holds no lock is no conflict"
+        );
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|check| check.id == "shared_lock_stale"),
+            "{:?}",
+            report.checks
+        );
+        let text = report.render_human();
+        assert!(!text.contains(&format!("kill {holder}")), "{text}");
         assert!(
             runner_lock.exists(),
             "a stale lock file is left for the next run to take"

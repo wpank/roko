@@ -2,14 +2,15 @@
 id = "bug-96b6d9"
 kind = "bug"
 title = "roko daemon start reports a refused bind only as a warning in its log, after its loops have started, and exits 0"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli/daemon"]
 created = 2026-10-27
-updated = 2026-10-27
-last_verified = 2026-10-27
+updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "9385a2b63"
 source = "gap-083a14 start-path check (2026-10-27)"
 discovered_from = "gap-083a14"
 anchors = ["crates/roko-cli/src/daemon.rs::daemon_start", "crates/roko-cli/src/daemon.rs::daemon_http_addr", "crates/roko-cli/src/daemon.rs::graceful_shutdown_daemon"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-083a14"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn daemon_start_refuses_unsafe_bind_before_starting' crates/roko-cli/src && cargo test -p roko-cli --lib daemon_start_refuses_unsafe_bind_before_starting"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T02:07:18Z"
+commit = "9385a2b63"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "9385a2b63: daemon_start checks the bind (daemon_http_addr) right after loading the config, before daemon.json or any loop starts, and the detached path checks it before spawning the child; graceful_shutdown_daemon returns the HTTP server error after a clean shutdown, so a later bind failure exits non-zero. Red first: daemon_start_refuses_unsafe_bind_before_starting failed (daemon_start returned Ok for a 0.0.0.0 bind with auth off) and passes now for the foreground and detached forms: the refusal text, no daemon.json, the workspace lock free again, no child spawned. rcargo test -p roko-cli --lib -- daemon:: chat_inline::dispatch chat::tests serve_client:: doctor::tests: 127 passed; clippy -D warnings clean on roko-cli and roko-execution."
 +++
 
 ## Problem

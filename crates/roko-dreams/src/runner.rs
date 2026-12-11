@@ -2190,9 +2190,11 @@ mod tests {
         let temp = TempDir::new().expect("tempdir");
         let store = KnowledgeStore::new(temp.path().join("knowledge.jsonl"));
         for (id, unique) in [("one", "alpha"), ("two", "beta"), ("three", "gamma")] {
-            store
-                .add_consolidated(consolidation_entry(id, KnowledgeKind::Insight, unique))
-                .expect("seed");
+            // Working members: the store keeps the tier an entry arrives
+            // with (find-d03fcd), and the merge steps one tier above them.
+            let mut member = consolidation_entry(id, KnowledgeKind::Insight, unique);
+            member.tier = KnowledgeTier::Working;
+            store.add_consolidated(member).expect("seed");
         }
         let runner = DreamRunner::new(temp.path(), test_loop_config());
 

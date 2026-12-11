@@ -426,6 +426,8 @@ mod tests {
     async fn verified_attempt_becomes_durable_knowledge_and_promotes_context() {
         let dir = tempdir().unwrap();
         let store = KnowledgeStore::for_workdir(dir.path());
+        // A Transient hint an earlier run confirmed once: the surfacing pass
+        // is its second confirmation (find-d03fcd: ingest keeps its tier).
         store
             .add(KnowledgeEntry {
                 id: "prior-hint".into(),
@@ -434,6 +436,7 @@ mod tests {
                 confidence: 0.8,
                 confidence_weight: 0.8,
                 tags: vec!["rust".into()],
+                confirmation_count: 1,
                 ..KnowledgeEntry::default()
             })
             .unwrap();
@@ -460,7 +463,7 @@ mod tests {
             .find(|entry| entry.id == "prior-hint")
             .unwrap();
         assert!(
-            hint.confirmation_count >= 1,
+            hint.confirmation_count >= 2,
             "the surfaced entry gains the gate confirmation"
         );
         assert!(
@@ -468,7 +471,11 @@ mod tests {
                 .iter()
                 .any(|context| context.contains("run-1:hello-plan/T01/a0"))
         );
-        assert_ne!(hint.tier, KnowledgeTier::Transient);
+        assert_eq!(
+            hint.tier,
+            KnowledgeTier::Working,
+            "its second confirmation promotes it (PromotionRule)"
+        );
 
         let receipts = sink.lifecycle.read_records().unwrap();
         assert_eq!(receipts.len(), 1);

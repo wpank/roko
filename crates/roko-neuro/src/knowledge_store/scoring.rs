@@ -445,8 +445,16 @@ fn ensure_hdc_vector(mut entry: KnowledgeEntry) -> KnowledgeEntry {
     entry
 }
 
+/// Prepare an entry for the store: its source's security labels and, with
+/// the `hdc` feature, its fingerprint.
+///
+/// The entry keeps the tier it arrives with, whatever its kind and source: a
+/// run-time lesson enters Transient, and only [`crate::PromotionRule`] moves
+/// an entry up, on its confirmations and contexts (find-d03fcd, Will's
+/// decision of 2026-12-11, "spec everywhere"). The entry's kind sets its
+/// half-life (`KnowledgeKind::default_half_life_days`), not its tier.
 pub(crate) fn normalize_entry_for_ingest(entry: KnowledgeEntry) -> KnowledgeEntry {
-    let entry = normalize_entry_tier(normalize_entry_security(entry));
+    let entry = normalize_entry_security(entry);
     #[cfg(feature = "hdc")]
     {
         ensure_hdc_vector(entry)
@@ -505,44 +513,6 @@ pub(crate) fn join_replayed_security_labels(
         }
     }
     changed
-}
-
-fn normalize_entry_tier(mut entry: KnowledgeEntry) -> KnowledgeEntry {
-    // Mesh-sourced entries have an explicit tier set by the sync protocol's
-    // receive policy.  Do not auto-promote them -- the peer-assigned tier
-    // must be earned through local confirmation/progression instead.
-    let is_mesh = entry
-        .source
-        .as_deref()
-        .is_some_and(|s| s.starts_with("mesh:"));
-    if is_mesh {
-        return entry;
-    }
-
-    let inferred = inferred_retention_tier(&entry);
-    if inferred.multiplier() > entry.tier.multiplier() {
-        entry.tier = inferred;
-    }
-    entry
-}
-
-fn inferred_retention_tier(entry: &KnowledgeEntry) -> crate::KnowledgeTier {
-    use crate::KnowledgeTier;
-    let source_count = entry.source_episodes.len();
-    let confidence = entry.confidence.clamp(0.0, 1.0);
-
-    match entry.kind {
-        KnowledgeKind::StrategyFragment if source_count >= 3 => KnowledgeTier::Persistent,
-        KnowledgeKind::StrategyFragment => KnowledgeTier::Working,
-        KnowledgeKind::Warning if source_count >= 2 || confidence >= 0.85 => {
-            KnowledgeTier::Consolidated
-        }
-        KnowledgeKind::Warning => KnowledgeTier::Working,
-        KnowledgeKind::AntiKnowledge => KnowledgeTier::Working,
-        _ if source_count >= 4 || confidence >= 0.9 => KnowledgeTier::Consolidated,
-        _ if source_count >= 2 || confidence >= 0.7 => KnowledgeTier::Working,
-        _ => KnowledgeTier::Transient,
-    }
 }
 
 // ── Deduplication and confirmation detection ─────────────────────────

@@ -2,14 +2,16 @@
 id = "bug-dde014"
 kind = "bug"
 title = "Hermes one-shot passed the whole prompt on argv, and run_one_shot wrote stdin outside its timeout and swallowed every write error"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
 subsystem = ["roko-agent/harness"]
 created = 2026-12-11
 updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "a5b26aec2"
 source = "audit agent-providers PROV-10 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RG1 (providers2)"
 anchors = ["crates/roko-agent/src/harness/child_process_runner.rs::ChildProcessRunner", "crates/roko-agent/src/hermes/oneshot_agent.rs::HermesOneShotAgent"]
@@ -17,7 +19,17 @@ lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["find-9e9448"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! grep -rn 'let _ = stdin' crates/roko-agent/src && grep -rqw 'fn the_timeout_covers_writing_the_input' crates/roko-agent/src && cargo test -p roko-agent --lib -- the_timeout_covers_writing_the_input a_child_that_exits_without_reading_its_input_ends_the_run_with_its_exit the_chat_prompt_goes_on_stdin_and_never_on_the_command_line"
+command = "! grep -n 'let _ = stdin' crates/roko-agent/src/harness/child_process_runner.rs && grep -rqw 'fn the_timeout_covers_writing_the_input' crates/roko-agent/src && cargo test -p roko-agent --lib -- the_timeout_covers_writing_the_input a_child_that_exits_without_reading_its_input_ends_the_run_with_its_exit the_chat_prompt_goes_on_stdin_and_never_on_the_command_line"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T01:52:24Z"
+commit = "a5b26aec2"
+by = "RG1 providers2"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "run_one_shot writes stdin with process::write_prompt beside the output pumps inside the timeout, forgiving only a broken pipe; its unread cancel parameter, spawn_persistent and SpawnedChild are deleted. Hermes chat runs hermes chat --query-file - with the prompt on stdin (Hermes source in tmp/nous-research/cloned-repos/hermes-agent: hermes_cli/main.py _read_query_file reads stdin for -). hermes -z and openclaw infer stay on argv, documented: nothing in the repo shows them reading stdin. Tests: the_timeout_covers_writing_the_input, a_child_that_exits_without_reading_its_input_ends_the_run_with_its_exit, a_nonexistent_binary_is_an_io_error, the_chat_prompt_goes_on_stdin_and_never_on_the_command_line, a_chat_run_writes_its_prompt_to_the_clis_stdin; rcargo test -p roko-agent lib passed."
 +++
 
 ## Problem

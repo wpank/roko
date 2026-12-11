@@ -2,14 +2,16 @@
 id = "find-9e9448"
 kind = "finding"
 title = "roko-agent still allows dead_code crate-wide over 33 dead items, and OpenAiAgent, metamorphosis, task_runner and spawn_persistent stay dead because tests or one live helper still hold them"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-agent"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "a5b26aec2"
 source = "agent:refactor-2026-12-09 RB1 (providers), PROV-06 follow-up"
 discovered_from = "audit agent-providers PROV-06 (refactor round 2026-12-09)"
 anchors = ["crates/roko-agent/src/lib.rs", "crates/roko-agent/src/openai_agent.rs::OpenAiAgent", "crates/roko-agent/src/metamorphosis.rs::MorphableAgent", "crates/roko-agent/src/task_runner.rs::TaskRunner", "crates/roko-agent/tests/provider_proof_matrix.rs"]
@@ -18,6 +20,16 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -q '^    dead_code,' crates/roko-agent/src/lib.rs && test ! -e crates/roko-agent/src/openai_agent.rs && ! grep -rqw 'MorphableAgent' crates/roko-agent/src && ! grep -rqw 'TaskRunner' crates/roko-agent/src && cargo clippy -p roko-agent --no-deps -- -D warnings"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T01:52:35Z"
+commit = "a5b26aec2"
+by = "RG1 providers2"
+executor = "claude-agent"
+via = "manual"
+forced = false
+evidence = "roko-agent lib.rs no longer allows dead_code (94d8e26bb). OpenAiAgent deleted; provider_proof_matrix, provider_integration, cerebras_integration and timeout_simulation drive adapter_for_kind(kind).create_agent against scripted servers. metamorphosis.rs keeps role_transition_allowed and its matrix; task_runner.rs deleted with CostTable and ModelPricing moved to cost_table.rs and the checkpoint path to tool_loop::checkpoint; the 33 dead items deleted or cfg(test), NetworkConfinement launchers allow dead code only off their own platform. spawn_persistent, SpawnedChild and run_one_shot cancel parameter deleted in a5b26aec2. rcargo clippy -p roko-agent --no-deps -- -D warnings clean; rcargo test -p roko-agent lib 2067 passed."
 +++
 
 ## Problem

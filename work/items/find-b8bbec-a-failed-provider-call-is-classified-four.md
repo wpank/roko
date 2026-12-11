@@ -3,15 +3,19 @@ id = "find-b8bbec"
 kind = "finding"
 title = "A failed provider call is classified four times by three classifiers, mostly by substring, so its verdict, its next-try note and the ladder can disagree"
 status = "open"
-triage = "unverified"
+triage = "verified"
+last_verified = 2026-12-11
 severity = "p2"
 size = "M"
 subsystem = ["roko-cli/graph_task_dispatch"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-11
 source = "tmp/refactor-2026-12-09/audit/cli-task.md#TASK-09"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/turn_policy.rs::provider_failure_outcome", "crates/roko-cli/src/graph_task_dispatch/ladder.rs::infra_failure_class", "crates/roko-cli/src/graph_task_dispatch.rs::dispatch"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/call_failure.rs::CallFailure", "crates/roko-cli/src/graph_task_dispatch/ladder.rs::infra_failure_class", "crates/roko-cli/src/graph_task_dispatch/try_run.rs::end_unsuccessful_call"]
 links = { depends_on = [], blocks = [], related = ["find-277ced"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn a_call_matching_two_detectors_leaves_its_one_class_s_note' crates/roko-cli/src/graph_task_dispatch && ! grep -q 'classify_provider_error' crates/roko-cli/src/graph_task_dispatch/ladder.rs && cargo test -p roko-cli --lib -- graph_task_dispatch::call_failure graph_task_dispatch::ladder"
 +++
 
 ## Problem
@@ -83,3 +87,7 @@ parse text.
 
 `failure_reason` strings are read by `roko diagnose`, run readers and the self-model: keep the rendered
 `"class: detail"` text byte-identical.
+
+2026-12-11 (RH2): steps 1-3 done, with the lead's design choice that the carry-over follows the one class
+(`graph_task_dispatch/call_failure.rs`). Step 4 (typed harness refusals and the engine's backoff) is gap-4f5adb; that
+harness failures still count toward a rung's infra run is find-b1c7a7.

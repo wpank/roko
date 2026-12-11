@@ -62,6 +62,7 @@ mod best_try;
 mod blocked;
 mod budget;
 mod call_cost;
+mod call_failure;
 mod check_output;
 mod checkout_writes;
 mod decision_log;
@@ -144,9 +145,8 @@ use try_allowance::{TryAllowance, TryBound};
 use try_run::TryEnd;
 use tui_forward::forward_live_event_to_tui;
 use turn_policy::{
-    TurnCapRetry, base_attempt_timeout_ms_with, is_express_task, provider_failure_outcome,
-    provider_failure_reason, raised_attempt_timeout_ms, raised_turn_cap, task_turn_limit_with,
-    verify_failure_reason,
+    TurnCapRetry, base_attempt_timeout_ms_with, is_express_task, raised_attempt_timeout_ms,
+    raised_turn_cap, task_turn_limit_with, verify_failure_reason,
 };
 use watchdog::{AttemptProgress, StallWatch, WatchedAttempt};
 

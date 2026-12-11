@@ -1787,6 +1787,7 @@ mod tests {
             SettledAttempt {
                 verdict: Arc::new(verdict),
                 failure_reason: None,
+                call_failure: None,
                 reflex_rule: None,
                 live_tool_calls: LiveToolCalls::default(),
                 harness: None,
@@ -1931,6 +1932,7 @@ mod tests {
             let settled = SettledAttempt {
                 verdict: Arc::new(verdict),
                 failure_reason: None,
+                call_failure: None,
                 reflex_rule: None,
                 live_tool_calls: LiveToolCalls::default(),
                 harness: None,

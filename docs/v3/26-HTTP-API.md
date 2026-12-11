@@ -194,20 +194,31 @@ injected into request extensions.
 Scope hierarchy: `owner` and `admin` cover every scope, `write` covers every `*:write` scope
 (`agent:write`, `plan:write`, `terminal:write`), and any key may read.
 
-| Route prefix | Required scope |
+What a request needs comes from one table, `ROUTE_GUARDS` in `routes/route_guard.rs`: each row
+names the methods and paths it covers, the scope a key or session must hold and the RBAC
+permission the caller's role must grant (§3.3). Rows match the path the client sent, `/api`
+included, and the first match wins. Both guard layers read the same row, so they cannot disagree
+about a route.
+
+| Route | Required scope |
 |---|---|
 | GET/HEAD/OPTIONS (any) | `read` (always allowed), except `GET /ws/terminal`, which opens a session (`terminal:write`) |
-| POST `/api/runs/{id}/share` | `admin`, although `/api/runs` is `write`: anyone holding a share link can read the run (9328) |
-| `/api/secrets`, `/api/config`, `/api/api-keys` | `admin` |
+| POST `/api/runs/{id}/share` | `admin`: anyone holding a share link can read the run (9328) |
+| `/api/secrets`, `/api/config`, `/api/api-keys`, `/api/safety` | `admin` |
 | `/api/agents/*` | `agent:write` |
 | `/api/plans/*` | `plan:write` |
-| All other POST/PUT/PATCH/DELETE | the scope its prefix has in `ROUTE_SCOPE_MANIFEST` (`routes/middleware.rs`), else `write`: an unlisted route fails closed |
+| All other POST/PUT/PATCH/DELETE | the scope of its row in `ROUTE_GUARDS`; a route with no row needs `write` (`write:unclassified`) and `config:edit`, so it fails closed |
+
+`crates/roko-serve/src/routes/route_guard.snapshot` lists every route of the inventory
+(`tools/http_route_inventory.snapshot.json`) with how it is mounted (guarded, api-key, public)
+and, when guarded, the scope and permission it needs; a test fails when the code and the
+listing differ, and another when an inventoried route has no row.
 
 ### 3.3 RBAC middleware
 
 When auth is enabled, a second middleware layer
-(`rbac_middleware::require_route_permission`) checks per-route permissions
-based on the authenticated identity's role. This is layered on top of scope
+(`rbac_middleware::require_route_permission`) checks the permission of the request's
+`ROUTE_GUARDS` row against the authenticated identity's role. This is layered on top of scope
 enforcement.
 
 ### 3.4 Error responses
@@ -882,7 +893,7 @@ Supervised HTTP JSON connectors.
 | GET | `/api/safety/quarantine` | Tool results the immune boundary withheld, from the workspace vault (plan runs included) plus any older plan-run vault left in a `.roko/worktrees/` checkout. Each entry gives its review `status`, its `full_hash` and its `vault`; each vault gives its `capacity` and whether it is `full` (a full vault cannot index further withheld results) |
 | GET | `/api/safety/incidents` | Links between quarantined results, from the same vaults |
 | GET | `/api/safety/controls` | The agent isolation controls in force, from `.roko/immune/agent-controls.json` (the response's `ledger`): `total`, `controls`, and a `reason` when there are none. Each control gives its `agent_id`, `state` (`isolated`), `reason` (`provider_output_immune_containment` for one the provider immune boundary wrote on containing a provider result), `control_id`, `isolated_at_ms` and `expires_at_ms`. A control denies its agent before every dispatch until it expires, 7 days after it was written, or is released; an older one with `expires_at_ms: null` stays until released. Expired controls are left out; an unreadable ledger answers 500 |
-| POST | `/api/safety/controls/{agent_id}/release` | `{ "reason": "..." }`: release that agent's control as the authenticated principal, or as `local-api` when the credential names no user (the launch token, or a serve without auth). Needs permission `config:edit` (the owner and admin roles; the launch token counts as admin); agent tokens are refused. Percent-encode a `/` in the id (`live-a%2Fcli`). Removes the control and appends an audit line to `.roko/immune/agent-control-releases.jsonl`: `released_at_ms`, `agent_id`, `control_id`, `by`, `reason`, and `via` (`channel` `serve_api`; `by_source` `authenticated_user` or `local_api`). Answers `{ "released": <that line>, "audit": <the file's path> }`; 404 when the agent has no control in force, 400 for a malformed agent id or reason |
+| POST | `/api/safety/controls/{agent_id}/release` | `{ "reason": "..." }`: release that agent's control as the authenticated principal, or as `local-api` when the credential names no user (the launch token, or a serve without auth). Needs scope `admin` and permission `config:edit` (the owner and admin roles; the launch token counts as admin); agent tokens are refused. Percent-encode a `/` in the id (`live-a%2Fcli`). Removes the control and appends an audit line to `.roko/immune/agent-control-releases.jsonl`: `released_at_ms`, `agent_id`, `control_id`, `by`, `reason`, and `via` (`channel` `serve_api`; `by_source` `authenticated_user` or `local_api`). Answers `{ "released": <that line>, "audit": <the file's path> }`; 404 when the agent has no control in force, 400 for a malformed agent id or reason |
 | GET | `/api/effects?run_id=` | Staged outbound effects (9133): the tool calls runs hold for approval under a `stage` outbound policy (9131), without their arguments, and the decisions made on them, newest first |
 | POST | `/api/effects/{id}/decision` | `{ "approve": bool, "note": ... }`: approve an effect, which replays its call once and runs the receipt rungs of its task's pack, or reject it, as the authenticated principal (scope `write`, permission `plan:execute`). Answers the decision's record with the call's result and the receipt verdicts; 409 for a decided effect, 404 for an unknown one |
 

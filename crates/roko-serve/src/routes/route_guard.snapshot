@@ -77,7 +77,7 @@ GET     /api/bench/swe/datasets                                  guarded   read 
 POST    /api/bench/swe/run                                       guarded   write              plan:execute   -
 GET     /api/bench/swe/runs                                      guarded   read               -              -
 GET     /api/bench/swe/runs/{id}                                 guarded   read               -              -
-POST    /api/cache/prune                                         guarded   write:unclassified config:edit    -
+POST    /api/cache/prune                                         guarded   write              config:edit    -
 GET     /api/cache/status                                        guarded   read               -              -
 GET     /api/chain/agents                                        guarded   read               -              -
 GET     /api/chain/blocks                                        guarded   read               -              -
@@ -218,8 +218,8 @@ GET     /api/learn/costs                                         guarded   read 
 GET     /api/learn/efficiency                                    guarded   read               -              -
 GET     /api/learn/experiments                                   guarded   read               -              -
 GET     /api/learn/homeostasis                                   guarded   read               -              -
-POST    /api/learn/homeostasis/ack                               guarded   write:unclassified config:edit    -
-POST    /api/learn/homeostasis/mode                              guarded   write:unclassified config:edit    -
+POST    /api/learn/homeostasis/ack                               guarded   write              config:edit    -
+POST    /api/learn/homeostasis/mode                              guarded   write              config:edit    -
 GET     /api/learn/loops                                         guarded   read               -              -
 GET     /api/learn/loops/{id}                                    guarded   read               -              -
 POST    /api/learn/loops/{id}/canary                             guarded   admin              config:edit    -
@@ -378,7 +378,7 @@ GET     /api/runs/{run_id}/summary                               guarded   read 
 GET     /api/runs/{run_id}/tasks                                 guarded   read               -              -
 GET     /api/runs/{run_id}/tasks/{task_id}/attempts              guarded   read               -              -
 GET     /api/safety/controls                                     guarded   read               -              -
-POST    /api/safety/controls/{agent_id}/release                  guarded   write:unclassified config:edit    -
+POST    /api/safety/controls/{agent_id}/release                  guarded   admin              config:edit    -
 GET     /api/safety/incidents                                    guarded   read               -              -
 GET     /api/safety/quarantine                                   guarded   read               -              -
 GET     /api/secrets                                             guarded   read               secrets:read   -
@@ -417,7 +417,7 @@ DELETE  /api/subscriptions/{id}                                  guarded   write
 PUT     /api/subscriptions/{id}                                  guarded   write              config:edit    -
 POST    /api/subscriptions/{id}/disable                          guarded   write              config:edit    -
 POST    /api/subscriptions/{id}/enable                           guarded   write              config:edit    -
-POST    /api/surface-events                                      guarded   write:unclassified config:edit    -
+POST    /api/surface-events                                      guarded   write              config:edit    -
 GET     /api/tasks                                               guarded   read               -              -
 GET     /api/tasks/stats                                         guarded   read               -              -
 GET     /api/tasks/{id}                                          guarded   read               -              -
@@ -453,10 +453,10 @@ POST    /api/terminal/sessions/{id}/input                        guarded   termi
 POST    /api/terminal/sessions/{id}/input                        public
 PUT     /api/terminal/sessions/{id}/input                        public
 GET     /api/triggers                                            guarded   read               -              -
-POST    /api/triggers                                            guarded   write:unclassified config:edit    -
-DELETE  /api/triggers/{name}                                     guarded   write:unclassified config:edit    -
+POST    /api/triggers                                            guarded   write              config:edit    -
+DELETE  /api/triggers/{name}                                     guarded   write              config:edit    -
 GET     /api/triggers/{name}                                     guarded   read               -              -
-POST    /api/triggers/{name}/fire                                guarded   write:unclassified config:edit    -
+POST    /api/triggers/{name}/fire                                guarded   write              config:edit    -
 GET     /api/triggers/{name}/history                             guarded   read               -              -
 GET     /api/truth_map                                           guarded   read               -              -
 POST    /api/vision-loop                                         guarded   write              plan:execute   -

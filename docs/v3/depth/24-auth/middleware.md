@@ -122,8 +122,10 @@ Agent `alice` cannot publish observations for agent `bob`.
 ## 4. Scope Enforcement
 
 For user-facing credentials (API keys, JWTs), the middleware enforces
-route-level scope requirements via the `ROUTE_SCOPE_MANIFEST`. This is a static
-array of `(prefix, required_scope)` entries checked by `required_scope_for`.
+route-level scope requirements from `ROUTE_GUARDS` (`routes/route_guard.rs`), the
+one table both authorization layers read: each row names the methods and path
+pattern it covers, the scope it needs and its RBAC permission, and
+`route_guard_for` returns the first row that matches the path the client sent.
 
 The `is_scope_sufficient` function implements the scope hierarchy:
 - `"admin"` satisfies any scope.
@@ -132,9 +134,10 @@ The `is_scope_sufficient` function implements the scope hierarchy:
 - Scoped tokens (`"agent:write"`, `"plan:write"`, `"terminal:write"`) satisfy
   their exact scope and `"read"`.
 
-Extension routes registered by plugins at startup are checked before the static
-manifest. Unrecognized scopes map to `SCOPE_WRITE_UNCLASSIFIED`, the fail-closed
-sentinel.
+Scopes plugins declare for their webhook routes are registered at startup and
+read only for a path no row matches; an unrecognised scope maps to
+`SCOPE_WRITE_UNCLASSIFIED`, the fail-closed sentinel, which is also the scope of a
+route with no row.
 
 ### 4.1 Enforcement Modes
 
@@ -176,7 +179,9 @@ the caller.
 ## References
 
 - `crates/roko-serve/src/routes/middleware.rs` -- `require_api_key`,
-  `AuthContext`, `AuthMethod`, `ROUTE_SCOPE_MANIFEST`
+  `AuthContext`, `AuthMethod`, `require_scope`
+- `crates/roko-serve/src/routes/route_guard.rs` -- `ROUTE_GUARDS`,
+  `route_guard_for`
 - `crates/roko-serve/src/routes/auth.rs` -- `AgentCredentialClaims`,
   `AuthRegistry`
 - `crates/roko-serve/src/auth_audit.rs` -- `AuthAuditEvent`, `AuthAuditLog`

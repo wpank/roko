@@ -22,9 +22,11 @@ use sha2::{Digest, Sha256};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::error::ApiError;
-use crate::rbac::{Permission, Role, enforce_permission};
+use crate::rbac::Role;
 use crate::routes::auth::{AgentCapability, AgentCredentialClaims, parse_rfc3339};
-use crate::routes::route_permissions::{opens_interactive_session, path_has_segment_prefix};
+use crate::routes::route_guard::{
+    SCOPE_WRITE_UNCLASSIFIED, is_read, request_path, route_guard_for,
+};
 use crate::state::AppState;
 
 static UNSAFE_PUBLIC_CORS_WARNING: OnceLock<()> = OnceLock::new();
@@ -139,80 +141,6 @@ fn payment_required(challenge: PaymentRequest) -> Response {
         response.headers_mut().insert(X_PAYMENT_REQUEST, value);
     }
     response
-}
-
-// ── Extension route whitelist ─────────────────────────────────────────────────
-//
-// Routes registered by plugins/extensions must declare an explicit scope
-// requirement. At server startup the plugin loader calls
-// [`register_extension_route_scopes`] with the (path-prefix, scope) pairs
-// declared in each plugin manifest's `[[triggers]]` webhook section.
-//
-// [`required_scope_for`] checks these runtime-registered entries *before*
-// falling through to [`SCOPE_WRITE_UNCLASSIFIED`], so an extension route that
-// declares its scope is never misclassified as unclassified.
-
-/// Runtime-registered extension route scopes.
-///
-/// Populated once at startup by [`register_extension_route_scopes`].
-/// Each entry is `(path_prefix, required_scope)`.
-static EXTENSION_ROUTE_SCOPES: OnceLock<Vec<(String, String)>> = OnceLock::new();
-
-/// Register extension (plugin) route scopes at server startup.
-///
-/// Must be called **once** before the first request arrives. Subsequent calls
-/// are no-ops (the `OnceLock` is already set). Each entry is
-/// `(path_prefix, required_scope)`; prefixes are matched via `starts_with` in
-/// the same way as [`ROUTE_SCOPE_MANIFEST`].
-///
-/// ### Scope values
-///
-/// Use the same vocabulary as the static manifest:
-/// `"read"`, `"write"`, `"admin"`, `"agent:write"`, `"plan:write"`,
-/// `"terminal:write"`. Any value not in that set will be treated as an unknown
-/// scope and will fail `is_scope_sufficient` for all callers except `"admin"`.
-///
-/// Callers that cannot call this function at startup (e.g. integration tests)
-/// may skip it; extension paths will then resolve to [`SCOPE_WRITE_UNCLASSIFIED`]
-/// as before.
-pub fn register_extension_route_scopes(entries: impl IntoIterator<Item = (String, String)>) {
-    // OnceLock::set returns Err if already set; silently ignore re-entrant
-    // startup paths (test harnesses, hot-reload stubs) so they don't panic.
-    let _ = EXTENSION_ROUTE_SCOPES.set(entries.into_iter().collect());
-}
-
-/// Look up the required scope for a path in the extension route registry.
-///
-/// Returns `Some(scope_str)` if the path matches a registered extension prefix,
-/// `None` otherwise.
-fn extension_scope_for(path: &str) -> Option<&str> {
-    let entries = EXTENSION_ROUTE_SCOPES.get()?;
-    for (prefix, scope) in entries {
-        if path_has_segment_prefix(path, prefix) {
-            return Some(scope.as_str());
-        }
-    }
-    None
-}
-
-/// Map a runtime scope string to a stable `&'static str` token.
-///
-/// Extension routes store their scope as an owned `String`. This helper maps
-/// recognised scope values to their `&'static str` equivalents so
-/// [`required_scope_for`] can keep its `&'static str` return type.
-/// Unrecognised values fall through to [`SCOPE_WRITE_UNCLASSIFIED`] which is
-/// the fail-closed sentinel, but this should not happen for well-formed plugin
-/// manifests validated by `roko-plugin`.
-fn known_static_scope(scope: &str) -> &'static str {
-    match scope {
-        "read" => "read",
-        "write" => "write",
-        "admin" => "admin",
-        "agent:write" => "agent:write",
-        "plan:write" => "plan:write",
-        "terminal:write" => "terminal:write",
-        _ => SCOPE_WRITE_UNCLASSIFIED,
-    }
 }
 
 /// Extract a bearer token from an `Authorization` header value.
@@ -1270,311 +1198,12 @@ pub async fn require_api_key(
     Ok(response)
 }
 
-/// A single entry in the route-to-scope manifest.
+/// Whether a caller holding `has` may make a request that needs `required` (the scope of the
+/// request's row in `route_guard::ROUTE_GUARDS`).
 ///
-/// The manifest documents which scope every mutating route prefix requires.
-/// Adding a new mutating route to the router without updating
-/// [`ROUTE_SCOPE_MANIFEST`] causes `route_scope_manifest_matches_router` to
-/// fail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RouteScopeEntry {
-    /// Path prefix, matched only at a path-segment boundary: the path equals
-    /// it or continues with `/`, so `/api/run` covers `/api/run/x` but not
-    /// `/api/runs`. Order matters: first match wins.
-    pub prefix: &'static str,
-    /// Required scope for mutating requests (POST/PUT/DELETE/PATCH).
-    pub scope: &'static str,
-}
-
-/// Canonical route-to-scope manifest derived from the classifier below.
-///
-/// **Ordering contract**: more-specific prefixes before less-specific ones.
-/// Every mutating route registered in [`super::build_router`] must be covered
-/// by an entry here. The `route_scope_manifest_matches_router` test verifies
-/// that each entry agrees with [`required_scope_for`].
-pub(crate) const ROUTE_SCOPE_MANIFEST: &[RouteScopeEntry] = &[
-    // --- admin ---------------------------------------------------------------
-    RouteScopeEntry {
-        prefix: "/api/api-keys",
-        scope: "admin",
-    },
-    // The loop audit's canary and fault routes, and the showcase's "break a
-    // loop" (S03 §5; 5133). Their reads stay `read`.
-    RouteScopeEntry {
-        prefix: "/api/learn/loops",
-        scope: "admin",
-    },
-    RouteScopeEntry {
-        prefix: "/api/showcase/m2/loops",
-        scope: "admin",
-    },
-    // The showcase's admin routes (S11): bundle reload, login unlock.
-    RouteScopeEntry {
-        prefix: "/api/showcase/admin",
-        scope: "admin",
-    },
-    RouteScopeEntry {
-        prefix: "/api/agent-tokens",
-        scope: "admin",
-    },
-    // Issuing a relay token needs `token:issue`, which only admins hold.
-    RouteScopeEntry {
-        prefix: "/api/relay-tokens",
-        scope: "admin",
-    },
-    RouteScopeEntry {
-        prefix: "/api/secrets",
-        scope: "admin",
-    },
-    RouteScopeEntry {
-        prefix: "/api/config",
-        scope: "admin",
-    },
-    // --- agent:write ---------------------------------------------------------
-    RouteScopeEntry {
-        prefix: "/api/events/ingest",
-        scope: "agent:write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/agents",
-        scope: "agent:write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/meta",
-        scope: "agent:write",
-    },
-    RouteScopeEntry {
-        prefix: "/relay",
-        scope: "agent:write",
-    },
-    // --- plan:write ----------------------------------------------------------
-    RouteScopeEntry {
-        prefix: "/api/plans",
-        scope: "plan:write",
-    },
-    // --- terminal:write ------------------------------------------------------
-    RouteScopeEntry {
-        prefix: "/api/terminal",
-        scope: "terminal:write",
-    },
-    RouteScopeEntry {
-        prefix: "/ws/terminal",
-        scope: "terminal:write",
-    },
-    // --- write (explicit, not fallback) --------------------------------------
-    RouteScopeEntry {
-        prefix: "/api/workspaces",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/jobs",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/marketplace",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/registries",
-        scope: "admin",
-    },
-    RouteScopeEntry {
-        prefix: "/api/run",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/runs",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/deployments",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/research",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/subscriptions",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/templates",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/heartbeats",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/neuro",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/signals",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/inference",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/gateway",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/bench",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/connectors",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/feeds",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/groups",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/arenas",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/defi",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/invitations",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/recipes",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/rpc",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/vision-loop",
-        scope: "write",
-    },
-    // Authenticated JWT invitees may accept an invitation without already
-    // holding TeamManage. The handler itself rejects non-JWT identities.
-    RouteScopeEntry {
-        prefix: "/api/team/join",
-        scope: "read",
-    },
-    // The MCP endpoint takes every JSON-RPC call by POST; `tools/call`
-    // checks each tool's own scope (9114).
-    RouteScopeEntry {
-        prefix: "/mcp",
-        scope: "read",
-    },
-    RouteScopeEntry {
-        prefix: "/api/team",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/webhooks",
-        scope: "write",
-    },
-    RouteScopeEntry {
-        prefix: "/api/providers",
-        scope: "write",
-    },
-    // Approving or rejecting a staged outbound effect (9133).
-    RouteScopeEntry {
-        prefix: "/api/effects",
-        scope: "write",
-    },
-];
-
-/// Sentinel scope returned by [`required_scope_for`] when a mutating route is
-/// not explicitly classified in [`ROUTE_SCOPE_MANIFEST`]. At runtime this is
-/// treated identically to `"write"` by [`is_scope_sufficient`], but the CI
-/// guard test [`mutating_routes_are_classified`] uses it to detect missing
-/// classifications and fail the build.
-///
-/// When adding a new mutating route, add an entry in
-/// [`ROUTE_SCOPE_MANIFEST`] **and** a representative path in the
-/// `route_scope_manifest_matches_router` test so the guard keeps passing.
-pub(crate) const SCOPE_WRITE_UNCLASSIFIED: &str = "write:unclassified";
-
-/// Determine the required scope for a given HTTP method and path.
-///
-/// Read-only methods (`GET`, `HEAD`, `OPTIONS`) return `"read"`, except on a
-/// route whose GET opens an interactive session (a WebSocket shell, see
-/// `route_permissions::opens_interactive_session`): that GET is classified
-/// like a mutation, so `/ws/terminal` needs `terminal:write`. Mutating
-/// methods are classified in priority order:
-///
-/// 1. [`ROUTE_SCOPE_MANIFEST`] — static first-party route prefixes.
-/// 2. Extension route registry populated by [`register_extension_route_scopes`]
-///    — plugin/extension webhook routes that declared an explicit scope.
-/// 3. [`SCOPE_WRITE_UNCLASSIFIED`] fallback — fail-closed at runtime, caught
-///    at test time by the CI guard.
-///
-/// The static manifest takes precedence over extension routes so that a
-/// misconfigured plugin cannot downgrade scope requirements for core routes.
-pub(crate) fn required_scope_for(method: &Method, path: &str) -> &'static str {
-    // Read-only methods pass, unless the GET opens an interactive session.
-    if is_read_only_method(method) && !opens_interactive_session(path) {
-        return "read";
-    }
-    // 9328: anyone holding a share's link can read it without auth, so minting
-    // one publishes the run; that is an admin act, not a `write` one.
-    if is_share_creation(path) {
-        return "admin";
-    }
-    // Middleware on the nested API router can observe `/registries/...`
-    // rather than the externally visible `/api/registries/...`. Match both
-    // forms so an admin route never falls back to the weaker generic write
-    // scope merely because Axum stripped the nest prefix.
-    let nested_path = (!path.starts_with("/api/")).then(|| format!("/api{path}"));
-    // 1. Static first-party manifest (O(n), n ≤ ~45 entries), matched at
-    //    segment boundaries so `/relay` does not claim `/relay-tokens`.
-    for entry in ROUTE_SCOPE_MANIFEST {
-        if path_has_segment_prefix(path, entry.prefix)
-            || nested_path
-                .as_deref()
-                .is_some_and(|path| path_has_segment_prefix(path, entry.prefix))
-        {
-            return entry.scope;
-        }
-    }
-    // 2. Extension routes registered at startup with an explicit scope.
-    if let Some(ext_scope) =
-        extension_scope_for(path).or_else(|| nested_path.as_deref().and_then(extension_scope_for))
-    {
-        return known_static_scope(ext_scope);
-    }
-    // 3. Fail-closed: any unclassified mutating route gets the sentinel scope
-    //    which behaves as "write" at runtime but is detectable by the CI guard.
-    SCOPE_WRITE_UNCLASSIFIED
-}
-
-/// `GET`, `HEAD` and `OPTIONS`: methods that read rather than change state.
-fn is_read_only_method(method: &Method) -> bool {
-    matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
-}
-
-/// Whether `path` is a run's share route, `/api/runs/{id}/share`, with or without the nest
-/// prefix.
-fn is_share_creation(path: &str) -> bool {
-    let path = path.strip_prefix("/api").unwrap_or(path);
-    let segments: Vec<&str> = path.split('/').collect();
-    matches!(segments.as_slice(), ["", "runs", id, "share"] if !id.is_empty())
-}
-
-/// Check whether the caller's scope is sufficient for the required scope.
-///
-/// `"write:unclassified"` is treated identically to `"write"` so that the
-/// fallback sentinel does not change runtime behaviour — it is only detectable
-/// by the regression test.
+/// `owner` and `admin` may make any request, and anyone a `read` one. `write` covers the
+/// narrower `*:write` scopes. `write:unclassified`, the scope of a route with no row, counts
+/// as `write`, so an unlisted route still refuses a read-only key.
 pub(crate) fn is_scope_sufficient(has: &str, required: &str) -> bool {
     if matches!(has, "owner" | "admin") {
         return true;
@@ -1582,18 +1211,15 @@ pub(crate) fn is_scope_sufficient(has: &str, required: &str) -> bool {
     if required == "read" {
         return true;
     }
-    // The unclassified fallback behaves as "write" at runtime so read-only
-    // keys are still blocked. The sentinel only matters for the CI guard.
-    let normalised = if required == SCOPE_WRITE_UNCLASSIFIED {
+    let required = if required == SCOPE_WRITE_UNCLASSIFIED {
         "write"
     } else {
         required
     };
-    // `write` scope covers sub-scoped write requirements (e.g. terminal:write).
-    if has == "write" && normalised.ends_with(":write") {
+    if has == "write" && required.ends_with(":write") {
         return true;
     }
-    has == normalised
+    has == required
 }
 
 /// Emit an [`AuthAuditEvent`] for a permission decision (best-effort).
@@ -1615,10 +1241,11 @@ fn emit_enforcement_audit(
     append_auth_audit(state, event);
 }
 
-/// Enforce scope requirements on mutating routes.
+/// Enforce the scope the request's row in `route_guard::ROUTE_GUARDS` names.
 ///
 /// Runs after [`require_api_key`] and reads the [`AuthContext`] from
-/// request extensions. GET/HEAD/OPTIONS always pass through.
+/// request extensions. A read whose row needs only `read` passes through;
+/// a terminal socket's GET is guarded like a write.
 ///
 /// Behaviour is controlled by [`EnforcementMode`] from `serve.auth.enforcement_mode`:
 /// - `enforce` (default): blocks insufficient scope with 403 and emits a deny audit event.
@@ -1641,9 +1268,8 @@ pub async fn require_scope(
         return Ok(next.run(req).await);
     }
 
-    // Read-only methods bypass scope checks, except a GET that opens an
-    // interactive session: `required_scope_for` classifies it like a mutation.
-    if is_read_only_method(&method) && !opens_interactive_session(&path) {
+    let required = route_guard_for(&method, request_path(&req)).scope;
+    if is_read(&method) && required == "read" {
         return Ok(next.run(req).await);
     }
 
@@ -1653,7 +1279,6 @@ pub async fn require_scope(
         return Ok(next.run(req).await);
     }
 
-    let required = required_scope_for(&method, &path);
     let (has_scope, actor) = req
         .extensions()
         .get::<AuthContext>()
@@ -1752,73 +1377,6 @@ pub(crate) fn scope_to_role(scope: &str) -> Role {
         "write" | "agent:write" | "plan:write" | "terminal:write" => Role::Member,
         "read" => Role::Viewer,
         _ => Role::Viewer,
-    }
-}
-
-/// Build an axum middleware layer that enforces a specific RBAC [`Permission`].
-///
-/// The returned middleware:
-/// 1. Extracts the caller's [`AuthContext`] from request extensions (injected
-///    by [`require_api_key`]).
-/// 2. Maps the `scope` string to an RBAC [`Role`] via [`scope_to_role`].
-/// 3. Calls [`enforce_permission`] and returns 403 Forbidden on denial.
-///
-/// # Usage
-///
-/// ```ignore
-/// use roko_serve::rbac::Permission;
-/// use roko_serve::routes::middleware::require_permission;
-///
-/// let plans = plans::routes()
-///     .layer(axum::middleware::from_fn(require_permission(Permission::PlanExecute)));
-/// ```
-// Public middleware factory — intended for external callers layering RBAC
-// onto route groups. Not currently called from within roko-serve itself.
-#[allow(dead_code)]
-pub fn require_permission(
-    required: Permission,
-) -> impl Fn(
-    Request<Body>,
-    Next,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Response, ApiError>> + Send>>
-+ Clone
-+ Send
-+ 'static {
-    move |req: Request<Body>, next: Next| {
-        let required = required;
-        Box::pin(async move {
-            // Route groups contain both read and mutation handlers. RBAC
-            // permissions gate mutations; read-only methods remain governed
-            // by the scope middleware's `read` classification.
-            if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
-                return Ok(next.run(req).await);
-            }
-
-            let (role, actor) = match req.extensions().get::<AuthContext>() {
-                Some(ctx) => (
-                    scope_to_role(&ctx.scope),
-                    ctx.user_id.clone().unwrap_or_else(|| "unknown".to_string()),
-                ),
-                None => {
-                    // No AuthContext means auth middleware didn't run or auth
-                    // is disabled. Default to Viewer (least-privileged) which
-                    // will be rejected for any write-level permission.
-                    (Role::Viewer, "unauthenticated".to_string())
-                }
-            };
-
-            if let Err(api_err) = enforce_permission(role, required) {
-                tracing::warn!(
-                    actor = %actor,
-                    role = %role.as_str(),
-                    permission = %required.as_str(),
-                    "rbac: permission denied",
-                );
-                return Err(api_err);
-            }
-
-            Ok(next.run(req).await)
-        })
     }
 }
 
@@ -3337,131 +2895,10 @@ mod tests {
 
     // --- scope helper unit tests ---
 
-    #[test]
-    fn required_scope_for_get_is_read() {
-        assert_eq!(required_scope_for(&Method::GET, "/api/secrets"), "read");
-    }
-
-    /// A table prefix covers its own path and the paths below it, never a
-    /// longer route name that merely starts with the same letters, so
-    /// `POST /api/relay-tokens` no longer gets the `/relay` scope
-    /// (bug-44320f).
-    #[test]
-    fn scope_prefixes_match_whole_path_segments() {
-        for (method, path, expected) in [
-            (Method::POST, "/relay/agents", "agent:write"),
-            (Method::POST, "/api/relay-tokens", "admin"),
-            (Method::POST, "/relay-tokens", "admin"),
-            (Method::DELETE, "/relay-tokens/tok-1", "admin"),
-            (Method::POST, "/api/plans/generate", "plan:write"),
-            (Method::POST, "/plans/generate", "plan:write"),
-            (Method::POST, "/api/run", "write"),
-            (Method::POST, "/runs/abc/share", "admin"),
-            (Method::POST, "/api/runs/abc/share", "admin"),
-            (Method::POST, "/api/runs/abc/shares", "write"),
-            (Method::POST, "/api/secretsx", SCOPE_WRITE_UNCLASSIFIED),
-            (Method::POST, "/api/configure", SCOPE_WRITE_UNCLASSIFIED),
-        ] {
-            assert_eq!(
-                required_scope_for(&method, path),
-                expected,
-                "{method} {path}"
-            );
-        }
-    }
-
-    #[test]
-    fn registry_reads_require_read_and_mutations_require_admin() {
-        assert_eq!(
-            required_scope_for(&Method::GET, "/api/registries/passports"),
-            "read"
-        );
-        for (method, path) in [
-            (Method::POST, "/api/registries/passports"),
-            (Method::POST, "/api/registries/passports/1/transfer"),
-            (Method::PUT, "/api/registries/passports/1/metadata"),
-            (Method::POST, "/api/registries/passports/1/delegations"),
-            (Method::DELETE, "/api/registries/passports/1/delegations/2"),
-            (Method::POST, "/api/registries/knowledge"),
-            (Method::POST, "/api/registries/knowledge/abc/validate"),
-            (Method::POST, "/api/registries/knowledge/abc/challenge"),
-            (
-                Method::POST,
-                "/api/registries/knowledge/challenges/abc/resolve",
-            ),
-            (Method::POST, "/api/registries/indexer/sync"),
-            (Method::POST, "/api/registries/indexer/rebuild"),
-        ] {
-            assert_eq!(
-                required_scope_for(&method, path),
-                "admin",
-                "{method} {path}"
-            );
-            assert_eq!(
-                required_scope_for(&method, path.trim_start_matches("/api")),
-                "admin",
-                "nested {method} {path}"
-            );
-        }
-    }
-
-    #[test]
-    fn required_scope_for_post_secrets_is_admin() {
-        assert_eq!(required_scope_for(&Method::POST, "/api/secrets"), "admin");
-    }
-
-    #[test]
-    fn required_scope_for_post_agents_is_agent_write() {
-        assert_eq!(
-            required_scope_for(&Method::POST, "/api/agents/test"),
-            "agent:write"
-        );
-    }
-
-    #[test]
-    fn required_scope_for_post_plans_is_plan_write() {
-        assert_eq!(
-            required_scope_for(&Method::POST, "/api/plans/run"),
-            "plan:write"
-        );
-    }
-
-    #[test]
-    fn required_scope_for_post_workspaces_is_write() {
-        assert_eq!(
-            required_scope_for(&Method::POST, "/api/workspaces"),
-            "write"
-        );
-    }
-
-    #[test]
-    fn required_scope_for_delete_workspaces_is_write() {
-        assert_eq!(
-            required_scope_for(&Method::DELETE, "/api/workspaces/abc123"),
-            "write"
-        );
-    }
-
-    #[test]
-    fn required_scope_for_classified_mutating_routes_return_write() {
-        // Routes explicitly classified as "write" in ROUTE_SCOPE_MANIFEST.
-        assert_eq!(required_scope_for(&Method::POST, "/api/jobs"), "write");
-        assert_eq!(required_scope_for(&Method::POST, "/api/run"), "write");
-        assert_eq!(
-            required_scope_for(&Method::POST, "/api/research/query"),
-            "write"
-        );
-        // Unclassified routes get the sentinel (not plain "write").
-        assert_eq!(
-            required_scope_for(&Method::DELETE, "/api/deploy/abc"),
-            SCOPE_WRITE_UNCLASSIFIED
-        );
-    }
-
     #[tokio::test]
     async fn read_scope_denied_on_mutation() {
-        // A read-scoped key must get 403 on POST to an unclassified mutating
-        // route (one that hits the "write" fallback in required_scope_for).
+        // A read-scoped key must get 403 on POST to a route that needs
+        // `write`.
         let state = make_test_state(ServeAuthConfig::default());
         let handler = || async { StatusCode::NO_CONTENT };
         let app = Router::new()
@@ -3793,228 +3230,6 @@ mod tests {
         );
     }
 
-    // --- E04-T03 / E04-T19: route-to-scope manifest CI guard -------------------
-
-    /// Representative mutating paths derived from the router assembly in
-    /// `routes/mod.rs`. Each entry is a `(method, path)` tuple.
-    ///
-    /// **When you add a new mutating route**, add a representative path here
-    /// so the guard test below catches it. If this list drifts from the
-    /// router, the test will still catch unclassified routes -- but keeping
-    /// it in sync means the failure message points to the exact route.
-    const EXPECTED_MUTATING_ROUTES: &[(Method, &str)] = &[
-        // --- /api/agents (agent:write) ---
-        (Method::POST, "/api/agents/register"),
-        (Method::POST, "/api/agents/create"),
-        (Method::POST, "/api/agents/123/stop"),
-        (Method::POST, "/api/agents/123/message"),
-        (Method::POST, "/api/agents/123/start"),
-        (Method::POST, "/api/agents/123/restart"),
-        (Method::POST, "/api/agents/123/token"),
-        // --- /api/meta (agent:write) ---
-        (Method::POST, "/api/meta/agents"),
-        (Method::POST, "/api/meta/agents/123/validate"),
-        (Method::POST, "/api/meta/agents/123/morph"),
-        (Method::POST, "/api/meta/agents/123/morph/rollback"),
-        (Method::POST, "/api/meta/agents/123/deactivate"),
-        // --- /api/api-keys (admin) ---
-        (Method::POST, "/api/api-keys"),
-        (Method::DELETE, "/api/api-keys/test-key"),
-        (Method::POST, "/api/api-keys/test-key/rotate"),
-        // --- /api/agent-tokens (admin) ---
-        (Method::POST, "/api/agent-tokens"),
-        (Method::DELETE, "/api/agent-tokens/tok-123"),
-        // --- /api/secrets (admin) ---
-        (Method::POST, "/api/secrets/ns/key"),
-        (Method::DELETE, "/api/secrets/ns/key"),
-        (Method::POST, "/api/secrets/ns/key/test"),
-        // --- /api/config (admin) ---
-        (Method::PUT, "/api/config"),
-        (Method::POST, "/api/config/reload"),
-        // --- /api/events/ingest (agent:write) ---
-        (Method::POST, "/api/events/ingest"),
-        (Method::POST, "/api/events/ingest/batch"),
-        // --- /api/plans (plan:write) ---
-        (Method::POST, "/api/plans"),
-        (Method::POST, "/api/plans/123/execute"),
-        (Method::POST, "/api/plans/123/pause"),
-        (Method::POST, "/api/plans/123/resume"),
-        (Method::POST, "/api/plans/123/tasks/t1/review"),
-        (Method::POST, "/api/plans/123/chat"),
-        (Method::POST, "/api/plans/123/estimate"),
-        (Method::POST, "/api/plans/generate"),
-        // --- /api/workspaces (write) ---
-        (Method::POST, "/api/workspaces"),
-        // --- /api/jobs (write) ---
-        (Method::POST, "/api/jobs"),
-        (Method::POST, "/api/jobs/match"),
-        (Method::POST, "/api/jobs/123/assign"),
-        (Method::POST, "/api/jobs/123/start"),
-        (Method::POST, "/api/jobs/123/submit"),
-        (Method::POST, "/api/jobs/123/evaluate"),
-        (Method::POST, "/api/jobs/123/execute"),
-        (Method::POST, "/api/jobs/123/cancel"),
-        // --- /api/run (write) ---
-        (Method::POST, "/api/run"),
-        // --- /api/runs (write — shares /api/run prefix in manifest) ---
-        (Method::POST, "/api/runs/123/share"),
-        // --- /api/deployments (write) ---
-        (Method::POST, "/api/deployments"),
-        (Method::DELETE, "/api/deployments/123"),
-        (Method::POST, "/api/deployments/123/task"),
-        (Method::POST, "/api/deployments/123/callback"),
-        // --- /api/research (write) ---
-        (Method::POST, "/api/research/topic"),
-        (Method::POST, "/api/research/enhance-plan/my-plan"),
-        (Method::POST, "/api/research/enhance-tasks/my-plan"),
-        (Method::POST, "/api/research/analyze"),
-        // --- /api/subscriptions (write) ---
-        (Method::POST, "/api/subscriptions"),
-        (Method::PUT, "/api/subscriptions/123"),
-        (Method::DELETE, "/api/subscriptions/123"),
-        (Method::POST, "/api/subscriptions/123/enable"),
-        (Method::POST, "/api/subscriptions/123/disable"),
-        // --- /api/templates (write) ---
-        (Method::POST, "/api/templates"),
-        (Method::POST, "/api/templates/my-tmpl/deploy"),
-        // --- /api/heartbeats (write) ---
-        (Method::POST, "/api/heartbeats"),
-        // --- /api/neuro (write) ---
-        (Method::POST, "/api/neuro/query"),
-        // --- /api/inference (write) ---
-        (Method::POST, "/api/inference/complete"),
-        (Method::POST, "/api/inference/batch/submit"),
-        // --- /api/gateway (write) ---
-        (Method::POST, "/api/gateway/inference"),
-        (Method::POST, "/api/gateway/batch/submit"),
-        (Method::POST, "/api/gateway/batch/flush"),
-        // --- /api/bench (write) ---
-        (Method::POST, "/api/bench/run"),
-        (Method::POST, "/api/bench/runs"),
-        (Method::DELETE, "/api/bench/run/123"),
-        (Method::DELETE, "/api/bench/runs/123"),
-        (Method::POST, "/api/bench/runs/123/cancel"),
-        (Method::POST, "/api/bench/suites"),
-        (Method::POST, "/api/bench/swe/run"),
-        // --- /api/connectors (write) ---
-        (Method::POST, "/api/connectors"),
-        (Method::DELETE, "/api/connectors/my-conn"),
-        // --- /api/feeds (write) ---
-        (Method::POST, "/api/feeds"),
-        (Method::DELETE, "/api/feeds/123"),
-        (Method::POST, "/api/feeds/start/file-watch-roko-dir"),
-        (Method::POST, "/api/feeds/stop/file-watch-roko-dir"),
-        // --- /api/recipes (write) ---
-        (Method::POST, "/api/recipes"),
-        (Method::DELETE, "/api/recipes/blend"),
-        (Method::POST, "/api/recipes/blend/evaluate"),
-        // --- /api/groups and invitations (write) ---
-        (Method::POST, "/api/groups"),
-        (Method::PATCH, "/api/groups/grp-123"),
-        (Method::DELETE, "/api/groups/grp-123"),
-        (Method::POST, "/api/groups/grp-123/invite"),
-        (Method::PATCH, "/api/groups/grp-123/members/agent-1"),
-        (Method::DELETE, "/api/groups/grp-123/members/agent-1"),
-        (Method::POST, "/api/groups/grp-123/knowledge"),
-        (Method::POST, "/api/groups/grp-123/pheromones"),
-        (Method::POST, "/api/groups/grp-123/message"),
-        (Method::POST, "/api/invitations/inv-123/accept"),
-        (Method::POST, "/api/invitations/inv-123/reject"),
-        // --- /api/marketplace (write; handlers remain explicit E38 stubs) ---
-        (Method::POST, "/api/marketplace/publish"),
-        (Method::POST, "/api/marketplace/fork"),
-        // --- /api/registries (admin; durable local lifecycle/indexer control) ---
-        (Method::POST, "/api/registries/passports"),
-        (Method::POST, "/api/registries/passports/1/transfer"),
-        (Method::PUT, "/api/registries/passports/1/metadata"),
-        (Method::POST, "/api/registries/passports/1/delegations"),
-        (Method::DELETE, "/api/registries/passports/1/delegations/2"),
-        (Method::POST, "/api/registries/knowledge"),
-        (Method::POST, "/api/registries/knowledge/abc/validate"),
-        (Method::POST, "/api/registries/knowledge/abc/challenge"),
-        (
-            Method::POST,
-            "/api/registries/knowledge/challenges/abc/resolve",
-        ),
-        (Method::POST, "/api/registries/indexer/sync"),
-        (Method::POST, "/api/registries/indexer/rebuild"),
-        // --- /api/arenas (write; durable lifecycle and settlement) ---
-        (Method::POST, "/api/arenas"),
-        (Method::PATCH, "/api/arenas/arena-123"),
-        (Method::POST, "/api/arenas/arena-123/attempts"),
-        (
-            Method::POST,
-            "/api/arenas/arena-123/attempts/attempt-1/submit",
-        ),
-        (
-            Method::POST,
-            "/api/arenas/arena-123/attempts/attempt-1/settle",
-        ),
-        // --- /api/defi (write; handlers remain explicit E41 stubs) ---
-        (Method::POST, "/api/defi/bonds"),
-        (Method::POST, "/api/defi/options/price"),
-        (Method::POST, "/api/defi/insurance"),
-        (Method::POST, "/api/defi/insurance/policy-123/claims"),
-        // --- /api/rpc (write) ---
-        (Method::POST, "/api/rpc"),
-        // --- /api/vision-loop (write) ---
-        (Method::POST, "/api/vision-loop"),
-        (Method::POST, "/api/vision-loop/run123/cancel"),
-        // --- /api/team (write) ---
-        (Method::POST, "/api/team/join"),
-        (Method::POST, "/api/team/invite"),
-        (Method::PUT, "/api/team/members/did:test"),
-        (Method::DELETE, "/api/team/members/did:test"),
-        // --- /api/webhooks (write) ---
-        (Method::POST, "/api/webhooks/generic"),
-        // --- /api/providers (write) ---
-        (Method::POST, "/api/providers/openai/test"),
-        // --- /relay (agent:write) ---
-        (Method::POST, "/relay/agents"),
-        (Method::DELETE, "/relay/agents/123"),
-        // --- /api/relay-tokens (admin) ---
-        (Method::POST, "/api/relay-tokens"),
-        (Method::DELETE, "/api/relay-tokens/tok-1"),
-        // --- /api/effects (write) ---
-        (Method::POST, "/api/effects/effect-1/decision"),
-        // --- /mcp (read; tools/call checks each tool's scope) ---
-        (Method::POST, "/mcp"),
-    ];
-
-    /// CI guard: every mutating route registered in the router must have an
-    /// explicit scope classification in [`ROUTE_SCOPE_MANIFEST`]. If a new
-    /// route is added without a manifest entry, it will resolve to
-    /// [`SCOPE_WRITE_UNCLASSIFIED`] and this test will fail, preventing a
-    /// scope regression from reaching production.
-    #[test]
-    fn mutating_routes_are_classified() {
-        let mut failures = Vec::new();
-        for (method, path) in EXPECTED_MUTATING_ROUTES {
-            let scope = required_scope_for(method, path);
-            if scope == SCOPE_WRITE_UNCLASSIFIED {
-                failures.push(format!(
-                    "  {method} {path} -> {scope} (unclassified fallback)"
-                ));
-            }
-        }
-        assert!(
-            failures.is_empty(),
-            "The following mutating routes are not explicitly classified in \
-             ROUTE_SCOPE_MANIFEST. Add a manifest entry for each:\n{}",
-            failures.join("\n"),
-        );
-    }
-
-    #[test]
-    fn unclassified_fallback_returns_sentinel() {
-        // A path that does not match any manifest entry must return the
-        // unclassified sentinel, NOT plain "write".
-        assert_eq!(
-            required_scope_for(&Method::POST, "/api/totally-unknown-endpoint"),
-            SCOPE_WRITE_UNCLASSIFIED,
-        );
-    }
-
     #[test]
     fn unclassified_fallback_still_denies_read_scope() {
         // Even though the sentinel is distinct from "write", is_scope_sufficient
@@ -4022,18 +3237,6 @@ mod tests {
         assert!(!is_scope_sufficient("read", SCOPE_WRITE_UNCLASSIFIED));
         assert!(is_scope_sufficient("write", SCOPE_WRITE_UNCLASSIFIED));
         assert!(is_scope_sufficient("admin", SCOPE_WRITE_UNCLASSIFIED));
-    }
-
-    /// No duplicate prefixes in the manifest (copy-paste guard).
-    #[test]
-    fn route_scope_manifest_has_no_duplicates() {
-        let prefixes: Vec<&str> = ROUTE_SCOPE_MANIFEST.iter().map(|e| e.prefix).collect();
-        for (i, p) in prefixes.iter().enumerate() {
-            assert!(
-                !prefixes[i + 1..].contains(p),
-                "duplicate manifest prefix: {p}"
-            );
-        }
     }
 
     // --- E04-T03: auth fixture tests (full require_api_key + require_scope stack) ---
@@ -4151,102 +3354,9 @@ mod tests {
         );
     }
 
-    // ── E04-T06: Extension route whitelist ────────────────────────────────────
-
-    /// [`known_static_scope`] maps every recognised scope token to the
-    /// corresponding `&'static str` and falls back to the unclassified sentinel
-    /// for unrecognised values.
-    #[test]
-    fn known_static_scope_maps_recognised_scopes() {
-        assert_eq!(known_static_scope("read"), "read");
-        assert_eq!(known_static_scope("write"), "write");
-        assert_eq!(known_static_scope("admin"), "admin");
-        assert_eq!(known_static_scope("agent:write"), "agent:write");
-        assert_eq!(known_static_scope("plan:write"), "plan:write");
-        assert_eq!(known_static_scope("terminal:write"), "terminal:write");
-        // Unrecognised values fall to the sentinel (fail-closed).
-        assert_eq!(
-            known_static_scope("unknown:scope"),
-            SCOPE_WRITE_UNCLASSIFIED
-        );
-        assert_eq!(known_static_scope(""), SCOPE_WRITE_UNCLASSIFIED);
-    }
-
-    /// When an extension route is registered with an explicit scope, that scope
-    /// must not resolve to the unclassified sentinel.
-    /// We test via [`known_static_scope`] directly to avoid the `OnceLock`
-    /// singleton constraint between tests.
-    #[test]
-    fn extension_scope_for_returns_declared_scope_when_registered() {
-        // Every scope a plugin can declare in its manifest must map to a
-        // recognised static token, not to SCOPE_WRITE_UNCLASSIFIED.
-        for declared in [
-            "read",
-            "write",
-            "admin",
-            "agent:write",
-            "plan:write",
-            "terminal:write",
-        ] {
-            let resolved = known_static_scope(declared);
-            assert_ne!(
-                resolved, SCOPE_WRITE_UNCLASSIFIED,
-                "scope '{declared}' declared by an extension should not resolve to the \
-                 unclassified sentinel — it must be an explicit whitelist entry"
-            );
-        }
-    }
-
-    /// A plugin that does NOT declare a scope for its webhook trigger uses the
-    /// default `"write"`. Verify this maps to the explicit `"write"` token, not
-    /// the unclassified sentinel.
-    #[test]
-    fn extension_default_write_scope_is_not_sentinel() {
-        assert_eq!(
-            known_static_scope("write"),
-            "write",
-            "the default extension scope 'write' must map to the explicit 'write' \
-             token, not to SCOPE_WRITE_UNCLASSIFIED"
-        );
-        assert_ne!(
-            known_static_scope("write"),
-            SCOPE_WRITE_UNCLASSIFIED,
-            "the default extension scope must not trigger the unclassified fallback"
-        );
-    }
-
-    /// Core routes in [`ROUTE_SCOPE_MANIFEST`] take precedence over any
-    /// extension route with the same prefix. A plugin cannot downgrade the
-    /// scope requirement for a first-party route.
-    #[test]
-    fn static_manifest_takes_precedence_over_extension_routes() {
-        // The static manifest entry for "/api/secrets" → "admin" must always
-        // win, regardless of what the extension registry might contain.
-        let scope = required_scope_for(&Method::POST, "/api/secrets");
-        assert_eq!(
-            scope, "admin",
-            "static ROUTE_SCOPE_MANIFEST must take precedence for /api/secrets"
-        );
-        let scope = required_scope_for(&Method::POST, "/api/agents/register");
-        assert_eq!(scope, "agent:write");
-    }
-
-    /// `register_extension_route_scopes` is idempotent: calling it twice must
-    /// not panic (the second call is a no-op via `OnceLock::set`).
-    #[test]
-    fn register_extension_route_scopes_is_idempotent() {
-        register_extension_route_scopes([("/hooks/test-plugin".to_string(), "write".to_string())]);
-        // Second call — must be a silent no-op.
-        register_extension_route_scopes([(
-            "/hooks/other-plugin".to_string(),
-            "agent:write".to_string(),
-        )]);
-        // No panic means the test passes.
-    }
-
     // ── RBAC middleware tests ───────────────────────────────────────────
 
-    use crate::rbac::{Permission, Role};
+    use crate::rbac::Role;
 
     #[test]
     fn rbac_scope_to_role_maps_admin() {
@@ -4275,198 +3385,6 @@ mod tests {
     fn rbac_scope_to_role_defaults_unknown_to_viewer() {
         assert_eq!(scope_to_role("unknown-scope"), Role::Viewer);
         assert_eq!(scope_to_role(""), Role::Viewer);
-    }
-
-    /// Helper: build a minimal router with the `require_permission` middleware
-    /// and a pre-injected `AuthContext`.
-    fn rbac_test_app(scope: &str, required: Permission) -> Router {
-        let handler = || async { StatusCode::NO_CONTENT };
-        Router::new()
-            .route("/test", post(handler))
-            .route("/test", get(handler))
-            .layer(axum::middleware::from_fn(require_permission(required)))
-            .layer(axum::Extension(AuthContext {
-                method: AuthMethod::ApiKey,
-                scope: scope.to_string(),
-                user_id: Some("test-user".to_string()),
-            }))
-    }
-
-    #[tokio::test]
-    async fn rbac_admin_allowed_config_edit() {
-        let app = rbac_test_app("admin", Permission::ConfigEdit);
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri("/test")
-            .body(Body::empty())
-            .expect("build request");
-        let resp = app.oneshot(req).await.expect("oneshot");
-        assert_eq!(
-            resp.status(),
-            StatusCode::NO_CONTENT,
-            "admin scope must be allowed ConfigEdit"
-        );
-    }
-
-    #[tokio::test]
-    async fn rbac_viewer_denied_config_edit() {
-        let app = rbac_test_app("read", Permission::ConfigEdit);
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri("/test")
-            .body(Body::empty())
-            .expect("build request");
-        let resp = app.oneshot(req).await.expect("oneshot");
-        assert_eq!(
-            resp.status(),
-            StatusCode::FORBIDDEN,
-            "read/viewer scope must be denied ConfigEdit"
-        );
-    }
-
-    #[tokio::test]
-    async fn rbac_member_allowed_plan_execute() {
-        let app = rbac_test_app("write", Permission::PlanExecute);
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri("/test")
-            .body(Body::empty())
-            .expect("build request");
-        let resp = app.oneshot(req).await.expect("oneshot");
-        assert_eq!(
-            resp.status(),
-            StatusCode::NO_CONTENT,
-            "write/member scope must be allowed PlanExecute"
-        );
-    }
-
-    #[tokio::test]
-    async fn rbac_viewer_denied_plan_execute() {
-        let app = rbac_test_app("read", Permission::PlanExecute);
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri("/test")
-            .body(Body::empty())
-            .expect("build request");
-        let resp = app.oneshot(req).await.expect("oneshot");
-        assert_eq!(
-            resp.status(),
-            StatusCode::FORBIDDEN,
-            "viewer must be denied PlanExecute"
-        );
-    }
-
-    #[tokio::test]
-    async fn rbac_member_denied_secrets_write() {
-        let app = rbac_test_app("write", Permission::SecretsWrite);
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri("/test")
-            .body(Body::empty())
-            .expect("build request");
-        let resp = app.oneshot(req).await.expect("oneshot");
-        assert_eq!(
-            resp.status(),
-            StatusCode::FORBIDDEN,
-            "member scope must be denied SecretsWrite (requires Admin+)"
-        );
-    }
-
-    #[tokio::test]
-    async fn rbac_admin_denied_team_manage() {
-        let app = rbac_test_app("admin", Permission::TeamManage);
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri("/test")
-            .body(Body::empty())
-            .expect("build request");
-        let resp = app.oneshot(req).await.expect("oneshot");
-        assert_eq!(
-            resp.status(),
-            StatusCode::FORBIDDEN,
-            "admin scope must be denied TeamManage (requires Owner)"
-        );
-    }
-
-    #[tokio::test]
-    async fn rbac_owner_allowed_team_manage() {
-        let app = rbac_test_app("owner", Permission::TeamManage);
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri("/test")
-            .body(Body::empty())
-            .expect("build request");
-        let resp = app.oneshot(req).await.expect("oneshot");
-        assert_eq!(
-            resp.status(),
-            StatusCode::NO_CONTENT,
-            "owner scope must be allowed TeamManage"
-        );
-    }
-
-    #[tokio::test]
-    async fn rbac_get_requests_pass_through() {
-        // Even a viewer-level scope must be able to GET through RBAC middleware
-        // that gates a write-level permission like ConfigEdit.
-        let app = rbac_test_app("read", Permission::ConfigEdit);
-        let req = Request::builder()
-            .method(Method::GET)
-            .uri("/test")
-            .body(Body::empty())
-            .expect("build request");
-        let resp = app.oneshot(req).await.expect("oneshot");
-        assert_eq!(
-            resp.status(),
-            StatusCode::NO_CONTENT,
-            "GET requests must pass through RBAC regardless of permission"
-        );
-    }
-
-    #[tokio::test]
-    async fn rbac_no_auth_context_defaults_to_viewer() {
-        // When no AuthContext is present (auth disabled), the middleware
-        // should default to Viewer and deny write-level permissions.
-        let handler = || async { StatusCode::NO_CONTENT };
-        let app = Router::new()
-            .route("/test", post(handler))
-            .layer(axum::middleware::from_fn(require_permission(
-                Permission::PlanExecute,
-            )));
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri("/test")
-            .body(Body::empty())
-            .expect("build request");
-        let resp = app.oneshot(req).await.expect("oneshot");
-        assert_eq!(
-            resp.status(),
-            StatusCode::FORBIDDEN,
-            "missing AuthContext must default to Viewer and be denied PlanExecute"
-        );
-    }
-
-    #[tokio::test]
-    async fn rbac_denied_response_has_forbidden_code() {
-        let app = rbac_test_app("read", Permission::AgentSpawn);
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri("/test")
-            .body(Body::empty())
-            .expect("build request");
-        let resp = app.oneshot(req).await.expect("oneshot");
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        let body = axum::body::to_bytes(resp.into_body(), 4096)
-            .await
-            .expect("collect body");
-        let json: Value = serde_json::from_slice(&body).expect("json");
-        assert_eq!(json["code"], "forbidden");
-        assert!(
-            json["message"]
-                .as_str()
-                .unwrap_or("")
-                .contains("agent:spawn"),
-            "error message should mention the denied permission"
-        );
     }
 
     // ── E35-T08: enforcement mode + audit event tests ─────────────────────────

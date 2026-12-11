@@ -613,9 +613,8 @@ impl ServerBuilder {
         #[cfg(feature = "relay")]
         let _feed_relay_bridge = start_feed_relay_bridge(Arc::clone(&state));
 
-        // Register plugin webhook route scopes with the middleware so that
-        // plugin-declared webhook endpoints are not misclassified as
-        // "write:unclassified". Must happen before build_server_router.
+        // Register the scopes plugins declare for their webhook routes before
+        // the router takes requests (`routes::route_guard`).
         register_plugin_webhook_scopes(&state.workdir);
 
         let router = build_server_router(
@@ -3967,8 +3966,8 @@ mod plan_set_event_mapping_tests {
     }
 }
 
-/// Discover plugin manifests in the standard search paths and register any
-/// webhook trigger scopes with the middleware whitelist.
+/// Discover plugin manifests in the standard search paths and register the
+/// scopes their webhook triggers declare (`routes::route_guard`).
 ///
 /// Search paths (in order):
 /// 1. `<workdir>/.roko/extensions/`
@@ -4017,7 +4016,7 @@ fn register_plugin_webhook_scopes(workdir: &std::path::Path) {
             count = scopes.len(),
             "registering plugin webhook route scopes"
         );
-        routes::middleware::register_extension_route_scopes(scopes);
+        routes::route_guard::register_extension_route_scopes(scopes);
     }
 }
 

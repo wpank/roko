@@ -64,7 +64,6 @@ pub struct RokoConfig {
     pub dreams: DreamScheduleConfig,      // Dream-cycle scheduling
     pub daimon: DaimonConfig,            // Affect-engine configuration
     pub repos: Vec<RepoConfig>,          // Per-repository blocks
-    pub retrieval: RetrievalConfig,       // RAG retrieval pipeline
 }
 ```
 

@@ -15,6 +15,9 @@ source = "agent:refactor-2026-12-09 RE2 (compose), found while deleting find-a40
 discovered_from = "agent:refactor-2026-12-09 RE2 (compose)"
 anchors = ["crates/roko-core/src/config/retrieval.rs::RetrievalConfig", "roko.toml"]
 links = { depends_on = [], blocks = [], related = ["find-a403de"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "test ! -e crates/roko-core/src/config/retrieval.rs && ! grep -rq 'RetrievalConfig' crates/roko-core/src && grep -q '\"retrieval\",' crates/roko-core/src/config/loader.rs && cargo test -p roko-core --lib unread_keys_removed_from_the_schema_still_load_and_are_reported"
 +++
 
 ## Problem

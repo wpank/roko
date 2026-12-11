@@ -119,6 +119,7 @@ pub mod state_hub {
 pub mod agent_episode;
 pub mod agent_exec;
 pub mod agent_spawn;
+pub mod agents_registry;
 pub mod audit;
 pub mod auth;
 pub mod auth_detect;

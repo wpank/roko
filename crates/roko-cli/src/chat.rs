@@ -40,15 +40,6 @@ struct RunStatusResponse {
     error: Option<String>,
 }
 
-/// Runtime entry from `.roko/runtime/agents.json`.
-#[derive(Debug, Deserialize)]
-struct AgentEntry {
-    name: String,
-    #[serde(rename = "pid")]
-    _pid: u32,
-    bind: String,
-}
-
 /// Which backend the REPL is talking to.
 #[derive(Debug)]
 enum ChatBackend {
@@ -79,17 +70,18 @@ pub fn lookup_sidecar_url(agent_id: &str, workdir: &Path) -> Option<String> {
 
 /// Try to find the agent's sidecar bind address from `.roko/runtime/agents.json`.
 fn lookup_sidecar(agent_id: &str, workdir: &Path) -> Option<String> {
-    let path = workdir.join(".roko/runtime/agents.json");
-    let contents = std::fs::read_to_string(path).ok()?;
-    let entries: Vec<AgentEntry> = serde_json::from_str(&contents).ok()?;
-    let entry = entries.iter().find(|e| e.name == agent_id)?;
-    let bind = &entry.bind;
-    // Ensure it's a full URL.
-    if bind.starts_with("http") {
-        Some(bind.clone())
-    } else {
-        Some(format!("http://{bind}"))
-    }
+    let entries = crate::agents_registry::read(workdir)
+        .inspect_err(|error| {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "cannot read the sidecar registry"
+            );
+        })
+        .ok()?;
+    entries
+        .iter()
+        .find(|e| e.name == agent_id)
+        .map(crate::agents_registry::AgentEntry::url)
 }
 
 /// Run the chat REPL against a roko-serve instance.
@@ -869,15 +861,20 @@ mod tests {
     }
 
     #[test]
-    fn sidecar_url_gets_http_prefix() {
-        // Simulate what lookup_sidecar would return for a bare bind address.
-        let bind = "127.0.0.1:8081";
-        let url = if bind.starts_with("http") {
-            bind.to_string()
-        } else {
-            format!("http://{bind}")
-        };
-        assert_eq!(url, "http://127.0.0.1:8081");
+    fn sidecar_lookup_reads_the_registry_and_adds_the_scheme() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::agents_registry::registry_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"[{"name":"bare","pid":1,"bind":"127.0.0.1:8081","domain":"general","started_at":"2026-01-01T00:00:00Z"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            lookup_sidecar("bare", dir.path()).as_deref(),
+            Some("http://127.0.0.1:8081")
+        );
+        assert_eq!(lookup_sidecar("other", dir.path()), None);
     }
 
     #[test]

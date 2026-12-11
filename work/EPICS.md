@@ -48,8 +48,8 @@ Progress per epic: its children (items whose `parent` is the epic, plus its `dep
 
 ## [spec-9a3131](items/spec-9a3131-epic-hygiene-and-cheap-wins.md) hygiene and cheap wins
 
-- **26/27 closed** · goal `tooling` · severity p2
-- open by lane: none 1
+- **27/30 closed** · goal `tooling` · severity p2
+- open by lane: none 3
 - next: [find-8cc7ac](items/find-8cc7ac-some-github-workflows-fail-on-main-and.md) Some GitHub workflows fail on main and required checks are undefined
 
 ## [spec-ce1484](done/spec-ce1484-epic-whitepaper-v1.md) whitepaper v1 (done)
@@ -103,11 +103,11 @@ Progress per epic: its children (items whose `parent` is the epic, plus its `dep
 | Lane | Closed | Total | Open (verified) |
 |---|---|---|---|
 | bench | 125 | 168 | 43 (43) |
-| docs | 31 | 34 | 3 (2) |
+| docs | 41 | 44 | 3 (3) |
 | frontend | 7 | 9 | 2 (2) |
-| none | 681 | 830 | 149 (142) |
+| none | 773 | 979 | 206 (175) |
 | paper | 79 | 87 | 8 (8) |
-| rust-cold | 287 | 349 | 62 (62) |
-| rust-hot | 294 | 323 | 29 (29) |
+| rust-cold | 293 | 354 | 61 (61) |
+| rust-hot | 349 | 392 | 43 (35) |
 | tests | 1 | 1 | 0 (0) |
 | tracker | 26 | 30 | 4 (4) |

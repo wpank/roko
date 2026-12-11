@@ -2,19 +2,28 @@
 id = "bug-2e0001"
 kind = "bug"
 title = "agents.json is rewritten without a lock or an atomic write, so concurrent sidecars drop each other and a corrupt file wipes the registry"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "S"
 subsystem = ["roko-cli/agent"]
 created = 2026-12-11
 updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "353800087"
 source = "tmp/refactor-2026-12-09/audit/cli-misc.md#MISC-12"
 anchors = ["crates/roko-cli/src/agents_registry.rs::update", "crates/roko-cli/src/agent_serve.rs::upsert_agent_entry", "crates/roko-cli/src/chat.rs::lookup_sidecar"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rqE 'fn (load|save)_agent_entries' crates/roko-cli/src && grep -qw 'fn concurrent_updates_keep_every_entry' crates/roko-cli/src/agents_registry.rs && grep -qw 'fn concurrent_registrations_keep_every_agent' crates/roko-cli/src/agent_serve.rs && cargo test -p roko-cli --lib --bin roko -- agents_registry concurrent_registrations_keep_every_agent corrupt_registry_is_kept_aside"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T01:03:16Z"
+commit = "353800087"
+forced = false
+evidence = "353800087: crates/roko-cli/src/agents_registry.rs owns .roko/runtime/agents.json: update takes an exclusive fs2 lock on agents.json.lock, reads strictly, moves an unparsable file aside to agents.json.corrupt-<ms> and fails naming it, writes atomically and only when the list changed; roko agent start/stop/list/delete, the sidecar registration and shutdown and chat lookup_sidecar go through it. Red first: concurrent_registrations_keep_every_agent ended with zero entries and corrupt_registry_is_kept_aside found the file overwritten; both pass now, with the module tests (47 passed in --lib --bin roko filtered; agent_lifecycle, agent_serve and process_registry integration tests pass)."
 +++
 
 ## Problem

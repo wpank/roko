@@ -103,50 +103,20 @@ concurrent writes within a single process. The critical section is a single
 `write_all` syscall. Separate processes append independently -- the OS
 guarantees atomicity for `O_APPEND` writes below `PIPE_BUF`.
 
-### 1.3 Integration with LearningRuntime
+### 1.3 Who appends episodes
 
-The episode logger is the first subsystem updated by
-`LearningRuntime::record_completed_run()`. The runtime appends the episode
-before updating any downstream subsystem:
+Two writers append to `.roko/episodes.jsonl`, under one rule each (find-e6f156):
 
-```
-CompletedRunInput
-    |
-    +-- 1. EpisodeLogger::append(episode)          <-- raw persistence
-    +-- 2. CostsLog::append(cost_record)
-    +-- 3. PlaybookStore::record_outcome()
-    +-- 4. PlaybookRules::validate() / contradict()
-    +-- 5. SkillLibrary::record_use()
-    +-- 6. TaskMetric -> regression history
-    +-- 7. ExperimentStore::record_outcome()
-    +-- 8. (removed: PatternMiner::ingest_episode(), gap-4adfa7)
-    +-- 9. CascadeRouter::update()
-    +-- 10. CFactor::compute()
-```
+- **A Graph run**: `EpisodeSink` (`crates/roko-cli/src/runtime_feedback/episodes.rs`) appends one episode per
+  settled attempt, carrying the verdict's `learning_label`. The run's learners (router, experiments, playbooks,
+  knowledge) read that label, not `success`.
+- **A capture** (`roko research`, plan writing, agent exec, `roko bench`): `LearningRuntime::record_completed_run()`
+  (`crates/roko-learn/src/runtime_feedback/mod.rs`) appends the episode, then the records derived from it (an
+  efficiency summary, gate outcomes, a retry outcome, a knowledge seed, a provider/model outcome) and its cost row.
+  No check settled a capture, so it trains no learned store.
 
-```mermaid
-flowchart LR
-    A["Episode Recorded"] --> B["HDC Fingerprint"]
-    B --> C["Playbook Match"]
-    C --> D["Cascade Update"]
-    D --> E["Efficiency Event"]
-
-    A -.- A1[".roko/episodes.jsonl"]
-    B -.- B1["roko-primitives::hdc\n10,240-bit vector"]
-    C -.- C1["Top-N rules injected\ninto system prompt"]
-    D -.- D1["Stage 1/2/3 stats\nupdated per model"]
-    E -.- E1[".roko/learn/efficiency.jsonl"]
-
-    style A fill:#2d6a4f,color:#fff
-    style B fill:#40916c,color:#fff
-    style C fill:#52b788,color:#fff
-    style D fill:#74c69d,color:#000
-    style E fill:#95d5b2,color:#000
-```
-
-This ordering ensures crash-safety: if the process fails at step 5, the raw
-episode is already on disk and can be replayed on restart to reconstruct
-downstream state.
+The episode is appended before anything derived from it, so a process that fails afterwards leaves the raw episode
+on disk.
 
 ### 1.4 HDC Fingerprinting
 

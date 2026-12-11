@@ -544,12 +544,14 @@ load-then-save would lose the other process's update (bug-9c88ac, bug-605a8a).
   - dreams (offline consolidation), which run only when asked (`roko knowledge dream run`); nothing starts one when a
     plan completes;
   - the conductor's `Nudge` and `ForceAdvance` interventions (gap-ebd656, held).
-- **Not on the plan path:** roko-learn's `LearningRuntime` facade (`crates/roko-learn/src/runtime_feedback/mod.rs`),
-  which the deleted Runner-v2 loop fed. Today only capture episodes reach it, from `roko research`,
-  `roko plan generate`, agent exec and `roko bench`. Some jobs it does for a capture have no counterpart on a Graph
-  run: skill mining, c-factor snapshots, post-gate reflections and local rewards. Stores that both paths write, such
-  as `cascade-router.json` and `gate-thresholds.json`, have more than one writer. That is one more reason they are
-  merged under a lock.
+- **Not on the plan path:** roko-learn's `LearningRuntime` (`crates/roko-learn/src/runtime_feedback/mod.rs`),
+  the capture path's recorder. Capture episodes reach it from `roko research`, `roko plan generate`, agent exec and
+  `roko bench`; no check settles a capture, so it records the episode, the records derived from it and its cost, and
+  trains nothing. `roko chat` and ACP prompts record their calls without the router too. Learned state (the cascade
+  router, the prompt experiments, playbooks and the other stores a verified attempt trains) is the Graph path's
+  (find-e6f156); roko-learn's crate doc names each store's writer, and the writers left outside Graph runs (the
+  vision loop and roko serve on the router, ACP prompts and serve on the experiments) are find-c4e0f8. Shared stores
+  are still merged under a lock, since roko serve and a plan run can share a workspace.
 
 The loop census (`crates/roko-learn/src/loop_audit/census.rs`, with its `loops.toml`) is roko's own description of
 which loops exist and which state files they read. Keep it in step when you add or remove a loop.

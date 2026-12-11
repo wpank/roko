@@ -2,7 +2,7 @@
 id = "gap-3c0235"
 kind = "gap"
 title = "roko-serve still registers eight learn, feed, knowledge and statehub reads whose only client was the deleted demo lab"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-serve/routes"]
 created = 2026-12-11
 updated = 2026-12-11
 last_verified = 2026-12-11
+last_verified_rev = "0ac765f3f"
 source = "split from gap-814eb8 (refactor round 2026-12-09, worker RG2)"
 discovered_from = "gap-814eb8"
 anchors = ["crates/roko-serve/src/routes/learning/mod.rs", "crates/roko-serve/src/routes/learning/router_state.rs::cascade", "crates/roko-serve/src/routes/learning/experiments.rs", "crates/roko-serve/src/routes/feeds.rs::get_feed_catalog", "crates/roko-serve/src/routes/aggregator.rs::list_knowledge_edges", "crates/roko-serve/src/routes/status/health.rs::statehub_events"]
@@ -18,6 +19,14 @@ links = { depends_on = [], blocks = [], related = ["gap-814eb8", "find-83dd18"],
 
 [[verify]]
 command = "test ! -e crates/roko-serve/src/routes/learning/experiments.rs && ! grep -rq '\"/learn/cascade\"\\|\"/learning/cascade-router\"\\|\"/learn/router\"\\|\"/learn/provider-outcomes\"\\|\"/feeds/catalog\"\\|\"/knowledge/edges\"\\|\"/statehub/events\"' crates/roko-serve/src && python3 tools/http_route_inventory.py --check-snapshot"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T17:21:56Z"
+commit = "0ac765f3f"
+executor = "claude-agent"
+forced = false
+evidence = "the twelve lab-only read routes (learn/learning cascade, cascade-router, router, experiments, provider-outcomes, feeds/catalog, knowledge/edges, statehub/events) are gone with their handlers, tests, OpenAPI stubs, route-guard lines and inventory entries; verify passes (http_route_inventory --check-snapshot: 403 registrations); roko-serve lib and integration tests and clippy clean"
 +++
 
 ## Problem

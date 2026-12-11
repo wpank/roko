@@ -2,19 +2,30 @@
 id = "bug-c08045"
 kind = "bug"
 title = "roko agent chat polls a background run's status forever when serve answers 404, and neither chat front end's poll has a deadline"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "S"
 subsystem = ["roko-cli/chat"]
 created = 2026-12-11
 updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "bb1ece836"
 source = "tmp/refactor-2026-12-09/audit/cli-misc.md#MISC-04"
 anchors = ["crates/roko-cli/src/serve_client.rs", "crates/roko-cli/src/chat_inline/dispatch.rs::send_and_receive", "crates/roko-cli/src/chat.rs::wait_for_run_completion"]
 links = { depends_on = [], blocks = [], related = ["find-ca7ccf"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -qw 'fn a_run_serve_forgot_fails_the_turn_instead_of_polling_forever' crates/roko-cli/src/chat_inline/dispatch.rs && grep -q 'pub async fn wait_for_run(' crates/roko-cli/src/serve_client.rs && cargo test -p roko-cli --lib a_run_serve_forgot_fails_the_turn_instead_of_polling_forever"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T02:07:58Z"
+commit = "bb1ece836"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "bb1ece836: serve_client::wait_for_run is the one wait for a background chat run: it fails on a request error, a non-2xx answer (naming the status and serve error text), an undecodable body, or the deadline (the agent timeout); chat_inline send_and_receive and chat.rs wait_for_run_completion wait through it. Red first: a_run_serve_forgot_fails_the_turn_instead_of_polling_forever (a stand-in serve answering the status poll with 404 and a JSON error) failed with still polling after 10 s and passes now with the 404 in the error. rcargo test -p roko-cli --lib -- daemon:: chat_inline::dispatch chat::tests serve_client:: doctor::tests: 127 passed; clippy -D warnings clean. The token estimates are left to find-ca7ccf."
 +++
 
 ## Problem

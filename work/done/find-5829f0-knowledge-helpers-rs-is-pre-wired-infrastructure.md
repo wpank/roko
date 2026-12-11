@@ -2,19 +2,29 @@
 id = "find-5829f0"
 kind = "finding"
 title = "knowledge_helpers.rs is pre-wired infrastructure behind allow(dead_code): 14 of its 16 functions have no caller"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli"]
 created = 2026-12-11
 updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "bb1ece836"
 source = "tmp/refactor-2026-12-09/audit/cli-misc.md#MISC-18"
 anchors = ["crates/roko-cli/src/knowledge_helpers.rs::apply_neuro_gate_hints", "crates/roko-cli/src/knowledge_helpers.rs::build_knowledge_routing_advice"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -q 'allow(dead_code)' crates/roko-cli/src/knowledge_helpers.rs && ! grep -rqE 'record_lifecycle_knowledge|task_helpers' crates/roko-cli/src && cargo test -p roko-cli --lib knowledge_helpers"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T02:08:31Z"
+commit = "881e0cb82"
+executor = "claude-agent"
+forced = false
+evidence = "881e0cb82: knowledge_helpers.rs keeps apply_neuro_gate_hints and build_knowledge_routing_advice (the two functions with callers) and their routing-advice tests under a module doc; the 14 uncalled functions, the allow(dead_code), the lifecycle and admission tests and task_helpers.rs are deleted (986 to 236 lines). rg -w for every name over crates/ and apps/; rcargo test -p roko-cli --lib and clippy -D warnings pass."
 +++
 
 ## Problem

@@ -2,19 +2,29 @@
 id = "find-5bff13"
 kind = "finding"
 title = "Eight roko-cli modules have no caller: repl, clean, oneshot, episode, deployment, dry_run, hints and spinner"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli"]
 created = 2026-12-11
 updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "bb1ece836"
 source = "tmp/refactor-2026-12-09/audit/cli-misc.md#MISC-01"
 anchors = ["crates/roko-cli/src/lib.rs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rqE 'ReplMode|EpisodePolicy|SigstoreVerifier|mod (repl|clean|episode|deployment|dry_run|hints|spinner);' crates/roko-cli/src && test ! -e crates/roko-cli/src/oneshot.rs && cargo build -p roko-cli"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T02:08:30Z"
+commit = "4d4a373f9"
+executor = "claude-agent"
+forced = false
+evidence = "4d4a373f9: repl.rs, clean.rs, oneshot.rs, episode.rs, deployment.rs, dry_run.rs, hints.rs and spinner.rs (about 1,620 lines), their pub mod lines and the SigstoreVerifier, EpisodePolicy and ReplCommand/ReplMode/WorkspaceContext re-exports are deleted, with lib.rs changelog comments about earlier removals. rg over crates/ and apps/ for every module path, exported item and function found only the files. rcargo test -p roko-execution -p roko-cli --lib --bin roko passed (3678 + 457 + 52; the only failures were later commits red tests)."
 +++
 
 ## Problem

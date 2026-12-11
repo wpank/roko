@@ -2,19 +2,29 @@
 id = "bug-6065db"
 kind = "bug"
 title = "roko doctor reports five facts twice, fails on an old or unreadable rustc, removes stale lock files under a shared lock, and keeps a check that checks nothing"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "M"
 subsystem = ["roko-cli/doctor"]
 created = 2026-12-11
 updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "bb1ece836"
 source = "tmp/refactor-2026-12-09/audit/cli-misc.md#MISC-07"
 anchors = ["crates/roko-cli/src/doctor.rs::run_doctor", "crates/roko-cli/src/doctor.rs::check_runner_lock", "crates/roko-execution/src/diagnostics/checks.rs::toolchain_finding"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -qw 'fn doctor_reports_each_fact_once' crates/roko-cli/src/doctor.rs && ! grep -qE 'fn (check_rust_version|check_claude_cli|check_dead_conductor_config|check_stale_runtime_locks)[(]' crates/roko-cli/src/doctor.rs && cargo test -p roko-execution --lib diagnostics::checks::tests && cargo test -p roko-cli --lib doctor::tests"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T02:08:32Z"
+commit = "4edd54d5f"
+executor = "claude-agent"
+forced = false
+evidence = "4edd54d5f: one line per fact in roko doctor: the shared Toolchain check (toolchain_finding compares major and minor; an old or unreadable rustc is a warning) replaces check_rust_version; check_claude_cli and the conductor no-op are deleted; check_runner_lock reports the plan run holding roko.runner.lock by the lock itself and removes nothing; the shared Disk check is left out and disk_health fails below the same 2 GB floor; the layout audit no longer reads .roko/VERSION. Red first: 3 of the 4 toolchain tests failed on the old logic and pass now; doctor_reports_each_fact_once, an_outdated_layout_version_warns_once and runner_lock_check_names_the_holder_and_removes_nothing pass. rcargo test -p roko-execution --lib (52 passed), -p roko-cli --lib doctor tests pass; clippy -D warnings clean."
 +++
 
 ## Problem

@@ -2,19 +2,29 @@
 id = "find-7242cd"
 kind = "finding"
 title = "share.rs keeps an unused uploader that publishes run transcripts as public gists"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "S"
 subsystem = ["roko-cli"]
 created = 2026-12-11
 updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "bb1ece836"
 source = "tmp/refactor-2026-12-09/audit/cli-misc.md#MISC-17"
 anchors = ["crates/roko-cli/src/share.rs::scrub_share_text"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rqE 'gist create|fn share_run|fn upload_gist' crates/roko-cli/src && cargo test -p roko-cli --lib share::tests"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T02:08:32Z"
+commit = "ed8cb1dbf"
+executor = "claude-agent"
+forced = false
+evidence = "ed8cb1dbf: share_run, share_run_via, upload_gist (gh gist create --public), render_markdown_transcript, ShareResult, their tests and the stub gh are deleted; share.rs is the scrubber run.rs applies before it writes a shared transcript, with its tests. roko-serve shared_runs.rs keeps its own copy of the scrubber passes (left to its owner). rcargo test -p roko-cli --lib passes."
 +++
 
 ## Problem

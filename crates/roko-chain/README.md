@@ -1,48 +1,78 @@
 # roko-chain
 
-On-chain client abstractions and blockchain primitives for Roko.
+> **Parked (decision 9201).** A default `roko` build does not compile this crate: nothing on the plan path uses it.
+> Build roko-cli or roko-serve with `--features chain` to bring it back (`--features alloy-backend` adds real
+> JSON-RPC and implies `chain`). The release workflow (`.github/workflows/release.yml`) builds roko-cli with
+> `alloy-backend`, so release binaries include it. It stays a member of the default workspace, so
+> `cargo test --workspace` still builds and tests it.
 
-## What it does
+Chain client traits, mock and Alloy backends, and local state machines for registries, markets, arenas and DeFi.
 
-Provides backend-agnostic traits (`ChainClient`, `ChainWallet`) for reading chain state and
-submitting transactions. Ships mock test doubles and an optional Alloy-backed JSON-RPC backend.
-Also includes higher-level constructs: agent registry (soulbound ERC-721), reputation scoring,
-job marketplace with escrow, futures markets, MEV detection gates, and micropayment state channels.
+## What it is
 
-## Key types and modules
+roko-chain gives roko a backend-neutral way to read an EVM chain (`ChainClient`) and to sign and submit transactions
+(`ChainWallet`), with in-memory mocks and an optional Alloy JSON-RPC backend. Around those traits it holds local,
+deterministic state machines for the agent economy: an agent registry, reputation, a job marketplace with escrow,
+a knowledge registry, arenas, DeFi products and x402 micropayments. They model the contract surface; they do not
+submit transactions themselves. It is a layer 2 library (`[package.metadata.roko] layer = 2`) over roko-core.
 
-- `ChainClient` / `ChainWallet` -- core read/write traits (backend-agnostic)
-- `MockChainClient` / `MockChainWallet` -- in-memory test doubles via `paired_mocks()`
-- `AgentRegistry` -- soulbound ERC-721 passport registry (CHAIN-02)
-- `ReputationRegistry` -- 7-domain EMA reputation scoring (CHAIN-03)
-- `KoraiToken` -- KORAI token with lazy demurrage (CHAIN-01)
-- `Marketplace` -- job marketplace with escrow and 3 hiring models (CHAIN-04)
-- `X402Manager` -- HTTP 402 micropayment protocol with state channels (CHAIN-08)
-- `FuturesMarket` -- prediction/futures market primitives
-- `MevGate` / `TxSimGate` / `WalletGate` -- transaction safety gates
-- `BlockObserver` -- real-time block event filtering and tracking
-- `ChainWitnessEngine` -- on-chain attestation via `witness_on_chain` / `verify_on_chain`
-- `TraceRank` -- PageRank-style reputation propagation (P1-02)
-- `NelsonSiegel` -- yield curve model for DeFi oracle rates (P2-09)
-- `collusion` -- clique-based collusion ring detection (P2-11)
+Dependents, all optional: roko-cli and roko-serve (their `chain` feature), roko-std (its `chain` feature: the chain
+tool handlers) and roko-agent-server (its `chain` feature, on by default, for ERC-8004 registration; roko-cli and
+roko-serve depend on the sidecar with default features off). With `chain` on, roko-serve answers the chain-family
+routes, which return a typed 501 without it.
 
-## Feature flags
+## Main types and functions
 
-- `alloy-backend` -- enables Alloy JSON-RPC implementation (requires rustc 1.91+)
+- `ChainClient` (`src/client.rs`) and `ChainWallet` (`src/wallet.rs`): read chain state; sign, submit and poll.
+- `MockChainClient`, `MockChainWallet` and `paired_mocks` (`src/mock.rs`): in-memory doubles that share one state.
+- `AlloyChainClient` and `AlloyChainWallet` (`src/alloy_impl.rs`, `alloy-backend` only): any JSON-RPC HTTP endpoint,
+  such as mirage-rs, anvil or a testnet.
+- `AgentRegistry`, `ReputationRegistry`, `ValidationRegistry` and `KnowledgeRegistry` (`src/agent_registry.rs`,
+  `src/reputation_registry.rs`, `src/validation_registry.rs`, `src/knowledge_registry.rs`): local registry state.
+- `Marketplace` (`src/marketplace.rs`): the job lifecycle with escrow and three hiring models.
+- `arena` and `defi` (`src/arena.rs`, `src/defi.rs`): arena lifecycles, leaderboards and prize escrow; DeFi product
+  registries and pricing.
+- `X402Manager` (`src/x402.rs`): HTTP 402 pay-per-request with state channels.
+- `EventIndexer` (`src/indexer.rs`): a restart-safe event indexer over a `ChainClient`.
+- `MevGate`, `TxSimGate` and `WalletGate` (`src/gate/`): transaction checks before submission.
+- `witness_on_chain` and `verify_on_chain` (`src/witness.rs`): anchor an attestation fingerprint and check it.
+- `tools` (`src/tools.rs`): the chain tool definitions; roko-std's handlers run them.
+- `phase2` (`src/phase2.rs`): type shells for deferred chain surfaces, with no production logic.
 
-## Usage
+## Invariants and files
 
-```rust
-use roko_chain::{paired_mocks, ChainClient, ChainWallet};
+- The state machines are deterministic and local: a caller persists a snapshot and projects its events, and only a
+  `ChainWallet` submits.
+- The default `roko` binary has no roko-chain and no Alloy provider crates in its dependency tree; CI's "Lean CLI +
+  Alloy opt-in" job fails if either appears.
 
-let (client, wallet) = paired_mocks();
-let balance = client.balance("0xdead...").await?;
-wallet.send_tx(tx_request).await?;
+Files: the identity state, `.roko/state/identity.json` (`identity_state_path` in
+`src/identity_economy_identity.rs`), written atomically. The indexer's checkpoint goes wherever its caller says.
+
+## Cargo features
+
+- `alloy-backend` (off): `AlloyChainClient`, `AlloyChainWallet` and the block watcher; pulls in alloy's provider,
+  signer and consensus stacks. roko-cli's and roko-serve's parked `alloy-backend` features turn it on.
+
+## Testing
+
+```bash
+cargo test -p roko-chain
+cargo test -p roko-chain --features alloy-backend --test alloy_live   # no-ops when no endpoint answers
+cargo check -p roko-cli --features chain                              # what CI runs to keep the parked code compiling
+cargo test -p roko-std --features chain chain_tools_have_handlers_when_feature_enabled
 ```
 
-## Architecture
+- `tests/alloy_live.rs`: the Alloy client and wallet against the JSON-RPC endpoint `ROKO_TEST_RPC_URL` names
+  (default `http://127.0.0.1:18545`, the usual dev mirage-rs port).
 
-Sits below the orchestrator and gate pipeline. Chain gates (`MevGate`, `TxSimGate`) plug into
-the standard gate pipeline to validate transactions before submission. The witness engine
-provides on-chain attestation for completed plan steps. Higher-level modules (marketplace,
-reputation, token) are used by the identity/economy layer.
+See [docs/ARCHITECTURE.md, "Parked features"](../../docs/ARCHITECTURE.md#36-parked-features) for every parked
+feature and what it brings back.
+
+## Why it looks like this
+
+- Parked, not deleted: decision 9201 took `chain` out of the default features of roko-cli and roko-serve, since the
+  plan path never uses it. They depend on the agent sidecar without its default `chain` feature, which would
+  otherwise pull roko-chain back in (gap-425d9e, `242115dfe`).
+- The chain-only binaries (roko-demo, mirage-rs, roko-chain-watcher) live in their own workspace,
+  [`chain/`](../../chain/README.md), so workspace builds never compile alloy's "full" feature set or revm (find-0a8cdb).

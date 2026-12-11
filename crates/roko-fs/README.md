@@ -1,47 +1,94 @@
 # roko-fs
 
-Filesystem-backed `Substrate` for Roko. Append-only JSONL persistence with an in-memory query index.
+The filesystem side of roko's state: the signal log behind the kernel `Store`, locked JSON and JSONL writes, per-run
+event indexes, tool audit and trace sinks, and disk and cache housekeeping.
 
-## Install
+## What it is
 
-```toml
-[dependencies]
-roko-fs = { path = "../roko-fs" }
-roko-core = { path = "../roko-core" }
+A layer 2 library over roko-core, with roko-primitives only for its default `hdc` feature. Its dependents are
+roko-cli, roko-serve, roko-acp, roko-agent, roko-agent-server, roko-learn, roko-neuro and roko-std, plus roko-tests
+as a dev-dependency. Most of them use it for one thing: writing a shared `.roko/` file safely.
+
+An I/O helper that roko-core itself needs lives in roko-core, because roko-fs sits above it. So the `.roko/` path
+catalogue (`RokoLayout`, re-exported as `roko_fs::layout`) and the one atomic write (`atomic_write_bytes`,
+re-exported by `src/atomic.rs`) are roko-core's.
+
+## Main types and functions
+
+- `FileSubstrate` (`src/file_substrate.rs`): the kernel `Store` over an append-only `signals.jsonl` in the directory
+  it opens, with an in-memory index rebuilt from the log at open. `put` stores a signal once per content hash, and
+  `compact` rewrites the log from the index through a temporary file. roko serve opens it on `.roko/`
+  (`crates/roko-serve/src/state.rs`); `roko status`, `roko replay` and the TUI read it.
+- `ArchiveColdSubstrate` (`src/cold_substrate.rs`): the kernel `ColdStore`, month files plus an index under the
+  directory it opens. serve and `roko knowledge archive` open it on `.roko/cold/`.
+- `with_locked_json_transaction` and its bounded variant (`src/atomic.rs`): read, change and atomically rewrite a
+  JSON state file under a sibling lock file (`sibling_lock_path`). roko-learn's shared stores (cascade router,
+  provider health, playbooks, prompt experiments) and gate thresholds write through it.
+- `src/log_rotation.rs`: `append_jsonl_line_sync` appends one line under the file's append lock (`lock_jsonl`) and
+  rotates the file to `<stem>.<timestamp>.jsonl` once it passes a size limit; `discover_archives` finds the rotated
+  files. Episodes and efficiency rows append through it, and the knowledge store takes its lock.
+- `src/run_index.rs`: `run_index_path` and `open_run_index_append` name a run's index beside a global log by the
+  SHA-256 of the run id (`.roko/events.jsonl` gets `.roko/events-by-run/`). serve's run routes and roko-cli's event
+  log share the rule.
+- `ToolAuditLog` (`src/tool_audit.rs`) and `FsObservabilitySinks` (`src/observability.rs`): the tool-call audit log
+  and the trace sink (`JsonlTraceSink`, `src/trace_sink.rs`) that roko-cli attaches to a plan run's tool dispatcher
+  (`attach_tool_observability` in `crates/roko-cli/src/graph_execution/plan_runner.rs`). `RunScrubber` seeds the
+  secret scrubber they share.
+- `DiskMonitor` and `available_disk_mb` (`src/disk.rs`): free space for disk admission, `roko doctor` and serve's
+  status routes. `scan_target_dirs` and `cleanup_workspace_caches` (`src/target_cleanup.rs`): build-cache scans for
+  `roko doctor` and `roko cache`.
+- `workspace_plans_dir` (`src/workspace_plans.rs`): `plans/`, or `.roko/plans/` in an older workspace that keeps its
+  plans there; roko-cli and serve both ask it.
+- Exported, with no caller outside the crate: `GcEngine` (`src/gc.rs`), `Archiver` (`src/archive.rs`), `MetricsLog`
+  (`src/metrics.rs`) and `PointerStore` (`src/pointer.rs`, used only by roko-std's `expand_pointer`, which nothing
+  calls).
+
+## Invariants and files
+
+- A crash leaves at most a partial last line in a JSONL log, and readers skip it. Committed lines are never rewritten
+  in place: `compact`, rotation and generation replacement swap in a whole new file.
+- A JSON state file that several processes update goes through `with_locked_json_transaction`. A plain load and save
+  would lose the other process's update, since roko serve and a plan run can share a workspace.
+- A run id never appears in a path: a run index is named by its digest and opened without following a link, inside
+  a `.roko` that `roko_core::roko_dir` created private.
+- Audit and trace records are scrubbed of secrets before they reach disk.
+
+Files, all at the paths their callers pass:
+
+| Path | Writer |
+|---|---|
+| `.roko/signals.jsonl` | `FileSubstrate` (roko serve); a workspace with only `engrams.jsonl` is read from that |
+| `.roko/cold/` | `ArchiveColdSubstrate` |
+| `.roko/events-by-run/`, `.roko/runtime-events-by-run/` | `src/run_index.rs`, for the writers of the global logs |
+| `.roko/tool_audit.jsonl` | `ToolAuditLog`: an admit line and a result line per tool call |
+| `.roko/traces/<date>/<trace>.jsonl` | `JsonlTraceSink` |
+
+## Cargo features
+
+- `hdc` (default): `FileSubstrate` tags each stored signal with an HDC fingerprint (`roko-primitives`, base64).
+  roko-cli and roko-serve turn it on through their own `hdc` features.
+
+## Testing
+
+```bash
+cargo test -p roko-fs
+cargo test -p roko-fs --no-default-features
 ```
 
-## What's inside
+- `tests/property_tests.rs`: proptest properties of the layout, retention policies and GC reports.
+- The unit tests sit beside each module; `src/atomic.rs` and `src/log_rotation.rs` cover concurrent writers.
 
-- **`FileSubstrate`** — persists signals to `<dir>/engrams.jsonl`, replays on startup, serves queries from an in-memory index.
-- **`JsonlTraceSink`** — append-only trace log for debugging.
-- **`MetricsLog`** — structured counters written alongside signals.
+## Why it looks like this
 
-## Example
-
-```rust
-use roko_fs::FileSubstrate;
-use roko_core::{Signal, Substrate, Context, Query, Kind};
-
-let sub = FileSubstrate::open(".roko").await?;   // replays existing log
-sub.put(signal).await?;                          // appends one JSONL line
-
-// State survives restart:
-drop(sub);
-let reopened = FileSubstrate::open(".roko").await?;
-let all = reopened.query(&Query::of_kind(Kind::Episode), &Context::now()).await?;
-```
-
-## Why JSONL + in-memory index
-
-- **Append-only** writes are crash-safe — a partial last line is skipped on replay.
-- **JSONL** is grep-able, diff-able, human-readable. You can inspect `.roko/engrams.jsonl` with `jq` and see exactly what happened.
-- **In-memory index** gives the same query latency as `MemorySubstrate` (tens of MB per million signals).
-- Swap in SQLite/sled later behind the same `Substrate` trait without touching callers.
-
-## Compaction
-
-`FileSubstrate::compact` rewrites the log, dropping superseded signals (e.g. ones fully subsumed by derived children with decayed-to-zero scores). Callers decide the policy; the substrate just enforces append-only semantics between compactions.
-
-## Trace sinks
-
-`JsonlTraceSink` writes structured trace events to a parallel file. Use for post-hoc debugging of loop_tick runs without interleaving with signals.
+- The signal log is `signals.jsonl`; `engrams.jsonl` is read only as a fallback for older workspaces (`b395e783c`).
+- One atomic-write implementation, in roko-core, replaced six private copies; roko-fs re-exports it (`fd2b5966c`).
+- Shared learning stores are merged under a lock because concurrent CLI runs and roko serve overwrote each other's
+  router state (bug-9c88ac, bug-605a8a).
+- `.roko` is created private and run indexes are opened without following links, so a run's events reach serve under
+  umask 002 (bug-02f151, `6c0113045`).
+- A tool call keeps no separate metrics file: its trace and its audit record say what it did (backlog 2123,
+  `ec53fe3bb`).
+- One scrubber per process, seeded with the secrets of the `.env` files rather than every `.env` value
+  (`551a339e1`, bug-cef888).
+- New plans go in `plans/`, and `.roko/plans/` stays the plans directory only for a workspace that already keeps
+  plans there (`1e0073605`).

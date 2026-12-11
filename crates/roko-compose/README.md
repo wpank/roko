@@ -1,48 +1,54 @@
 # roko-compose
 
-`Composer` implementations for Roko — assemble signals into structured outputs under a resource budget.
+Prompt assembly for roko: the role system prompt every agent runs with, and the composer that fits prompt sections to
+a token budget.
 
-## Install
+## What it is
 
-```toml
-[dependencies]
-roko-compose = { path = "../roko-compose" }
-roko-core = { path = "../roko-core" }
-```
+The crate sits in layer 2. Its dependents are roko-cli, roko-serve and roko-acp, plus roko-runtime and roko-tests as
+dev-dependencies. Three surfaces build their system prompts here, through one constructor:
 
-## How a role's system prompt is built
+- plan tasks: roko-cli's `PromptAssembler` (`crates/roko-cli/src/dispatch/prompt_builder.rs`) builds a
+  `RoleSystemPromptSpec` for every try and adds what the plan path gathers (knowledge, playbooks, error patterns,
+  retry feedback);
+- editor sessions: roko-acp's `AcpSession::build_system_prompt` (`crates/roko-acp/src/session.rs`);
+- `roko chat`: roko-cli's chat session (`crates/roko-cli/src/chat_session.rs`).
 
-A plan task's agent (`roko run`, Graph plan runs) gets its system prompt from one constructor:
+roko-serve's dispatch (`crates/roko-serve/src/dispatch.rs`) uses `SystemPromptBuilder` directly. The default build
+uses roko-learn's playbooks, skills and section-effectiveness registry, roko-neuro's context chunks and roko-agent
+(history compaction); roko-daimon and roko-dreams serve the parked cross-cut functors.
 
-1. roko-cli's `dispatch::prompt_builder::PromptAssembler::assemble` builds a `RoleSystemPromptSpec`
-   (`src/role_prompts.rs`) from the task's role, its `TaskContext` (task text, plan, workspace, context and files) and
-   its tool allowlist, plus what the plan path gathered: knowledge from the roko-neuro store, playbooks, skills, group
-   pheromones and a retry's gate feedback.
-2. The spec drives `SystemPromptBuilder` (`src/system_prompt_builder.rs`) layer by layer: the role identity
-   (`src/role_identity.rs`), conventions, tool policy, anti-patterns, domain, context, files, task, gate feedback and
-   the learned extras. Each layer has a cache tier, and `build` normalizes whitespace so the prefix stays byte-stable
-   for provider prompt caching.
-3. `PromptComposer` (`src/prompt.rs`) fits the sections to the token budget (per-role caps in `src/budget.rs`), and
-   `dynamic_placement` (`src/attention.rs`) orders them for the model's attention curve.
+## Main types and functions
 
-## What's inside
-
-| Type | Purpose |
-| --- | --- |
-| `RoleSystemPromptSpec` | The typed spec of a role's system prompt (see above) |
-| `SystemPromptBuilder` | The layered, cache-tiered system prompt builder the spec drives |
-| `PromptSection` | One labeled, priority-tagged, placement-tagged prompt fragment |
-| `PromptComposer` | Assembles sections into a final `Prompt` signal under a token budget |
-| `SectionScorer` | Ranks sections by priority × recency × relevance |
-| `PromptBuild` | Return struct carrying the assembled prompt + dropped-section bookkeeping |
-| `ContextStrategy` | Knobs: U-shape placement, priority-based dropping, cache-friendly ordering |
-| `CacheLayer` | Stable prefix for prompt-caching across runs |
-
-## Example
+- `RoleSystemPromptSpec`, `TaskContext` (`src/role_prompts.rs`): the typed spec of a system prompt: the role, the
+  surface, the task's context and files, the tool allowlist, and the learned extras. `compose_build_with_budget` and
+  its variants fit the result to a token budget. The module also loads the built-in role policies from the bundled
+  manifest (`builtin_role_profile_for`, `builtin_role_policy_from_manifest`).
+- `SystemPromptBuilder` (`src/system_prompt_builder.rs`): builds the prompt layer by layer, each layer in a cache
+  tier: role identity, conventions and tool instructions (system); domain context and active signals (session);
+  task context, techniques and anti-patterns (task); gate feedback and affect guidance (dynamic). `build` emits the
+  layers in tier order and normalizes whitespace (`normalize_for_caching`).
+- `role_identity_for`, `surface_identity_for`, `PromptSurface` (`src/role_identity.rs`): the identity text that
+  opens every system prompt: the plan roles' identities (a role without one gets a one-line identity naming it),
+  the editor identities (`EDITOR_PLAN`, `EDITOR_RESEARCH`, `EDITOR_CODE`) and `CHAT`.
+- `PromptComposer`, `PromptSection`, `SectionPriority`, `Placement`, `CacheLayer`, `PromptBuild`
+  (`src/prompt.rs`): fit labeled, priority-tagged sections to a token budget. `PromptComposer` implements the kernel
+  `Compose` trait, and `CompositionManifest` records what was kept and what was dropped, without the prompt text.
+  `estimate_tokens` counts four bytes per token, rounded up.
+- `SectionScorer`, `GoalDirectedHeuristicScorer` (`src/scorer.rs`): rank sections under budget pressure.
+- `budget_for`, `adaptive_budget_for` (`src/budget.rs`): each role's section caps, scaled to the model's context
+  window.
+- `dynamic_placement` (`src/attention.rs`): orders sections for the model's attention curve.
+- `MultiPatchForager`, `SourceForagingProfile` (`src/foraging.rs`): the predictive-foraging helpers the plan path's
+  context retrieval uses.
+- `BudgetPredictor` (`src/budget_predictor.rs`): predicts a task's token budget from its features and efficiency
+  history.
+- `detect_conventions`, `ProjectConventions` (`src/conventions.rs`) and `TokenCounter` (`src/token_counter.rs`):
+  project conventions and model-aware token counts, which `roko chat` uses.
 
 ```rust
 use roko_compose::{Placement, PromptComposer, PromptSection, SectionPriority};
-use roko_core::{Budget, Composer, Context};
+use roko_core::{Budget, Compose, Context};
 use roko_std::NoOpScorer;
 
 let role = PromptSection::new("role", "You are a Rust engineer.")
@@ -53,19 +59,58 @@ let task = PromptSection::new("task", user_request)
     .with_priority(SectionPriority::Critical)
     .with_placement(Placement::End)
     .into_signal()?;
-
-let prompt = PromptComposer::new()
-    .compose(&[role, task], &Budget::tokens(8000), &NoOpScorer, &Context::now())?;
+let prompt = PromptComposer::new().compose(&[role, task], &Budget::tokens(8000), &NoOpScorer, &Context::now())?;
 ```
 
-## Design principle
+## Invariants and files
 
-**Composers do not read files.** The app layer reads files, wraps their contents in `Signal<PromptSection>`s, and passes them to the composer. This enforces the strict I/O boundary — composers are pure functions of their inputs.
+- Composers do not read files. The caller reads them and passes their contents in as sections, so composition is a
+  pure function of its inputs (`src/lib.rs`).
+- The role tier of a system prompt (identity, conventions, tool policy) is byte-identical for every task of a role,
+  so a provider's prompt cache holds across tasks. Editing an identity string invalidates every cached prompt of that
+  role.
+- Under budget pressure sections drop lowest priority first. A `Critical` section is never dropped: if one alone
+  exceeds the budget, `PromptComposer` returns an error.
+- Files: `budget_predictor::load_or_calibrate` reads `budget-predictor.json` in the learn directory it is given, or
+  calibrates from that directory's `efficiency.jsonl`. roko-cli's `check_budget_admission`
+  (`crates/roko-cli/src/run.rs`) passes `.roko/learn/`. The crate reads and writes no other `.roko/` file.
 
-## Token estimation
+## Cargo features
 
-`estimate_tokens(text)` uses a 4-bytes-per-token heuristic. Swap in a real tokenizer (tiktoken/huggingface) upstream if you need precision; the composer only cares that the function is monotonic.
+- `hdc` (default): turns on roko-neuro's `hdc` feature, and compiles `PromptComposer::with_hdc_dedup`, an opt-in
+  filter of duplicate sections that no caller in the workspace turns on.
+- `cross-cut-functors` (off by default; parked, decision 9201): the cross-cut functors (`cross_cut`,
+  `memory_functor`, `daimon_functor`, `dreams_functor`, `safety_functor`, `natural_transforms`) and
+  `CrossCutArbitrator`. Nothing outside the crate calls them (decision 9223).
 
-## U-shape placement
+## Testing
 
-`PromptComposer` honors `Placement::Start`, `Placement::End`, and `Placement::Body`. Under budget pressure, `Body`-placed sections get dropped first (lowest priority), preserving the U-shape attention pattern (critical info at start and end of the prompt).
+```bash
+cargo test -p roko-compose
+cargo test -p roko-compose --test system_prompt_snapshot
+cargo test -p roko-compose --features cross-cut-functors
+```
+
+- `tests/system_prompt_snapshot.rs`: an insta snapshot of each role's system prompt (`tests/snapshots/`). A prompt
+  change shows up as a snapshot diff; review it with `cargo insta review`.
+- `tests/cache_stability.rs`: tasks of one role share the role tier byte for byte, whatever their task, files or
+  domain.
+- `tests/property_tests.rs`: `normalize_for_caching`, `SystemPromptBuilder::build`, `estimate_tokens` and the
+  `SectionPriority` order.
+
+## Why it looks like this
+
+- **One constructor for every system prompt.** Plan tasks, `roko chat` and editor sessions built their prompts three
+  ways, and the editor's prompt lost its working directory (find-abe4be).
+- **Only the identities of the role templates survive.** The template bodies rendered prompts no run sent; their
+  identity strings live in `src/role_identity.rs` (find-d23ce7).
+- **One retrieval design.** An uncalled second design (a bidding context provider, its Graph cells and a retrieval
+  bidder) was deleted; the plan path's prompt builder is the one that runs (find-a403de).
+- **Budgets allocate density-greedy.** The VCG auction and its learning bidders were retired because no run ever
+  registered a bidder; the strategy names still parse (backlog 4218).
+- **A task's declared files get a section of their own**, under the role's file budget, so a long spec cannot crowd
+  out the structured context (bug-a8a787).
+- **Review and fix roles keep their verify commands and gate feedback** despite their small context budget
+  (gap-c8bfc8).
+- **The conventions layer carries no layout of roko's own repository.** A fixed stanza once sent every agent,
+  whatever its project, to `.roko/plans/` files that only roko's repository has (bug-7ecea3).

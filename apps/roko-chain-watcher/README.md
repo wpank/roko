@@ -35,13 +35,15 @@ Thresholds live as constants at the top of `src/reactions.rs`.
 
 ## Quick start
 
+Both binaries belong to the chain workspace ([`chain/`](../../chain/README.md)); run these from the repository root.
+
 ```bash
 # Terminal 1: start mirage with chain extensions
-cargo run --bin mirage-rs --features binary,chain -- \
+cargo run --manifest-path chain/Cargo.toml --target-dir target -p mirage-rs --features binary,chain -- \
   --enable-hdc --enable-knowledge --enable-stigmergy
 
 # Terminal 2: start roko-chain-watcher
-cargo run --bin roko-chain-watcher -- \
+cargo run --manifest-path chain/Cargo.toml --target-dir target -p roko-chain-watcher -- \
   --rpc-url http://127.0.0.1:8545 \
   --watcher-id alice-watcher-01
 ```

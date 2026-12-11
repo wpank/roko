@@ -4,15 +4,16 @@
 
 ## Feature surface
 
-| Feature        | Status  | Purpose                                                                                                  |
-|----------------|---------|----------------------------------------------------------------------------------------------------------|
-| `binary`       | default | Enable the `mirage-rs` binary entrypoint (`src/main.rs`).                                                |
-| `library`      | opt-in  | Library-only usage (no binary).                                                                          |
-| `sim-gas`      | opt-in  | Use revm's gas accounting path.                                                                          |
-| `chain`        | opt-in  | HDC index, `InsightEntry` knowledge layer, stigmergy pheromones. Adds `chain_*` JSON-RPC methods.        |
-| `roko`         | opt-in  | Bridge to `roko-core` traits: `SimulationGate`, `HdcSubstrate`, `ChainSubstrate`. Implies `chain`.       |
+| Feature         | Status  | Purpose                                                                                                  |
+|-----------------|---------|----------------------------------------------------------------------------------------------------------|
+| `binary`        | default | Enable the `mirage-rs` binary entrypoint (`src/main.rs`).                                                |
+| `chain`         | default | HDC index, `InsightEntry` knowledge layer, stigmergy pheromones. Adds `chain_*` JSON-RPC methods.        |
+| `dashboard-api` | default | The `/api/*` REST surface for dashboards. `chain` implies it.                                            |
+| `roko`          | opt-in  | Bridge to `roko-core` traits: `SimulationGate` (`Verify`), `HdcSubstrate` and `ChainSubstrate` (`Store`). Implies `chain`. |
 
-Default build = pure EVM fork simulator. The `chain` / `roko` extensions are opt-in so consumers who only want an Anvil-style simulator pay nothing for them.
+The default build is the binary with the chain extensions. `--no-default-features --features binary` builds the pure EVM fork simulator, and `--no-default-features` alone builds the library only.
+
+mirage-rs belongs to the chain workspace ([`chain/Cargo.toml`](../../chain/README.md)), not the default one. From the repository root, add `--manifest-path chain/Cargo.toml --target-dir target` to the `cargo run`, `cargo build` and `cargo test` commands in this README.
 
 ## Add as a dependency
 
@@ -21,13 +22,13 @@ Paths below are relative to the `roko/` workspace root. From outside the workspa
 ```toml
 [dependencies]
 # Pure EVM fork simulator, no chain extensions.
-mirage-rs = { path = "apps/mirage-rs", default-features = false, features = ["library"] }
+mirage-rs = { path = "apps/mirage-rs", default-features = false }
 
 # With the agent-chain knowledge layer (HDC + insight entries + pheromones).
-mirage-rs = { path = "apps/mirage-rs", default-features = false, features = ["library", "chain"] }
+mirage-rs = { path = "apps/mirage-rs", default-features = false, features = ["chain"] }
 
-# Full roko integration (Gate + Substrate impls usable in a roko golem).
-mirage-rs = { path = "apps/mirage-rs", default-features = false, features = ["library", "roko"] }
+# Full roko integration (Verify + Store impls usable by roko agents).
+mirage-rs = { path = "apps/mirage-rs", default-features = false, features = ["roko"] }
 ```
 
 ## Quickstart
@@ -488,7 +489,7 @@ mirage-rs ships as both a binary and a library crate.
 
 ```toml
 [dependencies]
-mirage-rs = { path = "apps/mirage-rs", default-features = false, features = ["library"] }
+mirage-rs = { path = "apps/mirage-rs", default-features = false }
 ```
 
 ### Spawning a test instance
@@ -1862,18 +1863,17 @@ cargo test -p mirage-rs --test integration
 | Feature | Default | Description |
 |---------|---------|-------------|
 | `binary` | yes | Includes the CLI entrypoint (required to build `src/main.rs`) |
-| `library` | no | Library-only builds (no binary dependencies) |
-| `sim-gas` | no | Gas simulation instrumentation |
-| `chain` | no | HDC index + `InsightEntry` knowledge layer + stigmergy pheromones + `chain_*` JSON-RPC methods |
-| `roko` | no | Implements `roko_core::{Gate, Substrate}` over mirage (implies `chain`) |
+| `chain` | yes | HDC index + `InsightEntry` knowledge layer + stigmergy pheromones + `chain_*` JSON-RPC methods |
+| `dashboard-api` | yes | The `/api/*` REST surface (`chain` implies it) |
+| `roko` | no | Implements roko-core's `Verify` and `Store` traits over mirage (implies `chain`) |
 
 Feature flags compose additively:
 
 ```bash
-cargo build -p mirage-rs                                    # binary (default)
-cargo build -p mirage-rs --no-default-features -F library   # library-only
-cargo build -p mirage-rs -F chain                           # EVM + knowledge layer
-cargo build -p mirage-rs -F roko                            # EVM + knowledge + roko traits
+cargo build -p mirage-rs                                       # binary + chain extensions (default)
+cargo build -p mirage-rs --no-default-features                 # library-only
+cargo build -p mirage-rs --no-default-features -F binary       # pure EVM fork simulator binary
+cargo build -p mirage-rs -F roko                               # EVM + knowledge + roko traits
 ```
 
 ## Startup artifacts

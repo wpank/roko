@@ -5,9 +5,10 @@ Learning subsystems -- episodic memory, pattern discovery, model routing, and fe
 ## What it does
 
 Holds the stores a run learns into and the policies that read them back. Graph runs drive it
-from roko-cli (`graph_execution/plan_runner.rs` builds the feedback sinks, `graph_task_dispatch/`
-calls the stores per attempt); capture episodes reach it through `runtime_feedback`'s
-`LearningRuntime`. The crate doc in `src/lib.rs` maps every module by who uses it.
+from roko-cli (`crates/roko-cli/src/graph_execution/plan_runner.rs` builds the feedback sinks,
+`crates/roko-cli/src/graph_task_dispatch/` calls the stores per attempt); capture episodes reach it
+through `runtime_feedback`'s `LearningRuntime`. The crate doc in `src/lib.rs` maps every module by
+who uses it.
 
 ## Key types and modules
 

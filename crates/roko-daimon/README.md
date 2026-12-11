@@ -1,47 +1,71 @@
 # roko-daimon
 
-Affect state, somatic markers, and dispatch modulation for Roko agents.
+The affect engine: a PAD (pleasure, arousal, dominance) state that task outcomes move and that can shift routing.
 
-## What it does
+## What it is
 
-Provides a standalone affect engine for the plan runner. Maintains the current PAD
-(Pleasure-Arousal-Dominance) state using a three-layer ALMA temporal model (Gebhard 2005),
-appraises task events into emotional state changes, stores situation-specific somatic markers
-via k-d tree retrieval, and modulates dispatch parameters (model selection, retry policy) based
-on accumulated affect.
+roko-daimon holds an agent's affect state, appraises task events into it, keeps somatic markers (situations and how
+they turned out) in a k-d tree, and turns the state into dispatch parameters. It is a layer 2 library
+(`[package.metadata.roko] layer = 2`) that depends only on roko-core.
 
-## Key types and modules
+Dependents: roko-cli, roko-serve, roko-compose and roko-learn. Affect is held, so a default plan run does not use
+it: only `[daimon] enabled = true` makes a plan run load the state, appraise each settled attempt and let the state
+shift each dispatch's routing tier (`graph_daimon_state` in `crates/roko-cli/src/graph_execution/plan_runner.rs`).
+roko-serve keeps a `DaimonState` in its app state and appraises the episodes of its own dispatches. roko-learn reads
+`TierThresholds` and `queue_wait_arousal`; roko-compose's affect functors are behind its parked `cross-cut-functors`
+feature.
 
-- `AffectState` -- current PAD vector + confidence + behavioral state + ALMA layers
-- `AlmaLayers` -- three-layer temporal model: emotion (fast), mood (medium), temperament (slow)
-- `RetrievalWeights` -- four-factor scoring: recency, importance, relevance, emotional congruence
-- `SomaticMarker` / `SomaticTree` -- k-d tree of situation-outcome associations (8D strategy space)
-- `BehavioralStateTracker` -- classifies state from PAD + confidence
-- `GoalTree` / `GoalNode` -- emergent goal structures from behavior patterns
-- `goals` -- goal seeds, status tracking, emergent goal detection
-- `life_review` -- Butler 1963 memory retrieval, turning point detection, McAdams arcs
-- `mortality` -- Jonas/Heidegger mortality emotions, Nietzsche behavioral phases
-- `somatic_ta` -- somatic oracle bias, IIT Phi metric, PID synergy detection (TA-11)
-- `FatigueDetector` / `ErrorPatternTracker` -- dispatch modulation signals
-- `ContagionEvent` / `ContrarianTracker` -- inter-agent affect propagation
+## Main types and functions
 
-## Usage
+- `DaimonState` (`src/lib.rs`): the single entry point. It owns the `AffectState`, the `SomaticLandscape` and the
+  `StrategySpaceDefinition` that gives the somatic markers' eight coordinates their meaning. `load_or_new` reads a
+  saved state.
+- `AffectEngine` (`src/lib.rs`): the trait `DaimonState` implements: `appraise` an `AffectEvent` (such as
+  `AffectEvent::TaskOutcome`), `query` the state, `modulate` a `DispatchParams`, `persist` the state.
+- `AffectState` and `AlmaLayers` (`src/lib.rs`): the PAD vector with confidence, in three layers that change at
+  different speeds (emotion, mood, temperament).
+- `SomaticLandscape`, `SomaticMarker` and `StrategyCoordinates` (`src/lib.rs`): situation-outcome associations in an
+  eight-dimensional strategy space, queried by nearest neighbour.
+- `RetrievalWeights` and `emotional_congruence` (`src/lib.rs`): four-factor scoring (recency, importance, relevance,
+  emotional congruence) for memory retrieval.
+- `TierThresholds` (`src/phase2_stubs.rs`): the routing tier thresholds an affect state adjusts.
+- `policy::DaimonPolicy` (`src/policy.rs`): the affect policy adapter roko-serve's service factory builds.
+- `goals`, `life_review` and `somatic_ta` (`src/goals.rs`, `src/life_review.rs`, `src/somatic_ta.rs`): emergent goal
+  structures, narrative-arc classification of an affect history, and a somatic bias for oracle predictions.
 
-```rust
-use roko_daimon::{AffectState, RetrievalWeights};
-use roko_core::PadVector;
+## Invariants and files
 
-let mut state = AffectState::default();
-// Task succeeded -- positive appraisal
-state.apply_delta(0.3, -0.1, 0.2, 0.1, chrono::Utc::now());
+- With `[daimon] enabled` off (the default), a plan run builds no daimon state: it appraises no attempt, routing gets
+  the neutral policy, and `.roko/daimon/affect.json` is neither read nor written.
+- A plan run builds the state only when `[daimon.strategy_space] dimensions` lists exactly eight labels.
+- The state on disk is the whole `DaimonState` as JSON; every field but `state` has a serde default, so a file
+  without the newer fields still loads. `load_or_new` falls back to a fresh neutral state when the file is missing or
+  does not parse: a damaged state file resets affect rather than failing the run.
 
-let weights = RetrievalWeights::default();
-let score = weights.score(recency, importance, relevance, emotional_congruence);
+Files: `.roko/daimon/affect.json`, read and written by a plan run with `[daimon] enabled` (`DaimonPersistenceSink` in
+`crates/roko-cli/src/runtime_feedback/plan_completion.rs`) and by roko-serve's app state.
+
+## Cargo features
+
+None.
+
+## Testing
+
+```bash
+cargo test -p roko-daimon
+cargo test -p roko-daimon --test pe09_regression
+cargo test -p roko-cli --lib default_config_builds_no_daimon_state   # affect stays off on a default plan run
 ```
 
-## Architecture
+- `tests/pe09_regression.rs`: regression coverage for the crate's public contracts.
 
-Sits alongside the orchestrator, receiving task outcome events and producing modulation
-signals that influence model routing (via `roko-learn` cascade router) and retry policy
-(via `roko-conductor`). Somatic markers provide fast, pre-cognitive "gut feel" about
-situations similar to past outcomes, biasing decisions before full deliberation.
+See [docs/ARCHITECTURE.md, "Feedback and learning"](../../docs/ARCHITECTURE.md#28-feedback-and-learning): the daimon
+sink is the only learning sink that hears a plan's completion.
+
+## Why it looks like this
+
+- Affect is held, not deleted: Will chose on 2026-09-29 to hold the affect and dream items rather than park them
+  (dec-e70592), so `[daimon] enabled` defaults to off.
+- A plan run shares one daimon state between the feedback facade and dispatch, so an appraisal can shift the next
+  dispatch's tier (#144).
+- Graph runs emit `FeedbackEvent::PlanCompleted` once per plan for the daimon sink alone (q-6b7cca).

@@ -1,163 +1,88 @@
 # roko-agent-server
 
-Per-agent HTTP sidecar. Every Roko agent you register with the control plane
-runs one of these — a small Axum server that exposes the agent's behaviour
-over REST + WebSocket. The control plane (`roko-serve`) fans discovery and
-messaging requests out to each sidecar.
+The per-agent HTTP sidecar: a small axum server that puts one long-running agent's messaging, predictions, research
+and task queue behind REST and a WebSocket.
 
-## Why a sidecar per agent
+## What it is
 
-Roko agents are long-lived processes with their own state (sessions,
-prediction history, knowledge caches). Colocating HTTP surface with process
-state avoids cross-process coordination on every request and lets each agent
-evolve its own schema without version-locking the whole fleet.
+A layer 4 library over roko-core, roko-agent, roko-fs, roko-learn, roko-neuro and agent-relay, with roko-chain only
+under its `chain` feature. roko-cli and roko-serve depend on it, both with default features off.
 
-## Endpoints
+- `roko agent serve` (`crates/roko-cli/src/agent_serve.rs`) runs a sidecar with messaging and predictions, a
+  dispatcher built from the agent's model, and bearer auth when a token is given. On start it registers at roko
+  serve's `POST /api/agents/register` and then posts heartbeats to `POST /api/heartbeats`.
+- roko serve starts sidecars with `POST /api/agents/{id}/start`, which spawns `roko agent serve` under its
+  `ProcessSupervisor` (`crates/roko-serve/src/routes/agents.rs`). Its aggregation routes
+  (`crates/roko-serve/src/routes/aggregator.rs`: `GET /api/agents`, `/api/agents/topology`,
+  `/api/agents/{id}/stats` and more) read the registered sidecars. Its parked relay bridge reuses this crate's
+  relay client.
 
-### Always-on
+A sidecar is not a control plane or a scheduler: it knows nothing about other agents or plans, and work reaches it
+only through its routes or the relay.
 
-| Method | Path | Response shape |
-|--------|------|----------------|
-| `GET` | `/health` | `{"status": "ok", "agent_id", "version"}` |
-| `GET` | `/capabilities` | `{"features": [...], "version": ...}` |
-| `GET` | `/stats` (protected) | counters for message/turn/error, memory footprint |
+## Main types and functions
 
-### Messaging (feature-gated)
+- `AgentServer` and `AgentServerBuilder` (`src/lib.rs`): `AgentServer::builder()`, then `agent_id` (required),
+  `bind`, `auth`, the feature switches `messaging`, `predictions`, `research` and `tasks`, `with_message_dispatcher`,
+  `knowledge_store`, `state_store_path`, `serve_url` and `registration`; `build` returns the server and `serve` runs
+  it. `router` builds the routes without binding, for tests.
+- `AgentState` (`src/state.rs`): the shared state: metrics, predictions, tasks, the log and the optional
+  dispatcher, knowledge store and state store. `DispatchLike` is the seam a dispatcher implements, for one turn and
+  for a streaming turn; `FileStateStore` persists predictions and tasks.
+- Routes (`src/features/`):
+  - always: `GET /health` and `GET /capabilities` (public); `GET /stats` and `GET /logs` (behind bearer auth when it
+    is set);
+  - `messaging`: `POST /message`, one turn through the dispatcher, and `GET /stream`, a WebSocket where each text
+    message is one turn;
+  - `predictions`: `GET` and `POST /predictions`, `GET /predictions/residuals`, `GET /predictions/{id}`;
+  - `research`: `POST /research`, answered from the attached knowledge store (`local_knowledge` mode only);
+  - `tasks`: `GET` and `POST /tasks`, `POST /tasks/{id}/accept`, `POST /tasks/{id}/complete`.
+- `BearerAuth` (`src/auth/bearer.rs`): the token check on every route but `/health` and `/capabilities`.
+- `AgentRegistration` and `AgentCard` (`src/registration.rs`): the agent card a sidecar publishes, and best-effort
+  ERC-8004 identity-registry updates under `chain`.
+- `RelayClientConfig` and the relay client (`src/features/relay_client.rs`): presence, card hosting and messaging
+  through an agent-relay (`apps/agent-relay`).
 
-| Method | Path | What it does |
-|--------|------|--------------|
-| `POST` | `/message` | One turn through the configured `LlmBackend`. Returns full response with usage, session, finish reason. |
-| `GET` | `/stream` | WebSocket streaming turn. Server emits `{chunk}`, `{reasoning}`, `{tool_call}`, `{usage}`, and terminal `{done: true}` frames. |
+`POST /message` answers `{"response", "reasoning", "usage", "session", "finish_reason", "signal_id", "context"}`,
+or `503` when no dispatcher is attached and `502` when the turn fails. `/stream` sends `chunk`, `reasoning`,
+`tool_call`, `tool_call_delta`, `tool_call_end` and `usage` frames with `"done": false`, then one
+`{"done": true, "session", "usage", "finish_reason"}` frame, or `{"error", "done": true}`.
 
-`POST /message` wire shape:
+## Invariants and files
 
-```json
-// request
-{
-  "prompt": "Analyse the latest gate failures",
-  "context": { "extra": { "thread": "abc" } }
-}
+- A route group that is not switched on is absent and answers `404`; `503` means the group is on but cannot serve,
+  such as messaging without a dispatcher. `GET /capabilities` lists only the groups that are on.
+- `/stream` holds a bounded number of events (`STREAM_EVENT_CAPACITY`): when the socket falls behind, the dispatcher
+  waits instead of queueing without limit.
+- `GET /logs` returns a bounded tail of the log, scrubbed of secrets.
+- State is restored from the state store before the server accepts a request.
 
-// 200 OK response
-{
-  "response": "The last 5 failures share a pattern...",
-  "reasoning": null,
-  "usage": { "prompt_tokens": 421, "completion_tokens": 183 },
-  "session": { "session_id": "sess-1", "thread_id": null, "conversation_id": null },
-  "finish_reason": "stop",
-  "engram_id": "engram-f2...",
-  "context": { "extra": { "thread": "abc" } }
-}
+Files, relative to the process's working directory: the log at `.roko/agents/<agent_id>/log` (`with_log_path`
+overrides it), and the prediction and task state at the path `state_store_path` names. `roko agent serve` also adds
+the agent to `.roko/runtime/agents.json` and removes it on shutdown.
 
-// 503 — no dispatcher configured on this agent
-{ "error": "agent has no configured dispatcher" }
+## Cargo features
 
-// 502 — backend returned an error
-{ "error": "dispatch failed: <backend error>" }
-```
-
-`GET /stream` (WebSocket) frame shapes:
-
-```json
-{ "chunk": "Hello", "done": false }
-{ "reasoning": "Analysing inputs...", "done": false }
-{ "tool_call": { "index": 0, "id_delta": null, "name_delta": "shell", "arguments_delta": "{\"cmd\":\"ls\"}" }, "done": false }
-{ "usage": { "prompt_tokens": 421, "completion_tokens": 42 }, "done": false }
-{ "done": true, "session": {...}, "usage": {...}, "finish_reason": "stop" }
-
-// error termination
-{ "error": "dispatch failed: ...", "done": true }
-```
-
-### Predictions (feature-gated)
-
-| Method | Path | What it does |
-|--------|------|--------------|
-| `GET` | `/predictions` | List prediction sessions known to this agent |
-| `POST` | `/predictions` | Record a new prediction |
-| `GET` | `/predictions/residuals` | Recent prediction residuals (actual vs predicted) |
-| `GET` | `/predictions/{id}` | Single prediction detail |
-
-### Research (feature-gated)
-
-`POST /research` — run a scoped research task inside this agent, returning
-a bundle of citations and a synthesis.
-
-### Tasks (feature-gated)
-
-| Method | Path | What it does |
-|--------|------|--------------|
-| `GET` | `/tasks` | List agent-owned tasks |
-| `POST` | `/tasks/{id}/accept` | Accept an assigned task |
-| `POST` | `/tasks/{id}/complete` | Complete with typed `Artifact` (file diff, knowledge entry, signal ref) |
-
-## Running standalone
-
-Normally a sidecar is started by the agent registration flow, but for
-development you can spin one up directly:
-
-```rust
-use roko_agent_server::{AgentServer, AgentState};
-use std::sync::Arc;
-
-let state = AgentState::new(
-    "my-agent".into(),
-    None,
-    "0.1.0".into(),
-    vec!["messaging".into()],
-    /* knowledge */ None,
-    /* llm_backend */ Some(backend),
-    /* registration */ None,
-);
-
-let server = AgentServer::builder()
-    .bind("127.0.0.1:7788")
-    .state(Arc::new(state))
-    .with_dispatcher(dispatcher)
-    .build()
-    .await?;
-
-server.serve().await?;
-```
-
-## Feature flags on a `Capability` list
-
-At build time the `AgentState` carries a `Vec<String>` of enabled features.
-A feature name in the list turns on its route group. Default build enables:
-`messaging`, `predictions`, `research`, `tasks`.
-
-Absent features return `404`, not `503`. `503` is reserved for *configured
-but misconfigured* paths (e.g. messaging enabled, dispatcher missing).
-
-## Aggregation via the control plane
-
-When `roko-serve` is running with the aggregator, every request to
-`/api/agents/{id}/*` is proxied to the matching sidecar by `agent_id`.
-Discovery (`GET /api/agents`) returns the union of all sidecar health +
-capability reports. This lets a dashboard call a single base URL while
-each agent remains independent.
+- `chain` (default): ERC-8004 registration and a chain client in the state, through roko-chain and
+  alloy-primitives. roko-cli and roko-serve take the crate without it and turn it on from their parked `chain`
+  features (decision 9201).
 
 ## Testing
 
 ```bash
-cargo test -p roko-agent-server --lib
-cargo test -p roko-agent-server --tests
-cargo clippy -p roko-agent-server --no-deps -- -D warnings
+cargo test -p roko-agent-server
+cargo test -p roko-agent-server --test sidecar_integration
 ```
 
-The integration tests (added in T19) boot a real Axum server on a random
-port, hit it via `reqwest`, and verify every branch of `/message` and
-`/stream` against a mock `LlmBackend`.
+- `tests/sidecar_integration.rs`: every route and method over a real listener with fake services: features off
+  answering `404`, the capability list, the auth boundary, messaging and stream errors, prediction math, the task
+  lifecycle, research modes, and the log tail's scrubbing and bounds. No provider or network credentials.
+- `tests/relay_registration.rs`: relay registration with and without a wallet: the relay hosts the card, the direct
+  routes keep working, and a wallet-backed registration submits the card URI.
 
-## What it is not
+## Why it looks like this
 
-- **Not a control plane.** It has no knowledge of other agents or plans.
-  All cross-agent coordination lives in `roko-serve`.
-- **Not a scheduler.** Task dispatch into the sidecar is the caller's job;
-  this crate only exposes the REST surface.
-
-## Related docs
-
-- `crates/roko-serve/README.md` — the control plane that aggregates
-  sidecars and exposes a unified API
-- Top-level `README.md` — architecture diagram + end-to-end setup
+- roko-cli and roko-serve depend on the sidecar without its default `chain` feature, which would otherwise pull
+  roko-chain into every build (gap-425d9e, `242115dfe`).
+- The stream channel is bounded because the sidecar's `/stream` queue grew without limit when a client read slowly
+  (bug-97c2dc, `ca379a448`).

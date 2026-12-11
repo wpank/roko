@@ -406,6 +406,9 @@ pub async fn daemon_start(workdir: &Path, foreground: bool, port: u16) -> Result
     }
 
     if !foreground {
+        // A bind the safety check refuses fails here, in the caller's
+        // terminal, before a child starts (bug-96b6d9).
+        daemon_http_addr(&load_config_unified(workdir)?, port)?;
         spawn_detached_child(workdir, port)?;
         return Ok(());
     }
@@ -415,6 +418,9 @@ pub async fn daemon_start(workdir: &Path, foreground: bool, port: u16) -> Result
     let _workspace_lock = crate::workspace_lock::acquire_workspace_lock(&workdir.join(".roko"))?;
 
     let core_config = load_config_unified(workdir)?;
+    // Refuse an unsafe bind before daemon.json and the loops (bug-96b6d9);
+    // the HTTP task checks the address it binds again.
+    daemon_http_addr(&core_config, port)?;
     let cli_config = load_resolved_config(workdir)?.config;
     let dream_settings = cli_config.dreams.clone();
     let agent_settings = cli_config.agent.clone();
@@ -1541,11 +1547,15 @@ async fn graceful_shutdown_daemon(
 
     http_shutdown.cancel();
 
+    // A server that stopped with an error (an address in use) fails the
+    // daemon once it has shut down cleanly, so its exit status says so.
+    let mut server_error = None;
     match timeout(Duration::from_secs(10), server).await {
         Ok(join_result) => match join_result {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
                 warn!(error = %err, "daemon HTTP server stopped with error");
+                server_error = Some(err);
             }
             Err(join_err) => {
                 warn!(error = %join_err, "daemon HTTP server join failed");
@@ -1593,7 +1603,7 @@ async fn graceful_shutdown_daemon(
     stopped.state = DaemonState::Stopped;
     write_daemon_json(workdir, &stopped)?;
 
-    Ok(())
+    server_error.map_or(Ok(()), Err)
 }
 
 async fn flush_daemon_artifacts(workdir: &Path) -> Result<()> {
@@ -1875,6 +1885,45 @@ mod tests {
         assert_eq!(
             daemon_http_addr(&config, 6677).expect("default daemon bind"),
             "127.0.0.1:6677"
+        );
+    }
+
+    /// bug-96b6d9: a bind the safety check refuses fails `roko daemon start`
+    /// with the refusal's text before anything starts: no daemon.json, no
+    /// loops, no workspace lock left held.
+    #[tokio::test]
+    async fn daemon_start_refuses_unsafe_bind_before_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("roko.toml"),
+            "[server]\nbind = \"0.0.0.0\"\n\n[serve.auth]\nenabled = false\n",
+        )
+        .unwrap();
+
+        let error = daemon_start(dir.path(), true, 0)
+            .await
+            .expect_err("an unsafe public bind is refused");
+        assert!(
+            format!("{error:#}").contains("Public bind requires"),
+            "{error:#}"
+        );
+        assert!(!daemon_json_path(dir.path()).exists(), "nothing started");
+        assert!(
+            !crate::workspace_lock::workspace_lock_is_held(&dir.path().join(".roko")),
+            "the workspace lock is free again"
+        );
+
+        // The detached form refuses it before it spawns a child.
+        let error = daemon_start(dir.path(), false, 0)
+            .await
+            .expect_err("refused before a child starts");
+        assert!(
+            format!("{error:#}").contains("Public bind requires"),
+            "{error:#}"
+        );
+        assert!(
+            !log_path(dir.path(), "daemon.log").exists(),
+            "no child was spawned"
         );
     }
 

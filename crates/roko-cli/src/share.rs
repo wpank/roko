@@ -2,41 +2,26 @@
 //!
 //! [`scrub_share_text`] is what [`crate::run::write_shared_workflow_run`]
 //! applies to a run's prompt and output before it writes the shared
-//! transcript, in two passes:
-//! - [`roko_core::obs::LogScrubber`] for known secret patterns (API keys,
-//!   GitHub/Slack tokens, Bearer headers, env-var leaks), plus the literal
-//!   values in `~/.roko/.env` and `.roko/.env`, loaded at first call, so a
-//!   secret stored there is redacted even when no pattern knows its prefix;
-//! - a pass that redacts long hex (32 chars or more) and base64 (32 chars or
-//!   more) strings, the shape of raw secrets.
-//!
-//! roko-serve's `routes/shared_runs.rs` scrubs shared runs with its own copy
-//! of these passes.
+//! transcript: roko-core's [`LogScrubber::scrub_transcript`], the rule set
+//! roko-serve's share route redacts by too (its patterns, then long hex and
+//! base64 strings), with a scrubber that also holds the literal values in
+//! `~/.roko/.env` and `.roko/.env`, loaded at first call, so a secret stored
+//! there is redacted even when no pattern knows its prefix.
 
 use std::sync::OnceLock;
 
-use regex::Regex;
 use roko_core::obs::LogScrubber;
 
-/// Scrub a string using built-in secret patterns and long-string heuristics.
-///
-/// Applies two passes:
-/// 1. [`LogScrubber`] — redacts known secret patterns (API keys, tokens, etc.)
-///    **plus** any literal values loaded from `~/.roko/.env` and `.roko/.env` at
-///    first call, so that secrets added via `roko config set-secret` are always
-///    redacted even when the pattern-based rules do not recognise their prefix.
-/// 2. A secondary pass that redacts long hex (≥ 32 chars) and long base64
-///    (≥ 32 chars) strings that are likely raw secrets.
-///
-/// This mirrors `scrub_share_text` in `roko-serve/src/routes/shared_runs.rs`.
-///
-/// Exposed as `pub(crate)` so that [`crate::run::write_shared_workflow_run`] can
-/// apply the same scrubbing before persisting a [`RunTranscript`].
+/// `text` with its secrets redacted for a shared transcript
+/// ([`LogScrubber::scrub_transcript`]), by a scrubber that also holds the
+/// values in `~/.roko/.env` and `.roko/.env`, so that secrets added with
+/// `roko config set-secret` are redacted even when no pattern recognises
+/// their prefix.
 pub(crate) fn scrub_share_text(text: &str) -> String {
     static SCRUBBER: OnceLock<LogScrubber> = OnceLock::new();
-    let scrubber = SCRUBBER.get_or_init(build_share_scrubber);
-    let redacted = scrubber.scrub(text);
-    scrub_long_secret_like_strings(&redacted)
+    SCRUBBER
+        .get_or_init(build_share_scrubber)
+        .scrub_transcript(text)
 }
 
 /// Build the static [`LogScrubber`] used by [`scrub_share_text`].
@@ -85,111 +70,18 @@ fn load_env_file_into_scrubber(scrubber: &LogScrubber, path: &std::path::Path) {
     }
 }
 
-/// Redact long hex (≥ 32 contiguous hex chars) and long base64 (≥ 32 chars)
-/// strings. These are heuristics for raw secrets that the pattern-based scrubber
-/// won't necessarily know about.
-///
-/// Mirrors `scrub_long_secret_like_strings` in `shared_runs.rs`.
-fn scrub_long_secret_like_strings(text: &str) -> String {
-    let redacted = long_hex_secret_regex().replace_all(text, "$1[REDACTED]$3");
-    long_base64_secret_regex()
-        .replace_all(redacted.as_ref(), "$1[REDACTED]$3")
-        .into_owned()
-}
-
-fn long_hex_secret_regex() -> &'static Regex {
-    static REGEX: OnceLock<Regex> = OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"(^|[^0-9A-Fa-f])([0-9A-Fa-f]{32,})([^0-9A-Fa-f]|$)")
-            .expect("valid hex secret regex")
-    })
-}
-
-fn long_base64_secret_regex() -> &'static Regex {
-    static REGEX: OnceLock<Regex> = OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"(^|[^A-Za-z0-9+/=])([A-Za-z0-9+/=]{32,})([^A-Za-z0-9+/=]|$)")
-            .expect("valid base64 secret regex")
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The shared run's scrubber redacts by roko-core's transcript rules,
+    /// whose own table is `a_shared_transcript_loses_its_secrets`.
     #[test]
-    fn scrub_share_text_redacts_api_key_in_prompt() {
-        let scrubbed = scrub_share_text("Using ANTHROPIC_API_KEY=sk-ant-abc123xyz to call API");
-        assert!(!scrubbed.contains("sk-ant-abc123xyz"));
-        assert!(scrubbed.contains("[REDACTED]"));
-    }
-
-    #[test]
-    fn scrub_share_text_redacts_long_hex_string() {
-        // 32 hex chars — should be redacted by the long-hex heuristic
+    fn scrub_share_text_redacts_by_the_transcript_rules() {
         let scrubbed = scrub_share_text("token: 0123456789abcdef0123456789abcdef end");
-        assert!(!scrubbed.contains("0123456789abcdef0123456789abcdef"));
-        assert!(scrubbed.contains("[REDACTED]"));
-    }
-
-    #[test]
-    fn scrub_share_text_redacts_long_base64_string() {
-        // 32+ base64 chars
-        let scrubbed = scrub_share_text("value QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo= end");
-        assert!(!scrubbed.contains("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo="));
-        assert!(scrubbed.contains("[REDACTED]"));
-    }
-
-    #[test]
-    fn scrub_share_text_leaves_clean_text_unchanged() {
+        assert_eq!(scrubbed, "token: [REDACTED] end");
         let clean = "Summarize the Q3 results for the engineering team.";
         assert_eq!(scrub_share_text(clean), clean);
-    }
-
-    #[test]
-    fn scrub_share_text_redacts_key_prefix_api_key() {
-        // `key-...` API keys (20+ chars) must be redacted.
-        let scrubbed =
-            scrub_share_text("using key-abcdefghijklmnopqrstuvwxyz in Authorization header");
-        assert!(
-            !scrubbed.contains("key-abcdefghijklmnopqrstuvwxyz"),
-            "key- API key leaked"
-        );
-        // The key- pattern emits [REDACTED:API_KEY]; accept any REDACTED marker.
-        assert!(
-            scrubbed.contains("[REDACTED"),
-            "no redaction marker in: {scrubbed}"
-        );
-    }
-
-    #[test]
-    fn scrub_share_text_redacts_perplexity_env_var() {
-        let scrubbed = scrub_share_text("set PERPLEXITY_API_KEY=pplx-abc123xyzlongvalue0000");
-        assert!(
-            !scrubbed.contains("pplx-abc123xyzlongvalue0000"),
-            "Perplexity key leaked"
-        );
-        assert!(scrubbed.contains("[REDACTED]"), "no redaction marker");
-    }
-
-    #[test]
-    fn scrub_share_text_redacts_cerebras_env_var() {
-        let scrubbed = scrub_share_text("CEREBRAS_API_KEY=csk-abcdefghijklmnopqrst123456");
-        assert!(
-            !scrubbed.contains("csk-abcdefghijklmnopqrst123456"),
-            "Cerebras key leaked"
-        );
-        assert!(scrubbed.contains("[REDACTED]"), "no redaction marker");
-    }
-
-    #[test]
-    fn scrub_share_text_redacts_gemini_env_var() {
-        let scrubbed = scrub_share_text("export GEMINI_API_KEY=AIzaSyAbcDefGhiJklMnoPqrStuvWxyz");
-        assert!(
-            !scrubbed.contains("AIzaSyAbcDefGhiJklMnoPqrStuvWxyz"),
-            "Gemini key leaked"
-        );
-        assert!(scrubbed.contains("[REDACTED]"), "no redaction marker");
     }
 
     /// Test that `load_env_file_into_scrubber` correctly adds literal values

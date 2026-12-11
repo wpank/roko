@@ -2,14 +2,16 @@
 id = "find-059540"
 kind = "finding"
 title = "map_provider_error kept a stale private copy of the billing classifier and matched HTTP statuses as bare substrings, so its text could disagree with classify_failure_text about the same failure"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
 subsystem = ["roko-agent/provider"]
 created = 2026-12-11
 updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "9d31a3890"
 source = "audit agent-providers PROV-03 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RG1 (providers2)"
 anchors = ["crates/roko-agent/src/provider/mod.rs::describe_failed_call"]
@@ -18,6 +20,15 @@ links = { depends_on = [], blocks = [], related = ["gap-38e879"], supersedes = [
 
 [[verify]]
 command = "! grep -nE 'contains\\(\"40[24]\"\\)|contains\\(\"429\"\\)' crates/roko-agent/src/provider/mod.rs && grep -rqw 'fn a_typed_failure_keeps_its_class_through_the_description' crates/roko-agent/src && cargo test -p roko-agent --lib a_typed_failure_keeps_its_class_through_the_description"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-11T01:51:20Z"
+commit = "9d31a3890"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "describe_failed_call (was map_provider_error) names the provider and keeps a failed call's words, adding what to check for a refused connection; the stale billing copy, the bare 401/402/404/429 substring branches and the error-only api_key_env plumbing of both HTTP backends are gone. a_typed_failure_keeps_its_class_through_the_description checks auth, rate limit and billing refusal keep their class through the description and that digits in a count decide nothing; rcargo test -p roko-agent lib passed; clippy -D warnings clean."
 +++
 
 ## Problem

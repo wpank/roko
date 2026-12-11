@@ -128,7 +128,7 @@ pub use harness::{
     CliOutput, EventParser, HarnessAdapter, HarnessCapabilities, HarnessError, HarnessEvent,
     HarnessProbe, HarnessService, HarnessTaskRequirements, HealthReport, McpMode, NewSessionOpts,
     OneShotMode, ProbeError, ScrubbedEnv, ServiceEndpoint, ServiceStatus, SessionId,
-    SessionResumeMode, SpawnedChild, StreamingMode, ToolInjection, TransportFlavor,
+    SessionResumeMode, StreamingMode, ToolInjection, TransportFlavor,
     harness_events_to_agent_result, validate_for_task,
 };
 pub use hermes::{

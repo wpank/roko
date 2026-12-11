@@ -1,23 +1,24 @@
-//! Shared subprocess lifecycle manager for one-shot and persistent agent harnesses.
+//! Shared subprocess lifecycle manager for one-shot agent harnesses (the
+//! Hermes one-shot CLI and `openclaw infer`).
 //!
-//! [`ChildProcessRunner`] encapsulates the common plumbing that every
-//! CLI-based agent needs: spawn, pipe stdin, stream stdout/stderr
-//! through an [`EventParser`], enforce timeouts, register/unregister
-//! PIDs, and clean up via [`kill_tree`](crate::process::kill::kill_tree).
+//! [`ChildProcessRunner`] encapsulates the common plumbing those agents
+//! need: spawn in its own process group, pipe stdin, stream stdout/stderr
+//! through an [`EventParser`], enforce the timeout and register/unregister
+//! the PID. A timed-out child is dropped, and `kill_on_drop` ends it.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use crate::process::env::{AgentEnv, apply_agent_env, apply_credential_scrub};
 use crate::process::group::set_process_group;
-use crate::process::kill::kill_tree;
 use crate::process::limits::{ResourceLimits, confined_command};
 use crate::process::registry::{register_spawned_pid, unregister_pid};
+use crate::process::write_prompt;
 use roko_core::child_env::CredentialScrub;
 
 use super::error::HarnessError;
@@ -44,29 +45,6 @@ impl ScrubbedEnv {
     }
 }
 
-/// A handle to a spawned persistent child process.
-///
-/// Returned by [`ChildProcessRunner::spawn_persistent`]. The caller
-/// owns the child and is responsible for driving its I/O.
-pub struct SpawnedChild {
-    /// The tokio child process.
-    pub child: tokio::process::Child,
-    /// PID of the spawned process.
-    pub pid: Option<u32>,
-}
-
-impl SpawnedChild {
-    /// Kill the child process and unregister its PID.
-    pub async fn kill(&mut self) {
-        if let Some(pid) = self.pid {
-            let _ = kill_tree(&mut self.child, std::time::Duration::from_millis(1200)).await;
-            if track_pids() {
-                unregister_pid(pid);
-            }
-        }
-    }
-}
-
 /// Whether to track PIDs in the global registry.
 ///
 /// Disabled during `#[cfg(test)]` to avoid poisoning the global
@@ -81,7 +59,7 @@ const fn track_pids() -> bool {
 /// an [`EventParser`], timeout enforcement, PID registration, and
 /// cleanup. Each agent adapter constructs a `ChildProcessRunner` with
 /// the harness binary path and working directory, then calls
-/// [`run_one_shot()`] or [`spawn_persistent()`].
+/// [`run_one_shot()`].
 pub struct ChildProcessRunner {
     /// Path to the harness binary.
     program: PathBuf,
@@ -162,22 +140,25 @@ impl ChildProcessRunner {
     /// Run a one-shot command, stream its output through a parser, and
     /// return the collected events.
     ///
-    /// The process is spawned, optional stdin is piped, stdout/stderr
-    /// are streamed line-by-line through the parser, and the process is
-    /// awaited. On timeout, the process tree is killed.
+    /// The process is spawned with `stdin_data` written to its stdin (else
+    /// its stdin closed at once), stdout/stderr are streamed line-by-line
+    /// through the parser, and the process is awaited. The timeout covers
+    /// all of it, the stdin write included, so a child that never reads its
+    /// input cannot hold the run past it; on timeout the child is dropped and
+    /// `kill_on_drop` ends it. A child that exits before reading all of its
+    /// input took what it wanted, and its exit decides the run
+    /// ([`write_prompt`], bug-7d13f0); any other write error fails the run.
     ///
     /// # Arguments
     ///
     /// * `args` - Command-line arguments.
     /// * `stdin_data` - Optional data to write to the child's stdin.
     /// * `parser` - Protocol-specific line parser.
-    /// * `cancel` - Optional cancellation token (mpsc receiver).
     pub async fn run_one_shot(
         &self,
         args: &[&str],
         stdin_data: Option<&[u8]>,
         parser: &mut dyn EventParser,
-        _cancel: Option<mpsc::Receiver<()>>,
     ) -> Result<Vec<HarnessEvent>, HarnessError> {
         let started = Instant::now();
 
@@ -203,25 +184,28 @@ impl ChildProcessRunner {
             register_spawned_pid(pid);
         }
 
-        // Write stdin if provided.
-        if let Some(data) = stdin_data {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(data).await;
-                let _ = stdin.shutdown().await;
-            }
-        } else {
-            // Close stdin immediately so the child doesn't block waiting.
-            drop(child.stdin.take());
-        }
-
+        let stdin = child.stdin.take();
+        let stdin_data = stdin_data.map(<[u8]>::to_vec);
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
         let mut events = Vec::new();
         let mut stderr_lines = Vec::new();
 
-        // Stream stdout and stderr concurrently with timeout.
+        // Write stdin and stream stdout and stderr concurrently, all within
+        // the timeout.
         let stream_result = tokio::time::timeout(self.timeout, async {
+            // The input goes in beside the output pumps, so a child that
+            // writes before it reads cannot block on a full pipe. Without
+            // input, stdin closes at once so the child doesn't wait for it.
+            let writer = match (stdin, stdin_data) {
+                (Some(stdin), Some(data)) => {
+                    Some(tokio::spawn(
+                        async move { write_prompt(stdin, &data).await },
+                    ))
+                }
+                _ => None,
+            };
             let mut handles = Vec::new();
 
             // Stdout reader.
@@ -266,8 +250,12 @@ impl ChildProcessRunner {
                 }
             }
 
-            // Wait for the child to exit.
-            child.wait().await
+            // Wait for the child to exit, then for its input's writer.
+            let status = child.wait().await?;
+            if let Some(writer) = writer {
+                writer.await.map_err(std::io::Error::other)??;
+            }
+            Ok::<_, std::io::Error>(status)
         })
         .await;
 
@@ -303,37 +291,6 @@ impl ChildProcessRunner {
                 })
             }
         }
-    }
-
-    /// Spawn a persistent child process and return a handle.
-    ///
-    /// Unlike [`run_one_shot`], this does NOT wait for the process to
-    /// exit. The caller is responsible for driving I/O on the returned
-    /// child's stdin/stdout/stderr.
-    pub fn spawn_persistent(&self, args: &[&str]) -> Result<SpawnedChild, HarnessError> {
-        let mut cmd = confined_command(&self.program, self.resource_limits.as_ref())
-            .map_err(HarnessError::Io)?;
-        cmd.args(args)
-            .current_dir(&self.current_dir)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-
-        set_process_group(&mut cmd);
-        apply_credential_scrub(&mut cmd, &self.credential_scrub);
-        self.mark_agent(&mut cmd);
-        self.env.apply(&mut cmd);
-        let child = cmd.spawn().map_err(HarnessError::Io)?;
-
-        let pid = child.id();
-        if let Some(pid) = pid
-            && track_pids()
-        {
-            register_spawned_pid(pid);
-        }
-
-        Ok(SpawnedChild { child, pid })
     }
 }
 
@@ -386,7 +343,7 @@ mod tests {
         let runner = ChildProcessRunner::new(script.as_os_str(), dir.path()).with_heartbeat(false);
         let mut parser = EchoParser;
         let events = runner
-            .run_one_shot(&[], None, &mut parser, None)
+            .run_one_shot(&[], None, &mut parser)
             .await
             .expect("run_one_shot should succeed");
 
@@ -422,7 +379,7 @@ mod tests {
             (new_runner(), roko_core::child_env::UNNAMED_AGENT_ID),
         ] {
             let events = runner
-                .run_one_shot(&[], None, &mut EchoParser, None)
+                .run_one_shot(&[], None, &mut EchoParser)
                 .await
                 .expect("run_one_shot should succeed");
             assert!(
@@ -445,7 +402,7 @@ mod tests {
         let mut parser = EchoParser;
 
         let events = runner
-            .run_one_shot(&[], None, &mut parser, None)
+            .run_one_shot(&[], None, &mut parser)
             .await
             .expect("allowed workload should run without a confinement launcher");
 
@@ -479,12 +436,7 @@ mod tests {
         let mut parser = EchoAllParser;
 
         let result = runner
-            .run_one_shot(
-                &["--silent", "--max-time", "0.5", &url],
-                None,
-                &mut parser,
-                None,
-            )
+            .run_one_shot(&["--silent", "--max-time", "0.5", &url], None, &mut parser)
             .await;
 
         assert!(result.is_err(), "denied workload must not reach the server");
@@ -498,13 +450,13 @@ mod tests {
     async fn run_one_shot_timeout_kills_process() {
         let dir = tempdir().unwrap();
         let script = dir.path().join("slow.sh");
-        write_script(&script, "#!/bin/sh\nsleep 30\n");
+        write_script(&script, "#!/bin/sh\nexec sleep 30\n");
 
         let runner = ChildProcessRunner::new(script.as_os_str(), dir.path())
             .with_timeout(Duration::from_millis(500))
             .with_heartbeat(false);
         let mut parser = EchoParser;
-        let result = runner.run_one_shot(&[], None, &mut parser, None).await;
+        let result = runner.run_one_shot(&[], None, &mut parser).await;
 
         assert!(result.is_err(), "should have timed out");
         let err = result.unwrap_err();
@@ -531,7 +483,7 @@ mod tests {
 
         let runner = ChildProcessRunner::new(script.as_os_str(), dir.path()).with_heartbeat(false);
         let mut parser = EchoAllParser;
-        let result = runner.run_one_shot(&[], None, &mut parser, None).await;
+        let result = runner.run_one_shot(&[], None, &mut parser).await;
 
         assert!(result.is_err(), "should fail on non-zero exit");
         let err = result.unwrap_err();
@@ -565,7 +517,7 @@ mod tests {
             .with_heartbeat(false);
         let mut parser = EchoParser;
         let events = runner
-            .run_one_shot(&[], None, &mut parser, None)
+            .run_one_shot(&[], None, &mut parser)
             .await
             .expect("run_one_shot should succeed");
 
@@ -592,7 +544,7 @@ mod tests {
         let mut parser = EchoParser;
         let stdin_data = b"data from stdin\nline two\n";
         let events = runner
-            .run_one_shot(&[], Some(stdin_data), &mut parser, None)
+            .run_one_shot(&[], Some(stdin_data), &mut parser)
             .await
             .expect("run_one_shot should succeed");
 
@@ -613,41 +565,68 @@ mod tests {
         );
     }
 
+    /// PROV-10: a child that exits without reading its input took what it
+    /// wanted, and its exit decides the run; 4 MiB is more than any pipe
+    /// holds, so the write only ends at the exit.
     #[tokio::test]
-    async fn spawn_persistent_starts_process() {
+    async fn a_child_that_exits_without_reading_its_input_ends_the_run_with_its_exit() {
         let dir = tempdir().unwrap();
-        // Use `cat` as the persistent process: it stays alive waiting for stdin.
-        let runner = ChildProcessRunner::new("cat", dir.path()).with_heartbeat(false);
+        let script = dir.path().join("exit3.sh");
+        write_script(&script, "#!/bin/sh\nexit 3\n");
+        let runner = ChildProcessRunner::new(script.as_os_str(), dir.path())
+            .with_timeout(Duration::from_secs(20))
+            .with_heartbeat(false);
+        let input = vec![b'x'; 4 * 1024 * 1024];
 
-        let mut spawned = runner
-            .spawn_persistent(&[])
-            .expect("spawn_persistent should succeed");
+        let result = runner
+            .run_one_shot(&[], Some(&input), &mut EchoParser)
+            .await;
 
-        // The process should have a valid PID immediately after spawn.
         assert!(
-            spawned.pid.is_some(),
-            "expected SpawnedChild.pid to be Some after a successful spawn"
+            matches!(result, Err(HarnessError::ProcessExit { code: Some(3), .. })),
+            "{result:?}"
         );
+    }
 
-        // Clean up: kill the persistent process.
-        spawned.kill().await;
+    /// PROV-10: the timeout covers writing the input, so a child that never
+    /// reads it and never exits cannot hold the run past the timeout.
+    #[tokio::test]
+    async fn the_timeout_covers_writing_the_input() {
+        let dir = tempdir().unwrap();
+        let script = dir.path().join("sleep.sh");
+        write_script(&script, "#!/bin/sh\nexec sleep 30\n");
+        let runner = ChildProcessRunner::new(script.as_os_str(), dir.path())
+            .with_timeout(Duration::from_millis(500))
+            .with_heartbeat(false);
+        let input = vec![b'x'; 4 * 1024 * 1024];
+
+        let started = Instant::now();
+        let result = runner
+            .run_one_shot(&[], Some(&input), &mut EchoParser)
+            .await;
+
+        assert!(
+            matches!(result, Err(HarnessError::Timeout { .. })),
+            "{result:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the run outlived its timeout: {:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
-    async fn spawn_persistent_nonexistent_binary_returns_io_error() {
+    async fn a_nonexistent_binary_is_an_io_error() {
         let dir = tempdir().unwrap();
         let runner = ChildProcessRunner::new("__roko_nonexistent_binary__", dir.path())
             .with_heartbeat(false);
 
-        let result = runner.spawn_persistent(&[]);
+        let result = runner.run_one_shot(&[], None, &mut EchoParser).await;
 
         assert!(
-            result.is_err(),
-            "expected an error when spawning a nonexistent binary"
-        );
-        assert!(
             matches!(result, Err(HarnessError::Io(_))),
-            "expected HarnessError::Io for a nonexistent binary"
+            "expected HarnessError::Io for a nonexistent binary, got {result:?}"
         );
     }
 }

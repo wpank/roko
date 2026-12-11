@@ -28,18 +28,6 @@ struct SendMessageResponse {
     reasoning: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct RunStatusResponse {
-    #[serde(default)]
-    finished: bool,
-    #[serde(default)]
-    status: String,
-    #[serde(default)]
-    output_text: Option<String>,
-    #[serde(default)]
-    error: Option<String>,
-}
-
 /// Which backend the REPL is talking to.
 #[derive(Debug)]
 enum ChatBackend {
@@ -537,54 +525,32 @@ async fn wait_for_run_completion(
     serve_url: &str,
     run_id: &str,
 ) -> Result<()> {
-    let status_url = format!(
-        "{}/api/run/{run_id}/status",
-        serve_url.trim_end_matches('/')
-    );
-
-    loop {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let response = client
-            .get(&status_url)
-            .send()
-            .await
-            .context("poll run status")?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            bail!("run status request failed: {status} {body}");
+    let status = crate::serve_client::wait_for_run(
+        client,
+        serve_url,
+        run_id,
+        Duration::from_secs(roko_core::config::timeouts::DEFAULT_AGENT_TIMEOUT_SECS),
+    )
+    .await?;
+    if status.status.eq_ignore_ascii_case("failed") {
+        match status
+            .error
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            Some(error) => println!("[failed] {error}"),
+            None => println!("[failed]"),
         }
-
-        let status: RunStatusResponse = response
-            .json()
-            .await
-            .context("decode run status response")?;
-        if status.finished {
-            if status.status.eq_ignore_ascii_case("failed") {
-                if let Some(error) = status
-                    .error
-                    .as_deref()
-                    .filter(|value| !value.trim().is_empty())
-                {
-                    println!("[failed] {error}");
-                } else {
-                    println!("[failed]");
-                }
-            } else {
-                match status
-                    .output_text
-                    .as_deref()
-                    .filter(|value| !value.trim().is_empty())
-                {
-                    Some(output) => println!("{output}"),
-                    None => println!("[completed]"),
-                }
-            }
-            break;
+    } else {
+        match status
+            .output_text
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            Some(output) => println!("{output}"),
+            None => println!("[completed]"),
         }
     }
-
     Ok(())
 }
 
@@ -751,7 +717,7 @@ mod tests {
 
     #[test]
     fn run_status_defaults_deserialize() {
-        let status: RunStatusResponse =
+        let status: crate::serve_client::RunStatus =
             serde_json::from_value(json!({ "finished": true })).expect("decode run status");
         assert!(status.finished);
         assert!(status.status.is_empty());

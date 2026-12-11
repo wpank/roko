@@ -277,16 +277,12 @@ impl GraphTaskDispatcher {
     /// The paths of each task of plan `plan_id` whose checks changed the
     /// person's checkout in this run, by task (bug-b7d9ad).
     pub(crate) fn checkout_writes(&self, plan_id: &str) -> BTreeMap<String, Vec<String>> {
-        self.checkout_writes
-            .lock()
-            .get(plan_id)
-            .map(|tasks| {
-                tasks
-                    .iter()
-                    .map(|(task, paths)| (task.clone(), paths.iter().cloned().collect()))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.task_runs.by_task(plan_id, |state| {
+            state
+                .checkout_writes
+                .as_ref()
+                .map(|paths| paths.iter().cloned().collect())
+        })
     }
 
     /// Say that the person's checkout changed (`written`) while attempt
@@ -331,13 +327,12 @@ impl GraphTaskDispatcher {
                 });
             }
         }
-        self.checkout_writes
-            .lock()
-            .entry(spec.plan_id.clone())
-            .or_default()
-            .entry(task.id.clone())
-            .or_default()
-            .extend(paths.iter().cloned());
+        self.task_runs.with(&TaskRunKey::of(spec, task), |state| {
+            state
+                .checkout_writes
+                .get_or_insert_default()
+                .extend(paths.iter().cloned());
+        });
         let Some(tui) = &self.tui_bridge else {
             return;
         };

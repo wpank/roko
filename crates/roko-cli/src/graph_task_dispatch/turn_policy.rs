@@ -160,8 +160,9 @@ impl GraphTaskDispatcher {
     /// Owe `retry` to `plan_id/task_id`'s next attempt, kept with the run's
     /// retry state so a resumed run raises the cap as well (gap-34b2ed).
     pub(super) fn keep_turn_cap_retry(&self, plan_id: &str, task_id: &str, retry: TurnCapRetry) {
-        let key = format!("{plan_id}/{task_id}");
-        self.turn_cap_retries.lock().insert(key, retry);
+        let key = TaskRunKey::new(plan_id, task_id);
+        self.task_runs
+            .with(&key, |state| state.resume.turn_cap = Some(retry));
         self.gate_retry_context
             .set_turn_cap(plan_id, task_id, Some(retry));
     }
@@ -169,8 +170,10 @@ impl GraphTaskDispatcher {
     /// The turn-cap retry owed to `plan_id/task_id`'s next attempt, which
     /// takes it.
     pub(super) fn take_turn_cap_retry(&self, plan_id: &str, task_id: &str) -> Option<TurnCapRetry> {
-        let key = format!("{plan_id}/{task_id}");
-        let retry = self.turn_cap_retries.lock().remove(&key);
+        let key = TaskRunKey::new(plan_id, task_id);
+        let retry = self
+            .task_runs
+            .with(&key, |state| state.resume.turn_cap.take());
         if retry.is_some() {
             let kept = &self.gate_retry_context;
             kept.set_turn_cap(plan_id, task_id, None);
@@ -182,8 +185,9 @@ impl GraphTaskDispatcher {
     /// timeout its last attempt ran out of, kept with the run's retry state
     /// so a resumed run escalates from it as well (gap-6f77a3).
     pub(super) fn keep_timeout_retry(&self, plan_id: &str, task_id: &str, timeout_ms: u64) {
-        let key = format!("{plan_id}/{task_id}");
-        self.timeout_retries.lock().insert(key, timeout_ms);
+        let key = TaskRunKey::new(plan_id, task_id);
+        self.task_runs
+            .with(&key, |state| state.resume.timeout_ms = Some(timeout_ms));
         self.gate_retry_context
             .set_timeout(plan_id, task_id, Some(timeout_ms));
     }
@@ -191,8 +195,10 @@ impl GraphTaskDispatcher {
     /// The timeout, in ms, that `plan_id/task_id`'s last attempt ran out of,
     /// which its next attempt takes to escalate from.
     pub(super) fn take_timeout_retry(&self, plan_id: &str, task_id: &str) -> Option<u64> {
-        let key = format!("{plan_id}/{task_id}");
-        let timeout_ms = self.timeout_retries.lock().remove(&key);
+        let key = TaskRunKey::new(plan_id, task_id);
+        let timeout_ms = self
+            .task_runs
+            .with(&key, |state| state.resume.timeout_ms.take());
         if timeout_ms.is_some() {
             let kept = &self.gate_retry_context;
             kept.set_timeout(plan_id, task_id, None);

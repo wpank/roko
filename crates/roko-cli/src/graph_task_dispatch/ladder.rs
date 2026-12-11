@@ -96,21 +96,10 @@ impl TryReason {
     }
 }
 
-/// What dispatch remembers of each task's tries (gap-aaaaae): the step of
-/// its last routed try, by task (`"{plan_id}/{task_id}"`), and why each
-/// unsettled try runs where it does, by attempt key.
-#[derive(Debug, Default)]
-pub(super) struct TryBook {
-    last_step: HashMap<String, u32>,
-    reasons: HashMap<String, TryReason>,
-    /// Each task's run of infra failures of one class on one rung
-    /// (bug-9b65dc).
-    infra_runs: HashMap<String, InfraRun>,
-}
-
-/// A task's run of infra-blamed failures of one class on one rung.
+/// A task's run of infra-blamed failures of one class on one rung, which
+/// its [`super::task_run::TaskRunState`] keeps.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct InfraRun {
+pub(super) struct InfraRun {
     /// The rung, by its index among the task's rungs.
     rung: Option<u32>,
     /// The failures' class ([`infra_failure_class`]).
@@ -309,10 +298,8 @@ impl GraphTaskDispatcher {
         step: u32,
     ) {
         let reason = self.try_reason(spec, task, attempt, plan, step);
-        self.tries
-            .lock()
-            .reasons
-            .insert(attempt.key.attempt_key(), reason);
+        self.task_runs
+            .note_try_reason(attempt.key.attempt_key(), reason);
         let Some(ladder) = self.routing_ladder() else {
             return;
         };
@@ -369,7 +356,7 @@ impl GraphTaskDispatcher {
                 // The task's last attempt, with no rung left to climb: M1's
                 // cap stops the climb as the top rung does (8124).
                 let top = self.climbs_left(task, attempt.harness_decision(), rung, step) == 0;
-                let task_key = format!("{}/{}", spec.plan_id, task.id);
+                let task_key = TaskRunKey::of(spec, task);
                 (
                     record,
                     top && self.attempt_in_run(&task_key) >= self.live_max_retries(spec, task),
@@ -404,7 +391,7 @@ impl GraphTaskDispatcher {
     /// Why the attempt keyed `attempt_key` runs where it does, as routing
     /// recorded it ([`Self::try_reason`]); `None` before it is routed.
     pub(super) fn routed_try_reason(&self, attempt_key: &str) -> Option<TryReason> {
-        self.tries.lock().reasons.get(attempt_key).copied()
+        self.task_runs.try_reason(attempt_key)
     }
 
     /// Why `attempt` of `task` runs where `plan` put it, `step` rungs above
@@ -427,11 +414,9 @@ impl GraphTaskDispatcher {
         ) {
             return TryReason::Pinned;
         }
-        let last = self
-            .tries
-            .lock()
-            .last_step
-            .insert(format!("{}/{}", spec.plan_id, task.id), step);
+        let last = self.task_runs.with(&TaskRunKey::of(spec, task), |state| {
+            state.last_step.replace(step)
+        });
         if attempt.key.attempt <= 1 {
             return TryReason::Start;
         }
@@ -459,10 +444,8 @@ impl GraphTaskDispatcher {
     /// its ordinal.
     fn take_try_reason(&self, verdict: &AttemptVerdictRecord) -> TryReason {
         let routed = self
-            .tries
-            .lock()
-            .reasons
-            .remove(&verdict.identity.attempt_key);
+            .task_runs
+            .take_try_reason(&verdict.identity.attempt_key);
         if !verdict.executed.failover_chain.is_empty() {
             return TryReason::Failover;
         }
@@ -699,11 +682,11 @@ impl GraphTaskDispatcher {
         task: &TaskDef,
         settled: &SettledAttempt,
     ) -> bool {
-        let task_key = format!("{}/{}", spec.plan_id, task.id);
+        let task_key = TaskRunKey::of(spec, task);
         if settled.succeeded() {
             self.gate_retry_context
                 .clear_ladder(&spec.plan_id, &task.id);
-            self.tries.lock().infra_runs.remove(&task_key);
+            self.end_infra_run(&task_key);
             return false;
         }
         // A try handed back for a blocker in another task's file is not the
@@ -725,7 +708,7 @@ impl GraphTaskDispatcher {
             self.note_infra_failure(spec, task, settled, ladder);
             return false;
         }
-        self.tries.lock().infra_runs.remove(&task_key);
+        self.end_infra_run(&task_key);
         let Some(routing) = self.routing_ladder() else {
             return false;
         };
@@ -816,6 +799,11 @@ impl GraphTaskDispatcher {
         ladder.exhausted
     }
 
+    /// End `key`'s task's run of infra failures ([`Self::note_infra_failure`]).
+    fn end_infra_run(&self, key: &TaskRunKey) {
+        self.task_runs.with(key, |state| state.infra_run = None);
+    }
+
     /// Count `settled`, a try of `task` on `ladder`'s rung that was not the
     /// agent's failure, toward the task's run of infra failures of one class
     /// there (bug-9b65dc). Such a failure is not a failed try; but the same
@@ -832,21 +820,17 @@ impl GraphTaskDispatcher {
         settled: &SettledAttempt,
         ladder: &AttemptLadder,
     ) {
-        let task_key = format!("{}/{}", spec.plan_id, task.id);
+        let task_key = TaskRunKey::of(spec, task);
         let Some(class) = infra_failure_class(settled) else {
-            self.tries.lock().infra_runs.remove(&task_key);
+            self.end_infra_run(&task_key);
             return;
         };
-        let count = {
-            let mut tries = self.tries.lock();
-            let run = tries
-                .infra_runs
-                .entry(task_key.clone())
-                .or_insert_with(|| InfraRun {
-                    rung: ladder.index,
-                    class: class.clone(),
-                    count: 0,
-                });
+        let count = self.task_runs.with(&task_key, |state| {
+            let run = state.infra_run.get_or_insert_with(|| InfraRun {
+                rung: ladder.index,
+                class: class.clone(),
+                count: 0,
+            });
             if run.rung != ladder.index || run.class != class {
                 *run = InfraRun {
                     rung: ladder.index,
@@ -856,11 +840,11 @@ impl GraphTaskDispatcher {
             }
             run.count = run.count.saturating_add(1);
             run.count
-        };
+        });
         if count < INFRA_FAILURES_PER_RUNG {
             return;
         }
-        self.tries.lock().infra_runs.remove(&task_key);
+        self.end_infra_run(&task_key);
         let rung = ladder.rung.as_deref().unwrap_or("-");
         let index = ladder.index.and_then(|index| usize::try_from(index).ok());
         let role = task.role.as_deref().unwrap_or("implementer");

@@ -16,7 +16,8 @@
 //! verdict, counts as abandoned, and keeps its ordinal. An attempt the
 //! harness fails after its open line, in prompt assembly or in its
 //! cost-ledger write, settles as `harness_error`
-//! ([`GraphTaskDispatcher::fail_attempt`]).
+//! ([`Settlement::harness_failure`], through
+//! [`GraphTaskDispatcher::finish`]).
 //!
 //! Learners read only the verdict's learning label
 //! ([`SettledAttempt::learning_success`]): an attempt without one updates no
@@ -1161,13 +1162,9 @@ impl GraphTaskDispatcher {
         task: &TaskDef,
         ctx: &CellContext,
     ) -> AttemptContext {
-        {
-            let mut attempts = self.task_attempts.lock();
-            let started = attempts
-                .entry(format!("{}/{}", spec.plan_id, task.id))
-                .or_default();
-            *started = started.saturating_add(1);
-        }
+        self.task_runs.with(&TaskRunKey::of(spec, task), |state| {
+            state.attempts_started = state.attempts_started.saturating_add(1);
+        });
         self.attempts.audit.get_or_init(|| {
             // DP4: the plan routes by the audit trust estimates (7133).
             self.load_audit_trust();
@@ -1281,27 +1278,6 @@ impl GraphTaskDispatcher {
     /// build and config, they ran under.
     pub fn attach_run_invocation(&self, run_id: &str, inv: u32) {
         self.attempts.attach_invocation(run_id, inv);
-    }
-
-    /// Settle `attempt`, which the harness failed after its open line with
-    /// `error` (S01 §4.3), and publish its verdict, so the attempt does not
-    /// read as abandoned. `routed` is the model dispatch asked for and the
-    /// provider call's result, when the failure came after the call. Returns
-    /// `error`, for the caller to return.
-    pub(super) async fn fail_attempt(
-        &self,
-        spec: &TaskExecutionSpec,
-        task: &TaskDef,
-        attempt: AttemptContext,
-        routed: Option<(&str, &crate::dispatch_v2::AgentResultDispatch)>,
-        error: RokoError,
-    ) -> RokoError {
-        let (model_requested, dispatch) =
-            routed.map_or(("", None), |(model, dispatch)| (model, Some(dispatch)));
-        let settlement = Settlement::harness_failure(&error);
-        let settled = attempt.settle(settlement, model_requested, dispatch);
-        self.publish_settlement(spec, task, &settled).await;
-        error
     }
 }
 

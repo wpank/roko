@@ -231,25 +231,21 @@ impl GraphTaskDispatcher {
         // The first attempt after a hand-back of the plan's check
         // (find-5bcba7) starts a new chain: what it changed counts from the
         // tree it started on, whatever attempt of the task it is.
+        let task_key = TaskRunKey::of(spec, task);
         let handed_back = self
-            .handed_back
-            .lock()
-            .remove(&format!("{}/{}", spec.plan_id, task.id));
+            .task_runs
+            .with(&task_key, |state| std::mem::take(&mut state.handed_back));
         let chain_attempt = if handed_back { 0 } else { attempt_number };
         // First, so the attempt's changed files are kept whatever the screen
         // decides (`take_changed_files`).
         let diff = self.attempt_diff(spec, task, attempt_key, workdir).await;
         // Whether it changed anything, for a hand-back's retry budget
         // (`changed_nothing`, bug-fc05a3).
-        let task_key = format!("{}/{}", spec.plan_id, task.id);
-        if diff
+        let unchanged = diff
             .as_ref()
-            .is_some_and(|diff| diff.changes.is_empty() && diff.sibling_paths.is_empty())
-        {
-            self.unchanged_tries.lock().insert(task_key);
-        } else {
-            self.unchanged_tries.lock().remove(&task_key);
-        }
+            .is_some_and(|diff| diff.changes.is_empty() && diff.sibling_paths.is_empty());
+        self.task_runs
+            .with(&task_key, |state| state.unchanged_try = unchanged);
         // DP1 keys a green attempt's audit draw on the tree it left.
         if let (Some(diff), Some(audit)) = (&diff, self.attempts.audit()) {
             audit.note_trees(attempt_key, diff.base(), diff.result());
@@ -492,30 +488,18 @@ impl GraphTaskDispatcher {
     /// screen did not flag clears its task: the task's last try decides.
     pub(super) fn note_gaming_flag(&self, verdict: &AttemptVerdictRecord) {
         let identity = &verdict.identity;
-        let mut flags = self.gaming_flags.lock();
-        match verdict.gaming_reason() {
-            Some(reason) => {
-                flags
-                    .entry(identity.plan_id.clone())
-                    .or_default()
-                    .insert(identity.task_id.clone(), reason.to_string());
-            }
-            None => {
-                if let Some(tasks) = flags.get_mut(&identity.plan_id) {
-                    tasks.remove(&identity.task_id);
-                }
-            }
-        }
+        let flag = verdict.gaming_reason().map(str::to_string);
+        self.task_runs.with(
+            &TaskRunKey::new(&identity.plan_id, &identity.task_id),
+            |state| state.gaming_flag = flag,
+        );
     }
 
     /// Why the gaming screen left each task of plan `plan_id` `unverified`
     /// whose last try in this run it flagged, by task (find-2ba86d).
     pub(crate) fn gaming_flags(&self, plan_id: &str) -> BTreeMap<String, String> {
-        self.gaming_flags
-            .lock()
-            .get(plan_id)
-            .cloned()
-            .unwrap_or_default()
+        self.task_runs
+            .by_task(plan_id, |state| state.gaming_flag.clone())
     }
 
     /// The role's post-dispatch safety check, the one ACP runs

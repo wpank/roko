@@ -516,26 +516,17 @@ impl GraphTaskDispatcher {
     /// allowance, or its model's output limit (bug-f6b99f). Its work is on
     /// disk.
     pub(super) fn keep_allowance_stop(&self, plan_id: &str, task_id: &str, reason: &str) {
-        self.allowance_stops
-            .lock()
-            .insert(format!("{plan_id}/{task_id}"), reason.to_string());
+        let key = TaskRunKey::new(plan_id, task_id);
+        self.task_runs
+            .with(&key, |state| state.resume.stop = Some(reason.to_string()));
     }
 
-    /// The prompt section owed to `plan_id/task_id`'s next attempt after a
-    /// try that spent its rung's allowance, which takes it.
-    pub(super) fn take_allowance_stop_note(&self, plan_id: &str, task_id: &str) -> Option<String> {
-        let reason = self
-            .allowance_stops
-            .lock()
-            .remove(&format!("{plan_id}/{task_id}"))?;
-        Some(format!(
-            "\n\n# Resuming a partially completed task\n\n\
-             Your previous attempt at this task was stopped: {reason}. Its edits are still in the \
-             working tree. Inspect the current state of the files in scope (for example with \
-             `git diff`), keep what is already correct, and continue from there instead of \
-             starting over.\n",
-            reason = reason.trim_end_matches('.'),
-        ))
+    /// Why `plan_id/task_id`'s last try stopped at one of its limits other
+    /// than its turns or its time ([`Self::keep_allowance_stop`]), which its
+    /// next try takes for its prompt ([`ResumeNotes::prompt_sections`]).
+    pub(super) fn take_resume_stop(&self, plan_id: &str, task_id: &str) -> Option<String> {
+        let key = TaskRunKey::new(plan_id, task_id);
+        self.task_runs.with(&key, |state| state.resume.stop.take())
     }
 }
 

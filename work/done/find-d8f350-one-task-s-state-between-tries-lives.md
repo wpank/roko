@@ -2,19 +2,30 @@
 id = "find-d8f350"
 kind = "finding"
 title = "One task's state between tries lives in about 14 mutex-wrapped maps keyed by the same plan/task string on a 59-field dispatcher"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "L"
 subsystem = ["roko-cli/graph_task_dispatch"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-11
+last_verified = 2026-12-11
+last_verified_rev = "33bb8d75a"
 source = "tmp/refactor-2026-12-09/audit/cli-task.md#TASK-03"
 anchors = ["crates/roko-cli/src/graph_task_dispatch.rs::GraphTaskDispatcher", "crates/roko-cli/src/graph_task_dispatch/turn_policy.rs::take_turn_cap_retry", "crates/roko-cli/src/graph_task_dispatch/try_allowance.rs::take_allowance_stop_note"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "test $(grep -c 'parking_lot::Mutex<' crates/roko-cli/src/graph_task_dispatch.rs) -lt 8 && cargo test -p roko-cli --lib graph_task_dispatch"
+
+[closed]
+at = 2026-12-11
+at_ts = "2026-12-10T23:10:04Z"
+commit = "33bb8d75a"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "33bb8d75a: task_run.rs keeps one TaskRunState per TaskRunKey (plan/task) behind one lock in place of the ten per-task maps, the per-task parts of TryBook and the checkout-writes and gaming-flag maps; plan_run.rs keeps one PlanRunState per plan id in place of five plan-keyed maps; the three next-prompt carry-overs are one ResumeNotes, each taken where the try needs it and rendered once in the old order. grep -c parking_lot::Mutex< graph_task_dispatch.rs went from 23 to 5. rcargo test -p roko-cli --no-fail-fast matches the main baseline binary for binary (4521 passed, 0 failed, 24 ignored) plus the 4 new tests; clippy -D warnings clean."
 +++
 
 ## Problem

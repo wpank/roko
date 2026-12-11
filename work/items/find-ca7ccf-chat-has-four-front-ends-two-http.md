@@ -14,7 +14,7 @@ anchors = ["crates/roko-cli/src/chat.rs::run_chat_repl", "crates/roko-cli/src/ch
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! grep -rqE 'fn (run_chat_repl|run_direct_provider_chat|handle_slash_command)' crates/roko-cli/src && cargo test -p roko-cli --lib chat"
+command = "! grep -rqE 'fn (run_chat_repl|run_direct_provider_chat)[(]' crates/roko-cli/src && ! grep -q 'pub fn handle_slash_command' crates/roko-cli/src/chat_session.rs && cargo test -p roko-cli --lib chat"
 +++
 
 ## Problem
@@ -31,7 +31,10 @@ Chat has four front ends, two HTTP chat clients and two live slash-command sets 
 
 The HTTP clients are chat.rs (`resolve_backend`, `wait_for_run_completion`) and chat_inline/dispatch.rs
 (`send_and_receive`), near copies. Slash commands: chat_inline/commands.rs handles about 40 in one 1,337-line function;
-`ChatAgentSession::handle_slash_command` (chat_session.rs:904) handles 8 and is called only by its own tests. The
+`ChatAgentSession::handle_slash_command` (chat_session.rs:904) handles 8 (`/context /effort /history /mcp /model
+/reset /system /tools`), and the inline UI asks it first (`chat_inline::commands::handle_agent_session_slash_command`,
+from event_loop.rs): when a session exists, chat_inline's own arms for `/context`, `/history`, `/reset`, `/tools` and
+`/mcp` never run. The
 interactive Claude path re-implements the Claude CLI adapter (`build_streaming_command` chat_session.rs:1265, with a
 hard-coded `claude` binary and `claude-haiku-4-5` fallback; `send_turn_streaming_with_program` :1331) while the
 one-shot path uses roko-agent's `ClaudeCliAgent`. (repl.rs, a third slash-command set, was deleted with MISC-01.)
@@ -61,7 +64,8 @@ through `agents_registry` (bug-2e0001). `ServingAgentDispatcher` uses `chat::ext
    from the agent timeout, `Option<u64>` tokens shown as unknown when absent); a `ChatBackend` enum over the two.
 2. One front end: chat_inline, with a plain line mode as its non-TTY fallback on the same backend.
 3. Delete `chat::run_direct_provider_chat` (route `--provider` through `ChatAgentSession` with the provider
-   override), `chat::run_chat_repl`, `ChatAgentSession::handle_slash_command` and its tests.
+   override) and `chat::run_chat_repl`; fold `ChatAgentSession::handle_slash_command`'s eight commands into the one
+   command set (it answers first today, so keep its behaviour where the names overlap).
 4. MISC-05: give `ClaudeCliAgent` a streaming entry point forwarding `AgentRuntimeEvent`s to an `mpsc::Sender`, call
    it from `send_turn_streaming`, delete `build_streaming_command` and `send_turn_streaming_with_program` (keep the
    `session_id` resume).

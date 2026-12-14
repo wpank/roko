@@ -1,5 +1,7 @@
 # Roko HTTP API Reference
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [26-HTTP-API.md](../v3/26-HTTP-API.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > **Implementation status (verified 2026-09-15):** IMPLEMENTED — `roko serve` exposes REST routes (counts in `tools/http_route_inventory.snapshot.json`) plus SSE and WebSocket on :6677. Auth middleware, secret scrubbing, and trace layer are live. All route categories listed in this document are wired. Run-scoped observability (per-run JSONL indexes, cursor-paginated events, evidence bundles) is live. The 19-gate pipeline and per-agent sidecar routes are wired. Named surface routes (E37 5 routes) are wired. See `.roko/GAPS.md` for remaining product residuals.
 
 ## What is this API?

@@ -42,11 +42,11 @@ struct EmbeddedPortalAssets;
 
 /// Embedded demo app assets (`demo/demo-app/dist/`).
 ///
-/// Falls back to `assets/frontend-fallback/` when the dist directory is absent
-/// at compile time (controlled by the `roko_frontend_fallback` cfg).
+/// Falls back to `assets/frontend-fallback/` when `demo/demo-app/dist/index.html`
+/// is absent at compile time (controlled by the `roko_demo_fallback` cfg).
 #[derive(rust_embed::Embed)]
-#[cfg_attr(roko_frontend_fallback, folder = "assets/frontend-fallback/")]
-#[cfg_attr(not(roko_frontend_fallback), folder = "../../demo/demo-app/dist/")]
+#[cfg_attr(roko_demo_fallback, folder = "assets/frontend-fallback/")]
+#[cfg_attr(not(roko_demo_fallback), folder = "../../demo/demo-app/dist/")]
 struct EmbeddedDemoAssets;
 
 // ── Disk-root resolution (resolved once at startup) ───────────────────────────
@@ -118,12 +118,6 @@ fn disk_demo_dir() -> Option<&'static PathBuf> {
 /// `/demo` and `/demo/anything` are demo paths; `/demon` or `/demos` are not.
 pub(crate) fn is_demo_path(path: &str) -> bool {
     path == "/demo" || path.starts_with("/demo/")
-}
-
-/// Whether `path` is a legacy lab page of the demo app (`/demo/lab` and below), which calls
-/// operator APIs; showcase mode refuses these deep links (S11 §4.2).
-pub(crate) fn is_demo_lab_path(path: &str) -> bool {
-    path == "/demo/lab" || path.starts_with("/demo/lab/")
 }
 
 /// Strip the `/demo` prefix from a demo path, returning the relative asset

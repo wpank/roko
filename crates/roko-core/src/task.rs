@@ -918,53 +918,6 @@ fn front_matter_scalar(value: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-// ─── GlobalTaskId (cross-plan task reference) ─────────────────────────────
-
-/// Globally unique task identifier — plan base name + task ID within plan.
-///
-/// Used by the cross-plan DAG (`UnifiedTaskDag`) to express dependencies
-/// across plans. Displays as `plan:task` (e.g. `46-reputation-engine:t3`).
-///
-/// Mirrors `apps/mori/src/orchestrator/unified_dag.rs::GlobalTaskId`.
-#[derive(Debug, Clone, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-pub struct GlobalTaskId {
-    /// Plan base name (directory name under `plans/`).
-    pub plan: String,
-    /// Task ID within that plan.
-    pub task: String,
-}
-
-impl GlobalTaskId {
-    /// Construct from parts.
-    #[must_use]
-    pub fn new(plan: impl Into<String>, task: impl Into<String>) -> Self {
-        Self {
-            plan: plan.into(),
-            task: task.into(),
-        }
-    }
-
-    /// Parse a `"plan:task"` string back into a [`GlobalTaskId`].
-    /// Returns None if the input lacks a colon or either side is empty.
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        let (plan, task) = s.split_once(':')?;
-        if plan.is_empty() || task.is_empty() {
-            return None;
-        }
-        Some(Self {
-            plan: plan.to_string(),
-            task: task.to_string(),
-        })
-    }
-}
-
-impl std::fmt::Display for GlobalTaskId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}", self.plan, self.task)
-    }
-}
-
 // ─── Serde helpers: bool-ish deserialization ──────────────────────────────
 
 /// Accepts either a real boolean or the strings `"true"`/`"false"`.
@@ -1158,21 +1111,6 @@ mod tests {
         let parsed: TaskMeta = serde_json::from_str(json).unwrap();
         assert_eq!(parsed.iteration, 1);
         assert_eq!(m.iteration, 0); // derived Default
-    }
-
-    #[test]
-    fn global_task_id_roundtrips_display() {
-        let id = GlobalTaskId::new("46-reputation", "t3");
-        assert_eq!(id.to_string(), "46-reputation:t3");
-        let parsed = GlobalTaskId::parse("46-reputation:t3").unwrap();
-        assert_eq!(parsed, id);
-    }
-
-    #[test]
-    fn global_task_id_parse_rejects_bad_forms() {
-        assert!(GlobalTaskId::parse("noseparator").is_none());
-        assert!(GlobalTaskId::parse(":empty-plan").is_none());
-        assert!(GlobalTaskId::parse("empty-task:").is_none());
     }
 
     #[test]
@@ -1647,18 +1585,6 @@ mod tests {
             let back: TaskComplexityBand = serde_json::from_str(&json).unwrap();
             assert_eq!(back, v);
         }
-    }
-
-    // ── GlobalTaskId ordering ────────────────────────────────────────
-
-    #[test]
-    fn global_task_id_ord() {
-        let a = GlobalTaskId::new("alpha", "t1");
-        let b = GlobalTaskId::new("alpha", "t2");
-        let c = GlobalTaskId::new("beta", "t1");
-        assert!(a < b, "same plan, task ordering");
-        assert!(b < c, "plan ordering takes priority");
-        assert!(a < c, "transitivity");
     }
 
     // ── Plan title ───────────────────────────────────────────────────

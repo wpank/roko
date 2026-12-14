@@ -16,7 +16,9 @@ push-updated: the telemetry runtime pushes new values when Lens output
 changes rather than requiring consumers to poll raw Lens snapshots.
 
 The projection structs live in `crates/roko-core/src/telemetry_projections.rs`.
-The HTTP routes are in `crates/roko-serve/src/routes/projections.rs`.
+Serve has no per-projection HTTP routes: those in section 3 (`routes/projections.rs`)
+had no client and were removed on 2026-12-09 (refactor round, SERVE-11). Clients read
+the StateHub through `GET /api/statehub/snapshot` and `GET /api/statehub/events`.
 
 ---
 
@@ -170,6 +172,9 @@ pub struct AgentVitalitySnapshot {
 
 ## 3. Push Protocol
 
+The HTTP routes in 3.1-3.4 are not served (removed with `routes/projections.rs`,
+SERVE-11); they are kept here as the record of the design.
+
 ### 3.1 HTTP REST Read
 
 Each projection has a dedicated GET endpoint:
@@ -251,8 +256,7 @@ observation cycle runs.
 | File | What it contains |
 |------|------------------|
 | `crates/roko-core/src/telemetry_projections.rs` | All 7 projection structs |
-| `crates/roko-serve/src/routes/projections.rs` | REST/SSE projection routes, `RuntimeProjectionSet`, delta frames |
-| `crates/roko-serve/src/projection_contract.rs` | `ProjectionEnvelope`, `ProjectionQuery`, named surface projections |
+| `crates/roko-serve/src/runtime_projection.rs` | `RuntimeProjectionSet` and `ProjectionQuery`, the inputs the status and learning routes share |
 | `crates/roko-serve/src/state.rs` | `AppState` fields that hold projection state |
 
 ---
@@ -262,11 +266,4 @@ observation cycle runs.
 ```bash
 # Projection structs derive Default and Serialize
 cargo test -p roko-core -- telemetry_projections
-
-# Projection routes compile and register
-grep -c 'route.*projections' crates/roko-serve/src/routes/projections.rs
-
-# SSE stream endpoint exists
-grep -n 'stream_projection\|stream_telemetry' \
-  crates/roko-serve/src/routes/projections.rs
 ```

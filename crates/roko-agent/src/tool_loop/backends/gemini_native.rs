@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use roko_core::config::schema::ModelProfile;
-use roko_core::defaults::DEFAULT_REQUEST_TIMEOUT_MS;
 use serde_json::Value;
 
 use crate::gemini::native::{
@@ -33,8 +32,6 @@ use crate::translate::{
 };
 use crate::usage::Usage;
 use roko_core::tool::ToolContext;
-
-const DEFAULT_TIMEOUT_MS: u64 = DEFAULT_REQUEST_TIMEOUT_MS;
 
 /// HTTP backend for Gemini-native `generateContent` models.
 pub struct GeminiNativeBackend {

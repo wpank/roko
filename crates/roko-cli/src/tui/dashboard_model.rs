@@ -25,7 +25,6 @@ use roko_learn::provider_health::{CircuitState, ProviderHealth};
 use roko_learn::skill_library::Skill;
 use roko_learn::telemetry::report::RunRecords;
 use roko_learn::telemetry::{AttemptOutcome, AttemptVerdictRecord};
-use roko_runtime::load_durable_runner_projection;
 
 use super::dashboard::{
     CASCADE_ROUTER_FILE, EFFICIENCY_FILE, EXPERIMENTS_FILE, FileStamp, GATE_THRESHOLDS_FILE,
@@ -33,8 +32,7 @@ use super::dashboard::{
     PROVIDER_HEALTH_FILE, SKILLS_FILE, bounded_by_gates, build_agent_activity_snapshot,
     build_gate_results_page_data, file_stamp, format_duration_ms, format_elapsed_ms,
     load_efficiency_trend, load_gate_signal_summaries, load_recent_signals, now_ms,
-    resolve_episodes_path, runner_task_outcomes_for_plan, runner_terminal_task_outcome,
-    workspace_gates_config,
+    resolve_episodes_path, workspace_gates_config,
 };
 use super::dashboard_types::{
     AgentSummary, GateResultsPageData, GateTrend, KnowledgeBrowseEntry, SignalSummary,
@@ -1079,149 +1077,23 @@ impl TuiDashboardModel {
         Some(out)
     }
 
+    /// The plans under `plans/` with their task counts and the status of
+    /// their Graph checkpoints, as `roko plan list` shows them.
     pub(super) fn render_plan_view_page(&self, page: &PageScaffold) -> Option<String> {
         let mut out = page_header(page);
-        let projection = match load_durable_runner_projection(&self.root) {
-            Ok(Some(projection)) => projection,
-            Ok(None) => {
-                let _ = writeln!(out, "source: missing");
-                let _ = writeln!(out, "(no durable Runner projection)");
-                return Some(out);
-            }
-            Err(error) => {
-                let _ = writeln!(out, "source: invalid");
-                let _ = writeln!(out, "error: {error}");
-                return Some(out);
-            }
-        };
-        let state = projection.executor_projection;
         let _ = writeln!(
             out,
-            "source: {} ({})",
-            projection.source_path.display(),
-            projection.source
+            "source: plans/ and the Graph checkpoints in .roko/state/graph/"
         );
-        let _ = writeln!(out, "generation: {}", projection.generation);
-
-        // Canonical snapshots expose task lifecycle as an ID-keyed map.
-        let canonical_tasks = state
-            .pointer("/_runner_projection/lifecycle/tasks")
-            .and_then(Value::as_object)
-            .map(|tasks| {
-                let runner = state
-                    .get("_runner_projection")
-                    .expect("lifecycle tasks require a Runner projection");
-                let mut tasks = tasks
-                    .values()
-                    .filter_map(|task| {
-                        let plan_id = task.get("plan_id")?.as_str()?;
-                        let task_id = task.get("task_id")?.as_str()?;
-                        let mut normalized = task.clone();
-                        if let Some(status) = runner_terminal_task_outcome(runner, plan_id, task_id)
-                        {
-                            normalized["status"] = Value::String(status.to_string());
-                        }
-                        Some(normalized)
-                    })
-                    .collect::<Vec<_>>();
-                tasks.sort_by(|left, right| {
-                    left.get("plan_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .cmp(right.get("plan_id").and_then(Value::as_str).unwrap_or(""))
-                        .then_with(|| {
-                            left.get("task_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .cmp(right.get("task_id").and_then(Value::as_str).unwrap_or(""))
-                        })
-                });
-                tasks
-            })
-            .or_else(|| {
-                state.get("_runner_projection")?;
-                let mut tasks = Vec::new();
-                for plan_id in state
-                    .get("plan_states")
-                    .and_then(Value::as_object)
-                    .into_iter()
-                    .flat_map(|plans| plans.keys())
-                {
-                    tasks.extend(
-                        runner_task_outcomes_for_plan(&state, plan_id)
-                            .into_iter()
-                            .flatten()
-                            .map(|(task_id, status)| {
-                                serde_json::json!({
-                                    "plan_id": plan_id,
-                                    "task_id": task_id,
-                                    "status": status
-                                })
-                            }),
-                    );
-                }
-                Some(tasks)
-            });
-        let legacy_tasks = state.get("tasks").and_then(Value::as_array).cloned();
-        if let Some(tasks) = canonical_tasks.or(legacy_tasks) {
-            let total = tasks.len();
-            let done = tasks
-                .iter()
-                .filter(|task| {
-                    matches!(
-                        task.get("status").and_then(Value::as_str),
-                        Some("done" | "passed")
-                    )
-                })
-                .count();
-            let failed = tasks
-                .iter()
-                .filter(|task| {
-                    matches!(
-                        task.get("status").and_then(Value::as_str),
-                        Some("failed" | "exhausted" | "cancelled" | "timed_out")
-                    )
-                })
-                .count();
-            let skipped = tasks
-                .iter()
-                .filter(|task| task.get("status").and_then(Value::as_str) == Some("skipped"))
-                .count();
-            let running = tasks
-                .iter()
-                .filter(|task| {
-                    matches!(
-                        task.get("status").and_then(Value::as_str),
-                        Some("started" | "running" | "retrying")
-                    )
-                })
-                .count();
-            let pending = total.saturating_sub(done + failed + skipped + running);
-            let _ = writeln!(out);
-            let _ = writeln!(
-                out,
-                "tasks: {total} total, {done} done, {failed} failed, {skipped} skipped, {running} running, {pending} pending"
-            );
-            let _ = writeln!(out);
-
-            // Task table.
-            let _ = writeln!(out, "  {:>4}  {:>10}  {:>30}", "idx", "status", "id");
-            for (i, task) in tasks.iter().enumerate() {
-                let status = task
-                    .get("status")
-                    .and_then(|s| s.as_str())
-                    .unwrap_or("unknown");
-                let id = task
-                    .get("task_id")
-                    .or_else(|| task.get("id"))
-                    .and_then(|s| s.as_str())
-                    .unwrap_or("-");
-                let _ = writeln!(out, "  {:>4}  {:>10}  {:>30}", i, status, id);
+        let _ = writeln!(out);
+        match crate::plan::summarize_discovered_plans(&self.root) {
+            Ok(plans) => {
+                let _ = writeln!(out, "{}", crate::plan::format_plan_list(&plans));
             }
-        } else {
-            let _ = writeln!(out, "(no task data in executor state)");
+            Err(error) => {
+                let _ = writeln!(out, "error: {error}");
+            }
         }
-
         Some(out)
     }
 
@@ -1941,8 +1813,11 @@ pub(super) fn load_knowledge_browse_entries(root: &Path) -> Vec<KnowledgeBrowseE
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| serde_json::from_str::<roko_neuro::KnowledgeEntry>(line).ok())
         .map(|entry| {
-            let preview = if entry.content.len() > 120 {
-                format!("{}...", &entry.content[..117])
+            let preview = if entry.content.chars().count() > 120 {
+                format!(
+                    "{}...",
+                    crate::tui::display_utils::head_chars(&entry.content, 117)
+                )
             } else {
                 entry.content.clone()
             };

@@ -120,6 +120,24 @@ fn init_repo(dir: &Path) {
         .unwrap()
         .success();
     assert!(ok, "git commit --allow-empty failed");
+    clear_group_and_world_write(dir);
+    clear_group_and_world_write(&dir.join(".git"));
+}
+
+/// Clear group and world write on `path`. Under umask 002 `mkdir`, `git init`
+/// and `git worktree add` make a repository's entries group-writable, which
+/// the worktree manager refuses unless their group is private to the user
+/// (bug-7e2251). Fixtures for other behavior clear it, so they pass whatever
+/// the developer's umask and groups; the umask-002 case has its own test
+/// (`worktree_creation_under_umask_002_accepts_only_a_private_group`).
+fn clear_group_and_world_write(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = std::fs::symlink_metadata(path)
+        .unwrap()
+        .permissions()
+        .mode();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o7755)).unwrap();
 }
 
 fn make_manager() -> Option<(TempDir, WorktreeManager)> {
@@ -1692,6 +1710,18 @@ fn linked_repo_root_uses_the_same_canonical_common_directory_lock() {
         .unwrap();
     assert!(added.success());
     assert!(linked_root.join(".git").is_file());
+    let admin = manager
+        .config
+        .repo_root
+        .join(".git/worktrees/linked-repository-root");
+    for entry in [
+        linked_root.clone(),
+        linked_root.join(".git"),
+        admin.clone(),
+        admin.join("commondir"),
+    ] {
+        clear_group_and_world_write(&entry);
+    }
     let linked_manager = WorktreeManager::new(WorktreeConfig {
         repo_root: linked_root,
         base_branch: "main".to_string(),
@@ -1943,6 +1973,130 @@ async fn cross_root_create_serializes_a_subprocess_prune() {
     assert!(owner.await.unwrap().unwrap().path.exists());
     wait_for_file_sync(&acquired);
     assert!(child.wait().unwrap().success());
+}
+
+/// bug-7e2251: under umask 002 (Debian's and Ubuntu's default for a user
+/// with a group of their own) a repository's root and `.git` are
+/// group-writable. Worktree creation accepts that when their group is private
+/// to the user, and otherwise refuses naming the entry and the `chmod g-w`
+/// that fixes it, without changing the repository's modes. The umask is
+/// process-wide, so a child test process creates the repository and the
+/// worktree, with the repository's group set to the user's primary group:
+/// private on a default Ubuntu account, the shared `staff` on macOS. A second
+/// child stands that group in as private (`ROKO_TEST_PRIVATE_GID`), so every
+/// host also runs a whole creation under umask 002 past the check.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn worktree_creation_under_umask_002_accepts_only_a_private_group() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !git_available() {
+        return;
+    }
+    let primary_gid = rustix::process::getgid().as_raw();
+    let run_child = |stand_in_private: bool| {
+        let tmp = TempDir::new().unwrap();
+        let report = tmp.path().join("umask-002-report");
+        let mut child = StdCommand::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "orchestrator::worktree::tests::umask_002_creation_helper",
+                "--nocapture",
+            ])
+            .env("ROKO_TEST_UMASK_002_ROOT", tmp.path())
+            .env("ROKO_TEST_UMASK_002_REPORT", &report)
+            .env_remove("ROKO_TEST_PRIVATE_GID");
+        if stand_in_private {
+            child.env("ROKO_TEST_PRIVATE_GID", primary_gid.to_string());
+        }
+        assert!(
+            child.status().unwrap().success(),
+            "the umask-002 helper failed"
+        );
+        let report = std::fs::read_to_string(&report).unwrap();
+        let (verdict, detail) = report.split_once('\n').unwrap();
+        let repo = tmp.path().join("repo");
+        let mode = std::fs::metadata(&repo).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o775, "roko changed the repository's mode");
+        (verdict.to_string(), detail.to_string(), repo)
+    };
+
+    let (verdict, detail, repo) = run_child(false);
+    if super::repository_access::group_access(primary_gid).private_to_user {
+        assert_eq!(verdict, "created", "{detail}");
+    } else {
+        assert_eq!(verdict, "refused", "{detail}");
+        assert!(detail.contains(&repo.display().to_string()), "{detail}");
+        assert!(detail.contains("chmod g-w"), "{detail}");
+    }
+
+    let (verdict, detail, _) = run_child(true);
+    assert_eq!(verdict, "created", "{detail}");
+}
+
+/// The child half of
+/// `worktree_creation_under_umask_002_accepts_only_a_private_group`: with
+/// umask 002 it makes a repository whose group is the user's primary group,
+/// creates a worktree in it, and writes `created` or `refused` and the error
+/// to the report file. A plain test run passes over it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn umask_002_creation_helper() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(root) = std::env::var("ROKO_TEST_UMASK_002_ROOT") else {
+        return;
+    };
+    let report = std::env::var("ROKO_TEST_UMASK_002_REPORT").unwrap();
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o002));
+    let root = PathBuf::from(root);
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let ok = StdCommand::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?} failed");
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "roko@example.test"]);
+    git(&["config", "user.name", "Roko Test"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    git(&["commit", "--allow-empty", "-m", "init"]);
+    // Linux gives a new directory the creator's group; macOS gives it the
+    // parent directory's, so name the user's primary group on both.
+    let primary_gid = rustix::process::getgid();
+    for entry in [repo.clone(), repo.join(".git")] {
+        rustix::fs::chown(&entry, None, Some(primary_gid)).unwrap();
+        let mode = std::fs::metadata(&entry).unwrap().permissions().mode();
+        assert_eq!(
+            mode & 0o777,
+            0o775,
+            "umask 002 left {} {mode:o}",
+            entry.display()
+        );
+    }
+    let manager = WorktreeManager::new(WorktreeConfig {
+        repo_root: repo,
+        base_branch: "main".to_string(),
+        worktrees_root: root.join("worktrees"),
+        max_live: None,
+        idle_ttl: Duration::from_secs(3600),
+    });
+    let created = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(manager.create_for_plan("umask-002"));
+    let outcome = match created {
+        Ok(handle) => format!("created\n{}", handle.path.display()),
+        Err(error) => format!("refused\n{error}"),
+    };
+    std::fs::write(report, outcome).unwrap();
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -2968,35 +3122,6 @@ async fn removal_preserves_dirty_attempt_for_attribution_and_recovery() {
 }
 
 #[tokio::test]
-async fn reflex_replay_removal_discards_only_exact_owned_dirty_checkout() {
-    let Some((_tmp, manager)) = make_manager() else {
-        return;
-    };
-    let id = "reflex-0123456789abcdef0123456789abcdef";
-    let branch = format!("roko/reflex-replay/{id}");
-    let replay = manager
-        .create(id, &branch)
-        .await
-        .expect("create reflex replay checkout");
-    std::fs::write(replay.path.join("reproduced.txt"), b"verified delta\n")
-        .expect("write replay delta");
-
-    manager
-        .remove_reflex_replay(id)
-        .await
-        .expect("force-remove owned dirty replay");
-
-    assert!(!replay.path.exists());
-    assert!(manager.get(id).is_none());
-    assert!(
-        manager
-            .remove_reflex_replay("attempt-0123456789abcdef0123456789abcdef")
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
 async fn invalid_ids_are_rejected_before_git_runs() {
     let tmp = TempDir::new().unwrap();
     let mgr = WorktreeManager::new(WorktreeConfig {
@@ -3177,42 +3302,6 @@ async fn reattached_handle_keeps_its_original_base_commit() {
 
     assert_eq!(reattached.path, original.path);
     assert_eq!(reattached.base_commit.as_deref(), Some(base.as_str()));
-}
-
-#[tokio::test]
-async fn ensure_rejects_stale_snapshot_registry_identity() {
-    let Some((_tmp, mgr)) = make_manager() else {
-        return;
-    };
-    let original = mgr.create_for_plan("09-stale-snapshot").await.unwrap();
-    let mut snapshot = mgr.snapshot(42);
-    snapshot.handles[0].path = original.path.with_file_name("wrong-path");
-    let restored = WorktreeManager::from_snapshot((*mgr.config).clone(), snapshot).unwrap();
-
-    let error = restored
-        .ensure_for_plan("09-stale-snapshot")
-        .await
-        .unwrap_err();
-
-    assert!(matches!(error, WorktreeError::ReattachRejected { .. }));
-    assert!(
-        original.path.exists(),
-        "valid git worktree must be preserved"
-    );
-}
-
-#[tokio::test]
-async fn from_snapshot_rejects_duplicate_registry_ids() {
-    let Some((_tmp, mgr)) = make_manager() else {
-        return;
-    };
-    mgr.create_for_plan("09-duplicate-snapshot").await.unwrap();
-    let mut snapshot = mgr.snapshot(42);
-    snapshot.handles.push(snapshot.handles[0].clone());
-
-    let error = WorktreeManager::from_snapshot((*mgr.config).clone(), snapshot).unwrap_err();
-
-    assert!(matches!(error, WorktreeError::AlreadyExists(ref id) if id == "09-duplicate-snapshot"));
 }
 
 #[tokio::test]
@@ -3545,22 +3634,6 @@ async fn discover_rejects_invalid_ids_without_creating_paths() {
 }
 
 #[tokio::test]
-async fn remove_all_clears_every_tracked_worktree() {
-    let Some((_tmp, mgr)) = make_manager() else {
-        return;
-    };
-    mgr.create_for_plan("07-golf-4").await.unwrap();
-    mgr.create_for_plan("07-golf-5").await.unwrap();
-
-    let removed = mgr.remove_all().await.unwrap();
-    assert_eq!(
-        removed,
-        vec!["07-golf-4".to_string(), "07-golf-5".to_string()]
-    );
-    assert_eq!(mgr.active_count(), 0);
-}
-
-#[tokio::test]
 async fn budget_exhausted_when_max_live_reached() {
     let Some((_tmp, mgr)) = make_manager_with_budget(1) else {
         return;
@@ -3624,32 +3697,6 @@ async fn check_health_missing_when_dir_deleted() {
     std::fs::remove_dir_all(&h.path).unwrap();
     let health = mgr.check_health("10-juliet").await.unwrap();
     assert_eq!(health, WorktreeHealth::Missing);
-}
-
-#[tokio::test]
-async fn reclaim_idle_evicts_stale_worktrees() {
-    if !git_available() {
-        return;
-    }
-    let tmp = TempDir::new().unwrap();
-    let repo_root = tmp.path().join("repo");
-    std::fs::create_dir_all(&repo_root).unwrap();
-    init_repo(&repo_root);
-    // idle_ttl = 0 so every worktree is immediately reclaimable.
-    let mgr = WorktreeManager::new(WorktreeConfig {
-        repo_root,
-        base_branch: "main".to_string(),
-        worktrees_root: tmp.path().join("worktrees"),
-        max_live: None,
-        idle_ttl: Duration::ZERO,
-    });
-    mgr.create("11-kilo", "feature/kilo").await.unwrap();
-    mgr.create("12-lima", "feature/lima").await.unwrap();
-    // Small sleep so timestamps are in the past.
-    tokio::time::sleep(Duration::from_millis(5)).await;
-    let evicted = mgr.reclaim_idle().await.unwrap();
-    assert_eq!(evicted.len(), 2);
-    assert!(mgr.list().unwrap().is_empty());
 }
 
 #[tokio::test]

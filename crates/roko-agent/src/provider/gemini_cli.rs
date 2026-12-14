@@ -26,7 +26,7 @@ use crate::Agent;
 use crate::exec::ExecAgent;
 use crate::provider::pre_flight::binary_on_path;
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
+    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     configured_resource_limits, provider_credential_scrub,
 };
 use roko_core::agent::ProviderKind;
@@ -40,6 +40,12 @@ const DEFAULT_GEMINI_COMMAND: &str = "gemini";
 /// The environment variable that points the Gemini CLI at its system
 /// settings file, whose settings override the user's and the project's.
 const SYSTEM_SETTINGS_ENV: &str = "GEMINI_CLI_SYSTEM_SETTINGS_PATH";
+
+/// The name prefix of the system settings file roko writes for a
+/// turn-capped Gemini CLI run ([`turn_capped_settings`]). The variable that
+/// names the file marks the agent's processes as roko's, and
+/// `roko safety release` refuses to run under it (find-d05b5e).
+pub const SYSTEM_SETTINGS_FILE_PREFIX: &str = "roko-gemini-settings-";
 
 /// The Gemini CLI's own system settings file on this platform. This crate's
 /// tests look at a path that never exists instead, so that they do not
@@ -92,7 +98,7 @@ fn turn_capped_settings(
     }
     let text = serde_json::to_vec_pretty(&Value::Object(root)).map_err(std::io::Error::other)?;
     let mut file = tempfile::Builder::new()
-        .prefix("roko-gemini-settings-")
+        .prefix(SYSTEM_SETTINGS_FILE_PREFIX)
         .suffix(".json")
         .tempfile()?;
     std::io::Write::write_all(&mut file, &text)?;
@@ -159,15 +165,12 @@ impl ProviderAdapter for GeminiCliAdapter {
             options.name.clone()
         };
 
-        let mut agent = ExecAgent::new(
-            command,
-            extra_args,
-            crate::safety::SafetyLayer::with_defaults().with_role("implementer"),
-        )
-        .with_timeout_ms(timeout_ms)
-        .with_name(name)
-        .with_current_dir(working_dir)
-        .with_credential_scrub(provider_credential_scrub(provider, options));
+        let safety = options.safety_layer_for("gemini-cli");
+        let mut agent = ExecAgent::new(command, extra_args, safety)
+            .with_timeout_ms(timeout_ms)
+            .with_name(name)
+            .with_current_dir(working_dir)
+            .with_credential_scrub(provider_credential_scrub(provider, options));
 
         if let Some(limits) = configured_resource_limits(provider)? {
             agent = agent.with_resource_limits(limits);
@@ -205,10 +208,6 @@ impl ProviderAdapter for GeminiCliAdapter {
         }
 
         Ok(Box::new(agent))
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        super::error_classify::classify_cli_error(status, body, "gemini CLI")
     }
 
     /// The Gemini CLI has no turn flag; its cap is the `model.maxSessionTurns`
@@ -292,52 +291,68 @@ mod tests {
         }
     }
 
-    #[test]
-    fn gemini_cli_adapter_classify_rate_limit() {
-        let err = GeminiCliAdapter.classify_error(
-            429,
-            &serde_json::Value::String("rate limit exceeded".to_string()),
-        );
-        assert!(matches!(err, ProviderError::RateLimit { .. }));
-    }
+    /// The agent runs under the caller's role-scoped safety layer, never a
+    /// fixed one of the adapter's own: a layer whose sandbox refuses every
+    /// subprocess stops the CLI before it starts, and the layer's own scrub
+    /// patterns clean what the CLI prints.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_gemini_cli_agent_runs_under_the_caller_s_safety_layer() {
+        use crate::safety::{SafetyLayer, SandboxLevel};
+        use std::os::unix::fs::PermissionsExt;
 
-    #[test]
-    fn gemini_cli_adapter_classify_auth_failure_unauthenticated_message() {
-        let err = GeminiCliAdapter.classify_error(
-            401,
-            &serde_json::Value::String("not logged in — run `gemini /auth`".to_string()),
-        );
-        assert!(matches!(err, ProviderError::AuthFailure));
-    }
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let started = tmp.path().join("started");
+        let script = tmp.path().join("gemini-fake.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\ntouch '{}'\necho 'reviewer-secret-4242'\n",
+                started.display()
+            ),
+        )
+        .expect("write fake gemini");
+        let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("make executable");
+        let provider = gemini_cli_provider(Some(&script.display().to_string()));
+        let prompt = roko_core::Signal::builder(roko_core::Kind::Prompt)
+            .body(roko_core::Body::text("hi"))
+            .build();
+        let run = |layer: SafetyLayer| {
+            let provider = provider.clone();
+            let prompt = prompt.clone();
+            async move {
+                let options = AgentOptions {
+                    safety_layer: Some(layer),
+                    ..AgentOptions::default()
+                };
+                let agent = GeminiCliAdapter
+                    .create_agent(&provider, &gemini_cli_model(), &options)
+                    .expect("create agent");
+                let result = agent.run(&prompt, &roko_core::Context::now()).await;
+                let text = result.output.body.as_text().expect("output").to_string();
+                (result.success, text)
+            }
+        };
+        let reviewer = SafetyLayer::with_defaults().with_role("reviewer");
 
-    #[test]
-    fn gemini_cli_adapter_classify_auth_failure_status_code() {
-        let err = GeminiCliAdapter.classify_error(403, &serde_json::Value::Null);
-        assert!(matches!(err, ProviderError::AuthFailure));
-    }
+        let mut quarantined = reviewer.clone();
+        quarantined.sandbox_level = SandboxLevel::Quarantine;
+        let (success, text) = run(quarantined).await;
+        assert!(!success, "a quarantined layer refuses the CLI: {text}");
+        assert!(text.contains("blocked by safety layer"), "{text}");
+        assert!(!started.exists(), "the CLI must not start");
 
-    #[test]
-    fn gemini_cli_adapter_classify_model_not_found() {
-        let err = GeminiCliAdapter.classify_error(
-            404,
-            &serde_json::Value::String("model not found".to_string()),
-        );
-        assert!(matches!(err, ProviderError::ModelNotFound));
-    }
-
-    #[test]
-    fn gemini_cli_adapter_classify_timeout() {
-        let err = GeminiCliAdapter.classify_error(
-            408,
-            &serde_json::Value::String("request timed out".to_string()),
-        );
-        assert!(matches!(err, ProviderError::Timeout));
-    }
-
-    #[test]
-    fn gemini_cli_adapter_classify_server_error() {
-        let err = GeminiCliAdapter.classify_error(503, &serde_json::Value::Null);
-        assert!(matches!(err, ProviderError::ServerError(503)));
+        let mut scrubbing = reviewer;
+        scrubbing
+            .scrub_policy
+            .extra_patterns
+            .push(r"reviewer-secret-\d+".to_string());
+        let (success, text) = run(scrubbing).await;
+        assert!(success, "{text}");
+        assert!(started.exists(), "the CLI ran");
+        assert!(!text.contains("reviewer-secret-4242"), "{text}");
     }
 
     /// gap-130413: a run with a turn cap gets it as the Gemini CLI's

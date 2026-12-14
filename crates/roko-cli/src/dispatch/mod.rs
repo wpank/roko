@@ -43,14 +43,11 @@ pub mod warm_pool;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use roko_agent::AgentRuntimeEvent;
 use roko_core::agent::ModelSpec;
-use roko_core::config::schema::RokoConfig;
 use roko_learn::cascade_router::CascadeRouter;
 use roko_learn::model_router::RoutingContext;
 use roko_learn::provider_health::ProviderHealthRegistry;
 use roko_learn::routing_log::RoutingDecisionLog;
-use tokio::sync::mpsc;
 
 pub use factory::SharedAgentFactory;
 pub use model_routing::{
@@ -66,8 +63,6 @@ pub use prompt_cache::PromptCache;
 pub use warm_pool::{WarmPool, WarmPoolStats};
 
 pub use crate::dispatch_v2::AgentDispatchRequest;
-use crate::dispatch_v2::ProviderRuntime;
-use crate::dispatch_v2::{AgentDispatcherV2, CliProviderConfig, ProviderDispatchResolver};
 use crate::task_parser::TaskDef;
 
 /// Run `plan` as the fault-flag decision of `ctx`'s attempt (bug-9d23ed):
@@ -418,34 +413,6 @@ impl Dispatcher {
         Some(count.saturating_sub(excluded.unwrap_or(count)))
     }
 
-    /// Like [`plan`](Self::plan) but emits structured routing decision logs.
-    ///
-    /// Used by the live event loop where routing visibility matters.
-    pub fn plan_logged(
-        &self,
-        task: &TaskDef,
-        ctx: &DispatchContext,
-        task_id: &str,
-    ) -> Result<RunnerDispatchPlan, RunnerDispatchError> {
-        attempt_decision(ctx, || {
-            let inputs = RoutingInputs::from_task(task, ctx);
-            let excluded = self.trust_exclusion_count();
-            let (choice, mut decision) = self.router.decide_logged(&inputs, task_id)?;
-            let trust_exclusions = self.trust_exclusions_since(excluded);
-            decision.task_id = task_id.to_string();
-            let prompt_ctx = PromptContext::from_task(task, ctx);
-            let assembled = self.prompt_assembler.assemble(task, &prompt_ctx)?;
-            Ok(RunnerDispatchPlan {
-                model: choice.model.clone(),
-                forced: choice.forced(),
-                source: choice.source,
-                prompt: assembled,
-                route_decision: Some(decision),
-                trust_exclusions,
-            })
-        })
-    }
-
     /// Dispatch `task` through the supplied bridge and normalize the
     /// outcome.
     ///
@@ -463,32 +430,6 @@ impl Dispatcher {
             .await
             .map_err(|err| RunnerDispatchError::SpawnFailed(err.to_string()))?;
         Ok(result)
-    }
-
-    /// Launch a streaming CLI agent through the dispatch facade.
-    ///
-    /// Runner v2 still owns the returned process handle so it can enforce
-    /// cancellation and orphan cleanup, but provider invocation construction and
-    /// runtime event normalization are below dispatch/roko-agent.
-    pub async fn spawn_streaming_cli_agent(
-        &self,
-        config: &crate::runner::agent_stream::AgentSpawnConfig,
-        event_tx: mpsc::Sender<AgentRuntimeEvent>,
-    ) -> anyhow::Result<crate::runner::agent_stream::AgentHandle> {
-        crate::runner::agent_stream::spawn_agent(config, event_tx).await
-    }
-
-    /// Launch a streaming CLI agent with runner-owned startup cancellation.
-    pub async fn spawn_streaming_cli_agent_controlled(
-        &self,
-        config: &crate::runner::agent_stream::AgentSpawnConfig,
-        event_tx: mpsc::Sender<AgentRuntimeEvent>,
-        control: &crate::runner::agent_stream::AgentStartupControl,
-    ) -> std::result::Result<
-        crate::runner::agent_stream::AgentHandle,
-        crate::runner::agent_stream::AgentStartupError,
-    > {
-        crate::runner::agent_stream::spawn_agent_controlled(config, event_tx, Some(control)).await
     }
 }
 
@@ -533,93 +474,12 @@ pub trait AgentResultBridge: Send + Sync {
     ) -> Result<AgentOutcome, anyhow::Error>;
 }
 
-// ─── Runtime Launch Facade ─────────────────────────────────────────────
-
-/// Runtime selected for a resolved model.
-#[derive(Debug, Clone)]
-pub enum ResolvedAgentRuntime {
-    /// Streaming CLI subprocess with provider-specific invocation metadata.
-    Cli {
-        /// Concrete model slug sent to the CLI.
-        model: String,
-        /// Resolved CLI provider. `None` preserves legacy runner defaults when
-        /// no `roko.toml` provider graph has been loaded.
-        cli_provider: Option<CliProviderConfig>,
-    },
-    /// API/provider-backed agent bridged through `AgentDispatcherV2`.
-    Bridge {
-        /// Concrete model slug sent to the provider.
-        model: String,
-        /// Provider registry id for diagnostics.
-        provider_id: String,
-        /// Effective config used to create the provider-backed agent.
-        roko_config: Arc<RokoConfig>,
-    },
-}
-
-/// Resolve the runtime that should execute `requested_model`.
-pub fn resolve_agent_runtime(
-    roko_config: Option<&Arc<RokoConfig>>,
-    requested_model: &str,
-) -> Result<ResolvedAgentRuntime, String> {
-    let Some(roko_config) = roko_config else {
-        return Ok(ResolvedAgentRuntime::Cli {
-            model: requested_model.to_string(),
-            cli_provider: None,
-        });
-    };
-
-    let resolver = ProviderDispatchResolver::new(Arc::clone(roko_config));
-    let spec = resolver.resolve(requested_model);
-    match spec.runtime {
-        ProviderRuntime::Cli(provider) => Ok(ResolvedAgentRuntime::Cli {
-            model: spec.model_slug,
-            cli_provider: Some(provider),
-        }),
-        ProviderRuntime::AgentResultBridge { .. } => Ok(ResolvedAgentRuntime::Bridge {
-            model: spec.model_slug,
-            provider_id: spec.provider_id,
-            roko_config: Arc::clone(roko_config),
-        }),
-        ProviderRuntime::Unsupported(unsupported) => Err(format!(
-            "model `{requested_model}` resolved to unsupported provider `{}`: {}",
-            spec.provider_id, unsupported.detail
-        )),
-    }
-}
-
-/// Spawn an API/provider-backed agent and forward streaming runtime events.
-///
-/// Events are forwarded in real time as `StreamChunk`s arrive from the agent,
-/// rather than batched after the full run completes.
-pub fn spawn_agent_result_bridge(
-    roko_config: Arc<RokoConfig>,
-    request: AgentDispatchRequest,
-    event_tx: mpsc::Sender<AgentRuntimeEvent>,
-) {
-    tokio::spawn(async move {
-        let dispatcher = AgentDispatcherV2::new(roko_config);
-        if let Err(err) = dispatcher
-            .run_agent_streaming(request, event_tx.clone())
-            .await
-        {
-            let _ = event_tx
-                .send(AgentRuntimeEvent::Error {
-                    message: err.to_string(),
-                })
-                .await;
-            let _ = event_tx
-                .send(AgentRuntimeEvent::Exited { exit_code: Some(1) })
-                .await;
-        }
-    });
-}
-
 // ─── Tests ─────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use roko_core::config::schema::RokoConfig;
     use std::path::PathBuf;
 
     fn make_task(id: &str) -> TaskDef {
@@ -632,7 +492,6 @@ mod tests {
             tier: "focused".into(),
             frequency: None,
             model_hint: Some("claude-sonnet-4-6".into()),
-            replan_strategy: None,
             max_loc: None,
             files: vec![],
             allowed_tools: None,

@@ -29,9 +29,6 @@
 | Temporal index | `crates/roko-neuro/src/temporal.rs` | In-memory `TemporalIndex`, `AllenRelation` (13 variants), `TemporalInterval`, epoch-ordered records |
 | HdcVector | `crates/roko-primitives/src/hdc.rs` | 10,240-bit BSC vector, bind/bundle/permute/similarity, `from_seed`, serde, rkyv zero-copy |
 | BundleAccumulator | `crates/roko-primitives/src/hdc.rs` | Per-bit vote tracking, weighted addition, decay, majority-vote collapse |
-| Codebook / PatternStore | `crates/roko-primitives/src/codebook.rs` | Deterministic concept allocation, role-filler binding, cross-domain resonance detection |
-| LSH index | `crates/roko-primitives/src/lsh.rs` | Locality-sensitive hashing for sub-linear HDC similarity search |
-| HDC migration | `crates/roko-primitives/src/hdc_migration.rs` | Fingerprint version upgrade framework |
 | Demurrage constants | `crates/roko-neuro/src/lib.rs` | `DEMURRAGE_RATE_PER_HOUR`, `BALANCE_GC_FLOOR`, `THAW_STARTER_BALANCE`, `ReinforcementSignal` |
 | Source channel discounting | `crates/roko-neuro/src/lib.rs` | `SourceChannel` (5 variants) with per-channel trust discount and security labels |
 | Backup/restore | `crates/roko-neuro/src/knowledge_store.rs` | Genomic bottleneck: export top entries, restore at Transient tier with discounted confidence |

@@ -1,8 +1,8 @@
 # Implementation Readiness Audit
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/implementation-readiness-audit.md`
-> Canonical source: v1 `docs/v1/00-architecture/31-implementation-readiness-audit.md`
-> Status: **Updated for current state** -- 39 workspace members, ~1M LOC, 10,300+ tests.
+> Canonical source: v1 `docs/archive/v1/00-architecture/31-implementation-readiness-audit.md`
+> Status: **Updated 2026-09-15**.
 > 48/48 epics accepted as programme manifests (the executable-task count was withdrawn
 > on 2026-09-29 as stale). Graph is the sole execution
 > engine. The v1 audit covered 36 members at ~322K LOC with 3,761 tests; this revision
@@ -107,7 +107,7 @@ Integration wiring saw the largest improvement (+0.9) reflecting the 48 accepted
 | roko-cli | 500+ | Entry point | **Wired** | +462 tests, TUI parity |
 | roko-fs | 150+ | Yes | **Stable** | +90 tests |
 | roko-std | 250+ | Yes | **Stable** (35 defs) | +130 tests, +16 defs |
-| roko-execution | 100+ | Yes | **Wired** | New crate (RuntimeServices) |
+| roko-execution | 100+ | Yes | **Wired** | New crate (diagnostics, authored-graph controller) |
 | roko-runtime | 80+ | Yes | **Stable** | +74 tests |
 | roko-primitives | 60+ | Yes | **Stable** | +42 tests |
 | roko-graph | 600+ | Yes | **Wired** (sole engine) | New crate (from #260/#276) |

@@ -12,9 +12,6 @@ pub(crate) enum KnowledgeCmd {
     Query {
         /// Topic to search for.
         topic: Vec<String>,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Maximum number of results to return (1-1000, default: 10).
         #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..=1000))]
         limit: u16,
@@ -23,11 +20,7 @@ pub(crate) enum KnowledgeCmd {
         verbose: bool,
     },
     /// Show aggregate statistics for the durable knowledge store.
-    Stats {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Stats,
     /// Retire one knowledge entry a person judges wrong, such as a lesson a
     /// gamed pass taught.
     ///
@@ -42,15 +35,9 @@ pub(crate) enum KnowledgeCmd {
         /// Why it is retired.
         #[arg(long)]
         reason: String,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Run garbage collection on the durable knowledge store.
     Gc {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Minimum confidence threshold for GC (0.0-1.0, default: 0.05).
         #[arg(long, value_parser = parse_decay_factor)]
         threshold: Option<f64>,
@@ -60,9 +47,6 @@ pub(crate) enum KnowledgeCmd {
     },
     /// Export a canonical, integrity-protected knowledge bundle.
     Export {
-        /// Directory containing `.roko/` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Versioned JSONL bundle to write.
         output: PathBuf,
         /// Replace an existing output file.
@@ -83,9 +67,6 @@ pub(crate) enum KnowledgeCmd {
     },
     /// Import a canonical, integrity-protected knowledge bundle.
     Import {
-        /// Directory containing `.roko/` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Versioned JSONL bundle to import.
         input: PathBuf,
         /// Confidence multiplier applied to imported entries.
@@ -103,9 +84,6 @@ pub(crate) enum KnowledgeCmd {
     },
     /// Backup the knowledge store to a directory with optional genomic bottleneck.
     Backup {
-        /// Directory containing `.roko/` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Directory to write the backup files into.
         destination: PathBuf,
         /// Replace a populated destination directory after staging succeeds.
@@ -117,9 +95,6 @@ pub(crate) enum KnowledgeCmd {
     },
     /// Restore the knowledge store from a backup with confidence decay.
     Restore {
-        /// Directory containing `.roko/` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Directory created by `roko knowledge backup`.
         source: PathBuf,
         /// Permit merging into existing knowledge and replacing confirmations.
@@ -145,9 +120,6 @@ pub(crate) enum KnowledgeCmd {
     Sync {
         /// Peer agent identifier to sync with.
         peer: String,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Direction: send, receive, or both (default: both).
         #[arg(long, value_enum, default_value = "both")]
         direction: KnowledgeSyncDirection,
@@ -178,9 +150,6 @@ pub(crate) enum KnowledgeCmd {
         /// Maximum number of signals to archive per batch.
         #[arg(long, default_value_t = 500)]
         batch_size: usize,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Print what would be archived without doing it.
         #[arg(long)]
         dry_run: bool,
@@ -191,53 +160,32 @@ pub(crate) enum KnowledgeCmd {
     /// hdc_vector field is absent or has the wrong byte length, and atomically
     /// rewrites the store. Entries that already have a valid vector are unchanged.
     /// Requires the roko-neuro hdc feature to be enabled in this binary.
-    BackfillHdc {
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    BackfillHdc,
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum KnowledgeDreamCmd {
     /// Run a dream consolidation cycle immediately.
     Run {
-        /// Directory containing `.roko/` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Preview what would be consolidated without executing.
         #[arg(long)]
         dry_run: bool,
     },
     /// Show the latest dream report without running a new cycle.
-    Report {
-        /// Directory containing `.roko/` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Report,
     /// Show when the next dream should fire.
-    Schedule {
-        /// Directory containing `.roko/` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Schedule,
     /// Display recent dream journal entries.
     Journal {
         /// Number of recent entries to display (default: 10).
         #[arg(long, default_value_t = 10)]
         limit: usize,
-        /// Directory containing `.roko/` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Display recent dream archive entries.
     Archive {
         /// Number of recent entries to display (default: 10).
         #[arg(long, default_value_t = 10)]
         limit: usize,
-        /// Directory containing `.roko/` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
@@ -248,24 +196,14 @@ pub(crate) enum KnowledgeCustodyCmd {
         /// Maximum number of records to display.
         #[arg(long)]
         limit: Option<usize>,
-        /// Directory containing `.roko/` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Show full details of a custody record by index.
     Show {
         /// Record index (0-based).
         index: usize,
-        /// Directory containing `.roko/` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Verify integrity of the custody chain.
-    Verify {
-        /// Directory containing `.roko/` (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Verify,
 }
 
 /// Direction for knowledge mesh sync operations.
@@ -288,20 +226,15 @@ pub enum KnowledgeSyncDirection {
 pub(crate) enum NeuroCmd {
     Query {
         topic: Vec<String>,
-        workdir: Option<PathBuf>,
         limit: u16,
         verbose: bool,
     },
-    Stats {
-        workdir: Option<PathBuf>,
-    },
+    Stats,
     Gc {
-        workdir: Option<PathBuf>,
         threshold: Option<f64>,
         dry_run: bool,
     },
     Export {
-        workdir: Option<PathBuf>,
         output: PathBuf,
         force: bool,
         top_n: Option<usize>,
@@ -310,7 +243,6 @@ pub(crate) enum NeuroCmd {
         exclude_tags: Option<String>,
     },
     Import {
-        workdir: Option<PathBuf>,
         input: PathBuf,
         decay_factor: f64,
         legacy_raw: bool,
@@ -318,13 +250,11 @@ pub(crate) enum NeuroCmd {
         min_confidence: Option<f64>,
     },
     Backup {
-        workdir: Option<PathBuf>,
         destination: PathBuf,
         force: bool,
         top_n: Option<usize>,
     },
     Restore {
-        workdir: Option<PathBuf>,
         source: PathBuf,
         force: bool,
         types: Option<String>,
@@ -335,7 +265,6 @@ pub(crate) enum NeuroCmd {
     },
     Sync {
         peer: String,
-        workdir: Option<PathBuf>,
         direction: KnowledgeSyncDirection,
         max_send: usize,
     },
@@ -344,61 +273,47 @@ pub(crate) enum NeuroCmd {
 // Internal enum used by cmd_dream — mirrors the old top-level DreamCmd.
 #[derive(Debug)]
 pub(crate) enum DreamCmdLegacy {
-    Run {
-        workdir: Option<PathBuf>,
-        dry_run: bool,
-    },
-    Report {
-        workdir: Option<PathBuf>,
-    },
-    Schedule {
-        workdir: Option<PathBuf>,
-    },
+    Run { dry_run: bool },
+    Report,
+    Schedule,
 }
 
 pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i32> {
     match cmd {
         KnowledgeCmd::Query {
             topic,
-            workdir,
             limit,
             verbose,
         } => {
             // Read-only search: shared lock so query can coexist with an
             // active plan runner.
-            let wd = workdir.clone().unwrap_or_else(|| resolve_workdir(cli));
+            let wd = resolve_workdir(cli);
             let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(&wd.join(".roko"))?;
             cmd_neuro(
                 cli,
                 NeuroCmd::Query {
                     topic,
-                    workdir: Some(wd),
                     limit,
                     verbose,
                 },
             )
             .await
         }
-        KnowledgeCmd::Stats { workdir } => {
+        KnowledgeCmd::Stats => {
             // Read-only stats: shared lock so stats can coexist with an
             // active plan runner.
-            let wd = workdir.clone().unwrap_or_else(|| resolve_workdir(cli));
+            let wd = resolve_workdir(cli);
             let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(&wd.join(".roko"))?;
-            cmd_neuro(cli, NeuroCmd::Stats { workdir: Some(wd) }).await
+            cmd_neuro(cli, NeuroCmd::Stats).await
         }
-        KnowledgeCmd::Retire {
-            id,
-            reason,
-            workdir,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        KnowledgeCmd::Retire { id, reason } => {
+            let wd = resolve_workdir(cli);
             cmd_retire(cli, &wd, &id, &reason)
         }
-        KnowledgeCmd::Gc { workdir, .. } => {
+        KnowledgeCmd::Gc { .. } => {
             cmd_neuro(
                 cli,
                 NeuroCmd::Gc {
-                    workdir,
                     threshold: None,
                     dry_run: false,
                 },
@@ -406,7 +321,6 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
             .await
         }
         KnowledgeCmd::Export {
-            workdir,
             output,
             force,
             top_n,
@@ -415,7 +329,6 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
             cmd_neuro(
                 cli,
                 NeuroCmd::Export {
-                    workdir,
                     output,
                     force,
                     top_n,
@@ -427,7 +340,6 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
             .await
         }
         KnowledgeCmd::Import {
-            workdir,
             input,
             decay_factor,
             legacy_raw,
@@ -436,7 +348,6 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
             cmd_neuro(
                 cli,
                 NeuroCmd::Import {
-                    workdir,
                     input,
                     decay_factor,
                     legacy_raw,
@@ -447,7 +358,6 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
             .await
         }
         KnowledgeCmd::Backup {
-            workdir,
             destination,
             force,
             top_n,
@@ -455,7 +365,6 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
             cmd_neuro(
                 cli,
                 NeuroCmd::Backup {
-                    workdir,
                     destination,
                     force,
                     top_n,
@@ -464,7 +373,6 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
             .await
         }
         KnowledgeCmd::Restore {
-            workdir,
             source,
             force,
             types,
@@ -476,7 +384,6 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
             cmd_neuro(
                 cli,
                 NeuroCmd::Restore {
-                    workdir,
                     source,
                     force,
                     types,
@@ -490,7 +397,6 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
         }
         KnowledgeCmd::Sync {
             peer,
-            workdir,
             direction,
             max_send,
         } => {
@@ -498,7 +404,6 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
                 cli,
                 NeuroCmd::Sync {
                     peer,
-                    workdir,
                     direction,
                     max_send,
                 },
@@ -513,10 +418,9 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
         KnowledgeCmd::SignalArchive {
             older_than,
             batch_size,
-            workdir,
             dry_run,
-        } => cmd_archive(cli, workdir, &older_than, batch_size, dry_run).await,
-        KnowledgeCmd::BackfillHdc { workdir } => cmd_backfill_hdc(cli, workdir).await,
+        } => cmd_archive(cli, &older_than, batch_size, dry_run).await,
+        KnowledgeCmd::BackfillHdc => cmd_backfill_hdc(cli).await,
     }
 }
 
@@ -565,8 +469,8 @@ fn cmd_retire(cli: &Cli, workdir: &Path, id: &str, reason: &str) -> Result<i32> 
     Ok(EXIT_SUCCESS)
 }
 
-async fn cmd_backfill_hdc(cli: &Cli, workdir: Option<PathBuf>) -> Result<i32> {
-    let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+async fn cmd_backfill_hdc(cli: &Cli) -> Result<i32> {
+    let wd = resolve_workdir(cli);
     let store = KnowledgeStore::for_workdir(&wd);
 
     let changed = store.backfill_hdc_vectors().with_context(|| {
@@ -603,24 +507,13 @@ async fn cmd_backfill_hdc(cli: &Cli, workdir: Option<PathBuf>) -> Result<i32> {
 
 pub(crate) async fn dispatch_knowledge_dream(cli: &Cli, cmd: KnowledgeDreamCmd) -> Result<i32> {
     match cmd {
-        KnowledgeDreamCmd::Run { workdir, .. } => {
-            cmd_dream(
-                cli,
-                DreamCmdLegacy::Run {
-                    workdir,
-                    dry_run: false,
-                },
-            )
-            .await
+        KnowledgeDreamCmd::Run { .. } => {
+            cmd_dream(cli, DreamCmdLegacy::Run { dry_run: false }).await
         }
-        KnowledgeDreamCmd::Report { workdir } => {
-            cmd_dream(cli, DreamCmdLegacy::Report { workdir }).await
-        }
-        KnowledgeDreamCmd::Schedule { workdir } => {
-            cmd_dream(cli, DreamCmdLegacy::Schedule { workdir }).await
-        }
-        KnowledgeDreamCmd::Journal { limit, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        KnowledgeDreamCmd::Report => cmd_dream(cli, DreamCmdLegacy::Report).await,
+        KnowledgeDreamCmd::Schedule => cmd_dream(cli, DreamCmdLegacy::Schedule).await,
+        KnowledgeDreamCmd::Journal { limit } => {
+            let wd = resolve_workdir(cli);
             let journal = roko_dreams::phase2::DreamJournal::standard(&wd);
             match journal.read_recent(limit) {
                 Ok(entries) if entries.is_empty() => println!("no dream journal entries found"),
@@ -654,8 +547,8 @@ pub(crate) async fn dispatch_knowledge_dream(cli: &Cli, cmd: KnowledgeDreamCmd) 
             }
             Ok(EXIT_SUCCESS)
         }
-        KnowledgeDreamCmd::Archive { limit, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        KnowledgeDreamCmd::Archive { limit } => {
+            let wd = resolve_workdir(cli);
             let archive = roko_dreams::phase2::DreamArchive::standard(&wd);
             match archive.read_recent(limit) {
                 Ok(entries) if entries.is_empty() => println!("no dream archive entries found"),
@@ -687,16 +580,16 @@ pub(crate) async fn dispatch_knowledge_dream(cli: &Cli, cmd: KnowledgeDreamCmd) 
 
 pub(crate) fn dispatch_knowledge_custody(cli: &Cli, cmd: KnowledgeCustodyCmd) -> Result<()> {
     match cmd {
-        KnowledgeCustodyCmd::List { limit, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        KnowledgeCustodyCmd::List { limit } => {
+            let wd = resolve_workdir(cli);
             roko_cli::custody::cmd_custody_list(&wd, limit)?;
         }
-        KnowledgeCustodyCmd::Show { index, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        KnowledgeCustodyCmd::Show { index } => {
+            let wd = resolve_workdir(cli);
             roko_cli::custody::cmd_custody_show(&wd, index)?;
         }
-        KnowledgeCustodyCmd::Verify { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        KnowledgeCustodyCmd::Verify => {
+            let wd = resolve_workdir(cli);
             roko_cli::custody::cmd_custody_verify(&wd)?;
         }
     }
@@ -705,12 +598,11 @@ pub(crate) fn dispatch_knowledge_custody(cli: &Cli, cmd: KnowledgeCustodyCmd) ->
 
 pub(crate) async fn cmd_archive(
     cli: &Cli,
-    workdir: Option<PathBuf>,
     older_than: &str,
     batch_size: usize,
     dry_run: bool,
 ) -> Result<i32> {
-    let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let wd = resolve_workdir(cli);
     let roko_dir = wd.join(".roko");
     if !roko_dir.exists() {
         bail!(
@@ -826,11 +718,10 @@ pub(crate) async fn cmd_neuro(cli: &Cli, cmd: NeuroCmd) -> Result<i32> {
     match cmd {
         NeuroCmd::Query {
             topic,
-            workdir,
             limit,
             verbose,
         } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            let wd = resolve_workdir(cli);
             let topic = topic.join(" ");
             let topic = topic.trim().to_string();
             if topic.is_empty() {
@@ -884,8 +775,8 @@ pub(crate) async fn cmd_neuro(cli: &Cli, cmd: NeuroCmd) -> Result<i32> {
 
             Ok(EXIT_SUCCESS)
         }
-        NeuroCmd::Stats { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        NeuroCmd::Stats => {
+            let wd = resolve_workdir(cli);
             let store = KnowledgeStore::for_workdir(&wd);
             let stats = store.stats().with_context(|| {
                 format!("read knowledge store stats from {}", store.path().display())
@@ -978,8 +869,8 @@ pub(crate) async fn cmd_neuro(cli: &Cli, cmd: NeuroCmd) -> Result<i32> {
 
             Ok(EXIT_SUCCESS)
         }
-        NeuroCmd::Gc { workdir, .. } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        NeuroCmd::Gc { .. } => {
+            let wd = resolve_workdir(cli);
             let store = KnowledgeStore::for_workdir(&wd);
             let before = store.stats().with_context(|| {
                 format!("read knowledge store stats from {}", store.path().display())
@@ -1020,13 +911,12 @@ pub(crate) async fn cmd_neuro(cli: &Cli, cmd: NeuroCmd) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         NeuroCmd::Export {
-            workdir,
             output,
             force,
             top_n,
             ..
         } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            let wd = resolve_workdir(cli);
             if output.exists() && !force {
                 bail!(
                     "knowledge export would overwrite {}. Re-run with --force to replace it.",
@@ -1060,13 +950,12 @@ pub(crate) async fn cmd_neuro(cli: &Cli, cmd: NeuroCmd) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         NeuroCmd::Import {
-            workdir,
             input,
             decay_factor,
             legacy_raw,
             ..
         } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            let wd = resolve_workdir(cli);
             let store = KnowledgeStore::for_workdir(&wd);
             let result = store.import(
                 &input,
@@ -1081,12 +970,11 @@ pub(crate) async fn cmd_neuro(cli: &Cli, cmd: NeuroCmd) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         NeuroCmd::Backup {
-            workdir,
             destination,
             force,
             top_n,
         } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            let wd = resolve_workdir(cli);
             let report = backup_neuro_store(&wd, &destination, force, top_n)?;
 
             if cli.json {
@@ -1127,7 +1015,6 @@ pub(crate) async fn cmd_neuro(cli: &Cli, cmd: NeuroCmd) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         NeuroCmd::Restore {
-            workdir,
             source,
             force,
             types,
@@ -1136,7 +1023,7 @@ pub(crate) async fn cmd_neuro(cli: &Cli, cmd: NeuroCmd) -> Result<i32> {
             decay_factor,
             legacy_raw,
         } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            let wd = resolve_workdir(cli);
 
             // Parse type filters if provided.
             let type_filters: Option<Vec<String>> = types.map(|t| {
@@ -1207,11 +1094,10 @@ pub(crate) async fn cmd_neuro(cli: &Cli, cmd: NeuroCmd) -> Result<i32> {
         }
         NeuroCmd::Sync {
             peer,
-            workdir,
             direction,
             max_send,
         } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            let wd = resolve_workdir(cli);
 
             // Validate peer name before acquiring the lock.
             roko_neuro::validate_peer_name(&peer)?;
@@ -1302,8 +1188,8 @@ pub(crate) async fn cmd_neuro(cli: &Cli, cmd: NeuroCmd) -> Result<i32> {
 
 pub(crate) async fn cmd_dream(cli: &Cli, cmd: DreamCmdLegacy) -> Result<i32> {
     match cmd {
-        DreamCmdLegacy::Run { workdir, .. } => {
-            let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        DreamCmdLegacy::Run { .. } => {
+            let workdir = resolve_workdir(cli);
             prepare_runtime_hooks(&workdir, cli.quiet);
 
             let mut runner = build_dream_runner(cli, &workdir)?;
@@ -1347,8 +1233,8 @@ pub(crate) async fn cmd_dream(cli: &Cli, cmd: DreamCmdLegacy) -> Result<i32> {
 
             Ok(EXIT_SUCCESS)
         }
-        DreamCmdLegacy::Report { workdir } => {
-            let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        DreamCmdLegacy::Report => {
+            let workdir = resolve_workdir(cli);
             let runner = build_dream_runner(cli, &workdir)?;
             let report = runner.latest_report()?.ok_or_else(|| {
                 anyhow!(
@@ -1374,8 +1260,8 @@ pub(crate) async fn cmd_dream(cli: &Cli, cmd: DreamCmdLegacy) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
-        DreamCmdLegacy::Schedule { workdir } => {
-            let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        DreamCmdLegacy::Schedule => {
+            let workdir = resolve_workdir(cli);
             let runner = build_dream_runner(cli, &workdir)?;
             let schedule = runner.schedule_next();
             if cli.json {
@@ -2230,16 +2116,12 @@ mod tests {
         ])
         .expect("parse knowledge retire");
         let Some(crate::Command::Knowledge {
-            cmd:
-                super::KnowledgeCmd::Retire {
-                    id,
-                    reason,
-                    workdir: Some(dir),
-                },
+            cmd: super::KnowledgeCmd::Retire { id, reason },
         }) = &cli.command
         else {
             panic!("expected knowledge retire: {:?}", cli.command);
         };
+        let dir = cli.workdir.as_deref().expect("the --workdir");
         assert_eq!(id, "kn-gamed");
         let code = super::cmd_retire(&cli, dir, id, reason).expect("retired");
         assert_eq!(code, crate::EXIT_SUCCESS);

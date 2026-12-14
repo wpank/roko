@@ -2,8 +2,8 @@
 
 use crate::*;
 
-pub(crate) fn cmd_history(cli: &Cli, id: Option<String>, workdir: Option<PathBuf>) -> Result<i32> {
-    let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+pub(crate) fn cmd_history(cli: &Cli, id: Option<String>) -> Result<i32> {
+    let wd = resolve_workdir(cli);
     let json = cli.json;
     let truncate =
         |value: &str, max_chars: usize| -> String { value.chars().take(max_chars).collect() };

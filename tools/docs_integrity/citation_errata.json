@@ -377,8 +377,8 @@
     "title:why there are complementary learning systems in the hippocampus and ne"
    ],
    "out_of_scope": {
-    "arxiv:2510.11977": "cited only in docs/v2-depth, which neither checked tree contains",
-    "arxiv:2512.10166": "cited only in docs/v2-depth, which neither checked tree contains",
+    "arxiv:2510.11977": "cited only in docs/archive/v2-depth, which neither checked tree contains",
+    "arxiv:2512.10166": "cited only in docs/archive/v2-depth, which neither checked tree contains",
     "title:optimal hyperdimensional representation": "the same anonymous OpenReview submission under a shorter title; the attribution is ambiguous for the same reason",
     "title:optimal hyperdimensional representation for learning and cognitive com": "cited as the anonymous OpenReview submission; the published version (Poduval et al., Frontiers in AI 2026) is a later record, so the attribution is ambiguous"
    }

@@ -1,4 +1,12 @@
-//! Tool-loop backend adapters and OpenAI-compatible factory helpers.
+//! Tool-loop backend adapters and the factory of the OpenAI-compatible client.
+//!
+//! [`openai_compat_client`] configures [`OpenAiCompatBackend`], roko's one
+//! OpenAI-compatible client, from a provider's config and a model's profile,
+//! the same way for every OpenAI-wire kind (OpenAI-compatible, Hermes and
+//! OpenClaw over HTTP, Perplexity, Cerebras). The three entry points differ only
+//! in what they add: the agent's live output and concurrency permits
+//! ([`create_observed_openai_compat_backend`]), or a runtime-scoped rate
+//! limiter ([`create_openai_compat_backend_with_limiter`]).
 
 use std::sync::Arc;
 
@@ -10,12 +18,11 @@ use roko_core::config::schema::{ModelProfile, ProviderConfig};
 use roko_core::defaults::DEFAULT_REQUEST_TIMEOUT_MS;
 
 use crate::http::{HttpPostError, HttpPoster};
-use crate::live_output::LiveOutput;
 use crate::provider::openai_compat::{
-    base_url_for_tool_loop, build_extra_body_params, max_tokens_for_model, openai_wire,
-    resolve_api_key, should_use_max_completion_tokens,
+    build_extra_body_params, default_base_url, max_tokens_for_model, openai_wire, resolve_api_key,
+    should_use_max_completion_tokens,
 };
-use crate::provider::{AgentCreationError, current_safety_layer};
+use crate::provider::{AgentCreationError, AgentOptions, current_safety_layer};
 use crate::rate_limit::ProviderRateLimiter;
 use crate::tool_loop::LlmBackend;
 
@@ -45,139 +52,105 @@ impl HttpPoster for SharedHttpPoster {
     }
 }
 
-/// Create the OpenAI-compatible tool-loop backend for a resolved provider + model pair.
+/// The OpenAI-compatible client for `model` on `provider`, when its kind
+/// speaks the OpenAI wire ([`default_base_url`] names one for it); `None` for
+/// any other kind.
+///
+/// Its URL is the provider's `base_url`, else the kind's default, and
+/// `/chat/completions`. Every kind gets the profile's sampling, effort and
+/// vendor parameters ([`build_extra_body_params`]) except Perplexity, which
+/// takes none of them; Cerebras's small models also get one tool call per turn
+/// and `null` content beside tool calls, which its strict API requires.
+pub(crate) fn openai_compat_client(
+    provider: &ProviderConfig,
+    model: &ModelProfile,
+    poster: Arc<dyn HttpPoster>,
+) -> Result<Option<OpenAiCompatBackend>, AgentCreationError> {
+    let Some(default_base_url) = default_base_url(provider.kind) else {
+        return Ok(None);
+    };
+    let mut backend = OpenAiCompatBackend::new(resolve_api_key(provider)?, model.slug.clone())
+        .with_provider_id(model.provider.clone())
+        .with_base_url(
+            provider
+                .base_url
+                .clone()
+                .unwrap_or_else(|| default_base_url.to_string()),
+        )
+        .with_timeout_ms(provider.timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS))
+        .with_max_tokens(max_tokens_for_model(model))
+        .with_extra_headers(provider.extra_headers.clone().unwrap_or_default())
+        .with_skip_session_fields(true)
+        .with_use_max_completion_tokens(
+            model.use_max_completion_tokens || should_use_max_completion_tokens(&model.slug),
+        )
+        .with_supports_vision(model.supports_vision)
+        .with_ttft_timeout_ms(provider.ttft_timeout_ms)
+        .with_stream_usage(provider.stream_usage.unwrap_or(true))
+        .with_poster(Box::new(SharedHttpPoster { inner: poster }))
+        .with_provider_kind(provider.kind)
+        // OpenAI's reasoning models reason beside tools only on the
+        // Responses API (gap-1ba0ac).
+        .with_wire(openai_wire(provider, model));
+    if provider.kind != ProviderKind::PerplexityApi {
+        backend = backend.with_extra_body_params(build_extra_body_params(provider, model));
+    }
+    if provider.kind == ProviderKind::CerebrasApi {
+        backend = backend
+            .with_disable_parallel_tool_calls(true)
+            .with_normalize_tool_call_content(true);
+    }
+    Ok(Some(backend))
+}
+
+/// Create the tool-loop backend for a resolved provider + model pair:
+/// [`create_observed_openai_compat_backend`] for an agent built with default
+/// options.
 pub fn create_openai_compat_backend(
     provider: &ProviderConfig,
     model: &ModelProfile,
     poster: Arc<dyn HttpPoster>,
 ) -> Result<Arc<dyn LlmBackend>, AgentCreationError> {
-    create_observed_openai_compat_backend(provider, model, poster, None)
+    create_observed_openai_compat_backend(provider, model, poster, &AgentOptions::default())
 }
 
-/// [`create_openai_compat_backend`], whose calls say on `live_output`, as
-/// queued, while they wait for a slot at their provider (bug-33a61f). The
-/// adapters pass the agent's live output, so the stall watchdog and the
-/// try's time bound skip the wait.
+/// The tool-loop backend of an agent built from `options`: the
+/// OpenAI-compatible client ([`openai_compat_client`]) for an OpenAI-wire
+/// kind, the Anthropic Messages backend for the Anthropic API. Its calls say
+/// on the agent's live output, as queued, while they wait for a slot at their
+/// provider (bug-33a61f), so the stall watchdog and the try's time bound skip
+/// the wait, and each holds one of the run's `max_concurrent` permits for its
+/// provider.
 pub fn create_observed_openai_compat_backend(
     provider: &ProviderConfig,
     model: &ModelProfile,
     poster: Arc<dyn HttpPoster>,
-    live_output: Option<LiveOutput>,
+    options: &AgentOptions,
 ) -> Result<Arc<dyn LlmBackend>, AgentCreationError> {
+    if let Some(backend) = openai_compat_client(provider, model, Arc::clone(&poster))? {
+        return Ok(Arc::new(
+            backend
+                .with_live_output(options.live_output.clone())
+                .with_provider_semaphores(options.provider_semaphores.clone()),
+        ));
+    }
     match provider.kind {
-        // The Hermes and OpenClaw harnesses speak the same chat completions
-        // protocol over HTTP (bug-02d5ad).
-        ProviderKind::OpenAiCompat | ProviderKind::Hermes | ProviderKind::OpenClaw => {
-            let api_key = resolve_api_key(provider)?;
-            let mut backend = OpenAiCompatBackend::new(api_key, model.slug.clone())
-                .with_provider_id(model.provider.clone())
-                .with_base_url(base_url_for_tool_loop(provider))
-                .with_timeout_ms(provider.timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS))
-                .with_max_tokens(max_tokens_for_model(model))
-                .with_extra_headers(provider.extra_headers.clone().unwrap_or_default())
-                .with_extra_body_params(build_extra_body_params(provider, model))
-                .with_skip_session_fields(true)
-                .with_use_max_completion_tokens(
-                    model.use_max_completion_tokens
-                        || should_use_max_completion_tokens(&model.slug),
-                )
-                .with_supports_vision(model.supports_vision)
-                .with_ttft_timeout_ms(provider.ttft_timeout_ms)
-                .with_stream_usage(provider.stream_usage.unwrap_or(true))
-                .with_poster(Box::new(SharedHttpPoster { inner: poster }))
-                .with_provider_kind(provider.kind)
-                .with_live_output(live_output)
-                // OpenAI's reasoning models reason beside tools only on the
-                // Responses API (gap-1ba0ac).
-                .with_wire(openai_wire(provider, model));
-            if let Some(ref env_var) = provider.api_key_env {
-                backend = backend.with_api_key_env(env_var.clone());
-            }
-            Ok(Arc::new(backend))
-        }
         ProviderKind::AnthropicApi => {
             crate::provider::anthropic_api::tool_loop::create_tool_loop_backend(
                 provider,
                 model,
-                &crate::provider::AgentOptions::default(),
+                &AgentOptions::default(),
                 Box::new(SharedHttpPoster { inner: poster }),
             )
-        }
-        ProviderKind::ClaudeCli
-        | ProviderKind::CodexCli
-        | ProviderKind::CursorAcp
-        | ProviderKind::CursorCli => Err(AgentCreationError::MissingConfig(
-            "CLI/ACP backends don't use LlmBackend — they own the tool loop".into(),
-        )),
-        ProviderKind::PerplexityApi => {
-            // Perplexity's chat completions API is OpenAI-compatible.
-            let api_key = resolve_api_key(provider)?;
-            let base_url = provider
-                .base_url
-                .clone()
-                .unwrap_or_else(|| "https://api.perplexity.ai".to_string());
-            let mut backend = OpenAiCompatBackend::new(api_key, model.slug.clone())
-                .with_provider_id(model.provider.clone())
-                .with_base_url(base_url)
-                .with_timeout_ms(provider.timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS))
-                .with_max_tokens(max_tokens_for_model(model))
-                .with_extra_headers(provider.extra_headers.clone().unwrap_or_default())
-                .with_skip_session_fields(true)
-                .with_use_max_completion_tokens(
-                    model.use_max_completion_tokens
-                        || should_use_max_completion_tokens(&model.slug),
-                )
-                .with_supports_vision(model.supports_vision)
-                .with_ttft_timeout_ms(provider.ttft_timeout_ms)
-                .with_stream_usage(provider.stream_usage.unwrap_or(true))
-                .with_poster(Box::new(SharedHttpPoster { inner: poster }))
-                .with_provider_kind(ProviderKind::PerplexityApi)
-                .with_live_output(live_output);
-            if let Some(ref env_var) = provider.api_key_env {
-                backend = backend.with_api_key_env(env_var.clone());
-            }
-            Ok(Arc::new(backend))
-        }
-        ProviderKind::CerebrasApi => {
-            // Cerebras exposes an OpenAI-compatible chat completions surface.
-            // Small models need: temperature 0 for determinism (the default
-            // `build_extra_body_params` gives them), no parallel tool calls,
-            // and content normalization (empty string → null).
-            let api_key = resolve_api_key(provider)?;
-            let base_url = provider
-                .base_url
-                .clone()
-                .unwrap_or_else(|| "https://api.cerebras.ai/v1".to_string());
-            let mut backend = OpenAiCompatBackend::new(api_key, model.slug.clone())
-                .with_provider_id(model.provider.clone())
-                .with_base_url(base_url)
-                .with_timeout_ms(provider.timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS))
-                .with_max_tokens(max_tokens_for_model(model))
-                .with_extra_headers(provider.extra_headers.clone().unwrap_or_default())
-                .with_extra_body_params(build_extra_body_params(provider, model))
-                .with_skip_session_fields(true)
-                .with_disable_parallel_tool_calls(true)
-                .with_normalize_tool_call_content(true)
-                .with_use_max_completion_tokens(
-                    model.use_max_completion_tokens
-                        || should_use_max_completion_tokens(&model.slug),
-                )
-                .with_supports_vision(model.supports_vision)
-                .with_ttft_timeout_ms(provider.ttft_timeout_ms)
-                .with_stream_usage(provider.stream_usage.unwrap_or(true))
-                .with_poster(Box::new(SharedHttpPoster { inner: poster }))
-                .with_provider_kind(ProviderKind::CerebrasApi)
-                .with_live_output(live_output);
-            if let Some(ref env_var) = provider.api_key_env {
-                backend = backend.with_api_key_env(env_var.clone());
-            }
-            Ok(Arc::new(backend))
         }
         ProviderKind::GeminiApi | ProviderKind::GeminiCli => {
             Err(AgentCreationError::MissingConfig(
                 "Gemini tool-loop backend is not implemented yet".into(),
             ))
         }
+        _ => Err(AgentCreationError::MissingConfig(
+            "CLI/ACP backends don't use LlmBackend — they own the tool loop".into(),
+        )),
     }
 }
 
@@ -193,64 +166,10 @@ pub fn create_openai_compat_backend_with_limiter(
     poster: Arc<dyn HttpPoster>,
     rate_limiter: Arc<ProviderRateLimiter>,
 ) -> Result<Arc<dyn LlmBackend>, AgentCreationError> {
-    match provider.kind {
-        ProviderKind::OpenAiCompat
-        | ProviderKind::PerplexityApi
-        | ProviderKind::Hermes
-        | ProviderKind::OpenClaw => {
-            let api_key = resolve_api_key(provider)?;
-            let base_url = base_url_for_tool_loop(provider);
-            let backend = OpenAiCompatBackend::new(api_key, model.slug.clone())
-                .with_provider_id(model.provider.clone())
-                .with_base_url(base_url)
-                .with_timeout_ms(provider.timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS))
-                .with_max_tokens(max_tokens_for_model(model))
-                .with_extra_headers(provider.extra_headers.clone().unwrap_or_default())
-                .with_extra_body_params(build_extra_body_params(provider, model))
-                .with_skip_session_fields(true)
-                .with_use_max_completion_tokens(
-                    model.use_max_completion_tokens
-                        || should_use_max_completion_tokens(&model.slug),
-                )
-                .with_ttft_timeout_ms(provider.ttft_timeout_ms)
-                .with_stream_usage(provider.stream_usage.unwrap_or(true))
-                .with_poster(Box::new(SharedHttpPoster { inner: poster }))
-                .with_provider_kind(provider.kind)
-                .with_rate_limiter(rate_limiter)
-                .with_wire(openai_wire(provider, model));
-            Ok(Arc::new(backend))
-        }
-        ProviderKind::CerebrasApi => {
-            // Cerebras needs the same workarounds as the non-limiter path:
-            // temperature 0, no parallel tool calls, and content normalization.
-            let api_key = resolve_api_key(provider)?;
-            let base_url = base_url_for_tool_loop(provider);
-            let backend = OpenAiCompatBackend::new(api_key, model.slug.clone())
-                .with_provider_id(model.provider.clone())
-                .with_base_url(base_url)
-                .with_timeout_ms(provider.timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS))
-                .with_max_tokens(max_tokens_for_model(model))
-                .with_extra_headers(provider.extra_headers.clone().unwrap_or_default())
-                .with_extra_body_params(build_extra_body_params(provider, model))
-                .with_skip_session_fields(true)
-                .with_disable_parallel_tool_calls(true)
-                .with_normalize_tool_call_content(true)
-                .with_use_max_completion_tokens(
-                    model.use_max_completion_tokens
-                        || should_use_max_completion_tokens(&model.slug),
-                )
-                .with_ttft_timeout_ms(provider.ttft_timeout_ms)
-                .with_stream_usage(provider.stream_usage.unwrap_or(true))
-                .with_poster(Box::new(SharedHttpPoster { inner: poster }))
-                .with_provider_kind(ProviderKind::CerebrasApi)
-                .with_rate_limiter(rate_limiter);
-            Ok(Arc::new(backend))
-        }
-        _ => {
-            // Non-OpenAI-compat providers: fall back to standard creation (rate
-            // limiting for those paths is handled internally by their backends).
-            create_openai_compat_backend(provider, model, poster)
-        }
+    match openai_compat_client(provider, model, Arc::clone(&poster))? {
+        Some(backend) => Ok(Arc::new(backend.with_rate_limiter(rate_limiter))),
+        // Rate limiting for the other kinds is their backends' own.
+        None => create_openai_compat_backend(provider, model, poster),
     }
 }
 

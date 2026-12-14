@@ -1,5 +1,7 @@
 # 06 — Memory and Knowledge
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [09-MEMORY.md](../v3/09-MEMORY.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Current local memory is `roko_neuro::KnowledgeStore`, implementing the
 > `NeuroStore` lifecycle over durable `KnowledgeEntry` records. A unified
 > Store-protocol `MemoryCell`, universal Signal storage, and distributed memory

@@ -273,9 +273,12 @@ impl CursorConnection {
         // Keep other providers' keys and keys only roko loaded out of the agent.
         apply_credential_scrub(&mut cmd, credential_scrub);
 
-        // Limit cargo parallelism for multi-agent scenarios.
-        cmd.env("CARGO_INCREMENTAL", "0");
-        cmd.env("CARGO_BUILD_JOBS", "2");
+        // An agent's own cargo runs few jobs: several agents build at once.
+        roko_core::child_env::apply_cargo_child_policy(
+            cmd.as_std_mut(),
+            &roko_core::child_env::gate_limits(),
+            roko_core::child_env::CargoChild::Agent,
+        );
 
         // Marked as the agent's (gap-31e8a7), before the caller's variables
         // so an explicit id wins.

@@ -12,14 +12,13 @@ use roko_core::tool::{
     NoopMetricsSink, NoopTraceSink, ToolContext, ToolDef, ToolPermission, TraceSink,
 };
 use roko_core::{Body, Context, Kind, Signal};
-use roko_fs::RokoLayout;
 
 use crate::agent::{Agent, AgentResult, derived_output};
 use crate::multimodal::{anthropic_messages, gemini_messages, openai_messages};
-use crate::task_runner::task_id_from_context;
 use crate::tool_loop::StreamEvent;
 use roko_core::{ModelInputMessage, validate_model_input_messages};
 
+use super::checkpoint::task_checkpoint_path;
 use super::context_factory::ToolExecutionContextFactory;
 use super::max_iter::exhausted_message;
 use super::{StopReason, ToolLoop, ToolLoopOutput, ToolLoopTurnTrace};
@@ -261,17 +260,19 @@ impl ToolLoopAgent {
     }
 
     fn structured_messages(&self) -> Vec<serde_json::Value> {
-        let mut messages = match self.input_format {
-            MultimodalInputFormat::Anthropic => anthropic_messages(&self.input_messages),
-            MultimodalInputFormat::OpenAi => openai_messages(&self.input_messages),
-            MultimodalInputFormat::Gemini => gemini_messages(&self.input_messages),
-        };
-        if let Some(system) = self
+        let system = self
             .system_prompt
             .as_deref()
             .map(str::trim)
-            .filter(|system| !system.is_empty())
-        {
+            .filter(|system| !system.is_empty());
+        let mut messages = match self.input_format {
+            MultimodalInputFormat::Anthropic => anthropic_messages(&self.input_messages),
+            MultimodalInputFormat::OpenAi => {
+                return openai_structured_messages(system, &self.input_messages);
+            }
+            MultimodalInputFormat::Gemini => gemini_messages(&self.input_messages),
+        };
+        if let Some(system) = system {
             messages.insert(0, serde_json::json!({"role": "system", "content": system}));
         }
         messages
@@ -349,17 +350,7 @@ impl ToolLoopAgent {
     }
 
     fn checkpoint_path(&self, ctx: &Context) -> Option<PathBuf> {
-        let task_id = task_id_from_context(ctx);
-        if task_id.is_empty() {
-            return None;
-        }
-
-        let safe_task_id = task_id.replace(['/', '\\'], "_");
-        Some(
-            RokoLayout::for_project(&self.worktree_path)
-                .state_dir()
-                .join(format!("tool-loop-{safe_task_id}.json")),
-        )
+        task_checkpoint_path(&self.worktree_path, ctx)
     }
 
     fn attach_trace_metadata(
@@ -513,6 +504,53 @@ impl Agent for ToolLoopAgent {
         };
         self.loop_result(input, &output)
     }
+}
+
+/// The OpenAI-wire opening messages of a run with a structured history: the
+/// system guidance (`system`, then the text of each system message in
+/// `history`) once, as one leading system message, each distinct segment kept
+/// once, and the rest of `history` after it. OpenAI-compatible servers take
+/// one leading system message; a caller that passes its guidance both as the
+/// system prompt and as a system message in the history must not send it
+/// twice.
+fn openai_structured_messages(
+    system: Option<&str>,
+    history: &[ModelInputMessage],
+) -> Vec<serde_json::Value> {
+    let mut segments: Vec<String> = Vec::new();
+    let mut keep = |segment: &str| {
+        let segment = segment.trim();
+        if !segment.is_empty() && !segments.iter().any(|kept| kept == segment) {
+            segments.push(segment.to_string());
+        }
+    };
+    if let Some(system) = system {
+        keep(system);
+    }
+    let (guidance, rest): (Vec<_>, Vec<_>) = history
+        .iter()
+        .cloned()
+        .partition(|message| message.role == roko_core::MessageRole::System);
+    for message in &guidance {
+        let text = message
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                roko_core::ModelInputBlock::Text { text } => Some(text.as_str()),
+                roko_core::ModelInputBlock::Image { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        keep(&text);
+    }
+    let mut messages = openai_messages(&rest);
+    if !segments.is_empty() {
+        messages.insert(
+            0,
+            serde_json::json!({"role": "system", "content": segments.join("\n\n")}),
+        );
+    }
+    messages
 }
 
 /// Every model the provider named across the loop's turns, in order of
@@ -786,13 +824,52 @@ mod tests {
         assert_eq!(gemini[0]["parts"][2]["text"], "after");
     }
 
+    /// On the OpenAI wire, guidance given both as the system prompt and as a
+    /// system message in the history goes once, in one leading system
+    /// message, and the images keep their place and bytes.
+    #[test]
+    fn openai_structured_messages_send_system_guidance_once() {
+        let input = vec![
+            roko_core::ModelInputMessage::new(
+                roko_core::MessageRole::System,
+                vec![roko_core::ModelInputBlock::text("shared guidance")],
+            ),
+            roko_core::ModelInputMessage::new(
+                roko_core::MessageRole::User,
+                vec![
+                    roko_core::ModelInputBlock::text("before"),
+                    roko_core::ModelInputBlock::image("image/webp", "aGVsbG8="),
+                    roko_core::ModelInputBlock::text("after"),
+                ],
+            ),
+        ];
+        let messages = ToolLoopAgent::new(make_tool_loop(Arc::new(ErrorBackend)))
+            .with_system_prompt("shared guidance")
+            .with_input_messages(input)
+            .with_multimodal_input_format(MultimodalInputFormat::OpenAi)
+            .structured_messages();
+
+        let system: Vec<_> = messages
+            .iter()
+            .filter(|message| message["role"] == "system")
+            .collect();
+        assert_eq!(system.len(), 1, "{messages:?}");
+        assert_eq!(messages[0]["content"], "shared guidance");
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(
+            messages[1]["content"][1]["image_url"]["url"],
+            "data:image/webp;base64,aGVsbG8="
+        );
+    }
+
     #[tokio::test]
     async fn tool_loop_agent_wrapper_runs_tool_loop() {
+        let workspace = tempfile::tempdir().unwrap();
         let agent = ToolLoopAgent::new(make_tool_loop(Arc::new(TwoStepBackend::new())))
             .with_name("glm-tool-loop")
             .with_system_prompt("system prompt")
             .with_tools(test_tools())
-            .with_worktree_path("/tmp");
+            .with_worktree_path(workspace.path());
         let ancestor = Signal::builder(Kind::Prompt)
             .body(Body::text("ancestor"))
             .build();
@@ -817,9 +894,10 @@ mod tests {
 
     #[tokio::test]
     async fn tool_loop_agent_wrapper_maps_backend_errors_to_failures() {
+        let workspace = tempfile::tempdir().unwrap();
         let agent = ToolLoopAgent::new(make_tool_loop(Arc::new(ErrorBackend)))
             .with_tools(test_tools())
-            .with_worktree_path("/tmp");
+            .with_worktree_path(workspace.path());
         let input = Signal::builder(Kind::Prompt)
             .body(Body::text("fail"))
             .build();
@@ -884,6 +962,7 @@ mod tests {
     /// lists the models when the responses disagree.
     #[tokio::test]
     async fn tool_loop_agent_reports_the_served_model_and_counts_its_calls() {
+        let workspace = tempfile::tempdir().unwrap();
         let input = Signal::builder(Kind::Prompt)
             .body(Body::text("call the tool"))
             .build();
@@ -900,7 +979,7 @@ mod tests {
             let agent =
                 ToolLoopAgent::new(make_tool_loop(Arc::new(backend)).with_model_profile(profile))
                     .with_tools(test_tools())
-                    .with_worktree_path("/tmp");
+                    .with_worktree_path(workspace.path());
             let input = input.clone();
             async move { agent.run(&input, &Context::now()).await }
         };
@@ -973,6 +1052,7 @@ mod tests {
     /// unknown when none did.
     #[tokio::test]
     async fn tool_loop_usage_names_its_source() {
+        let workspace = tempfile::tempdir().unwrap();
         use crate::usage::UsageSource;
 
         let input = Signal::builder(Kind::Prompt)
@@ -985,7 +1065,7 @@ mod tests {
             };
             let agent = ToolLoopAgent::new(make_tool_loop(Arc::new(backend)))
                 .with_tools(test_tools())
-                .with_worktree_path("/tmp");
+                .with_worktree_path(workspace.path());
             let input = input.clone();
             async move {
                 agent
@@ -1010,6 +1090,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_loop_stopped_at_its_turn_cap_reports_a_turn_cap_hit() {
+        let workspace = tempfile::tempdir().unwrap();
         let input = Signal::builder(Kind::Prompt)
             .body(Body::text("keep calling the tool"))
             .build();
@@ -1018,7 +1099,7 @@ mod tests {
         let capped = ToolLoopAgent::new(looping())
             .with_turn_cap(3)
             .with_tools(test_tools())
-            .with_worktree_path("/tmp");
+            .with_worktree_path(workspace.path());
         let result = capped.run(&input, &Context::now()).await;
 
         assert!(!result.success);
@@ -1037,7 +1118,7 @@ mod tests {
         // Without a turn cap, the same stop keeps the plain message.
         let uncapped = ToolLoopAgent::new(looping())
             .with_tools(test_tools())
-            .with_worktree_path("/tmp");
+            .with_worktree_path(workspace.path());
         let result = uncapped.run(&input, &Context::now()).await;
         assert_eq!(
             result.output.body.as_text().expect("text output"),
@@ -1061,6 +1142,7 @@ mod tests {
     /// and says so in its `stop_reason`, which dispatch reads.
     #[tokio::test]
     async fn a_loop_its_budget_stopped_reports_the_reason() {
+        let workspace = tempfile::tempdir().unwrap();
         let input = Signal::builder(Kind::Prompt)
             .body(Body::text("keep calling the tool"))
             .build();
@@ -1069,7 +1151,7 @@ mod tests {
             make_tool_loop(Arc::new(LoopingBackend)).with_optional_turn_budget(Some(budget)),
         )
         .with_tools(test_tools())
-        .with_worktree_path("/tmp");
+        .with_worktree_path(workspace.path());
 
         let result = agent.run(&input, &Context::now()).await;
 
@@ -1080,5 +1162,103 @@ mod tests {
         );
         assert_eq!(result.output.tag("stop_reason"), Some("budget_exhausted"));
         assert_eq!(result.output.tag("num_turns"), Some("0"));
+    }
+
+    /// The agent a provider adapter builds for a run of `role`'s contract
+    /// (`None`: no contract at all).
+    fn adapter_agent(role: Option<&str>) -> ToolLoopAgent {
+        let options = crate::provider::AgentOptions {
+            agent_contract: role.map(|role| {
+                crate::safety::contract::AgentContract::load_for_role_with_mode(
+                    role,
+                    crate::safety::contract::ContractLoadMode::RestrictedFallback,
+                )
+                .unwrap()
+            }),
+            ..Default::default()
+        };
+        crate::provider::with_tool_call_settings(
+            ToolLoopAgent::new(make_tool_loop(Arc::new(ErrorBackend))),
+            &options,
+        )
+    }
+
+    /// gap-da31f2: a researcher's in-process tool loop grants its tool calls
+    /// the network, so `web_fetch`, `web_search` and open-world MCP tools pass
+    /// the dispatcher's capability check. Every other role, a role roko does
+    /// not know and a run without a contract stay off it, and every role keeps
+    /// read, write, exec and git, which its contract governs by tool name.
+    #[test]
+    fn researcher_tool_loop_context_grants_network() {
+        let researcher = adapter_agent(Some("researcher")).build_tool_context();
+        assert!(researcher.capabilities.network);
+
+        for role in [
+            Some("implementer"),
+            Some("auditor"),
+            Some("scribe"),
+            Some("strategist"),
+            Some("architect"),
+            Some("auto-fixer"),
+            Some("not-a-role"),
+            None,
+        ] {
+            let capabilities = adapter_agent(role).build_tool_context().capabilities;
+            assert!(!capabilities.network, "{role:?} reached the network");
+            assert_eq!(
+                capabilities,
+                ToolPermission {
+                    network: false,
+                    ..researcher.capabilities
+                },
+                "{role:?}"
+            );
+        }
+        assert!(
+            researcher.capabilities.read
+                && researcher.capabilities.write
+                && researcher.capabilities.exec
+                && researcher.capabilities.git
+        );
+    }
+
+    /// gap-da31f2: the grant reaches the dispatcher. An open-world tool (one
+    /// that needs the network) passes the capability check in a researcher's
+    /// loop and is refused there in an implementer's.
+    #[tokio::test]
+    async fn only_a_researchers_loop_passes_a_network_tool_through_the_capability_check() {
+        let workspace = tempfile::tempdir().unwrap();
+        for (role, granted) in [("researcher", true), ("implementer", false)] {
+            let contract = crate::safety::contract::AgentContract::load_for_role(role).unwrap();
+            let lookup = ToolDef::new(
+                "open_world_lookup",
+                "reads a remote service",
+                ToolCategory::Mcp,
+                ToolPermission::networked(),
+            );
+            let registry: Arc<dyn roko_core::tool::ToolRegistry> =
+                Arc::new(VecToolRegistry::from_tools(vec![lookup]));
+            let resolver: Arc<dyn HandlerResolver> =
+                Arc::new(|_: &str| Some(Arc::new(EchoHandler) as Arc<dyn ToolHandler>));
+            let dispatcher = crate::dispatcher::ToolDispatcher::new(registry, resolver)
+                .with_safety(crate::SafetyLayer::with_defaults().with_contract(contract));
+            let ctx = adapter_agent(Some(role))
+                .with_worktree_path(workspace.path())
+                .build_tool_context();
+
+            let result = dispatcher
+                .dispatch(
+                    ToolCall::new("call-1", "open_world_lookup", serde_json::json!({})),
+                    &ctx,
+                )
+                .await;
+
+            let refused_for_capability = matches!(
+                &result,
+                ToolResult::Err(roko_core::tool::ToolError::PermissionDenied(reason))
+                    if reason.contains("role grants")
+            );
+            assert_eq!(refused_for_capability, !granted, "{role}: {result:?}");
+        }
     }
 }

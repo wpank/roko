@@ -9,7 +9,7 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-cli", "roko-gate"]
 created = 2026-12-07
-updated = 2026-12-07
+updated = 2026-12-09
 last_verified = 2026-12-07
 last_verified_rev = "729de18f7"
 source = "the lead's local pre-commit run for bug-7139cc on 2026-12-07 (macOS, Homebrew sccache on PATH)"
@@ -20,6 +20,11 @@ links = { depends_on = [], blocks = [], related = ["bug-62b77a", "bug-7139cc"], 
 
 [[verify]]
 command = "grep -q \"the stand-in cargo-llvm-cov run_child set\" crates/roko-cli/src/check_env_probe.rs && grep -q \"the stand-in cargo-llvm-cov run_child set\" crates/roko-gate/src/check_env_probe.rs && grep -q \"fn rung_and_fix_commands_get_the_check_environment\" crates/roko-cli/src/runner/gate_dispatch.rs && d=$(mktemp -d) && touch \"$d/sccache\" && chmod +x \"$d/sccache\" && PATH=\"$d:$PATH\" cargo test -p roko-cli --lib -- --exact runner::gate_dispatch::tests::rung_and_fix_commands_get_the_check_environment"
+superseded = "2026-12-09: 0ddfb8744 (find-7600ab) replaced the probe's allowance for a wrapper roko sets with a strict assertion that a check gets no rustc wrapper at all, since roko no longer sets RUSTC_WRAPPER=sccache; the string this greps went with the allowance. The rung probe with sccache on PATH is the new verify."
+superseded_by = "0ddfb8744"
+
+[[verify]]
+command = "grep -q \"a rustc wrapper reached the check\" crates/roko-cli/src/check_env_probe.rs && grep -q \"a rustc wrapper reached the check\" crates/roko-gate/src/check_env_probe.rs && grep -q \"fn rung_and_fix_commands_get_the_check_environment\" crates/roko-cli/src/runner/gate_dispatch.rs && d=$(mktemp -d) && touch \"$d/sccache\" && chmod +x \"$d/sccache\" && PATH=\"$d:$PATH\" cargo test -p roko-cli --lib -- --exact runner::gate_dispatch::tests::rung_and_fix_commands_get_the_check_environment"
 
 [closed]
 at = 2026-12-07

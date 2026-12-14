@@ -328,6 +328,15 @@ impl RuntimeKnowledgeLifecycle {
         self
     }
 
+    /// Re-tier the entries this lifecycle confirms by `rule`, a run's
+    /// `[learning.knowledge]` ([`crate::PromotionRule::from_config`]).
+    #[must_use]
+    pub fn with_promotion_rule(mut self, rule: crate::PromotionRule) -> Self {
+        self.knowledge_store = self.knowledge_store.with_promotion_rule(rule);
+        self.admission_store = KnowledgeAdmissionStore::new(self.knowledge_store.clone());
+        self
+    }
+
     /// Path of the append-only lifecycle receipt file.
     #[must_use]
     pub fn lifecycle_path(&self) -> &Path {
@@ -942,6 +951,7 @@ fn promote_runtime_entries(
         return Ok(0);
     }
     let context = context_label(observation);
+    let rule = store.promotion_rule();
     store.update_entries(|entry| {
         if !ids.contains(&entry.id) {
             return false;
@@ -950,7 +960,7 @@ fn promote_runtime_entries(
         // One observation confirms an entry once: an entry admitted from this
         // observation already counts it.
         if observation.gate_passed {
-            confirm_by_surfacing(entry, &context, &observation.episode_id);
+            confirm_by_surfacing(entry, &context, &observation.episode_id, &rule);
         } else {
             if !entry.source_episodes.contains(&observation.episode_id) {
                 entry.source_episodes.push(observation.episode_id.clone());
@@ -1511,6 +1521,58 @@ mod tests {
         assert!((entries[0].balance - before - 0.15).abs() < 1e-9);
     }
 
+    /// find-d03fcd, bug-fce0a7's lead call: a run-time lesson enters the
+    /// store at the tier it arrives with, Transient, on its own pass. Its
+    /// kind sets its half-life, not its tier, and its failure note, a
+    /// warning, enters Transient too. A second confirmation, from a later
+    /// run's pass that surfaced it, makes it Working ([`crate::PromotionRule`]).
+    #[test]
+    fn a_lesson_admitted_on_its_own_pass_stays_transient() {
+        let temp = TempDir::new().expect("tempdir");
+        let lifecycle = lifecycle(&temp);
+        let entry = |id: &str| {
+            lifecycle
+                .knowledge_store()
+                .read_all()
+                .expect("read")
+                .into_iter()
+                .find(|entry| entry.id == id)
+                .expect("entry")
+        };
+
+        let lesson = lifecycle
+            .ingest_observation(observation("episode-one", true))
+            .expect("the lesson's pass")
+            .candidate_entry_id
+            .expect("a lesson");
+        let admitted = entry(&lesson);
+        assert_eq!(admitted.kind, KnowledgeKind::StrategyFragment);
+        assert_eq!(admitted.confirmation_count, 1);
+        assert_eq!(admitted.tier, KnowledgeTier::Transient);
+        assert_eq!(
+            admitted.half_life_days,
+            KnowledgeKind::StrategyFragment.default_half_life_days()
+        );
+
+        let mut failure = observation("episode-failed", false);
+        failure.task_id = "E24-T06".to_string();
+        let warning = lifecycle
+            .ingest_observation(failure)
+            .expect("the failed attempt")
+            .candidate_entry_id
+            .expect("a warning");
+        let warning = entry(&warning);
+        assert_eq!(warning.kind, KnowledgeKind::Warning);
+        assert_eq!(warning.tier, KnowledgeTier::Transient);
+
+        let mut reuse = observation("episode-two", true);
+        reuse.context_entry_ids = vec![lesson.clone()];
+        lifecycle.ingest_observation(reuse).expect("a later pass");
+        let confirmed = entry(&lesson);
+        assert_eq!(confirmed.confirmation_count, 2);
+        assert_eq!(confirmed.tier, KnowledgeTier::Working);
+    }
+
     #[test]
     fn an_observation_confirms_its_own_entry_once_and_context_entries_once() {
         let temp = TempDir::new().expect("tempdir");
@@ -1530,7 +1592,8 @@ mod tests {
         };
         assert_eq!(first.admission_path, RuntimeAdmissionPath::LightAdmitted);
         assert_eq!(entry(&learned).confirmation_count, 1);
-        assert_eq!(entry(&learned).tier, KnowledgeTier::Working);
+        // Its own pass leaves it Transient (find-d03fcd).
+        assert_eq!(entry(&learned).tier, KnowledgeTier::Transient);
 
         // A later pass that surfaced the entry is an independent confirmation,
         // and its repeat of the same knowledge adds no entry.
@@ -1544,11 +1607,23 @@ mod tests {
             1
         );
         assert_eq!(entry(&learned).confirmation_count, 2);
-        assert_eq!(entry(&learned).tier, KnowledgeTier::Consolidated);
+        assert_eq!(
+            entry(&learned).tier,
+            KnowledgeTier::Working,
+            "a second confirmation makes it Working, and two contexts consolidate nothing \
+             (bug-fce0a7)"
+        );
 
         // Replaying the same observation adds nothing.
         lifecycle.ingest_observation(reuse).expect("replay");
         assert_eq!(entry(&learned).confirmation_count, 2);
+
+        // A third context consolidates the lesson.
+        let mut third = observation("episode-three", true);
+        third.context_entry_ids = vec![learned.clone()];
+        lifecycle.ingest_observation(third).expect("third");
+        assert_eq!(entry(&learned).confirmation_count, 3);
+        assert_eq!(entry(&learned).tier, KnowledgeTier::Consolidated);
     }
 
     /// bug-2ad4fa: a run's uncommitted entries gain nothing from the run that

@@ -1,5 +1,7 @@
 # 21 -- Marketplace and Sharing
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Publish, discover, install, fork, rate, and attribute Cells, Graphs, Racks, and Knowledge Bundles in a community marketplace. Composition over isolation. Trust by evidence. DAW composability: Criteria as plugins, Profiles as presets, fork as fundamental. Transparent take-rates. Creator ownership. On-chain attribution via ERC-8004. Backend services expressed as Cell specializations. Publish and install flows expressed as Pipeline Graphs of Verify Cells.
 
 > **Implementation status:** PARTIAL — the E38 artifact-marketplace **contract/stub tranche is complete (9/9)**, alongside the existing job marketplace. Core artifact identity and lineage types, five package tiers, publish-result contracts, take-rate accounting, in-memory fork traversal, upstream TraceRank attribution, and deterministic three-layer capability intersection are implemented and tested. The HTTP and `roko market` surfaces are intentional stubs: browse/search return empty results and publish/fork commands do not persist or execute a pipeline. Durable artifact storage and indexing, real publish/install pipelines, signatures/checksums, CI verification, WASM execution, ratings/trending, account policy, UI, and ERC-8004 anchoring remain product work.

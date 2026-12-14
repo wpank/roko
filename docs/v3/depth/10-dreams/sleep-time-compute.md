@@ -1,7 +1,7 @@
 # Sleep-Time Compute: The Economics of Offline Processing
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/sleep-time-compute.md`
-> Canonical source: v1 `docs/v1/10-dreams/12-sleep-time-compute.md`
+> Canonical source: v1 `docs/archive/v1/10-dreams/12-sleep-time-compute.md`
 > Implementation: `crates/roko-dreams/src/runner.rs`, `crates/roko-learn/src/cascade_router.rs`
 > Status: **Wired** -- DreamRunner budget fraction, CascadeRouter model selection per
 > phase, and Sleepwalker interrupt detection are live; pre-computed summaries

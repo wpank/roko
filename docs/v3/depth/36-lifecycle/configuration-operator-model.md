@@ -1,7 +1,7 @@
 # Configuration and Operator Model
 
 > **v3 depth file** -- `/docs/v3/depth/36-lifecycle/configuration-operator-model.md`
-> Canonical source: v1 `docs/v1/17-lifecycle/03-configuration-and-operator-model.md`
+> Canonical source: v1 `docs/archive/v1/17-lifecycle/03-configuration-and-operator-model.md`
 > Status: **Current** (E42 config evolution 8/8; priority/provenance, seven
 > invariants, migrations, merge tracking, profiles, transactional reload, and
 > freshness/doctor diagnostics are wired)

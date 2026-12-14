@@ -264,20 +264,20 @@ enum is `#[non_exhaustive]` with a `Custom(String)` escape hatch for extensions.
 
 ### Cell: a unit of computation
 
-A **Cell** is any component that can participate in execution. Cells implement one or
-more of 12 protocol traits. The `Cell` trait provides identity and metadata:
+A **Cell** is any component that can participate in execution. A cell declares which of
+the 9 protocols it takes part in. The `Cell` trait provides identity and metadata:
 
 ```rust
 pub trait Cell: Send + Sync + 'static {
     fn cell_id(&self) -> &str;
     fn cell_name(&self) -> &str;
-    fn protocols(&self) -> &[ProtocolId];   // Which of the 12 protocols this implements
+    fn protocols(&self) -> &[ProtocolId];   // Which of the 9 protocols this takes part in
     fn capabilities(&self) -> Capabilities; // What runtime permissions it needs
     fn estimated_cost(&self) -> Option<f64>;
 }
 ```
 
-The 12 protocol traits are:
+The kernel has 8 traits (`crates/roko-core/src/traits.rs`):
 
 | # | Trait | What it does | Example implementations |
 |---|-------|-------------|------------------------|
@@ -285,14 +285,14 @@ The 12 protocol traits are:
 | 2 | **ColdStore** | Archive aged-out Signals | ArchiveColdSubstrate |
 | 3 | **Score** | Rate a Signal on dimensions | RelevanceScorer, RecencyScorer |
 | 4 | **Verify** | Check against ground truth | CompileGate, TestGate, ClippyGate |
-| 5 | **Route** | Pick one from many candidates | CascadeRouter, LinUCBRouter |
-| 6 | **Compose** | Combine Signals into a prompt | SystemPromptBuilder, PromptComposer |
-| 7 | **React** | Watch streams, emit interventions | Conductor watchers, circuit breaker |
-| 8 | **Bus** | Publish/subscribe ephemeral Pulses | PulseBus |
-| 9 | **Observe** | Import data from external sources | Chain observers, file watchers |
-| 10 | **Connect** | Manage network connections | Relay connections |
-| 11 | **Trigger** | Arm/disarm scheduled actions | Cron triggers, event triggers |
-| 12 | **Substrate** | Low-level storage backend | Alias for Store |
+| 5 | **Compose** | Combine Signals into a prompt | SystemPromptBuilder, PromptComposer |
+| 6 | **React** | Watch streams, emit interventions | Conductor watchers, circuit breaker |
+| 7 | **Bus** | Publish/subscribe ephemeral Pulses | PulseBus |
+| 8 | **Connect** | Manage network connections | Relay connections |
+
+`Route`, `Observe` and `Trigger` remain protocols a cell can declare, but they have had no
+kernel trait since 2026-12-10 (`55ad820cd`); model routing is `CascadeRouter` in
+`roko-learn`. `Substrate`, an alias of `Store`, went the same day.
 
 Every capability in the system -- agent dispatch, gate verification, prompt assembly,
 model routing, knowledge retrieval, affect modulation -- is an implementation of one
@@ -313,7 +313,8 @@ Key properties:
   propagate downstream.
 
 The Graph engine is the **sole executor** since PR #260/#276. The older WorkflowEngine
-was retired. Runner-v2 is retained as `--engine legacy` for one deprecation cycle.
+was retired. Runner-v2 was deleted on 2026-09-06 (`6b5da8616`), and
+the `--engine` flag on 2026-12-09 (`fa909619c`).
 
 ---
 
@@ -326,7 +327,7 @@ and work down only when you need to.
 
 | Crate | One-liner |
 |-------|-----------|
-| **roko-core** | The kernel: Signal type, 12 traits, config schema, errors |
+| **roko-core** | The kernel: Signal type, 8 kernel traits, config schema, errors |
 | **roko-graph** | The sole execution engine: DAG cells, parallel waves, checkpoints |
 | **roko-agent** | 12 LLM backends, tool loop, safety layer |
 | **roko-gate** | 19 gates, 7-rung pipeline, adaptive thresholds |
@@ -351,13 +352,13 @@ and work down only when you need to.
 | **roko-serve** | HTTP control plane: REST routes (counts in `tools/http_route_inventory.snapshot.json`) + SSE + WebSocket on :6677 |
 | **roko-acp** | Editor integration protocol (Cursor, etc.) |
 | **roko-agent-server** | Per-agent HTTP sidecar: 14 routes |
-| **roko-execution** | Shared RuntimeServices builder for CLI/serve/ACP |
+| **roko-execution** | Diagnostic service (`roko doctor`, preflight) and the authored-graph controller |
 
 ### Can learn later
 
 Everything else: language providers (roko-lang-*), MCP servers (roko-mcp-*),
 plugin SDK (roko-plugin), inference gateway (roko-gateway), chain primitives
-(roko-chain), evaluation framework (roko-eval), and standalone apps.
+(roko-chain), and standalone apps.
 
 ---
 
@@ -517,7 +518,6 @@ roko/
   |
   |  state/
   |  |  graph/           Graph engine checkpoints (per-plan, per-run)
-  |  |  state-snapshot.json  Legacy Runner-v2 snapshot (deprecated)
   |
   |  learn/
   |  |  cascade-router.json  Model routing state (arm statistics, pass rates)
@@ -561,9 +561,8 @@ order. Each file is self-contained enough to understand without reading everythi
 2. **`crates/roko-core/src/kind.rs`** -- Signal kinds. Scan the enum variants to see
    what kinds of Signals exist (AgentOutput, GateVerdict, Task, Episode, etc.).
 
-3. **`crates/roko-core/src/traits.rs`** -- The 12 kernel traits. Read the doc comments
-   on Store, Score, Verify, Route, Compose, React. These define the entire operational
-   surface.
+3. **`crates/roko-core/src/traits.rs`** -- The 8 kernel traits. Read the doc comments
+   on Store, Score, Verify, Compose, React and Connect, the traits graph cells implement.
 
 4. **`crates/roko-core/src/cell.rs`** -- The Cell trait. See how Capabilities, CostEstimate,
    and PredictionRecord work. Understand that every computation unit is identifiable
@@ -841,7 +840,7 @@ Each project is self-contained. Copy the directory and you bring the full histor
 
 The sole execution engine for plans. It runs task DAGs as parallel waves of cells with
 cost enforcement, conditional routing, and durable checkpoints. The older Runner-v2
-is retained as `--engine legacy` for one deprecation cycle.
+was deleted on 2026-09-06 (`6b5da8616`), and the `--engine` flag on 2026-12-09 (`fa909619c`).
 
 ### How does the cascade router cold-start?
 
@@ -879,7 +878,7 @@ Read these documents in order based on what you want to understand:
 
 3. **Design Decisions** (`docs/v3/depth/35-architecture/design-decisions-and-rationale.md`)
    -- every major architectural WHY: everything-is-a-Signal, Graph sole engine, 19
-   gates, cascade routing, affect dispatch, JSONL state, workspace-local, 12 traits,
+   gates, cascade routing, affect dispatch, JSONL state, workspace-local, kernel traits,
    CoALA mapping.
 
 4. **Crate Dependency Graph** (`docs/v3/depth/35-architecture/crate-dependency-graph.md`)

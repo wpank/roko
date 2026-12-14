@@ -29,7 +29,7 @@ use mirage_rs::{
 };
 use roko_core::{
     Body, Context, Engram, Kind, Provenance, Query, Score,
-    traits::{Gate, Substrate},
+    traits::{Store, Verify},
 };
 
 fn build_fork() -> MirageFork {

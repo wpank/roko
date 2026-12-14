@@ -2303,12 +2303,11 @@ mod tests {
 
     /// gap-eb82c9: episode readers learn from the settled learning label
     /// (S01 §4.1). An unverified success and a provider failure (label
-    /// `null`) teach the skill library, the hindsight relabeler and the
-    /// curriculum nothing; a labelled pass or failure teaches them; an
-    /// episode written before labels existed keeps `success`.
+    /// `null`) teach the skill library and the hindsight relabeler nothing; a
+    /// labelled pass or failure teaches them; an episode written before
+    /// labels existed keeps `success`.
     #[test]
     fn episode_readers_use_the_learning_label() {
-        use crate::curriculum::RoleToolProfile;
         use crate::hindsight::{AdjustmentKind, HindsightRelabeler};
         use crate::skill_library::{SkillUpdate, evolve_skills};
 
@@ -2375,7 +2374,7 @@ mod tests {
 
         // Hindsight: a later gate failure on the same files relabels a
         // labelled pass, never an unverified success.
-        let mut later = gate_failed.clone();
+        let mut later = gate_failed;
         later.timestamp = unverified.timestamp.max(passed.timestamp) + chrono::Duration::minutes(1);
         let relabeler = HindsightRelabeler::new();
         assert!(relabeler.scan(&[unverified, later.clone()], &[]).is_empty());
@@ -2383,22 +2382,6 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].original_episode_id, "passed");
         assert_eq!(found[0].adjustment_kind, AdjustmentKind::Regression);
-
-        // Curriculum: the unverified success is left out of the tool's
-        // success rate, which the gate failure alone sets.
-        let profiles = RoleToolProfile::from_episodes(
-            &[
-                episode("u2", true, Some(serde_json::Value::Null)),
-                gate_failed,
-            ],
-            1,
-        );
-        let write = profiles
-            .iter()
-            .flat_map(|profile| &profile.tools)
-            .find(|tool| tool.tool_name == "Write")
-            .expect("the Write tool profile");
-        assert_eq!((write.usage_count, write.success_rate), (1, 0.0));
     }
 
     /// gap-88c547: the remaining consumers read the learning label too. An

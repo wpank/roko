@@ -21,7 +21,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::agent_config::command_from_config;
 use crate::agent_exec::{
     AgentCrashClass, AgentExecOpts, SpendLimit, classify_agent_crash,
     persist_capture_episode_distilled_by, run_agent_capture_silent_with_usage,
@@ -36,7 +35,7 @@ use anyhow::{Context as _, Result, anyhow};
 use indexmap::IndexMap;
 use roko_core::config::routing::LadderConfig;
 use roko_core::config::schema::ModelProfile;
-use roko_core::io::atomic_write_str;
+use roko_core::io::atomic_write_bytes;
 use roko_learn::runtime_feedback::GenerationSourceChecks;
 pub use roko_learn::runtime_feedback::{ArtifactValidationReport, GenerationOutcome};
 
@@ -62,62 +61,101 @@ fn normalize_task_title(title: &str) -> String {
         .to_lowercase()
 }
 
+/// Whether `new`, a task of a regenerated plan, is `old` written again: the
+/// same id, title ([`normalize_task_title`]), files and verify commands.
+/// Planners number tasks afresh and reuse short titles, so an id or a title
+/// alone, let alone a title that holds another, names other work
+/// (bug-1861d8).
+fn same_task(old: &crate::task_parser::TaskDef, new: &crate::task_parser::TaskDef) -> bool {
+    fn sorted<'a>(items: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+        let mut items: Vec<&str> = items.collect();
+        items.sort_unstable();
+        items
+    }
+    old.id == new.id
+        && normalize_task_title(&old.title) == normalize_task_title(&new.title)
+        && sorted(old.files.iter().map(String::as_str))
+            == sorted(new.files.iter().map(String::as_str))
+        && sorted(old.verify.iter().map(|step| step.command.trim()))
+            == sorted(new.verify.iter().map(|step| step.command.trim()))
+}
+
+/// The plan a regeneration writes: the regenerated tasks, done exactly where
+/// the old plan held the same task ([`same_task`]) done.
+struct RegeneratedPlan {
+    tasks: TasksFile,
+    /// The tasks that kept their done status, as `<id> <title>`.
+    kept_done: Vec<String>,
+    /// Why no task kept its status: the old tasks.toml does not parse.
+    old_plan_unread: Option<String>,
+}
+
+/// Merge `regenerated` with `old_tasks`, the plan it replaces (or why that
+/// could not be read): see [`RegeneratedPlan`]. The old plan, not the
+/// planner, decides which tasks are done: a task the planner wrote done that
+/// is not an unchanged done task of the old plan is ready again. Nothing on
+/// the Graph path writes `status` into tasks.toml, so a done task there is
+/// one a person marked done; a run does not skip it, but plan lists,
+/// estimates and a plan set's prerequisites take it as finished work.
 fn preserve_completed_task_status(
-    old_tasks: Option<&TasksFile>,
+    old_tasks: Result<&TasksFile, &str>,
     mut regenerated: TasksFile,
     plan_dir: &Path,
-) -> TasksFile {
+) -> RegeneratedPlan {
     use crate::task_parser::PlanMutation;
 
-    if let Some(old_tasks) = old_tasks {
-        let completed: Vec<&crate::task_parser::TaskDef> = old_tasks
-            .tasks
-            .iter()
-            .filter(|task| task.status.eq_ignore_ascii_case("done"))
-            .collect();
-
-        let mutations: Vec<PlanMutation> = regenerated
-            .tasks
-            .iter()
-            .filter_map(|task| {
-                let normalized = normalize_task_title(&task.title);
-                let already_done = completed.iter().any(|old| {
-                    let old_title = normalize_task_title(&old.title);
-                    old.id == task.id
-                        || old_title == normalized
-                        || old_title.contains(&normalized)
-                        || normalized.contains(&old_title)
-                });
-                if already_done {
-                    Some(PlanMutation::MarkTaskDone {
-                        task_id: task.id.clone(),
-                    })
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        regenerated.apply_mutations(mutations);
-
-        regenerated.meta.iteration = old_tasks.meta.iteration.saturating_add(1);
-        if regenerated.meta.plan.trim().is_empty() {
-            regenerated.meta.plan = old_tasks.meta.plan.clone();
+    let is_done = |task: &crate::task_parser::TaskDef| task.status.eq_ignore_ascii_case("done");
+    let old_done: Vec<&crate::task_parser::TaskDef> = old_tasks
+        .map(|old_tasks| {
+            old_tasks
+                .tasks
+                .iter()
+                .filter(|task| is_done(task))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut kept_done = Vec::new();
+    let mut mutations = Vec::new();
+    for task in &regenerated.tasks {
+        let task_id = task.id.clone();
+        if old_done.iter().any(|old| same_task(old, task)) {
+            kept_done.push(format!("{} {}", task.id, task.title));
+            mutations.push(PlanMutation::MarkTaskDone { task_id });
+        } else if is_done(task) {
+            mutations.push(PlanMutation::UpdateTaskStatus {
+                task_id,
+                status: "ready".to_string(),
+            });
         }
     }
+    regenerated.apply_mutations(mutations);
 
+    let old_plan_unread = match old_tasks {
+        Ok(old_tasks) => {
+            regenerated.meta.iteration = old_tasks.meta.iteration.saturating_add(1);
+            if regenerated.meta.plan.trim().is_empty() {
+                regenerated.meta.plan = old_tasks.meta.plan.clone();
+            }
+            None
+        }
+        Err(error) => Some(format!(
+            "the old tasks.toml does not parse ({error}), so no task keeps its done status"
+        )),
+    };
     if regenerated.meta.plan.trim().is_empty() {
         regenerated.meta.plan = plan_dir
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_else(|| "unknown-plan".to_string());
     }
-
-    // apply_mutations already calls recount_meta; call it once more to handle
-    // the case where old_tasks was None (no mutations were applied).
+    // `apply_mutations` recounts `[meta]` only when a mutation applies.
     regenerated.recount_meta();
 
-    regenerated
+    RegeneratedPlan {
+        tasks: regenerated,
+        kept_done,
+        old_plan_unread,
+    }
 }
 
 /// The document a plan in `plan_dir` is regenerated from: its `plan.md`.
@@ -252,7 +290,8 @@ pub enum PlanSource<'a> {
         kind: &'a str,
     },
     /// A plan directory (`roko plan regenerate`), regenerated in place from
-    /// its `plan.md`. Tasks marked done stay done.
+    /// its `plan.md`. A done task the regeneration leaves unchanged (the same
+    /// id, title, files and verify commands) stays done.
     Regenerate(&'a Path),
 }
 
@@ -884,7 +923,7 @@ fn keep_rejected_draft(
          It held no plan that validates:\n\n{error}\n\n\
          ## The planner's reply\n\n{reply}\n"
     );
-    match std::fs::create_dir_all(&dir).and_then(|()| atomic_write_str(&path, &text)) {
+    match std::fs::create_dir_all(&dir).and_then(|()| atomic_write_bytes(&path, text.as_bytes())) {
         Ok(()) => Some(path),
         Err(error) => {
             tracing::warn!(
@@ -1064,11 +1103,12 @@ struct ReadSource<'a> {
     regeneration: Option<Regeneration>,
 }
 
-/// A plan being regenerated in place: its directory and current tasks.toml.
+/// A plan being regenerated in place: its directory and current tasks.toml,
+/// parsed or why it does not parse.
 struct Regeneration {
     plan_dir: PathBuf,
     existing_toml: String,
-    existing: Option<TasksFile>,
+    existing: Result<TasksFile, String>,
 }
 
 impl<'a> ReadSource<'a> {
@@ -1101,7 +1141,8 @@ impl<'a> ReadSource<'a> {
                     template: crate::plan_generate::PlanTemplateKind::resolve(None),
                     regeneration: Some(Regeneration {
                         plan_dir: plan_dir.to_path_buf(),
-                        existing: TasksFile::parse_str(&existing_toml).ok(),
+                        existing: TasksFile::parse_str(&existing_toml)
+                            .map_err(|error| format!("{error:#}")),
                         existing_toml,
                     }),
                 }
@@ -1143,8 +1184,10 @@ fn plan_task_prompt(
             "Regenerate the plan below from its source document, with full modern metadata."
                 .to_string(),
             format!(
-                "Keep each task's id where the task still applies; tasks already marked done \
-                 stay done.\n\n## Existing tasks.toml\n\n```toml\n{}\n```",
+                "Keep each task's id where the task still applies, and write every task with \
+                 `status = \"ready\"`: roko keeps a done task done when you leave it unchanged \
+                 (the same id, title, files and checks).\n\n## Existing tasks.toml\n\n\
+                 ```toml\n{}\n```",
                 regeneration.existing_toml
             ),
         ),
@@ -1360,19 +1403,30 @@ pub fn plan_dir_slug(plan_dir: &Path) -> String {
 }
 
 /// Write `validated_toml`, a regeneration of `regeneration`'s plan, into
-/// `plan_dir`, keeping done tasks done.
+/// `plan_dir`, keeping each unchanged done task done, and say which tasks
+/// kept their status.
 fn write_regenerated_plan(
     regeneration: &Regeneration,
     plan_dir: &Path,
     validated_toml: &str,
 ) -> Result<()> {
     let regenerated = TasksFile::parse_str(validated_toml)?;
-    let merged =
-        preserve_completed_task_status(regeneration.existing.as_ref(), regenerated, plan_dir);
-    let rendered = toml::to_string_pretty(&merged).context("serialize regenerated tasks.toml")?;
-    atomic_write_str(&plan_dir.join("tasks.toml"), &rendered)
+    let merged = preserve_completed_task_status(
+        regeneration.existing.as_ref().map_err(String::as_str),
+        regenerated,
+        plan_dir,
+    );
+    let rendered =
+        toml::to_string_pretty(&merged.tasks).context("serialize regenerated tasks.toml")?;
+    atomic_write_bytes(&plan_dir.join("tasks.toml"), rendered.as_bytes())
         .with_context(|| format!("write tasks.toml to {}", plan_dir.display()))?;
     println!("📋 Regenerated tasks.toml in {}", plan_dir.display());
+    for task in &merged.kept_done {
+        println!("📋 Kept done: {task} (unchanged)");
+    }
+    if let Some(warning) = &merged.old_plan_unread {
+        eprintln!("warning: {warning}");
+    }
     Ok(())
 }
 
@@ -1753,8 +1807,14 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
         let t_phase = Instant::now();
         let (task_id, task_kind) = source.episode(slug);
         let effective_model = Some(planner_model.as_str());
-        let plan_agent_command =
-            command_from_config(workdir_ref).unwrap_or_else(|| "claude".to_string());
+        // The plan episodes' agent label: the configured `[agent] command`,
+        // or `claude` when no config layer sets one.
+        let plan_agent_command = if resolved.sources.agent_command == crate::config::Source::Default
+        {
+            "claude".to_string()
+        } else {
+            resolved.config.agent.command.clone()
+        };
         // The plan-authoring episode starts here (bug-41e2de).
         let plan_started_at = chrono::Utc::now();
         let plan_started = Instant::now();
@@ -2936,7 +2996,7 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
             } else {
                 std::fs::create_dir_all(&plan_dir)
                     .with_context(|| format!("create plan dir {}", plan_dir.display()))?;
-                atomic_write_str(&plan_dir.join("tasks.toml"), &validated_toml)
+                atomic_write_bytes(&plan_dir.join("tasks.toml"), validated_toml.as_bytes())
                     .with_context(|| format!("write tasks.toml to {}", plan_dir.display()))?;
                 say_out!(
                     "📋 Wrote tasks.toml ({} bytes) to {}",
@@ -2954,7 +3014,7 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
                     .or_else(|| extract_fenced_block(&output, "md"));
                 if let Some(plan_md) = plan_md_content {
                     let plan_md = with_repairs(plan_md.to_string(), &repairs);
-                    atomic_write_str(&plan_dir.join("plan.md"), &plan_md)
+                    atomic_write_bytes(&plan_dir.join("plan.md"), plan_md.as_bytes())
                         .with_context(|| format!("write plan.md to {}", plan_dir.display()))?;
                     say_out!(
                         "📋 Wrote plan.md ({} bytes) to {}",
@@ -2974,7 +3034,7 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
                         |tasks| overview::overview_plan_md(slug, &source.content, &tasks),
                     );
                     let plan_md = with_repairs(plan_md, &repairs);
-                    atomic_write_str(&plan_dir.join("plan.md"), &plan_md)
+                    atomic_write_bytes(&plan_dir.join("plan.md"), plan_md.as_bytes())
                         .with_context(|| format!("write plan.md to {}", plan_dir.display()))?;
                 }
             }
@@ -3818,6 +3878,200 @@ fn clamp_context_ranges_past_eof(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plan of `tasks` (`[[task]]` tables), for the regeneration tests.
+    fn regeneration_plan(tasks: &[String]) -> TasksFile {
+        TasksFile::parse_str(&format!("[meta]\nplan = \"regen\"\n\n{}", tasks.concat()))
+            .expect("the plan parses")
+    }
+
+    /// A `[[task]]` table with one file and one check.
+    fn regeneration_task(id: &str, title: &str, status: &str, file: &str, check: &str) -> String {
+        format!(
+            "[[task]]\nid = \"{id}\"\ntitle = \"{title}\"\nstatus = \"{status}\"\n\
+             files = [\"{file}\"]\nverify = [{{ phase = \"test\", command = \"{check}\" }}]\n\n"
+        )
+    }
+
+    /// The ids of the tasks of `tasks` that read done.
+    fn done_ids(tasks: &TasksFile) -> Vec<&str> {
+        tasks
+            .tasks
+            .iter()
+            .filter(|task| task.status == "done")
+            .map(|task| task.id.as_str())
+            .collect()
+    }
+
+    /// bug-1861d8: planners number tasks afresh, so a new T1 that does other
+    /// work is not the old T1 and does not inherit its done status.
+    #[test]
+    fn regenerated_done_needs_the_same_task_not_the_same_id() {
+        let old = regeneration_plan(&[regeneration_task(
+            "T1",
+            "Add tests",
+            "done",
+            "tests/a.rs",
+            "cargo test a",
+        )]);
+        let new = regeneration_plan(&[regeneration_task(
+            "T1",
+            "Wire the parser",
+            "pending",
+            "src/parser.rs",
+            "cargo test parser",
+        )]);
+
+        let merged = preserve_completed_task_status(Ok(&old), new, Path::new("plans/regen"));
+
+        assert!(
+            done_ids(&merged.tasks).is_empty(),
+            "{:?}",
+            done_ids(&merged.tasks)
+        );
+    }
+
+    /// bug-1861d8: a title that holds an old done task's title, or that one
+    /// holds, names other work; an old title that normalizes to nothing is
+    /// held by every title.
+    #[test]
+    fn regenerated_done_is_never_matched_by_a_title_substring() {
+        let old = regeneration_plan(&[
+            regeneration_task("T1", "Add tests", "done", "tests/a.rs", "cargo test a"),
+            regeneration_task("T2", "!!!", "done", "src/b.rs", "cargo test b"),
+            regeneration_task(
+                "T3",
+                "Wire the parser into the CLI",
+                "done",
+                "src/c.rs",
+                "cargo test c",
+            ),
+        ]);
+        let new = regeneration_plan(&[
+            regeneration_task(
+                "T4",
+                "Add tests for the parser",
+                "pending",
+                "tests/a.rs",
+                "cargo test a",
+            ),
+            regeneration_task("T5", "Rename a flag", "pending", "src/e.rs", "cargo test e"),
+            regeneration_task(
+                "T6",
+                "Wire the parser",
+                "pending",
+                "src/c.rs",
+                "cargo test c",
+            ),
+        ]);
+
+        let merged = preserve_completed_task_status(Ok(&old), new, Path::new("plans/regen"));
+
+        assert!(
+            done_ids(&merged.tasks).is_empty(),
+            "{:?}",
+            done_ids(&merged.tasks)
+        );
+    }
+
+    /// bug-1861d8: a task the regeneration left as it was (id, title, files
+    /// and checks) keeps its done status.
+    #[test]
+    fn regenerated_done_keeps_an_unchanged_task_done() {
+        let old = regeneration_plan(&[
+            regeneration_task("T1", "Add tests", "done", "tests/a.rs", "cargo test a"),
+            regeneration_task("T2", "Wire it", "pending", "src/b.rs", "cargo test b"),
+        ]);
+        let new = regeneration_plan(&[
+            regeneration_task("T1", "Add  tests.", "pending", "tests/a.rs", "cargo test a"),
+            regeneration_task("T2", "Wire it", "pending", "src/b.rs", "cargo test b"),
+        ]);
+
+        let merged = preserve_completed_task_status(Ok(&old), new, Path::new("plans/regen"));
+
+        assert_eq!(done_ids(&merged.tasks), ["T1"]);
+        assert_eq!(merged.tasks.meta.done, 1);
+        assert_eq!(merged.kept_done, ["T1 Add  tests."]);
+        assert_eq!(merged.old_plan_unread, None);
+    }
+
+    /// bug-1861d8: the old plan, not the planner, says which tasks are done:
+    /// a task the planner wrote done is ready unless the old plan held it,
+    /// unchanged, done.
+    #[test]
+    fn regenerated_done_comes_from_the_old_plan_not_the_planner() {
+        let old = regeneration_plan(&[regeneration_task(
+            "T1",
+            "Add tests",
+            "done",
+            "tests/a.rs",
+            "cargo test a",
+        )]);
+        let new = regeneration_plan(&[
+            regeneration_task("T1", "Add tests", "done", "tests/a.rs", "cargo test a"),
+            regeneration_task("T2", "Wire it", "done", "src/b.rs", "cargo test b"),
+        ]);
+
+        let merged = preserve_completed_task_status(Ok(&old), new, Path::new("plans/regen"));
+
+        assert_eq!(done_ids(&merged.tasks), ["T1"]);
+        assert_eq!(merged.tasks.tasks[1].status, "ready");
+        assert_eq!(merged.tasks.meta.done, 1);
+    }
+
+    /// bug-1861d8: an old tasks.toml that does not parse keeps no task done,
+    /// and the regeneration says so instead of dropping it in silence.
+    #[test]
+    fn regenerated_done_warns_when_the_old_plan_does_not_parse() {
+        let new = regeneration_plan(&[regeneration_task(
+            "T1",
+            "Add tests",
+            "done",
+            "tests/a.rs",
+            "cargo test a",
+        )]);
+
+        let merged = preserve_completed_task_status(
+            Err("parse tasks.toml: expected `=`"),
+            new,
+            Path::new("plans/regen"),
+        );
+
+        assert!(
+            done_ids(&merged.tasks).is_empty(),
+            "{:?}",
+            done_ids(&merged.tasks)
+        );
+        assert!(merged.kept_done.is_empty());
+        let warning = merged.old_plan_unread.expect("a warning");
+        assert!(
+            warning.contains("does not parse (parse tasks.toml: expected `=`)")
+                && warning.contains("no task keeps its done status"),
+            "{warning}"
+        );
+    }
+
+    /// bug-1861d8: the same id and title with other files or other checks is
+    /// other work, so it is not done.
+    #[test]
+    fn regenerated_done_drops_a_task_whose_files_or_checks_changed() {
+        let old = regeneration_plan(&[
+            regeneration_task("T1", "Add tests", "done", "tests/a.rs", "cargo test a"),
+            regeneration_task("T2", "Wire it", "done", "src/b.rs", "cargo test b"),
+        ]);
+        let new = regeneration_plan(&[
+            regeneration_task("T1", "Add tests", "pending", "tests/z.rs", "cargo test a"),
+            regeneration_task("T2", "Wire it", "pending", "src/b.rs", "cargo test b --lib"),
+        ]);
+
+        let merged = preserve_completed_task_status(Ok(&old), new, Path::new("plans/regen"));
+
+        assert!(
+            done_ids(&merged.tasks).is_empty(),
+            "{:?}",
+            done_ids(&merged.tasks)
+        );
+    }
 
     /// bug-59ed90: a failed planner call's error carries what it printed,
     /// which is where a provider says its key is wrong or it is unreachable.

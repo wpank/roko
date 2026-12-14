@@ -5,7 +5,10 @@
 //! that:
 //!
 //! - Agents know GitHub tools exist even before the MCP server is running.
-//! - Permission checks work correctly (write tools vs. read tools).
+//! - Permission checks work correctly (write tools vs. read tools; every
+//!   tool reaches GitHub, so every one needs the network), and the effects
+//!   policy reads each tool's MCP hints from its metadata, as it does for a
+//!   tool the server lists: reads are not outbound effects, writes are.
 //! - Tool-listing endpoints return a complete catalog.
 //!
 //! The `source` field on every [`ToolDef`] is set to
@@ -101,7 +104,8 @@ fn mcp_source() -> ToolSource {
     }
 }
 
-/// Base builder for a read-only GitHub MCP tool.
+/// Base builder for a read-only GitHub MCP tool: it reads GitHub (open
+/// world, so it needs the network) and changes nothing.
 fn github_read_tool(
     name: &'static str,
     description: &'static str,
@@ -111,34 +115,82 @@ fn github_read_tool(
         name,
         description,
         ToolCategory::Mcp,
-        ToolPermission::read_only(),
+        ToolPermission {
+            network: true,
+            ..ToolPermission::read_only()
+        },
     )
     .with_parameters(ToolSchema::from_value(schema))
     .with_concurrency(ToolConcurrency::Parallel)
     .with_idempotent(true)
     .with_timeout_ms(30_000);
     def.source = mcp_source();
+    def.metadata = Some(mcp_annotations(serde_json::json!({
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true
+    })));
     def
 }
 
-/// Base builder for a write GitHub MCP tool (read + write permissions).
+/// Base builder for a write GitHub MCP tool (read, write and network
+/// permissions) that adds to GitHub, a pull request or a comment, and
+/// destroys nothing.
 fn github_write_tool(
     name: &'static str,
     description: &'static str,
     schema: serde_json::Value,
 ) -> ToolDef {
+    github_writer(name, description, schema, false)
+}
+
+/// Base builder for a write GitHub MCP tool that changes state beyond
+/// adding to it: a merge, a close.
+fn github_destructive_tool(
+    name: &'static str,
+    description: &'static str,
+    schema: serde_json::Value,
+) -> ToolDef {
+    github_writer(name, description, schema, true)
+}
+
+fn github_writer(
+    name: &'static str,
+    description: &'static str,
+    schema: serde_json::Value,
+    destructive: bool,
+) -> ToolDef {
     let mut def = ToolDef::new(
         name,
         description,
         ToolCategory::Mcp,
-        ToolPermission::writes(),
+        ToolPermission {
+            network: true,
+            ..ToolPermission::writes()
+        },
     )
     .with_parameters(ToolSchema::from_value(schema))
     .with_concurrency(ToolConcurrency::Serial)
     .with_idempotent(false)
     .with_timeout_ms(60_000);
     def.source = mcp_source();
+    def.metadata = Some(mcp_annotations(serde_json::json!({
+        "readOnlyHint": false,
+        "destructiveHint": destructive,
+        "idempotentHint": false,
+        "openWorldHint": true
+    })));
     def
+}
+
+/// `ToolDef.metadata` carrying a tool's MCP spec hints, as roko-agent's
+/// `mcp_to_tool_def` keeps a server's: roko-agent's effects policy reads
+/// them to decide whether a call acts on the outside world (decision 9130),
+/// and without them it takes the spec's defaults (open world, destructive),
+/// so every read would be held as an outbound effect. They match what
+/// roko-mcp-github's `tools/list` declares.
+fn mcp_annotations(hints: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "mcp_annotations": hints })
 }
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
@@ -258,7 +310,7 @@ pub fn tool_def_review_pr() -> ToolDef {
 
 /// `github.merge_pr` — merge a pull request.
 pub fn tool_def_merge_pr() -> ToolDef {
-    github_write_tool(
+    github_destructive_tool(
         GITHUB_MERGE_PR,
         "Merge a pull request.",
         serde_json::json!({
@@ -348,7 +400,7 @@ pub fn tool_def_comment_issue() -> ToolDef {
 
 /// `github.close_issue` — close an issue.
 pub fn tool_def_close_issue() -> ToolDef {
-    github_write_tool(
+    github_destructive_tool(
         GITHUB_CLOSE_ISSUE,
         "Close an issue.",
         serde_json::json!({

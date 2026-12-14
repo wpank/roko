@@ -74,7 +74,6 @@ function pane(selected: string | null) {
       seed: [
         [queryKeys.planTasks('hello'), PLAN_TASKS],
         [queryKeys.validation('hello'), { valid: true, errors: [], warnings: [], diagnostics: [] }],
-        [queryKeys.gateRungs, []],
         [queryKeys.planCosts('hello'), 3],
       ],
     },
@@ -141,5 +140,10 @@ describe('the transcript (§5)', () => {
     setStore(run);
     pane('T01');
     expect(textOf(document.querySelector('[data-region="transcript"]'))).toBe('No transcript was kept for this task.');
+  });
+
+  it('counts how long the agent has worked in roko’s duration words (§6), as every other time reads', () => {
+    render(<Transcript transcript={undefined} working={{ sinceMs: Date.now() - 134_000 }} />);
+    expect(textOf(document.querySelector('.transcript-working'))).toBe('agent working · 2m 14s');
   });
 });

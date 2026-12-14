@@ -1,114 +1,87 @@
 # roko-mcp-code
 
-MCP (Model Context Protocol) server that exposes Roko's code-intelligence
-primitives — symbol lookup, dependency graph walks, HDC-based similarity —
-to any MCP-speaking agent (Claude Desktop, Cursor, a Roko agent, etc.).
+A stdio MCP server that answers code-intelligence queries (search, symbols, references, callers, assembled context)
+from a roko-index `WorkspaceIndex`.
 
-## What MCP gives you
+## What it is
 
-MCP is Anthropic's JSON-RPC–over-stdio protocol for agents to call external
-tools. An agent sees a menu of tools; `roko-mcp-code` publishes a set of
-code-search + graph-walk tools backed by the same indexer Roko uses
-internally (`roko-index`).
+A library and the `roko-mcp-code` binary, layer 2. It depends on roko-core,
+[roko-index](../roko-index/README.md) and [roko-mcp-stdio](../roko-mcp-stdio/README.md), whose `serve_stdio` loop
+runs the protocol; no crate depends on it. It is a default workspace member, so a bare `cargo build` builds it, and
+the release workflow (`.github/workflows/release.yml`) packages its binary beside `roko`.
 
-## Tools exposed
-
-| Tool | What it does |
-|------|-------------|
-| `find_symbol` | Look up a symbol by name; returns file, line, definition, and usage sites |
-| `get_symbol_context` | Given a file:line, return the enclosing symbol + doc comments |
-| `walk_dependencies` | Walk the dependency graph from a symbol (forward or reverse) |
-| `find_similar` | HDC-similarity search over the codebase for a given symbol shape |
-| `list_files_touching` | Given a topic or symbol, list files that reference it |
-| `get_module_tree` | Render the module tree for a crate |
-
-Exact tool names, arguments, and return schemas are declared in the
-`tools/list` MCP response — introspect with any MCP client.
-
-## Running it
-
-### As a stdio MCP server (normal use)
-
-```bash
-roko-mcp-code --workspace /path/to/project
-```
-
-The binary reads JSON-RPC frames on stdin and writes responses on stdout.
-That's what any MCP-speaking agent will spawn.
-
-### Configured in a Roko agent's `mcp_config`
-
-```toml
-# roko.toml
-[agent]
-command = "claude"
-mcp_config = ".roko/mcp-servers.json"
-```
-
-With `.roko/mcp-servers.json`:
+No roko code starts the server: an MCP client does, when its config names the binary. On a plan run, roko's own tool
+loops take their MCP servers from the file `[agent] mcp_config` names (`SharedAgentFactory::new` in
+`crates/roko-cli/src/dispatch/factory.rs`), in roko's `McpConfig` format (`crates/roko-agent/src/mcp/config.rs`):
 
 ```json
 {
-  "mcpServers": {
-    "roko-code": {
+  "servers": [
+    {
+      "name": "code",
       "command": "roko-mcp-code",
-      "args": ["--workspace", "."]
+      "env": { "ROKO_WORKSPACE_ROOT": "/path/to/project" }
     }
-  }
+  ]
 }
 ```
 
-Roko passes this file through to the configured LLM CLI (`claude
---mcp-config` or equivalent), so your agent gets access to the tools
-without any other wiring.
+A roko agent sees these tools as `code.search_code` and so on (`<server>.<tool>`). Clients that read an
+`mcpServers` map, such as the Claude CLI and Claude Desktop, take the same command and `env`.
 
-### Configured in Claude Desktop
+## Main types and functions
 
-```json
-// ~/Library/Application Support/Claude/claude_desktop_config.json
-{
-  "mcpServers": {
-    "roko-code": {
-      "command": "/path/to/target/release/roko-mcp-code",
-      "args": ["--workspace", "/path/to/project"]
-    }
-  }
-}
-```
+- `run` (`src/lib.rs`): the whole server. It loads a `WorkspaceIndex` once, from `ROKO_WORKSPACE_ROOT` or else the
+  current directory, then serves `initialize`, `tools/list` and `tools/call` over stdin and stdout. `src/main.rs`
+  only calls it; the binary takes no arguments.
+- `handle_tools_list`: the advertised tools, each with its input schema:
+  - search: `search_code` (keyword, HDC fingerprint or hybrid search, filtered by file pattern and symbol kind) and
+    `find_similar_patterns` (similarity to a symbol or a snippet);
+  - symbols: `get_symbol_context` (definition, dependencies and callers), `find_references`,
+    `find_implementations`, `get_callers` and `get_file_ast` (one file's imports and symbols);
+  - overview: `workspace_map` (crates, modules and top symbols), `get_index_stats` and `get_context`, which
+    assembles the code most relevant to a task description within a token budget;
+  - plans: `get_plan_context`, the plans under `plans/` with the workspace's top error patterns and latest episodes.
+- `dispatch_tool_call`: runs a call by tool name. It also answers four names `tools/list` does not advertise:
+  `symbol_lookup`, `call_graph`, `imports` and `semantic_search`.
 
-Restart Claude Desktop; `roko-code` tools appear in the tool menu.
+## Invariants and files
 
-## Building
+- Every advertised tool is read-only: `tool_spec_ro` gives each one `readOnlyHint: true` and
+  `openWorldHint: false`, so roko's safety layer and effects policy never treat a call as an outbound effect.
+- The server never writes. A file argument resolves inside the workspace root or is refused
+  (`resolve_workspace_file`).
+- Symbol, reference, caller, implementation and fingerprint queries answer from the `WorkspaceIndex` built at
+  startup, which is never refreshed. Keyword search and `workspace_map` rescan the files on each call with this
+  crate's own line parsers (`parse_source_summary`), so after an edit the two can disagree.
+- Both walks take `.rs`, `.ts`, `.tsx`, `.js`, `.jsx` and `.go` files and skip `.git`, `.roko`, `target`,
+  `node_modules` and other build and cache directories (`should_skip_dir` here and in roko-index).
+- Nothing but JSON-RPC goes to stdout; logs go to stderr.
 
-```bash
-cargo build -p roko-mcp-code --release
-# binary: target/release/roko-mcp-code
-```
+Files it reads, all under the workspace root: the source files, `plans/<plan>/tasks.toml`,
+`.roko/learn/error-patterns.json` and `.roko/episodes.jsonl` (the last three for `get_plan_context` only).
+
+## Cargo features
+
+None.
 
 ## Testing
 
 ```bash
 cargo test -p roko-mcp-code
-cargo clippy -p roko-mcp-code --no-deps -- -D warnings
 ```
 
-Integration tests use a fixture workspace with known symbols, call every
-tool, and assert return shapes.
+The tests are unit tests in `src/lib.rs`, over in-memory indexes and temporary workspaces; there is no `tests/`
+directory. `tools_list_includes_documented_tools` pins the advertised names, and
+`tools_list_all_tools_carry_read_only_annotations` their annotations.
 
-## Sibling MCP crates
+## Why it looks like this
 
-Roko ships a few adjacent MCP servers for integrations other than code:
-
-- `roko-mcp-github` — repo + issue + PR access
-- `roko-mcp-stdio` — generic stdio adapter
-
-There is no Slack or scripts MCP server: Slack reaches roko only through its
-webhook (`POST /webhooks/slack`).
-
-See each crate's own source; they follow the same launch pattern.
-
-## Related
-
-- Top-level `README.md` — multi-provider agent configuration
-- `crates/roko-index/` — the underlying symbol graph + HDC fingerprints
-- Anthropic's MCP spec: https://modelcontextprotocol.io
+- The server runs on roko-mcp-stdio's loop, so it frames messages, answers `ping` and reports the protocol version
+  the same way as roko's other MCP servers (`fc90b74b6`, gap-23e02f).
+- Each tool declares its hints because roko reads an undeclared hint the way the MCP spec defaults it, as open
+  world, which would make every query an outbound effect (bug-c973f7, `7d4f86d06`).
+- `get_plan_context` reads task status from `tasks.toml`. A Graph run keeps that status in its checkpoint under
+  `.roko/state/graph/<plan>/`, so the tool reports what a plan's file declares, not how its last run ended.
+- Open questions, parked: the four unadvertised tool names (bug-095f57), and per-worktree configs, without which an
+  agent in a task's worktree queries the index of the checkout the server started in (gap-594d3d).

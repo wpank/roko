@@ -1,7 +1,7 @@
 # Capability Tokens
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/capability-tokens.md`
-> Canonical source: v1 `docs/v1/11-safety/01-capability-tokens.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/01-capability-tokens.md`
 > Status: **Shipping runtime foundation** -- `AgentWarrant`, `Capability` enum, and
 > `ToolPermission` enforce capability checks at dispatch time. The compile-time
 > generic `Capability<T>` is a target-state extension.

@@ -1,7 +1,7 @@
 # Plan Execution Example
 
-This guide walks through executing a plan with roko's runner-v2 engine, from
-writing a `tasks.toml` to interpreting gate results.
+This guide walks through running a plan on roko's Graph engine, from writing
+a `tasks.toml` to reading what its checks found.
 
 ## Prerequisites
 
@@ -17,7 +17,8 @@ cargo run -p roko-cli -- doctor
 ```
 
 You need at least one LLM provider configured in `roko.toml`. Run
-`cargo run -p roko-cli -- config providers list` to check.
+`cargo run -p roko-cli -- config providers list` to check. Run plans inside a
+git repository: each task works in a git worktree of its own.
 
 ## 1. The tasks.toml Format
 
@@ -128,54 +129,44 @@ Before executing, validate the plan structure:
 cargo run -p roko-cli -- plan validate plans/my-first-plan
 ```
 
-Expected output:
-
-```
-Validating plan: plans/my-first-plan/tasks.toml
-  Tasks: 2
-  Dependencies: T02 -> T01
-  Cycles: none
-Plan is valid.
-```
+It lists each problem once, under its task. A plan with none ends with
+`✓ Ready to run` and a `Next` line naming the command that runs it.
 
 ## 3. Execute the Plan
 
-Run the plan with the runner-v2 engine:
-
 ```bash
-cargo run -p roko-cli -- plan run plans/my-first-plan --engine runner-v2
+cargo run -p roko-cli -- run plans/my-first-plan
 ```
 
-Expected output progression:
-
-```
-[runner-v2] Loading plan: plans/my-first-plan/tasks.toml
-[runner-v2] Plan "my-first-plan" — 2 tasks, max_parallel=1
-[runner-v2] ── Phase: dispatch ──────────────────────────────
-[runner-v2] T01: dispatching agent (role=implementer, tier=mechanical)
-[runner-v2] T01: agent completed (tokens=1,240, cost=$0.02)
-[runner-v2] ── Phase: gate ──────────────────────────────────
-[runner-v2] T01: gate rung 1 (structural) — PASS
-[runner-v2] T01: gate rung 2 (compile) — PASS
-[runner-v2] T01: completed
-[runner-v2] T02: dispatching agent (role=implementer, tier=mechanical)
-[runner-v2] T02: agent completed (tokens=980, cost=$0.01)
-[runner-v2] T02: gate rung 3 (test) — PASS
-[runner-v2] T02: completed
-[runner-v2] Plan "my-first-plan" completed — 2/2 tasks passed
-```
+This is the same run as `roko plan run plans/my-first-plan`, which takes
+every plan-run option. On a terminal it shows the live view: a line per task
+with what it is doing, and a footer of tasks done, time and spend. `--tui`
+opens the full-screen dashboard instead, and `roko plan run --no-tui` prints
+plain lines. It ends with a summary and one `Next` command.
 
 ### What happens during execution
 
-1. The runner loads and validates the task DAG
-2. Tasks with no unsatisfied dependencies are dispatched first
-3. For each task, the runner:
-   a. Assembles a system prompt using the 9-layer SystemPromptBuilder
-   b. Dispatches an agent with the configured LLM provider
-   c. Runs the 7-rung gate pipeline on the agent's output
-   d. Records an efficiency event and episode
-   e. On gate failure, retries the task up to its `max_retries`, with the gate output in the retry prompt
-4. State is persisted to `.roko/state/state-snapshot.json` after each task
+1. roko loads `tasks.toml` and checks the task graph, as `plan validate` does.
+2. Each task starts once the tasks it depends on have passed, at most
+   `[meta].max_parallel` at a time, each in its own git worktree.
+3. For each task, roko assembles the prompt from the task's role template and
+   declared context, and sends it to the task's model: a `--model` pin or the
+   task's model hint, else its rung on the model ladder, else the learned
+   router's pick.
+4. roko checks each try: first what the try changed (a try that weakens or
+   edits its own checks is turned down), then the task's `[[task.verify]]`
+   steps, then the workspace's `[[gates.rungs]]` from `roko.toml`
+   (`workspace_rungs = false` in `[meta]` skips those).
+5. A failed check goes back to the agent, with what it printed, for another
+   try. After two failed tries on one model the task moves up the ladder to a
+   stronger model, at most two steps.
+6. When every task has passed, roko merges the work into the run's batch
+   branch, `roko/work/<plan>`, and runs the plan's own check (`[meta] verify`)
+   on the merged result. Your checkout is not changed: the run ends by
+   printing the command that takes the work into it.
+7. Progress is checkpointed after every task under `.roko/state/graph/<plan>/`
+   (`checkpoint.json`, `activities.jsonl`, `costs.json`), and each try's
+   verdict is recorded in `.roko/runs/<run>/attempts.jsonl`.
 
 ## 4. Resume an Interrupted Plan
 
@@ -183,11 +174,12 @@ If execution is interrupted (Ctrl+C, crash, network failure), resume from the
 last checkpoint:
 
 ```bash
-cargo run -p roko-cli -- plan run plans/my-first-plan --engine runner-v2 --resume-plan
+cargo run -p roko-cli -- plan run plans/my-first-plan --resume-plan
 ```
 
-The runner reads `.roko/state/state-snapshot.json` and skips already-completed
-tasks.
+Passed tasks stay done: the run continues from the checkpoint under
+`.roko/state/graph/<plan>/`. `--fresh` archives the old run state and starts
+over.
 
 ## 5. Monitor Execution
 
@@ -203,20 +195,26 @@ gate results, and cost tracking in real time.
 ### CLI status
 
 ```bash
-cargo run -p roko-cli -- status
+cargo run -p roko-cli -- plan status plans/my-first-plan   # the plan's last run, task by task
+cargo run -p roko-cli -- status                            # every run: what is running, how runs ended
 ```
 
 ### HTTP API (if `roko serve` is running)
 
+The `/api/` routes need the launch token `roko serve` writes to
+`.roko/runtime/serve.token`, or an API key:
+
 ```bash
+KEY=$(cat .roko/runtime/serve.token)
+
 # Plan status
-curl -s http://localhost:6677/api/plans/my-first-plan/status | jq .
+curl -s -H "X-Api-Key: $KEY" http://localhost:6677/api/plans/my-first-plan/status | jq .
 
 # Gate results
-curl -s http://localhost:6677/api/plans/my-first-plan/gates | jq .
+curl -s -H "X-Api-Key: $KEY" http://localhost:6677/api/plans/my-first-plan/gates | jq .
 
 # Real-time SSE event stream
-curl -N http://localhost:6677/api/events
+curl -N -H "X-Api-Key: $KEY" http://localhost:6677/api/events
 ```
 
 ## 6. Inspect Results
@@ -236,13 +234,11 @@ cargo run -p roko-cli -- learn router
 
 ## 7. Common Troubleshooting
 
-### "No provider configured"
+### No provider can run the task
 
-```
-Error: no provider available for dispatch
-```
-
-Add a provider to `roko.toml`:
+If the run stops before any agent starts because no configured model can run,
+`cargo run -p roko-cli -- doctor` names each rung of the model ladder that
+cannot run on this machine, and why. To add a provider, add it to `roko.toml`:
 
 ```toml
 [providers.anthropic]
@@ -256,24 +252,30 @@ slug = "claude-sonnet-4-5"
 
 Then set the environment variable: `export ANTHROPIC_API_KEY=sk-ant-...`
 
-### Gate failure on a task
+### A task keeps failing its checks
 
-The runner retries failed tasks based on adaptive thresholds. If a task
-repeatedly fails:
+A failed check goes back to the agent with what it printed, and after two
+failed tries on one model the task moves up the model ladder. If the run still
+ends with the task failed:
 
-1. Check the gate output: the runner prints the failing `fail_msg`
-2. Review the verify command -- run it manually to diagnose
-3. Inspect `.roko/learn/gate-thresholds.json` for adaptive threshold state
+1. `cargo run -p roko-cli -- diagnose my-first-plan` shows each try of the
+   failed task with its failing check and what the check printed, and ends with
+   the command that runs it again.
+2. Run the verify command yourself to see whether the check or the work is
+   wrong.
+3. Fix the task's description or its `[[task.verify]]` step in `tasks.toml`,
+   then run the command `diagnose` named.
 
-### Stale state after code changes
+### Starting over
 
-If you changed task definitions but the runner skips tasks:
+`--resume-plan` keeps the tasks that passed. To run every task again, for
+example after changing the task definitions:
 
 ```bash
-# Delete the snapshot to force a fresh run
-rm .roko/state/state-snapshot.json
-cargo run -p roko-cli -- plan run plans/my-first-plan --engine runner-v2
+cargo run -p roko-cli -- plan run plans/my-first-plan --fresh
 ```
+
+`--fresh` archives the plan's earlier run state, so every task runs again.
 
 ### Disk space issues
 
@@ -296,7 +298,8 @@ with run commands, is in [`plans/demos/README.md`](../../plans/demos/README.md):
 
 | Plan | Description |
 |---|---|
+| `plans/demos/parallel-plans/demo-hello-world/` | One task that writes a hello-world program; also runs on the free fake agent |
 | `plans/demos/demo-hello/` | Single-task smoke test (simplest possible plan) |
 | `plans/demos/demo-multistage/` | 5-task pipeline: discovery, evidence, decision, validation, review |
 | `plans/demos/demo-parallel-integration/` | Demonstrates parallel task execution |
-| `plans/demos/demo-resume-recovery/` | Tests the resume-from-checkpoint workflow |
+| `plans/demos/_cli/demo-resume-recovery/` | A run that stops after its first task, and a second command that resumes it |

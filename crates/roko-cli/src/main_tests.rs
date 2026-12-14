@@ -14,7 +14,6 @@ use commands::knowledge::{
     restore_neuro_store,
 };
 use commands::learn::InspectSubsystem;
-use commands::util::persist_capture_episode;
 use tempfile::tempdir;
 use tokio::fs;
 
@@ -69,11 +68,13 @@ fn cli_parses_learn_reflexes_workdir() {
     assert!(matches!(
         cli.command,
         Some(Command::Learn {
-            cmd: LearnCmd::Reflexes {
-                workdir: Some(ref workdir),
-            },
-        }) if workdir == std::path::Path::new("/tmp/reflex-project")
+            cmd: LearnCmd::Reflexes,
+        })
     ));
+    assert_eq!(
+        cli.workdir.as_deref(),
+        Some(std::path::Path::new("/tmp/reflex-project"))
+    );
 }
 
 /// gap-d2ad57: `roko learn probes` lists by default; `clear` takes a model
@@ -112,15 +113,23 @@ fn cli_parses_learn_probes() {
             },
         })
     ));
+    let cli = Cli::try_parse_from([
+        "roko",
+        "learn",
+        "probes",
+        "clear",
+        "glm-4.7",
+        "--workdir",
+        "/tmp/w",
+    ])
+    .expect("a workdir after clear");
     assert!(matches!(
-        parse(&["clear", "glm-4.7", "--workdir", "/tmp/w"]).expect("a workdir after clear"),
+        cli.command,
         Some(Command::Learn {
-            cmd: LearnCmd::Probes {
-                workdir: Some(ref workdir),
-                ..
-            },
-        }) if workdir == std::path::Path::new("/tmp/w")
+            cmd: LearnCmd::Probes { .. },
+        })
     ));
+    assert_eq!(cli.workdir.as_deref(), Some(std::path::Path::new("/tmp/w")));
     assert!(parse(&["clear"]).is_err(), "a model or --all");
     assert!(
         parse(&["clear", "gpt-oss-120b", "--all"]).is_err(),
@@ -138,7 +147,7 @@ fn cli_parses_learn_inspect_gates() {
         cli.command,
         Some(Command::Learn {
             cmd: LearnCmd::Inspect {
-                subsystem: InspectSubsystem::Gates { workdir: None },
+                subsystem: InspectSubsystem::Gates,
             },
         })
     ));
@@ -159,10 +168,14 @@ fn cli_parses_learn_inspect_routing_with_workdir() {
         cli.command,
         Some(Command::Learn {
             cmd: LearnCmd::Inspect {
-                subsystem: InspectSubsystem::Routing { workdir: Some(ref wd) },
+                subsystem: InspectSubsystem::Routing,
             },
-        }) if wd == std::path::Path::new("/tmp/proj")
+        })
     ));
+    assert_eq!(
+        cli.workdir.as_deref(),
+        Some(std::path::Path::new("/tmp/proj"))
+    );
 }
 
 #[test]
@@ -173,7 +186,7 @@ fn cli_parses_learn_inspect_budget() {
         cli.command,
         Some(Command::Learn {
             cmd: LearnCmd::Inspect {
-                subsystem: InspectSubsystem::Budget { workdir: None },
+                subsystem: InspectSubsystem::Budget,
             },
         })
     ));
@@ -196,38 +209,6 @@ fn cli_bench_swe_requires_agent_mode() {
                 ..
             },
         })
-    ));
-}
-
-#[test]
-fn cli_parses_learn_tune_deprecated_alias() {
-    let cli = Cli::try_parse_from(["roko", "learn", "tune", "routing"])
-        .expect("parse learn tune routing");
-    assert!(matches!(
-        cli.command,
-        Some(Command::Learn {
-            cmd: LearnCmd::Tune {
-                ref subsystem,
-                dry_run: false,
-                workdir: None,
-            },
-        }) if subsystem == "routing"
-    ));
-}
-
-#[test]
-fn cli_parses_learn_tune_dry_run_flag() {
-    let cli = Cli::try_parse_from(["roko", "learn", "tune", "--dry-run", "gates"])
-        .expect("parse learn tune --dry-run");
-    assert!(matches!(
-        cli.command,
-        Some(Command::Learn {
-            cmd: LearnCmd::Tune {
-                ref subsystem,
-                dry_run: true,
-                workdir: None,
-            },
-        }) if subsystem == "gates"
     ));
 }
 
@@ -335,15 +316,6 @@ fn cli_parses_config_preset_budget_global() {
                 cmd: ConfigPresetCmd::Budget { global: true, .. },
             },
         })
-    ));
-}
-
-#[test]
-fn cli_parses_top_level_tune_deprecated() {
-    let cli = Cli::try_parse_from(["roko", "tune", "gates"]).expect("parse top-level tune gates");
-    assert!(matches!(
-        cli.command,
-        Some(Command::Tune(TuneCmd::Gates { workdir: None }))
     ));
 }
 
@@ -465,7 +437,6 @@ fn cli_parses_run_flags() {
             complexity: Some(complexity),
             context,
             no_cascade,
-            workdir: Some(workdir),
             provider: Some(provider),
             max_retries: Some(max_retries),
             domain: None,
@@ -484,7 +455,7 @@ fn cli_parses_run_flags() {
             assert_eq!(complexity, RunComplexity::Medium);
             assert_eq!(context, vec![PathBuf::from("src/lib.rs")]);
             assert!(no_cascade);
-            assert_eq!(workdir, PathBuf::from("/tmp/run-workdir"));
+            assert_eq!(cli.workdir, Some(PathBuf::from("/tmp/run-workdir")));
             assert_eq!(provider, "openai");
             assert_eq!(max_retries, 2);
             assert!(!serve && !share && !fresh);
@@ -569,59 +540,31 @@ fn cli_parses_run_of_a_plan_directory() {
         Some(Command::Run {
             resume_plan: Some(ref path),
             ..
-        }) if path == &PathBuf::from(".roko/state/state-snapshot.json")
+        }) if path == &PathBuf::from(".roko/state/graph")
     ));
 }
 
+/// The commands and flags past their deprecation window are gone (`do` and
+/// `prd` since 2026-10-02, the hidden aliases since 2026-08-29 and
+/// 2026-09-04, `--engine` since the Runner-v2 removal): clap reports each one
+/// as a usage error, so nothing runs.
 #[test]
-fn removed_commands_still_parse_so_they_can_report_the_migration() {
-    // `roko do` keeps its old flags (and its `d` alias), so an old script
-    // reaches the removal error instead of a usage error.
-    let cli = Cli::try_parse_from([
-        "roko",
-        "do",
-        "--plan",
-        "--complexity",
-        "medium",
-        "--ghost",
-        "--compare",
-        "--continue",
-        "work-123",
-        "do",
-        "something",
-    ])
-    .unwrap();
-    assert!(matches!(cli.command, Some(Command::Do { .. })));
-    let cli = Cli::try_parse_from(["roko", "d", "fix it"]).unwrap();
-    assert!(matches!(cli.command, Some(Command::Do { .. })));
-    // `develop` printed its migration for a month (since 2026-09-04) and is
-    // now an unknown subcommand.
-    assert!(try_parse_cli(["roko", "develop", "build", "it"]).is_err());
+fn removed_commands_and_flags_are_usage_errors() {
     for args in [
-        vec!["roko", "prd"],
-        vec!["roko", "prd", "list"],
-        vec!["roko", "prd", "idea", "wire", "the", "runner"],
-        vec!["roko", "prd", "draft", "new", "a", "title"],
-        vec!["roko", "prd", "plan", "my-prd", "--dry-run"],
+        &["roko", "do", "fix it"][..],
+        &["roko", "d", "fix it"],
+        &["roko", "prd", "list"],
+        &["roko", "develop", "build", "it"],
+        &["roko", "tune", "gates"],
+        &["roko", "layer-check"],
+        &["roko", "dev"],
+        &["roko", "up"],
+        &["roko", "learn", "tune", "routing"],
+        &["roko", "plan", "run", "plans/x", "--engine", "graph"],
+        &["roko", "show", "--live"],
+        &["roko", "replay", "abcd1234", "--as-of", "5"],
     ] {
-        let cli = Cli::try_parse_from(args.clone()).unwrap();
-        assert!(
-            matches!(cli.command, Some(Command::Prd { .. })),
-            "{args:?} should parse as the removed prd command"
-        );
-    }
-}
-
-#[test]
-fn removed_commands_stay_out_of_help() {
-    let mut cmd = Cli::command();
-    cmd.build();
-    for name in ["do", "prd"] {
-        let sub = cmd
-            .get_subcommands()
-            .find(|sub| sub.get_name() == name)
-            .unwrap_or_else(|| panic!("{name} should still parse"));
-        assert!(sub.is_hide_set(), "{name} should be hidden from --help");
+        assert!(try_parse_cli(args).is_err(), "{args:?} should not parse");
     }
 }
 
@@ -675,9 +618,10 @@ fn cli_parses_github_status_subcommand() {
     assert!(matches!(
         cli.command,
         Some(Command::Github {
-            cmd: commands::github::GithubCmd::Status { workdir: Some(_) }
+            cmd: commands::github::GithubCmd::Status
         })
     ));
+    assert_eq!(cli.workdir, Some(PathBuf::from("/tmp/project")));
 }
 
 #[test]
@@ -716,7 +660,6 @@ fn cli_parses_doctor_subcommand() {
         cli.command,
         Some(Command::Doctor {
             subject: None,
-            workdir: Some(_),
             serve_url: Some(_),
             fix: false,
         })
@@ -730,7 +673,6 @@ fn cli_parses_doctor_disk_subreport() {
         cli.command,
         Some(Command::Doctor {
             subject: Some(DoctorSubject::Disk),
-            workdir: Some(_),
             ..
         })
     ));
@@ -757,7 +699,6 @@ fn cli_parses_doctor_network_subreport() {
         cli.command,
         Some(Command::Doctor {
             subject: Some(DoctorSubject::Network),
-            workdir: Some(_),
             ..
         })
     ));
@@ -817,17 +758,18 @@ fn cli_parses_acp_subcommand() {
     assert!(matches!(
         cli.command,
         Some(Command::Acp {
-            workdir,
-            profile,
-            config: Some(config),
-            global_config: Some(global_config),
-            log_file,
-        }) if workdir == PathBuf::from("/tmp/project")
-            && profile == "editor"
-            && config == PathBuf::from("/tmp/project/roko.toml")
-            && global_config == PathBuf::from("/tmp/global-roko.toml")
-            && log_file == PathBuf::from(".roko/editor-acp.log")
+            ref profile,
+            config: Some(ref config),
+            global_config: Some(ref global_config),
+            ref log_file,
+        }) if profile == "editor"
+            && config == &PathBuf::from("/tmp/project/roko.toml")
+            && global_config == &PathBuf::from("/tmp/global-roko.toml")
+            && log_file == &PathBuf::from(".roko/editor-acp.log")
     ));
+    assert_eq!(acp_workdir(&cli), PathBuf::from("/tmp/project"));
+    let bare = Cli::try_parse_from(["roko", "acp"]).unwrap();
+    assert_eq!(acp_workdir(&bare), PathBuf::from("."));
 }
 
 #[test]
@@ -893,16 +835,19 @@ async fn inject_fail_closed_directive() {
     let tmp = tempfile::tempdir().unwrap();
     let roko_dir = tmp.path().join(".roko");
     std::fs::create_dir_all(&roko_dir).unwrap();
-    let cli = Cli::try_parse_from(["roko", "inject", "sess-1", "do something"]).unwrap();
-    let code = commands::util::cmd_inject(
-        &cli,
-        "sess-1".into(),
-        "directive",
-        "do something".into(),
-        Some(tmp.path().to_path_buf()),
-    )
-    .await
+    let cli = Cli::try_parse_from([
+        "roko",
+        "--workdir",
+        tmp.path().to_str().unwrap(),
+        "inject",
+        "sess-1",
+        "do something",
+    ])
     .unwrap();
+    let code =
+        commands::util::cmd_inject(&cli, "sess-1".into(), "directive", "do something".into())
+            .await
+            .unwrap();
     assert_eq!(
         code, EXIT_FAILURE,
         "no transport reaches a live executor, so a directive fails closed"
@@ -921,16 +866,20 @@ async fn inject_fail_closed_directive() {
 #[tokio::test]
 async fn inject_fail_closed_abort() {
     let tmp = tempfile::tempdir().unwrap();
-    let cli = Cli::try_parse_from(["roko", "inject", "sess-1", "", "--kind", "abort"]).unwrap();
-    let code = commands::util::cmd_inject(
-        &cli,
-        "sess-1".into(),
+    let cli = Cli::try_parse_from([
+        "roko",
+        "--workdir",
+        tmp.path().to_str().unwrap(),
+        "inject",
+        "sess-1",
+        "",
+        "--kind",
         "abort",
-        String::new(),
-        Some(tmp.path().to_path_buf()),
-    )
-    .await
+    ])
     .unwrap();
+    let code = commands::util::cmd_inject(&cli, "sess-1".into(), "abort", String::new())
+        .await
+        .unwrap();
     assert_eq!(
         code, EXIT_FAILURE,
         "an abort that reaches no executor fails closed"
@@ -941,16 +890,18 @@ async fn inject_fail_closed_abort() {
 #[tokio::test]
 async fn inject_fail_closed_context() {
     let tmp = tempfile::tempdir().unwrap();
-    let cli = Cli::try_parse_from(["roko", "inject", "sess-1", "ctx data"]).unwrap();
-    let code = commands::util::cmd_inject(
-        &cli,
-        "sess-1".into(),
-        "context",
-        "ctx data".into(),
-        Some(tmp.path().to_path_buf()),
-    )
-    .await
+    let cli = Cli::try_parse_from([
+        "roko",
+        "--workdir",
+        tmp.path().to_str().unwrap(),
+        "inject",
+        "sess-1",
+        "ctx data",
+    ])
     .unwrap();
+    let code = commands::util::cmd_inject(&cli, "sess-1".into(), "context", "ctx data".into())
+        .await
+        .unwrap();
     assert_eq!(
         code, EXIT_FAILURE,
         "context that reaches no executor fails closed"
@@ -963,13 +914,20 @@ async fn inject_fail_closed_validation_more_specific() {
     // Malformed input (empty session) should still produce a validation
     // error, not the generic transport-unavailable error.
     let tmp = tempfile::tempdir().unwrap();
-    let cli = Cli::try_parse_from(["roko", "inject", "sess-1", "payload"]).unwrap();
+    let cli = Cli::try_parse_from([
+        "roko",
+        "--workdir",
+        tmp.path().to_str().unwrap(),
+        "inject",
+        "sess-1",
+        "payload",
+    ])
+    .unwrap();
     let result = commands::util::cmd_inject(
         &cli,
         String::new(), // empty session
         "directive",
         "payload".into(),
-        Some(tmp.path().to_path_buf()),
     )
     .await;
     assert!(
@@ -986,17 +944,20 @@ async fn inject_fail_closed_validation_more_specific() {
 #[tokio::test]
 async fn inject_fail_closed_json_output() {
     let tmp = tempfile::tempdir().unwrap();
-    let cli = Cli::try_parse_from(["roko", "--json", "inject", "sess-1", "payload"]).unwrap();
-    assert!(cli.json, "json flag must be set");
-    let code = commands::util::cmd_inject(
-        &cli,
-        "sess-1".into(),
-        "directive",
-        "payload".into(),
-        Some(tmp.path().to_path_buf()),
-    )
-    .await
+    let cli = Cli::try_parse_from([
+        "roko",
+        "--workdir",
+        tmp.path().to_str().unwrap(),
+        "--json",
+        "inject",
+        "sess-1",
+        "payload",
+    ])
     .unwrap();
+    assert!(cli.json, "json flag must be set");
+    let code = commands::util::cmd_inject(&cli, "sess-1".into(), "directive", "payload".into())
+        .await
+        .unwrap();
     assert_eq!(
         code, EXIT_FAILURE,
         "inject --json reports inject_transport_unavailable and fails"
@@ -1011,17 +972,19 @@ async fn inject_fails_without_executor_ack() {
     let tmp = tempfile::tempdir().unwrap();
     let state_dir = tmp.path().join(".roko/state");
     std::fs::create_dir_all(&state_dir).unwrap();
-    let cli = Cli::try_parse_from(["roko", "inject", "run-1", "stop"]).unwrap();
+    let cli = Cli::try_parse_from([
+        "roko",
+        "--workdir",
+        tmp.path().to_str().unwrap(),
+        "inject",
+        "run-1",
+        "stop",
+    ])
+    .unwrap();
     for (kind, payload) in [("directive", "stop"), ("context", "ctx"), ("abort", "")] {
-        let code = commands::util::cmd_inject(
-            &cli,
-            "run-1".into(),
-            kind,
-            payload.into(),
-            Some(tmp.path().to_path_buf()),
-        )
-        .await
-        .unwrap();
+        let code = commands::util::cmd_inject(&cli, "run-1".into(), kind, payload.into())
+            .await
+            .unwrap();
         assert_eq!(code, EXIT_FAILURE, "{kind} succeeded without an ack");
     }
     assert_eq!(std::fs::read_dir(&state_dir).unwrap().count(), 0);
@@ -1052,29 +1015,26 @@ async fn inject_succeeds_only_on_the_runs_acknowledgement() {
         let ack = ack_for(&command, CommandAckStatus::Accepted, Some("queued".into()));
         ack_tx.send(ack).await.unwrap();
     });
-    let cli = Cli::try_parse_from(["roko", "inject", "plan-1", "keep going"]).unwrap();
-    let workdir = || Some(tmp.path().to_path_buf());
-
-    let accepted = commands::util::cmd_inject(
-        &cli,
-        "plan-1".into(),
-        "directive",
-        "keep going".into(),
-        workdir(),
-    )
-    .await
+    let cli = Cli::try_parse_from([
+        "roko",
+        "--workdir",
+        tmp.path().to_str().unwrap(),
+        "inject",
+        "plan-1",
+        "keep going",
+    ])
     .unwrap();
+
+    let accepted =
+        commands::util::cmd_inject(&cli, "plan-1".into(), "directive", "keep going".into())
+            .await
+            .unwrap();
     assert_eq!(accepted, EXIT_SUCCESS);
     run.await.unwrap();
-    let unknown = commands::util::cmd_inject(
-        &cli,
-        "plan-9".into(),
-        "directive",
-        "keep going".into(),
-        workdir(),
-    )
-    .await
-    .unwrap();
+    let unknown =
+        commands::util::cmd_inject(&cli, "plan-9".into(), "directive", "keep going".into())
+            .await
+            .unwrap();
     assert_eq!(unknown, EXIT_FAILURE, "no running plan of that name");
 }
 
@@ -1087,6 +1047,28 @@ fn cli_parses_plan_list() {
             cmd: PlanCmd::List { .. }
         })
     ));
+}
+
+/// A word under `roko plan` that names no subcommand is a usage error, with
+/// clap's suggestion, never a plan generation: that calls the planner model
+/// and writes `plans/<slug>/`.
+#[test]
+fn plan_rejects_an_unknown_subcommand_instead_of_generating_a_plan() {
+    use clap::error::ErrorKind;
+
+    for args in [
+        &["roko", "plan", "lsit"][..],
+        &["roko", "plan", "stauts", "plans/x"],
+        &["roko", "--json", "plan", "lsit"],
+        &["roko", "plan", "add cursor support"],
+    ] {
+        let error = try_parse_cli(args).expect_err("not a plan subcommand");
+        assert_eq!(error.kind(), ErrorKind::InvalidSubcommand, "{args:?}");
+    }
+    let message = try_parse_cli(["roko", "plan", "lsit"])
+        .expect_err("a typo")
+        .to_string();
+    assert!(message.contains("'list'"), "{message}");
 }
 
 #[test]
@@ -1212,14 +1194,9 @@ fn plan_create_rebuild_uses_the_command_workdir() {
         "selected-workspace",
     ])
     .unwrap();
-    let Some(Command::Plan { ref cmd }) = cli.command else {
-        panic!("expected a plan command");
-    };
-
-    assert_eq!(
-        cmd.index_rebuild_workdir(&cli),
-        PathBuf::from("selected-workspace")
-    );
+    assert!(matches!(cli.command, Some(Command::Plan { .. })));
+    // The index rebuild after a plan command runs in the workspace it wrote.
+    assert_eq!(resolve_workdir(&cli), PathBuf::from("selected-workspace"));
 }
 
 /// bug-17544e: `plan run --help` does not advertise the flags `plan run`
@@ -1262,10 +1239,7 @@ fn cli_parses_non_mutating_plan_index_check() {
     assert!(matches!(
         cli.command,
         Some(Command::Plan {
-            cmd: PlanCmd::Index {
-                check: true,
-                workdir: Some(_),
-            }
+            cmd: PlanCmd::Index { check: true }
         })
     ));
 }
@@ -1299,10 +1273,7 @@ fn cli_parses_plan_resume_flag() {
     else {
         panic!("expected plan run");
     };
-    assert_eq!(
-        resume_plan,
-        Some(PathBuf::from(".roko/state/state-snapshot.json"))
-    );
+    assert_eq!(resume_plan, Some(PathBuf::from(".roko/state/graph")));
 }
 
 #[test]
@@ -1768,68 +1739,6 @@ fn resolve_plans_dir_honors_explicit_path() {
     assert_eq!(resolve_plans_dir(workdir, Some(&explicit)), explicit);
 }
 
-#[tokio::test]
-async fn persist_capture_episode_records_learning_episode() {
-    let dir = tempdir().unwrap();
-    let workdir = dir.path();
-
-    persist_capture_episode(
-        workdir,
-        "claude",
-        Some("claude-sonnet-4-6"),
-        "plan-generate",
-        "plan:generate:demo",
-        "write a plan",
-        "# demo plan",
-        true,
-        321,
-        Some("resume-123"),
-    )
-    .await
-    .unwrap();
-
-    let episodes_path = workdir.join(".roko").join("episodes.jsonl");
-    let episodes = EpisodeLogger::read_all_lossy(&episodes_path).await.unwrap();
-    assert_eq!(episodes.len(), 1);
-    assert!(!workdir.join(".roko/learn/episodes.jsonl").exists());
-    assert!(!workdir.join(".roko/memory/episodes.jsonl").exists());
-
-    let episode = &episodes[0];
-    assert_eq!(episode.agent_id, "claude");
-    assert_eq!(episode.task_id, "plan:generate:demo");
-    assert_eq!(episode.kind, "agent_turn");
-    assert_eq!(episode.model, "claude-sonnet-4-6");
-    assert!(episode.success);
-    assert_eq!(
-        episode.extra.get("task_kind"),
-        Some(&serde_json::json!("plan-generate"))
-    );
-    assert_eq!(
-        episode.extra.get("provider"),
-        Some(&serde_json::json!("anthropic"))
-    );
-    assert_eq!(
-        episode.extra.get("role"),
-        Some(&serde_json::json!("Strategist"))
-    );
-    assert_eq!(
-        episode.extra.get("task_category"),
-        Some(&serde_json::json!("scaffolding"))
-    );
-    assert_eq!(
-        episode.extra.get("complexity_band"),
-        Some(&serde_json::json!("standard"))
-    );
-    assert_eq!(
-        episode.extra.get("plan_id"),
-        Some(&serde_json::json!("demo"))
-    );
-    assert_eq!(
-        episode.extra.get("session_id"),
-        Some(&serde_json::json!("resume-123"))
-    );
-}
-
 #[test]
 fn cli_parses_config_subcommand() {
     let cli = Cli::try_parse_from(["roko", "config", "show"]).unwrap();
@@ -1968,54 +1877,19 @@ fn cli_parses_replay_subcommand() {
 fn cli_parses_replay_from_event() {
     let cli = Cli::try_parse_from(["roko", "replay", "abcd1234", "--from-event", "3"]).unwrap();
     match cli.command {
-        Some(Command::Replay {
-            from_event, as_of, ..
-        }) => {
+        Some(Command::Replay { from_event, .. }) => {
             assert_eq!(from_event.as_deref(), Some("3"));
-            assert!(as_of.is_none());
         }
         other => panic!("expected Replay, got {other:?}"),
     }
-}
-
-#[test]
-fn cli_parses_replay_as_of_hidden() {
-    let cli = Cli::try_parse_from(["roko", "replay", "abcd1234", "--as-of", "5"]).unwrap();
-    match cli.command {
-        Some(Command::Replay {
-            from_event, as_of, ..
-        }) => {
-            assert!(from_event.is_none());
-            assert_eq!(as_of.as_deref(), Some("5"));
-        }
-        other => panic!("expected Replay, got {other:?}"),
-    }
-}
-
-#[test]
-fn cli_replay_from_event_conflicts_with_as_of() {
-    let result = Cli::try_parse_from([
-        "roko",
-        "replay",
-        "abcd1234",
-        "--from-event",
-        "3",
-        "--as-of",
-        "5",
-    ]);
-    assert!(result.is_err(), "--from-event and --as-of must conflict");
 }
 
 #[test]
 fn cli_parses_replay_with_workdir() {
     let cli =
         Cli::try_parse_from(["roko", "replay", "abcd1234", "--workdir", "/tmp/proj"]).unwrap();
-    match cli.command {
-        Some(Command::Replay { workdir, .. }) => {
-            assert_eq!(workdir, Some(PathBuf::from("/tmp/proj")));
-        }
-        other => panic!("expected Replay, got {other:?}"),
-    }
+    assert!(matches!(cli.command, Some(Command::Replay { .. })));
+    assert_eq!(cli.workdir, Some(PathBuf::from("/tmp/proj")));
 }
 
 #[test]
@@ -2044,16 +1918,11 @@ fn cli_replay_workdir_overrides_repo() {
         "/tmp/local",
     ])
     .unwrap();
-    // Global --repo is /tmp/global, but --workdir is /tmp/local.
-    // cmd_replay uses workdir.unwrap_or_else(resolve_workdir), so
-    // --workdir takes precedence.
+    // Global --repo is /tmp/global, but --workdir is /tmp/local, and the
+    // workspace is --workdir's.
     assert_eq!(cli.repo, Some(PathBuf::from("/tmp/global")));
-    match cli.command {
-        Some(Command::Replay { workdir, .. }) => {
-            assert_eq!(workdir, Some(PathBuf::from("/tmp/local")));
-        }
-        other => panic!("expected Replay, got {other:?}"),
-    }
+    assert!(matches!(cli.command, Some(Command::Replay { .. })));
+    assert_eq!(resolve_workdir(&cli), PathBuf::from("/tmp/local"));
 }
 
 #[test]
@@ -3204,9 +3073,8 @@ async fn dashboard_output_renders_snapshot_for_health_and_falls_back_for_other_p
     .await
     .unwrap();
     assert!(fallback.contains("Plan View (plan-view)"));
-    // render_plan_view_page now returns Some("source: missing") instead
-    // of None, so the scaffold widget list fallback is no longer reached.
-    assert!(fallback.contains("source: missing") || fallback.contains("widgets (2):"));
+    // The page lists the workspace's plans and their Graph checkpoints.
+    assert!(fallback.contains("source: plans/ and the Graph checkpoints"));
 }
 
 #[test]
@@ -3602,34 +3470,179 @@ fn restore_rejects_corrupt_live_store_without_partial_knowledge_or_confirmation_
     );
 }
 
+/// The command lines the Hermes plugin runs (hermes_plugin_roko/serve.py and
+/// onboard.py) keep parsing exactly so, with `--workdir` and `--json` read as
+/// the global flags; `roko --version` and `roko serve --help` still say what
+/// the plugin probes them for.
 #[test]
-fn subcommand_workdir_reads_the_deepest_workdir_flag() {
-    let workdir = |args: &[&str]| {
-        let matches = Cli::command()
-            .try_get_matches_from(args)
-            .expect("valid invocation");
-        subcommand_workdir(&matches)
-    };
-    assert_eq!(
-        workdir(&["roko", "serve", "--workdir", "/ws/serve"]),
-        Some(PathBuf::from("/ws/serve"))
-    );
-    assert_eq!(
-        workdir(&["roko", "plan", "run", "plans", "--workdir", "/ws/plan"]),
-        Some(PathBuf::from("/ws/plan"))
-    );
+fn the_hermes_plugin_command_lines_parse() {
+    use clap::error::ErrorKind;
+    use commands::server::ServeCmd;
+
+    let parse = |args: &[&str]| try_parse_cli(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+    let project = Some(PathBuf::from("/p"));
+
+    let cli = parse(&[
+        "roko",
+        "serve",
+        "--detach",
+        "--json",
+        "--workdir",
+        "/p",
+        "--idle-exit",
+        "3600",
+    ]);
+    assert!(matches!(
+        cli.command,
+        Some(Command::Serve {
+            action: None,
+            detach: true,
+            idle_exit: Some(3600),
+            ..
+        })
+    ));
+    assert!(cli.json);
+    assert_eq!(cli.workdir, project);
+    let cli = parse(&[
+        "roko",
+        "serve",
+        "--detach",
+        "--json",
+        "--workdir",
+        "/p",
+        "--port",
+        "6799",
+    ]);
+    assert!(matches!(
+        cli.command,
+        Some(Command::Serve {
+            detach: true,
+            port: Some(6799),
+            ..
+        })
+    ));
+    assert!(cli.json);
+    // The launchd job's foreground serve.
+    let cli = parse(&["roko", "serve", "--workdir", "/p", "--port", "6799"]);
+    assert!(matches!(
+        cli.command,
+        Some(Command::Serve {
+            action: None,
+            detach: false,
+            port: Some(6799),
+            ..
+        })
+    ));
+    assert_eq!(cli.workdir, project);
+
+    let cli = parse(&["roko", "serve", "status", "--workdir", "/p", "--json"]);
+    assert!(matches!(
+        cli.command,
+        Some(Command::Serve {
+            action: Some(ServeCmd::Status { all: false }),
+            ..
+        })
+    ));
+    assert!(cli.json && cli.workdir == project);
+    let cli = parse(&[
+        "roko",
+        "serve",
+        "stop",
+        "--workdir",
+        "/p",
+        "--json",
+        "--timeout",
+        "20",
+        "--force",
+    ]);
+    assert!(matches!(
+        cli.command,
+        Some(Command::Serve {
+            action: Some(ServeCmd::Stop {
+                all: false,
+                force: true,
+                timeout: 20,
+            }),
+            ..
+        })
+    ));
+    assert!(cli.json && cli.workdir == project);
+    for force in [false, true] {
+        let mut args = vec!["roko", "serve", "restart", "--workdir", "/p", "--json"];
+        if force {
+            args.push("--force");
+        }
+        let cli = parse(&args);
+        assert!(
+            matches!(
+                cli.command,
+                Some(Command::Serve {
+                    action: Some(ServeCmd::Restart { all: false, force: f }),
+                    ..
+                }) if f == force
+            ),
+            "{args:?}"
+        );
+        assert!(cli.json && cli.workdir == project);
+    }
+    for args in [
+        &["roko", "serve", "link"][..],
+        &["roko", "serve", "link", "--workdir", "/p"],
+    ] {
+        assert!(matches!(
+            parse(args).command,
+            Some(Command::Serve {
+                action: Some(ServeCmd::Link { open: false }),
+                ..
+            })
+        ));
+    }
+    // `--all` names every serve, so it does not take a workdir too.
+    let error = try_parse_cli(["roko", "serve", "stop", "--all", "--workdir", "/p"])
+        .expect_err("--all or --workdir");
+    assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+
+    // The plugin reads `roko <version> ... git <sha>` from --version, and
+    // looks for --detach in `roko serve --help`.
+    let version = Cli::try_parse_from(["roko", "--version"]).expect_err("--version exits");
+    assert_eq!(version.kind(), ErrorKind::DisplayVersion);
+    let version = version.to_string();
+    let expected = format!("roko {}", env!("CARGO_PKG_VERSION"));
+    assert!(version.starts_with(&expected), "{version}");
+    assert!(version.contains(" git "), "{version}");
+    let help = Cli::try_parse_from(["roko", "serve", "--help"]).expect_err("--help exits");
+    assert!(help.to_string().contains("--detach"), "{help}");
+}
+
+/// `--workdir` is one global flag: before the subcommand or after a nested
+/// one, it is the same `cli.workdir`, and it wins over `--repo`.
+#[test]
+fn the_global_workdir_is_read_wherever_it_is_written() {
+    let workdir = |args: &[&str]| Cli::try_parse_from(args).expect("valid invocation").workdir;
+    for args in [
+        &["roko", "serve", "--workdir", "/ws"][..],
+        &["roko", "--workdir", "/ws", "serve"],
+        &["roko", "plan", "run", "plans", "--workdir", "/ws"],
+        &["roko", "knowledge", "dream", "report", "--workdir", "/ws"],
+        &["roko", "learn", "inspect", "gates", "--workdir", "/ws"],
+        &["roko", "config", "providers", "list", "--workdir", "/ws"],
+        &["roko", "status", "--workdir=/ws"],
+    ] {
+        assert_eq!(workdir(args), Some(PathBuf::from("/ws")), "{args:?}");
+    }
     assert_eq!(workdir(&["roko", "--repo", "/ws/repo", "status"]), None);
     assert_eq!(workdir(&["roko", "init"]), None);
+    let cli = Cli::try_parse_from(["roko", "--repo", "/repo", "status", "--workdir", "/ws"])
+        .expect("both");
+    assert_eq!(resolve_workdir(&cli), PathBuf::from("/ws"));
 }
 
 #[test]
-fn crash_report_dir_uses_subcommand_workdir() {
-    let matches = Cli::command()
-        .try_get_matches_from(["roko", "plan", "run", "plans", "--workdir", "/ws/plan"])
+fn crash_report_dir_uses_the_workdir() {
+    let cli = Cli::try_parse_from(["roko", "plan", "run", "plans", "--workdir", "/ws/plan"])
         .expect("valid invocation");
-    let workdir = subcommand_workdir(&matches);
     assert_eq!(
-        crash_report_dir(workdir.as_deref()),
+        crash_report_dir(cli.workdir.as_deref()),
         PathBuf::from("/ws/plan").join(".roko")
     );
 }
@@ -4071,12 +4084,7 @@ fn cli_parses_trigger_fire_default_payload() {
     }
 }
 
-// ── #262: CLI flag resolution contract tests ────────────────────
-
-use roko_cli::resolved_overrides::{
-    CascadePolicy, ConfigEditTarget, ConfigSetInput, DryRunPolicy, InteractionMode, LearnTuneInput,
-    PlanRunInput, PresentationMode, ResolvedExecutionOverrides, RunInput, ServePolicy,
-};
+// ── Global flags ────────────────────────────────────────────────
 
 #[test]
 fn cli_flags_model_alias_equivalence() {
@@ -4087,14 +4095,6 @@ fn cli_flags_model_alias_equivalence() {
 }
 
 #[test]
-fn cli_flags_headless_resolves() {
-    let cli = Cli::try_parse_from(["roko", "--headless", "status"]).unwrap();
-    let flags = global_cli_flags(&cli);
-    let overrides = ResolvedExecutionOverrides::for_run(&flags, &RunInput::default());
-    assert_eq!(overrides.interaction_mode, InteractionMode::Headless);
-}
-
-#[test]
 fn cli_flags_force_backend_alias_resolves_to_model() {
     let cli = Cli::try_parse_from(["roko", "--force-backend", "sonnet", "status"]).unwrap();
     assert_eq!(
@@ -4102,138 +4102,6 @@ fn cli_flags_force_backend_alias_resolves_to_model() {
         Some("sonnet"),
         "--force-backend must resolve to the unified model field"
     );
-}
-
-#[test]
-fn cli_flags_no_cascade_resolves() {
-    let cli = Cli::try_parse_from(["roko", "status"]).unwrap();
-    let flags = global_cli_flags(&cli);
-    let input = RunInput {
-        no_cascade: true,
-        ..RunInput::default()
-    };
-    let overrides = ResolvedExecutionOverrides::for_run(&flags, &input);
-    assert_eq!(overrides.cascade_policy, CascadePolicy::DisabledByUser);
-}
-
-#[test]
-fn cli_flags_serve_required() {
-    let cli = Cli::try_parse_from(["roko", "status"]).unwrap();
-    let flags = global_cli_flags(&cli);
-    let input = RunInput {
-        serve_required: true,
-        ..RunInput::default()
-    };
-    let overrides = ResolvedExecutionOverrides::for_run(&flags, &input);
-    assert_eq!(overrides.serve_policy, ServePolicy::Required);
-}
-
-#[test]
-fn cli_flags_no_serve_disabled() {
-    let cli = Cli::try_parse_from(["roko", "--no-serve", "status"]).unwrap();
-    let flags = global_cli_flags(&cli);
-    let overrides = ResolvedExecutionOverrides::for_run(&flags, &RunInput::default());
-    assert_eq!(overrides.serve_policy, ServePolicy::Disabled);
-}
-
-#[test]
-fn cli_flags_plan_run_tui_presentation() {
-    let cli = Cli::try_parse_from(["roko", "status"]).unwrap();
-    let flags = global_cli_flags(&cli);
-    let plan_tui = PlanRunInput {
-        approval: true,
-        ..PlanRunInput::default()
-    };
-    let plan_no_tui = PlanRunInput {
-        no_tui: true,
-        ..PlanRunInput::default()
-    };
-    let plan_auto = PlanRunInput::default();
-
-    assert_eq!(
-        ResolvedExecutionOverrides::for_plan_run(&flags, &plan_tui).presentation,
-        PresentationMode::Tui,
-    );
-    assert_eq!(
-        ResolvedExecutionOverrides::for_plan_run(&flags, &plan_no_tui).presentation,
-        PresentationMode::Text,
-    );
-    assert_eq!(
-        ResolvedExecutionOverrides::for_plan_run(&flags, &plan_auto).presentation,
-        PresentationMode::Auto,
-    );
-}
-
-#[test]
-fn cli_flags_config_set_targets() {
-    assert_eq!(
-        ResolvedExecutionOverrides::resolve_config_edit_target(&ConfigSetInput {
-            global: false,
-            project: false,
-        }),
-        ConfigEditTarget::Global,
-        "no flags defaults to Global for config set"
-    );
-    assert_eq!(
-        ResolvedExecutionOverrides::resolve_config_edit_target(&ConfigSetInput {
-            global: false,
-            project: true,
-        }),
-        ConfigEditTarget::Project,
-    );
-}
-
-#[test]
-fn cli_flags_learn_tune_dry_run() {
-    assert_eq!(
-        ResolvedExecutionOverrides::resolve_tune_dry_run(&LearnTuneInput { dry_run: true }),
-        DryRunPolicy::ReadOnlyNoMutation,
-    );
-    assert_eq!(
-        ResolvedExecutionOverrides::resolve_tune_dry_run(&LearnTuneInput { dry_run: false }),
-        DryRunPolicy::Execute,
-    );
-}
-
-#[test]
-fn cli_flags_global_flags_helper_roundtrip() {
-    let cli = Cli::try_parse_from([
-        "roko",
-        "--model",
-        "opus",
-        "--role",
-        "architect",
-        "--effort",
-        "high",
-        "--json",
-        "--quiet",
-        "--headless",
-        "--no-serve",
-        "status",
-    ])
-    .unwrap();
-    let flags = global_cli_flags(&cli);
-    assert_eq!(flags.model, Some("opus"));
-    assert_eq!(flags.role, Some("architect"));
-    assert_eq!(flags.effort, Some("high"));
-    assert!(flags.json);
-    assert!(flags.quiet);
-    assert!(flags.headless);
-    assert!(flags.no_serve);
-}
-
-#[test]
-fn cli_flags_plan_run_fresh_and_force_resume() {
-    let cli = Cli::try_parse_from(["roko", "status"]).unwrap();
-    let flags = global_cli_flags(&cli);
-    let plan = PlanRunInput {
-        fresh: true,
-        force_resume: true,
-        ..PlanRunInput::default()
-    };
-    let overrides = ResolvedExecutionOverrides::for_plan_run(&flags, &plan);
-    assert!(overrides.fresh);
-    assert!(overrides.force_resume);
 }
 
 // ── P2-FLG-1: global --json wires through to subcommands ────────
@@ -4270,42 +4138,9 @@ fn cli_flags_role_propagates_to_plan_context() {
 // ── #326: error_hint accuracy tests ────────────────────────────
 
 #[test]
-fn error_hint_state_recovery_required() {
-    let hint = error_hint("state recovery required: snapshot corrupt");
-    assert!(hint.is_some());
-    assert!(hint.unwrap().contains("--fresh"));
-}
-
-#[test]
-fn error_hint_state_snapshot_corrupt() {
-    let hint = error_hint("state snapshot corrupt; trying backup");
-    assert!(hint.is_some());
-    assert!(hint.unwrap().contains("--fresh"));
-}
-
-#[test]
-fn error_hint_authoritative_with_state_recovery() {
-    // The word "authoritative" inside a StateRecoveryRequired message
-    // must get the state recovery hint, not the API key hint.
-    let hint = error_hint(
-        "state recovery required: the snapshot at /tmp/state-snapshot.json is corrupt \
-             (validate authoritative snapshot failed)",
-    );
-    assert!(hint.is_some());
-    let h = hint.unwrap();
-    assert!(
-        !h.contains("API key"),
-        "authoritative must not trigger API key hint, got: {h}"
-    );
-    assert!(h.contains("--fresh"), "should recommend --fresh, got: {h}");
-}
-
-#[test]
 fn error_hint_authoritative_alone_no_api_key() {
     // "authoritative" alone must not produce an API key hint.
-    let hint = error_hint(
-        "resume validation failed: validate authoritative snapshot /tmp/state-snapshot.json",
-    );
+    let hint = error_hint("resume validation failed: validate authoritative checkpoint");
     assert!(
         hint.is_none() || !hint.unwrap().contains("API key"),
         "authoritative alone must not trigger API key hint"
@@ -4412,10 +4247,9 @@ fn cli_parses_impact_defaults() {
         Some(Command::Impact {
             ref base,
             ref files,
-            json: false,
-            workdir: None,
         }) if base == "HEAD" && files.is_empty()
     ));
+    assert!(!cli.json && cli.workdir.is_none());
 }
 
 #[test]
@@ -4433,10 +4267,8 @@ fn cli_parses_impact_with_base() {
 #[test]
 fn cli_parses_impact_with_json_flag() {
     let cli = Cli::try_parse_from(["roko", "impact", "--json"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Some(Command::Impact { json: true, .. })
-    ));
+    assert!(matches!(cli.command, Some(Command::Impact { .. })));
+    assert!(cli.json);
 }
 
 #[test]
@@ -4462,11 +4294,6 @@ fn cli_parses_impact_with_explicit_files() {
 #[test]
 fn cli_parses_impact_with_workdir() {
     let cli = Cli::try_parse_from(["roko", "impact", "--workdir", "/some/path"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Some(Command::Impact {
-            workdir: Some(ref p),
-            ..
-        }) if p == Path::new("/some/path")
-    ));
+    assert!(matches!(cli.command, Some(Command::Impact { .. })));
+    assert_eq!(cli.workdir.as_deref(), Some(Path::new("/some/path")));
 }

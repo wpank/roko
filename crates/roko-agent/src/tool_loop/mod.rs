@@ -3524,11 +3524,12 @@ mod tests {
 
     #[tokio::test]
     async fn zero_tool_calls_returns_immediately() {
+        let workspace = tempfile::tempdir().unwrap();
         let backend = Arc::new(FinalAnswerBackend {
             text: "done".into(),
         });
         let tl = make_tool_loop(backend, 25);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -3587,12 +3588,13 @@ mod tests {
     async fn reasoning_only_stream_fails_as_empty_response() {
         use crate::agent::Agent;
 
+        let workspace = tempfile::tempdir().expect("temp workspace");
         let out = make_tool_loop(Arc::new(ReasoningOnlyBackend), 25)
             .run(
                 "system",
                 "user",
                 &test_tools(),
-                &ToolContext::testing("/tmp"),
+                &ToolContext::testing(workspace.path()),
             )
             .await;
         match &out.stop_reason {
@@ -3603,7 +3605,6 @@ mod tests {
             other => panic!("expected empty_response, got {other:?}"),
         }
 
-        let workspace = tempfile::tempdir().expect("temp workspace");
         let agent = ToolLoopAgent::new(make_tool_loop(Arc::new(ReasoningOnlyBackend), 25));
         let boundary = crate::immune_boundary::ImmuneScreenedAgent::durable(
             Box::new(agent),
@@ -3668,6 +3669,7 @@ mod tests {
     /// matched, so a cut answer passed as a normal stop.
     #[tokio::test]
     async fn collected_length_finish_reason_is_recognized_as_truncated() {
+        let workspace = tempfile::tempdir().unwrap();
         let cut = SseReplayBackend {
             lines: vec![
                 r#"data: {"choices":[{"delta":{"content":"The answer is"}}]}"#,
@@ -3692,7 +3694,7 @@ mod tests {
                 "system",
                 "user",
                 &test_tools(),
-                &ToolContext::testing("/tmp"),
+                &ToolContext::testing(workspace.path()),
                 stream_tx,
             )
             .await;
@@ -3716,7 +3718,7 @@ mod tests {
                 "system",
                 "user",
                 &test_tools(),
-                &ToolContext::testing("/tmp"),
+                &ToolContext::testing(workspace.path()),
             )
             .await;
         match &out.stop_reason {
@@ -3733,6 +3735,7 @@ mod tests {
     /// cut with no tool work fails with the output-limit marker.
     #[tokio::test]
     async fn a_closing_turn_cut_at_the_output_limit_after_tool_work_is_stop() {
+        let workspace = tempfile::tempdir().unwrap();
         struct ToolThenCutBackend {
             calls: AtomicUsize,
             tool_first: bool,
@@ -3761,18 +3764,14 @@ mod tests {
             }
         }
 
+        let root = workspace.path();
         let run = |tool_first: bool| async move {
             let backend = Arc::new(ToolThenCutBackend {
                 calls: AtomicUsize::new(0),
                 tool_first,
             });
             make_tool_loop(backend, 25)
-                .run(
-                    "system",
-                    "user",
-                    &test_tools(),
-                    &ToolContext::testing("/tmp"),
-                )
+                .run("system", "user", &test_tools(), &ToolContext::testing(root))
                 .await
         };
         let after_tools = run(true).await;
@@ -3796,6 +3795,7 @@ mod tests {
     /// the work is in the tree and the verify steps judge it.
     #[tokio::test]
     async fn blank_closing_turn_after_tool_work_is_stop() {
+        let workspace = tempfile::tempdir().unwrap();
         struct ToolThenBlankBackend {
             calls: AtomicUsize,
         }
@@ -3827,7 +3827,7 @@ mod tests {
                 "system",
                 "user",
                 &test_tools(),
-                &ToolContext::testing("/tmp"),
+                &ToolContext::testing(workspace.path()),
             )
             .await;
 
@@ -3963,6 +3963,7 @@ mod tests {
     /// read by the `OpenAI` translator as the OpenAI-compatible backend's
     /// turns are.
     async fn run_scripted_sse(backend: &Arc<ScriptedSseBackend>) -> ToolLoopOutput {
+        let workspace = tempfile::tempdir().unwrap();
         let mut tool_loop = make_tool_loop(Arc::clone(backend) as Arc<dyn LlmBackend>, 25);
         tool_loop.translator = Arc::new(crate::translate::openai::OpenAiTranslator);
         let (tx, mut rx) = mpsc::channel(64);
@@ -3972,7 +3973,7 @@ mod tests {
                 "system",
                 "user",
                 &test_tools(),
-                &ToolContext::testing("/tmp"),
+                &ToolContext::testing(workspace.path()),
                 tx,
             )
             .await;
@@ -4427,6 +4428,7 @@ mod tests {
         check: Arc<ScriptedChecks>,
         max_iterations: usize,
     ) -> (ToolLoopOutput, Vec<StreamEventKind>) {
+        let workspace = tempfile::tempdir().unwrap();
         let mut tool_loop =
             make_tool_loop(Arc::clone(backend) as Arc<dyn LlmBackend>, max_iterations)
                 .with_hand_off_check(check);
@@ -4444,7 +4446,7 @@ mod tests {
                 "system",
                 "user",
                 &test_tools(),
-                &ToolContext::testing("/tmp"),
+                &ToolContext::testing(workspace.path()),
                 tx,
             )
             .await;
@@ -4608,6 +4610,7 @@ mod tests {
 
     #[tokio::test]
     async fn hostile_tool_frames_stop_before_render_handler_callback_or_checkpoint() {
+        let workspace = tempfile::tempdir().unwrap();
         let secret = "PASSWORD=tool-frame-secret";
         let oversized_argument = format!("{secret}{}", "x".repeat(300 * 1024));
         let aggregate_calls = (0..5)
@@ -4708,7 +4711,7 @@ mod tests {
                     "system",
                     "user",
                     &test_tools(),
-                    &ToolContext::testing("/tmp"),
+                    &ToolContext::testing(workspace.path()),
                 )
                 .await;
             assert_eq!(
@@ -4732,6 +4735,7 @@ mod tests {
 
     #[tokio::test]
     async fn translator_failure_never_reflects_remote_parse_payload() {
+        let workspace = tempfile::tempdir().unwrap();
         let registry: Arc<dyn roko_core::tool::ToolRegistry> =
             Arc::new(VecToolRegistry::from_tools(test_tools()));
         let resolver: Arc<dyn HandlerResolver> =
@@ -4749,7 +4753,7 @@ mod tests {
                 "system",
                 "user",
                 &test_tools(),
-                &ToolContext::testing("/tmp"),
+                &ToolContext::testing(workspace.path()),
             )
             .await;
         assert_eq!(
@@ -4764,9 +4768,10 @@ mod tests {
 
     #[tokio::test]
     async fn single_tool_call_runs_to_completion() {
+        let workspace = tempfile::tempdir().unwrap();
         let backend = Arc::new(TwoStepBackend::new());
         let tl = make_tool_loop(backend, 25);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -4780,9 +4785,10 @@ mod tests {
 
     #[tokio::test]
     async fn run_messages_streaming_preserves_prebuilt_history() {
+        let workspace = tempfile::tempdir().unwrap();
         let backend = Arc::new(CapturingBackend::new());
         let tl = make_tool_loop(backend.clone(), 25);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
         let messages = vec![
             serde_json::json!({"role": "system", "content": "system"}),
             serde_json::json!({"role": "assistant", "content": "earlier answer"}),
@@ -4807,9 +4813,10 @@ mod tests {
 
     #[tokio::test]
     async fn max_iterations_returns_max_iterations() {
+        let workspace = tempfile::tempdir().unwrap();
         let backend = Arc::new(AlwaysToolCallBackend);
         let tl = make_tool_loop(backend, 25);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -4870,6 +4877,7 @@ mod tests {
     /// stops resumably with the budget's reason.
     #[tokio::test]
     async fn a_refused_turn_stops_the_loop_before_its_model_call() {
+        let workspace = tempfile::tempdir().unwrap();
         let backend = Arc::new(MeteredToolCallBackend::default());
         let budget = Arc::new(CallCountBudget {
             allowed: 3,
@@ -4877,7 +4885,7 @@ mod tests {
         });
         let tl =
             make_tool_loop(backend.clone(), 25).with_optional_turn_budget(Some(budget.clone()));
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -4901,6 +4909,7 @@ mod tests {
     /// model call.
     #[tokio::test]
     async fn an_exhausted_tracker_makes_no_model_call() {
+        let workspace = tempfile::tempdir().unwrap();
         let backend = Arc::new(MeteredToolCallBackend::default());
         let tracker = Arc::new(parking_lot::Mutex::new(BudgetTracker::new(
             crate::lifecycle::BudgetConfig {
@@ -4910,7 +4919,7 @@ mod tests {
         )));
         tracker.lock().daily_cost_usd = 1.5;
         let tl = make_tool_loop(backend.clone(), 25).with_budget(tracker);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -4984,6 +4993,7 @@ mod tests {
         backend: CutStreamBackend,
         profile: ModelProfile,
     ) -> (ToolLoopOutput, Vec<Usage>, usize) {
+        let workspace = tempfile::tempdir().unwrap();
         let budget = Arc::new(CallCountBudget {
             allowed: 10,
             ..CallCountBudget::default()
@@ -5004,7 +5014,7 @@ mod tests {
                 "system",
                 "user",
                 &test_tools(),
-                &ToolContext::testing("/tmp"),
+                &ToolContext::testing(workspace.path()),
                 tx,
             )
             .await;
@@ -5202,6 +5212,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_halts_loop() {
+        let workspace = tempfile::tempdir().unwrap();
         let cancel = Arc::new(AtomicCancel::new());
 
         // Handler that trips the cancel token when invoked.
@@ -5237,7 +5248,8 @@ mod tests {
         let translator: Arc<dyn Translator> = Arc::new(MockTranslator);
         let tl = ToolLoop::new(translator, dispatcher, backend).with_max_iterations(100);
 
-        let ctx = ToolContext::testing("/tmp").with_cancel_token(cancel as Arc<dyn CancelToken>);
+        let ctx = ToolContext::testing(workspace.path())
+            .with_cancel_token(cancel as Arc<dyn CancelToken>);
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -5250,9 +5262,10 @@ mod tests {
 
     #[tokio::test]
     async fn backend_error_returns_backend_error() {
+        let workspace = tempfile::tempdir().unwrap();
         let backend = Arc::new(ErrorBackend);
         let tl = make_tool_loop(backend, 25);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -5268,6 +5281,7 @@ mod tests {
 
     #[tokio::test]
     async fn retry_with_jitter_retries_rate_limits_until_success() {
+        let workspace = tempfile::tempdir().unwrap();
         let backend = Arc::new(RetryingBackend::new(
             2,
             ProviderError::RateLimit {
@@ -5275,7 +5289,7 @@ mod tests {
             },
         ));
         let tl = make_tool_loop(backend.clone(), 25).with_retry_policy(test_retry_policy());
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -5287,6 +5301,7 @@ mod tests {
     /// A streamed run of `tool_loop`, the path a plan attempt takes, to its
     /// end.
     async fn run_streaming_to_end(tool_loop: ToolLoop) -> ToolLoopOutput {
+        let workspace = tempfile::tempdir().unwrap();
         let (tx, mut rx) = mpsc::channel(64);
         let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
         let out = tool_loop
@@ -5294,7 +5309,7 @@ mod tests {
                 "system",
                 "user",
                 &test_tools(),
-                &ToolContext::testing("/tmp"),
+                &ToolContext::testing(workspace.path()),
                 tx,
             )
             .await;
@@ -5357,9 +5372,10 @@ mod tests {
 
     #[tokio::test]
     async fn retry_with_jitter_does_not_retry_auth_failures() {
+        let workspace = tempfile::tempdir().unwrap();
         let backend = Arc::new(RetryingBackend::new(usize::MAX, ProviderError::AuthFailure));
         let tl = make_tool_loop(backend.clone(), 25).with_retry_policy(test_retry_policy());
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -5378,6 +5394,7 @@ mod tests {
     /// words. An untyped provider error is still tried again.
     #[tokio::test]
     async fn a_refused_request_is_not_sent_again() {
+        let workspace = tempfile::tempdir().unwrap();
         let refused = ProviderError::RequestRefused {
             provider: "openai".to_string(),
             status: 400,
@@ -5387,7 +5404,7 @@ mod tests {
         };
         let backend = Arc::new(RetryingBackend::new(usize::MAX, refused.clone()));
         let tl = make_tool_loop(backend.clone(), 25).with_retry_policy(test_retry_policy());
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -5408,6 +5425,7 @@ mod tests {
     /// complete, but a turn's trace keeps each result's preview beside its call.
     #[tokio::test]
     async fn turn_trace_pairs_results_with_their_calls() {
+        let workspace = tempfile::tempdir().unwrap();
         struct SlowFirstHandler;
         #[async_trait]
         impl ToolHandler for SlowFirstHandler {
@@ -5436,7 +5454,7 @@ mod tests {
         let translator: Arc<dyn Translator> = Arc::new(MockTranslator);
         let backend: Arc<dyn LlmBackend> = Arc::new(ParallelCallsBackend::new());
         let tl = ToolLoop::new(translator, dispatcher, backend).with_max_iterations(25);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -5474,9 +5492,10 @@ mod tests {
 
     #[tokio::test]
     async fn parallel_tool_calls_dispatched_in_one_batch() {
+        let workspace = tempfile::tempdir().unwrap();
         let backend = Arc::new(ParallelCallsBackend::new());
         let tl = make_tool_loop(backend, 25);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -5545,13 +5564,14 @@ mod tests {
 
     #[tokio::test]
     async fn context_overflow_detection_prunes_before_next_request() {
+        let workspace = tempfile::tempdir().unwrap();
         let backend = Arc::new(OverflowCapturingBackend::new());
         // Use a context window small enough that the 3 x 700-char tool
         // results (~619 estimated tokens) exceed the 80% compaction
         // target (770 * 0.8 = 616), triggering a prune pass that removes
         // exactly one droppable message before the second backend call.
         let tl = make_tool_loop(backend.clone(), 25).with_model_profile(test_model_profile(770));
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -5715,10 +5735,11 @@ mod tests {
 
     #[tokio::test]
     async fn tool_call_ids_flow_through_to_result_messages() {
+        let workspace = tempfile::tempdir().unwrap();
         let capturing = Arc::new(CapturingBackend::new());
         let backend = capturing.clone() as Arc<dyn LlmBackend>;
         let tl = make_tool_loop(backend, 25);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -5740,9 +5761,10 @@ mod tests {
 
     #[tokio::test]
     async fn session_extraction_runs_after_each_turn() {
+        let workspace = tempfile::tempdir().unwrap();
         let backend = Arc::new(SessionTrackingBackend::new());
         let tl = make_tool_loop(backend.clone(), 25);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -5752,9 +5774,10 @@ mod tests {
 
     #[tokio::test]
     async fn session_continuity_passes_previous_state_into_next_turn() {
+        let workspace = tempfile::tempdir().unwrap();
         let backend = Arc::new(SessionContinuityBackend::new());
         let tl = make_tool_loop(backend.clone(), 25);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -5768,10 +5791,11 @@ mod tests {
 
     #[tokio::test]
     async fn reasoning_preservation_across_loop_turns() {
+        let workspace = tempfile::tempdir().unwrap();
         let capturing = Arc::new(ReasoningCaptureBackend::new());
         let backend = capturing.clone() as Arc<dyn LlmBackend>;
         let tl = make_tool_loop(backend, 25);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
 
@@ -5796,10 +5820,11 @@ mod tests {
 
     #[tokio::test]
     async fn resume_continues_from_checkpoint() {
+        let workspace = tempfile::tempdir().unwrap();
         // Run a loop that hits max iterations at 3.
         let backend = Arc::new(AlwaysToolCallBackend);
         let tl = make_tool_loop(backend, 3);
-        let ctx = ToolContext::testing("/tmp");
+        let ctx = ToolContext::testing(workspace.path());
 
         let out = tl.run("system", "user", &test_tools(), &ctx).await;
         assert_eq!(out.stop_reason, StopReason::MaxIterations);

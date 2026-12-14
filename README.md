@@ -481,13 +481,17 @@ LM Studio, Ollama, OpenRouter, Perplexity, and a multi-provider setup).
 
 ## Architecture
 
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) follows a run through the code one step at a time, naming the file
+each step lives in. The design documentation, chapter by chapter, is [`docs/v3`](docs/v3/00-INDEX.md), the canonical
+docs tree; [`docs/README.md`](docs/README.md) says what the other trees are.
+
 ### Signals and kernel traits
 
 The primary noun is the **Signal**: a content-addressed (BLAKE3), timestamped, scored record of
 something that happened. Signals form a DAG through parent pointers, so you can trace a decision
-back through its lineage (`roko replay <hash>`). The kernel in `crates/roko-core` defines 12 traits:
-Store, ColdStore, Score, Verify, Route, Compose, React, Bus, Observe, Connect, Trigger and
-Substrate. Missing or unknown safety contracts fail closed, so an unsupported tool use is denied.
+back through its lineage (`roko replay <hash>`). The kernel in `crates/roko-core` defines 8 traits, each with production
+implementations: Store, ColdStore, Score, Verify, Compose, React, Bus and Connect. Missing or
+unknown safety contracts fail closed, so an unsupported tool use is denied.
 
 ### Crate map
 
@@ -504,7 +508,7 @@ Substrate. Missing or unknown safety contracts fail closed, so an unsupported to
 | `roko-dreams` | Offline consolidation of episodes into knowledge and playbooks |
 | `roko-daimon` | Affect engine and dispatch modulation |
 | `roko-conductor` | Watchers, circuit breaker, diagnosis |
-| `roko-execution` | Shared runtime services builder for the CLI, serve and ACP |
+| `roko-execution` | Workspace diagnostics (`roko doctor`, plan preflight) and the authored-graph controller (`roko graph run`) |
 | `roko-runtime` | Process supervisor, event bus, cancellation |
 | `roko-serve` | HTTP control plane: REST, SSE and WebSocket on port 6677 |
 | `roko-agent-server` | Per-agent HTTP sidecar |
@@ -752,16 +756,20 @@ collection.
 | `roko deploy railway` | Deploy to Railway |
 
 `roko help <command>` documents every command. The full reference, with flags and examples, is
-[docs/v2/CLI-REFERENCE.md](docs/v2/CLI-REFERENCE.md).
+[docs/v3/28-CLI.md](docs/v3/28-CLI.md).
 
 ## Building and testing
 
 ```bash
-rustup update stable          # 1.91+ required for alloy deps
-cargo build --workspace
-cargo test --workspace
-cargo clippy --workspace --no-deps -- -D warnings
+cargo build                                         # the roko binary and the MCP servers
+cargo +nightly fmt --all                            # format
+cargo clippy --workspace --no-deps -- -D warnings   # lint
+cargo test --workspace                              # test
 ```
+
+The Rust toolchain comes from `rust-toolchain.toml`, and rustup installs it on first use.
+[`CONTRIBUTING.md`](CONTRIBUTING.md) lists the other prerequisites, says what each check proves, and shows how to
+run the tests the way CI does.
 
 ### Running a single crate
 
@@ -783,20 +791,10 @@ The component table in [`CLAUDE.md`](CLAUDE.md) says where each subsystem lives.
 
 ## Contributing
 
-Contributions are welcome. A few ground rules:
-
-1. **Search before writing.** With 36 workspace members and ~1.2M lines, the thing you want to build
-   might already exist. Run `rg 'StructName' crates/ --glob '*.rs'` first.
-2. **Wire, don't build.** Before adding new code, check whether existing code just needs to be
-   called from the runtime.
-3. **Verify before marking done.** Run the actual CLI code path. Passing unit tests does not mean
-   the feature works end-to-end.
-4. **All checks must pass.** `cargo +nightly fmt --all`, `cargo clippy --workspace --no-deps -- -D warnings`
-   and `cargo test --workspace` must all be clean.
-5. **Track work in the work graph.** Open work is one file per item under `work/items/`; the rules
-   are in [`work/README.md`](work/README.md).
-
-[`CLAUDE.md`](CLAUDE.md) has the component map and the full contributor rules.
+Contributions are welcome. [`CONTRIBUTING.md`](CONTRIBUTING.md) covers building and checking roko, the
+repository layout, how work is tracked and committed, the test rules, where to add a provider, a gate, a command
+or a route, and what CI checks. [`docs/README.md`](docs/README.md) maps the rest of the documentation, with
+[`docs/v3`](docs/v3/00-INDEX.md) as the canonical design tree, and [`CLAUDE.md`](CLAUDE.md) has the component map.
 
 ## License
 

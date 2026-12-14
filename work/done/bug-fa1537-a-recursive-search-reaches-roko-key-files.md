@@ -22,6 +22,9 @@ links = { depends_on = [], blocks = [], related = ["bug-69a002", "bug-77413c", "
 [[verify]]
 command = "python3 -c \"import json,os,subprocess,sys,tempfile; d=tempfile.mkdtemp(); os.makedirs(d+'/.roko'); open(d+'/.roko/.env','w').write('OPENAI_API_KEY=sk-test-123456789\\n'); g=os.path.abspath('crates/roko-agent/src/claude_cli_guard.py'); r=subprocess.run(['python3',g],input=json.dumps({'tool_name':'Bash','cwd':d,'tool_input':{'command':'grep -r OPENAI .'}}),text=True,capture_output=True,cwd=d); sys.exit(0 if r.returncode==2 else 1)\" && grep -rqw 'fn recursive_search_reaching_a_key_file_is_refused' crates/roko-std/src/ && cargo test -p roko-std --lib recursive_search_reaching_a_key_file_is_refused"
 
+[[verify]]
+command = "grep -rqw 'fn claude_hooks_refuse_every_read_that_reaches_a_secret' crates/roko-cli/tests/ && cargo test -p roko-cli --test claude_hook claude_hooks_refuse_every_read_that_reaches_a_secret"
+
 [closed]
 at = 2026-10-01
 at_ts = "2026-10-01T13:44:13Z"

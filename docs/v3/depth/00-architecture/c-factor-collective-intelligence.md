@@ -1,6 +1,6 @@
 # 00-ARCH -- C-Factor: Collective Intelligence
 
-> **Parent**: [00-ARCHITECTURE](../../00-ARCHITECTURE.md)
+> **Parent**: [00-INDEX](../../00-INDEX.md)
 >
 > Woolley et al. (2010, Science 330(6004):686-688) showed that group performance
 > across varied tasks loads onto a single collective factor, c. This depth file
@@ -397,7 +397,7 @@ The metric should help the system see process quality, not hide it.
 
 ## Cross-References
 
-- [00-ARCHITECTURE](../../00-ARCHITECTURE.md) -- Parent chapter
+- [00-INDEX](../../00-INDEX.md) -- Parent chapter
 - [cognitive-cross-cuts.md](cognitive-cross-cuts.md) -- Cross-cut integration and VCG arbitration
 - [autocatalytic-and-cybernetics.md](autocatalytic-and-cybernetics.md) -- c-factor feedback loop
 - `crates/roko-learn/src/` -- CFactorSummary computation

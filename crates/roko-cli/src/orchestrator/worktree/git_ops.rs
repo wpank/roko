@@ -10,12 +10,10 @@ use std::time::Duration;
 
 use tokio::process::Command;
 use tokio::sync::{OwnedMutexGuard, oneshot};
-use tokio_util::sync::CancellationToken;
 
 use super::creation_journal::RepositoryMutationLock;
 use super::{
     OperationLifecycle, RuntimeShutdownOwner, WorktreeConfig, WorktreeError, WorktreeManager,
-    WorktreeOperationError,
 };
 
 /// What the manager's operation reservation guards (bug-53475e): the
@@ -882,39 +880,6 @@ where
     receive_owned_operation(result_rx).await
 }
 
-pub(super) async fn await_owned_operation_controlled<T, F, Fut>(
-    operation: OwnedMutexGuard<OperationState>,
-    operation_fn: F,
-    cancel: &CancellationToken,
-    deadline: Option<tokio::time::Instant>,
-) -> Result<T, WorktreeOperationError>
-where
-    T: Send + 'static,
-    F: FnOnce(Arc<OperationLifecycle>) -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = Result<T, WorktreeError>> + Send + 'static,
-{
-    let (lifecycle, mut result_rx) = start_owned_operation(operation, operation_fn)?;
-    tokio::select! {
-        biased;
-        _ = cancel.cancelled() => {
-            lifecycle.request_cancel();
-            Err(WorktreeOperationError::Cancelled)
-        }
-        _ = await_optional_deadline(deadline) => {
-            lifecycle.request_cancel();
-            Err(WorktreeOperationError::Deadline)
-        }
-        result = &mut result_rx => receive_owned_operation_result(result).map_err(Into::into),
-    }
-}
-
-pub(super) async fn await_optional_deadline(deadline: Option<tokio::time::Instant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
-        None => std::future::pending::<()>().await,
-    }
-}
-
 fn start_owned_operation<T, F, Fut>(
     mut operation: OwnedMutexGuard<OperationState>,
     operation_fn: F,
@@ -1029,21 +994,6 @@ pub(super) fn validate_id(id: &str) -> Result<(), WorktreeError> {
                 "id `{id}` contains forbidden character `{ch}`"
             )));
         }
-    }
-    Ok(())
-}
-
-pub(super) fn validate_reflex_replay_id(id: &str) -> Result<(), WorktreeError> {
-    validate_id(id)?;
-    let Some(suffix) = id.strip_prefix("reflex-") else {
-        return Err(WorktreeError::InvalidId(format!(
-            "id `{id}` is outside the reflex replay namespace"
-        )));
-    };
-    if suffix.len() != 32 || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(WorktreeError::InvalidId(format!(
-            "id `{id}` is not an exact reflex replay identifier"
-        )));
     }
     Ok(())
 }

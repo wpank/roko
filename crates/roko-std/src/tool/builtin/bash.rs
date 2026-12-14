@@ -14,7 +14,7 @@ use roko_core::tool::{
 use std::ffi::OsString;
 
 use super::child_group;
-use super::sandbox::{refuse_key_file_in_command, require_string};
+use super::sandbox::{check_shell_command, require_string};
 
 /// Canonical `snake_case` name.
 pub const NAME: &str = "bash";
@@ -53,12 +53,9 @@ pub fn tool_def() -> ToolDef {
     .with_timeout_ms(DEFAULT_REQUEST_TIMEOUT_MS)
 }
 
-// Command-level safety (denylist, path confinement) is enforced by the
-// SafetyLayer's `BashPolicy` before this handler is invoked. Provider key
-// files and roko configs holding a secret are the exception: the handler
-// refuses a command that names one, or searches or lists a tree that holds
-// one, itself, with the same `refuse_key_file_in_command` SafetyLayer runs,
-// so the block holds whichever dispatcher runs it, as for the file tools.
+// The handler applies roko's shell policy itself (`check_shell_command`,
+// the same check SafetyLayer runs before it), so the block holds whichever
+// dispatcher runs it, as for the file tools.
 
 /// Handler for `bash` (§36.20).
 ///
@@ -112,7 +109,7 @@ async fn run(
         Ok(c) => c,
         Err(e) => return ToolResult::Err(e),
     };
-    if let Err(e) = refuse_key_file_in_command(&command, ctx.worktree()) {
+    if let Err(e) = check_shell_command(&command, ctx.worktree()) {
         return ToolResult::Err(e);
     }
     let timeout = ctx.call_timeout(&call);

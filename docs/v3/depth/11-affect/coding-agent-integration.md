@@ -1,6 +1,6 @@
 # Coding Agent Integration
 
-> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/v1/09-daimon/11-coding-agent-integration.md`
+> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/archive/v1/09-daimon/11-coding-agent-integration.md`
 
 ---
 

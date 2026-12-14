@@ -9,7 +9,7 @@ goal = "tooling"
 size = "M"
 subsystem = ["roko-runtime/channels"]
 created = 2026-10-17
-updated = 2026-10-17
+updated = 2026-12-10
 last_verified = 2026-10-17
 source = "gap-7ebc4f"
 discovered_from = "gap-7ebc4f (worker, 2026-10-17): parking the channel layer; 9c6ec420c lists these as modules not yet declared in any lib.rs"
@@ -86,3 +86,9 @@ unchanged.
 
 Don't wire the layer into serve or the runtime. This item only parks or removes files, and the held items stay
 held.
+
+Checked 2026-12-10 (refactor round 2026-12-09, RD4 engine): the seven roko-runtime files were deleted in 56202b327
+(find-5b7e3c), none of them having compiled since 9c6ec420c. What is left is roko-serve's
+`routes/platforms.rs`: delete it (or park it) and refresh `tools/http_route_inventory.snapshot.json`
+(`python3 tools/http_route_inventory.py --refresh`), whose CI gate lists its two routes although they were never
+compiled; then update the note in `benchmarks/park/2026-10-17-200ced75c.json`.

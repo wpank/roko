@@ -1,6 +1,6 @@
 # 00-ARCH -- Design Principles and Frontier Summary
 
-> **Parent**: [00-ARCHITECTURE](../../00-ARCHITECTURE.md)
+> **Parent**: [00-INDEX](../../00-INDEX.md)
 >
 > Roko is guided by seven design principles (P1-P7) that constrain architectural
 > decisions and prevent feature drift. This depth file preserves the principles with
@@ -23,7 +23,7 @@ behavior. Trait composition is bounded by the type system: if it compiles, the
 composition is valid.
 
 **Theoretical basis**: Parnas (1972, CACM 15(12)) established that modules should hide
-design decisions likely to change. Each of the 12 protocol traits hides exactly one
+design decisions likely to change. Each kernel trait hides exactly one
 design decision: `Scorer` hides the scoring algorithm, `Gate` hides the verification
 mechanism, `Router` hides the selection algorithm, `Composer` hides the assembly
 strategy. Ousterhout (2018, "A Philosophy of Software Design", Yaknyam Press) defines
@@ -169,7 +169,7 @@ for production, ChainSubstrate for on-chain state.
 Plotkin, G. & Power, J. (2001). "Adequacy for Algebraic Effects." FoSSaCS, LNCS 2030.
 Bauer, A. & Pretnar, M. (2015). "Programming with Algebraic Effects." JLAMP 84(1).
 
-The 12-trait system approximates a 12-effect system constrained by Rust's lack of
+The kernel's trait set approximates an effect system constrained by Rust's lack of
 native effect polymorphism. Handlers can be stacked: a caching handler wraps a
 neural-model handler, enabling compositional interpretation without trait inheritance.
 
@@ -293,7 +293,7 @@ able to model itself well enough to exploit the evidence the loop returns.
 
 ## Cross-References
 
-- [00-ARCHITECTURE](../../00-ARCHITECTURE.md) -- Parent chapter
+- [00-INDEX](../../00-INDEX.md) -- Parent chapter
 - [cognitive-cross-cuts.md](cognitive-cross-cuts.md) -- E44 functor model
 - [autocatalytic-and-cybernetics.md](autocatalytic-and-cybernetics.md) -- Compounding loops
 - [c-factor-collective-intelligence.md](c-factor-collective-intelligence.md) -- C-factor details

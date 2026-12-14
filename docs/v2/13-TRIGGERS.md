@@ -1,5 +1,7 @@
 # 13 — Trigger System
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [15-TRIGGERS.md](../v3/15-TRIGGERS.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Event-driven Graph firing. Triggers listen for events, evaluate filters, and start Flows. Every trigger event is a Pulse on Bus. Triggers are persistent, declarative, and composable. Conductor watchers provide 12 battle-tested detection rules for agent stalls, loops, and resource exhaustion.
 > **Implementation status:** IMPLEMENTED -- protocol types, persistent bindings, a
 > long-lived coordinator, all seven sources, authenticated dynamic webhooks, mapped

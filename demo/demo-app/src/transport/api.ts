@@ -90,23 +90,12 @@ export interface ApiError {
 /** Result type -- never throws. Callers check `.ok` and branch. */
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
 
-/** Health probe result cached with TTL. */
-export interface HealthSnapshot {
-  reachable: boolean;
-  checkedAt: number; // Date.now() ms
-}
-
 export class RokoApi {
   readonly baseUrl: string;
-  private healthCache: HealthSnapshot | null;
-  private healthInflight: Promise<HealthSnapshot> | null;
   private readonly onUnauthorized?: () => void;
-  private static readonly HEALTH_TTL_MS = 30_000;
 
   constructor(baseUrl?: string, options: RokoApiOptions = {}) {
     this.baseUrl = baseUrl ?? SERVE_URL;
-    this.healthCache = null;
-    this.healthInflight = null;
     this.onUnauthorized = options.onUnauthorized;
   }
 
@@ -169,35 +158,6 @@ export class RokoApi {
   /** DELETE. Returns ApiResult -- never throws. */
   delete<T = unknown>(path: string, signal?: AbortSignal): Promise<ApiResult<T>> {
     return this.request<T>('DELETE', path, undefined, signal);
-  }
-
-  /** Probe /health with 30s TTL cache + 2s timeout. Deduplicated -- only one in-flight. */
-  probe(force?: boolean): Promise<HealthSnapshot> {
-    if (
-      !force &&
-      this.healthCache &&
-      Date.now() - this.healthCache.checkedAt < RokoApi.HEALTH_TTL_MS
-    ) {
-      return Promise.resolve(this.healthCache);
-    }
-    if (this.healthInflight) {
-      return this.healthInflight;
-    }
-    this.healthInflight = (async () => {
-      let snapshot: HealthSnapshot;
-      try {
-        const res = await fetch(this.baseUrl + '/health', {
-          signal: AbortSignal.timeout(2000),
-        });
-        snapshot = { reachable: res.ok, checkedAt: Date.now() };
-      } catch {
-        snapshot = { reachable: false, checkedAt: Date.now() };
-      }
-      this.healthCache = snapshot;
-      this.healthInflight = null;
-      return snapshot;
-    })();
-    return this.healthInflight;
   }
 }
 

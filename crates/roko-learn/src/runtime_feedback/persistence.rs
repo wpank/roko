@@ -14,7 +14,6 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use crate::efficiency::AgentEfficiencyEvent;
 use crate::episode_logger::{Episode, EpisodeLogger};
 use crate::provider_model_outcome::{ProviderModelOutcomeRecord, read_provider_model_outcomes};
-use roko_core::metric::TaskMetric;
 
 use super::records::{
     EfficiencySummaryRecord, GateOutcomeRecord, KnowledgeSeedRecord, LearningPaths,
@@ -70,55 +69,7 @@ where
     Ok(out)
 }
 
-// ── TaskMetric IO ─────────────────────────────────────────────────────
-
-/// Load `TaskMetric` records from a JSONL path, skipping malformed lines.
-pub(crate) async fn load_task_metrics(path: &Path) -> io::Result<Vec<TaskMetric>> {
-    let file = match tokio::fs::File::open(path).await {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err),
-    };
-    let mut lines = BufReader::new(file).lines();
-    let mut out = Vec::new();
-    while let Some(line) = lines.next_line().await? {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(metric) = serde_json::from_str::<TaskMetric>(trimmed) {
-            out.push(metric);
-        }
-    }
-    Ok(out)
-}
-
-pub(crate) async fn count_episode_records(path: &Path) -> io::Result<u64> {
-    let file = match tokio::fs::File::open(path).await {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(err) => return Err(err),
-    };
-    let mut lines = BufReader::new(file).lines();
-    let mut count = 0_u64;
-    while let Some(line) = lines.next_line().await? {
-        if !line.trim().is_empty() {
-            count = count.saturating_add(1);
-        }
-    }
-    Ok(count)
-}
-
-/// Append one `TaskMetric` line to `path`.
-pub(crate) async fn append_task_metric(path: &Path, metric: &TaskMetric) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    let line =
-        serde_json::to_string(metric).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    append_learning_jsonl(path, line).await?;
-    Ok(())
-}
+// ── C-Factor history ──────────────────────────────────────────────────
 
 /// Append one `CFactor` snapshot to `path`.
 pub(crate) async fn append_cfactor_snapshot(

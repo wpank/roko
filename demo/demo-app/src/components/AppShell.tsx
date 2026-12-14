@@ -1,5 +1,5 @@
-import { Suspense, lazy, useEffect, useMemo, useRef } from 'react';
-import { Outlet, useNavigate, useLocation } from 'react-router';
+import { Suspense, lazy, useEffect, useMemo } from 'react';
+import { Outlet, useNavigate } from 'react-router';
 import Grain from './Grain';
 import Curtain from './Curtain';
 import ScrollTrack from './ScrollTrack';
@@ -9,36 +9,10 @@ import ComponentErrorBoundary from './design/ComponentErrorBoundary';
 import { useKeyboardShortcuts, useHelpOverlay, type ShortcutDef } from '../hooks/useKeyboardShortcuts';
 
 const LazyHeroParticleField = lazy(() => import('./HeroParticleField'));
-const LazyDemo = lazy(() => import('../pages/Demo/index'));
-
-function RouteLoading() {
-  return (
-    <div className="route-loading progressive-reveal">
-      <div className="route-loading__nav">
-        <div className="skeleton route-loading__nav-pill" />
-        <div className="skeleton route-loading__nav-pill" style={{ width: 96 }} />
-      </div>
-      <div className="route-loading__header">
-        <div className="skeleton skeleton-circle" />
-        <div className="skeleton skeleton-title" />
-      </div>
-    </div>
-  );
-}
 
 export default function AppShell() {
   const navigate = useNavigate();
-  const location = useLocation();
   const help = useHelpOverlay();
-
-  // KeepAlive: once the scenario player (/lab/demo) is visited, keep it mounted
-  // (display:none) while other lab pages are open. It is retired from the showcase
-  // (S10 §4.4), so a showcase page unmounts it.
-  const inLab = location.pathname === '/lab' || location.pathname.startsWith('/lab/');
-  const isDemo = location.pathname === '/lab/demo';
-  const demoVisitedRef = useRef(false);
-  if (isDemo) demoVisitedRef.current = true;
-  else if (!inLab) demoVisitedRef.current = false;
 
   // Global keyboard shortcuts (E4/E5)
   const shortcuts = useMemo<ShortcutDef[]>(() => [
@@ -46,13 +20,6 @@ export default function AppShell() {
     { keys: 'Ctrl+/', description: 'Show keyboard shortcuts', category: 'General', action: help.toggle },
     { keys: 'Escape', description: 'Close overlay / modal', category: 'General', action: help.close },
     { keys: 'g o', description: 'Go to the showcase overview', category: 'Navigation', action: () => navigate('/') },
-    { keys: 'g d', description: 'Go to Dashboard', category: 'Navigation', action: () => navigate('/lab/dashboard') },
-    { keys: 'g t', description: 'Go to Terminal', category: 'Navigation', action: () => navigate('/lab/terminal') },
-    { keys: 'g b', description: 'Go to Bench', category: 'Navigation', action: () => navigate('/lab/bench') },
-    { keys: 'g e', description: 'Go to Explorer', category: 'Navigation', action: () => navigate('/lab/explorer') },
-    { keys: 'g m', description: 'Go to Demo', category: 'Navigation', action: () => navigate('/lab/demo') },
-    { keys: 'g s', description: 'Go to Settings', category: 'Navigation', action: () => navigate('/lab/settings') },
-    { keys: 'g p', description: 'Go to Builder', category: 'Navigation', action: () => navigate('/lab/builder') },
   ], [help.toggle, help.close, navigate]);
 
   useKeyboardShortcuts(shortcuts);
@@ -88,14 +55,7 @@ export default function AppShell() {
       <ScrollTrack />
       <TopNav />
       <main id="main-content" role="main" aria-label="Page content" className="app-frame" style={{ paddingTop: 48, position: 'relative', zIndex: 1, minHeight: '100vh' }}>
-        {demoVisitedRef.current && (
-          <div style={{ display: isDemo ? 'contents' : 'none' }}>
-            <Suspense fallback={<RouteLoading />}><LazyDemo /></Suspense>
-          </div>
-        )}
-        <div style={{ display: isDemo ? 'none' : 'contents' }}>
-          <Outlet />
-        </div>
+        <Outlet />
       </main>
       <HelpOverlay open={help.open} onClose={help.close} shortcuts={shortcuts} />
     </>

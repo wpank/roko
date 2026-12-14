@@ -9,7 +9,7 @@ goal = "release"
 size = "S"
 subsystem = ["roko-agent/claude_cli_agent"]
 created = 2026-09-29
-updated = 2026-09-29
+updated = 2026-12-11
 last_verified = 2026-09-29
 last_verified_rev = "48d35a67f"
 source = "tmp/cybernetic-harness/workstreams/PLAN.md#e3"
@@ -24,6 +24,11 @@ command = "grep -rqw 'fn settings_hook_denies_destructive_git_anywhere_in_a_comm
 
 [[verify]]
 command = "! grep -q 'command -v python3 >/dev/null 2>&1 || exit 0' crates/roko-agent/src/claude_cli_agent.rs && grep -rqw 'fn settings_hook_fails_closed_without_python3' crates/roko-agent/src/ && cargo test -p roko-agent --lib settings_hook_fails_closed_without_python3"
+superseded = "2026-12-11: gap-90a7b3 replaced the Python guard with roko hook pre-tool-use, so the hook runs no python3 and this test is gone; settings_hook_fails_closed_without_a_verdict checks that the hook command still fails closed (exit 2) without a verdict"
+superseded_by = "ec66a29f0"
+
+[[verify]]
+command = "grep -rqw 'fn settings_hook_fails_closed_without_a_verdict' crates/roko-agent/src/ && cargo test -p roko-agent --lib settings_hook_fails_closed_without_a_verdict"
 
 [closed]
 at = 2026-09-29

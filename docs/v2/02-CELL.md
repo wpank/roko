@@ -1,5 +1,7 @@
 # 02 — Cell and Protocols
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [02-CELL.md](../v3/02-CELL.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > The universal computation unit. Signals in, Signals out. Declares typed I/O,
 > capabilities, and protocol conformance. Current Cell traits expose opt-in
 > prediction/correction hooks; universal predict-publish-correct wiring remains

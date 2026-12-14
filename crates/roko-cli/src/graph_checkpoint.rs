@@ -20,10 +20,18 @@
 //! - **v3**: adds a namespaced extension map and an idempotent receipt
 //!   ledger. A v2 manifest is migrated in-memory to v3 with empty
 //!   extensions/receipts and its existing cost ledger preserved.
-//! - **v4** (this release): the manifest is the checkpoint's commit point and
-//!   names a generation (gap-dc1d16; see [`GraphCheckpointManifest`]). A v2 or
-//!   v3 manifest resumes as generation 0, and v4 is written on the next
-//!   checkpoint write. Versions other than 2, 3 or 4 fail closed.
+//! - **v4**: the manifest is the checkpoint's commit point and names a
+//!   generation (gap-dc1d16; see [`GraphCheckpointManifest`]). A v2 or v3
+//!   manifest resumes as generation 0.
+//! - **v5** (this release): the committed generation is the plan's only cost
+//!   store. It holds the raised ceiling too, and no cost ledger
+//!   (`costs.json`) is written beside the manifest. A v2 or v3 manifest takes
+//!   its cost from its ledger, which it needs; a v4 manifest takes spend,
+//!   reservation and holds from its generation and the raised ceiling from its
+//!   ledger when that is still there. Each is written as v5 on the next
+//!   checkpoint write. Versions other than 2 to 5 fail closed: a binary that
+//!   reads up to v4 refuses to resume a v5 checkpoint rather than resume it
+//!   without its cost.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -54,6 +62,7 @@ use serde::{Deserialize, Serialize};
 use crate::graph_execution::delivery::{
     DELIVERY_BUILD_TREES_EXTENSION, DELIVERY_CHECKS_EXTENSION, DeliveryBuildTrees, DeliveryCheck,
 };
+use crate::graph_execution::plan_verify::PlanVerifyRecord;
 use crate::graph_task_dispatch::micro_usd_to_usd;
 use crate::runner::plan_loader::Plan;
 use crate::safety_provenance::{GraphProvenanceSink, SafetyProvenanceSummary};
@@ -61,25 +70,23 @@ use crate::task_accept;
 use crate::task_parser::{TaskDef, TasksFile};
 
 /// Current host checkpoint schema version. V2 and v3 manifests resume as
-/// generation 0 (see [`GraphCheckpointManifest`]); other versions fail closed.
-const CHECKPOINT_SCHEMA_VERSION: u32 = 4;
+/// generation 0, and v4 with its ledger's raised ceiling (see the module
+/// docs); other versions fail closed.
+const CHECKPOINT_SCHEMA_VERSION: u32 = 5;
 
 /// Schema version of a manifest from before generations, once a v2 manifest
 /// is migrated in memory.
 const PRE_GENERATION_SCHEMA_VERSION: u32 = 3;
 
+/// The last schema version whose checkpoints kept a cost ledger beside the
+/// manifest; at v4 the raised ceiling was kept there alone.
+const LEDGER_SCHEMA_VERSION: u32 = 4;
+
 /// Minimum schema version we can migrate from. Anything below this fails closed.
 const MIN_SUPPORTED_SCHEMA_VERSION: u32 = 2;
 
+/// Schema version of the cost ledger files checkpoints before v5 wrote.
 const COST_LEDGER_SCHEMA_VERSION: u32 = 1;
-/// Runner-v2 snapshot paths that a bare `--resume-plan` (or `roko resume`)
-/// may pass: the clap `default_missing_value` and the legacy executor file.
-/// Both mean "resume from the canonical Graph checkpoint root".
-const DEFAULT_RUNNER_RESUME_PATHS: [&str; 2] = [
-    ".roko/state/state-snapshot.json",
-    ".roko/state/executor.json",
-];
-
 /// Known extension namespace for workspace/attempt state (#249).
 pub const WORKSPACE_ATTEMPT_EXTENSION: &str = "roko.workspace.attempt@1";
 
@@ -931,6 +938,12 @@ pub struct CommittedGeneration {
     /// each had spent (bug-b7f6a8): `reserved_micro_usd` is what they hold.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub holds: Vec<CommittedHold>,
+    /// The plan ceiling the operator raised during the run (`roko plan
+    /// budget raise`, backlog 2118), in millionths of one USD, which a resume
+    /// keeps; `None` when it was never raised. Before schema v5 the cost
+    /// ledger held it instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raised_ceiling_micro_usd: Option<u64>,
 }
 
 /// What a resume settled of the holds a stopped process left in flight
@@ -1015,21 +1028,20 @@ impl CommittedHold {
 ///
 /// The manifest is the checkpoint's only commit point (gap-dc1d16). Each
 /// write names the next generation: under [`Self::committed`], the length and
-/// BLAKE3 of the Activity log's committed prefix and the cost at that moment.
-/// A durable change appends and syncs its Activity record, or writes the cost
-/// ledger, first, and writes the manifest last, so a crash between the two
-/// leaves the change uncommitted. A resume uses exactly the generation the
-/// manifest names: it sets aside the log's bytes past the committed prefix
-/// and a cost the ledger holds beyond the committed one, and fails closed
-/// when committed bytes changed. It never rewrites committed bytes: it
-/// refuses a record by its line number
-/// ([`CommittedGeneration::refused_records`]) instead.
+/// BLAKE3 of the Activity log's committed prefix and the plan's cost at that
+/// moment, which the manifest alone holds (schema v5). A durable change to
+/// the log appends and syncs its Activity record first and writes the
+/// manifest last, so a crash between the two leaves the record uncommitted.
+/// A resume uses exactly the generation the manifest names: it sets aside the
+/// log's bytes past the committed prefix, and fails closed when committed
+/// bytes changed. It never rewrites committed bytes: it refuses a record by
+/// its line number ([`CommittedGeneration::refused_records`]) instead.
 ///
-/// Schema version 3 added `extensions` and `receipts` to the v2 fields, and
-/// version 4 the generation. A v2 manifest on disk is migrated in-memory to
-/// v3 with empty extension/receipt maps and its cost ledger preserved, and a
-/// v3 manifest resumes as generation 0: its log up to the last complete
-/// record, and the cost its ledger holds.
+/// Schema version 3 added `extensions` and `receipts` to the v2 fields,
+/// version 4 the generation, and version 5 made the generation the only cost
+/// store. A v2 manifest on disk is migrated in-memory to v3 with empty
+/// extension/receipt maps, and a v3 manifest resumes as generation 0: its log
+/// up to the last complete record, and the cost its ledger holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphCheckpointManifest {
     /// On-disk schema version.
@@ -1042,8 +1054,10 @@ pub struct GraphCheckpointManifest {
     pub run_id: String,
     /// Activity log filename, relative to this manifest.
     pub activity_log: String,
-    /// Actual-provider-cost ledger filename, relative to this manifest.
-    #[serde(default)]
+    /// The cost ledger filename, relative to this manifest, of a checkpoint
+    /// written before schema v5; empty from v5, whose committed generation
+    /// holds the cost.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cost_ledger: String,
     /// Last known run state.
     pub status: GraphCheckpointStatus,
@@ -1071,7 +1085,9 @@ pub struct GraphCheckpointPaths {
     pub manifest: PathBuf,
     /// Append-only Activity output log.
     pub activities: PathBuf,
-    /// Atomically replaced actual-provider-cost state.
+    /// The cost ledger a checkpoint written before schema v5 kept beside the
+    /// manifest: read for those alone, and set aside or put back with the
+    /// checkpoint's other files. A v5 checkpoint writes none.
     pub costs: PathBuf,
 }
 
@@ -1094,6 +1110,8 @@ impl GraphCheckpointPaths {
     }
 }
 
+/// A cost ledger file (`costs.json`) as checkpoints before schema v5 wrote
+/// it beside the manifest, bound to the checkpoint by plan, graph and run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct GraphCostLedgerState {
     schema_version: u32,
@@ -1112,11 +1130,38 @@ struct GraphCostLedgerState {
     holds: Vec<CommittedHold>,
 }
 
-/// Durable actual-provider-cost state bound to one Graph checkpoint identity.
+/// Read the cost ledger at `path` that `manifest`'s checkpoint, written
+/// before schema v5, kept beside it, and check that it belongs to it.
+fn read_cost_ledger(
+    path: &Path,
+    manifest: &GraphCheckpointManifest,
+    graph: &GraphIdentity,
+) -> Result<GraphCostLedgerState> {
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("read Graph cost ledger {}", path.display()))?;
+    let state: GraphCostLedgerState = serde_json::from_slice(&bytes)
+        .with_context(|| format!("parse Graph cost ledger {}", path.display()))?;
+    validate_cost_ledger_state(&state, manifest, graph)
+        .with_context(|| format!("validate Graph cost ledger {}", path.display()))?;
+    Ok(state)
+}
+
+/// A plan's actual provider cost as its checkpoint commits it: what the run
+/// started from, and the checkpoint's commit point, through which every
+/// change of it is committed as the next generation (gap-dc1d16). The
+/// manifest's committed generation is its only store (schema v5): a crash
+/// leaves exactly the cost of the last generation, with nothing to reconcile.
 #[derive(Debug, Clone)]
 pub struct GraphCostLedgerCheckpoint {
-    path: PathBuf,
-    identity: GraphCostLedgerState,
+    /// Actual spend, in millionths of one USD.
+    spent_micro_usd: u64,
+    /// Spend reserved for provider calls in flight.
+    reserved_micro_usd: u64,
+    /// The plan ceiling the operator raised to during the run (backlog
+    /// 2118), committed with every change of the cost.
+    raised_ceiling_micro_usd: Option<u64>,
+    /// The attempts in flight and what each had spent (bug-b7f6a8).
+    holds: Vec<CommittedHold>,
     /// The checkpoint's commit point: each persist commits a generation.
     commits: Option<Arc<CheckpointCommits>>,
 }
@@ -1125,19 +1170,19 @@ impl GraphCostLedgerCheckpoint {
     /// Restored actual spend in millionths of one USD.
     #[must_use]
     pub const fn spent_micro_usd(&self) -> u64 {
-        self.identity.spent_micro_usd
+        self.spent_micro_usd
     }
 
     /// The plan ceiling the operator raised during the run, in millionths of
     /// one USD (backlog 2118).
     #[must_use]
     pub const fn raised_ceiling_micro_usd(&self) -> Option<u64> {
-        self.identity.raised_ceiling_micro_usd
+        self.raised_ceiling_micro_usd
     }
 
     /// Keep `ceiling_micro_usd`, the plan ceiling the operator raised to,
     /// with the latest spend, so a resume keeps it (backlog 2118). A raise
-    /// that cannot be persisted is not kept.
+    /// that cannot be committed is not kept.
     pub(crate) fn persist_raised_ceiling(
         &mut self,
         ceiling_micro_usd: u64,
@@ -1145,19 +1190,16 @@ impl GraphCostLedgerCheckpoint {
         reserved_micro_usd: u64,
         holds: Vec<CommittedHold>,
     ) -> Result<()> {
-        let previous = self
-            .identity
-            .raised_ceiling_micro_usd
-            .replace(ceiling_micro_usd);
+        let previous = self.raised_ceiling_micro_usd.replace(ceiling_micro_usd);
         let persisted = self.persist(spent_micro_usd, reserved_micro_usd, holds);
         if persisted.is_err() {
-            self.identity.raised_ceiling_micro_usd = previous;
+            self.raised_ceiling_micro_usd = previous;
         }
         persisted
     }
 
-    /// Persist the latest actual spend atomically, with the attempts in
-    /// flight and what each has spent (bug-b7f6a8), then commit it as the
+    /// Commit the latest actual spend, with the attempts in flight and what
+    /// each has spent (bug-b7f6a8) and the raised ceiling, as the
     /// checkpoint's next generation (gap-dc1d16).
     pub(crate) fn persist(
         &self,
@@ -1165,13 +1207,13 @@ impl GraphCostLedgerCheckpoint {
         reserved_micro_usd: u64,
         holds: Vec<CommittedHold>,
     ) -> Result<()> {
-        let mut state = self.identity.clone();
-        state.spent_micro_usd = spent_micro_usd;
-        state.reserved_micro_usd = reserved_micro_usd;
-        state.holds.clone_from(&holds);
-        write_cost_ledger_atomic(&self.path, &state)?;
         match &self.commits {
-            Some(commits) => commits.commit_cost(spent_micro_usd, reserved_micro_usd, holds),
+            Some(commits) => commits.commit_cost(CommittedCost {
+                spent_micro_usd,
+                reserved_micro_usd,
+                raised_ceiling_micro_usd: self.raised_ceiling_micro_usd,
+                holds,
+            }),
             None => Ok(()),
         }
     }
@@ -1182,102 +1224,89 @@ impl GraphCostLedgerCheckpoint {
     /// calls cost, less those the plan's books hold already (a dispatch
     /// failover settled as refused), and the call it had in flight at the
     /// estimate it was admitted at, become spent, and nothing stays
-    /// reserved. A ledger that
-    /// recorded no holds (one written before holds were kept) has its
-    /// reservation released with its spend unknown. The settled ledger is
-    /// written here, and committed with the resume's first generation.
+    /// reserved. A checkpoint that recorded no holds (one written before
+    /// holds were kept) has its reservation released with its spend unknown.
+    /// The settled cost is committed with the resume's first generation.
     /// `None` when nothing was held.
-    fn settle_dead_holds(&mut self) -> Result<Option<SettledHolds>> {
-        let state = &mut self.identity;
-        if state.reserved_micro_usd == 0 && state.holds.is_empty() {
-            return Ok(None);
+    fn settle_dead_holds(&mut self) -> Option<SettledHolds> {
+        if self.reserved_micro_usd == 0 && self.holds.is_empty() {
+            return None;
         }
-        let holds = std::mem::take(&mut state.holds);
+        let holds = std::mem::take(&mut self.holds);
         let charged = hold_charge(&holds);
         let settled = SettledHolds {
-            spent_before_micro_usd: state.spent_micro_usd,
-            released_micro_usd: state.reserved_micro_usd,
+            spent_before_micro_usd: self.spent_micro_usd,
+            released_micro_usd: self.reserved_micro_usd,
             charged_micro_usd: charged,
             spend_unknown: holds.is_empty(),
             holds,
         };
-        state.spent_micro_usd = state.spent_micro_usd.saturating_add(charged);
-        state.reserved_micro_usd = 0;
-        write_cost_ledger_atomic(&self.path, state)?;
-        Ok(Some(settled))
+        self.spent_micro_usd = self.spent_micro_usd.saturating_add(charged);
+        self.reserved_micro_usd = 0;
+        Some(settled)
     }
 
-    /// What the plan has spent with the holds the ledger records settled as
-    /// [`Self::settle_dead_holds`] settles them, in millionths of one USD:
+    /// What the plan has spent with the holds the checkpoint records settled
+    /// as [`Self::settle_dead_holds`] settles them, in millionths of one USD:
     /// the spend a resume carries (bug-b7f6a8).
     fn settled_spend_micro_usd(&self) -> u64 {
-        self.identity
-            .spent_micro_usd
-            .saturating_add(hold_charge(&self.identity.holds))
+        self.spent_micro_usd
+            .saturating_add(hold_charge(&self.holds))
     }
 
-    /// Load the ledger at `path` for `manifest`'s checkpoint, with the cost a
-    /// resume takes: what the manifest's generation committed, or the
-    /// ledger's own before generations.
+    /// The cost a resume of `manifest`'s checkpoint takes: what its
+    /// generation committed. A v4 checkpoint kept the raised ceiling in its
+    /// cost ledger alone, so it comes from there while the ledger is there
+    /// and belongs to the checkpoint; else the run caps at its configured
+    /// ceiling. A checkpoint from before generations (v2, v3) takes its whole
+    /// cost from its ledger, which must be there and belong to it.
     fn load(
-        path: PathBuf,
+        paths: &GraphCheckpointPaths,
         manifest: &GraphCheckpointManifest,
         graph: &GraphIdentity,
     ) -> Result<GraphCostLedgerCheckpoint> {
-        let bytes = std::fs::read(&path)
-            .with_context(|| format!("read Graph cost ledger {}", path.display()))?;
-        let mut state: GraphCostLedgerState = serde_json::from_slice(&bytes)
-            .with_context(|| format!("parse Graph cost ledger {}", path.display()))?;
-        if let Some(committed) = &manifest.committed {
-            state.spent_micro_usd = committed.spent_micro_usd;
-            state.reserved_micro_usd = committed.reserved_micro_usd;
-            state.holds.clone_from(&committed.holds);
-        }
-        validate_cost_ledger_state(&state, manifest, graph)
-            .with_context(|| format!("validate Graph cost ledger {}", path.display()))?;
+        let Some(committed) = &manifest.committed else {
+            let ledger = read_cost_ledger(&paths.costs, manifest, graph)?;
+            return Ok(Self {
+                spent_micro_usd: ledger.spent_micro_usd,
+                reserved_micro_usd: ledger.reserved_micro_usd,
+                raised_ceiling_micro_usd: ledger.raised_ceiling_micro_usd,
+                holds: ledger.holds,
+                commits: None,
+            });
+        };
+        let raised_ceiling_micro_usd = if manifest.schema_version <= LEDGER_SCHEMA_VERSION {
+            read_cost_ledger(&paths.costs, manifest, graph)
+                .ok()
+                .and_then(|ledger| ledger.raised_ceiling_micro_usd)
+        } else {
+            committed.raised_ceiling_micro_usd
+        };
         Ok(Self {
-            path,
-            identity: state,
+            spent_micro_usd: committed.spent_micro_usd,
+            reserved_micro_usd: committed.reserved_micro_usd,
+            raised_ceiling_micro_usd,
+            holds: committed.holds.clone(),
             commits: None,
         })
     }
+}
 
-    /// Set aside a cost the ledger file holds beyond the committed one, which
-    /// was written after the last commit: the file is copied to
-    /// `<ledger>.uncommitted.<unix ms>` and rewritten with the committed
-    /// cost. Returns the copy, or `None` when the file holds the committed
-    /// cost.
-    fn set_aside_uncommitted(&self) -> Result<Option<PathBuf>> {
-        let bytes = std::fs::read(&self.path)
-            .with_context(|| format!("read Graph cost ledger {}", self.path.display()))?;
-        let stored: GraphCostLedgerState = serde_json::from_slice(&bytes)
-            .with_context(|| format!("parse Graph cost ledger {}", self.path.display()))?;
-        if stored == self.identity {
-            return Ok(None);
-        }
-        let mut aside = self.path.as_os_str().to_owned();
-        aside.push(format!(".uncommitted.{}", unix_ms()));
-        let aside = PathBuf::from(aside);
-        std::fs::File::create_new(&aside)
-            .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes))
-            .with_context(|| format!("set aside Graph cost ledger as {}", aside.display()))?;
-        write_cost_ledger_atomic(&self.path, &self.identity)?;
-        Ok(Some(aside))
-    }
-
-    /// Persist `graph_fingerprint` as the graph this ledger belongs to.
-    fn rebind(&mut self, graph_fingerprint: &str) -> Result<()> {
-        self.identity.graph_fingerprint = graph_fingerprint.to_string();
-        write_cost_ledger_atomic(&self.path, &self.identity)
-    }
+/// The plan's cost as one commit records it ([`CheckpointCommits::commit_cost`]).
+struct CommittedCost {
+    spent_micro_usd: u64,
+    reserved_micro_usd: u64,
+    raised_ceiling_micro_usd: Option<u64>,
+    holds: Vec<CommittedHold>,
 }
 
 /// The commit point of one Graph checkpoint (gap-dc1d16), shared by the
-/// run's Activity recorder, its cost ledger and its own manifest writes.
+/// run's Activity recorder, its plan budget's cost ledger and its own
+/// manifest writes.
 ///
 /// Each commit writes the manifest last, naming the next generation: after
-/// the recorder appended and synced a record, after the cost ledger was
-/// written, or when the run changes the manifest itself.
+/// the recorder appended and synced a record, when the plan's cost changed,
+/// or when the run changes the manifest itself.
 #[derive(Debug)]
 struct CheckpointCommits {
     /// The manifest file.
@@ -1360,18 +1389,15 @@ impl CheckpointCommits {
         self.write(state)
     }
 
-    /// Commit the cost the cost ledger now holds, with its holds.
-    fn commit_cost(
-        &self,
-        spent_micro_usd: u64,
-        reserved_micro_usd: u64,
-        holds: Vec<CommittedHold>,
-    ) -> Result<()> {
+    /// Commit the plan's cost: its spend, reservation, holds and raised
+    /// ceiling.
+    fn commit_cost(&self, cost: CommittedCost) -> Result<()> {
         let mut guard = self.state.lock();
         let state = &mut *guard;
-        state.committed.spent_micro_usd = spent_micro_usd;
-        state.committed.reserved_micro_usd = reserved_micro_usd;
-        state.committed.holds = holds;
+        state.committed.spent_micro_usd = cost.spent_micro_usd;
+        state.committed.reserved_micro_usd = cost.reserved_micro_usd;
+        state.committed.raised_ceiling_micro_usd = cost.raised_ceiling_micro_usd;
+        state.committed.holds = cost.holds;
         self.write(state)
     }
 
@@ -1390,10 +1416,12 @@ impl CheckpointCommits {
         Ok(true)
     }
 
-    /// Write the manifest as the next generation.
+    /// Write the manifest as the next generation, which holds the plan's
+    /// cost: it names no cost ledger from now on (schema v5).
     fn write(&self, state: &mut CommitState) -> Result<()> {
         let manifest = &mut state.manifest;
         manifest.schema_version = CHECKPOINT_SCHEMA_VERSION;
+        manifest.cost_ledger.clear();
         manifest.generation += 1;
         manifest.committed = Some(state.committed.clone());
         manifest.updated_at_ms = unix_ms();
@@ -1638,9 +1666,11 @@ impl PreparedGraphCheckpoint {
         Ok(())
     }
 
-    /// Record the plan's whole-plan check (gap-60233f) under
-    /// [`PLAN_VERIFY_EXTENSION`]. The next terminal write persists it.
-    pub fn record_plan_verify(&mut self, value: serde_json::Value) -> Result<()> {
+    /// Record the plan's whole-plan check in the shared working tree
+    /// (gap-60233f) under [`PLAN_VERIFY_EXTENSION`]. The next terminal write
+    /// persists it.
+    pub fn record_plan_verify(&mut self, record: &PlanVerifyRecord) -> Result<()> {
+        let value = serde_json::to_value(record).context("serialize the plan check record")?;
         self.manifest.extensions.insert(
             PLAN_VERIFY_EXTENSION.to_string(),
             host_extension(PLAN_VERIFY_EXTENSION, value)?,
@@ -2154,7 +2184,7 @@ pub fn prepare_graph_checkpoint_for_run(
                 set_aside = set_aside_checkpoint(&paths, None)?;
             }
             Ok(matched) => {
-                if (!paths.activities.is_file() || !paths.costs.is_file()) && !force_resume {
+                if missing_checkpoint_files(&paths, &manifest) && !force_resume {
                     bail!(
                         "Graph checkpoint {} references missing Activity log or cost ledger ({}, {}); use --fresh or --force-resume",
                         paths.manifest.display(),
@@ -2162,27 +2192,29 @@ pub fn prepare_graph_checkpoint_for_run(
                         paths.costs.display(),
                     );
                 }
-                if !paths.activities.is_file() || !paths.costs.is_file() {
+                if missing_checkpoint_files(&paths, &manifest) {
                     let set_aside = set_aside_checkpoint(&paths, None)?;
                     return create_fresh_checkpoint(paths, plan_id, identity.current, run_id)
                         .map(|prepared| prepared.setting_aside(set_aside));
                 }
-                let mut cost_ledger = match GraphCostLedgerCheckpoint::load(
-                    paths.costs.clone(),
-                    &manifest,
-                    &identity,
-                ) {
-                    Ok(cost_ledger) => cost_ledger,
-                    Err(_) if force_resume => {
-                        let set_aside = set_aside_checkpoint(&paths, None)?;
-                        return create_fresh_checkpoint(paths, plan_id, identity.current, run_id)
+                let cost_ledger =
+                    match GraphCostLedgerCheckpoint::load(&paths, &manifest, &identity) {
+                        Ok(cost_ledger) => cost_ledger,
+                        Err(_) if force_resume => {
+                            let set_aside = set_aside_checkpoint(&paths, None)?;
+                            return create_fresh_checkpoint(
+                                paths,
+                                plan_id,
+                                identity.current,
+                                run_id,
+                            )
                             .map(|prepared| prepared.setting_aside(set_aside));
-                    }
-                    Err(error) => return Err(error),
-                };
+                        }
+                        Err(error) => return Err(error),
+                    };
                 // Everything a resume takes from the checkpoint is read and
                 // checked before any of its files changes.
-                let selected = select_generation(&paths, &manifest, &cost_ledger.identity, graph)?;
+                let selected = select_generation(&paths, &manifest, &cost_ledger, graph)?;
                 if matched == FingerprintMatch::Legacy {
                     tracing::info!(
                         plan_id,
@@ -2190,9 +2222,6 @@ pub fn prepare_graph_checkpoint_for_run(
                         "resuming a Graph checkpoint recorded with the legacy graph fingerprint; \
                          recording the authored plan fingerprint"
                     );
-                    // Ledger first: validation accepts either fingerprint, so
-                    // a crash before the manifest write stays resumable.
-                    cost_ledger.rebind(&identity.current)?;
                     manifest.graph_fingerprint.clone_from(&identity.current);
                 } else {
                     tracing::debug!(
@@ -2219,12 +2248,24 @@ pub fn prepare_graph_checkpoint_for_run(
         .map(|prepared| prepared.setting_aside(set_aside))
 }
 
+/// Whether a resume of `manifest`'s checkpoint is missing a file it needs:
+/// its Activity log, or the cost ledger of a checkpoint from before
+/// generations, which holds its cost. From v4 on the committed generation
+/// holds the cost (a v4 ledger only adds the raised ceiling).
+fn missing_checkpoint_files(
+    paths: &GraphCheckpointPaths,
+    manifest: &GraphCheckpointManifest,
+) -> bool {
+    !paths.activities.is_file() || (manifest.committed.is_none() && !paths.costs.is_file())
+}
+
 /// The generation a resume of a checkpoint selects, read without changing a
 /// file (gap-dc1d16; see [`select_generation`]).
 struct SelectedGeneration {
-    /// What the generation committed, with this resume's refusals. A
-    /// manifest from before generations is generation 0: its log up to the
-    /// last complete record, and the cost its ledger holds.
+    /// What the generation committed, with this resume's refusals and the
+    /// cost the resume starts from. A manifest from before generations is
+    /// generation 0: its log up to the last complete record, and the cost
+    /// its ledger holds.
     committed: CommittedGeneration,
     /// The generation's records to replay.
     replayer: ActivityReplayer,
@@ -2235,13 +2276,15 @@ struct SelectedGeneration {
 }
 
 /// Select the generation `manifest` names for a resume of `graph`, with
-/// `ledger` as [`GraphCostLedgerCheckpoint::load`] read it. Fails closed when
-/// the Activity log lost or changed committed bytes, or a committed line is
-/// not a record of the run.
+/// `ledger`, the cost [`GraphCostLedgerCheckpoint::load`] took, as the cost it
+/// starts from: the resume's first generation commits it, so the raised
+/// ceiling an older checkpoint kept in its ledger is in the manifest from
+/// then on. Fails closed when the Activity log lost or changed committed
+/// bytes, or a committed line is not a record of the run.
 fn select_generation(
     paths: &GraphCheckpointPaths,
     manifest: &GraphCheckpointManifest,
-    ledger: &GraphCostLedgerState,
+    ledger: &GraphCostLedgerCheckpoint,
     graph: &Graph,
 ) -> Result<SelectedGeneration> {
     let log = std::fs::read(&paths.activities).with_context(|| {
@@ -2255,10 +2298,12 @@ fn select_generation(
         .clone()
         .unwrap_or_else(|| CommittedGeneration {
             activity_bytes: complete_records_len(&log),
-            spent_micro_usd: ledger.spent_micro_usd,
-            reserved_micro_usd: ledger.reserved_micro_usd,
             ..CommittedGeneration::default()
         });
+    committed.spent_micro_usd = ledger.spent_micro_usd;
+    committed.reserved_micro_usd = ledger.reserved_micro_usd;
+    committed.raised_ceiling_micro_usd = ledger.raised_ceiling_micro_usd;
+    committed.holds.clone_from(&ledger.holds);
     let prefix = usize::try_from(committed.activity_bytes)
         .ok()
         .and_then(|len| log.get(..len))
@@ -2339,22 +2384,12 @@ fn resume_checkpoint(
              set them aside, and their nodes run again"
         );
     }
-    // So was a cost the ledger holds beyond the committed one.
-    if let Some(aside) = cost_ledger.set_aside_uncommitted()? {
-        tracing::warn!(
-            costs = %paths.costs.display(),
-            set_aside = %aside.display(),
-            spent_micro_usd = committed.spent_micro_usd,
-            "resume: the cost ledger holds spend the checkpoint never committed; \
-             set it aside, and the run resumes from the committed spend"
-        );
-    }
     // The attempts a stopped process left in flight hold part of the budget
     // still: settle what they spent before anything runs (bug-b7f6a8). This
     // process holds the runner lock, so that process is gone.
-    let settled_holds = cost_ledger.settle_dead_holds()?;
+    let settled_holds = cost_ledger.settle_dead_holds();
     if let Some(settled) = &settled_holds {
-        committed.spent_micro_usd = cost_ledger.identity.spent_micro_usd;
+        committed.spent_micro_usd = cost_ledger.spent_micro_usd;
         committed.reserved_micro_usd = 0;
         committed.holds.clear();
         if settled.spend_unknown {
@@ -2443,19 +2478,13 @@ fn create_fresh_checkpoint(
         .and_then(|name| name.to_str())
         .context("Graph Activity checkpoint filename is not valid UTF-8")?
         .to_string();
-    let cost_ledger = paths
-        .costs
-        .file_name()
-        .and_then(|name| name.to_str())
-        .context("Graph cost ledger filename is not valid UTF-8")?
-        .to_string();
     let manifest = GraphCheckpointManifest {
         schema_version: CHECKPOINT_SCHEMA_VERSION,
         plan_id: plan_id.to_string(),
-        graph_fingerprint: fingerprint.clone(),
+        graph_fingerprint: fingerprint,
         run_id: run_id.clone(),
         activity_log,
-        cost_ledger,
+        cost_ledger: String::new(),
         status: GraphCheckpointStatus::Running,
         updated_at_ms: unix_ms(),
         generation: 0,
@@ -2477,20 +2506,12 @@ fn create_fresh_checkpoint(
         .with_context(|| format!("create Graph Activity log {}", paths.activities.display()))?
         .with_commit_hook(commit_hook(&commits));
     let cost_ledger = GraphCostLedgerCheckpoint {
-        path: paths.costs.clone(),
-        identity: GraphCostLedgerState {
-            schema_version: COST_LEDGER_SCHEMA_VERSION,
-            plan_id: plan_id.to_string(),
-            graph_fingerprint: fingerprint.clone(),
-            run_id,
-            spent_micro_usd: 0,
-            reserved_micro_usd: 0,
-            raised_ceiling_micro_usd: None,
-            holds: Vec::new(),
-        },
+        spent_micro_usd: 0,
+        reserved_micro_usd: 0,
+        raised_ceiling_micro_usd: None,
+        holds: Vec::new(),
         commits: Some(Arc::clone(&commits)),
     };
-    write_cost_ledger_atomic(&cost_ledger.path, &cost_ledger.identity)?;
     let mut prepared = PreparedGraphCheckpoint {
         paths,
         manifest,
@@ -2523,16 +2544,7 @@ fn resolve_checkpoint_paths(
             workdir.join(path)
         }
     });
-    let is_runner_default = |path: &Path| {
-        DEFAULT_RUNNER_RESUME_PATHS
-            .iter()
-            .any(|default| path == workdir.join(default))
-    };
-    let base = match requested {
-        None => canonical_graph_root,
-        Some(path) if is_runner_default(&path) => canonical_graph_root,
-        Some(path) => path,
-    };
+    let base = requested.unwrap_or(canonical_graph_root);
 
     let is_manifest = base
         .extension()
@@ -2569,7 +2581,7 @@ fn resolve_checkpoint_paths(
 ///
 /// A manifest from before generations commits none, whatever generation
 /// fields its file holds: a resume stamps it as generation 0 from the files.
-/// A v4 manifest that names no committed generation fails closed.
+/// A v4 or v5 manifest that names no committed generation fails closed.
 fn read_manifest(path: &Path) -> Result<GraphCheckpointManifest> {
     let bytes =
         std::fs::read(path).with_context(|| format!("read Graph checkpoint {}", path.display()))?;
@@ -2585,10 +2597,14 @@ fn read_manifest(path: &Path) -> Result<GraphCheckpointManifest> {
             manifest.generation = 0;
             manifest.committed = None;
         }
-        CHECKPOINT_SCHEMA_VERSION if manifest.committed.is_none() => bail!(
-            "Graph checkpoint {} has schema version {CHECKPOINT_SCHEMA_VERSION} but names no committed generation",
-            path.display()
-        ),
+        version @ (LEDGER_SCHEMA_VERSION | CHECKPOINT_SCHEMA_VERSION)
+            if manifest.committed.is_none() =>
+        {
+            bail!(
+                "Graph checkpoint {} has schema version {version} but names no committed generation",
+                path.display()
+            )
+        }
         _ => {}
     }
     Ok(manifest)
@@ -2602,7 +2618,7 @@ fn checkpoint_match(
     graph: &GraphIdentity,
     paths: &GraphCheckpointPaths,
 ) -> Result<FingerprintMatch, String> {
-    // Accept v2 and v3, which resume as generation 0, and v4.
+    // Accept v2 and v3, which resume as generation 0, v4 and v5.
     if manifest.schema_version < MIN_SUPPORTED_SCHEMA_VERSION
         || manifest.schema_version > CHECKPOINT_SCHEMA_VERSION
     {
@@ -2626,7 +2642,10 @@ fn checkpoint_match(
     {
         return Err("manifest references a different Activity log".to_string());
     }
-    if paths.costs.file_name().and_then(|name| name.to_str()) != Some(manifest.cost_ledger.as_str())
+    // A checkpoint from before v5 names its cost ledger; a v5 one has none.
+    if !manifest.cost_ledger.is_empty()
+        && paths.costs.file_name().and_then(|name| name.to_str())
+            != Some(manifest.cost_ledger.as_str())
     {
         return Err("manifest references a different cost ledger".to_string());
     }
@@ -2661,8 +2680,9 @@ fn validate_cost_ledger_state(
             manifest.plan_id
         );
     }
-    // A legacy-fingerprint resume rebinds the ledger before the manifest, so
-    // either of the graph's fingerprints identifies it.
+    // Older roko rebound the ledger to the authored fingerprint before it
+    // rewrote the manifest, so either of the graph's fingerprints identifies
+    // it.
     if graph.matching(&state.graph_fingerprint) == FingerprintMatch::Mismatch {
         bail!("cost ledger graph fingerprint does not match the plan graph");
     }
@@ -3070,20 +3090,6 @@ fn refuse_lost_plan_branch(
     )
 }
 
-fn write_cost_ledger_atomic(path: &Path, state: &GraphCostLedgerState) -> Result<()> {
-    let parent = path
-        .parent()
-        .context("Graph cost ledger has no parent directory")?;
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("create Graph checkpoint directory {}", parent.display()))?;
-    let temporary = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
-    let bytes = serde_json::to_vec_pretty(state).context("serialize Graph cost ledger")?;
-    std::fs::write(&temporary, bytes)
-        .with_context(|| format!("write Graph cost ledger {}", temporary.display()))?;
-    std::fs::rename(&temporary, path)
-        .with_context(|| format!("commit Graph cost ledger {}", path.display()))
-}
-
 fn write_manifest_atomic(path: &Path, manifest: &GraphCheckpointManifest) -> Result<()> {
     let parent = path
         .parent()
@@ -3202,25 +3208,27 @@ pub fn delivery_check_log(workdir: &Path, plan_id: &str) -> PathBuf {
 /// those steps. `None` when it passed or never ran.
 #[must_use]
 pub fn recorded_plan_check_failure(workdir: &Path, plan_id: &str) -> Option<String> {
-    let manifest = workdir
-        .join(".roko/state/graph")
-        .join(safe_plan_component(plan_id))
-        .join("checkpoint.json");
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
-    let extensions = &manifest["extensions"];
-    let verify = &extensions[PLAN_VERIFY_EXTENSION]["value"]["failure"];
-    if let Some(command) = verify["command"].as_str() {
-        let output = verify["output"].as_str().unwrap_or_default();
-        return Some(format!("`{command}` failed: {output}"));
+    /// The parts of a plan's delivery record ([`BATCH_EXTENSION`]) a failed
+    /// check is told from.
+    #[derive(Deserialize)]
+    struct DeliveryOutcome {
+        state: Option<String>,
+        branch: Option<String>,
+        error: Option<String>,
     }
-    let batch = &extensions[BATCH_EXTENSION]["value"];
-    match batch["state"].as_str() {
+
+    let extensions = canonical_extensions(workdir, plan_id)?;
+    let verify: Option<PlanVerifyRecord> = extension_value(&extensions, PLAN_VERIFY_EXTENSION);
+    if let Some(failure) = verify.and_then(|record| record.failure) {
+        return Some(format!("`{}` failed: {}", failure.command, failure.output));
+    }
+    let batch: DeliveryOutcome = extension_value(&extensions, BATCH_EXTENSION)?;
+    match batch.state.as_deref() {
         Some("delivered") | None => None,
         Some(state) => Some(format!(
             "delivery into {} ended {state}: {}",
-            batch["branch"].as_str().unwrap_or("the batch branch"),
-            batch["error"].as_str().unwrap_or("no reason recorded")
+            batch.branch.as_deref().unwrap_or("the batch branch"),
+            batch.error.as_deref().unwrap_or("no reason recorded")
         )),
     }
 }
@@ -3280,6 +3288,18 @@ pub fn canonical_checkpoint_status_now(
 /// checkpoint under `.roko/state/graph/`, or `None` when there are none.
 #[must_use]
 pub fn canonical_task_outcomes(workdir: &Path, plan_id: &str) -> Option<TaskOutcomeSummary> {
+    extension_value(
+        &canonical_extensions(workdir, plan_id)?,
+        TASK_OUTCOME_EXTENSION,
+    )
+}
+
+/// The extensions `plan_id`'s canonical checkpoint under `.roko/state/graph/`
+/// records, or `None` when it has no readable manifest.
+fn canonical_extensions(
+    workdir: &Path,
+    plan_id: &str,
+) -> Option<BTreeMap<String, CheckpointExtension>> {
     #[derive(Deserialize)]
     struct ExtensionsOnly {
         #[serde(default)]
@@ -3291,15 +3311,18 @@ pub fn canonical_task_outcomes(workdir: &Path, plan_id: &str) -> Option<TaskOutc
         .join(safe_plan_component(plan_id))
         .join("checkpoint.json");
     let bytes = std::fs::read(manifest).ok()?;
-    let manifest = serde_json::from_slice::<ExtensionsOnly>(&bytes).ok()?;
-    serde_json::from_value(
-        manifest
-            .extensions
-            .get(TASK_OUTCOME_EXTENSION)?
-            .value
-            .clone(),
-    )
-    .ok()
+    serde_json::from_slice::<ExtensionsOnly>(&bytes)
+        .ok()
+        .map(|manifest| manifest.extensions)
+}
+
+/// The value of extension `key` in `extensions`, as `T`; `None` when it is
+/// absent or does not read as `T`.
+fn extension_value<T: serde::de::DeserializeOwned>(
+    extensions: &BTreeMap<String, CheckpointExtension>,
+    key: &str,
+) -> Option<T> {
+    serde_json::from_value(extensions.get(key)?.value.clone()).ok()
 }
 
 /// Every canonical checkpoint under `.roko/state/graph/`: the plan id its
@@ -3696,7 +3719,8 @@ pub struct ResumePreview {
     /// What the checkpoint's run spent, in millionths of one USD, with the
     /// attempts a stopped process left at what a resume settles them at
     /// (bug-b7f6a8): what a resume carries into the plan's budget. `None`
-    /// when its cost ledger cannot be read.
+    /// when it cannot resume, such as a checkpoint from before generations
+    /// whose cost ledger cannot be read.
     pub spent_micro_usd: Option<u64>,
 }
 
@@ -3993,7 +4017,7 @@ fn preview_graph_checkpoint(
                 .recording(&paths, &manifest));
         }
     };
-    if !paths.activities.is_file() || !paths.costs.is_file() {
+    if missing_checkpoint_files(&paths, &manifest) {
         return Ok(preview
             .unusable(
                 force_resume,
@@ -4001,7 +4025,7 @@ fn preview_graph_checkpoint(
             )
             .recording(&paths, &manifest));
     }
-    let ledger = match GraphCostLedgerCheckpoint::load(paths.costs.clone(), &manifest, &identity) {
+    let ledger = match GraphCostLedgerCheckpoint::load(&paths, &manifest, &identity) {
         Ok(ledger) => ledger,
         Err(error) => {
             return Ok(preview
@@ -4013,7 +4037,7 @@ fn preview_graph_checkpoint(
     // A resume selects the generation the manifest names, so only its
     // committed records count here, less the ones the resume refuses. Records
     // it cannot select are not trusted to name passed tasks either.
-    let selected = match select_generation(&paths, &manifest, &ledger.identity, graph) {
+    let selected = match select_generation(&paths, &manifest, &ledger, graph) {
         Ok(selected) => selected,
         Err(error) => return Ok(preview.refused(format!("{error:#}"))),
     };
@@ -4284,6 +4308,40 @@ depends_on = ["T1"]
         std::fs::write(path, serde_json::to_vec_pretty(&value).expect("serialize")).expect("write");
     }
 
+    /// Rewrite `paths`' checkpoint as roko wrote it at `schema_version`
+    /// (2, 3 or 4), before the manifest was the only cost store: the manifest
+    /// names its cost ledger, and the ledger holds what the committed
+    /// generation holds, the raised ceiling with it, which at v4 the ledger
+    /// alone kept. Before v4 the manifest names no generation.
+    fn write_as_schema(paths: &GraphCheckpointPaths, schema_version: u32) {
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&paths.manifest).expect("read")).expect("parse");
+        let mut committed = manifest["committed"].clone();
+        let ledger = serde_json::json!({
+            "schema_version": COST_LEDGER_SCHEMA_VERSION,
+            "plan_id": manifest["plan_id"],
+            "graph_fingerprint": manifest["graph_fingerprint"],
+            "run_id": manifest["run_id"],
+            "spent_micro_usd": committed["spent_micro_usd"],
+            "reserved_micro_usd": committed["reserved_micro_usd"],
+            "raised_ceiling_micro_usd": committed["raised_ceiling_micro_usd"],
+            "holds": committed.get("holds").cloned().unwrap_or_else(|| serde_json::json!([])),
+        });
+        std::fs::write(&paths.costs, ledger.to_string()).expect("write the cost ledger");
+        let ledger_name = paths.costs.file_name().and_then(|name| name.to_str());
+        manifest["schema_version"] = serde_json::json!(schema_version);
+        manifest["cost_ledger"] = serde_json::json!(ledger_name.expect("ledger name"));
+        let fields = manifest.as_object_mut().expect("manifest object");
+        if schema_version < LEDGER_SCHEMA_VERSION {
+            fields.remove("generation");
+            fields.remove("committed");
+        } else if let Some(committed) = committed.as_object_mut() {
+            committed.remove("raised_ceiling_micro_usd");
+            fields.insert("committed".to_string(), serde_json::json!(committed));
+        }
+        std::fs::write(&paths.manifest, manifest.to_string()).expect("write the manifest");
+    }
+
     #[test]
     fn plan_checkpoint_records_the_authored_fingerprint() {
         let dir = tempdir().expect("tempdir");
@@ -4299,7 +4357,8 @@ depends_on = ["T1"]
 
         let paths = record_first_task(dir.path(), &graph);
         assert_eq!(recorded_fingerprint(&paths.manifest), identity.current);
-        assert_eq!(recorded_fingerprint(&paths.costs), identity.current);
+        // The manifest holds the cost: no ledger beside it (schema v5).
+        assert!(!paths.costs.exists(), "a v5 checkpoint wrote a cost ledger");
     }
 
     #[test]
@@ -4334,7 +4393,9 @@ depends_on = ["T1"]
         let graph = plan_graph(&plan, &ResumeOptions::default());
         let identity = GraphIdentity::of(dir.path(), &graph).expect("identity");
         let paths = record_first_task(dir.path(), &graph);
-        // An older roko recorded the legacy Graph fingerprint.
+        // An older roko recorded the legacy Graph fingerprint, in its
+        // manifest and its cost ledger.
+        write_as_schema(&paths, LEDGER_SCHEMA_VERSION);
         rewrite_fingerprint(&paths.manifest, &identity.legacy);
         rewrite_fingerprint(&paths.costs, &identity.legacy);
         let preview = preview_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
@@ -4346,7 +4407,12 @@ depends_on = ["T1"]
             .expect("resume legacy checkpoint");
         assert_eq!(resumed.replayed_entries(), 1);
         assert_eq!(recorded_fingerprint(&paths.manifest), identity.current);
-        assert_eq!(recorded_fingerprint(&paths.costs), identity.current);
+        let manifest = read_manifest(&paths.manifest).expect("manifest");
+        assert_eq!(manifest.schema_version, CHECKPOINT_SCHEMA_VERSION);
+        assert_eq!(
+            manifest.cost_ledger, "",
+            "a v5 manifest names no cost ledger"
+        );
         drop(resumed);
         let preview = preview_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
             .expect("preview");
@@ -4360,7 +4426,9 @@ depends_on = ["T1"]
         let graph = plan_graph(&plan, &ResumeOptions::default());
         let identity = GraphIdentity::of(dir.path(), &graph).expect("identity");
         let paths = record_first_task(dir.path(), &graph);
-        // The ledger was rebound; the manifest still holds the legacy value.
+        // An older roko rebound the ledger; the manifest still holds the
+        // legacy value.
+        write_as_schema(&paths, LEDGER_SCHEMA_VERSION);
         rewrite_fingerprint(&paths.manifest, &identity.legacy);
 
         let resumed = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
@@ -4510,7 +4578,7 @@ depends_on = ["T1"]
 
         let paths = record_first_task(dir.path(), &plan_graph(&plan, &options));
         let files = || {
-            [&paths.manifest, &paths.activities, &paths.costs]
+            [&paths.manifest, &paths.activities]
                 .map(|path| std::fs::read(path).expect("read checkpoint file"))
         };
         let before = files();
@@ -4942,7 +5010,7 @@ depends_on = ["T1"]
     }
 
     /// backlog 2118: the plan ceiling the operator raised during a run is
-    /// kept in its cost ledger, with the spend, and a resume restores it.
+    /// committed with the spend, and a resume restores it.
     #[test]
     fn raised_plan_ceiling_roundtrips_across_resume() {
         let dir = tempdir().expect("tempdir");
@@ -4966,15 +5034,18 @@ depends_on = ["T1"]
         assert_eq!(ledger.raised_ceiling_micro_usd(), Some(200_000));
     }
 
+    /// A checkpoint from before generations (v3) holds its cost in its
+    /// ledger alone: a ledger that does not parse fails the resume closed.
     #[test]
     fn corrupt_cost_ledger_is_rejected_without_force() {
         let dir = tempdir().expect("tempdir");
         let graph = graph("p", 1);
         let checkpoint = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
             .expect("fresh checkpoint");
-        let costs = checkpoint.paths().costs.clone();
+        let paths = checkpoint.paths().clone();
         drop(checkpoint);
-        std::fs::write(&costs, b"not-json").expect("corrupt cost ledger");
+        write_as_schema(&paths, PRE_GENERATION_SCHEMA_VERSION);
+        std::fs::write(&paths.costs, b"not-json").expect("corrupt cost ledger");
 
         let error = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
             .err()
@@ -4983,14 +5054,18 @@ depends_on = ["T1"]
         assert!(error.to_string().contains("parse Graph cost ledger"));
     }
 
+    /// A v3 checkpoint's ledger must belong to it: one for another run fails
+    /// the resume closed.
     #[test]
     fn mismatched_cost_ledger_identity_is_rejected_without_force() {
         let dir = tempdir().expect("tempdir");
         let graph = graph("p", 1);
         let checkpoint = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
             .expect("fresh checkpoint");
-        let costs = checkpoint.paths().costs.clone();
+        let paths = checkpoint.paths().clone();
         drop(checkpoint);
+        write_as_schema(&paths, PRE_GENERATION_SCHEMA_VERSION);
+        let costs = paths.costs;
         let mut value: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&costs).expect("read cost ledger"))
                 .expect("parse cost ledger");
@@ -5006,6 +5081,113 @@ depends_on = ["T1"]
             .expect("mismatched cost ledger must fail closed");
 
         assert!(error.to_string().contains("validate Graph cost ledger"));
+    }
+
+    /// find-b6a2af: the committed generation is a v5 checkpoint's only cost
+    /// store. It writes no cost ledger, and a `costs.json` beside it, gone or
+    /// garbled, changes nothing: the resume keeps the spend, the holds of the
+    /// attempt left in flight and the raised ceiling. A missing ledger used
+    /// to refuse the resume, and `--force-resume` then started over.
+    #[test]
+    fn a_v5_checkpoint_resumes_without_its_cost_ledger() {
+        let dir = tempdir().expect("tempdir");
+        let graph = graph("p", 1);
+        let mut fresh = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
+            .expect("fresh checkpoint");
+        let paths = fresh.paths().clone();
+        let mut ledger = fresh.take_cost_ledger();
+        ledger
+            .persist_raised_ceiling(200_000, 150_000, 0, Vec::new())
+            .expect("persist the raise");
+        let hold = CommittedHold {
+            attempt_key: Some("task-1:1".to_string()),
+            spent_micro_usd: 20_000,
+            ..CommittedHold::default()
+        };
+        ledger
+            .persist(175_000, 50_000, vec![hold.clone()])
+            .expect("persist the hold");
+        // The process stops with the attempt in flight.
+        drop(fresh);
+        assert!(!paths.costs.exists(), "a v5 checkpoint wrote a cost ledger");
+        std::fs::write(&paths.costs, b"not-json").expect("a garbled stray ledger");
+
+        let mut resumed = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
+            .expect("a v5 checkpoint resumes whatever costs.json holds");
+
+        let settled = resumed
+            .settled_holds()
+            .expect("the hold is settled")
+            .clone();
+        assert_eq!(settled.holds, [hold]);
+        assert_eq!(settled.spent_before_micro_usd, 175_000);
+        let ledger = resumed.take_cost_ledger();
+        assert_eq!(ledger.spent_micro_usd(), 195_000);
+        assert_eq!(ledger.raised_ceiling_micro_usd(), Some(200_000));
+        let committed = read_manifest(&paths.manifest)
+            .expect("manifest")
+            .committed
+            .expect("committed");
+        assert_eq!(committed.raised_ceiling_micro_usd, Some(200_000));
+        assert_eq!(committed.spent_micro_usd, 195_000);
+    }
+
+    /// find-b6a2af: a v4 checkpoint, written by an older roko, kept the
+    /// raised ceiling in its cost ledger alone. Its resume keeps it, and
+    /// commits it in the manifest, so the next resume keeps it without the
+    /// ledger; a v4 checkpoint whose ledger is gone resumes too, at its
+    /// committed spend and its configured ceiling.
+    #[test]
+    fn a_v4_checkpoint_keeps_the_raised_ceiling_its_ledger_held() {
+        let dir = tempdir().expect("tempdir");
+        let graph = graph("p", 1);
+        let mut fresh = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
+            .expect("fresh checkpoint");
+        let paths = fresh.paths().clone();
+        fresh
+            .take_cost_ledger()
+            .persist_raised_ceiling(200_000, 150_000, 0, Vec::new())
+            .expect("persist the raise");
+        fresh.finish(false).expect("finish");
+        write_as_schema(&paths, LEDGER_SCHEMA_VERSION);
+        let v4 = read_manifest(&paths.manifest).expect("v4 manifest");
+        assert_eq!(v4.schema_version, LEDGER_SCHEMA_VERSION);
+        assert_eq!(
+            v4.committed.expect("committed").raised_ceiling_micro_usd,
+            None
+        );
+
+        let mut resumed = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
+            .expect("resume a v4 checkpoint");
+        let ledger = resumed.take_cost_ledger();
+        assert_eq!(ledger.spent_micro_usd(), 150_000);
+        assert_eq!(ledger.raised_ceiling_micro_usd(), Some(200_000));
+        resumed.finish(false).expect("finish");
+        let v5 = read_manifest(&paths.manifest).expect("v5 manifest");
+        assert_eq!(v5.schema_version, CHECKPOINT_SCHEMA_VERSION);
+        assert_eq!(v5.cost_ledger, "");
+        assert_eq!(
+            v5.committed.expect("committed").raised_ceiling_micro_usd,
+            Some(200_000)
+        );
+        std::fs::remove_file(&paths.costs).expect("remove the v4 ledger");
+        let mut again = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
+            .expect("resume without the ledger");
+        assert_eq!(
+            again.take_cost_ledger().raised_ceiling_micro_usd(),
+            Some(200_000)
+        );
+        again.finish(false).expect("finish");
+
+        // A v4 checkpoint whose ledger is gone keeps what its generation
+        // committed.
+        write_as_schema(&paths, LEDGER_SCHEMA_VERSION);
+        std::fs::remove_file(&paths.costs).expect("remove the v4 ledger");
+        let mut bare = prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
+            .expect("a v4 checkpoint without its ledger resumes");
+        let ledger = bare.take_cost_ledger();
+        assert_eq!(ledger.spent_micro_usd(), 150_000);
+        assert_eq!(ledger.raised_ceiling_micro_usd(), None);
     }
 
     /// bug-b7f6a8: a ledger written before holds were kept names no attempt
@@ -5225,11 +5407,10 @@ depends_on = ["T1"]
         let dir = tempdir().expect("tempdir");
         let canonical = dir.path().join(".roko/state/graph/p/checkpoint.json");
         // The clap `default_missing_value`, relative and as `roko resume`
-        // passes it (absolute), plus the legacy executor path.
+        // passes it (absolute).
         for requested in [
-            PathBuf::from(".roko/state/state-snapshot.json"),
-            dir.path().join(".roko/state/state-snapshot.json"),
-            PathBuf::from("./.roko/state/executor.json"),
+            PathBuf::from(".roko/state/graph"),
+            dir.path().join(".roko/state/graph"),
         ] {
             for plan_count in [1, 8] {
                 let paths = resolve_checkpoint_paths(dir.path(), Some(&requested), "p", plan_count)
@@ -5559,6 +5740,7 @@ depends_on = ["T1"]
             .expect("record");
         let manifest_path = checkpoint.paths().manifest.clone();
         checkpoint.finish(false).expect("finish");
+        write_as_schema(checkpoint.paths(), 2);
 
         // Read, downgrade to v2 (remove extensions/receipts), and rewrite.
         let bytes = std::fs::read(&manifest_path).expect("read manifest");
@@ -5858,9 +6040,10 @@ depends_on = ["T1"]
     }
 
     /// gap-dc1d16: a resume uses exactly the generation the manifest names.
-    /// A record and spend that reached the files after the last commit, and
-    /// a torn record, are set aside, and the committed bytes of the log stay
-    /// as they were.
+    /// A record that reached the log after the last commit and a torn record
+    /// are set aside, and the committed bytes of the log stay as they were;
+    /// spend an older roko wrote to its cost ledger after the last commit is
+    /// not taken.
     #[test]
     fn resume_selects_single_immutable_generation() {
         let dir = tempdir().expect("tempdir");
@@ -5896,6 +6079,9 @@ depends_on = ["T1"]
         drop(log);
         let written = std::fs::read(&paths.activities).expect("log");
         let uncommitted = written[committed.len()..].to_vec();
+        // An older roko (v4) wrote more spend to its cost ledger, and died
+        // before it committed it.
+        write_as_schema(&paths, LEDGER_SCHEMA_VERSION);
         let mut ledger: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&paths.costs).expect("read")).expect("parse");
         ledger["spent_micro_usd"] = serde_json::json!(900_000);
@@ -5911,10 +6097,6 @@ depends_on = ["T1"]
         assert_eq!(resumed.take_cost_ledger().spent_micro_usd(), 125_000);
         assert_eq!(std::fs::read(&paths.activities).expect("log"), committed);
         assert_eq!(set_aside_from(&paths.activities), [uncommitted]);
-        let ledgers = set_aside_from(&paths.costs);
-        assert_eq!(ledgers.len(), 1);
-        let aside: serde_json::Value = serde_json::from_slice(&ledgers[0]).expect("parse");
-        assert_eq!(aside["spent_micro_usd"], 900_000);
         let manifest = read_manifest(&paths.manifest).expect("manifest");
         assert!(manifest.generation > generation);
         let stamp = manifest.committed.expect("the committed generation");
@@ -6002,14 +6184,9 @@ depends_on = ["T1"]
         fresh.finish(false).expect("finish");
         let paths = fresh.paths().clone();
         let committed = std::fs::read(&paths.activities).expect("log");
-        // An older roko wrote the manifest, and died while it appended.
-        let mut value: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&paths.manifest).expect("read")).expect("parse");
-        value["schema_version"] = serde_json::json!(3);
-        let fields = value.as_object_mut().expect("manifest object");
-        fields.remove("generation");
-        fields.remove("committed");
-        std::fs::write(&paths.manifest, value.to_string()).expect("write a v3 manifest");
+        // An older roko wrote the manifest and its cost ledger, and died
+        // while it appended.
+        write_as_schema(&paths, PRE_GENERATION_SCHEMA_VERSION);
         let mut log = std::fs::OpenOptions::new()
             .append(true)
             .open(&paths.activities)

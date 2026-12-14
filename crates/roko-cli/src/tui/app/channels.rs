@@ -1,5 +1,8 @@
-//! Background channel draining: snapshot, state events, execution acks,
-//! sys metrics, git, filesystem, agent topology, and agent stream clients.
+//! Background channel draining, once per loop turn. The hub's snapshot and
+//! event subscription carry run state; a filesystem nudge has a standalone
+//! dashboard follow the event log into its hub; execution acks, sys metrics,
+//! git, the agent topology and the agent stream clients are decoration,
+//! never run state (see `tui/mod.rs`).
 
 use super::*;
 
@@ -82,7 +85,8 @@ impl App {
             }
         }
 
-        // -- debounced filesystem refresh --
+        // -- debounced filesystem refresh: a standalone dashboard applies
+        //    what runs appended to the event log since it last looked --
         if let Some(fs_watch) = &self.fs_watch {
             let mut got_refresh = false;
             let mut count = 0;
@@ -95,47 +99,8 @@ impl App {
             }
             if got_refresh {
                 self.render_dirty.insert(RenderDirty::SNAPSHOT);
-                // Incremental refresh (RC-6): avoid full re-bootstrap by
-                // checking whether the snapshot file actually changed.  We
-                // use the file size as a cheap proxy for content changes
-                // (avoids hashing on every filesystem event).  Only new
-                // events.jsonl lines past `last_events_offset` are replayed.
-                if let Some(state_hub) = &self._state_hub {
-                    if self.replay_disk_snapshots {
-                        let snap_path = self
-                            .workdir
-                            .join(".roko")
-                            .join("state")
-                            .join("state-snapshot.json");
-                        let snap_size = std::fs::metadata(&snap_path).ok().map(|m| m.len());
-                        let snap_changed = snap_size != self.last_snapshot_hash;
-                        if snap_changed {
-                            let _ = state_hub.bootstrap_from_workdir(&self.workdir);
-                            self.last_snapshot_hash = snap_size;
-                        }
-                        // Incremental event replay: only read bytes past the
-                        // last offset instead of replaying the entire log.
-                        let events_path = self.workdir.join(".roko").join("events.jsonl");
-                        if let Ok(meta) = std::fs::metadata(&events_path) {
-                            let file_len = meta.len();
-                            if file_len > self.last_events_offset {
-                                if let Ok(file) = std::fs::File::open(&events_path) {
-                                    use std::io::{Seek, SeekFrom};
-                                    let mut reader = std::io::BufReader::new(file);
-                                    if reader
-                                        .seek(SeekFrom::Start(self.last_events_offset))
-                                        .is_ok()
-                                    {
-                                        state_hub.replay_events_from_reader(&mut reader);
-                                    }
-                                }
-                                self.last_events_offset = file_len;
-                            }
-                        }
-                    }
-                } else if self.snapshot_rx.is_none() {
-                    // Legacy fallback: no StateHub and no snapshot_rx.
-                    self.tick_snapshot();
+                if let Some(event_log) = self.event_log.as_mut() {
+                    event_log.follow(&self.state_hub);
                 }
             }
         }
@@ -199,11 +164,7 @@ impl App {
     }
 
     pub(super) fn drain_snapshot_channel(&mut self) {
-        let Some(rx) = self.snapshot_rx.as_mut() else {
-            return;
-        };
-
-        if !rx.has_changed().unwrap_or(false) {
+        if !self.snapshot_rx.has_changed().unwrap_or(false) {
             return;
         }
 
@@ -211,7 +172,7 @@ impl App {
         // mutate self. Clone is unavoidable here (the sender owns the value),
         // but the downstream apply path now uses revision-based caching (#366)
         // so the expensive unified log rebuild is skipped when inputs are unchanged.
-        let snapshot = rx.borrow_and_update().clone();
+        let snapshot = self.snapshot_rx.borrow_and_update().clone();
         apply_dashboard_snapshot(
             &mut self.tui_state,
             &mut self.notifications,
@@ -329,10 +290,7 @@ impl App {
 
     pub(super) fn drain_state_events(&mut self) {
         const MAX_EVENTS: usize = 256;
-        let Some(subscription) = self.state_events.as_mut() else {
-            return;
-        };
-        let (events, dropped) = take_state_events(subscription, MAX_EVENTS);
+        let (events, dropped) = take_state_events(&mut self.state_events, MAX_EVENTS);
         if dropped > 0 {
             self.tui_state.push_agent_chunk(
                 "system",
@@ -524,11 +482,8 @@ impl App {
     }
 
     pub(super) fn apply_state_hub_agent_topology(&self, topology: roko_core::AgentTopology) {
-        let Some(state_hub) = &self._state_hub else {
-            return;
-        };
-
-        state_hub.update_snapshot(|snapshot| snapshot.agent_topology = topology);
+        self.state_hub
+            .update_snapshot(|snapshot| snapshot.agent_topology = topology);
     }
 
     pub(super) fn sync_agent_stream_clients(&mut self) {
@@ -537,13 +492,12 @@ impl App {
             return;
         }
 
-        let mut desired_ids = self
-            .data
+        let desired_ids = self
+            .tui_state
             .agents
             .iter()
             .map(|agent| agent.id.clone())
             .collect::<HashSet<_>>();
-        desired_ids.extend(self.tui_state.agents.iter().map(|agent| agent.id.clone()));
 
         let stale_ids = self
             .agent_stream_clients

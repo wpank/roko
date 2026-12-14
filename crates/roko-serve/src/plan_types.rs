@@ -107,7 +107,8 @@ pub struct PlanTaskDto {
     pub verify: Vec<PlanTaskVerifyDto>,
 }
 
-/// Wire-format envelope returned by the plan-tasks HTTP route.
+/// Wire-format envelope returned by the plan-tasks HTTP route, which sends it
+/// as it serializes: a field added here reaches every reader (bug-35c1f3).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanTasksDto {
     /// Identifier of the plan these tasks belong to.
@@ -117,8 +118,9 @@ pub struct PlanTasksDto {
     /// Ordered list of task details.
     pub tasks: Vec<PlanTaskDto>,
     /// Human-readable plan title, the one the plan listing gives: the first
-    /// heading of `plan.md`, else the plan id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// heading of `plan.md`, else the plan id. Null when the runtime gives
+    /// none.
+    #[serde(default)]
     pub title: Option<String>,
     /// Maximum number of tasks that can run in parallel for this plan.
     #[serde(default)]
@@ -132,11 +134,73 @@ pub struct PlanTasksDto {
     /// their own steps (`[meta] workspace_rungs`, unset runs them).
     #[serde(default = "workspace_rungs_default")]
     pub workspace_rungs: bool,
+    /// The workspace rungs each task runs after its own steps, by name: the
+    /// required `[[gates.rungs]]` that run a command, empty when the plan
+    /// opts out. With the tasks' steps and `plan_checks` it makes the CHECKS
+    /// total, so a surface needs no config read to count it (PORT-08). The
+    /// route fills it from the workspace's config; a runtime leaves it empty.
+    #[serde(default)]
+    pub workspace_rung_names: Vec<String>,
 }
 
 /// A plan runs the workspace's rungs unless it opts out.
 fn workspace_rungs_default() -> bool {
     true
+}
+
+/// A plan as `GET /api/plans` lists it, and as `GET /api/plans/{id}` starts
+/// its answer: the summary's fields, flattened, with `completed_task_count`.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanSummaryRow {
+    /// The plan's summary.
+    #[serde(flatten)]
+    pub summary: PlanSummaryDto,
+    /// `tasks_done` again, the name older clients read it by.
+    pub completed_task_count: usize,
+    /// For a plan still being written (`GET /api/plans?writing=true`,
+    /// gap-6774b5): its write's `run_id`, `stage`, `elapsed_secs`, `calls`,
+    /// `cost_usd` and `max_usd`. Absent for a plan on disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub writing: Option<serde_json::Value>,
+}
+
+impl From<PlanSummaryDto> for PlanSummaryRow {
+    fn from(summary: PlanSummaryDto) -> Self {
+        Self {
+            completed_task_count: summary.tasks_done,
+            summary,
+            writing: None,
+        }
+    }
+}
+
+/// `GET /api/plans/{id}`: the plan's row, the run a resume would continue,
+/// and its last run whatever became of it.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanDetailDto {
+    /// The plan's summary and `completed_task_count`.
+    #[serde(flatten)]
+    pub row: PlanSummaryRow,
+    /// The run a resume would continue (bug-cbdb6b, gap-b78706), or null.
+    pub resumable_run: Option<crate::runtime::CheckpointRun>,
+    /// The plan's last run, from its checkpoint (gap-6d2dd2), or null.
+    pub last_run: Option<LastRunDto>,
+}
+
+/// A plan's last run: what its checkpoint records, and what only the run's
+/// request and serve's handle of it know, while serve holds the run.
+#[derive(Debug, Clone, Serialize)]
+pub struct LastRunDto {
+    /// What the checkpoint records.
+    #[serde(flatten)]
+    pub run: crate::runtime::CheckpointRun,
+    /// The cap the run's request set (gap-acfe4b); a resume's cap counts the
+    /// whole run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_usd: Option<f64>,
+    /// When serve accepted the run, RFC 3339 with milliseconds (gap-c1726f).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
 }
 
 /// Wire-format representation of a plan's raw TOML source.

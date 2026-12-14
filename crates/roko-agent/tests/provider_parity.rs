@@ -13,7 +13,6 @@
 use roko_agent::parity_matrix::{
     Capability, CapabilityState, ProviderCapabilityMatrix, provider_label,
 };
-use roko_agent::provider::ProviderError;
 use roko_agent::translate::{
     BackendResponse, ClaudeTranslator, GeminiTranslator, OpenAiTranslator, ReActTranslator,
     RenderedTools, Translator,
@@ -373,67 +372,6 @@ mod react {
                 assert!(text.contains("bash"));
             }
             other => panic!("expected SystemPromptBlock for ReAct, got: {other:?}"),
-        }
-    }
-}
-
-// ── Error classification tests ───────────────────────────────────────────
-
-mod error_handling {
-    use super::*;
-    use roko_agent::provider::adapter_for_kind;
-
-    #[test]
-    fn classify_401_as_auth_failure() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("fixtures/common/401_auth_failure.json")).unwrap();
-        for kind in [
-            ProviderKind::OpenAiCompat,
-            ProviderKind::AnthropicApi,
-            ProviderKind::CerebrasApi,
-        ] {
-            let adapter = adapter_for_kind(kind);
-            let err = adapter.classify_error(401, &fixture);
-            assert!(
-                matches!(err, ProviderError::AuthFailure),
-                "{kind:?} should classify 401 as AuthFailure, got: {err:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn classify_429_as_rate_limit() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("fixtures/common/429_rate_limit.json")).unwrap();
-        for kind in [
-            ProviderKind::OpenAiCompat,
-            ProviderKind::AnthropicApi,
-            ProviderKind::CerebrasApi,
-        ] {
-            let adapter = adapter_for_kind(kind);
-            let err = adapter.classify_error(429, &fixture);
-            assert!(
-                matches!(err, ProviderError::RateLimit { .. }),
-                "{kind:?} should classify 429 as RateLimit, got: {err:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn classify_500_as_server_error() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("fixtures/common/500_server_error.json")).unwrap();
-        for kind in [
-            ProviderKind::OpenAiCompat,
-            ProviderKind::AnthropicApi,
-            ProviderKind::CerebrasApi,
-        ] {
-            let adapter = adapter_for_kind(kind);
-            let err = adapter.classify_error(500, &fixture);
-            assert!(
-                matches!(err, ProviderError::ServerError(500)),
-                "{kind:?} should classify 500 as ServerError(500), got: {err:?}"
-            );
         }
     }
 }

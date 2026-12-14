@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command as ProcessCommand, Output, Stdio};
 use std::time::{Duration, Instant};
 
+pub mod fake_openai;
 pub mod scripted_provider;
 
 use scripted_provider::{Script, ScriptedProvider};

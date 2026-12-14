@@ -1,9 +1,8 @@
 //! `roko new` scaffolders — generate compilable boilerplate for Synapse traits.
 //!
-//! Nine scaffold types are supported:
+//! Eight scaffold types are supported:
 //! - `gate` — Verify trait impl with one passing test
 //! - `scorer` — Score trait impl
-//! - `router` — Route trait impl
 //! - `policy` — React trait impl
 //! - `substrate` — Store trait impl
 //! - `composer` — Compose trait impl
@@ -20,7 +19,6 @@ use anyhow::{Context, Result, bail};
 pub const SCAFFOLD_TYPES: &[&str] = &[
     "gate",
     "scorer",
-    "router",
     "policy",
     "substrate",
     "composer",
@@ -37,7 +35,6 @@ pub fn scaffold(type_name: &str, name: &str, output_dir: &Path) -> Result<Vec<Pa
     match type_name {
         "gate" => scaffold_gate(name, output_dir),
         "scorer" => scaffold_scorer(name, output_dir),
-        "router" => scaffold_router(name, output_dir),
         "policy" => scaffold_policy(name, output_dir),
         "substrate" => scaffold_substrate(name, output_dir),
         "composer" => scaffold_composer(name, output_dir),
@@ -223,78 +220,6 @@ mod tests {{
         let signal = test_signal(0.75);
         let result = scorer.score(&signal, &Context::default());
         assert!((result.confidence - 0.75).abs() < f32::EPSILON);
-    }}
-}}
-"#
-    );
-
-    write_scaffold_file(&file_path, &content)?;
-    Ok(vec![file_path])
-}
-
-fn scaffold_router(name: &str, output_dir: &Path) -> Result<Vec<PathBuf>> {
-    let struct_name = format!("{}Route", to_pascal_case(name));
-    let mod_name = to_snake_case(name);
-    let file_path = output_dir.join(format!("{mod_name}_router.rs"));
-
-    let content = format!(
-        r#"//! {struct_name} — custom router implementation.
-
-use roko_core::{{Cell, Context, Outcome, Selection, Signal}};
-use roko_core::traits::Route;
-
-/// {struct_name} routes signals to appropriate handlers.
-pub struct {struct_name};
-
-impl Cell for {struct_name} {{
-    fn cell_id(&self) -> &str {{
-        "{mod_name}_router"
-    }}
-    fn cell_name(&self) -> &str {{
-        "{struct_name}"
-    }}
-}}
-
-impl Route for {struct_name} {{
-    fn select(&self, candidates: &[Signal], _ctx: &Context) -> Option<Selection> {{
-        // TODO: implement your routing logic here.
-        // Return a Selection identifying the chosen candidate, or None.
-        candidates.first().map(|s| Selection::new(s.id.clone(), "{mod_name}_router"))
-    }}
-
-    fn feedback(&self, _outcome: &Outcome) {{
-        // TODO: learn from selection outcomes to improve future routing.
-    }}
-
-    fn name(&self) -> &str {{
-        "{mod_name}_router"
-    }}
-}}
-
-#[cfg(test)]
-mod tests {{
-    use super::*;
-    use roko_core::{{Body, Kind}};
-
-    fn test_signal() -> Signal {{
-        Signal::builder(Kind::Task)
-            .body(Body::text("test signal"))
-            .build()
-    }}
-
-    #[test]
-    fn selects_first_candidate() {{
-        let router = {struct_name};
-        let candidates = vec![test_signal()];
-        let selection = router.select(&candidates, &Context::default());
-        assert!(selection.is_some());
-    }}
-
-    #[test]
-    fn returns_none_for_empty_candidates() {{
-        let router = {struct_name};
-        let selection = router.select(&[], &Context::default());
-        assert!(selection.is_none());
     }}
 }}
 "#
@@ -820,10 +745,9 @@ mod tests {
 
     #[test]
     fn scaffold_types_list_is_complete() {
-        assert_eq!(SCAFFOLD_TYPES.len(), 9);
+        assert_eq!(SCAFFOLD_TYPES.len(), 8);
         assert!(SCAFFOLD_TYPES.contains(&"gate"));
         assert!(SCAFFOLD_TYPES.contains(&"scorer"));
-        assert!(SCAFFOLD_TYPES.contains(&"router"));
         assert!(SCAFFOLD_TYPES.contains(&"policy"));
         assert!(SCAFFOLD_TYPES.contains(&"substrate"));
         assert!(SCAFFOLD_TYPES.contains(&"composer"));
@@ -853,17 +777,6 @@ mod tests {
         let content = std::fs::read_to_string(&files[0]).unwrap();
         assert!(content.contains("RelevanceScorer"));
         assert!(content.contains("impl ScoreTrait for"));
-        assert!(content.contains("impl Cell for"));
-    }
-
-    #[test]
-    fn scaffold_router_produces_output() {
-        let dir = tempfile::tempdir().unwrap();
-        let files = scaffold_router("priority", dir.path()).unwrap();
-        assert_eq!(files.len(), 1);
-        let content = std::fs::read_to_string(&files[0]).unwrap();
-        assert!(content.contains("PriorityRoute"));
-        assert!(content.contains("impl Route for"));
         assert!(content.contains("impl Cell for"));
     }
 

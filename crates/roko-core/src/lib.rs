@@ -1,38 +1,18 @@
-//! Roko kernel — the universal Signal type and six traits that compose to express
-//! every capability in the Roko orchestration system.
+//! roko-core: the types and contracts every roko crate shares.
 //!
-//! # Architecture
+//! - [`Signal`] (`signal.rs`): the content-addressed datum with provenance and
+//!   lineage that Graph cells exchange and the signal log stores. `Engram` is
+//!   its legacy alias.
+//! - The kernel traits ([`traits`]): [`Store`], [`ColdStore`],
+//!   [`Score`](traits::Score), [`Verify`], [`Compose`], [`React`], [`Bus`] and
+//!   [`Connect`], each implemented in the crates above this one.
+//! - The configuration schema and loader ([`config`]).
+//! - Types shared across crates: dashboard snapshots and events, runtime
+//!   events, jobs, tasks and tools.
+//! - Safety policies: child-process environments ([`child_env`]), the immune
+//!   system ([`immune`]) and role policy manifests ([`policy_manifest`]).
 //!
-//! The entire Roko system is built from **one noun** ([`Signal`]) and **six verbs**:
-//!
-//! | Trait | Purpose |
-//! |---|---|
-//! | [`Store`] | Store and query signals |
-//! | [`Score`](traits::Score) | Rate signals along multi-dimensional axes |
-//! | [`Verify`] | Verify signals against ground truth |
-//! | [`Route`] | Select one signal from many candidates |
-//! | [`Compose`] | Combine signals into a new signal under a budget |
-//! | [`React`] | Watch signal streams and emit new signals (interventions) |
-//!
-//! Every capability — coding-agent spawning, verification gates, context assembly,
-//! model routing, memory retrieval, chain participation, bounty markets, HDC search
-//! — is one of these six verbs operating on Signals.
-//!
-//! # The Universal Loop
-//!
-//! Every operation in Roko follows the same shape:
-//!
-//! ```text
-//! query substrate → score → route/compose → gate verdict → write back → policy fires
-//! ```
-//!
-//! See [`select_compose_verify_persist`] for the concrete implementation.
-//!
-//! # Extensibility
-//!
-//! All enums marked `#[non_exhaustive]` can grow without breaking downstream impls.
-//! New capabilities are added by implementing one of the six traits; no core
-//! changes are needed.
+//! Enums marked `#[non_exhaustive]` can grow without breaking downstream code.
 
 // The kernel defines 800+ public types and trait impls; these specific lints
 // fire across hundreds of items and would require mass-renaming/restructuring.
@@ -69,19 +49,6 @@
     clippy::use_self
 )]
 
-/// Generate a short share token: `<unix_millis_hex>-<rand_hex>`.
-#[must_use]
-pub fn generate_share_token() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let rand_part: u16 = (millis as u16) ^ (std::process::id() as u16);
-    format!("{millis:x}-{rand_part:04x}")
-}
-
 pub mod affect;
 pub mod agent;
 /// Cross-cut arbitration protocol for resolving Daimon/Neuro/Dreams conflicts (INT-21).
@@ -92,11 +59,9 @@ pub mod audit_home;
 /// Plain audit data shared across crates (S05 §4.1, §4.6, §5).
 pub mod audit_types;
 pub mod body;
-pub mod build;
 /// Additional Bus backend implementations: BroadcastBus, MemoryBus, MultiBus.
 pub mod bus_backends;
 pub mod capabilities;
-pub mod catalyst;
 /// The Cell trait — universal computation unit for all protocol implementations.
 pub mod cell;
 /// Typed cell payload contracts for graph-level inter-cell communication (#250).
@@ -106,7 +71,6 @@ pub mod cfactor;
 pub mod chat_types;
 /// Environment policies for gate commands and provider CLI subprocesses.
 pub mod child_env;
-pub mod cognitive_registry;
 pub mod cognitive_workspace;
 pub mod conductor;
 pub mod config;
@@ -131,8 +95,6 @@ pub mod duration;
 /// Backward-compatible re-export module — canonical definitions live in [`signal`].
 pub mod engram;
 pub mod error;
-/// Payload contracts carried by MCP, A2A, and x402 transports.
-pub mod exoskeleton;
 pub mod extension;
 /// Feed trait for agent-produced data streams (Raw, Derived, Composite, Meta).
 pub mod feed;
@@ -144,8 +106,6 @@ pub mod feed_cell;
 pub mod feed_runtime;
 /// Built-in and derived feed implementations.
 pub mod feeds;
-/// Forensic replay engine for causal decision reconstruction (SAFE-12).
-pub mod forensic;
 pub mod foundation;
 /// Shared GitOps types: `GitOpsConfig`, `GitOpsRetryPolicy`, `ConfigDrift`.
 pub mod gitops;
@@ -162,9 +122,11 @@ pub mod io;
 pub mod job;
 pub mod kind;
 pub mod language;
+/// The `.roko/` directory layout: the one catalog of workspace paths, its
+/// version and its migrations.
+pub mod layout;
 pub mod lens_circuit_breaker;
 pub mod lens_registry;
-pub mod loop_tick;
 pub mod metric;
 pub mod namespace;
 pub mod obs {
@@ -213,7 +175,6 @@ pub mod phase;
 pub mod plan_mutation;
 pub mod plugin;
 pub mod policy_manifest;
-pub mod polyglot;
 pub mod prediction;
 /// Dated price snapshots (`config/prices/`) and API-equivalent costs priced from them.
 pub mod pricing_snapshot;
@@ -222,14 +183,15 @@ pub mod provenance;
 pub mod provider_catalog;
 pub mod pulse;
 pub mod query;
-/// P4-22: Quorum sensing for agent group coordination.
-pub mod quorum;
 /// Pure-data DAGs of score operations.
 pub mod recipe;
 /// Atomic TOML recipe persistence.
 pub mod recipe_store;
 /// Shared retention policy type for all data-management subsystems.
 pub mod retention;
+/// The security of roko's workspace directory, `.roko`: created private,
+/// tightened when others can write it, judged for the secure opens.
+pub mod roko_dir;
 /// ULID-based plan-scoped run identifier.
 pub mod run_id;
 pub use core_event::{CoreEvent, core_event_to_dashboard_events};
@@ -249,8 +211,6 @@ pub mod temperament;
 pub mod todo_dag;
 pub mod tool;
 pub mod traits;
-/// Bounded in-memory transcript store with lossless control events.
-pub mod transcript_store;
 /// Trigger protocol types — TriggerProtocol, TriggerBinding, TriggerEvent, TriggerHandle,
 /// TriggerState, TriggerSource, and related configuration types.
 pub mod trigger;
@@ -260,7 +220,6 @@ pub mod verdict;
 pub mod webhook_alert;
 /// Relay envelopes, room names, recovery, and backpressure contracts.
 pub mod wire_protocol;
-pub mod workspace;
 
 pub use affect::{BehavioralState, DaimonPolicy, EmotionalTag, PadVector};
 pub use agent::{
@@ -273,7 +232,6 @@ pub use arbitration::{
 };
 pub use attestation::{Attestation, ChainAttestation, Ed25519Signature, PublicKey};
 pub use body::Body;
-pub use build::{BuildCommand, BuildSystem};
 pub use bus_backends::{
     BroadcastBus, BroadcastBusReceiver, BusErased, MemoryBus, MemoryBusReceiver, MultiBus,
 };
@@ -281,7 +239,6 @@ pub use capabilities::{
     CachedCapabilityChecker, Capability, CapabilityCheck, CapabilitySet, CellCapabilities,
     GraphAllowList, SpaceGrant, capabilities_for_taint, effective_capabilities,
 };
-pub use catalyst::{CatalystImpactSummary, CatalystScorer, CatalystSignalSource};
 pub use cell::*;
 pub use cell_payloads::{GateResult, RungResult};
 pub use cfactor::{CFactorPolicy, CFactorSource, CFactorSummary};
@@ -290,7 +247,6 @@ pub use chat_types::{
     RequestOptions, ResponseFormat, ResponseMetadata, SessionState, ToolCallFunction,
     ToolCallMessage, ToolChoice, Usage,
 };
-pub use cognitive_registry::CognitiveRegistry;
 pub use cognitive_workspace::{
     COGNITIVE_WORKSPACE_SCHEMA_VERSION, CapabilityGrant, CognitiveWorkspace, ContextPolicyAuditRef,
     ContextRejectionAudit, ContextRejectionAuditReason, ContextScopeAudit, ContextSectionAudit,
@@ -333,19 +289,14 @@ pub use feeds::{
     DerivedFeedCell, EpisodeOutcomeFeed, EpisodeOutcomeFeedConfig, FeedTransform, FileWatchFeed,
     ProviderHealthFeed, ProviderHealthSample, ProviderHealthSnapshot,
 };
-pub use forensic::{
-    ForensicReplay, ForensicReplayLogger, GateVerdictRecord, PolicyDecisionRecord, PolicyOutcome,
-    ReconstructionStep, RouterAlternative, RouterDecisionRecord, ScoredReference, StepStatus,
-};
 pub use foundation::{
     BoxModelStream, ChatMessage as FoundationChatMessage, Effect, EffectExecutor, EffectOutcome,
     EventConsumer, FeedbackEvent, FeedbackSink, GateClassification, GateConfig, GateReport,
     GateRunner, GateVerdict, GenerationSettings, KnowledgeQuery, MessageRole, ModelCallRequest,
     ModelCallResponse, ModelCaller, ModelInputBlock, ModelInputImage, ModelInputMessage,
-    ModelStreamEvent, PromptAssembler, PromptSpec, SharedGateError, SharedGateEvaluator,
-    SharedGateRequest, SharedGateVerdict, ShellGateCommand, TokenUsage,
-    model_call_failure_to_stream, model_call_response_to_stream, validate_model_input_images,
-    validate_model_input_messages,
+    ModelStreamEvent, SharedGateError, SharedGateEvaluator, SharedGateRequest, SharedGateVerdict,
+    ShellGateCommand, TokenUsage, model_call_failure_to_stream, model_call_response_to_stream,
+    validate_model_input_images, validate_model_input_messages,
 };
 pub use groups::{
     AssignmentStrategy, CoordinationMode, Group, GroupConfig, GroupContextBidder, GroupEvent,
@@ -366,7 +317,7 @@ pub use immune::{
 };
 pub use kind::{Kind, KindEntry, KindRegistry};
 pub use language::{Import, ImportKind, LanguageProvider, Symbol, SymbolKind, Visibility};
-pub use loop_tick::{SignalSelectionOutcome, select_compose_verify_persist};
+pub use layout::{LayoutVersion, RokoLayout};
 pub use metric::{ConfigHash, Headlines, TaskMetric, compute_headlines};
 pub use operating_frequency::{
     OperatingFrequency, OperatingFrequencyAffect, OperatingFrequencyScheduleContext,
@@ -387,7 +338,6 @@ pub use policy_manifest::{
     PromptPolicySection, PromptSectionSource, RolePolicyManifest, RoleProfile, RoleSafetyPolicy,
     SectionBudget, ToolCapabilityPolicy, intersect_capabilities,
 };
-pub use polyglot::{PolyglotProject, detect_polyglot};
 pub use prediction::{
     AccuracyStats, CalibrationStats, CalibrationTracker, ChainCondition, ChainMetric,
     ChainQueryPayload, ChainTarget, ChangeContext, CodingMetric, CodingQueryPayload, CodingScope,
@@ -421,9 +371,9 @@ pub use signal::{
 };
 pub use signal_kinds::*;
 pub use task::{
-    GlobalTaskId, PlanStatus, Task, TaskCategory, TaskComplexityBand, TaskContextWeight,
-    TaskDomain, TaskHints, TaskMeta, TaskQualityProfile, TaskReasoningLevel, TaskSpeedPriority,
-    TaskStatus, TaskTier, WorkspaceKind,
+    PlanStatus, Task, TaskCategory, TaskComplexityBand, TaskContextWeight, TaskDomain, TaskHints,
+    TaskMeta, TaskQualityProfile, TaskReasoningLevel, TaskSpeedPriority, TaskStatus, TaskTier,
+    WorkspaceKind,
 };
 pub use usage::{UsageObservation, UsageSource};
 // Note: tool::FailureKind (for tool-call failures) is NOT re-exported here to avoid
@@ -468,13 +418,7 @@ pub use tool::{
     TranscriptEvent, TranscriptEventMeta, TranscriptRecord, VecToolRegistry, classify_tool_error,
     compute_reward, galileo_tsq, profile_for_model,
 };
-pub use traits::{
-    Bus, ColdStore, Compose, Connect, Observe, React, Route, Store, Substrate, Trigger, Verify,
-};
-pub use transcript_store::{
-    ChannelDropReport, PriorityEventChannel, ReplayMismatch, StoreError, StoreStats,
-    TranscriptFilter, TranscriptPage, TranscriptReplayContract, TranscriptStore,
-};
+pub use traits::{Bus, ColdStore, Compose, Connect, React, Store, Verify};
 pub use trigger::{
     Author, BusTrigger, ChainEventTrigger, ConcurrencyPolicy, CronTrigger, Expr, FileWatchEvent,
     FileWatchTrigger, GRADUATION_EVENTS, GraphRef, InputFieldMapping, RateLimit, RateLimitAction,
@@ -488,37 +432,4 @@ pub use trigger::{
 // Note: The `Score` protocol trait (formerly `Scorer`) is NOT re-exported at
 // the crate root to avoid colliding with the `Score` value struct. Access it
 // via `roko_core::traits::Score` or import with an alias.
-pub use verdict::{
-    Outcome, PublishPipelineResult, PublishStage, PublishStageResult, Selection, TestCount, Verdict,
-};
-#[allow(deprecated)]
-pub use workspace::Workspace;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn share_token_format() {
-        let token = generate_share_token();
-        // Token must be non-empty and contain a hyphen separator.
-        assert!(!token.is_empty(), "token should not be empty");
-        assert!(
-            token.contains('-'),
-            "token should contain a hyphen: {token}"
-        );
-        // Both parts should be valid hex.
-        let parts: Vec<&str> = token.splitn(2, '-').collect();
-        assert_eq!(parts.len(), 2, "token should have two parts: {token}");
-        assert!(
-            u128::from_str_radix(parts[0], 16).is_ok(),
-            "first part should be hex: {}",
-            parts[0]
-        );
-        assert!(
-            u16::from_str_radix(parts[1], 16).is_ok(),
-            "second part should be 4-char hex: {}",
-            parts[1]
-        );
-    }
-}
+pub use verdict::{PublishPipelineResult, PublishStage, PublishStageResult, TestCount, Verdict};

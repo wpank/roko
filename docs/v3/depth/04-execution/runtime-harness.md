@@ -37,11 +37,10 @@ pub struct CellResources {
 }
 ```
 
-This decouples cells from the full `RuntimeServices` facade. Cells only
-see the handles they need, and multiple graphs can share the same service
+This decouples cells from whatever assembled the services. Cells only see
+the handles they need, and multiple graphs can share the same service
 instances. The decoupling also makes cells testable in isolation -- tests
-construct a `CellResources` with mock handles rather than building the
-full `RuntimeServices`.
+construct a `CellResources` with mock handles.
 
 ---
 

@@ -594,7 +594,7 @@ impl PlaybookRules {
 
     /// Apply demurrage decay to all rules' attention budgets.
     ///
-    /// Call this at the start of each feedback cycle (e.g. `record_completed_run`).
+    /// Call this at the start of each feedback cycle.
     pub fn tick_demurrage_all(&self, now_ms: i64) {
         let mut guard = self.rules.write();
         for rule in guard.iter_mut() {

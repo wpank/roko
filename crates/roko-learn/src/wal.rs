@@ -47,21 +47,21 @@
 //!
 //! | Variant | What it records |
 //! |---------|----------------|
-//! | `CascadeObservation` | One cascade router LinUCB arm update (model slug, context features, reward) |
-//! | `ModelCallObservation` | The same update, journaled by a model-call surface (see below) |
+//! | `CascadeObservation` | One cascade router LinUCB arm update (model slug, context features, reward); nothing writes it, and an older WAL's entries are replayed |
+//! | `ModelCallObservation` | The same update, journaled by a Graph run or a model-call surface (see below) |
 //! | `ModelCallObservationsFolded` | Ids of model-call observations already in a snapshot |
 //! | `SuccessRetraction` | A routing success that a hindsight relabel retracted (model slug, task category) |
-//! | `ExperimentOutcome` | One A/B prompt experiment trial (variant ID, success flag) |
-//! | `GateThresholdUpdate` | One gate rung EMA update (rung index, passed flag) |
+//! | `ExperimentOutcome` | One A/B prompt experiment trial (variant ID, success flag); nothing writes it, and an older WAL's entries are replayed |
+//! | `GateThresholdUpdate` | One gate rung EMA update (rung index, passed flag); nothing writes or replays it |
 //!
 //! Each variant carries exactly the fields needed to replay the in-memory update,
 //! not a full snapshot. This keeps entries small (~100-400 bytes each).
 //!
 //! # Model-call observations
 //!
-//! Model-call surfaces (feedback Path B: chat, direct dispatch, ACP, the
-//! vision loop, serve) journal each observation with an `id` before they
-//! apply it. In the shared `wal.jsonl` they wrote, a
+//! A Graph run's routing sink and the model-call surfaces that observe the
+//! router (feedback Path B: the vision loop, serve) journal each observation
+//! with an `id` before they apply it. In the shared `wal.jsonl` they wrote, a
 //! `ModelCallObservationsFolded` marker names the ids a saved snapshot
 //! contains, and replay skips those. Segments need no markers: a writer
 //! truncates its segment once a saved snapshot holds its entries.
@@ -180,7 +180,10 @@ pub enum WalEntry {
         /// Unix timestamp in milliseconds.
         ts_ms: i64,
     },
-    /// A gate rung adaptive threshold EMA update.
+    /// A gate rung adaptive threshold EMA update. Nothing writes or replays
+    /// it: Graph runs update `gate-thresholds.json` under the file's lock
+    /// (roko-cli's `GateThresholds::update_locked`), its one writer. The
+    /// variant stays so that segments an older binary wrote still parse.
     GateThresholdUpdate {
         /// Gate rung index (0-based).
         rung: u32,

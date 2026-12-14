@@ -284,7 +284,11 @@ impl KnowledgeStore {
                 if let Some(entry) = updated_existing
                     .iter_mut()
                     .find(|e| e.id == confirmation.confirmed_entry_id)
-                    && confirm_by_repeat(entry, &episodes_of(&confirmation.confirming_entry_id))
+                    && confirm_by_repeat(
+                        entry,
+                        &episodes_of(&confirmation.confirming_entry_id),
+                        &self.promotion_rule(),
+                    )
                 {
                     counted.push(confirmation.clone());
                 }

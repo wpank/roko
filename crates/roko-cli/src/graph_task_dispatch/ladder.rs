@@ -35,6 +35,7 @@ use roko_learn::self_model::cascade::StepAction;
 use roko_learn::telemetry::{AttemptLadder, AttemptVerdictRecord, Blame, LadderReason};
 
 use super::attempt::AttemptContext;
+use super::call_failure::{CallFailure, OUTPUT_LIMIT};
 use super::retry_feedback::LadderStanding;
 use super::try_allowance::{RungAllowance, RungBounds};
 use super::*;
@@ -96,21 +97,10 @@ impl TryReason {
     }
 }
 
-/// What dispatch remembers of each task's tries (gap-aaaaae): the step of
-/// its last routed try, by task (`"{plan_id}/{task_id}"`), and why each
-/// unsettled try runs where it does, by attempt key.
-#[derive(Debug, Default)]
-pub(super) struct TryBook {
-    last_step: HashMap<String, u32>,
-    reasons: HashMap<String, TryReason>,
-    /// Each task's run of infra failures of one class on one rung
-    /// (bug-9b65dc).
-    infra_runs: HashMap<String, InfraRun>,
-}
-
-/// A task's run of infra-blamed failures of one class on one rung.
+/// A task's run of infra-blamed failures of one class on one rung, which
+/// its [`super::task_run::TaskRunState`] keeps.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct InfraRun {
+pub(super) struct InfraRun {
     /// The rung, by its index among the task's rungs.
     rung: Option<u32>,
     /// The failures' class ([`infra_failure_class`]).
@@ -309,10 +299,8 @@ impl GraphTaskDispatcher {
         step: u32,
     ) {
         let reason = self.try_reason(spec, task, attempt, plan, step);
-        self.tries
-            .lock()
-            .reasons
-            .insert(attempt.key.attempt_key(), reason);
+        self.task_runs
+            .note_try_reason(attempt.key.attempt_key(), reason);
         let Some(ladder) = self.routing_ladder() else {
             return;
         };
@@ -369,7 +357,7 @@ impl GraphTaskDispatcher {
                 // The task's last attempt, with no rung left to climb: M1's
                 // cap stops the climb as the top rung does (8124).
                 let top = self.climbs_left(task, attempt.harness_decision(), rung, step) == 0;
-                let task_key = format!("{}/{}", spec.plan_id, task.id);
+                let task_key = TaskRunKey::of(spec, task);
                 (
                     record,
                     top && self.attempt_in_run(&task_key) >= self.live_max_retries(spec, task),
@@ -404,7 +392,7 @@ impl GraphTaskDispatcher {
     /// Why the attempt keyed `attempt_key` runs where it does, as routing
     /// recorded it ([`Self::try_reason`]); `None` before it is routed.
     pub(super) fn routed_try_reason(&self, attempt_key: &str) -> Option<TryReason> {
-        self.tries.lock().reasons.get(attempt_key).copied()
+        self.task_runs.try_reason(attempt_key)
     }
 
     /// Why `attempt` of `task` runs where `plan` put it, `step` rungs above
@@ -427,11 +415,9 @@ impl GraphTaskDispatcher {
         ) {
             return TryReason::Pinned;
         }
-        let last = self
-            .tries
-            .lock()
-            .last_step
-            .insert(format!("{}/{}", spec.plan_id, task.id), step);
+        let last = self.task_runs.with(&TaskRunKey::of(spec, task), |state| {
+            state.last_step.replace(step)
+        });
         if attempt.key.attempt <= 1 {
             return TryReason::Start;
         }
@@ -459,10 +445,8 @@ impl GraphTaskDispatcher {
     /// its ordinal.
     fn take_try_reason(&self, verdict: &AttemptVerdictRecord) -> TryReason {
         let routed = self
-            .tries
-            .lock()
-            .reasons
-            .remove(&verdict.identity.attempt_key);
+            .task_runs
+            .take_try_reason(&verdict.identity.attempt_key);
         if !verdict.executed.failover_chain.is_empty() {
             return TryReason::Failover;
         }
@@ -699,11 +683,11 @@ impl GraphTaskDispatcher {
         task: &TaskDef,
         settled: &SettledAttempt,
     ) -> bool {
-        let task_key = format!("{}/{}", spec.plan_id, task.id);
+        let task_key = TaskRunKey::of(spec, task);
         if settled.succeeded() {
             self.gate_retry_context
                 .clear_ladder(&spec.plan_id, &task.id);
-            self.tries.lock().infra_runs.remove(&task_key);
+            self.end_infra_run(&task_key);
             return false;
         }
         // A try handed back for a blocker in another task's file is not the
@@ -725,7 +709,7 @@ impl GraphTaskDispatcher {
             self.note_infra_failure(spec, task, settled, ladder);
             return false;
         }
-        self.tries.lock().infra_runs.remove(&task_key);
+        self.end_infra_run(&task_key);
         let Some(routing) = self.routing_ladder() else {
             return false;
         };
@@ -816,6 +800,11 @@ impl GraphTaskDispatcher {
         ladder.exhausted
     }
 
+    /// End `key`'s task's run of infra failures ([`Self::note_infra_failure`]).
+    fn end_infra_run(&self, key: &TaskRunKey) {
+        self.task_runs.with(key, |state| state.infra_run = None);
+    }
+
     /// Count `settled`, a try of `task` on `ladder`'s rung that was not the
     /// agent's failure, toward the task's run of infra failures of one class
     /// there (bug-9b65dc). Such a failure is not a failed try; but the same
@@ -832,21 +821,17 @@ impl GraphTaskDispatcher {
         settled: &SettledAttempt,
         ladder: &AttemptLadder,
     ) {
-        let task_key = format!("{}/{}", spec.plan_id, task.id);
+        let task_key = TaskRunKey::of(spec, task);
         let Some(class) = infra_failure_class(settled) else {
-            self.tries.lock().infra_runs.remove(&task_key);
+            self.end_infra_run(&task_key);
             return;
         };
-        let count = {
-            let mut tries = self.tries.lock();
-            let run = tries
-                .infra_runs
-                .entry(task_key.clone())
-                .or_insert_with(|| InfraRun {
-                    rung: ladder.index,
-                    class: class.clone(),
-                    count: 0,
-                });
+        let count = self.task_runs.with(&task_key, |state| {
+            let run = state.infra_run.get_or_insert_with(|| InfraRun {
+                rung: ladder.index,
+                class: class.clone(),
+                count: 0,
+            });
             if run.rung != ladder.index || run.class != class {
                 *run = InfraRun {
                     rung: ladder.index,
@@ -856,11 +841,11 @@ impl GraphTaskDispatcher {
             }
             run.count = run.count.saturating_add(1);
             run.count
-        };
+        });
         if count < INFRA_FAILURES_PER_RUNG {
             return;
         }
-        self.tries.lock().infra_runs.remove(&task_key);
+        self.end_infra_run(&task_key);
         let rung = ladder.rung.as_deref().unwrap_or("-");
         let index = ladder.index.and_then(|index| usize::try_from(index).ok());
         let role = task.role.as_deref().unwrap_or("implementer");
@@ -966,48 +951,44 @@ impl GraphTaskDispatcher {
 /// [`FAILURES_PER_RUNG`] failed checks (bug-9b65dc).
 const INFRA_FAILURES_PER_RUNG: u32 = 2;
 
-/// Failure kinds of the provider account, not of the model on the task:
-/// failover and the circuit breaker answer them, so a run of them never
-/// climbs.
-const ACCOUNT_FAILURES: [&str; 4] = [
-    "rate_limit",
-    "provider_exhausted",
-    "insufficient_credits",
-    "auth_failure",
-];
-
-/// What a try's failure reason says before the reason code of an immune
-/// denial of its provider result (the boundary's `denied_result`).
-const IMMUNE_DENIAL: &str = "denied by immune boundary (reason: ";
+/// The shared failure classifier's kinds of a failure of the provider
+/// account, not of the model on the task: failover and the circuit breaker
+/// answer them, so a run of them never climbs. A spent usage window and a
+/// refused bill have classes of their own ([`CallFailure`]).
+const ACCOUNT_FAILURES: [&str; 2] = ["rate_limit", "auth_failure"];
 
 /// The class of `settled`'s infra-blamed failure, as a run of them on one
-/// rung counts it (bug-9b65dc): an immune denial by its reason code
+/// rung counts it (bug-9b65dc), from the class its provider call failed with
+/// ([`SettledAttempt::call_failure`]): an immune denial by its reason code
 /// (`denied:provider_stream_limit_exceeded`), any other failure by its
-/// outcome and the shared failure classifier's kind (`provider_error:timeout`
-/// for a stream that stalled, `provider_error:server_error` for one that
-/// broke). `None` for a failover substitute's try and for a failure of the
-/// provider account ([`ACCOUNT_FAILURES`]).
+/// outcome and its kind (`provider_error:timeout` for a stream that stalled,
+/// `provider_error:server_error` for one that broke, `timeout:timeout` for an
+/// attempt that ran out of time or that the stall watchdog cancelled). A try
+/// that no provider call failed (the harness's own failure) counts by its
+/// outcome alone. `None` for a failover substitute's try, for a failure of
+/// the provider account ([`ACCOUNT_FAILURES`], a spent usage window, a
+/// refused bill), and for a denial no retry can change, which ends the task.
 fn infra_failure_class(settled: &SettledAttempt) -> Option<String> {
     let verdict = &settled.verdict;
     if !verdict.executed.failover_chain.is_empty() {
         return None;
     }
-    let reason = settled.failure_reason.as_deref().unwrap_or_default();
-    if let Some(code) = immune_denial(reason) {
-        return Some(format!("denied:{code}"));
-    }
-    let kind = crate::dispatch_v2::classify_provider_error(&reason.to_ascii_lowercase());
-    (!ACCOUNT_FAILURES.contains(&kind)).then(|| format!("{}:{kind}", wire_word(&verdict.outcome)))
-}
-
-/// The reason code of an immune denial of a try's provider result, from the
-/// try's `failure_reason` (`provider: provider result denied by immune
-/// boundary (reason: provider_stream_limit_exceeded)`); `None` for any other
-/// failure.
-fn immune_denial(failure_reason: &str) -> Option<&str> {
-    let (_, rest) = failure_reason.split_once(IMMUNE_DENIAL)?;
-    let reason = rest.split(')').next()?.trim();
-    (!reason.is_empty()).then_some(reason)
+    let outcome = wire_word(&verdict.outcome);
+    let Some(failure) = &settled.call_failure else {
+        return Some(outcome);
+    };
+    let kind = match failure {
+        CallFailure::ImmuneDenied { code } => return Some(format!("denied:{code}")),
+        CallFailure::ProviderExhausted | CallFailure::Billing | CallFailure::PermanentDenial(_) => {
+            return None;
+        }
+        CallFailure::Other { kind } if ACCOUNT_FAILURES.contains(kind) => return None,
+        CallFailure::Other { kind } => *kind,
+        CallFailure::Timeout | CallFailure::Stalled => "timeout",
+        CallFailure::TurnCap { .. } => "turn_cap",
+        CallFailure::OutputLimit => OUTPUT_LIMIT,
+    };
+    Some(format!("{outcome}:{kind}"))
 }
 
 /// `value`'s wire word, as its records spell it (`gate_failed`, `agent`).
@@ -1064,10 +1045,10 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use roko_core::config::routing::LadderRung;
-    use roko_graph::cells::NoopAttemptRecorder;
     use roko_learn::cascade_router::CascadeRouter;
     use tempfile::tempdir;
 
+    use super::super::call_failure::FailedCall;
     use super::*;
     use crate::graph_task_dispatch::tests::{
         VERIFY_PROVIDER, cli_provider, make_scripted_batch_dispatcher, make_spec, model,
@@ -1458,6 +1439,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-l","model":"claude-sonnet-4-6
         SettledAttempt {
             verdict: Arc::new(verdict),
             failure_reason: None,
+            call_failure: Some(CallFailure::TurnCap { num_turns: None }),
             reflex_rule: None,
             live_tool_calls: LiveToolCalls::default(),
             harness: None,
@@ -1528,34 +1510,6 @@ printf '%s\n' '{"type":"result","session_id":"sess-l","model":"claude-sonnet-4-6
         assert_eq!(dispatcher.ladder_step(&spec, &task), 0);
         dispatcher.note_ladder_outcome(&spec, &task, &refused("circuit_open"));
         assert_eq!(dispatcher.ladder_step(&spec, &task), 1);
-    }
-
-    /// The streaming path climbs the same ladder.
-    #[tokio::test]
-    async fn two_failed_attempts_escalate_one_rung_when_streaming() {
-        let temp = tempdir().expect("tempdir");
-        let (dispatcher, task) = ladder_fixture(&temp).await;
-        let spec = make_spec(&task);
-        let lease = TaskLease {
-            path: temp.path().to_path_buf(),
-            fingerprint: "ladder".to_string(),
-        };
-        for _ in 0..3 {
-            let (events, _received) =
-                tokio::sync::mpsc::channel(streaming_event_channel_capacity());
-            dispatcher
-                .dispatch_streaming(
-                    &spec,
-                    Vec::new(),
-                    &CellContext::new(),
-                    &lease,
-                    events,
-                    &NoopAttemptRecorder,
-                )
-                .await
-                .expect_err("every attempt fails verification");
-        }
-        assert_eq!(called_models(&temp), [CHEAP, CHEAP, TOP]);
     }
 
     /// bug-7dff88: a route row L-M3 decided carries the self-model's pick as
@@ -2425,56 +2379,6 @@ printf '%s\n' '{"type":"result","session_id":"sess-s","model":"claude-sonnet-4-6
         );
     }
 
-    /// gap-2c9412: the streaming path judges a bounded try by its checks
-    /// too: right work passes on the cheap rung, wrong work climbs.
-    #[tokio::test]
-    async fn a_bounded_try_is_judged_by_its_checks_when_streaming() {
-        for (answer, passes_on) in [("42\n", [CHEAP].as_slice()), ("41\n", &[CHEAP, CHEAP, TOP])] {
-            let temp = tempdir().expect("tempdir");
-            std::fs::write(temp.path().join("cheap-work"), answer).expect("write the cheap work");
-            let (dispatcher, mut task) =
-                ladder_fixture_scripted(&temp, JUDGED_PROVIDER, |_| {}).await;
-            task.tier = "focused".to_string();
-            task.verify = vec![verify_step("test", ANSWER_CHECK)];
-            let mut spec = make_spec(&task);
-            spec.max_retries = 4;
-            let lease = TaskLease {
-                path: temp.path().to_path_buf(),
-                fingerprint: "judged".to_string(),
-            };
-            let mut passed = false;
-            for _ in 0..3 {
-                let (events, _received) =
-                    tokio::sync::mpsc::channel(streaming_event_channel_capacity());
-                passed = dispatcher
-                    .dispatch_streaming(
-                        &spec,
-                        Vec::new(),
-                        &CellContext::new(),
-                        &lease,
-                        events,
-                        &NoopAttemptRecorder,
-                    )
-                    .await
-                    .is_ok();
-                if passed {
-                    break;
-                }
-            }
-            let calls = std::fs::read_to_string(temp.path().join("provider-calls"))
-                .expect("the provider recorded its calls");
-            assert!(
-                passed,
-                "no try passed with {answer:?} as the cheap work: {calls}"
-            );
-            let models: Vec<String> = calls
-                .lines()
-                .filter_map(|call| call.split(' ').next().map(str::to_string))
-                .collect();
-            assert_eq!(models, passes_on, "{answer:?}");
-        }
-    }
-
     /// bug-2f30e1: a try that fails its check publishes `attempt_settled`
     /// with the check's key line as its detail, not the summary line its
     /// failure reason starts with.
@@ -2834,6 +2738,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-s","model":"claude-sonnet-4-6
         SettledAttempt {
             verdict: Arc::new(verdict),
             failure_reason: Some(failure.to_string()),
+            call_failure: Some(FailedCall::of_message(failure).failure),
             reflex_rule: None,
             live_tool_calls: LiveToolCalls::default(),
             harness: None,
@@ -2908,10 +2813,15 @@ printf '%s\n' '{"type":"result","session_id":"sess-s","model":"claude-sonnet-4-6
         assert_eq!(dispatcher.ladder_step(&spec, &pinned), 0);
         assert_eq!(dispatcher.ladder_step(&spec, &substituted), 0);
         assert_eq!(
-            immune_denial(STREAM),
-            Some("provider_stream_limit_exceeded")
+            FailedCall::of_message(STREAM).failure,
+            CallFailure::ImmuneDenied {
+                code: "provider_stream_limit_exceeded".to_string()
+            }
         );
-        assert_eq!(immune_denial(READ), None);
+        assert!(!matches!(
+            FailedCall::of_message(READ).failure,
+            CallFailure::ImmuneDenied { .. }
+        ));
 
         // A stalled stream twice, or a broken one twice, climbs as well; a
         // rate limit is the provider account's, and never does.
@@ -3008,7 +2918,11 @@ printf '%s\n' '{"type":"result","session_id":"sess-s","model":"claude-sonnet-4-6
                 },
                 false,
             );
-            let settled = attempt.settle(Settlement::provider_failure(CUT, true), CHEAP, None);
+            let settled = attempt.settle(
+                Settlement::provider_failure_of(&FailedCall::of_message(CUT), true),
+                CHEAP,
+                None,
+            );
             assert_eq!(settled.verdict.blame, Blame::Agent);
             assert!(
                 settled

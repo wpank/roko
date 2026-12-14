@@ -34,8 +34,8 @@
 23. [Data directory layout](#data-directory-layout)
 24. [In-progress changes](#in-progress-changes)
 25. [Removed commands](#removed-commands)
-26. [Deprecated commands](#deprecated-commands)
-27. [Troubleshooting](#troubleshooting)
+26. [Troubleshooting](#troubleshooting)
+27. [Build requirements](#build-requirements)
 
 ---
 
@@ -163,7 +163,8 @@ roko doctor                   # Verify everything is wired
 
 ## Global flags
 
-These flags are `global = true` and can be placed before any subcommand.
+These flags are `global = true`: each is accepted before the subcommand or after it
+(`roko --json status` and `roko status --json` are the same).
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
@@ -171,6 +172,7 @@ These flags are `global = true` and can be placed before any subcommand.
 | `--role <string>` | string | from config | Set the agent role / persona. |
 | `--model <string>` | string | from config | Force the model for this invocation; bypasses adaptive routing. Aliases: `--force-model`, `--force-backend`. |
 | `--repo <path>` | path | cwd | Set the repository / working directory root. |
+| `--workdir <path>` | path | `--repo`, else cwd | The workspace to work in (the directory with `roko.toml` and `.roko/`), used as given; it wins over `--repo`. No subcommand declares its own. |
 | `--resume <id>` | string | -- | Resume a previous session by ID. |
 | `--effort low\|medium\|high\|max` | enum | from config | Reasoning effort level passed to the agent backend. |
 | `--json` | flag | false | Emit JSON output instead of human-readable text. Being implemented across 15+ commands; see [In-progress changes](#in-progress-changes). |
@@ -502,8 +504,7 @@ The report is built from the plan's Graph checkpoint under `.roko/state/graph/<p
 `.roko/learn/gate-failures.jsonl` (failed verify steps) and `.roko/episodes.jsonl` (failure reasons). Its JSON lists
 every task as `completed`, `failed`,
 `incomplete` or `never_ran` (with the failed dependencies that blocked it), and previews what
-`roko plan run <plan dir>` would resume. The Runner-v2 `.roko/state/state-snapshot.json` is
-read only for a plan without a Graph checkpoint.
+`roko plan run <plan dir>` would resume. A plan without a Graph checkpoint has no run to report.
 
 | Arg/Flag | Description |
 |---|---|
@@ -742,7 +743,7 @@ agent/gate/replan/worktree/merge/persistence lifecycle. `roko run <plans-dir>` i
 run with the common options; `roko plan run` takes the full set below.
 
 ```
-roko plan run <plans-dir> [--engine graph] [--workdir <path>]
+roko plan run <plans-dir> [--workdir <path>]
               [--resume-plan [<path>]] [--approval | --tui] [--no-tui]
               [--max-retries <n>] [--max-tasks <n>] [--dry-run]
               [--fresh] [--force-resume] [--force]
@@ -756,7 +757,6 @@ roko plan run <plans-dir> [--engine graph] [--workdir <path>]
 | Arg/Flag | Default | Description |
 |---|---|---|
 | `<plans-dir>` | required | Path to the plans directory. |
-| `--engine <engine>` | `graph` | `graph` is the sole engine. `legacy`/`runner-v2` are accepted but exit with a deprecation error. |
 | `--workdir <path>` | cwd | Working directory (repo root). |
 | `--resume-plan [<path>]` | -- | Resume from checkpoint. Default resume path: `.roko/state/graph/`. Alias: `--resume-state`. |
 | `--approval` | false | Open the full-screen dashboard (the TUI) on a terminal instead of the live view. A plan with `[meta] approval = "per_task"` opens it by itself, since its approvals are answered there. Alias: `--tui`. |
@@ -956,7 +956,7 @@ roko plan retry [<task-id>] [--plan-id <id>] [--workdir <path>]
 Raise the budget ceiling of a running plan for the rest of its run. The command reaches the run over the socket
 `roko inject` uses and prints the run's answer; it exits non-zero when no run is listening or the run refuses. It
 refuses an amount that is not above what the plan's checkpoint says it has spent, and the run refuses one that is not
-above the plan's ceiling. The run keeps the new ceiling in the plan's `costs.json`, so a resume keeps it; its event
+above the plan's ceiling. The run keeps the new ceiling in the plan's checkpoint, so a resume keeps it; its event
 log (`graph.plan_budget_raised`) and the run's `.roko/runs/<run>/manifest.json` (`budget_raises`) record who raised
 it and to what, and the plan's budget alerts (`[budget] alert_at_percent`) are armed again against it. A plan run
 also takes a raise written to `.roko/state/control.json`:
@@ -2294,8 +2294,8 @@ are being fixed; see [In-progress changes](#in-progress-changes).
 roko new <type> <name> [--output <path>]
 ```
 
-Supported types: `gate`, `scorer`, `router`, `policy`, `substrate`, `composer`, `domain`,
-`template`, `event-source`.
+Supported types: `gate`, `scorer`, `policy`, `substrate`, `composer`, `domain`, `template`,
+`event-source`.
 
 ```bash
 roko new gate my-custom-gate
@@ -2597,7 +2597,6 @@ All runtime data lives under `.roko/` in the workspace root.
 +-- engrams.jsonl           # Signal log (FileSubstrate hot store)
 +-- notes/                  # Quick notes (roko note)
 +-- state/
-|   +-- state-snapshot.json # Legacy Runner-v2 snapshot (deprecated)
 |   +-- graph/              # Graph engine checkpoints (resume state)
 |   +-- control.json        # Pause/cancel/retry control signals
 |   +-- status.json         # Lightweight runner status (<500 bytes)
@@ -2641,18 +2640,17 @@ These items are actively being worked on and may change behavior in the next rel
 |---|---|---|
 | **`--json` flag expansion** | In progress | Being implemented across 15+ commands. Already supported by: `status`, `plan list`, `plan validate`, `knowledge query`, `knowledge stats`, `knowledge gc`, `knowledge sync`, `knowledge dream run/report/schedule`, `config env`, `backlog audit`, `research list`, `impact`, `github status`. Additional commands receiving `--json` support in upcoming releases. |
 | **`roko inject`** | Being wired | Signal injection CLI is defined but end-to-end delivery to running sessions is being wired for full reliability. Use the TUI `i` keybinding for interactive injection in the meantime. |
-| **`roko new`** | Templates being fixed | Some scaffold templates generate outdated trait signatures. `gate`, `scorer`, `router`, and `domain` types work; others may need manual adjustment. |
+| **`roko new`** | Templates being fixed | Some scaffold templates generate outdated trait signatures. `gate`, `scorer`, and `domain` types work; others may need manual adjustment. |
 | **Chain-related commands** | Deprecated | Chain tools and chain config commands are deprecated. The `roko-chain` crate's local state machines remain for testing, but production transport, persistence, authorization, indexing, and execution adapters are Phase 2+ work in the separate `daeji` repository. |
-| **`--engine legacy`** | Removed | The `--engine legacy` and `--engine runner-v2` flags are accepted for backward compatibility but print a deprecation error and exit. Remove the flag from scripts; `graph` is the default and sole engine. Scheduled for full removal (#336). |
 
 ---
 
 ## Removed commands
 
 The PRD pipeline was removed: plans are the only unit of work, and `roko run` is the one
-entry point. `roko do` and `roko prd ...` still parse as hidden commands for one release;
-each prints ``error: `roko X` was removed ...`` with its replacement and exits 1 (a JSON
-object with `--json`). `roko develop` is now an unknown command. Use this table to migrate scripts and older docs:
+entry point. `roko do`, `roko prd ...` and `roko develop` are unknown commands, as are the
+deprecated aliases that outlived their release (the last rows). Use this table to migrate scripts
+and older docs:
 
 | Removed | Replacement |
 |---|---|
@@ -2669,21 +2667,13 @@ object with `--json`). `roko develop` is now an unknown command. Use this table 
 | ACP slash commands `/prd-idea`, `/prd-draft`, `/prd-list`, `/prd-status`, `/prd-plan`, `/prd-consolidate`, `/enhance-prd`, `/do`, `/develop` | `/run`, `/plan-generate`, `/plan-run`, `/enhance-plan` |
 | Chat `/prd idea`, `/prd list` | None |
 | `.roko/prd/` (`ideas.md`, `drafts/`, `published/`, `INDEX.md`) | Not created or read any more; existing data is left on disk |
-
----
-
-## Deprecated commands
-
-These commands are hidden from `--help` but still accepted for backward compatibility:
-
-| Command | Replacement |
-|---|---|
 | `roko tune routing\|gates\|budget\|model` | `roko config preset routing\|gates\|budget\|model` |
 | `roko learn tune <subsystem>` | `roko learn inspect <subsystem>` |
-| `roko layer-check` | `roko doctor` |
-| `roko dev` | `roko serve` |
-| `roko up` | `roko serve` (start agents separately with `roko agent start`) |
-| `roko plan run --engine legacy` | `roko plan run` (graph engine is the sole engine) |
+| `roko layer-check` | `cargo run -p roko-layer-check` (what CI's Layer Check job runs) |
+| `roko dev`, `roko up` | `roko serve` (start agents separately with `roko agent start`) |
+| `roko plan run --engine legacy\|runner-v2\|graph` | `roko plan run` (the Graph engine is the only one) |
+| `roko show --live` | `roko show --dashboard` |
+| `roko replay --as-of <step>` | `roko replay --from-event <step>` |
 
 ---
 
@@ -2700,7 +2690,7 @@ These commands are hidden from `--help` but still accepted for backward compatib
 | Provider timeout / rate limit | Provider circuit breaker tripped | `roko config providers health` to check, wait and retry |
 | `rejected its credentials` / `billing failure` | A login or billing failure holds the provider out of routing for 24 h | Log in again or fix the bill, then `roko config providers reset-health <provider>` |
 | Unknown model slug | Model not configured | `roko config models list` to see available models |
-| Legacy engine error | `--engine legacy` is removed | Remove `--engine legacy` from your command; graph is default |
+| `unexpected argument '--engine'` | `--engine` is removed | Drop it: the Graph engine is the only one |
 
 Run `roko doctor` for a comprehensive diagnostic that checks all prerequisites at once.
 

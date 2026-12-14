@@ -23,9 +23,41 @@ use crate::tui::Theme;
 
 /// Run a shell command and return stdout (or stderr if stdout is empty).
 fn shell_output(cmd: &str, args: &[&str]) -> String {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    shell_output_in(&cwd, cmd, args)
+}
+
+/// `/git`'s `git status --short` in `dir`. A view never writes (bug-399240):
+/// `--no-optional-locks` keeps git from writing back the stat data it
+/// refreshes, a write under `index.lock` that can fail the person's own git
+/// command (bug-2b0db2).
+fn git_status_short(dir: &std::path::Path) -> String {
+    shell_output_in(dir, "git", &["--no-optional-locks", "status", "--short"])
+}
+
+/// `/diff`'s `git diff --stat` in `dir`, which never writes `.git/index`
+/// either: `git diff` ignores `--no-optional-locks`, and
+/// `diff.autoRefreshIndex=false` stops its refresh. A `--stat` diff still
+/// shows only files whose content changed.
+fn git_diff_stat(dir: &std::path::Path) -> String {
+    shell_output_in(
+        dir,
+        "git",
+        &[
+            "-c",
+            "diff.autoRefreshIndex=false",
+            "diff",
+            "--stat",
+            "--color=never",
+        ],
+    )
+}
+
+/// [`shell_output`] in `dir`.
+fn shell_output_in(dir: &std::path::Path, cmd: &str, args: &[&str]) -> String {
     std::process::Command::new(cmd)
         .args(args)
-        .current_dir(std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")))
+        .current_dir(dir)
         .output()
         .map(|o| {
             let stdout = String::from_utf8_lossy(&o.stdout).to_string();
@@ -976,7 +1008,7 @@ pub(crate) fn handle_slash_command(
             term.push_lines(&lines)?;
         }
         "/diff" => {
-            let output = shell_output("git", &["diff", "--stat", "--color=never"]);
+            let output = git_diff_stat(std::path::Path::new("."));
             if output.trim().is_empty() {
                 term.push_lines(&[styled::continuation(theme, "diff", "no changes", None)])?;
             } else {
@@ -984,7 +1016,7 @@ pub(crate) fn handle_slash_command(
             }
         }
         "/git" => {
-            let output = shell_output("git", &["status", "--short"]);
+            let output = git_status_short(std::path::Path::new("."));
             if output.trim().is_empty() {
                 term.push_lines(&[styled::continuation(
                     theme,
@@ -1496,4 +1528,95 @@ pub(crate) fn handle_slash_command(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// bug-2b0db2: chat's git reads, `/git`, `/diff` and the chat host's
+    /// roko.toml check, only read the person's checkout (bug-399240's rule, a
+    /// view never writes). The index holds stale stat data for the committed
+    /// files, which a plain `git status` or `git diff` refreshes and writes
+    /// back to `.git/index` under `index.lock`. Each read sees a clean tree,
+    /// and `.git/index` keeps its bytes, its inode and its time.
+    #[cfg(unix)]
+    #[test]
+    fn chat_git_reads_write_nothing() {
+        use std::os::unix::fs::MetadataExt;
+
+        // A checkout whose index holds stale stat data for its two files.
+        let checkout = || {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let repo = dir.path();
+            let git = |args: &[&str]| {
+                let status = std::process::Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                    .args([
+                        "-c",
+                        "commit.gpgsign=false",
+                        "-c",
+                        "core.hooksPath=/dev/null",
+                    ])
+                    .args(args)
+                    .current_dir(repo)
+                    .env_remove("GIT_DIR")
+                    .env_remove("GIT_WORK_TREE")
+                    .env_remove("GIT_INDEX_FILE")
+                    .env_remove("GIT_OPTIONAL_LOCKS")
+                    .status()
+                    .expect("run git");
+                assert!(status.success(), "git {args:?} failed");
+            };
+            git(&["init", "-q"]);
+            for file in ["README.md", "roko.toml"] {
+                std::fs::write(repo.join(file), "x = 1\n").expect("write");
+            }
+            git(&["add", "README.md", "roko.toml"]);
+            git(&["commit", "-q", "-m", "init"]);
+            // The files' times move and their bytes stay.
+            for file in ["README.md", "roko.toml"] {
+                std::fs::File::options()
+                    .write(true)
+                    .open(repo.join(file))
+                    .expect("open")
+                    .set_modified(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000),
+                    )
+                    .expect("set its time");
+            }
+            dir
+        };
+        let index_state = |repo: &std::path::Path| {
+            let index = repo.join(".git/index");
+            let metadata = std::fs::metadata(&index).expect("index metadata");
+            (
+                std::fs::read(&index).expect("read index"),
+                metadata.ino(),
+                metadata.modified().expect("index time"),
+            )
+        };
+
+        let reads: [(&str, fn(&std::path::Path) -> String); 3] = [
+            ("/git", git_status_short),
+            ("/diff", git_diff_stat),
+            ("roko_toml_uncommitted", |repo| {
+                crate::chat_host::roko_toml_uncommitted(repo).to_string()
+            }),
+        ];
+        let mut writers = Vec::new();
+        for (read, run) in reads {
+            let dir = checkout();
+            let before = index_state(dir.path());
+            let output = run(dir.path());
+            assert!(
+                output.trim().is_empty() || output == "false",
+                "{read}: {output}"
+            );
+            if before != index_state(dir.path()) {
+                writers.push(read);
+            }
+        }
+        assert!(writers.is_empty(), "these rewrote .git/index: {writers:?}");
+    }
 }

@@ -2,7 +2,7 @@
 
 use std::env;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use clap::Subcommand;
@@ -17,17 +17,13 @@ use crate::{Cli, EXIT_SUCCESS, resolve_workdir};
 #[derive(Debug, Subcommand)]
 pub(crate) enum GithubCmd {
     /// Show configuration, authentication, plan PRs, CI, and failure issues.
-    Status {
-        /// Directory containing `roko.toml` (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Status,
 }
 
 pub(crate) async fn cmd_github(cli: &Cli, command: GithubCmd) -> Result<i32> {
     match command {
-        GithubCmd::Status { workdir } => {
-            let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        GithubCmd::Status => {
+            let workdir = resolve_workdir(cli);
             let config = load_github_config(&workdir, cli.config.as_deref())?;
             let token_state = token_state_from_env();
             let report = if token_state == TokenState::Present {

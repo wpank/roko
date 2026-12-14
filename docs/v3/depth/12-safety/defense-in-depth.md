@@ -1,7 +1,7 @@
 # Defense in Depth
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/defense-in-depth.md`
-> Canonical source: v1 `docs/v1/11-safety/00-defense-in-depth.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/00-defense-in-depth.md`
 > Status: **Complete** (E34 8/8 strict). Trust-origin taint, capability intersection,
 > immune Graph, corrigibility pipeline, sandbox levels, and audited production hooks live.
 

@@ -4,7 +4,8 @@ mod common;
 
 use std::fs;
 
-use common::{SAMPLE_PLAN_ID, run_roko_isolated, setup_sample_plan_workspace};
+use assert_cmd::Command;
+use common::{Isolated, SAMPLE_PLAN_ID, run_roko_isolated, setup_sample_plan_workspace};
 use tempfile::tempdir;
 
 /// A bare `roko plan run` executes its plan on the Graph engine and leaves
@@ -24,8 +25,11 @@ fn default_engine_does_real_work() {
     )
     .expect("disable retries for regression fixture");
 
-    // Intentionally omit `--engine`: this test protects the CLI default.
-    let _run = run_roko_isolated(workdir, &["plan", "run", "plans"]);
+    // A bare `plan run`: there is no engine to choose.
+    let run = run_roko_isolated(workdir, &["plan", "run", "plans"]);
+    // Without `ROKO_ACP_PROGRESS=1`, stdout carries no ACP progress line.
+    let stdout = String::from_utf8_lossy(&run.get_output().stdout);
+    assert!(!stdout.contains("ROKO_PROGRESS:"), "{stdout}");
 
     let events_path = workdir.join(".roko/events.jsonl");
     let events = fs::read_to_string(&events_path)
@@ -81,5 +85,42 @@ fn default_engine_does_real_work() {
         checkpoint_path.is_file(),
         "bare default plan run wrote no Graph checkpoint at {}",
         checkpoint_path.display()
+    );
+}
+
+/// An editor that runs `roko plan run` over ACP, as roko-acp's slash commands
+/// do (`ROKO_ACP_PROGRESS=1`), reads the run's task progress from stdout: a
+/// `task_started` and then a `task_completed` or `task_failed` for the task.
+#[test]
+fn plan_run_prints_acp_progress_lines_when_asked() {
+    let temp = tempdir().expect("tempdir");
+    let workdir = temp.path();
+    setup_sample_plan_workspace(workdir);
+
+    let run = Command::cargo_bin("roko")
+        .expect("roko binary")
+        .isolated()
+        .with_mock_agents()
+        .current_dir(workdir)
+        .args(["plan", "run", "plans"])
+        .env("HOME", workdir)
+        .env("ROKO_ACP_PROGRESS", "1")
+        .assert();
+
+    let stdout = String::from_utf8_lossy(&run.get_output().stdout).into_owned();
+    let records: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("ROKO_PROGRESS: "))
+        .map(|json| serde_json::from_str(json).expect("progress JSON"))
+        .collect();
+    let kinds: Vec<&str> = records
+        .iter()
+        .filter(|record| record["plan_id"] == SAMPLE_PLAN_ID && record["task_id"] == "T1")
+        .filter_map(|record| record["type"].as_str())
+        .collect();
+    assert_eq!(kinds.first(), Some(&"task_started"), "stdout: {stdout}");
+    assert!(
+        matches!(kinds.last(), Some(&("task_completed" | "task_failed"))),
+        "the task's card never closed; stdout: {stdout}"
     );
 }

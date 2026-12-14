@@ -8,35 +8,11 @@
 
 #![allow(missing_docs)]
 
-use roko_agent::provider::{ProviderAdapter, ProviderError};
+use roko_agent::provider::ProviderError;
 use roko_agent::retry::RetryPolicy;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::io::Read;
 use std::net::TcpStream;
-
-/// Verify that `CerebrasAdapter::classify_error` on 429 produces
-/// `ProviderError::RateLimit` with the correct `retry_after_ms`.
-#[test]
-fn cerebras_429_produces_rate_limit_with_retry_after() {
-    use roko_agent::provider::CerebrasAdapter;
-
-    let body = json!({
-        "error": {
-            "message": "Rate limit exceeded",
-            "retry_after": 2.5
-        }
-    });
-    let err = CerebrasAdapter.classify_error(429, &body);
-    assert!(
-        matches!(
-            err,
-            ProviderError::RateLimit {
-                retry_after_ms: Some(2_500)
-            }
-        ),
-        "expected RateLimit with 2500ms, got: {err:?}"
-    );
-}
 
 /// Verify the retry policy allows retrying on rate limit errors
 /// and computes delays correctly.
@@ -125,10 +101,9 @@ async fn retry_chain_429_then_200_produces_usage_from_success() {
         }
     });
 
-    // Use the mock provider through wiremock for a cleaner approach.
-    // The `OpenAiAgent` does not retry on its own (it's a single-shot poster),
-    // so we test the retry *policy* logic independently and verify the
-    // error classification feeds into should_retry correctly.
+    // The retry *policy* logic is tested on its own here, and the raw HTTP
+    // exchange below checks the server's 429-then-200 script; the tool loop's
+    // own retries are tested with the OpenAI-compatible backend.
     let policy = RetryPolicy::for_rate_limit();
 
     // Simulate: first call fails with 429.

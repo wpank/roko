@@ -108,7 +108,7 @@ fn run_graph(workdir: &Path, resume: bool) -> Value {
     command
         .current_dir(workdir)
         .arg("--json")
-        .args(["plan", "run", "plans/resume-cost", "--engine", "graph"])
+        .args(["plan", "run", "plans/resume-cost"])
         .arg("--workdir")
         .arg(workdir);
     if resume {
@@ -148,27 +148,20 @@ fn cli_graph_resume_restores_actual_provider_cost_without_reinvocation() {
         "replayed Graph task must not invoke the provider again"
     );
 
-    fs::write(
-        temp.path().join(".roko/state/graph/resume-cost/costs.json"),
-        b"corrupt",
-    )
-    .expect("corrupt cost ledger");
-    Command::new(cargo_bin("roko"))
-        .isolated()
-        .current_dir(temp.path())
-        .arg("--json")
-        .args([
-            "plan",
-            "run",
-            "plans/resume-cost",
-            "--engine",
-            "graph",
-            "--resume-plan",
-            ".roko/state/graph",
-        ])
-        .arg("--workdir")
-        .arg(temp.path())
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("parse Graph cost ledger"));
+    // The checkpoint's manifest is the only cost store (schema v5,
+    // find-b6a2af): the run writes no cost ledger, and a garbled stray one
+    // changes nothing about what a resume carries.
+    let ledger = temp.path().join(".roko/state/graph/resume-cost/costs.json");
+    assert!(!ledger.exists(), "the run wrote a cost ledger");
+    fs::write(&ledger, b"corrupt").expect("a garbled stray ledger");
+    let again = run_graph(temp.path(), true);
+    assert_eq!(again["plan_budgets"][0]["spent_usd"].as_f64(), Some(0.001));
+    assert_eq!(
+        fs::read_to_string(temp.path().join("provider-calls"))
+            .expect("provider call log after the second resume")
+            .lines()
+            .count(),
+        1,
+        "replayed Graph task must not invoke the provider again"
+    );
 }

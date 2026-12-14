@@ -81,37 +81,24 @@ impl ToolHandler for Handler {
             Ok(p) => p,
             Err(e) => return ToolResult::Err(e),
         };
-        if let Some(parent) = absolute.parent()
-            && let Err(e) = tokio::fs::create_dir_all(parent).await
-        {
-            return ToolResult::Err(ToolError::Other(format!(
-                "write_file: failed to create parent {}: {e}",
-                parent.display()
-            )));
-        }
 
-        // §12.8: Atomic write via tmp+rename to prevent partial-write corruption.
-        let tmp_path = absolute.with_extension("roko-tmp");
-        if let Err(e) = tokio::fs::write(&tmp_path, content.as_bytes()).await {
-            return ToolResult::Err(ToolError::Other(format!(
-                "write_file: failed to write tmp {}: {e}",
-                tmp_path.display()
-            )));
-        }
-        match tokio::fs::rename(&tmp_path, &absolute).await {
-            Ok(()) => ToolResult::text(format!(
-                "wrote {} bytes to {}",
-                content.len(),
+        // §12.8: atomic replace, so a reader never sees a half-written file.
+        // The staging file is a fresh, uniquely named sibling created with
+        // O_EXCL, so nothing already in the worktree (a symlink planted by
+        // `bash` or shipped in the repository) can redirect the write.
+        let target = absolute.clone();
+        let len = content.len();
+        let written = tokio::task::spawn_blocking(move || {
+            roko_fs::atomic::atomic_write_bytes(&target, content.as_bytes())
+        })
+        .await;
+        match written {
+            Ok(Ok(())) => ToolResult::text(format!("wrote {len} bytes to {}", absolute.display())),
+            Ok(Err(e)) => ToolResult::Err(ToolError::Other(format!(
+                "write_file: failed to write {}: {e}",
                 absolute.display()
-            )),
-            Err(e) => {
-                // Clean up tmp file on rename failure.
-                let _ = tokio::fs::remove_file(&tmp_path).await;
-                ToolResult::Err(ToolError::Other(format!(
-                    "write_file: rename failed ({}): {e}",
-                    absolute.display()
-                )))
-            }
+            ))),
+            Err(e) => ToolResult::Err(ToolError::Other(format!("write_file: join failed: {e}"))),
         }
     }
 }

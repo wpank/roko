@@ -1,5 +1,7 @@
 # 01 — Signal and Pulse
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [01-SIGNAL.md](../v3/01-SIGNAL.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Two mediums: Signal (durable) in Store, Pulse (ephemeral) on Bus. Graduation converts Pulse → Signal. Everything that flows through Roko is one or the other.
 > **Implementation status (2026-08): PARTIAL.** `roko_core::Signal` is the preferred
 > alias for the concrete `Engram` struct, `Pulse` is the ephemeral transport record,

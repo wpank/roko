@@ -1,7 +1,7 @@
 # Naming and Glossary
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/naming-and-glossary.md`
-> Canonical source: v1 `docs/v1/00-architecture/01-naming-and-glossary.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/01-naming-and-glossary.md`
 > Status: **Current** -- all terms verified against the shipped codebase as of September 2026
 
 ---
@@ -148,8 +148,9 @@ similarity, and consensus operations. In `roko-primitives`.
 
 ## K
 
-**Kernel traits** -- The 12 traits: Store, ColdStore, Score, Verify, Route, Compose, React,
-Bus, Observe, Connect, Trigger, Substrate. See `synapse-traits-12.md`.
+**Kernel traits** -- The 8 traits: Store, ColdStore, Score, Verify, Compose, React, Bus,
+Connect (`crates/roko-core/src/traits.rs`). Route, Observe, Trigger and Substrate were
+deleted on 2026-12-10 (`55ad820cd`). See `synapse-traits-12.md`.
 
 **Kind** `[shipping]` -- Semantic category enum for Signals and Pulses.
 
@@ -195,7 +196,8 @@ Signals.
 
 **Role** -- Composition template plus tool allow-list and gate defaults.
 
-**Router** -- See `Route` trait.
+**Router** -- `CascadeRouter` (`roko-learn`) picks models; `Route` is a `ProtocolId` label
+with no kernel trait.
 
 ## S
 

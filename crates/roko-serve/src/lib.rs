@@ -34,7 +34,6 @@ pub mod state_hub {
 pub mod adapters;
 pub mod agent_lifecycle;
 pub mod auth_audit;
-pub mod bench;
 pub mod command_events;
 pub mod config_watcher;
 pub mod deploy;
@@ -59,7 +58,6 @@ pub mod openapi;
 mod operations;
 pub mod parity;
 pub mod plan_types;
-pub mod projection_contract;
 pub mod rbac;
 pub mod relay;
 pub mod retention;
@@ -67,6 +65,7 @@ pub mod routes;
 pub mod run_end;
 pub mod runtime;
 pub mod runtime_event_bridge;
+mod runtime_projection;
 pub mod sanitize;
 pub mod scheduler;
 pub mod service_factory;
@@ -573,7 +572,6 @@ impl ServerBuilder {
         let _cascade_router_saver = start_cascade_router_saver(Arc::clone(&state));
         let _job_runner = job_runner::start_job_runner(Arc::clone(&state));
         let _cold_archival = start_cold_archival_timer(Arc::clone(&state));
-        let _workspace_gc = start_workspace_gc(Arc::clone(&state));
         let _handle_gc = start_handle_gc(Arc::clone(&state));
         let _demurrage = start_knowledge_decay(&state);
         let _block_watcher = start_block_watcher(Arc::clone(&state));
@@ -613,9 +611,8 @@ impl ServerBuilder {
         #[cfg(feature = "relay")]
         let _feed_relay_bridge = start_feed_relay_bridge(Arc::clone(&state));
 
-        // Register plugin webhook route scopes with the middleware so that
-        // plugin-declared webhook endpoints are not misclassified as
-        // "write:unclassified". Must happen before build_server_router.
+        // Register the scopes plugins declare for their webhook routes before
+        // the router takes requests (`routes::route_guard`).
         register_plugin_webhook_scopes(&state.workdir);
 
         let router = build_server_router(
@@ -1400,8 +1397,8 @@ pub(crate) async fn serve_fallback(
 }
 
 /// [`serve_api_or_spa_fallback`], except in showcase mode with the portal off (S11 §4.2, 9329):
-/// `/` answers `302` to `/demo/`, and a browser path outside the demo app, or under its legacy
-/// `/demo/lab/`, is not found, so the portal and the lab pages are never served.
+/// `/` answers `302` to `/demo/`, and a browser path outside the demo app is not found, so the
+/// portal is never served.
 pub(crate) async fn showcase_or_spa_fallback(
     state: &AppState,
     req: axum::extract::Request,
@@ -1414,8 +1411,7 @@ pub(crate) async fn showcase_or_spa_fallback(
             let location = [(axum::http::header::LOCATION, "/demo/")];
             return (axum::http::StatusCode::FOUND, location).into_response();
         }
-        let demo = crate::embedded::is_demo_path(path) && !crate::embedded::is_demo_lab_path(path);
-        if !demo && !api_or_ws_path_requires_json_404(path) {
+        if !crate::embedded::is_demo_path(path) && !api_or_ws_path_requires_json_404(path) {
             return (
                 axum::http::StatusCode::NOT_FOUND,
                 axum::Json(serde_json::json!({
@@ -1514,10 +1510,10 @@ fn build_app_state(
         }
     }
 
-    let _ = state.state_hub.bootstrap_from_workdir(&state.workdir);
-    // Hydrate remaining disk-backed surfaces as part of the recovered
-    // generation. This intentionally emits no live events and preserves
-    // restart provenance.
+    state.state_hub.bootstrap_from_workdir(&state.workdir);
+    // Hydrate remaining disk-backed surfaces into the bootstrapped snapshot.
+    // This intentionally emits no live events, so the snapshot still reads
+    // as rebuilt from disk.
     let jobs = scan_marketplace_jobs(&state.workdir);
     if !jobs.is_empty() {
         info!(
@@ -2122,45 +2118,6 @@ fn server_event_to_dashboard(event: &ServerEvent) -> Option<roko_core::Dashboard
             task_id: String::new(),
             attempt: 0,
         }),
-        // Bridge bench events so the dashboard TUI / SSE clients see bench activity.
-        ServerEvent::BenchRunStarted { bench_id, .. } => Some(DashboardEvent::PlanStarted {
-            plan_id: format!("bench-{bench_id}"),
-            tasks_total: 0,
-        }),
-        ServerEvent::BenchTaskStarted {
-            bench_id,
-            task_id,
-            task_name,
-            ..
-        } => Some(DashboardEvent::TaskStarted {
-            plan_id: format!("bench-{bench_id}"),
-            task_id: task_id.clone(),
-            title: task_name.clone(),
-            phase: "dispatch".to_string(),
-        }),
-        ServerEvent::BenchTaskCompleted {
-            bench_id, task_id, ..
-        } => Some(DashboardEvent::TaskCompleted {
-            plan_id: format!("bench-{bench_id}"),
-            task_id: task_id.clone(),
-            outcome: "completed".to_string(),
-        }),
-        ServerEvent::BenchRunCompleted { bench_id, .. } => Some(DashboardEvent::PlanCompleted {
-            plan_id: format!("bench-{bench_id}"),
-            success: true,
-        }),
-        ServerEvent::BenchProgress {
-            bench_id,
-            completed,
-            total,
-            cost_so_far,
-        } => Some(DashboardEvent::EfficiencyEvent {
-            plan_id: format!("bench-{bench_id}"),
-            task_id: format!("{completed}/{total}"),
-            attempt: None,
-            metric: "cost_usd".to_string(),
-            value: *cost_so_far,
-        }),
         ServerEvent::ChainBlock {
             number,
             hash,
@@ -2281,17 +2238,6 @@ fn server_event_to_dashboard(event: &ServerEvent) -> Option<roko_core::Dashboard
         | ServerEvent::VisionLoopCompleted { .. }
         | ServerEvent::ConfigReloaded { .. }
         | ServerEvent::StrategyReloaded { .. }
-        | ServerEvent::BenchLearningEvent { .. }
-        | ServerEvent::BenchRegressionReport { .. }
-        | ServerEvent::MatrixRunStarted { .. }
-        | ServerEvent::MatrixLaneCompleted { .. }
-        | ServerEvent::MatrixRunCompleted { .. }
-        | ServerEvent::BenchGateVerdict { .. }
-        | ServerEvent::BenchTokenVelocity { .. }
-        | ServerEvent::BenchAgentOutput { .. }
-        | ServerEvent::SweRunStarted { .. }
-        | ServerEvent::SweInstanceCompleted { .. }
-        | ServerEvent::SweRunCompleted { .. }
         | ServerEvent::ChainLogObserved { .. }
         | ServerEvent::ChainFinalityUpdated { .. }
         | ServerEvent::ChainReorg { .. } => None,
@@ -2743,90 +2689,6 @@ fn start_cascade_router_saver(state: Arc<AppState>) -> JoinHandle<()> {
             if let Err(err) = state.save_cascade_router().await {
                 warn!(error = %err, "periodic cascade router save failed");
             }
-        }
-    })
-}
-
-/// Periodic garbage collection of ephemeral workspaces.
-///
-/// Runs at the interval configured in `[server].workspace_gc_interval_secs`
-/// (default 300s / 5 minutes). Each tick removes entries from
-/// `AppState.ephemeral_workspaces` whose `created_at` is older than 1 hour,
-/// deleting the corresponding filesystem directories and persisting the
-/// updated registry.
-fn start_workspace_gc(state: Arc<AppState>) -> JoinHandle<()> {
-    const MAX_AGE_SECS: u64 = 3600;
-
-    // Read the configured interval, clamping zero to 1 second to prevent busy-loop.
-    let interval_secs = {
-        let config = state.load_roko_config();
-        let raw = config.server.workspace_gc_interval_secs;
-        if raw == 0 { 1 } else { raw }
-    };
-
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
-        // Skip the first immediate tick — let the server warm up.
-        interval.tick().await;
-
-        loop {
-            tokio::select! {
-                _ = state.cancel.cancelled() => break,
-                _ = interval.tick() => {}
-            }
-
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-
-            let stale: Vec<crate::state::WorkspaceInfo> = {
-                let map = state.ephemeral_workspaces.read().await;
-                map.values()
-                    .filter(|ws| now.saturating_sub(ws.created_at) > MAX_AGE_SECS)
-                    .cloned()
-                    .collect()
-            };
-
-            if stale.is_empty() {
-                continue;
-            }
-
-            let mut removed = 0usize;
-            for ws in &stale {
-                if let Err(err) = tokio::fs::remove_dir_all(&ws.path).await {
-                    warn!(
-                        workspace_id = %ws.id,
-                        path = %ws.path.display(),
-                        error = %err,
-                        "failed to remove stale ephemeral workspace directory"
-                    );
-                }
-            }
-
-            {
-                let mut map = state.ephemeral_workspaces.write().await;
-                for ws in &stale {
-                    if map.remove(&ws.id).is_some() {
-                        removed += 1;
-                    }
-                }
-            }
-
-            // Persist the updated registry after GC removals.
-            if removed > 0 {
-                if let Err(err) = state.persist_workspace_registry().await {
-                    warn!(
-                        error = %err,
-                        "failed to persist workspace registry after GC"
-                    );
-                }
-            }
-
-            info!(
-                count = removed,
-                "workspace GC: removed {removed} stale ephemeral workspace(s)"
-            );
         }
     })
 }
@@ -3968,8 +3830,8 @@ mod plan_set_event_mapping_tests {
     }
 }
 
-/// Discover plugin manifests in the standard search paths and register any
-/// webhook trigger scopes with the middleware whitelist.
+/// Discover plugin manifests in the standard search paths and register the
+/// scopes their webhook triggers declare (`routes::route_guard`).
 ///
 /// Search paths (in order):
 /// 1. `<workdir>/.roko/extensions/`
@@ -4018,7 +3880,7 @@ fn register_plugin_webhook_scopes(workdir: &std::path::Path) {
             count = scopes.len(),
             "registering plugin webhook route scopes"
         );
-        routes::middleware::register_extension_route_scopes(scopes);
+        routes::route_guard::register_extension_route_scopes(scopes);
     }
 }
 
@@ -4555,52 +4417,30 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn production_construction_preserves_verified_restart_provenance() {
+    async fn production_construction_bootstraps_the_hub_from_the_workspace() {
         let dir = tempdir().unwrap();
         let workdir = dir.path().to_path_buf();
-        let state_dir = workdir.join(".roko/state");
-        std::fs::create_dir_all(&state_dir).unwrap();
-        let executor = serde_json::json!({
-            "schema_version": 1,
-            "plan_states": {
-                "restart": {
-                    "plan_id": "restart",
-                    "current_phase": {"kind": "implementing"},
-                    "assigned_agents": []
-                }
-            },
-            "queue_order": ["restart"],
-            "speculative_executions": {},
-            "timestamp_ms": 42
-        });
-        let snapshot = roko_runtime::StateSnapshot::new(
-            42,
-            executor.to_string(),
-            serde_json::json!({
-                "schema_version": 1,
-                "executor": executor,
-                "timestamp_ms": 42
-            })
-            .to_string(),
-            serde_json::json!({
-                "schema_version": 1,
-                "run_id": "restart-run",
-                "timestamp_ms": 42,
-                "tasks_total": 0,
-                "tasks_completed": 0,
-                "tasks_failed": 0,
-                "total_tokens_in": 0,
-                "total_tokens_out": 0,
-                "total_cost_usd": 0.0,
-                "total_agent_calls": 0,
-                "replan_ledger": {}
-            })
-            .to_string(),
-            serde_json::json!({"rungs": {}}).to_string(),
-        );
+        let roko = workdir.join(".roko");
+        std::fs::create_dir_all(roko.join("state")).unwrap();
         std::fs::write(
-            state_dir.join("state-snapshot.json"),
-            serde_json::to_vec(&snapshot).unwrap(),
+            roko.join("signals.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "kind": "gate:compile",
+                    "created_at_ms": 7,
+                    "tags": {"plan_id": "restart", "task_id": "t1", "passed": "true"}
+                })
+            ),
+        )
+        .unwrap();
+        // A Runner-v2 executor snapshot an older roko left adds no run state.
+        std::fs::write(
+            roko.join("state/executor.json"),
+            serde_json::json!({
+                "plan_states": {"restart": {"current_phase": {"kind": "implementing"}}}
+            })
+            .to_string(),
         )
         .unwrap();
 
@@ -4614,15 +4454,10 @@ mod tests {
         )
         .unwrap();
         let captured = state.state_hub.cursor_snapshot();
-        assert!(captured.snapshot.plans.contains_key("restart"));
+        assert_eq!(captured.snapshot.gates.len(), 1);
+        assert!(captured.snapshot.plans.is_empty());
         assert!(captured.provenance.bootstrapped);
-        assert!(captured.provenance.recovered);
         assert!(!captured.provenance.live_events_applied);
-        assert_eq!(
-            captured.provenance.source_status.as_deref(),
-            Some("state_snapshot")
-        );
-        assert!(captured.provenance.runner.is_some());
         // bootstrap_from_workdir emits a SnapshotRebased event advancing the
         // cursor by one; the first live-observable sequence is therefore 1.
         assert_eq!(captured.next_seq, 1);

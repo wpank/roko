@@ -64,32 +64,11 @@ impl PlanComplexity {
 /// repr matches [`CANONICAL_ORDER`] position, so derived `Ord` gives the correct
 /// execution sequence.
 ///
-/// # Two-tier gate architecture
-///
-/// Not every gate type is rung-dispatched. The crate ships **two tiers**:
-///
-/// 1. **Rung-dispatched gates** (this enum) -- the 7 rungs below cover 12
-///    concrete gates that form the core verification pipeline. These are
-///    selected by plan complexity and executed in order.
-///
-/// 2. **Standalone gates** -- [`DiffGate`](crate::DiffGate),
-///    [`CodeExecutionGate`](crate::CodeExecutionGate),
-///    [`ShellGate`](crate::ShellGate),
-///    [`BenchmarkRegressionGate`](crate::benchmark_gate::BenchmarkRegressionGate),
-///    [`FormatCheckGate`](crate::format_check_gate::FormatCheckGate),
-///    [`SecurityScanGate`](crate::security_scan_gate::SecurityScanGate), and
-///    [`GateGenerator`](crate::GateGenerator) are invoked outside the rung
-///    pipeline for scenario-specific checks (post-task diff review, sandboxed
-///    execution, ad-hoc generated checks, etc.).
-///
-/// Additionally, composition wrappers ([`ParallelGate`](crate::ParallelGate),
-/// [`VotingGate`](crate::VotingGate), [`FallbackGate`](crate::FallbackGate))
-/// let callers combine any gate into parallel / voting / fallback topologies
-/// regardless of whether the inner gates are rung-dispatched or standalone.
-///
-/// This design is intentional: rungs enforce a strict ordering for the
-/// critical build-lint-test path, while standalone gates are invoked ad-hoc
-/// when their specific domain context is available.
+/// The ladder runs only through
+/// [`ProductionGateService`](crate::ProductionGateService), which only
+/// `roko plan run --rich-topology` and `roko audit` re-runs reach. A default
+/// Graph plan task is checked by its verify steps and the workspace
+/// `[[gates.rungs]]` instead; the crate doc maps which gates run where.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[non_exhaustive]
 #[repr(u8)]

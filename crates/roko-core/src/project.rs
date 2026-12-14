@@ -42,11 +42,8 @@ impl std::fmt::Display for Language {
 
 // ─── DetectedBuildSystem ─────────────────────────────────────────────────
 
-/// Build system tag detected from project markers.
-///
-/// This is a simple enum (distinct from the `build::BuildSystem` trait).
-/// It tells callers *which* build system was detected; the trait provides
-/// the runnable commands.
+/// Build system tag detected from project markers: which build system a
+/// project uses, not the commands that run it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum DetectedBuildSystem {

@@ -1,6 +1,6 @@
 # Agent Economy
 
-> Depth file for [23-PAYMENTS](../../23-PAYMENTS.md) -- revenue streams, cost
+> Depth file for [23-PAYMENTS-ECONOMY](../../23-PAYMENTS-ECONOMY.md) -- revenue streams, cost
 > structure, self-sustainability analysis, and the growth feedback loops that
 > drive agent economic viability.
 

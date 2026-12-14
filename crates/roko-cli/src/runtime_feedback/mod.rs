@@ -36,7 +36,6 @@ pub mod episodes;
 pub mod error_patterns;
 pub mod hindsight;
 pub mod homeostasis;
-pub mod knowledge;
 pub mod plan_completion;
 pub mod routing;
 pub mod self_model;
@@ -47,7 +46,6 @@ pub use episodes::EpisodeSink;
 pub use error_patterns::ErrorPatternSink;
 pub use hindsight::HindsightSink;
 pub use homeostasis::HomeostasisSink;
-pub use knowledge::{KnowledgeIngestionSink, KnowledgeIngestor, NeuroKnowledgeIngestor};
 pub use plan_completion::DaimonPersistenceSink;
 #[cfg(feature = "cognitive-clock")]
 pub use plan_completion::{DeltaConsolidationSink, ThetaReflectionSink};

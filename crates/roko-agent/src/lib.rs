@@ -16,14 +16,13 @@
 //! - [`MockAgent`] — deterministic, for tests
 //! - [`ExecAgent`] — spawns an external CLI, pipes prompt to stdin, captures stdout
 //! - [`ClaudeCliAgent`] — Claude CLI adapter with tool allowlists and resume support
-//! - [`OllamaAgent`] — direct Ollama `/api/chat` adapter
-//! - [`OllamaLlmBackend`] — Ollama tool-loop backend
+//! - [`ToolLoopAgent`] — roko's own tool loop over an HTTP model backend
+//!   ([`OpenAiCompatLlmBackend`] and the Anthropic, Gemini and Perplexity backends)
 
 // Per-item #[allow] is preferred over blanket suppression.
 // These lints are suppressed crate-wide because they are pervasive and stylistic
 // across ~100 modules and ~30K lines of provider/harness/tool-loop code.
 #![allow(
-    dead_code,
     missing_docs,
     // --- pedantic / nursery lints that are pervasive & intentional ---
     clippy::borrowed_box,
@@ -64,8 +63,7 @@ pub mod capability_state;
 pub mod chat_types;
 pub mod claude_agent;
 pub mod claude_cli_agent;
-pub mod codex_agent;
-pub mod composition;
+pub mod cost_table;
 pub mod cursor_agent;
 pub mod cursor_cli_agent;
 pub mod dispatcher;
@@ -92,8 +90,6 @@ pub mod model_call_service;
 mod multimodal;
 pub mod nl_to_format;
 pub mod observer;
-pub mod ollama;
-pub mod openai_agent;
 pub mod openai_compat_backend;
 mod openai_responses;
 pub mod openclaw;
@@ -107,9 +103,7 @@ pub mod rate_limit;
 pub mod retry;
 pub mod runtime_events;
 pub mod safety;
-pub mod session;
 pub mod streaming;
-pub mod task_runner;
 pub mod testutil;
 pub mod token_estimator;
 mod tool_immune;
@@ -120,22 +114,21 @@ pub mod usage;
 pub use agent::{Agent, AgentResult};
 pub use chat_types::{ChatRequest, RequestOptions, ResponseFormat, ToolChoice};
 pub use claude_cli_agent::ClaudeCliAgent;
-pub use composition::{AgentComposition, CompositeAgent, MergeStrategy, SkillSelector};
+pub use cost_table::{CostTable, ModelPricing};
 pub use error::AgentError;
 pub use exec::{CodexOperationPolicy, CodexOperationType, ExecAgent};
 pub use gateway_events::{AggregateStats, GatewayEvent, GatewayEventWriter, GatewayProjection};
 pub use gemini::{
-    GeminiCompatAgent, GeminiEmbedAgent, GeminiMetadata, GeminiNativeAgent, GenerateContentRequest,
+    GeminiEmbedAgent, GeminiMetadata, GeminiNativeAgent, GenerateContentRequest,
     GenerateContentResponse, GroundingMetadata,
 };
 pub use harness::{
     AcpError, AcpEvent, AcpInitResponse, AcpNotification, AcpPromptPayload, AcpPromptResult,
     AcpStdioClient, AcpStdioConfig, BearerAuth, CancelMode, CapabilityMismatch, ChildProcessRunner,
-    ClaudeStreamJsonParser, CliOutput, EventParser, HarnessAdapter, HarnessCapabilities,
-    HarnessError, HarnessEvent, HarnessProbe, HarnessRegistry, HarnessService,
-    HarnessTaskRequirements, HealthReport, McpMode, NewSessionOpts, OneShotMode, ProbeError,
-    RegistryConfig, RegistryError, ScrubbedEnv, ServiceEndpoint, ServiceStatus, SessionId,
-    SessionResumeMode, SpawnedChild, StreamingMode, ToolInjection, TransportFlavor,
+    CliOutput, EventParser, HarnessAdapter, HarnessCapabilities, HarnessError, HarnessEvent,
+    HarnessProbe, HarnessService, HarnessTaskRequirements, HealthReport, McpMode, NewSessionOpts,
+    OneShotMode, ProbeError, ScrubbedEnv, ServiceEndpoint, ServiceStatus, SessionId,
+    SessionResumeMode, StreamingMode, ToolInjection, TransportFlavor,
     harness_events_to_agent_result, validate_for_task,
 };
 pub use hermes::{
@@ -154,11 +147,9 @@ pub use immune_evidence::{
 };
 pub use introspection::{AgentIdentity, Intervention, MetacognitiveMonitor, Turn};
 pub use lifecycle::*;
-pub use metamorphosis::{MorphError, MorphableAgent, RoleProfile};
 pub use mock::MockAgent;
 pub use model_call_service::ModelCallService;
 pub use observer::{InferenceObserver, NoopInferenceObserver};
-pub use ollama::agent::{OllamaAgent, OllamaLlmBackend};
 pub use openai_compat_backend::OpenAiCompatLlmBackend;
 pub use openclaw::{
     ConfigError as OpenClawConfigError, InferEnvelope, InferError, InferEventParser, InferOutput,
@@ -188,18 +179,9 @@ pub use roko_core::{
 };
 pub use runtime_events::{AgentEventStream, AgentRuntimeEvent};
 pub use safety::{
-    AgentWarrant, Capability, CapabilityError, DataSink, HookDecision, SafetyAuditRecord,
-    SafetyHook, SafetyLayer, SafetyViolation, TaintLabel, TaintedString, ToolPermissionPolicy,
-    ViolationSeverity, ViolationType, check_capability, check_tool_permission, delegate,
-};
-pub use session::{
-    AgentInvocationSession, InvocationState, ResumeValidationError, ReuseScope, WarmReusePolicy,
-    WarmReuseRequest, fingerprint_text, validate_resume_request,
-};
-pub use streaming::{ClaudeCliParser, OpenAiSseParser, StreamJsonParser, UnifiedStreamEvent};
-pub use task_runner::{
-    AgentEvent, Anomaly, AnomalyDetector, BudgetAction, BudgetGuardrail, ConductorAction,
-    ConductorBandit, CostTable, EventBus, ModelPricing, TaskResult, TaskRunner, TaskRunnerError,
+    Capability, DataSink, HookDecision, SafetyAuditRecord, SafetyHook, SafetyLayer,
+    SafetyViolation, TaintLabel, TaintedString, ToolPermissionPolicy, ViolationSeverity,
+    ViolationType, check_tool_permission,
 };
 pub use token_estimator::{
     ContextWindowStatus, check_context_window, context_window_for_slug, estimate_prompt_tokens,

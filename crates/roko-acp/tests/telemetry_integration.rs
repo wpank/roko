@@ -63,9 +63,22 @@ async fn single_dispatch_produces_episode() {
     // dispatch outcome which is the primary contract.
 }
 
+/// find-e6f156: an ACP prompt is a capture, with no check to settle it, so it
+/// trains no cascade router; Graph runs train it from settled verdicts. The
+/// router the workspace holds is the one the prompt left.
 #[tokio::test]
-async fn single_dispatch_feeds_cascade_router() {
+async fn single_dispatch_leaves_the_cascade_router_alone() {
     let tmp = TempDir::new().expect("create tmpdir");
+    let router_path = tmp
+        .path()
+        .join(".roko")
+        .join("learn")
+        .join("cascade-router.json");
+    std::fs::create_dir_all(router_path.parent().expect("learn dir")).expect("create learn dir");
+    CascadeRouter::new(vec!["gpt-5.4".to_string()])
+        .save(&router_path)
+        .expect("seed the router");
+    let seeded = std::fs::read_to_string(&router_path).expect("read the seeded router");
     let session = create_test_session(tmp.path());
 
     session
@@ -80,16 +93,13 @@ async fn single_dispatch_feeds_cascade_router() {
         .await
         .expect("dispatch should succeed");
 
-    let router_path = tmp
-        .path()
-        .join(".roko")
-        .join("learn")
-        .join("cascade-router.json");
-    assert!(router_path.exists(), "cascade-router.json must be created");
-
+    assert_eq!(
+        std::fs::read_to_string(&router_path).expect("read the router"),
+        seeded,
+        "an ACP prompt trained the router"
+    );
     let router = CascadeRouter::load_or_new(&router_path, vec!["gpt-5.4".to_string()]);
-    assert_eq!(router.total_observations(), 1);
-    assert_eq!(router.confidence_snapshot().get("gpt-5.4"), Some(&(1, 1)));
+    assert_eq!(router.total_observations(), 0);
 }
 
 #[tokio::test]
@@ -156,21 +166,6 @@ async fn pipeline_produces_combined_telemetry() {
     assert!(result.phases_completed >= 2);
     assert!(result.cost_usd.unwrap() > 0.0);
     assert!(result.notifications.iter().any(has_usage_update));
-
-    let router_path = tmp
-        .path()
-        .join(".roko")
-        .join("learn")
-        .join("cascade-router.json");
-    let router = CascadeRouter::load_or_new(&router_path, vec!["gpt-5.4".to_string()]);
-    assert!(router.total_observations() >= 2);
-    assert!(
-        router
-            .confidence_snapshot()
-            .get("gpt-5.4")
-            .map(|(trials, _)| *trials >= 2)
-            .unwrap_or(false)
-    );
 }
 
 #[tokio::test]

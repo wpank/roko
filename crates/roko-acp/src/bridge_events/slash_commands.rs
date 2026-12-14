@@ -265,7 +265,7 @@ pub(crate) async fn run_slash_command(
         }
         "plan-resume" => {
             let path = if args.is_empty() {
-                ".roko/state/executor.json"
+                ".roko/state/graph"
             } else {
                 args
             };
@@ -628,13 +628,20 @@ Available commands (organized by Will's core loop):
     Ok(())
 }
 
+/// How a slash command's output streams ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SlashCommandStreamOutcome {
+pub enum SlashCommandStreamOutcome {
     Completed { had_output: bool },
     Cancelled,
 }
 
-pub(crate) async fn forward_slash_command_streams<Stdout, Stderr>(
+/// Forward a slash command subprocess's stdout and stderr to the editor as
+/// they arrive: a stdout line `ROKO_PROGRESS: <json>` (`task_started`,
+/// `task_completed`, `task_failed`, `agent_started`) becomes a tool-call card,
+/// any other line text. roko's Graph runs write those lines under
+/// `ROKO_ACP_PROGRESS=1` (`roko_cli::graph_execution::acp_progress`, whose
+/// test runs this function over its output).
+pub async fn forward_slash_command_streams<Stdout, Stderr>(
     session_id: &str,
     stdout: Stdout,
     stderr: Stderr,

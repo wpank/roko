@@ -2,7 +2,7 @@ use crate::Agent;
 use crate::hermes::{HermesAcpAgent, HermesAcpConfig, HermesConfig, HermesHttpAgent};
 use crate::hermes::{HermesFlavor, HermesOneShotAgent, HermesOneShotConfig};
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
+    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     configured_resource_limits, provider_credential_scrub,
 };
 use roko_core::agent::ProviderKind;
@@ -131,10 +131,6 @@ impl ProviderAdapter for HermesProviderAdapter {
                 TurnCapEnforcement::Advisory
             }
         }
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        super::error_classify::classify_cli_error(status, body, "Hermes")
     }
 }
 
@@ -269,24 +265,5 @@ mod tests {
         let options = AgentOptions::default();
         let result = HermesProviderAdapter.create_agent(&provider, &model, &options);
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn hermes_classify_error_rate_limit() {
-        let err = HermesProviderAdapter.classify_error(429, &Value::Null);
-        assert!(matches!(err, ProviderError::RateLimit { .. }));
-    }
-
-    #[test]
-    fn hermes_classify_error_auth() {
-        let err = HermesProviderAdapter.classify_error(401, &Value::Null);
-        assert!(matches!(err, ProviderError::AuthFailure));
-    }
-
-    #[test]
-    fn hermes_classify_error_stderr_timeout() {
-        let body = Value::String("request timed out after 90s".to_string());
-        let err = HermesProviderAdapter.classify_error(0, &body);
-        assert!(matches!(err, ProviderError::Timeout));
     }
 }

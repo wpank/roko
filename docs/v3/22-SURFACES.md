@@ -6,6 +6,12 @@
 > Dashboard, and Visual Editor parity is the target architecture. Third parties can build
 > surfaces consuming the same projections and emitting the same events.
 
+> **Serve projections removed (2026-12-09, refactor round SERVE-11).** No client (portal, demo,
+> CLI, Hermes plugin) read the typed surface projections, their catalog or their HTTP routes, so
+> serve no longer builds or serves them; the rows below that name `projection_contract.rs` or
+> `routes/projections.rs` describe that removed code. The core types (`dashboard_snapshot.rs`,
+> `telemetry_projections.rs`, `SurfaceEvent`, `AutonomyConfig`) and the TUI mapping remain.
+>
 > **Implementation status (E37, verified 2026-09-15): PARTIAL -- contract/backend tranche
 > complete (9/9); rendering partial.** Typed Workbench, Inbox, Canvas, Minimap, and Autonomy
 > projections; Inbox and autonomy events; 12 object types; five dedicated StateHub-backed
@@ -724,8 +730,6 @@ Graph (DAG), Timeline (Gantt). Design lineage: Ableton Live, Bitwig Grid, n8n.
 
 | What | Where |
 |---|---|
-| Projection contract types | `crates/roko-serve/src/projection_contract.rs` |
-| Surface HTTP routes | `crates/roko-serve/src/routes/projections.rs` |
 | Dashboard snapshot model | `crates/roko-core/src/dashboard_snapshot.rs` |
 | StateHub telemetry projections | `crates/roko-core/src/telemetry_projections.rs` |
 | SurfaceEvent enum | `crates/roko-core/src/runtime_event.rs` |

@@ -1,8 +1,8 @@
 # The Five-Layer Taxonomy
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/five-layer-taxonomy.md`
-> Canonical source: v1 `docs/v1/00-architecture/12-five-layer-taxonomy.md`
-> Status: **Shipping** -- 39 workspace members organized into five layers plus cognitive
+> Canonical source: v1 `docs/archive/v1/00-architecture/12-five-layer-taxonomy.md`
+> Status: **Shipping** -- the workspace's crates organized into five layers plus cognitive
 > cross-cuts. Strict downward dependencies enforced. Graph is the sole execution engine.
 
 ---
@@ -48,7 +48,7 @@ coupling.
 cancellation, I/O, adaptive clock.
 
 **Key Crates**:
-- `roko-core` -- kernel types: Signal (Engram), Score, Decay, all 12 traits, Query, Context,
+- `roko-core` -- kernel types: Signal (Engram), Score, Decay, the 8 kernel traits, Query, Context,
   Budget, Kind, ContentHash, Provenance, Taint, Datum, Pulse, Topic, TopicFilter, Verdict
 - `roko-primitives` -- HDC vectors (HdcVector), Hamming similarity, inference tiers
 - `roko-runtime` -- ProcessSupervisor, cancellation tokens, EventBus, PulseBus, adaptive clock
@@ -145,7 +145,7 @@ together without conflict.
 - `roko-graph` -- Sole execution engine (DAG of Cells, bounded parallel waves, conditional
   routing, cost enforcement, resume-durable checkpoints)
 - `roko-conductor` -- Reactive watchers, circuit breakers, health monitoring
-- `roko-execution` -- RuntimeServices builder, diagnostic service, execution control
+- `roko-execution` -- diagnostic service, authored-graph controller
 
 **What Lives Here**:
 - Plan discovery and DAG construction
@@ -241,7 +241,7 @@ crates directly.
 
 | Layer | Crate | Status | Purpose |
 |---|---|---|---|
-| **L0** | `roko-core` | Shipping | Signal, 12 kernel traits, Score, Decay, Query, Context |
+| **L0** | `roko-core` | Shipping | Signal, 8 kernel traits, Score, Decay, Query, Context |
 | **L0** | `roko-primitives` | Shipping | HDC vectors, Hamming similarity, shared types |
 | **L0** | `roko-runtime` | Shipping | ProcessSupervisor, cancellation, EventBus, PulseBus |
 | **L0** | `roko-fs` | Shipping | FileSubstrate, ArchiveColdSubstrate, GC, layout |
@@ -252,7 +252,7 @@ crates directly.
 | **L3** | `roko-gate` | Shipping | 19 gates, 7-rung pipeline |
 | **L4** | `roko-graph` | Shipping | Sole execution engine, DAG cells, cost state |
 | **L4** | `roko-conductor` | Shipping | Watchers, circuit breaker, diagnosis |
-| **L4** | `roko-execution` | Shipping | RuntimeServices builder, diagnostics |
+| **L4** | `roko-execution` | Shipping | Diagnostics, authored-graph controller |
 | **Cognitive** | `roko-learn` | Shipping | Episodes, playbooks, bandits, experiments |
 | **Cognitive** | `roko-neuro` | Shipping | Knowledge store, tier progression, HDC |
 | **Cognitive** | `roko-daimon` | Shipping | Affect/motivation (PAD vectors) |

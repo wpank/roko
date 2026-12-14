@@ -1,7 +1,7 @@
 # Dream Evolution: The Fourth Phase
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/dream-evolution.md`
-> Canonical source: v1 `docs/v1/10-dreams/05-dream-evolution.md`
+> Canonical source: v1 `docs/archive/v1/10-dreams/05-dream-evolution.md`
 > Implementation: `crates/roko-dreams/` (design-stable; EVOLUTION phase not yet live)
 > Status: **Specified** -- HDC primitives (permutation, bundling, similarity) available
 > in `roko-primitives` and `roko-learn`; runtime integration pending

@@ -39,11 +39,7 @@ use crate::{Cli, resolve_workdir};
 pub(crate) enum HomeostasisCmd {
     /// M1's mode and phase, θ against θ₀ per knob, θ's committed versions, the open
     /// episode and the last value of each essential variable.
-    Status {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Status,
     /// Run the controller over `historical:<learn dir>` or `synthetic:<kind>@<t>`, and
     /// write its rows to `--out`, else stdout. Spends nothing.
     Replay {
@@ -73,18 +69,13 @@ pub(crate) enum HomeostasisCmd {
         /// Seeds each evaluated stream is replayed over, from `--seed` on.
         #[arg(long, default_value_t = 20)]
         seeds: u64,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
 /// Working directory of a `roko learn homeostasis` subcommand.
 pub(crate) fn homeostasis_workdir(cli: &Cli, cmd: &HomeostasisCmd) -> PathBuf {
     match cmd {
-        HomeostasisCmd::Status { workdir } | HomeostasisCmd::Replay { workdir, .. } => {
-            workdir.clone().unwrap_or_else(|| resolve_workdir(cli))
-        }
+        HomeostasisCmd::Status | HomeostasisCmd::Replay { .. } => resolve_workdir(cli),
     }
 }
 
@@ -92,7 +83,7 @@ pub(crate) fn homeostasis_workdir(cli: &Cli, cmd: &HomeostasisCmd) -> PathBuf {
 pub(crate) fn cmd_homeostasis(cli: &Cli, cmd: HomeostasisCmd, json: bool) -> Result<i32> {
     let workdir = homeostasis_workdir(cli, &cmd);
     match cmd {
-        HomeostasisCmd::Status { .. } => {
+        HomeostasisCmd::Status => {
             let config =
                 roko_core::config::loader::load_config_unified(&workdir).unwrap_or_default();
             match status(&workdir, config.homeostasis.mode) {

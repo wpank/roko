@@ -8,7 +8,7 @@
 //! to `.roko/state/effects.jsonl` and remove the hold
 //! (`roko_cli::effects_apply`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use clap::Subcommand;
@@ -23,19 +23,12 @@ use crate::{Cli, EXIT_FAILURE, EXIT_SUCCESS, resolve_workdir};
 #[derive(Debug, Subcommand)]
 pub(crate) enum EffectsCmd {
     /// List the effects that wait for a decision, and the recent decisions.
-    List {
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    List,
     /// Show one effect: its hold while it waits, else its decision. The
     /// call's arguments are shown only for a waiting effect.
     Show {
         /// The effect's id, as `roko effects list` shows it.
         effect_id: String,
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Approve an effect: replay its call once and check its receipt.
     Approve {
@@ -47,9 +40,6 @@ pub(crate) enum EffectsCmd {
         /// Who approves (default: $USER, else "operator").
         #[arg(long)]
         by: Option<String>,
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Reject an effect: its call never runs.
     Reject {
@@ -61,34 +51,29 @@ pub(crate) enum EffectsCmd {
         /// Who rejects (default: $USER, else "operator").
         #[arg(long)]
         by: Option<String>,
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
 pub(crate) async fn cmd_effects(cli: &Cli, cmd: EffectsCmd) -> Result<i32> {
     match cmd {
-        EffectsCmd::List { workdir } => {
-            let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        EffectsCmd::List => {
+            let workdir = resolve_workdir(cli);
             list(cli, &workdir)
         }
-        EffectsCmd::Show { effect_id, workdir } => {
-            let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        EffectsCmd::Show { effect_id } => {
+            let workdir = resolve_workdir(cli);
             show(cli, &workdir, &effect_id)
         }
         EffectsCmd::Approve {
             effect_id,
             note,
             by,
-            workdir,
-        } => decide(cli, workdir, &effect_id, true, note, by).await,
+        } => decide(cli, &effect_id, true, note, by).await,
         EffectsCmd::Reject {
             effect_id,
             note,
             by,
-            workdir,
-        } => decide(cli, workdir, &effect_id, false, note, by).await,
+        } => decide(cli, &effect_id, false, note, by).await,
     }
 }
 
@@ -174,13 +159,12 @@ fn show(cli: &Cli, workdir: &Path, effect_id: &str) -> Result<i32> {
 /// Approve or reject `effect_id` and print the record.
 async fn decide(
     cli: &Cli,
-    workdir: Option<PathBuf>,
     effect_id: &str,
     approve: bool,
     note: Option<String>,
     by: Option<String>,
 ) -> Result<i32> {
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
     let config = roko_core::config::loader::load_config_unified(&workdir)
         .map_err(|error| anyhow::anyhow!("{error}"))
         .with_context(|| format!("load the config of {}", workdir.display()))?;

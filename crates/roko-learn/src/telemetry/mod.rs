@@ -26,9 +26,8 @@
 //! The schemas and field names are S01's. Some type names are not, because
 //! the workspace already uses S01's names for other types: the verdict is
 //! `AttemptVerdictRecord` (`verdict_scorer::VerdictRecord` exists), the
-//! manifest is `RunProvenanceManifest` (roko-runtime has a `RunManifest`),
-//! and likewise `GateVerdictTag`, `AttemptFailureClass`, `VerifyStepVerdict`
-//! and `ConfigHashProvenance`.
+//! manifest is `RunProvenanceManifest`, and likewise `GateVerdictTag`,
+//! `AttemptFailureClass`, `VerifyStepVerdict` and `ConfigHashProvenance`.
 
 pub mod assign;
 pub mod census;

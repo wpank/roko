@@ -21,7 +21,7 @@ use anyhow::{Context as _, Result};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use crate::Cli;
+use crate::{Cli, resolve_workdir};
 use roko_cli::auth_detect::{AuthMethod, detect_auth_from_env, version_probe};
 use roko_cli::doctor::{CredentialProbe, DoctorOptions, run_doctor};
 use roko_core::child_env::CredentialScrub;
@@ -38,14 +38,8 @@ use super::util::cmd_init;
 /// - `yes` — skip interactive prompts, accept all defaults.
 /// - `quick` — detect every available provider, write all of them to
 ///   `roko.toml`, print a summary, skip doctor and prompts entirely.
-pub(crate) async fn cmd_setup(
-    cli: &Cli,
-    workdir: Option<PathBuf>,
-    yes: bool,
-    quick: bool,
-) -> Result<i32> {
-    let workdir =
-        workdir.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+pub(crate) async fn cmd_setup(cli: &Cli, yes: bool, quick: bool) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
 
     if quick {
         return cmd_setup_quick(&workdir).await;

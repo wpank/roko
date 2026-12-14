@@ -194,20 +194,31 @@ injected into request extensions.
 Scope hierarchy: `owner` and `admin` cover every scope, `write` covers every `*:write` scope
 (`agent:write`, `plan:write`, `terminal:write`), and any key may read.
 
-| Route prefix | Required scope |
+What a request needs comes from one table, `ROUTE_GUARDS` in `routes/route_guard.rs`: each row
+names the methods and paths it covers, the scope a key or session must hold and the RBAC
+permission the caller's role must grant (§3.3). Rows match the path the client sent, `/api`
+included, and the first match wins. Both guard layers read the same row, so they cannot disagree
+about a route.
+
+| Route | Required scope |
 |---|---|
 | GET/HEAD/OPTIONS (any) | `read` (always allowed), except `GET /ws/terminal`, which opens a session (`terminal:write`) |
-| POST `/api/runs/{id}/share` | `admin`, although `/api/runs` is `write`: anyone holding a share link can read the run (9328) |
-| `/api/secrets`, `/api/config`, `/api/api-keys` | `admin` |
+| POST `/api/runs/{id}/share` | `admin`: anyone holding a share link can read the run (9328) |
+| `/api/secrets`, `/api/config`, `/api/api-keys`, `/api/safety` | `admin` |
 | `/api/agents/*` | `agent:write` |
 | `/api/plans/*` | `plan:write` |
-| All other POST/PUT/PATCH/DELETE | the scope its prefix has in `ROUTE_SCOPE_MANIFEST` (`routes/middleware.rs`), else `write`: an unlisted route fails closed |
+| All other POST/PUT/PATCH/DELETE | the scope of its row in `ROUTE_GUARDS`; a route with no row needs `write` (`write:unclassified`) and `config:edit`, so it fails closed |
+
+`crates/roko-serve/src/routes/route_guard.snapshot` lists every route of the inventory
+(`tools/http_route_inventory.snapshot.json`) with how it is mounted (guarded, api-key, public)
+and, when guarded, the scope and permission it needs; a test fails when the code and the
+listing differ, and another when an inventoried route has no row.
 
 ### 3.3 RBAC middleware
 
 When auth is enabled, a second middleware layer
-(`rbac_middleware::require_route_permission`) checks per-route permissions
-based on the authenticated identity's role. This is layered on top of scope
+(`rbac_middleware::require_route_permission`) checks the permission of the request's
+`ROUTE_GUARDS` row against the authenticated identity's role. This is layered on top of scope
 enforcement.
 
 ### 3.4 Error responses
@@ -309,23 +320,8 @@ data: {"type":"task_started","plan_id":"...","task_id":"..."}
 Each `data:` frame is a JSON-serialized `DashboardEvent`. Keep-alive pings are
 sent periodically. On reconnect, send `Last-Event-ID` to replay missed events.
 
-**`GET /api/workflow/events`** -- `RuntimeEvent`-typed SSE stream.
-
-```
-event: <kind>
-data: {"kind":"...","...event fields..."}
-```
-
-**`GET /api/bench/events`** -- Bench-only event SSE stream.
-
-**`GET /api/bench/runs/{id}/events`** -- Run-specific bench SSE stream.
-
 **`GET /api/runs/{run_id}/events/stream`** -- Run-filtered SSE with bounded
 durable replay and live frames.
-
-**`GET /api/projections/{name}/stream`** -- Projection delta SSE stream.
-
-**`GET /api/projections/telemetry/stream`** -- Telemetry projection SSE.
 
 ```bash
 # Example: watch events from curl
@@ -469,11 +465,6 @@ as soon as it is published; heartbeats, efficiency rows and gate output lines re
 | `somatic_marker_fired` | `plan_id`, `task_id`, `valence`, `intensity` |
 | `config_reloaded` | `applied_sections`, `restart_required` |
 
-**Bench events** (PascalCase):
-
-`BenchRunStarted`, `BenchTaskStarted`, `BenchTaskCompleted`,
-`BenchLearningEvent`, `BenchProgress`, `BenchRunCompleted`.
-
 **System events:**
 
 `server_shutdown`, `error`, `webhook_received`, `heartbeat_received`,
@@ -512,13 +503,13 @@ aliases (both are mounted).
 | GET | `/api/plans` | List all plans: `id`, `title` (its `[meta] title`, else its `plan.md`'s first `# ` heading, else its id), task counts, `status` (its `[meta].status` until the plan has run, then its last run's state), `group` (its plan set) and `fixture`, true for a demo or test plan (`[meta].status = "fixture"`), also once it has run. With `?writing=true` it also lists each plan being written and not yet on disk: `status: "writing"`, no tasks, its request's first line (or given title) as `title`, and `writing`: `run_id` (the write's operation, which `POST /api/plans/{id}/cancel` stops), `stage`, `elapsed_secs`, `calls`, `cost_usd` and `max_usd` |
 | POST | `/api/plans` | Create a new plan |
 | GET | `/api/plans/{id}` | Full plan details, with `last_run` (the run the plan's checkpoint records, or null) and `resumable_run`; `last_run.max_usd` is what the run may spend when its request set a cap (`plan_run`'s `max_usd`), and `last_run.started_at` when roko accepted the run (RFC 3339; TIME counts from it, as `run_completed.duration_ms` does), while serve holds the run |
-| GET | `/api/plans/{id}/tasks` | Tasks for a plan, and its `title` as `GET /api/plans` and the run events give it: its `[meta] title`, else the first `# ` heading of its `plan.md`, else its id. `plan_checks` lists the plan's own checks (`[meta] verify`), and `workspace_rungs` says whether its tasks run the workspace's rungs, so a surface counts every check from the start |
+| GET | `/api/plans/{id}/tasks` | Tasks for a plan, and its `title` as `GET /api/plans` and the run events give it: its `[meta] title`, else the first `# ` heading of its `plan.md`, else its id. `plan_checks` lists the plan's own checks (`[meta] verify`), `workspace_rungs` says whether its tasks run the workspace's rungs, and `workspace_rung_names` names the rungs each task runs after its own steps (the required `[[gates.rungs]]` that run a command; empty when the plan opts out), so a surface counts every check from the start without reading the config |
 | POST | `/api/plans/{id}/execute` | Execute plan (background, 202 Accepted with the run's `id`; 422 with the validation report in `details` when `roko plan run` would refuse the plan). While another plan run is live the run is queued instead: 202 with `queued: true` and its `position`, started under its `id` when the live run ends; 409 only when the queue's 8 places are taken |
 | POST | `/api/plans/execute` | Execute a plan set, named plans or every plan (body `plans`, `target`, `resume`, `max_parallel_plans`); queued like a single plan |
 | GET | `/api/plans/{id}/status` | Execution status of the run `{id}` names (plan id, member plan id or run id): `running`, then `succeeded`, `failed` (with `error`), `unverified` or `cancelled`, with `finished` and `finished_at`; a run that ended keeps answering for an hour |
 | POST | `/api/plans/{id}/pause` | Pause execution |
 | POST | `/api/plans/{id}/resume` | Resume execution |
-| POST | `/api/plans/{id}/cancel` | Cancel a running run, or take a queued one out of the queue; either ends `cancelled`. It also stops a plan write, named by its operation `id` or its `plan_id`: 200 `{"cancelled": true, "run_id", "plan_id", "state": "cancelled", "cost_usd"}` (what its settled planner calls cost), and the write leaves no plan; a write that had already written its plan, or failed, is a 409 |
+| POST | `/api/plans/{id}/cancel` | Cancel a running run, or take a queued one out of the queue; either ends `cancelled`: 200 `{"cancelled": true, "run_id", "state": "cancelled"}`. `{id}` is a plan id or any run's id, a `POST /api/run` run's too: this is the same cancel as `POST /api/run/{id}/cancel` and MCP `run_cancel`, with the same answer. It also stops a plan write, named by its operation `id` or its `plan_id`: 200 `{"cancelled": true, "run_id", "plan_id", "state": "cancelled", "cost_usd"}` (what its settled planner calls cost), and the write leaves no plan; a write that had already written its plan, or failed, is a 409. A run whose roko process stopped while it ran answers `state: "interrupted"`, `already_ended`, `reason` and `ended_at`; a run that already ended is a 409; an unknown id is a 404 |
 | GET | `/api/plans/{id}/gates` | Gate results grouped by task |
 | GET | `/api/plans/{id}/costs` | Retry-inclusive spend, ceilings, projections |
 | GET | `/api/plans/{id}/reviews` | Human reviews |
@@ -533,6 +524,7 @@ aliases (both are mounted).
 |--------|------|-------------|
 | POST | `/api/run` | Run the prompt in the background as a gated one-task plan, as `roko run` does (202 Accepted with the run's `id`, which the Graph run takes). While another run holds the workspace the run waits in the run queue it shares with plan runs, oldest first, and the 202 says `queued: true` and its `position`; a full queue, or a run outside the server holding the workspace, answers 409 before any id is handed out. Body: `prompt`, optional `workdir`, optional `domain` (a work-domain label such as `research`, which picks the task's tool policy and verifier pack; default: the project's `default_domain`) |
 | GET | `/api/run/{id}/status` | Poll run status: `queued` with its `position` while the run waits in the run queue, then `running` and its verdict |
+| POST | `/api/run/{id}/cancel` | Stop the run, or take it out of the run queue: the cancel `POST /api/plans/{id}/cancel` runs, with its answers (200 `{"cancelled": true, "run_id", "state": "cancelled"}`; 409 once the run has ended) |
 
 The status is `running`, then the run's verdict: `succeeded` when gates checked
 its work and passed it, `failed`, or `unverified` when no gate checked it. Only
@@ -579,7 +571,7 @@ merge it.
 `result` is absent while the run is active, and for a run with no batch branch
 in this workspace, such as one whose tasks ran in the shared working tree.
 | POST | `/api/runs/{run_id}/share` | Mint a share link for the run (`admin` scope, see 3.2). Body: `{"public": bool, "no_expire": bool, "prompt": "…"}`, the prompt run once when the run does not exist. A link expires after `serve.share_ttl_days` (7); `no_expire` asks for one that never does, and only a server bound to loopback grants it (400 on any other bind) |
-| GET | `/api/shared/{token}` | Public shared transcript (opaque token) |
+| GET | `/api/shared/{token}` | Public shared transcript. The token, `<selector>-<verifier>` from the OS CSPRNG, is the only credential: the record under `.roko/shared/<selector>.json` keeps the verifier's SHA-256, and a read compares it in constant time |
 | GET | `/runs/{token}` (no `/api/` prefix) | Self-contained shareable run page |
 
 ### 8.5 Plan Authoring
@@ -610,7 +602,6 @@ curl http://localhost:6677/api/plans/add-rate-limiting-to-the-api/source
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/managed-agents` | List all managed agent processes |
 | POST | `/api/agents/register` | Register a remote sidecar |
 | POST | `/api/agents/create` | Create and spawn a new agent from manifest |
 | GET | `/api/agents/{id}` | Agent details |
@@ -642,7 +633,6 @@ Data aggregated from all discovered sidecars in parallel.
 | GET | `/api/predictions/claims` | Prediction claims |
 | GET | `/api/predictions/calibration/{agent_id}` | Calibration for an agent |
 | GET | `/api/knowledge/entries` | Knowledge entries (TTL-cached 30s) |
-| GET | `/api/knowledge/edges` | Knowledge graph edges |
 | GET | `/api/knowledge/search` | Search knowledge (`?q=<query>`) |
 | GET | `/api/knowledge/kinds` | Known knowledge kinds |
 | GET | `/api/tasks` | Tasks from all sidecars (TTL-cached 30s) |
@@ -664,7 +654,6 @@ Rung numbers: `0=compile`, `1=clippy`, `2=test`, `3=diff`, `4=fmt`,
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/gates/summary` | Pass rates and durations per gate |
-| GET | `/api/gates/history` | Recent verdicts (flat or `?format=waterfall`) |
 | GET | `/api/gates/{gate_name}/history` | Time series for one gate |
 
 ### 8.10 Episodes and Signals
@@ -676,20 +665,10 @@ Rung numbers: `0=compile`, `1=clippy`, `2=test`, `3=diff`, `4=fmt`,
 
 ### 8.11 Metrics
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/api/metrics` | Raw metric snapshots |
-| GET | `/api/metrics/summary` | Aggregate execution and learning metrics (`?period=last_7_days`) |
-| GET | `/api/metrics/success_rate` | Per-template success rate by trigger kind |
-| GET | `/api/metrics/engagement` | Feedback acknowledgement ratio per template |
-| GET | `/api/metrics/c_factor` | C-Factor, sub-metrics, per-agent contributions |
-| GET | `/api/metrics/model_efficiency` | Cost per successful episode per model |
-| GET | `/api/metrics/gate_rate` | Gate pass/total with trend delta |
-| GET | `/api/metrics/experiments` | Best vs worst variant gap per experiment |
-| GET | `/api/metrics/feedback_latency` | Median hours from action to gate feedback |
-| GET | `/api/metrics/velocity` | Self-improvement velocity |
-| GET | `/api/metrics/coverage` | Event bus subscription coverage |
-| GET | `/api/metrics/prometheus` | Prometheus text exposition format |
+Serve has no `/api/metrics` routes: the twelve metric reads (summary, success rate, engagement, C-Factor, model
+efficiency, gate rate, experiments, feedback latency, velocity, coverage and a copy of the Prometheus text) had no
+client but the demo app's lab pages, and went with them (refactor round 2026-12-10, PORT-16). Prometheus scrapes
+`/metrics` (8.1).
 
 ### 8.12 Learning and Adaptation
 
@@ -699,20 +678,14 @@ All routes have both `/learning/` and `/learn/` prefix forms.
 |--------|------|-------------|
 | GET | `/api/learning/efficiency` | Task-level cost and timing |
 | GET | `/api/learning/costs` | Canonical runtime cost projection |
-| GET | `/api/learning/provider-outcomes` | Provider health for dashboards |
 | GET | `/api/learning/retries` | Retry attempt proof surface |
 | GET | `/api/learning/runtime-feedback` | Joined feedback store overview |
-| GET | `/api/learning/cascade-router` | Raw cascade router state |
-| GET | `/api/learning/cascade` | Model weights and routing stats |
 | GET | `/api/learning/cost-tiers` | T0/T1/T2 routing distribution |
-| GET | `/api/learning/experiments` | Full experiment store |
 | GET | `/api/learning/adaptive-thresholds` | EMA-based adaptive gate thresholds |
-| GET | `/api/learning/gate-thresholds` | Raw gate threshold data |
 | GET | `/api/learning/reflexes` | T0 reflex rules |
 | GET | `/api/learning/playbooks` | Playbook store |
 | GET | `/api/learning/model-scorecard` | Per-model scorecard |
-| GET | `/api/c-factor/trend` | C-Factor trend series (`?window=24h|7d`) |
-| GET | `/api/executor/state` | Executor snapshot |
+| GET | `/api/executor/state` | The hub's plans, tasks, agents and gate rows |
 
 ### 8.13 Research
 
@@ -751,7 +724,6 @@ Cell-composed runtime feeds with discovery, lifecycle, and Bus bridging.
 | Method | Path | Description |
 |--------|------|-------------|
 | GET/POST | `/api/feeds` | List / register feeds (`?kind=&agent_id=`) |
-| GET | `/api/feeds/catalog` | Built-in feed agents and descriptors |
 | GET | `/api/feeds/runtime` | All runtime feeds with status |
 | GET | `/api/feeds/runtime/{id}` | Detailed runtime status |
 | GET | `/api/feeds/discover` | Discover available feeds |
@@ -786,33 +758,16 @@ Declarative trigger bindings with seven source types.
 
 ### 8.18 Surfaces and Projections (Named Surfaces, E37)
 
-Five typed StateHub-backed projection routes.
-
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/api/projections/catalog` | Projection IDs, versions, invalidation policies |
-| GET | `/api/projections/telemetry` | Telemetry projection |
-| GET | `/api/projections/telemetry/stream` | Telemetry SSE stream |
-| GET | `/api/projections/workbench` | Typed Workbench projection |
-| GET | `/api/projections/inbox` | Typed unresolved-Inbox projection |
-| GET | `/api/projections/canvas` | Typed Canvas live-overlay projection |
-| GET | `/api/projections/minimap` | Typed Minimap projection |
-| GET | `/api/projections/autonomy` | Typed Autonomy projection |
-| GET | `/api/projections/{name}` | Get named projection |
-| GET | `/api/projections/{name}/stream` | Stream projection deltas over SSE |
+Serve has no surface or named-projection routes: the five typed surface projections (Workbench, Inbox,
+Canvas, Minimap, Autonomy), `/api/projections/*`, the per-Lens `/api/statehub/{projection_id}` reads and the
+`/api/statehub/lens-runtimes/*` controls had no client and were removed (refactor round 2026-12-09, SERVE-11).
+The StateHub reads a client uses are in 8.19.
 
 ### 8.19 Telemetry (StateHub and Lens)
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/statehub/snapshot` | Current StateHub projection snapshot |
-| GET | `/api/statehub/events` | Bounded replay from ring buffer (`?after_seq=&limit=&run_id=&type=`) |
-| GET | `/api/statehub/{projection_id}` | Versioned current Lens projection |
-| GET | `/api/statehub/{projection_id}/history` | Bounded restart-durable retained versions |
-| GET | `/api/statehub/lens-runtimes` | Lens runtime status |
-| GET | `/api/statehub/lens-runtimes/{id}` | Specific lens runtime |
-| POST | `/api/statehub/lens-runtimes/{id}/{lens}/reset` | Reset a lens runtime |
-| POST | `/api/statehub/lens-runtimes/{id}/{lens}/enable` | Enable a lens runtime |
 
 ### 8.20 Inference Gateway
 
@@ -922,7 +877,7 @@ Supervised HTTP JSON connectors.
 | GET | `/api/safety/quarantine` | Tool results the immune boundary withheld, from the workspace vault (plan runs included) plus any older plan-run vault left in a `.roko/worktrees/` checkout. Each entry gives its review `status`, its `full_hash` and its `vault`; each vault gives its `capacity` and whether it is `full` (a full vault cannot index further withheld results) |
 | GET | `/api/safety/incidents` | Links between quarantined results, from the same vaults |
 | GET | `/api/safety/controls` | The agent isolation controls in force, from `.roko/immune/agent-controls.json` (the response's `ledger`): `total`, `controls`, and a `reason` when there are none. Each control gives its `agent_id`, `state` (`isolated`), `reason` (`provider_output_immune_containment` for one the provider immune boundary wrote on containing a provider result), `control_id`, `isolated_at_ms` and `expires_at_ms`. A control denies its agent before every dispatch until it expires, 7 days after it was written, or is released; an older one with `expires_at_ms: null` stays until released. Expired controls are left out; an unreadable ledger answers 500 |
-| POST | `/api/safety/controls/{agent_id}/release` | `{ "reason": "..." }`: release that agent's control as the authenticated principal, or as `local-api` when the credential names no user (the launch token, or a serve without auth). Needs permission `config:edit` (the owner and admin roles; the launch token counts as admin); agent tokens are refused. Percent-encode a `/` in the id (`live-a%2Fcli`). Removes the control and appends an audit line to `.roko/immune/agent-control-releases.jsonl`: `released_at_ms`, `agent_id`, `control_id`, `by`, `reason`, and `via` (`channel` `serve_api`; `by_source` `authenticated_user` or `local_api`). Answers `{ "released": <that line>, "audit": <the file's path> }`; 404 when the agent has no control in force, 400 for a malformed agent id or reason |
+| POST | `/api/safety/controls/{agent_id}/release` | `{ "reason": "..." }`: release that agent's control as the authenticated principal, or as `local-api` when the credential names no user (the launch token, or a serve without auth). Needs scope `admin` and permission `config:edit` (the owner and admin roles; the launch token counts as admin); agent tokens are refused. Percent-encode a `/` in the id (`live-a%2Fcli`). Removes the control and appends an audit line to `.roko/immune/agent-control-releases.jsonl`: `released_at_ms`, `agent_id`, `control_id`, `by`, `reason`, and `via` (`channel` `serve_api`; `by_source` `authenticated_user` or `local_api`). Answers `{ "released": <that line>, "audit": <the file's path> }`; 404 when the agent has no control in force, 400 for a malformed agent id or reason |
 | GET | `/api/effects?run_id=` | Staged outbound effects (9133): the tool calls runs hold for approval under a `stage` outbound policy (9131), without their arguments, and the decisions made on them, newest first |
 | POST | `/api/effects/{id}/decision` | `{ "approve": bool, "note": ... }`: approve an effect, which replays its call once and runs the receipt rungs of its task's pack, or reject it, as the authenticated principal (scope `write`, permission `plan:execute`). Answers the decision's record with the call's result and the receipt verdicts; 409 for a decided effect, 404 for an unknown one |
 
@@ -946,10 +901,9 @@ release records `via` as well: `channel` `cli`, `by_source` `flag` (`--by`),
 
 ### 8.29 Dreams
 
-| Method | Path | Description |
-|--------|------|-------------|
-| POST | `/api/dream/run` | Trigger dream consolidation cycle (202) |
-| GET | `/api/dream/journal` | Dream journal for visualization |
+Serve has no dream routes: `POST /api/dream/run` and `GET /api/dream/journal` had no client but the demo app's lab
+pages, and went with them (refactor round 2026-12-10, PORT-16). `roko knowledge dream run` and
+`roko knowledge dream journal` run and read the cycle.
 
 ### 8.30 Jobs
 
@@ -971,29 +925,7 @@ State machine: `open -> assigned/in_progress -> submitted -> completed/failed`.
 | POST | `/api/jobs/{id}/evaluate` | Evaluate submission |
 | POST | `/api/jobs/{id}/execute` | Execute using local agent (202) |
 
-### 8.31 Benchmarks
-
-| Method | Path | Description |
-|--------|------|-------------|
-| POST | `/api/bench/run` | Start benchmark run (202) |
-| POST | `/api/bench/runs` | (alias) |
-| GET | `/api/bench/runs` | List runs (`?suite_id=&status=&limit=&offset=`) |
-| GET | `/api/bench/run/{id}` | Full run with task results |
-| GET | `/api/bench/runs/{id}` | (alias) |
-| GET | `/api/bench/run/{id}/status` | Lightweight status poll |
-| DELETE | `/api/bench/run/{id}` | Cancel or delete run |
-| POST | `/api/bench/runs/{id}/cancel` | Cancel running run |
-| GET | `/api/bench/runs/compare` | Compare runs (`?ids=a,b`) |
-| GET | `/api/bench/suites` | Available suites |
-| GET | `/api/bench/suites/{id}` | Full suite with tasks |
-| POST | `/api/bench/suites` | Upload custom suite |
-| GET | `/api/bench/models` | Models with pricing |
-| GET | `/api/bench/pareto` | Pareto frontier (pass rate vs cost) |
-| GET | `/api/bench/export/{id}` | Export run as JSON |
-| GET | `/api/bench/events` | Bench-only SSE stream |
-| GET | `/api/bench/runs/{id}/events` | Run-specific bench SSE |
-
-### 8.32 Deployments
+### 8.31 Deployments
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -1005,7 +937,7 @@ State machine: `open -> assigned/in_progress -> submitted -> completed/failed`.
 | POST | `/api/deployments/{id}/task` | Proxy task to worker |
 | POST | `/api/deployments/{id}/callback` | Receive worker callback |
 
-### 8.33 Auth and Secrets
+### 8.32 Auth and Secrets
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -1019,7 +951,7 @@ State machine: `open -> assigned/in_progress -> submitted -> completed/failed`.
 | POST | `/api/api-keys` | Create API key |
 | DELETE | `/api/api-keys/{name}` | Revoke API key |
 
-### 8.34 Subscriptions and Workflows
+### 8.33 Subscriptions and Workflows
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -1031,14 +963,8 @@ State machine: `open -> assigned/in_progress -> submitted -> completed/failed`.
 | DELETE | `/api/subscriptions/{id}` | Delete subscription |
 | POST | `/api/subscriptions/{id}/enable` | Enable subscription |
 | POST | `/api/subscriptions/{id}/disable` | Disable subscription |
-| GET | `/api/workflows` | List workflows |
-| POST | `/api/workflows` | Create workflow |
-| GET | `/api/workflows/{id}` | Get workflow |
-| PUT | `/api/workflows/{id}` | Update workflow |
-| DELETE | `/api/workflows/{id}` | Delete workflow |
-| POST | `/api/workflows/{id}/trigger` | Trigger workflow |
 
-### 8.35 Team
+### 8.34 Team
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -1046,20 +972,20 @@ State machine: `open -> assigned/in_progress -> submitted -> completed/failed`.
 | POST | `/api/team/invite` | Create secure invitation |
 | POST | `/api/team/join` | Join with invitation token (public) |
 
-### 8.36 Extensions
+### 8.35 Extensions
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/extensions` | Extensions with layer, tier, version, circuit health |
 | GET | `/api/extensions/{name}` | Inspect one extension |
 
-### 8.37 Heartbeats
+### 8.36 Heartbeats
 
 | Method | Path | Description |
 |--------|------|-------------|
 | POST | `/api/heartbeats` | Agent liveness heartbeat |
 
-### 8.38 Webhooks
+### 8.37 Webhooks
 
 Always public (no `/api/` prefix, no auth).
 
@@ -1069,7 +995,7 @@ Always public (no `/api/` prefix, no auth).
 | POST | `/webhooks/slack` | Slack webhook (verified) |
 | POST | `/api/webhooks/generic` | Authenticated generic webhook |
 
-### 8.39 Terminal
+### 8.38 Terminal
 
 Disabled by default (`serve.terminal_enabled = false`). When enabled, the
 routes require auth even on a loopback bind. Creating, deleting or writing to a
@@ -1099,7 +1025,7 @@ The defaults are the safe choice, and each opt-out is an explicit `[serve]` key:
 | POST | `/api/terminal/sessions/{id}/input` | Write input to a session (256 KiB body cap) |
 | GET | `/ws/terminal/{id}` | WebSocket PTY stream; reattaches to `{id}` or starts a login-shell session |
 
-### 8.40 Miscellaneous
+### 8.39 Miscellaneous
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -1113,10 +1039,8 @@ The defaults are the safe choice, and each opt-out is an explicit `[serve]` key:
 | GET/POST | `/api/integrations/*` | External integrations |
 | GET | `/api/openapi.json` | OpenAPI 3.0 spec |
 | POST | `/api/event-ingest` | Event ingestion endpoint |
-| GET/POST | `/api/workspaces` | Multi-workspace management |
-| GET | `/api/swe-bench/*` | SWE-bench evaluation routes |
 
-### 8.41 MCP for chat hosts
+### 8.40 MCP for chat hosts
 
 `POST /mcp` (no `/api/` prefix) lets a host such as Hermes or OpenClaw call Roko
 as an MCP tool server. It speaks MCP's Streamable HTTP transport with one JSON
@@ -1147,7 +1071,7 @@ routing stays with the ladder.
 | `run_prompt` | `prompt` (string, required); `domain` (string); `max_usd` (number above 0, required) | A gated one-task run of the prompt, as `POST /api/run` starts it, or its place in the run queue (`state: "queued"`, `position`) while another run holds the workspace; refused before it gets an id when the queue is full or a run outside the server holds the workspace |
 | `plan_run` | `plan_id` (string, required); `resume` (boolean, default false); `max_usd` (number above 0, required) | A run of the plan, or its place in the queue (`state: "queued"`, `position`), as `POST /api/plans/{id}/execute` starts it |
 | `plan_generate` | `prompt` (string) or `spec_path` (string, a spec file in the workspace), one of them required; `title` (string, at most 120 characters); `max_usd` (number above 0, at most `[serve.mcp] max_run_usd`) | The planner's operation as `run_id`, the new plan's `plan_id`, and the cap the planner runs under: `max_usd` (null when uncapped) and `max_usd_source` (`request`, or `config` for `[authoring] max_generation_usd`), as `POST /api/plans/generate` starts it |
-| `run_cancel` | `run_id` (string, required) | A `run_prompt` run stopped or taken out of the run queue, a live or queued plan run cancelled, or a `plan_generate` write stopped (its answer adds `plan_id` and `cost_usd`), as `POST /api/plans/{id}/cancel` cancels it |
+| `run_cancel` | `run_id` (string, required) | A `run_prompt` run stopped or taken out of the run queue, a live or queued plan run cancelled, or a `plan_generate` write stopped (its answer adds `plan_id` and `cost_usd`): the cancel `POST /api/run/{id}/cancel` and `POST /api/plans/{id}/cancel` run, with the same answer (`run_id`, `state`, `cancelled`; `reason`, `already_ended` and `ended_at` for a run that was over already) |
 | `confirm_pending` | `run_id` (string, required) | `{ pending: [...] }`: the outcomes the run's tasks wait for their person to confirm (a `confirm` rung, 9137), each with `plan_id`, `task_id`, `title`, `attempt_key`, `question`, `summary`, `held_at`, the rung's `timeout_secs` and `deadline_at` (`held_at` plus the timeout, RFC 3339: when the rung stops waiting and the task ends unverified; null for a hold without a timeout). Read-only |
 | `confirm_answer` | `run_id`, `task_id`, `attempt_key` (strings, required); `approve` (boolean, required); `note` (string) | The person's answer recorded in the review log, as `POST /api/plans/{id}/tasks/{task_id}/review` records a decision: a yes passes the rung as `confirmed_by_user`, a no fails the attempt with the note as its feedback. `write` scope; a task that waits for no such confirmation is an error |
 | `effects_pending` | `run_id` (string) | The tool calls runs hold for approval under a `stage` outbound policy (9131), as `GET /api/effects` lists them: each with `effect_id`, `tool`, `server`, `arguments` summarised without their values (each field's type, a string's length) and `proposed_at`, plus the decisions made. Read-only |
@@ -1344,8 +1268,7 @@ curl -s -H "X-Api-Key: sk-test-key" http://127.0.0.1:6677/api/plans | jq .
 ### 12.5 Learning data
 
 ```bash
-curl -s http://127.0.0.1:6677/api/learning/cascade | jq .current_stage
-curl -s http://127.0.0.1:6677/api/learning/experiments | jq .running_experiments
+curl -s http://127.0.0.1:6677/api/learning/cost-tiers | jq .total
 curl -s http://127.0.0.1:6677/api/learning/adaptive-thresholds | jq .tracked_rungs
 ```
 

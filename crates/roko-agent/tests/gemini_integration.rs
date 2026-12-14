@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use roko_agent::gemini::{GeminiAdapter, GeminiMetadata, GeminiNativeAgent};
-use roko_agent::provider::{AgentOptions, ProviderAdapter, ProviderError, create_agent_for_model};
+use roko_agent::gemini::{GeminiMetadata, GeminiNativeAgent};
+use roko_agent::provider::{AgentOptions, create_agent_for_model};
 use roko_agent::translate::{BackendResponse, GeminiTranslator, RenderedResults, Translator};
 use roko_agent::{Agent, SafetyLayer};
 use roko_core::agent::ProviderKind;
@@ -581,37 +581,6 @@ async fn gemini_openai_compat_path_for_flash_lite() {
     assert_eq!(request_body["model"], "gemini-2.5-flash-lite");
 
     server.join();
-}
-
-#[test]
-fn gemini_error_classification_handles_retry_context_overflow_and_auth() {
-    let rate_limit = GeminiAdapter.classify_error(
-        429,
-        &json!({
-            "error": {
-                "details": [{ "retryDelay": "2.5s" }]
-            }
-        }),
-    );
-    match rate_limit {
-        ProviderError::RateLimit {
-            retry_after_ms: Some(ms),
-        } => assert_eq!(ms, 2_500),
-        other => panic!("unexpected rate-limit classification: {other:?}"),
-    }
-
-    let context_overflow = GeminiAdapter.classify_error(
-        400,
-        &json!({
-            "error": {
-                "message": "Request exceeds the maximum token limit."
-            }
-        }),
-    );
-    assert!(matches!(context_overflow, ProviderError::ContextOverflow));
-
-    let auth = GeminiAdapter.classify_error(403, &Value::Null);
-    assert!(matches!(auth, ProviderError::AuthFailure));
 }
 
 #[test]

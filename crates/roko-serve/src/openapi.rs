@@ -62,16 +62,13 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         (name = "aggregator", description = "Aggregation and knowledge endpoints"),
         (name = "diagnosis", description = "Diagnosis endpoints"),
         (name = "extensions", description = "Loaded extension metadata and health"),
-        (name = "surfaces", description = "Typed StateHub-backed surface projections"),
         (name = "arenas", description = "Arena lifecycle, attempt execution, and settlement"),
         (name = "registries", description = "Passport and knowledge registry endpoints"),
         (name = "meta", description = "Meta-agent lineage proposal and activation"),
         (name = "connectors", description = "Authenticated connector transport lifecycle"),
-        (name = "projections", description = "StateHub-backed projection and telemetry routes"),
         (name = "feeds", description = "Feed descriptor CRUD and runtime status"),
         (name = "recipes", description = "Recipe persistence and pure evaluation"),
         (name = "triggers", description = "Trigger binding CRUD and manual fire"),
-        (name = "dreams", description = "Dream consolidation cycle and journal"),
         (name = "groups", description = "Persistent group membership, knowledge, and event APIs"),
         (name = "secrets", description = "Secret management endpoints"),
         (name = "jobs", description = "Marketplace job lifecycle and matching"),
@@ -80,7 +77,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
     paths(
         health,
         session_status,
-        metrics_summary,
         dashboard,
         episodes,
         signals,
@@ -99,6 +95,7 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         update_plan_source,
         start_run,
         run_status,
+        cancel_run,
         run_observability_detail,
         run_observability_summary,
         run_observability_diff,
@@ -122,7 +119,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         get_deployment_logs,
         proxy_task,
         receive_callback,
-        list_managed_agents,
         register_agent,
         observe_agent_lifecycle,
         get_agent,
@@ -157,12 +153,8 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         explain_routing,
         diagnosis_recent,
         learning_efficiency,
-        learning_cascade_router,
-        learning_cascade,
         learning_cost_tiers,
-        learning_experiments,
         learning_adaptive_thresholds,
-        learning_gate_thresholds,
         list_agents,
         agent_topology,
         agent_stats,
@@ -173,7 +165,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         get_prediction_session,
         list_prediction_claims,
         list_knowledge_entries,
-        list_knowledge_edges,
         search_knowledge,
         list_knowledge_kinds,
         list_tasks,
@@ -181,11 +172,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         get_task,
         list_extensions,
         get_extension,
-        workbench_surface,
-        inbox_surface,
-        canvas_surface,
-        minimap_surface,
-        autonomy_surface,
         list_arenas,
         create_arena,
         get_arena,
@@ -228,21 +214,8 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         restart_connector,
         query_connector,
         execute_connector,
-        projections_catalog,
-        get_telemetry,
-        stream_telemetry,
-        get_named_projection,
-        stream_named_projection,
-        get_lens_runtimes,
-        get_lens_runtime,
-        reset_lens_runtime,
-        enable_lens_runtime,
-        disable_lens_runtime,
-        get_statehub_projection,
-        get_statehub_projection_history,
         list_feeds,
         create_feed,
-        get_feed_catalog,
         list_runtime_feeds,
         get_runtime_feed_status,
         discover_feeds,
@@ -263,8 +236,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         delete_trigger,
         trigger_history,
         fire_trigger,
-        dream_run,
-        dream_journal,
         list_groups,
         create_group,
         get_group,
@@ -321,31 +292,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         revoke_api_key,
         rotate_api_key,
         query_auth_audit,
-        cost_summary,
-        bench_events_sse,
-        export_bench_run,
-        start_matrix_run,
-        bench_list_models,
-        pareto_frontier,
-        provider_status,
-        start_bench_run,
-        delete_bench_run,
-        get_bench_run,
-        bench_run_status,
-        list_bench_runs,
-        bench_start_bench_run,
-        compare_bench_runs,
-        bench_delete_bench_run,
-        bench_get_bench_run,
-        cancel_bench_run,
-        list_suites,
-        upload_suite,
-        get_suite,
-        list_swe_datasets,
-        start_swe_run,
-        list_swe_runs,
-        get_swe_run,
-        cfactor_trend,
         cache_prune,
         cache_status,
         chain_agents,
@@ -398,7 +344,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         ingest_event,
         ingest_event_batch,
         executor_state,
-        gates_history,
         gate_summary,
         gate_history,
         pipeline_batch_flush,
@@ -417,27 +362,20 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         list_integrations,
         get_integration,
         adaptive_thresholds,
-        cascade,
-        learn_router_snapshot,
         cost_tiers,
         costs,
         efficiency,
-        experiments,
-        gate_thresholds,
         model_scorecard,
         learn_rungs,
         playbooks,
-        provider_outcomes,
         reflexes,
         retries,
         role_costs,
-        learning_learn_router_snapshot,
         runtime_feedback,
         section_outcomes,
         learning_costs,
         learning_model_scorecard,
         learning_playbooks,
-        learning_provider_outcomes,
         learning_reflexes,
         learning_retries,
         learning_role_costs,
@@ -448,17 +386,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         fork_artifact,
         publish_artifact,
         market_search,
-        metrics,
-        c_factor_metrics,
-        coverage,
-        engagement,
-        experiments_metric,
-        feedback_latency,
-        gate_rate,
-        model_efficiency,
-        prometheus_metrics,
-        success_rate,
-        velocity,
         network_stats,
         openapi_openapi_json,
         parity_handler,
@@ -493,7 +420,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         prune_signal,
         promote_signal,
         sse_sse_handler,
-        statehub_events,
         statehub_snapshot,
         disk_usage,
         subscriptions_catalog,
@@ -513,19 +439,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         start_vision_loop,
         cancel_vision_loop,
         vision_loop_status,
-        workflow_sse_handler,
-        workflow_ws_upgrade,
-        list_workflows,
-        get_latest_workflow,
-        stream_latest_workflow,
-        get_workflow,
-        stream_workflow,
-        get_workflow_tasks,
-        list_workspaces,
-        create_workspace,
-        get_default_workspace,
-        delete_workspace,
-        get_workspace_state,
         ws_upgrade
     ),
     components(schemas(
@@ -678,16 +591,10 @@ macro_rules! doc_delete_param {
 
 doc_get!(health, "/health", "status");
 doc_get!(session_status, "/status", "status");
-doc_get!(metrics_summary, "/metrics/summary", "status");
 doc_get!(dashboard, "/dashboard", "status");
 doc_get!(episodes, "/episodes", "status");
 doc_get!(signals, "/signals", "status");
 doc_get_param!(operation_status, "/operations/{id}", "status", "id");
-doc_get!(workbench_surface, "/projections/workbench", "surfaces");
-doc_get!(inbox_surface, "/projections/inbox", "surfaces");
-doc_get!(canvas_surface, "/projections/canvas", "surfaces");
-doc_get!(minimap_surface, "/projections/minimap", "surfaces");
-doc_get!(autonomy_surface, "/projections/autonomy", "surfaces");
 
 doc_get!(list_plans, "/plans", "plans");
 doc_get_param!(get_plan, "/plans/{id}", "plans", "id");
@@ -704,6 +611,8 @@ doc_put_value!(update_plan_source, "/plans/{id}/source", "plans");
 
 doc_post_value!(start_run, "/run", "run");
 doc_get_param!(run_status, "/run/{id}/status", "run", "id");
+// One cancel answers this route, `/plans/{id}/cancel` and MCP `run_cancel` (routes::cancel).
+doc_post_value!(cancel_run, "/run/{id}/cancel", "run");
 doc_get_param!(
     run_observability_detail,
     "/runs/{run_id}",
@@ -824,7 +733,6 @@ doc_post_value!(
     "deployments"
 );
 
-doc_get!(list_managed_agents, "/managed-agents", "agents");
 doc_post_value!(register_agent, "/agents/register", "agents");
 #[utoipa::path(
     post,
@@ -913,22 +821,10 @@ doc_get!(explain_routing, "/routing/explain", "providers");
 doc_get!(diagnosis_recent, "/diagnosis/recent", "diagnosis");
 
 doc_get!(learning_efficiency, "/learning/efficiency", "learning");
-doc_get!(
-    learning_cascade_router,
-    "/learning/cascade-router",
-    "learning"
-);
-doc_get!(learning_cascade, "/learning/cascade", "learning");
 doc_get!(learning_cost_tiers, "/learning/cost-tiers", "learning");
-doc_get!(learning_experiments, "/learning/experiments", "learning");
 doc_get!(
     learning_adaptive_thresholds,
     "/learning/adaptive-thresholds",
-    "learning"
-);
-doc_get!(
-    learning_gate_thresholds,
-    "/learning/gate-thresholds",
     "learning"
 );
 
@@ -956,7 +852,6 @@ doc_get_param!(
 );
 doc_get!(list_prediction_claims, "/predictions/claims", "aggregator");
 doc_get!(list_knowledge_entries, "/knowledge/entries", "aggregator");
-doc_get!(list_knowledge_edges, "/knowledge/edges", "aggregator");
 doc_get!(search_knowledge, "/knowledge/search", "aggregator");
 doc_get!(list_knowledge_kinds, "/knowledge/kinds", "aggregator");
 doc_get!(list_tasks, "/tasks", "aggregator");
@@ -1179,95 +1074,9 @@ doc_post_value!(
     "connectors"
 );
 
-// ── Projections / StateHub ────────────────────────────────────────────────
-doc_get!(projections_catalog, "/projections/catalog", "projections");
-doc_get!(get_telemetry, "/projections/telemetry", "projections");
-doc_get!(
-    stream_telemetry,
-    "/projections/telemetry/stream",
-    "projections"
-);
-doc_get_param!(
-    get_named_projection,
-    "/projections/{name}",
-    "projections",
-    "name"
-);
-doc_get_param!(
-    stream_named_projection,
-    "/projections/{name}/stream",
-    "projections",
-    "name"
-);
-doc_get!(get_lens_runtimes, "/statehub/lens-runtimes", "projections");
-doc_get_param!(
-    get_lens_runtime,
-    "/statehub/lens-runtimes/{runtime_id}",
-    "projections",
-    "runtime_id"
-);
-#[utoipa::path(
-    post,
-    path = "/statehub/lens-runtimes/{runtime_id}/{lens}/reset",
-    tag = "projections",
-    params(
-        ("runtime_id" = String, Path, description = "Lens runtime identifier"),
-        ("lens" = String, Path, description = "Lens name")
-    ),
-    responses(
-        (status = 200, description = "Lens reset", body = Value),
-        (status = 404, description = "Runtime or lens not found", body = ApiErrorResponse),
-        (status = 500, description = "Internal error", body = ApiErrorResponse)
-    )
-)]
-fn reset_lens_runtime() {}
-#[utoipa::path(
-    post,
-    path = "/statehub/lens-runtimes/{runtime_id}/{lens}/enable",
-    tag = "projections",
-    params(
-        ("runtime_id" = String, Path, description = "Lens runtime identifier"),
-        ("lens" = String, Path, description = "Lens name")
-    ),
-    responses(
-        (status = 200, description = "Lens enabled", body = Value),
-        (status = 404, description = "Runtime or lens not found", body = ApiErrorResponse),
-        (status = 500, description = "Internal error", body = ApiErrorResponse)
-    )
-)]
-fn enable_lens_runtime() {}
-#[utoipa::path(
-    post,
-    path = "/statehub/lens-runtimes/{runtime_id}/{lens}/disable",
-    tag = "projections",
-    params(
-        ("runtime_id" = String, Path, description = "Lens runtime identifier"),
-        ("lens" = String, Path, description = "Lens name")
-    ),
-    responses(
-        (status = 200, description = "Lens disabled", body = Value),
-        (status = 404, description = "Runtime or lens not found", body = ApiErrorResponse),
-        (status = 500, description = "Internal error", body = ApiErrorResponse)
-    )
-)]
-fn disable_lens_runtime() {}
-doc_get_param!(
-    get_statehub_projection,
-    "/statehub/{projection_id}",
-    "projections",
-    "projection_id"
-);
-doc_get_param!(
-    get_statehub_projection_history,
-    "/statehub/{projection_id}/history",
-    "projections",
-    "projection_id"
-);
-
 // ── Feeds ─────────────────────────────────────────────────────────────────
 doc_get!(list_feeds, "/feeds", "feeds");
 doc_post_value!(create_feed, "/feeds", "feeds");
-doc_get!(get_feed_catalog, "/feeds/catalog", "feeds");
 doc_get!(list_runtime_feeds, "/feeds/runtime", "feeds");
 doc_get_param!(
     get_runtime_feed_status,
@@ -1304,8 +1113,6 @@ doc_get_param!(
 doc_post_value!(fire_trigger, "/triggers/{name}/fire", "triggers");
 
 // ── Dreams ────────────────────────────────────────────────────────────────
-doc_post_value!(dream_run, "/dream/run", "dreams");
-doc_get!(dream_journal, "/dream/journal", "dreams");
 
 // ── Groups ────────────────────────────────────────────────────────────────
 doc_get!(list_groups, "/groups", "groups");
@@ -1521,39 +1328,10 @@ doc_delete_param!(revoke_api_key, "/api-keys/{name}", "auth", "name");
 doc_post_value!(rotate_api_key, "/api-keys/{name}/rotate", "auth");
 doc_get!(query_auth_audit, "/auth/audit", "auth");
 
-// ── bench (gap-c50b85) ─────────────────────────────────────────────────────────────
-doc_get!(cost_summary, "/bench/cost-summary", "bench");
-doc_get!(bench_events_sse, "/bench/events", "bench");
-doc_get_param!(export_bench_run, "/bench/export/{id}", "bench", "id");
-doc_post_value!(start_matrix_run, "/bench/matrix", "bench");
-doc_get!(bench_list_models, "/bench/models", "bench");
-doc_get!(pareto_frontier, "/bench/pareto", "bench");
-doc_get!(provider_status, "/bench/provider-status", "bench");
-doc_post_value!(start_bench_run, "/bench/run", "bench");
-doc_delete!(delete_bench_run, "/bench/run/{id}", "bench");
-doc_get_param!(get_bench_run, "/bench/run/{id}", "bench", "id");
-doc_get_param!(bench_run_status, "/bench/run/{id}/status", "bench", "id");
-doc_get!(list_bench_runs, "/bench/runs", "bench");
-doc_post_value!(bench_start_bench_run, "/bench/runs", "bench");
-doc_get!(compare_bench_runs, "/bench/runs/compare", "bench");
-doc_delete!(bench_delete_bench_run, "/bench/runs/{id}", "bench");
-doc_get_param!(bench_get_bench_run, "/bench/runs/{id}", "bench", "id");
-doc_post_value!(cancel_bench_run, "/bench/runs/{id}/cancel", "bench");
-doc_get!(list_suites, "/bench/suites", "bench");
-doc_post_value!(upload_suite, "/bench/suites", "bench");
-doc_get_param!(get_suite, "/bench/suites/{id}", "bench", "id");
-
 // ── cache (gap-c50b85) ─────────────────────────────────────────────────────────────
 doc_post_value!(cache_prune, "/cache/prune", "cache");
 
 // ── learning (gap-c50b85) ──────────────────────────────────────────────────────────
-doc_get!(cfactor_trend, "/c-factor/trend", "learning");
-
-// ── swe_bench (gap-c50b85) ─────────────────────────────────────────────────────────
-doc_get!(list_swe_datasets, "/bench/swe/datasets", "swe_bench");
-doc_post_value!(start_swe_run, "/bench/swe/run", "swe_bench");
-doc_get!(list_swe_runs, "/bench/swe/runs", "swe_bench");
-doc_get_param!(get_swe_run, "/bench/swe/runs/{id}", "swe_bench", "id");
 
 // ── cache (gap-c50b85) ─────────────────────────────────────────────────────────────
 doc_get!(cache_status, "/cache/status", "cache");
@@ -1724,7 +1502,6 @@ doc_get!(get_dashboard_runs, "/dashboard/runs", "runs");
 doc_get!(sse_handler, "/events", "sse");
 
 // ── status (gap-c50b85) ────────────────────────────────────────────────────────────
-doc_get!(gates_history, "/gates/history", "status");
 doc_get!(gate_summary, "/gates/summary", "status");
 doc_get_param!(
     gate_history,
@@ -1752,21 +1529,15 @@ doc_get!(
     "/learn/adaptive-thresholds",
     "learning"
 );
-doc_get!(cascade, "/learn/cascade", "learning");
-doc_get!(learn_router_snapshot, "/learn/cascade-router", "learning");
 doc_get!(cost_tiers, "/learn/cost-tiers", "learning");
 doc_get!(costs, "/learn/costs", "learning");
 doc_get!(efficiency, "/learn/efficiency", "learning");
-doc_get!(experiments, "/learn/experiments", "learning");
-doc_get!(gate_thresholds, "/learn/gate-thresholds", "learning");
 doc_get!(model_scorecard, "/learn/model-scorecard", "learning");
 doc_get!(learn_rungs, "/learn/rungs", "learning");
 doc_get!(playbooks, "/learn/playbooks", "learning");
-doc_get!(provider_outcomes, "/learn/provider-outcomes", "learning");
 doc_get!(reflexes, "/learn/reflexes", "learning");
 doc_get!(retries, "/learn/retries", "learning");
 doc_get!(role_costs, "/learn/role-costs", "learning");
-doc_get!(learning_learn_router_snapshot, "/learn/router", "learning");
 doc_get!(runtime_feedback, "/learn/runtime-feedback", "learning");
 doc_get!(section_outcomes, "/learn/section-outcomes", "learning");
 doc_get!(learning_costs, "/learning/costs", "learning");
@@ -1776,11 +1547,6 @@ doc_get!(
     "learning"
 );
 doc_get!(learning_playbooks, "/learning/playbooks", "learning");
-doc_get!(
-    learning_provider_outcomes,
-    "/learning/provider-outcomes",
-    "learning"
-);
 doc_get!(learning_reflexes, "/learning/reflexes", "learning");
 doc_get!(learning_retries, "/learning/retries", "learning");
 doc_get!(learning_role_costs, "/learning/role-costs", "learning");
@@ -1808,11 +1574,6 @@ doc_post_value!(publish_artifact, "/marketplace/publish", "marketplace");
 doc_get!(market_search, "/marketplace/search", "marketplace");
 
 // ── status (gap-c50b85) ────────────────────────────────────────────────────────────
-doc_get!(metrics, "/metrics", "status");
-doc_get!(c_factor_metrics, "/metrics/c_factor", "status");
-doc_get!(coverage, "/metrics/coverage", "status");
-doc_get!(engagement, "/metrics/engagement", "status");
-doc_get!(experiments_metric, "/metrics/experiments", "status");
 
 // ── aggregator (gap-c50b85) ────────────────────────────────────────────────────────
 doc_get_param!(
@@ -1896,12 +1657,6 @@ doc_get_param!(get_shared_run, "/shared/{token}", "shared_runs", "token");
 doc_get!(sse_sse_handler, "/sse", "sse");
 
 // ── status (gap-c50b85) ────────────────────────────────────────────────────────────
-doc_get!(feedback_latency, "/metrics/feedback_latency", "status");
-doc_get!(gate_rate, "/metrics/gate_rate", "status");
-doc_get!(model_efficiency, "/metrics/model_efficiency", "status");
-doc_get!(prometheus_metrics, "/metrics/prometheus", "status");
-doc_get!(success_rate, "/metrics/success_rate", "status");
-doc_get!(velocity, "/metrics/velocity", "status");
 doc_get!(parity_handler, "/parity", "status");
 doc_get!(relay_health, "/relay/health", "status");
 doc_get!(retention_handler, "/retention", "status");
@@ -1920,7 +1675,6 @@ doc_delete!(prune_signal, "/signals/{id}", "status");
     )
 )]
 fn promote_signal() {}
-doc_get!(statehub_events, "/statehub/events", "status");
 
 // ── aggregator (gap-c50b85) ────────────────────────────────────────────────────────
 doc_get!(ws_upgrade, "/ws", "aggregator");
@@ -1968,32 +1722,6 @@ doc_get_param!(
     "vision_loop",
     "run_id"
 );
-
-// ── workflows (gap-c50b85) ─────────────────────────────────────────────────────────
-doc_get!(workflow_sse_handler, "/workflow/events", "workflows");
-doc_get!(workflow_ws_upgrade, "/workflow/ws", "workflows");
-doc_get!(list_workflows, "/workflows", "workflows");
-doc_get!(get_latest_workflow, "/workflows/latest", "workflows");
-doc_get!(
-    stream_latest_workflow,
-    "/workflows/latest/stream",
-    "workflows"
-);
-doc_get_param!(get_workflow, "/workflows/{id}", "workflows", "id");
-doc_get_param!(stream_workflow, "/workflows/{id}/stream", "workflows", "id");
-doc_get_param!(
-    get_workflow_tasks,
-    "/workflows/{id}/tasks",
-    "workflows",
-    "id"
-);
-
-// ── workspaces (gap-c50b85) ────────────────────────────────────────────────────────
-doc_get!(list_workspaces, "/workspaces", "workspaces");
-doc_post_value!(create_workspace, "/workspaces", "workspaces");
-doc_get!(get_default_workspace, "/workspaces/default", "workspaces");
-doc_delete!(delete_workspace, "/workspaces/{id}", "workspaces");
-doc_get_param!(get_workspace_state, "/workspaces/{id}", "workspaces", "id");
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ApiErrorResponse {
@@ -2212,12 +1940,7 @@ mod tests {
         assert!(payload["paths"]["/plans"].is_object());
         assert!(payload["paths"]["/agents/{id}/observation"]["post"].is_object());
         assert!(payload["paths"]["/subscriptions/relay/status"]["get"].is_object());
-        for surface in ["workbench", "inbox", "canvas", "minimap", "autonomy"] {
-            assert!(
-                payload["paths"][format!("/projections/{surface}")]["get"].is_object(),
-                "missing OpenAPI surface path {surface}"
-            );
-        }
+        assert!(payload["paths"]["/statehub/snapshot"]["get"].is_object());
         assert!(payload["components"]["schemas"]["AgentRuntimeObservation"].is_object());
         assert!(payload["components"]["schemas"]["AgentObservationCommit"].is_object());
         assert_eq!(

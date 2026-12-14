@@ -9,20 +9,18 @@ use crate::Agent;
 use crate::ExecAgent;
 use crate::claude_cli_agent::{ClaudeCliAgent, build_settings_json};
 use crate::exec::CodexOperationPolicy;
-use crate::provider::current_safety_layer;
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
+    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     configured_resource_limits, provider_credential_scrub,
 };
+use crate::safety::SandboxLevel;
 use crate::safety::contract::AgentContract;
-use crate::safety::{SafetyLayer, SandboxLevel};
 use roko_core::agent::ProviderKind;
 #[cfg(test)]
 use roko_core::config::DEFAULT_TTFT_TIMEOUT_MS;
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
 use roko_core::tool::aliases::{canonical_names, claude_of_canonical};
 use roko_std::roles::CHAIN_TOOL_PREFIX;
-use serde_json::Value;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -126,10 +124,6 @@ impl ProviderAdapter for ClaudeCliAdapter {
         Ok(Box::new(agent))
     }
 
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        super::error_classify::classify_cli_error(status, body, "CLI")
-    }
-
     fn turn_cap_enforcement(&self, _provider: &ProviderConfig) -> TurnCapEnforcement {
         TurnCapEnforcement::Native
     }
@@ -187,24 +181,7 @@ impl ProviderAdapter for CodexCliAdapter {
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
         let timeout_ms = options.effective_timeout_ms(provider.timeout_ms);
 
-        let safety = options
-            .safety_layer
-            .clone()
-            .or_else(current_safety_layer)
-            .unwrap_or_else(|| {
-                // CodexCliAdapter requires an explicit SafetyLayer at agent construction time.
-                // No scoped layer was found in AgentOptions or the thread-local — this
-                // usually means the adapter is being called outside a `with_safety_layer`
-                // scope. The conservative `with_defaults` posture is applied. Production
-                // callers should pass a role-specific layer via `AgentOptions::safety_layer`.
-                tracing::warn!(
-                    command = command,
-                    "CodexCliAdapter: no safety layer in options or scope; \
-                 applying SafetyLayer::with_defaults — attach a role-scoped \
-                 layer via AgentOptions::safety_layer for explicit enforcement"
-                );
-                SafetyLayer::with_defaults()
-            });
+        let safety = options.safety_layer_for("codex-cli");
 
         let mut args = vec![
             "exec".to_string(),
@@ -300,12 +277,6 @@ impl ProviderAdapter for CodexCliAdapter {
         );
 
         Ok(Box::new(agent))
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        // Codex CLI errors look similar to Claude CLI errors (stderr text).
-        // Reuse the same classification logic.
-        ClaudeCliAdapter.classify_error(status, body)
     }
 
     /// `codex exec` has no turn-count flag or setting, and roko does not count
@@ -694,6 +665,27 @@ mod tests {
         assert!(roots.is_empty(), "{roots:?}");
     }
 
+    /// q-d5b61d: an implementer's Claude CLI menu leaves out WebFetch and
+    /// WebSearch, from its contract as graph dispatch composes it (the
+    /// bundled contract narrowed by the role profile's denials), and offers
+    /// every other tool: no `--tools` allowlist.
+    #[test]
+    fn an_implementer_s_claude_menu_leaves_out_the_web_tools() {
+        let denied: Vec<String> = roko_std::denied_tools_for_role("implementer")
+            .unwrap_or_default()
+            .iter()
+            .map(|tool| (*tool).to_string())
+            .collect();
+        let contract = AgentContract::load_for_role("implementer")
+            .expect("bundled contract")
+            .with_tool_restrictions(None, Some(&denied));
+        assert_eq!(contract.allowed_tools, None);
+        assert_eq!(
+            render_claude_tool_policy(&contract.forbidden_tool_names()),
+            "WebFetch,WebSearch"
+        );
+    }
+
     #[test]
     fn chain_tools_never_reach_the_claude_tool_flags() {
         let tools = [
@@ -890,7 +882,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"total_cos
         assert!(args_text.contains("--mcp-config"));
         assert!(args_text.contains(mcp_config.to_str().expect("mcp path")));
         assert!(args_text.contains("--strict-mcp-config"));
-        // Match whole arguments: the guard script inside --settings names git's `--bare` option.
+        // Match whole arguments: a `--bare` inside another argument is not the flag.
         assert!(!args_text.lines().any(|arg| arg == "--bare"));
         assert!(!args_text.contains("--dangerously-skip-permissions"));
 

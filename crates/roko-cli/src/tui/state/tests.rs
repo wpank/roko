@@ -556,44 +556,11 @@ fn phase_pipeline_marks_failed_gate_from_task_data() {
     assert_eq!(pipeline[4].pct, 0.0);
 }
 
+/// A state built from disk takes a plan's tasks from its `tasks.toml` and its
+/// task tracker. An executor snapshot an older roko left adds nothing: run
+/// state reaches the TUI from the hub.
 #[test]
-fn from_dashboard_data_populates_orchestrator_fields_from_executor_state() {
-    let tmpdir = tempdir().expect("tempdir");
-    let state_dir = tmpdir.path().join(".roko/state");
-    fs::create_dir_all(&state_dir).expect("state dir");
-
-    let executor_state = serde_json::json!({
-        "plan_states": {
-            "plan-a": {
-                "current_phase": { "kind": "gating" },
-                "iteration": 3,
-                "started_at_ms": 10,
-                "paused": false
-            },
-            "plan-b": {
-                "current_phase": { "kind": "implementing" },
-                "iteration": 2,
-                "started_at_ms": 20,
-                "paused": false
-            }
-        }
-    });
-    fs::write(
-        state_dir.join("executor.json"),
-        serde_json::to_vec(&executor_state).expect("executor json"),
-    )
-    .expect("write executor state");
-
-    let data = DashboardData::load_best_effort(tmpdir.path());
-    let state = TuiState::from_dashboard_data(&data);
-
-    assert_eq!(state.orchestrator_state, "running");
-    assert_eq!(state.current_iteration, 2);
-    assert_eq!(state.current_phase, "implementing");
-}
-
-#[test]
-fn from_dashboard_data_populates_plan_tasks_from_tracker_and_episodes() {
+fn from_dashboard_data_populates_plan_tasks_from_tracker_and_tasks_toml() {
     let tmpdir = tempdir().expect("tempdir");
     let root = tmpdir.path();
     let state_dir = root.join(".roko/state");
@@ -708,20 +675,26 @@ tier = "focused"
         .find(|plan| plan.id == "plan-a")
         .expect("plan-a");
 
-    assert_eq!(plan.status, PlanPhase::Active);
-    assert_eq!(plan.phase, "implementing");
-    assert!(plan.active);
+    assert_ne!(
+        plan.phase, "implementing",
+        "no phase from the executor snapshot"
+    );
     assert_eq!(plan.tasks_total, 3);
     assert_eq!(plan.tasks_done, 1);
     assert_eq!(plan.tasks_failed, 1);
     assert!((plan.elapsed_secs - 7.0).abs() < f64::EPSILON);
-    assert_eq!(plan.wave, Some(2));
     assert_eq!(plan.tasks.len(), 3);
     assert_eq!(plan.tasks[0].id, "task-1");
     assert_eq!(plan.tasks[0].status, TaskStatus::Done);
     assert_eq!(plan.tasks[1].id, "task-2");
-    assert_eq!(plan.tasks[1].status, TaskStatus::Active);
-    assert_eq!(plan.tasks[1].agent_id.as_deref(), Some("agent-a"));
+    assert!(
+        !plan.tasks[1].status.is_active(),
+        "no task runs without run state"
+    );
+    assert_eq!(
+        plan.tasks[1].agent_id, None,
+        "no agent from the executor snapshot"
+    );
     assert_eq!(plan.tasks[2].id, "task-3");
     assert_eq!(plan.tasks[2].status, TaskStatus::Failed);
 }
@@ -2932,4 +2905,119 @@ fn agent_output_history_takes_later_ring_lines() {
     let after = texts(&state);
     assert_eq!(after.len(), 6, "{after:?}");
     assert_eq!(after.last().map(String::as_str), Some("from an event"));
+}
+
+/// A hub snapshot of a run of `plan_ids` whose tries spent `costs`, after an
+/// earlier run of a plan outside it spent 4.0, in a workspace whose
+/// efficiency log sums to 20.0.
+fn snapshot_of_run(plan_ids: &[&str], costs: &[(&str, f64)]) -> roko_core::DashboardSnapshot {
+    use roko_core::DashboardEvent;
+    use roko_core::dashboard_snapshot::PlanSetEntry;
+
+    let cost = |plan_id: &str, value: f64| DashboardEvent::EfficiencyEvent {
+        plan_id: plan_id.to_string(),
+        task_id: "T1".to_string(),
+        attempt: Some(1),
+        metric: "cost_usd".to_string(),
+        value,
+    };
+    let mut snap = roko_core::DashboardSnapshot::default();
+    snap.stats.cost_usd_total = 20.0;
+    snap.apply(&DashboardEvent::PlanStarted {
+        plan_id: "earlier".to_string(),
+        tasks_total: 1,
+    });
+    snap.apply(&cost("earlier", 4.0));
+    snap.apply(&DashboardEvent::PlanCompleted {
+        plan_id: "earlier".to_string(),
+        success: true,
+    });
+    snap.apply(&DashboardEvent::PlanSetLoaded {
+        plans: plan_ids
+            .iter()
+            .map(|plan_id| PlanSetEntry {
+                plan_id: (*plan_id).to_string(),
+                tasks_total: 1,
+                ..PlanSetEntry::default()
+            })
+            .collect(),
+    });
+    for (plan_id, value) in costs {
+        snap.apply(&DashboardEvent::PlanStarted {
+            plan_id: (*plan_id).to_string(),
+            tasks_total: 1,
+        });
+        snap.apply(&cost(plan_id, *value));
+    }
+    snap
+}
+
+/// TUI-06: SPENT has one writer, the hub snapshot, and is what the run being
+/// shown has spent (design system §4.8): not the all-time efficiency sum a
+/// disk load reads, nor the hub's workspace total, and $0 reads $0.
+#[test]
+fn spent_is_the_shown_runs_spend_and_only_the_hub_writes_it() {
+    let mut data = DashboardData::default();
+    data.efficiency.total_cost_usd = 9.0;
+    data.efficiency.total_input_tokens = 900;
+    data.efficiency.total_output_tokens = 100;
+
+    let mut state = TuiState::default();
+    state.update_from_snapshot(&data);
+    assert_eq!(state.cost_dollars, 0.0, "the all-time sum is not SPENT");
+    assert_eq!(state.token_total, 0);
+
+    let run = snapshot_of_run(&["p1", "p2"], &[("p1", 1.25), ("p2", 0.25)]);
+    state.update_from_dashboard_snapshot(&run);
+    assert_eq!(state.cost_dollars, 1.5, "the run's plans, not earlier runs");
+
+    state.update_from_snapshot(&data);
+    assert_eq!(state.cost_dollars, 1.5, "a disk load leaves SPENT alone");
+
+    state.update_from_dashboard_snapshot(&snapshot_of_run(&["p3"], &[]));
+    assert_eq!(
+        state.cost_dollars, 0.0,
+        "a new run that spent nothing reads $0"
+    );
+}
+
+/// gap-ae2586: SPENT counts a running try's calls so far and, on a resume,
+/// what the run's earlier processes spent, as the portal and Hermes read it
+/// (design system §4.8): the header does not wait for the try to settle.
+#[test]
+fn spent_counts_a_running_tries_calls_and_a_resumes_carried_spend() {
+    use roko_core::DashboardEvent;
+
+    let mut run = snapshot_of_run(&["p1"], &[("p1", 1.25)]);
+    run.apply(&DashboardEvent::BudgetCarried {
+        plan_id: "p1".to_string(),
+        carried_usd: 0.5,
+        settled_usd: 0.0,
+        ceiling_usd: None,
+        detail: String::new(),
+    });
+    run.apply(&DashboardEvent::CallCost {
+        plan_id: "p1".to_string(),
+        task_id: "T2".to_string(),
+        attempt: 1,
+        call: 2,
+        model: "glm-4.7".to_string(),
+        input_tokens: 1_000,
+        output_tokens: 100,
+        cache_read_tokens: 0,
+        cost_usd: Some(0.125),
+        attempt_cost_usd: 0.25,
+        reasoning_tokens: 0,
+        finish_reason: None,
+        wall_ms: None,
+        first_token_ms: None,
+        outcome: None,
+    });
+
+    let mut state = TuiState::default();
+    state.update_from_dashboard_snapshot(&run);
+    assert_eq!(
+        state.cost_dollars, 2.0,
+        "settled 1.25 + running 0.25 + carried 0.5"
+    );
 }

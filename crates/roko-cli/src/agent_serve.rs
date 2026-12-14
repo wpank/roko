@@ -21,6 +21,7 @@ use roko_agent::{
 };
 use roko_agent_server::{AgentServer, BearerAuth, DispatchLike, SidecarDispatchError};
 use roko_cli::agent_spawn::{SpawnAgentSpec, spawn_agent_scoped};
+use roko_cli::agents_registry::{self, AgentEntry};
 use roko_core::{Body, Context, Kind, MessageContent, Signal};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -46,9 +47,6 @@ pub enum AgentCmd {
         /// Natural-language prompt describing what the agent should do.
         #[arg(long)]
         prompt: Option<String>,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Comma-separated skill tags (e.g. "rust,p2p,networking").
         #[arg(long, value_delimiter = ',')]
         skills: Vec<String>,
@@ -79,18 +77,9 @@ pub enum AgentCmd {
         /// Skip ordered shutdown and remove immediately.
         #[arg(long)]
         force: bool,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// List all agents with their status.
     List {
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-        /// Output as JSON for scripting.
-        #[arg(long)]
-        json: bool,
         /// Filter by agent name.
         #[arg(long)]
         name: Option<String>,
@@ -103,9 +92,6 @@ pub enum AgentCmd {
         /// Socket address to bind (default: 127.0.0.1:0 for auto-port).
         #[arg(long, default_value = "127.0.0.1:0")]
         bind: String,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Stop a running agent.
     Stop {
@@ -115,21 +101,12 @@ pub enum AgentCmd {
         /// Force kill (SIGKILL instead of SIGTERM).
         #[arg(long)]
         force: bool,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Show detailed status for one agent.
     Status {
         /// Agent name.
         #[arg(long)]
         name: String,
-        /// Working directory (default: cwd).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-        /// Output as JSON for scripting.
-        #[arg(long)]
-        json: bool,
     },
     /// Start a per-agent HTTP runtime.
     Serve(AgentServeArgs),
@@ -367,7 +344,7 @@ fn resolve_chat_agent(explicit: Option<&str>, workdir: &Path) -> Result<String> 
         .filter(|s| !s.trim().is_empty())
     {
         // Validate the configured agent exists.
-        let entries = load_agent_entries(workdir);
+        let entries = agents_registry::read(workdir)?;
         let matching = entries.iter().find(|e| e.name == configured);
         if let Some(entry) = matching {
             if is_process_alive(entry.pid) {
@@ -385,7 +362,7 @@ fn resolve_chat_agent(explicit: Option<&str>, workdir: &Path) -> Result<String> 
     }
 
     // 3. The only registered healthy agent.
-    let entries = load_agent_entries(workdir);
+    let entries = agents_registry::read(workdir)?;
     let healthy: Vec<&AgentEntry> = entries.iter().filter(|e| is_process_alive(e.pid)).collect();
     match healthy.len() {
         0 => bail!(
@@ -490,17 +467,14 @@ fn resolve_bearer_auth(args: &AgentServeArgs) -> Result<Option<BearerAuth>> {
 }
 
 impl AgentServeRuntimeConfig {
-    fn from_args(
-        args: AgentServeArgs,
-        overrides: &roko_cli::resolved_overrides::ResolvedExecutionOverrides,
-    ) -> Result<Self> {
+    fn from_args(args: AgentServeArgs, model_override: Option<String>) -> Result<Self> {
         let auth = resolve_bearer_auth(&args)?;
         Ok(Self {
             agent_id: args.agent_id,
             bind: args.bind,
             serve_url: args.serve_url,
             allow_stub_cognitive_loop: args.allow_stub_cognitive_loop,
-            model_override: overrides.model.clone(),
+            model_override,
             auth,
         })
     }
@@ -1007,14 +981,15 @@ async fn run_chat_with_launch(launch: ChatLaunchConfig) -> Result<()> {
     Ok(())
 }
 
-/// Run `roko agent ...`.
-///
-/// The optional `overrides` parameter provides resolved CLI flags for the
-/// serve and chat surfaces. When `None`, defaults are used (backward compat
-/// for lifecycle commands that don't need resolved overrides).
+/// Run `roko agent ...` in `workdir` (the global `--workdir`, else
+/// `--repo`). `global_model` is the global `--model`, which `agent serve`
+/// and `agent chat` use when they have no `--model` of their own; `json` is
+/// the global `--json`, which `agent list` and `agent status` print with.
 pub async fn run(
     cmd: AgentCmd,
-    overrides: Option<&roko_cli::resolved_overrides::ResolvedExecutionOverrides>,
+    workdir: &Path,
+    global_model: Option<String>,
+    json: bool,
 ) -> Result<()> {
     match cmd {
         AgentCmd::Create {
@@ -1022,7 +997,6 @@ pub async fn run(
             domain,
             template,
             prompt,
-            workdir,
             skills,
             tier,
             reputation,
@@ -1034,7 +1008,7 @@ pub async fn run(
                 &domain,
                 template.as_deref(),
                 prompt.as_deref(),
-                workdir.as_deref(),
+                Some(workdir),
                 skills.clone(),
                 tier.clone(),
                 reputation,
@@ -1088,52 +1062,14 @@ pub async fn run(
             }
             Ok(())
         }
-        AgentCmd::Delete {
-            name,
-            force,
-            workdir,
-        } => run_agent_delete(&name, force, workdir.as_deref()).await,
-        AgentCmd::List {
-            workdir,
-            json,
-            name,
-        } => run_agent_list(workdir.as_deref(), json, name.as_deref()),
-        AgentCmd::Start {
-            name,
-            bind,
-            workdir,
-        } => run_agent_start(&name, &bind, workdir.as_deref()),
-        AgentCmd::Stop {
-            name,
-            force,
-            workdir,
-        } => run_agent_stop(&name, force, workdir.as_deref()),
-        AgentCmd::Status {
-            name,
-            workdir,
-            json,
-        } => run_agent_status(&name, workdir.as_deref(), json),
+        AgentCmd::Delete { name, force } => run_agent_delete(&name, force, Some(workdir)).await,
+        AgentCmd::List { name } => run_agent_list(Some(workdir), json, name.as_deref()),
+        AgentCmd::Start { name, bind } => run_agent_start(&name, &bind, Some(workdir)),
+        AgentCmd::Stop { name, force } => run_agent_stop(&name, force, Some(workdir)),
+        AgentCmd::Status { name } => run_agent_status(&name, Some(workdir), json),
         AgentCmd::Serve(args) => {
             reject_unsupported_serve_flags(&args)?;
-            let default_overrides =
-                roko_cli::resolved_overrides::ResolvedExecutionOverrides::for_agent_serve(
-                    &roko_cli::resolved_overrides::GlobalCliFlags {
-                        model: None,
-                        role: None,
-                        effort: None,
-                        resume: None,
-                        json: false,
-                        quiet: false,
-                        headless: false,
-                        no_serve: false,
-                        color_enabled: true,
-                    },
-                    &roko_cli::resolved_overrides::AgentServeInput {
-                        allow_stub_cognitive_loop: args.allow_stub_cognitive_loop,
-                    },
-                );
-            let resolved = overrides.unwrap_or(&default_overrides);
-            AgentServeRuntimeConfig::from_args(args, resolved)?
+            AgentServeRuntimeConfig::from_args(args, global_model)?
                 .run()
                 .await
         }
@@ -1145,14 +1081,10 @@ pub async fn run(
             text,
         } => {
             let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            // Use model from resolved overrides if no command-local --model.
-            let effective_model = model.or_else(|| overrides.and_then(|o| o.model.clone()));
-            let effective_provider =
-                provider.or_else(|| overrides.and_then(|o| o.provider.clone()));
             let launch = resolve_chat_launch(
                 agent.as_deref(),
-                effective_provider,
-                effective_model,
+                provider,
+                model.or(global_model),
                 text,
                 serve_url,
                 &workdir,
@@ -1164,75 +1096,58 @@ pub async fn run(
 
 // ─── Structured agent tracking ──────────────────────────────────────────
 
-/// Runtime state for a single agent, persisted to `.roko/runtime/agents.json`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct AgentEntry {
-    name: String,
-    pid: u32,
-    bind: String,
-    domain: String,
-    started_at: String, // RFC 3339
-    /// Process start time for PID reuse detection (absent in old entries).
-    #[serde(default)]
-    process_start_time: Option<u64>,
-}
-
-/// Path to the structured agent tracking file.
-fn agents_file_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("runtime").join("agents.json")
-}
-
-/// Load all agent entries from disk. Returns empty vec if file is missing or corrupt.
-fn load_agent_entries(workdir: &Path) -> Vec<AgentEntry> {
-    let path = agents_file_path(workdir);
-    let Ok(contents) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    serde_json::from_str(&contents).unwrap_or_default()
-}
-
-/// Persist agent entries to disk.
-fn save_agent_entries(workdir: &Path, entries: &[AgentEntry]) -> Result<()> {
-    let path = agents_file_path(workdir);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create runtime directory at {}", parent.display()))?;
-    }
-    let json = serde_json::to_string_pretty(entries).context("serialize agent entries")?;
-    std::fs::write(&path, json)
-        .with_context(|| format!("write agent entries to {}", path.display()))?;
-    Ok(())
-}
-
-/// Insert or update an agent entry in agents.json.
+/// Record this sidecar, listening at `bind`, in the registry. The domain
+/// `roko agent start` recorded for the name is kept.
 fn upsert_agent_entry(workdir: &Path, agent_id: &str, bind: &str) {
-    let mut entries = load_agent_entries(workdir);
-    entries.retain(|e| e.name != agent_id);
-    entries.push(AgentEntry {
-        name: agent_id.to_string(),
-        pid: std::process::id(),
-        bind: bind.to_string(),
-        domain: "general".to_string(),
-        started_at: chrono::Utc::now().to_rfc3339(),
-        process_start_time: current_process_start_time(),
+    let recorded = agents_registry::update(workdir, |entries| {
+        let domain = entries
+            .iter()
+            .find(|e| e.name == agent_id)
+            .map_or_else(|| "general".to_string(), |e| e.domain.clone());
+        entries.retain(|e| e.name != agent_id);
+        entries.push(AgentEntry {
+            name: agent_id.to_string(),
+            pid: std::process::id(),
+            bind: bind.to_string(),
+            domain,
+            started_at: chrono::Utc::now().to_rfc3339(),
+            process_start_time: current_process_start_time(),
+        });
+        Ok(())
     });
-    if let Err(e) = save_agent_entries(workdir, &entries) {
-        warn!(error = %e, "failed to write agent entry to agents.json");
+    if let Err(e) = recorded {
+        warn!(
+            error = format!("{e:#}"),
+            "failed to record the sidecar in agents.json"
+        );
     }
 }
 
-/// Remove an agent entry from agents.json.
+/// Remove this sidecar's own entry (by name and PID) from the registry, so a
+/// sidecar stopping never removes a newer one of the same name.
 fn remove_agent_entry(workdir: &Path, agent_id: &str) {
-    let mut entries = load_agent_entries(workdir);
-    let before = entries.len();
-    entries.retain(|e| e.name != agent_id);
-    if entries.len() < before {
-        if let Err(e) = save_agent_entries(workdir, &entries) {
-            warn!(error = %e, "failed to clean agent entry from agents.json");
-        } else {
-            info!(agent_id, "removed agent entry from agents.json");
-        }
+    let pid = std::process::id();
+    let removed = agents_registry::update(workdir, |entries| {
+        let before = entries.len();
+        entries.retain(|e| !(e.name == agent_id && e.pid == pid));
+        Ok(entries.len() < before)
+    });
+    match removed {
+        Ok(true) => info!(agent_id, "removed agent entry from agents.json"),
+        Ok(false) => {}
+        Err(e) => warn!(
+            error = format!("{e:#}"),
+            "failed to clean agent entry from agents.json"
+        ),
     }
+}
+
+/// Remove `name`'s entry for the process `pid` from the registry.
+fn forget_agent(workdir: &Path, name: &str, pid: u32) -> Result<()> {
+    agents_registry::update(workdir, |entries| {
+        entries.retain(|e| !(e.name == name && e.pid == pid));
+        Ok(())
+    })
 }
 
 /// Check whether a process with the given PID is alive.
@@ -1399,7 +1314,7 @@ fn run_agent_list(workdir: Option<&Path>, json: bool, name_filter: Option<&str>)
     agents.sort_by(|a, b| a.0.cmp(&b.0));
 
     // Load runtime state.
-    let runtime_entries = load_agent_entries(&wd);
+    let runtime_entries = agents_registry::read(&wd)?;
 
     // Count active/idle.
     let mut active = 0u32;
@@ -1455,14 +1370,7 @@ fn run_agent_list(workdir: Option<&Path>, json: bool, name_filter: Option<&str>)
             }
         });
         println!("{}", serde_json::to_string_pretty(&output)?);
-
-        // Clean up stale entries.
-        let live: Vec<AgentEntry> = runtime_entries
-            .into_iter()
-            .filter(|e| is_process_alive(e.pid))
-            .collect();
-        let _ = save_agent_entries(&wd, &live);
-
+        forget_dead_agents(&wd, &runtime_entries)?;
         return Ok(());
     }
 
@@ -1574,14 +1482,20 @@ fn run_agent_list(workdir: Option<&Path>, json: bool, name_filter: Option<&str>)
         }
     }
 
-    // Clean up stale entries.
-    let live: Vec<AgentEntry> = runtime_entries
-        .into_iter()
-        .filter(|e| is_process_alive(e.pid))
-        .collect();
-    let _ = save_agent_entries(&wd, &live);
+    forget_dead_agents(&wd, &runtime_entries)
+}
 
-    Ok(())
+/// Drop the entries whose process is gone, when `listed` (what the caller
+/// read) has any. The registry is read again under its lock, so a sidecar
+/// that registered since stays.
+fn forget_dead_agents(workdir: &Path, listed: &[AgentEntry]) -> Result<()> {
+    if listed.iter().all(|e| is_process_alive(e.pid)) {
+        return Ok(());
+    }
+    agents_registry::update(workdir, |entries| {
+        entries.retain(|e| is_process_alive(e.pid));
+        Ok(())
+    })
 }
 
 // ─── Agent start ────────────────────────────────────────────────────────
@@ -1605,63 +1519,62 @@ pub(crate) fn run_agent_start(name: &str, bind: &str, workdir: Option<&Path>) ->
         bail!("agent '{}' has been deleted", name);
     }
 
-    // Check if already running.
-    let mut entries = load_agent_entries(&wd);
-    if let Some(existing) = entries.iter().find(|e| e.name == name) {
-        if is_process_alive(existing.pid) {
-            bail!(
-                "agent '{}' is already running (pid {}, bind {})",
-                name,
-                existing.pid,
-                existing.bind
-            );
-        }
-        // Stale entry — remove it.
-        entries.retain(|e| e.name != name);
-    }
-
     let domain = read_domain_from_manifest(&manifest_path);
-
-    // Set up log capture directory.
     let log_dir = wd.join(".roko").join("runtime").join("agents").join(name);
-    std::fs::create_dir_all(&log_dir)
-        .with_context(|| format!("create agent log directory at {}", log_dir.display()))?;
 
-    let stdout_file = std::fs::File::create(log_dir.join("stdout.log"))
-        .with_context(|| format!("create stdout log at {}", log_dir.display()))?;
-    let stderr_file = std::fs::File::create(log_dir.join("stderr.log"))
-        .with_context(|| format!("create stderr log at {}", log_dir.display()))?;
+    // The running check, the spawn and the new entry happen under the
+    // registry's lock, so two starts of one agent cannot both pass the check.
+    let pid = agents_registry::update(&wd, |entries| {
+        if let Some(existing) = entries.iter().find(|e| e.name == name) {
+            if is_process_alive(existing.pid) {
+                bail!(
+                    "agent '{}' is already running (pid {}, bind {})",
+                    name,
+                    existing.pid,
+                    existing.bind
+                );
+            }
+            // Stale entry — remove it.
+            entries.retain(|e| e.name != name);
+        }
 
-    // Spawn `roko agent serve --agent-id <name> --bind <bind>` as detached child.
-    let roko_bin = std::env::current_exe().context("determine roko binary path")?;
-    let child = std::process::Command::new(&roko_bin)
-        .arg("agent")
-        .arg("serve")
-        .arg("--agent-id")
-        .arg(name)
-        .arg("--bind")
-        .arg(bind)
-        .current_dir(&wd)
-        .stdout(stdout_file)
-        .stderr(stderr_file)
-        .spawn()
-        .with_context(|| format!("spawn agent serve for '{}'", name))?;
+        // Set up log capture directory.
+        std::fs::create_dir_all(&log_dir)
+            .with_context(|| format!("create agent log directory at {}", log_dir.display()))?;
+        let stdout_file = std::fs::File::create(log_dir.join("stdout.log"))
+            .with_context(|| format!("create stdout log at {}", log_dir.display()))?;
+        let stderr_file = std::fs::File::create(log_dir.join("stderr.log"))
+            .with_context(|| format!("create stderr log at {}", log_dir.display()))?;
 
-    // The sidecar deliberately outlives this command and is tracked by its
-    // agent entry, not the orphan registry, whose cleanup would kill it once
-    // this process exits.
-    let pid = child.id();
+        // Spawn `roko agent serve --agent-id <name> --bind <bind>` as detached child.
+        let roko_bin = std::env::current_exe().context("determine roko binary path")?;
+        let child = std::process::Command::new(&roko_bin)
+            .arg("agent")
+            .arg("serve")
+            .arg("--agent-id")
+            .arg(name)
+            .arg("--bind")
+            .arg(bind)
+            .current_dir(&wd)
+            .stdout(stdout_file)
+            .stderr(stderr_file)
+            .spawn()
+            .with_context(|| format!("spawn agent serve for '{}'", name))?;
 
-    let now = chrono::Utc::now().to_rfc3339();
-    entries.push(AgentEntry {
-        name: name.to_string(),
-        pid,
-        bind: bind.to_string(),
-        domain,
-        started_at: now,
-        process_start_time: process_start_fingerprint(pid),
-    });
-    save_agent_entries(&wd, &entries)?;
+        // The sidecar deliberately outlives this command and is tracked by its
+        // agent entry, not the orphan registry, whose cleanup would kill it once
+        // this process exits.
+        let pid = child.id();
+        entries.push(AgentEntry {
+            name: name.to_string(),
+            pid,
+            bind: bind.to_string(),
+            domain,
+            started_at: chrono::Utc::now().to_rfc3339(),
+            process_start_time: process_start_fingerprint(pid),
+        });
+        Ok(pid)
+    })?;
 
     println!("Agent '{}' started (pid {}, bind {}).", name, pid, bind);
     println!("  logs: {}", log_dir.display());
@@ -1675,15 +1588,15 @@ pub(crate) fn run_agent_stop(name: &str, force: bool, workdir: Option<&Path>) ->
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let mut entries = load_agent_entries(&wd);
-    let entry_idx = entries.iter().position(|e| e.name == name);
-
-    let Some(idx) = entry_idx else {
+    // The registry lock is not held while the process is signalled and
+    // waited for; the entry is removed by name and PID afterwards.
+    let Some(entry) = agents_registry::read(&wd)?
+        .into_iter()
+        .find(|e| e.name == name)
+    else {
         println!("Agent '{}' is not running.", name);
         return Ok(());
     };
-
-    let entry = entries[idx].clone();
 
     // Verify process identity before signaling to prevent PID reuse.
     if !verify_process_identity(entry.pid, entry.process_start_time) {
@@ -1691,8 +1604,7 @@ pub(crate) fn run_agent_stop(name: &str, force: bool, workdir: Option<&Path>) ->
             "Agent '{}' is not running (stale entry cleaned up; PID {} dead or reused).",
             name, entry.pid
         );
-        entries.remove(idx);
-        save_agent_entries(&wd, &entries)?;
+        forget_agent(&wd, name, entry.pid)?;
         unregister_pid(entry.pid);
         return Ok(());
     }
@@ -1723,8 +1635,7 @@ pub(crate) fn run_agent_stop(name: &str, force: bool, workdir: Option<&Path>) ->
             "Agent '{}': PID {} identity mismatch; refusing to signal.",
             name, entry.pid
         );
-        entries.remove(idx);
-        save_agent_entries(&wd, &entries)?;
+        forget_agent(&wd, name, entry.pid)?;
         unregister_pid(entry.pid);
         return Ok(());
     }
@@ -1768,8 +1679,7 @@ pub(crate) fn run_agent_stop(name: &str, force: bool, workdir: Option<&Path>) ->
         })
         .unwrap_or_else(|| "unknown".to_string());
 
-    entries.remove(idx);
-    save_agent_entries(&wd, &entries)?;
+    forget_agent(&wd, name, entry.pid)?;
     unregister_pid(entry.pid);
 
     println!(
@@ -1801,7 +1711,7 @@ fn run_agent_status(name: &str, workdir: Option<&Path>, json: bool) -> Result<()
     }
 
     let domain = read_domain_from_manifest(&manifest_path);
-    let entries = load_agent_entries(&wd);
+    let entries = agents_registry::read(&wd)?;
     let rt = entries.iter().find(|e| e.name == name);
 
     // Use verified process identity for status reporting.
@@ -2002,8 +1912,9 @@ async fn run_agent_delete(name: &str, force: bool, workdir: Option<&Path>) -> Re
         bail!("agent '{}' not found at {}", name, agent_dir.display());
     }
 
-    let mut entries = load_agent_entries(&wd);
-    let live_entry = entries.iter().find(|e| e.name == name).cloned();
+    let live_entry = agents_registry::read(&wd)?
+        .into_iter()
+        .find(|e| e.name == name);
 
     if force {
         println!("Force-deleting agent '{name}'...");
@@ -2033,8 +1944,10 @@ async fn run_agent_delete(name: &str, force: bool, workdir: Option<&Path>) -> Re
             unregister_pid(entry.pid);
         }
 
-        entries.retain(|e| e.name != name);
-        save_agent_entries(&wd, &entries)?;
+        agents_registry::update(&wd, |entries| {
+            entries.retain(|e| e.name != name);
+            Ok(())
+        })?;
 
         std::fs::remove_dir_all(&agent_dir)
             .with_context(|| format!("remove agent directory at {}", agent_dir.display()))?;
@@ -2158,10 +2071,10 @@ async fn run_agent_delete(name: &str, force: bool, workdir: Option<&Path>) -> Re
         let wd = wd.clone();
         let name = name.to_string();
         async move {
-            let mut entries = load_agent_entries(&wd);
-            entries.retain(|e| e.name != name);
-            save_agent_entries(&wd, &entries)?;
-            Ok(())
+            agents_registry::update(&wd, |entries| {
+                entries.retain(|e| e.name != name);
+                Ok(())
+            })
         }
     })
     .await;
@@ -2620,7 +2533,7 @@ mod tests {
         );
 
         run_agent_stop("stale-agent", false, Some(dir.path())).unwrap();
-        let entries = load_agent_entries(dir.path());
+        let entries = agents_registry::read(dir.path()).unwrap();
         assert!(entries.is_empty(), "stale entry should be removed");
     }
 
@@ -2658,7 +2571,7 @@ mod tests {
             .await
             .unwrap();
         assert!(dir.path().join(".roko/agents/del-agent/DELETED").exists());
-        let entries = load_agent_entries(dir.path());
+        let entries = agents_registry::read(dir.path()).unwrap();
         assert!(!entries.iter().any(|e| e.name == "del-agent"));
     }
 
@@ -2710,27 +2623,60 @@ mod tests {
         run_agent_list(Some(dir.path()), true, Some("agent-alpha")).unwrap();
     }
 
+    /// MISC-12: sixteen sidecars registering at once all stay in agents.json.
     #[test]
-    fn agent_entry_serde_backward_compat() {
-        let json = r#"[{"name":"old-agent","pid":1234,"bind":"http://127.0.0.1:8080","domain":"general","started_at":"2026-01-01T00:00:00Z"}]"#;
-        let entries: Vec<AgentEntry> = serde_json::from_str(json).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert!(entries[0].process_start_time.is_none());
+    fn concurrent_registrations_keep_every_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let threads: Vec<_> = (0..16)
+            .map(|i| {
+                let workdir = dir.path().to_path_buf();
+                std::thread::spawn(move || {
+                    upsert_agent_entry(&workdir, &format!("agent-{i}"), "http://127.0.0.1:1");
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let mut names: Vec<String> = agents_registry::read(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        names.sort();
+        let mut expected: Vec<String> = (0..16).map(|i| format!("agent-{i}")).collect();
+        expected.sort();
+        assert_eq!(names, expected, "a registration was lost");
     }
 
+    /// MISC-12: an agents.json that does not parse is moved aside, not
+    /// overwritten with the next registration.
     #[test]
-    fn agent_entry_serde_with_start_time() {
-        let entries = vec![AgentEntry {
-            name: "new-agent".to_string(),
-            pid: 5678,
-            bind: "http://127.0.0.1:9090".to_string(),
-            domain: "coding".to_string(),
-            started_at: "2026-09-01T00:00:00Z".to_string(),
-            process_start_time: Some(1725148800),
-        }];
-        let json = serde_json::to_string(&entries).unwrap();
-        let parsed: Vec<AgentEntry> = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed[0].process_start_time, Some(1725148800));
+    fn corrupt_registry_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join(".roko/runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::write(runtime.join("agents.json"), "[{\"name\": \"half-writ").unwrap();
+
+        upsert_agent_entry(dir.path(), "new-agent", "http://127.0.0.1:1");
+
+        let aside: Vec<std::path::PathBuf> = std::fs::read_dir(&runtime)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("agents.json.corrupt-"))
+            })
+            .collect();
+        assert_eq!(
+            aside.len(),
+            1,
+            "the unreadable file was not kept: {aside:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&aside[0]).unwrap(),
+            "[{\"name\": \"half-writ"
+        );
     }
 
     #[test]
@@ -2765,49 +2711,20 @@ generation = 0
         assert!(manifest.creation_metadata.is_none());
     }
 
-    // ── Resolved overrides integration (#305) ─────────────────────────
+    // ── The global --model ────────────────────────────────────────────
 
     #[test]
     fn serve_runtime_config_from_args_picks_up_model_override() {
         let args = minimal_serve_args();
-        let overrides = roko_cli::resolved_overrides::ResolvedExecutionOverrides::for_agent_serve(
-            &roko_cli::resolved_overrides::GlobalCliFlags {
-                model: Some("custom-model"),
-                role: None,
-                effort: None,
-                resume: None,
-                json: false,
-                quiet: false,
-                headless: false,
-                no_serve: false,
-                color_enabled: true,
-            },
-            &roko_cli::resolved_overrides::AgentServeInput {
-                allow_stub_cognitive_loop: false,
-            },
-        );
-        let config = AgentServeRuntimeConfig::from_args(args, &overrides).unwrap();
+        let config =
+            AgentServeRuntimeConfig::from_args(args, Some("custom-model".to_string())).unwrap();
         assert_eq!(config.model_override.as_deref(), Some("custom-model"));
     }
 
     #[test]
     fn serve_runtime_config_from_args_no_model_override() {
         let args = minimal_serve_args();
-        let overrides = roko_cli::resolved_overrides::ResolvedExecutionOverrides::for_agent_serve(
-            &roko_cli::resolved_overrides::GlobalCliFlags {
-                model: None,
-                role: None,
-                effort: None,
-                resume: None,
-                json: false,
-                quiet: false,
-                headless: false,
-                no_serve: false,
-                color_enabled: true,
-            },
-            &roko_cli::resolved_overrides::AgentServeInput::default(),
-        );
-        let config = AgentServeRuntimeConfig::from_args(args, &overrides).unwrap();
+        let config = AgentServeRuntimeConfig::from_args(args, None).unwrap();
         assert!(config.model_override.is_none());
     }
 

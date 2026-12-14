@@ -2,17 +2,11 @@
 
 use crate::*;
 
-pub(crate) async fn cmd_impact(
-    cli: &Cli,
-    base: &str,
-    files: &[String],
-    json: bool,
-    workdir: Option<PathBuf>,
-) -> Result<i32> {
+pub(crate) async fn cmd_impact(cli: &Cli, base: &str, files: &[String], json: bool) -> Result<i32> {
     use roko_cli::runner::impact_analysis;
     use roko_core::config::GatesConfig;
 
-    let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let wd = resolve_workdir(cli);
     let config = GatesConfig::default();
     let report = impact_analysis::analyze_against(&wd, base, files, &config).await;
 

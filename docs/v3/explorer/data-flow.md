@@ -403,6 +403,6 @@ graph LR
 
 ## Related
 
-- [Architecture Explorer](./architecture) -- interactive component diagram
-- [Crate Map](./crate-map) -- dependency graph for all crates
+- [Architecture Explorer](./architecture.md) -- interactive component diagram
+- [Crate Map](./crate-map.md) -- dependency graph for all crates
 - [Architecture Guide: Data Flow](/35-ARCHITECTURE#6-data-flow-from-idea-to-completed-code) -- narrative walkthrough

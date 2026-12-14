@@ -11,7 +11,6 @@
 //!   satisfies. Sub-trait of [`crate::Agent`].
 //! - [`HarnessService`] -- lifecycle manager for a harness daemon
 //!   (start/stop/status/healthcheck), separate from the adapter.
-//! - [`HarnessRegistry`] -- central lookup + probe cache.
 //! - [`HarnessCapabilities`], [`TransportFlavor`] -- capability negotiation.
 //! - [`ChildProcessRunner`] -- shared subprocess lifecycle manager.
 //! - [`EventParser`], [`HarnessEvent`] -- protocol-specific line parsing.
@@ -23,12 +22,11 @@
 //!    `TransportFlavor`.
 //! 3. Optionally implement `HarnessService` for daemon lifecycle.
 //! 4. Add a variant to [`roko_core::agent::ProviderKind`].
-//! 5. Register gateway services in [`HarnessRegistry::from_config`]
-//!    and add a `ProviderAdapter` impl for dispatch-time agent creation.
+//! 5. Add a `ProviderAdapter` impl for dispatch-time agent creation and
+//!    return it from `provider::adapter_for_kind`.
 
 // PR-1: subprocess extraction
 pub mod child_process_runner;
-pub mod claude_parser;
 pub mod error;
 pub mod events;
 pub(crate) mod probe_runner;
@@ -36,14 +34,12 @@ pub(crate) mod probe_runner;
 // PR-2: shared ACP stdio client
 pub mod acp_client;
 
-// PR-3: foundation traits + registry
+// PR-3: foundation traits
 pub mod capability;
-pub mod registry;
 pub mod service;
 
 // PR-1 re-exports
-pub use child_process_runner::{ChildProcessRunner, ScrubbedEnv, SpawnedChild};
-pub use claude_parser::ClaudeStreamJsonParser;
+pub use child_process_runner::{ChildProcessRunner, ScrubbedEnv};
 pub use error::HarnessError;
 pub use events::{EventParser, HarnessEvent, harness_events_to_agent_result};
 
@@ -59,7 +55,6 @@ pub use capability::{
     McpMode, OneShotMode, SessionResumeMode, StreamingMode, ToolInjection, TransportFlavor,
     validate_for_task,
 };
-pub use registry::{HarnessRegistry, RegistryConfig, RegistryError};
 pub use service::{BearerAuth, HarnessService, HealthReport, ServiceEndpoint, ServiceStatus};
 
 use async_trait::async_trait;

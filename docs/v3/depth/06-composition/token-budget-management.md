@@ -2,7 +2,7 @@
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
 > Source: `crates/roko-compose/src/budget.rs`, `crates/roko-compose/src/templates/common.rs`
-> v1 source: `docs/v1/03-composition/05-token-budget-management.md`
+> v1 source: `docs/archive/v1/03-composition/05-token-budget-management.md`
 
 ---
 

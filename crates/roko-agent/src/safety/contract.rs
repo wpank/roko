@@ -2077,6 +2077,7 @@ mod tests {
     /// real tool use instead of seeing none.
     #[tokio::test]
     async fn max_tool_calls_per_turn_counts_dispatched_tools() {
+        let workspace = tempfile::tempdir().unwrap();
         use crate::dispatcher::{HandlerResolver, ToolDispatcher};
         use crate::safety::SafetyLayer;
         use roko_core::tool::{
@@ -2131,7 +2132,7 @@ mod tests {
         };
         let dispatcher = ToolDispatcher::new_unguarded(registry, resolver)
             .with_safety(SafetyLayer::permissive().with_contract(contract));
-        let ctx = ToolContext::testing("/tmp/contract-tests");
+        let ctx = ToolContext::testing(workspace.path());
         let call = |id: &str, name: &str| ToolCall::new(id, name, serde_json::json!({}));
         let refusal = |result: &ToolResult, rule: &str| {
             matches!(result, ToolResult::Err(ToolError::PermissionDenied(message))
@@ -2493,6 +2494,27 @@ mod tests {
                 assert!(!contract.permits_tool(tool), "{role} may use `{tool}`");
             }
             assert!(contract.permits_tool("read_file"), "{role} cannot read");
+        }
+    }
+
+    /// SAFE-11: a role is restricted alike whichever provider runs it. The
+    /// bundled contract (what `SafetyLayer` enforces for in-process tool
+    /// loops) forbids exactly the tools roko-std's role profile denies (what
+    /// the task parser, graph dispatch and the Claude CLI tool menu apply),
+    /// the implementer's web tools included (q-d5b61d).
+    #[test]
+    fn role_contracts_forbid_what_role_profiles_deny() {
+        for asset in BUNDLED_CONTRACTS {
+            let contract = AgentContract::load_for_role(asset.role).expect("bundled contract");
+            let forbidden: std::collections::BTreeSet<String> =
+                contract.forbidden_tool_names().into_iter().collect();
+            let denied: std::collections::BTreeSet<String> =
+                roko_std::denied_tools_for_role(asset.role)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|tool| (*tool).to_string())
+                    .collect();
+            assert_eq!(forbidden, denied, "role `{}`", asset.role);
         }
     }
 }

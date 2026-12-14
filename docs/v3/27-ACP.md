@@ -780,10 +780,11 @@ cargo test -p roko-acp           # 215 tests (180 inline + 35 integration)
 
 | File | Topic |
 |------|-------|
-| [ACP-MUTATION-CONSENT](../v2/ACP-INTEGRATION-GUIDE.md) | Full mutation consent wire protocol, options, and editor integration |
-| [ACP-EXPERIMENTS](../v2/ACP-INTEGRATION-GUIDE.md#experiments-ab-testing) | Experiment store, variant assignment, outcome settlement |
-| [ACP-PIPELINE](../v2/ACP-INTEGRATION-GUIDE.md#pipeline-workflows) | Workflow templates, state machine, gate integration |
-| [ACP-MCP-PARITY](../v2/ACP-INTEGRATION-GUIDE.md#mcp-integration) | MCP server config, tool resolution, session MCP config |
+| [depth/27-acp/01-acp-protocol.md](depth/27-acp/01-acp-protocol.md) | Wire format, protocol constants, error codes, request and notification methods, transport, dispatch loop |
+| [depth/27-acp/02-cursor-integration.md](depth/27-acp/02-cursor-integration.md) | Editor launch, workspace detection, config layering and hot reload, bare mode, slash commands |
+| [depth/27-acp/03-budget-enforcement.md](depth/27-acp/03-budget-enforcement.md) | Session cost state, budget configuration, enforcement points, budget status in responses |
+| [depth/27-acp/04-mutation-consent-experiments.md](depth/27-acp/04-mutation-consent-experiments.md) | Mutation consent protocol, prompt experiments (A/B testing), session modes and config options |
+| [docs/v2 ACP Integration Guide](../v2/ACP-INTEGRATION-GUIDE.md) (superseded) | The full method and notification reference, the [pipeline](../v2/ACP-INTEGRATION-GUIDE.md#7-the-pipeline-multi-phase-workflow), knowledge integration and troubleshooting, last updated 2026-10-02 |
 
 ---
 
@@ -798,4 +799,4 @@ cargo test -p roko-acp           # 215 tests (180 inline + 35 integration)
 | Gate pipeline | [07-GATES](07-GATES.md) | ACP workflow pipelines run compile/test/clippy gates |
 | System prompt builder | [06-COMPOSITION](06-COMPOSITION.md) | ACP sessions build system prompts via SystemPromptBuilder |
 | Graph engine | [03-GRAPH](03-GRAPH.md) | ACP workflow engine path uses the Graph engine |
-| Execution and RuntimeServices | [04-EXECUTION](04-EXECUTION.md) | ACP workflow dispatch uses RuntimeServices |
+| Execution | [04-EXECUTION](04-EXECUTION.md) | ACP assembles its services in `crates/roko-acp/src/session.rs` (section 2 there) |

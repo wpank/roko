@@ -68,23 +68,22 @@ pub static TOPICS: &[TopicEntry] = &[
         name: "cognitive",
         title: "Cognitive Architecture",
         summary: "Roko's cognitive architecture is built around one noun (Signal) and \
-                  12 kernel traits: Store, ColdStore, Score, Verify, Route, Compose, \
-                  React, Bus, Observe, Connect, Trigger, and Substrate. Every \
-                  operation follows the universal loop: query, score, route, compose, \
-                  act, verify, write, react.",
-        detail: "The 12 traits define the contract for each phase of processing. \
+                  8 kernel traits: Store, ColdStore, Score, Verify, Compose, React, \
+                  Bus and Connect, each implemented by a subsystem. A plan runs as a \
+                  Graph of cells that call those subsystems directly.",
+        detail: "The kernel traits are the contracts subsystems implement. \
                  `Store`/`ColdStore` handle hot and archival storage, `Score` evaluates \
-                 quality, `Verify` validates correctness, `Route` selects models/agents, \
-                 `Compose` assembles prompts, `React` governs agent behavior, `Bus` \
-                 delivers events, `Observe` emits telemetry, `Connect` manages relay, \
-                 `Trigger` fires declarative rules, and `Substrate` unifies storage. \
+                 quality, `Verify` validates correctness (the gates), `Compose` \
+                 assembles prompts, `React` governs agent behavior (the conductor's \
+                 watchers), `Bus` delivers events, and `Connect` manages external \
+                 connections. Model routing is the `CascadeRouter` in `roko-learn`. \
                  The `SystemPromptBuilder` in `roko-compose` assembles 9-layer prompts \
-                 from role templates, domain context, and runtime state.",
-        internals: "Trait definitions live in `crates/roko-core/src/traits.rs`. The \
-                    universal loop is wired in `crates/roko-cli/src/run.rs` via \
-                    `run_once()`. Prompt assembly uses `RoleSystemPromptSpec` from \
-                    `roko-compose`, assembled in `roko-cli/src/prompting.rs`. Templates \
-                    are in `crates/roko-compose/src/templates/` (11 role templates).",
+                 from a role identity, domain context, and runtime state.",
+        internals: "Trait definitions live in `crates/roko-core/src/traits.rs`. Plans \
+                    run on the Graph engine (`crates/roko-graph/`) from \
+                    `crates/roko-cli/src/graph_execution/`. Prompt assembly uses `RoleSystemPromptSpec` from \
+                    `roko-compose`, built in `roko-cli/src/dispatch/prompt_builder.rs`. The role \
+                    identities are in `crates/roko-compose/src/role_identity.rs`.",
     },
     TopicEntry {
         name: "neuro",
@@ -318,7 +317,7 @@ pub static TOPICS: &[TopicEntry] = &[
         name: "compose",
         title: "Compose (Prompt Assembly Pipeline)",
         summary: "The Compose subsystem assembles the multi-layer system prompts that \
-                  govern agent behavior. It combines role templates, domain context, \
+                  govern agent behavior. It combines a role identity, domain context, \
                   runtime state (daimon affect, neuro knowledge, playbook rules), and \
                   task specifics into a coherent instruction set for each LLM call.",
         detail: "The `SystemPromptBuilder` in `roko-compose` assembles 9-layer prompts \
@@ -330,12 +329,13 @@ pub static TOPICS: &[TopicEntry] = &[
                  Use `roko show prompt` to inspect the assembled prompt for the \
                  current workspace.",
         internals: "Implementation is in `crates/roko-compose/src/system_prompt_builder.rs` \
-                    and `crates/roko-compose/src/templates/`. There are 11 role \
-                    templates under `templates/`. The `MemoryFunctor` injects neuro \
-                    snippets; `GroupContextBidder` injects group context. Section \
-                    compression in `section_compressor.rs` trims prompts that exceed \
-                    token budget. Prompt assembly is called from `roko-cli/src/runner/` \
-                    via `dispatch_agent_with`.",
+                    and `crates/roko-compose/src/role_prompts.rs` (`RoleSystemPromptSpec`); \
+                    the 12 role identities are in `crates/roko-compose/src/role_identity.rs`. \
+                    A plan task's prompt is assembled by \
+                    `PromptAssembler::assemble` in `crates/roko-cli/src/dispatch/prompt_builder.rs`, \
+                    which reads knowledge from the roko-neuro store, orders context \
+                    sources with `MultiPatchForager`, and lets `PromptComposer` drop \
+                    the lowest-priority sections that exceed the token budget.",
     },
     TopicEntry {
         name: "trigger",

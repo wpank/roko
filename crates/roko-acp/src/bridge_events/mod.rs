@@ -30,15 +30,15 @@ pub(crate) use context::{
 pub use cost::calculate_cost_for_model_slug;
 pub(crate) use cost::{
     acp_contract_role_for_mode, acp_dispatch_succeeded, acp_efficiency_event, acp_learning_success,
-    acp_routing_context, append_acp_episode, derive_acp_tool_capabilities,
-    emit_acp_efficiency_event, truncate_assistant_history, truncate_to_title,
+    append_acp_episode, derive_acp_tool_capabilities, emit_acp_efficiency_event,
+    truncate_assistant_history, truncate_to_title,
 };
 pub(crate) use dispatch::{run_anthropic_cognitive_task, run_openai_compat_cognitive_task};
 pub(crate) use experiments::{
     AcpCascadeRequest, OpenExperimentReceipt, applicable_acp_experiment, assign_acp_experiment,
-    cascade_router_model_slugs, cascade_select_model, mark_acp_experiment_dispatched,
-    record_acp_experiment_outcome, record_cascade_observation, render_experiment_context,
-    replace_experiment_section, resolve_acp_dispatch_model, settle_acp_experiment,
+    cascade_select_model, mark_acp_experiment_dispatched, record_acp_experiment_outcome,
+    render_experiment_context, replace_experiment_section, resolve_acp_dispatch_model,
+    settle_acp_experiment,
 };
 pub(crate) use helpers::{
     append_assistant_text, dispatch_failure_update, emit_dispatch_failure, map_event_to_update,
@@ -282,6 +282,14 @@ where
 // ── Session prompt entry point ───────────────────────────────────────
 
 /// Handles a `session/prompt` request by running the cognitive task and streaming updates.
+///
+/// The prompt's learning records (its episode, experiment receipt and
+/// efficiency row) are written before this returns, so a caller may drop
+/// the workspace at once (bug-0e081d). Only the model-backed work the prompt
+/// starts stays detached: the episode's distillation and, when
+/// `learning.dreams.trigger_on_acp_episodes` is on, a dream. A prompt trains
+/// no cascade router: it is a capture, and the router learns from settled
+/// verdicts on Graph runs (find-e6f156).
 pub async fn handle_session_prompt<R, W>(
     transport: &mut StdioTransport<R, W>,
     session: &mut AcpSession,
@@ -537,7 +545,7 @@ where
 
     // Get system prompt and history context for the single-agent path.
     let system_prompt = if should_resolve_context {
-        session.build_system_prompt(workdir, &[], session.cached_conventions.as_deref())
+        session.build_system_prompt(workdir, session.cached_conventions.as_deref())
     } else {
         String::new()
     };
@@ -1069,7 +1077,7 @@ where
                 "failed to send ACP budget status update"
             );
         }
-        emit_acp_efficiency_event(&workdir_for_logging, efficiency_event);
+        emit_acp_efficiency_event(&workdir_for_logging, efficiency_event).await;
 
         // A launched prompt's receipt settles with what its outcome says about
         // the prompt: a provider failure says nothing, and abandons it, as in
@@ -1091,33 +1099,6 @@ where
             );
         }
         experiment_receipt.settled();
-
-        if !is_pipeline_dispatch {
-            let model_slugs =
-                cascade_router_model_slugs(&roko_config_for_logging, &resolved_for_logging.slug);
-            let routing_ctx = acp_routing_context(
-                &session.config_state.agent_mode,
-                &prompt_text_for_logging,
-                &session.config_state.effort,
-                &workdir_for_logging,
-            );
-            let output_tokens =
-                stream_result_ref.and_then(|sr| sr.usage.as_ref().map(|usage| usage.output_tokens));
-            // Observe only direct prompts here. Workflow services own their own
-            // provider feedback and recording them again would train the wrong arm.
-            drop(record_cascade_observation(
-                workdir_for_logging
-                    .join(".roko")
-                    .join("learn")
-                    .join("cascade-router.json"),
-                model_key_for_logging.clone(),
-                routing_ctx,
-                dispatch_succeeded,
-                dispatch_started.elapsed().as_millis() as u64,
-                output_tokens,
-                model_slugs,
-            ));
-        }
     }
 
     if let Some(join_error) = task_join_error {

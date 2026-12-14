@@ -1989,9 +1989,6 @@ pub struct TuiState {
     // -- task checklist --
     /// Task rows for the task_progress widget.
     pub current_task_checklist: Vec<TaskRow>,
-    /// Smoothed task progress (0.0..1.0) for animated progress bars.
-    /// Updated each frame via EMA to avoid jarring jumps.
-    pub task_progress_smooth: super::smoothing::SmoothedValue,
 
     // -- gate results --
     /// Verify pipeline results for the command_output widget.
@@ -2474,7 +2471,6 @@ impl Default for TuiState {
             critical_path_eta_minutes: None,
             c_factor: None,
             current_task_checklist: Vec::new(),
-            task_progress_smooth: super::smoothing::SmoothedValue::new(0.15),
             gate_results: Vec::new(),
             diagnoses: Vec::new(),
             experiment_winners: Vec::new(),

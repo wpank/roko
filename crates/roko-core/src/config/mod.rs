@@ -35,7 +35,6 @@ pub mod presets;
 pub mod project;
 pub mod provenance;
 pub mod provider;
-pub mod retrieval;
 pub mod routing;
 pub mod schema;
 pub mod sections;
@@ -84,15 +83,14 @@ pub use schema::{
     GithubWebhookConfig, GraduationConfig, GraduationPolicy, IterationLoopConfig, JwksProvider,
     LearningConfig, ModelProfile, PerplexityConfig, PipelineBandConfig, PipelineConfig,
     PipelineReviewerMode, PlanFailurePolicy, ProjectConfig, ProviderConfig, ProviderRouting,
-    RelayConfig, RepoConfig, ResourcesConfig, RetrievalConfig, RetrievalMode, ReviewLoopConfig,
-    RewardWeights, RokoConfig, RoleOverride, RoutingAlgorithm, RoutingConfig, RoutingOverrides,
-    RoutingRewardWeightsConfig, SafetySetting, SchedulerConfig, SchedulerCronConfig,
-    ServeAuthConfig, ServeConfig, ServeDeployConfig, ServeDeployWebhookConfig, ServerConfig,
-    SpecDriftConfig, StateHubConfig, StrategySpaceConfig, StuckPatternConfig, SubscriptionConfig,
-    SubscriptionFilterConfig, SubscriptionTrigger, TaskComplexity, TestFailureBudgetConfig,
-    TimeOverrunConfig, ToolProfileConfig, ToolsConfig, TracingConfig, TuiConfig, ValidationConfig,
-    WatcherConfig, WatcherPathConfig, WatcherThresholds, WebhooksConfig, WorktreeCountConfig,
-    builtin_profiles, resolve_profile,
+    RelayConfig, RepoConfig, ResourcesConfig, ReviewLoopConfig, RewardWeights, RokoConfig,
+    RoleOverride, RoutingAlgorithm, RoutingConfig, RoutingRewardWeightsConfig, SafetySetting,
+    SchedulerConfig, SchedulerCronConfig, ServeAuthConfig, ServeConfig, ServeDeployConfig,
+    ServeDeployWebhookConfig, ServerConfig, SpecDriftConfig, StateHubConfig, StrategySpaceConfig,
+    StuckPatternConfig, SubscriptionConfig, SubscriptionFilterConfig, SubscriptionTrigger,
+    TestFailureBudgetConfig, TimeOverrunConfig, ToolProfileConfig, ToolsConfig, TracingConfig,
+    TuiConfig, ValidationConfig, WatcherConfig, WatcherPathConfig, WatcherThresholds,
+    WebhooksConfig, WorktreeCountConfig, builtin_profiles, resolve_profile,
 };
 pub use serve::GitHubConfig;
 pub use spec_quality::{SpecQualityConfig, SpecQualityMode};

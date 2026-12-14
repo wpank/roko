@@ -15,11 +15,37 @@ fn rendered_text(terminal: &Terminal<TestBackend>) -> String {
         .join("\n")
 }
 
+/// TUI-11: `roko dashboard --page plan-view` opens the tab that shows that
+/// page, standalone or connected to a hub.
 #[test]
 fn app_starts_on_requested_page() {
     let dir = tempdir().unwrap();
     let app = App::new_with_page(dir.path(), Some(PageId::PlanView));
-    assert_eq!(app.current_page(), PageId::PlanView);
+    assert_eq!(app.tui_state.active_tab, Tab::Plans);
+    assert_eq!(app.tui_state.focus, FocusZone::PlanTree);
+
+    let hub = crate::state_hub::shared_state_hub();
+    let app = App::new_connected_with_page(dir.path(), Some(PageId::LogView), &hub);
+    assert_eq!(app.tui_state.active_tab, Tab::Logs);
+}
+
+/// TUI-11: a page only the text view prints opens the default tab and says
+/// how to print it.
+#[test]
+fn app_says_how_to_print_a_page_with_no_tab() {
+    let dir = tempdir().unwrap();
+    let app = App::new_with_page(dir.path(), Some(PageId::Trends));
+    assert_eq!(app.tui_state.active_tab, Tab::Dashboard);
+    assert!(
+        app.notifications
+            .iter()
+            .any(|note| note.message.contains("roko dashboard --text --page trends")),
+        "{:?}",
+        app.notifications
+            .iter()
+            .map(|note| &note.message)
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -161,11 +187,11 @@ fn tui_standalone_pause_toggle_shows_notification() {
 }
 
 #[test]
-fn app_new_connected_installs_snapshot_receiver() {
+fn app_new_connected_follows_no_event_log() {
     let dir = tempdir().unwrap();
     let hub = crate::state_hub::shared_state_hub();
     let app = App::new_connected(dir.path(), &hub);
-    assert!(app.snapshot_rx.is_some());
+    assert!(app.event_log.is_none(), "its caller's hub feeds it");
 }
 
 #[test]
@@ -423,11 +449,10 @@ fn connected_topology_update_preserves_published_plan_state() {
 }
 
 #[test]
-fn app_new_standalone_installs_snapshot_receiver() {
+fn app_new_standalone_follows_the_event_log() {
     let dir = tempdir().unwrap();
     let app = App::new(dir.path());
-    assert!(app._state_hub.is_some());
-    assert!(app.snapshot_rx.is_some());
+    assert!(app.event_log.is_some(), "the event log feeds its own hub");
 }
 
 #[test]
@@ -1799,7 +1824,7 @@ fn full_refresh_keeps_the_plan_set() {
     )
     .unwrap();
     let mut app = App::new(dir.path());
-    let hub = app._state_hub.clone().expect("hub");
+    let hub = app.state_hub.clone();
     publish_plan_set(&hub, &["01-first", "02-second"]);
     app.drain_snapshot_channel();
     let plan_ids = |app: &App| -> Vec<String> {
@@ -1811,10 +1836,43 @@ fn full_refresh_keeps_the_plan_set() {
     };
     assert_eq!(plan_ids(&app), ["01-first", "02-second"]);
 
-    // An explicit full refresh reloads `DashboardData` from disk, which lists
-    // every workspace plan; the hub's plan set must still be what is shown.
+    // An explicit full refresh reloads the learning files from disk, where
+    // every workspace plan is listed; the hub's plan set is still what is
+    // shown.
     app.refresh_snapshot();
     assert_eq!(plan_ids(&app), ["01-first", "02-second"]);
+}
+
+/// TUI-03: a standalone dashboard's refresh takes run state from its hub
+/// alone. It loads the learning files and config from disk (here the plan
+/// budget), but not a run's state: the status file of a run in another
+/// process, which the hub has not heard of, does not reach the header.
+#[test]
+fn standalone_refresh_takes_run_state_from_the_hub_alone() {
+    let dir = tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("roko.toml"),
+        "[budget]\nmax_plan_usd = 5.0\n",
+    )
+    .unwrap();
+    let state_dir = dir.path().join(".roko").join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let status = crate::runner::status_file::RunnerStatusFile {
+        run_id: "elsewhere".to_string(),
+        phase: "executing".to_string(),
+        current_phase: "dispatch".to_string(),
+        pid: std::process::id(),
+        ..Default::default()
+    };
+    crate::runner::status_file::write_status_immediate(&state_dir, &status);
+
+    let mut app = App::new(dir.path());
+    app.refresh_snapshot();
+    assert_eq!(app.tui_state.max_plan_budget_usd, 5.0, "the config loads");
+    assert_eq!(
+        app.tui_state.orchestrator_state, "idle",
+        "a run the hub has not heard of is not on screen"
+    );
 }
 
 /// gap-633184: a consumer far behind a long, fast stream loses no event
@@ -2049,4 +2107,177 @@ fn tui_offers_a_held_task_for_approval() {
     bridge.task_phase_changed("p1", "T1", "awaiting_approval", "graph-executing");
     app.drain_snapshot_channel();
     assert!(app.tui_state.pending_approval.is_none());
+}
+
+/// The lines of `.roko/events.jsonl` for `events`, one JSON object each.
+fn event_lines(events: &[roko_core::DashboardEvent]) -> String {
+    events
+        .iter()
+        .map(|event| serde_json::to_string(event).expect("event json") + "\n")
+        .collect()
+}
+
+/// A run's costed, gated and recorded events, as a plan run logs them.
+fn logged_run_events() -> Vec<roko_core::DashboardEvent> {
+    vec![
+        roko_core::DashboardEvent::EfficiencyEvent {
+            plan_id: "p1".to_string(),
+            task_id: "T1".to_string(),
+            attempt: Some(1),
+            metric: "cost_usd".to_string(),
+            value: 1.0,
+        },
+        roko_core::DashboardEvent::GateResult {
+            plan_id: "p1".to_string(),
+            task_id: "T1".to_string(),
+            gate: "cargo test".to_string(),
+            passed: true,
+            output_text: None,
+        },
+        roko_core::DashboardEvent::EpisodeRecorded {
+            agent_id: "a1".to_string(),
+            role: "implementer".to_string(),
+            episode_id: "e1".to_string(),
+            passed: true,
+        },
+    ]
+}
+
+/// What the standalone dashboard's hub totals: spend, gates passed and
+/// episodes.
+fn hub_totals(app: &App) -> (f64, usize, usize) {
+    let snapshot = app.state_hub.current_snapshot();
+    (
+        snapshot.stats.cost_usd_total,
+        snapshot.stats.gates_passed,
+        snapshot.stats.episodes_total,
+    )
+}
+
+/// Wake a standalone dashboard as a write under `.roko/` does, and let it
+/// take what it was woken for.
+fn wake(app: &mut App) {
+    let (tx, handle) = super::super::fs_watch::FsWatchHandle::for_test();
+    app.fs_watch = Some(handle);
+    tx.send(FsRefresh::Coalesced).expect("refresh");
+    app.drain_background_channels();
+}
+
+/// Append `text` to the file at `path`.
+fn append_text(path: &Path, text: &str) {
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .expect("open for append");
+    file.write_all(text.as_bytes()).expect("append");
+}
+
+/// TUI-01: the standalone dashboard folds `.roko/events.jsonl` into its hub
+/// once, when it opens; a later write under `.roko/` (its own log, say)
+/// applies only what was appended since, so no total doubles.
+#[test]
+fn standalone_dashboard_applies_each_logged_event_once() {
+    let dir = tempdir().unwrap();
+    let roko_dir = dir.path().join(".roko");
+    std::fs::create_dir_all(&roko_dir).unwrap();
+    let log = roko_dir.join("events.jsonl");
+    std::fs::write(&log, event_lines(&logged_run_events())).unwrap();
+
+    let mut app = App::new(dir.path());
+    assert_eq!(hub_totals(&app), (1.0, 1, 1));
+
+    wake(&mut app);
+    assert_eq!(hub_totals(&app), (1.0, 1, 1), "a refresh replayed the log");
+
+    append_text(&log, &event_lines(&logged_run_events()));
+    wake(&mut app);
+    assert_eq!(
+        hub_totals(&app),
+        (2.0, 2, 2),
+        "the appended run counts once"
+    );
+}
+
+/// TUI-01: a line still being written is read whole on a later refresh,
+/// once, not skipped for good.
+#[test]
+fn standalone_dashboard_reads_a_half_written_line_once_it_is_whole() {
+    let dir = tempdir().unwrap();
+    let roko_dir = dir.path().join(".roko");
+    std::fs::create_dir_all(&roko_dir).unwrap();
+    let log = roko_dir.join("events.jsonl");
+    std::fs::write(&log, "").unwrap();
+    let mut app = App::new(dir.path());
+
+    let line = event_lines(&logged_run_events()[..1]);
+    let (head, rest) = line.split_at(line.len() / 2);
+    append_text(&log, head);
+    wake(&mut app);
+    assert_eq!(hub_totals(&app), (0.0, 0, 0));
+
+    append_text(&log, rest);
+    wake(&mut app);
+    assert_eq!(hub_totals(&app), (1.0, 0, 0), "the whole line is applied");
+    wake(&mut app);
+    assert_eq!(hub_totals(&app), (1.0, 0, 0), "and only once");
+}
+
+/// TUI-01: when the log is compacted (serve's writer keeps its newest half,
+/// in a new file) the dashboard applies nothing twice and goes on following
+/// the new file; when it is rotated away, the new file's events all count.
+#[test]
+fn standalone_dashboard_follows_a_compacted_or_rotated_log() {
+    let dir = tempdir().unwrap();
+    let roko_dir = dir.path().join(".roko");
+    std::fs::create_dir_all(&roko_dir).unwrap();
+    let log = roko_dir.join("events.jsonl");
+    let events = logged_run_events();
+    std::fs::write(&log, event_lines(&events).repeat(2)).unwrap();
+    let mut app = App::new(dir.path());
+    assert_eq!(hub_totals(&app), (2.0, 2, 2));
+
+    // Compaction: the newest lines stay, in a new file, and one is added.
+    let compacted = event_lines(&events) + &event_lines(&events[..1]);
+    let staged = roko_dir.join("events.jsonl.tmp");
+    std::fs::write(&staged, compacted).unwrap();
+    std::fs::rename(&staged, &log).unwrap();
+    wake(&mut app);
+    assert_eq!(hub_totals(&app), (3.0, 2, 2), "only the new line counts");
+
+    // Rotation: the log is renamed away and a new one starts.
+    std::fs::rename(&log, roko_dir.join("events.2026-12-09T00-00-00Z.jsonl")).unwrap();
+    std::fs::write(&log, event_lines(&events[1..])).unwrap();
+    wake(&mut app);
+    assert_eq!(hub_totals(&app), (3.0, 3, 3), "the new file's events count");
+}
+
+/// The Runner-v2 state files an older roko left (`state-snapshot.json`,
+/// `executor.json`) neither seed the standalone dashboard's hub nor stop its
+/// follower from applying the event log when the dashboard opens.
+#[test]
+fn standalone_dashboard_applies_the_log_whatever_runner_state_is_left() {
+    let dir = tempdir().unwrap();
+    let state_dir = dir.path().join(".roko").join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let runner_state = serde_json::json!({
+        "plan_states": {"old": {"plan_id": "old", "current_phase": {"kind": "implementing"}}}
+    })
+    .to_string();
+    std::fs::write(state_dir.join("state-snapshot.json"), &runner_state).unwrap();
+    std::fs::write(state_dir.join("executor.json"), &runner_state).unwrap();
+    let log = dir.path().join(".roko").join("events.jsonl");
+    std::fs::write(&log, event_lines(&logged_run_events())).unwrap();
+
+    let mut app = App::new(dir.path());
+    let snapshot = app.state_hub.current_snapshot();
+    assert!(!snapshot.plans.contains_key("old"), "no Runner-v2 seed");
+    assert_eq!(hub_totals(&app), (1.0, 1, 1), "the logged run counts");
+
+    append_text(&log, &event_lines(&logged_run_events()));
+    wake(&mut app);
+    assert_eq!(
+        hub_totals(&app),
+        (2.0, 2, 2),
+        "the appended run counts once"
+    );
 }

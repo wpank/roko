@@ -4,6 +4,33 @@
 //! API consumers. The interactive terminal shell lives in `app`, `event`,
 //! `pages`, and `widgets`. The Mori-style modal+focus+tab system is in
 //! `input`, `state`, and `tabs`.
+//!
+//! # How the interactive TUI gets its data
+//!
+//! Everything drawn is in [`TuiState`]; the render path reads it and does no
+//! I/O.
+//!
+//! - **Run state** (plans, tasks, agents, gates, SPENT, the transcript) has
+//!   one source: a StateHub (TUI-03). A TUI connected to its caller's hub
+//!   (`roko plan run --tui`, a dashboard beside a run that serves its hub
+//!   over `.roko/runtime/hub.sock`, a serve-owned run it follows) reads that
+//!   hub. A standalone `roko dashboard` builds an in-process hub, seeds it
+//!   once from the workspace and feeds it `.roko/events.jsonl` through one
+//!   `event_log_follow` follower, on each `.roko/` change and on `r`. The
+//!   App applies the hub's snapshot (`TuiState::update_from_dashboard_snapshot`)
+//!   and takes transcript lines and timer nudges from its event
+//!   subscription.
+//! - **Learning files** the hub does not carry: each snapshot apply tails
+//!   `.roko/learn/` (efficiency events, experiments) and reads the immune
+//!   incidents; a standalone dashboard's `r` also loads [`DashboardData`] for
+//!   the rest (c-factor, episodes, the signal log's conductor alerts and gate
+//!   verdict rows, budget config) through `TuiState::apply_learning_files`.
+//!   Never run state.
+//! - **Side channels**, decoration, never run state: the sys-metrics
+//!   sampler, the git watcher, the gate verdict aggregator over the signal
+//!   log, the agent-topology fetch and the Agents tab's websocket streams
+//!   from roko serve. None of them may write plans, tasks, agents, gates or
+//!   spend into `TuiState`.
 #![deny(unused_imports)]
 
 pub mod ansi;
@@ -13,31 +40,27 @@ pub mod atmosphere;
 pub mod config_meta;
 mod cursors;
 pub mod dashboard;
-pub mod dashboard_gen;
 pub(crate) mod dashboard_model;
 pub(crate) mod dashboard_types;
 pub mod display_utils;
 pub mod effects_config;
 pub mod empty_state;
 pub mod event;
+pub(crate) mod event_log_follow;
 pub mod fs_watch;
 pub(crate) mod git_watch;
 pub mod hit_test;
-pub mod icons;
 pub mod input;
 mod jsonl_cursor;
 pub mod jsonl_tailer;
 pub mod layout;
 pub mod modals;
 pub mod pages;
-#[cfg(feature = "tui-png")]
-pub mod png_renderer;
 pub mod postfx;
 pub mod postfx_pipeline;
 pub mod screenshot_diff;
 pub mod scroll;
 pub mod segment;
-pub mod smoothing;
 pub mod snapshot;
 pub mod state;
 pub mod tabs;
@@ -53,7 +76,6 @@ pub use app::{App, TuiExit};
 pub use approval_ipc::{ApprovalChannel, ApprovalRequest};
 pub use atmosphere::Atmosphere;
 pub use dashboard::{DashboardData, DashboardScaffold, DashboardSummary};
-pub use dashboard_gen::{DashboardGenerationState, DurableDashboardGenerationCounter};
 pub use effects_config::EffectsConfig;
 pub use event::{Event, EventHandler, FrameStats, RenderDirty, TickPolicy};
 pub use hit_test::{

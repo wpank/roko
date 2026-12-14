@@ -1,7 +1,7 @@
 # Agent Deletion: 8-Step Ordered Shutdown
 
 > **v3 depth file** -- `/docs/v3/depth/36-lifecycle/agent-deletion-8-step.md`
-> Canonical source: v1 `docs/v1/17-lifecycle/06-agent-deletion.md`
+> Canonical source: v1 `docs/archive/v1/17-lifecycle/06-agent-deletion.md`
 > Status: **Current** (`roko agent delete` with ordered 8-step shutdown wired
 > in `crates/roko-cli/src/agent_serve.rs`; DELETED marker written on
 > completion)

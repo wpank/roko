@@ -5,35 +5,10 @@ use anyhow::Context as _;
 use roko_cli::plan_validate;
 use roko_fs::RokoLayout;
 
-/// Execution engine for `roko plan run`.
-///
-/// The Graph Engine is the sole execution engine. The `--engine legacy` and
-/// `--engine runner-v2` values are still accepted to avoid breaking existing
-/// scripts, but they print a deprecation error and exit.
-///
-/// **#336**: The legacy engine variant is scheduled for removal. Scripts using
-/// `--engine legacy` or `--engine runner-v2` should remove the flag entirely
-/// (the graph engine is the default and sole engine).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
-pub enum PlanEngine {
-    /// Graph Engine (default and sole engine).
-    #[default]
-    #[value(name = "graph")]
-    Graph,
-    /// Legacy Runner-v2 (REMOVED). Accepted for backward compatibility but
-    /// prints a deprecation error and exits. Use `--engine graph` (the default).
-    /// Scheduled for removal in the next release (#336).
-    #[value(name = "legacy", alias = "runner-v2", hide = true)]
-    RunnerV2,
-}
-
 #[derive(Debug, Subcommand)]
 pub(crate) enum PlanCmd {
     /// List all plans in the workspace.
     List {
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Group plans by execution wave (cross-plan dependency analysis).
         #[arg(long)]
         waves: bool,
@@ -42,9 +17,6 @@ pub(crate) enum PlanCmd {
     Show {
         /// Plan ID.
         plan_id: String,
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Create a new plan.
     Create {
@@ -56,9 +28,6 @@ pub(crate) enum PlanCmd {
         /// Plan description.
         #[arg(long, default_value = "")]
         description: String,
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Lint every `tasks.toml` under a plans directory without executing it.
     Validate {
@@ -68,9 +37,6 @@ pub(crate) enum PlanCmd {
         /// Fail on warnings, not only errors.
         #[arg(long)]
         strict: bool,
-        /// Output machine-readable JSON instead of text.
-        #[arg(long)]
-        json: bool,
         /// Show DAG analysis: plan/task/edge counts, wave breakdown,
         /// critical path, and dangling dependency references.
         #[arg(long)]
@@ -130,9 +96,6 @@ pub(crate) enum PlanCmd {
         /// Overwrite companion documents that exist.
         #[arg(long)]
         force: bool,
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Import mori plans (`.mori/plans/<plan>/`) as roko plans: tasks with
     /// roles, checks from `verify-tasks.toml` and the acceptance criteria,
@@ -165,21 +128,12 @@ pub(crate) enum PlanCmd {
         /// Fail on validation warnings, not only errors.
         #[arg(long)]
         strict: bool,
-        /// Output machine-readable JSON instead of text.
-        #[arg(long)]
-        json: bool,
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Rebuild or verify the deterministic plans index.
     Index {
         /// Verify exact generated content without writing any files.
         #[arg(long)]
         check: bool,
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Run a plan directory through the orchestration loop.
     #[command(after_help = "\
@@ -193,26 +147,14 @@ Examples:
   roko plan run plans/ --resume-plan .roko/state/graph                              Resume Graph Activities
 
 A plan with [meta] approval = \"per_task\" holds each verified task until it is approved or
-rejected: in the inline TUI (y or n), with `roko plan review`, or with the portal's Review action.
-
-The legacy Runner-v2 engine has been removed. --engine legacy is accepted but exits with an error.")]
+rejected: in the inline TUI (y or n), with `roko plan review`, or with the portal's Review action.")]
     Run {
         /// Path to the plans directory.
         plans_dir: PathBuf,
-        /// Execution engine to use for plan execution.
-        ///
-        /// The Graph engine is the sole engine. `--engine legacy` and
-        /// `--engine runner-v2` are accepted for backward compatibility
-        /// but print a deprecation error and exit.
-        #[arg(long, default_value = "graph", value_enum)]
-        engine: PlanEngine,
-        /// Working directory (repo root). Defaults to current directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Resume from engine state. Bare `--resume-plan` resumes the canonical
         /// Graph checkpoints under `.roko/state/graph/` (any number of plans);
         /// pass a checkpoint directory, or a checkpoint file for a single plan.
-        #[arg(long = "resume-plan", visible_alias = "resume-state", num_args = 0..=1, default_missing_value = ".roko/state/state-snapshot.json")]
+        #[arg(long = "resume-plan", visible_alias = "resume-state", num_args = 0..=1, default_missing_value = ".roko/state/graph")]
         resume_plan: Option<PathBuf>,
         /// Open the full-screen dashboard (the TUI) on a terminal, which shows
         /// agent output, tokens and check progress live and closes when the
@@ -411,27 +353,16 @@ The legacy Runner-v2 engine has been removed. --engine legacy is accepted but ex
     /// Pause the plan run in this workspace: no new plan, task or retry
     /// starts until resume, and running attempts finish. Prints the run's
     /// answer; fails when no run is listening.
-    Pause {
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Pause,
     /// Resume a paused plan run. Prints the run's answer; fails when no run
     /// is listening.
-    Resume {
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Resume,
     /// Cancel a plan of the running plan run, or every running plan. Prints
     /// the run's answer; fails when no run is listening or it refuses.
     Cancel {
         /// Plan ID to cancel. If omitted, cancels the current run.
         #[arg(long)]
         plan_id: Option<String>,
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Run a plan that failed or was cancelled in the running plan run again,
     /// from its checkpoint. Prints the run's answer; fails when no run is
@@ -443,9 +374,6 @@ The legacy Runner-v2 engine has been removed. --engine legacy is accepted but ex
         /// The plan to run again.
         #[arg(long)]
         plan_id: Option<String>,
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Act on the budget of a running plan (backlog 2118).
     Budget {
@@ -470,9 +398,6 @@ The legacy Runner-v2 engine has been removed. --engine legacy is accepted but ex
         /// The reviewer's note, which a rejected task's next attempt gets.
         #[arg(long, default_value = "")]
         note: String,
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Regenerate an existing plan from its `plan.md`.
     Regenerate {
@@ -516,19 +441,13 @@ Examples:
         /// The plan's directory (e.g. plans/my-plan), to show its last run.
         /// Without it, the latest run's progress.
         plan_dir: Option<PathBuf>,
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
-    /// Shorthand: `roko plan "add cursor support"` routes to plan generate.
-    #[command(external_subcommand)]
-    Shorthand(Vec<String>),
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum PlanBudgetCmd {
     /// Raise the budget ceiling of a running plan for the rest of its run.
-    /// The run keeps the new ceiling in the plan's costs.json, so a resume
+    /// The run keeps the new ceiling in the plan's checkpoint, so a resume
     /// keeps it, and arms the plan's budget alerts again against it. Refused
     /// when the amount is not above the plan's ceiling and its spend. Prints
     /// the run's answer; fails when no run is listening or it refuses.
@@ -538,9 +457,6 @@ pub(crate) enum PlanBudgetCmd {
         /// The new ceiling, in USD.
         #[arg(long, value_name = "USD")]
         to: f64,
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
@@ -551,27 +467,18 @@ pub(crate) enum QueueCmd {
         /// Path to queue manifest file.
         #[arg(long, default_value = ".roko/queue.toml")]
         file: PathBuf,
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Validate queue manifest structure and plan references.
     Validate {
         /// Path to queue manifest file.
         #[arg(long, default_value = ".roko/queue.toml")]
         file: PathBuf,
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Generate a starter queue.toml from discovered plans.
     Init {
         /// Output path for the generated manifest.
         #[arg(long, default_value = ".roko/queue.toml")]
         output: PathBuf,
-        /// Working directory.
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
@@ -608,12 +515,8 @@ async fn send_plan_control(
 /// `roko plan budget` (backlog 2118).
 async fn cmd_plan_budget(cli: &Cli, cmd: PlanBudgetCmd) -> Result<i32> {
     match cmd {
-        PlanBudgetCmd::Raise {
-            plan_id,
-            to,
-            workdir,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        PlanBudgetCmd::Raise { plan_id, to } => {
+            let wd = resolve_workdir(cli);
             raise_plan_budget(cli, &wd, plan_id, to).await
         }
     }
@@ -717,40 +620,22 @@ async fn send_plan_control_with(
 
 pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
     match cmd {
-        PlanCmd::List { workdir, waves } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        PlanCmd::List { waves } => {
+            let wd = resolve_workdir(cli);
             // Read-only: skip the lock when a server owns the workspace (the
             // server is the only writer and operates atomically); otherwise
             // take the shared lock as usual.
             let _lock = roko_cli::serve_client::read_lock_unless_served(&wd)?;
             let summaries =
                 roko_cli::plan::summarize_discovered_plans(&wd).map_err(|e| anyhow!("{e}"))?;
-            let executor_state = read_executor_state(&wd);
-            // A plan has run state if either the legacy executor snapshot
-            // exists OR any graph-engine checkpoint directory is present.
-            let has_graph_checkpoints = {
+            // A plan has run state when it has a Graph checkpoint.
+            let has_run_state = {
                 let graph_root = wd.join(".roko/state/graph");
                 graph_root.is_dir()
                     && std::fs::read_dir(&graph_root)
                         .map(|mut rd| rd.next().is_some())
                         .unwrap_or(false)
             };
-            let has_run_state = executor_state.is_some() || has_graph_checkpoints;
-            let state_entries = executor_state.clone().unwrap_or_default();
-            let state_map: std::collections::HashMap<String, (usize, usize)> = state_entries
-                .iter()
-                .cloned()
-                .map(|(id, done, total)| (id, (done, total)))
-                .collect();
-
-            let mut summaries = summaries;
-            for summary in &mut summaries {
-                if let Some((tasks_done, tasks_total)) = state_map.get(&summary.id).copied() {
-                    summary.tasks_done = tasks_done;
-                    summary.task_count = tasks_total;
-                    summary.completed = tasks_total > 0 && tasks_done == tasks_total;
-                }
-            }
 
             if waves {
                 // Load plans via runner plan_loader for cross-plan DAG analysis.
@@ -877,19 +762,11 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
                         reporter.note("(no run state found — counts from tasks.toml files)");
                     }
                 }
-
-                for (plan_id, _, _) in &state_entries {
-                    if !plan_path_exists(&wd, plan_id) {
-                        reporter.warn(&format!(
-                            "state references missing plan: {plan_id} (not found in plans/ or .roko/plans/)"
-                        ));
-                    }
-                }
             }
             Ok(EXIT_SUCCESS)
         }
-        PlanCmd::Show { plan_id, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        PlanCmd::Show { plan_id } => {
+            let wd = resolve_workdir(cli);
             // Read-only: skip the lock when a server owns the workspace;
             // otherwise take the shared lock as usual.
             let _lock = roko_cli::serve_client::read_lock_unless_served(&wd)?;
@@ -990,9 +867,8 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             plan_id,
             title,
             description,
-            workdir,
         } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            let wd = resolve_workdir(cli);
             let plan_id = plan_id
                 .strip_prefix("plans/")
                 .or_else(|| plan_id.strip_prefix("plans\\"))
@@ -1055,7 +931,6 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
         PlanCmd::Validate {
             dir,
             strict,
-            json,
             dag,
             spec_quality,
             dynamic,
@@ -1094,14 +969,14 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
                 &plans_dir,
                 &workdir,
                 strict,
-                json || cli.json,
+                cli.json,
                 spec_quality,
                 dynamic,
                 dag,
             )
         }
-        PlanCmd::Index { check, workdir } => {
-            let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        PlanCmd::Index { check } => {
+            let workdir = resolve_workdir(cli);
             if check {
                 // Read-only check: skip the lock when a server owns the
                 // workspace; otherwise take the shared lock as usual.
@@ -1123,9 +998,8 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             plan_dir,
             full,
             force,
-            workdir,
         } => {
-            let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            let workdir = resolve_workdir(cli);
             let plan_dir = if plan_dir.is_absolute() {
                 plan_dir
             } else {
@@ -1156,10 +1030,8 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             no_reviewer,
             no_scribe,
             strict,
-            json,
-            workdir,
         } => {
-            let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            let workdir = resolve_workdir(cli);
             let out = match out {
                 Some(out) if out.is_absolute() => out,
                 Some(out) => workdir.join(out),
@@ -1183,9 +1055,8 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
                 options,
                 force,
             )?;
-            let json = json || cli.json;
-            let code = cmd_plan_import_report(&imported, &workdir, strict, json, cli.quiet)?;
-            if !json
+            let code = cmd_plan_import_report(&imported, &workdir, strict, cli.json, cli.quiet)?;
+            if !cli.json
                 && !cli.quiet
                 && let Some(serve) = roko_cli::doctor::serve_holding_workspace(&workdir)
             {
@@ -1198,8 +1069,6 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
         }
         PlanCmd::Run {
             plans_dir,
-            engine,
-            workdir,
             resume_plan,
             approval: tui,
             no_tui,
@@ -1273,7 +1142,7 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             }
 
             // Resolve workdir FIRST (before using plans_dir)
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            let wd = resolve_workdir(cli);
             let layout = RokoLayout::for_project(&wd);
 
             // Resolve plans_dir relative to workdir if not absolute
@@ -1312,7 +1181,7 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             // `plan_loader` (one root plan, or the root's immediate plans),
             // not to the generic validator's recursive file discovery. Run
             // this preflight before both dry-run and workspace-lock mutation.
-            validate_graph_selected_plans_before_run(engine, &wd, &resolved_plans_dir)?;
+            validate_graph_selected_plans_before_run(&wd, &resolved_plans_dir)?;
 
             // ── Dry-run mode: parse plans + show summary without executing ──
             if dry_run {
@@ -1391,57 +1260,38 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
                 .await;
             }
 
-            // Both execution engines mutate shared workspace/runtime state.
-            // Use the runner-exclusive lock (roko.runner.lock) so that
-            // read-only commands holding a shared workspace lock (roko.lock)
-            // can coexist with an active plan run without being blocked.
+            // A plan run mutates shared workspace/runtime state. Use the
+            // runner-exclusive lock (roko.runner.lock) so that read-only
+            // commands holding a shared workspace lock (roko.lock) can
+            // coexist with an active plan run without being blocked.
             let _lock = roko_cli::workspace_lock::acquire_runner_lock(layout.root())?;
 
-            // ── Graph Engine path (explicit opt-in) ──
-            if matches!(engine, PlanEngine::Graph) {
-                return cmd_plan_run_engine(
-                    &resolved_plans_dir,
-                    &wd,
-                    cli,
-                    resume_plan.as_deref(),
-                    fresh,
-                    force_resume,
-                    max_retries,
-                    max_tasks,
-                    budget_override,
-                    no_budget,
-                    frozen_learning,
-                    no_holdout,
-                    no_audit,
-                    effective_model_override.clone(),
-                    dangerously_skip_permissions,
-                    log_file.as_deref(),
-                    worktree_flag,
-                    rich_topology,
-                    promote.clone(),
-                    no_tui,
-                    max_parallel_plans.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
-                    fail_fast,
-                    force,
-                )
-                .await;
-            }
-
-            // ── Runner v2 path (REMOVED) ──
-            //
-            // The legacy Runner-v2 event loop has been deleted. The Graph engine
-            // is the sole execution engine. The --engine legacy/runner-v2 flag
-            // is kept parseable so existing scripts do not hard-fail, but the
-            // engine itself is no longer available.
-            {
-                tracing::error!(
-                    "the legacy Runner-v2 engine has been removed; \
-                     the Graph engine is now the sole execution engine; \
-                     remove --engine legacy (or --engine runner-v2) from your command; \
-                     your plans will run with the Graph engine by default"
-                );
-                Ok(EXIT_FAILURE)
-            }
+            cmd_plan_run_engine(
+                &resolved_plans_dir,
+                &wd,
+                cli,
+                resume_plan.as_deref(),
+                fresh,
+                force_resume,
+                max_retries,
+                max_tasks,
+                budget_override,
+                no_budget,
+                frozen_learning,
+                no_holdout,
+                no_audit,
+                effective_model_override.clone(),
+                dangerously_skip_permissions,
+                log_file.as_deref(),
+                worktree_flag,
+                rich_topology,
+                promote.clone(),
+                no_tui,
+                max_parallel_plans.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
+                fail_fast,
+                force,
+            )
+            .await
         }
         PlanCmd::Generate {
             source,
@@ -1452,7 +1302,7 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             from_backlog,
             max_usd,
         } => {
-            let workdir = std::env::current_dir().context("resolve cwd")?;
+            let workdir = resolve_workdir(cli);
             // Plan generation is read-only on workspace state: it reads source
             // code and writes one plan to the workspace plans directory
             // (per-slug, non-overlapping).
@@ -1701,7 +1551,7 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
         PlanCmd::Regenerate { plan_dir, dry_run } => {
-            let workdir = std::env::current_dir().context("resolve cwd")?;
+            let workdir = resolve_workdir(cli);
             // Plan regeneration writes only to the target plan directory,
             // which is per-slug and non-overlapping with active plan runs.
             // No workspace lock needed (#226).
@@ -1768,24 +1618,23 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
         PlanCmd::Queue { cmd } => cmd_plan_queue(cli, cmd).await,
 
         // ── Plan control commands (#146, 1209) ──────────────────────
-        PlanCmd::Pause { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        PlanCmd::Pause => {
+            let wd = resolve_workdir(cli);
             send_plan_control(cli, &wd, "pause", None).await
         }
-        PlanCmd::Resume { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        PlanCmd::Resume => {
+            let wd = resolve_workdir(cli);
             send_plan_control(cli, &wd, "resume", None).await
         }
-        PlanCmd::Cancel { plan_id, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        PlanCmd::Cancel { plan_id } => {
+            let wd = resolve_workdir(cli);
             send_plan_control(cli, &wd, "cancel", plan_id).await
         }
         PlanCmd::Retry {
             task_id: _,
             plan_id,
-            workdir,
         } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            let wd = resolve_workdir(cli);
             send_plan_control(cli, &wd, "retry", plan_id).await
         }
         PlanCmd::Budget { cmd } => cmd_plan_budget(cli, cmd).await,
@@ -1795,9 +1644,8 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             approve,
             reject: _,
             note,
-            workdir,
         } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+            let wd = resolve_workdir(cli);
             let decision = if approve { "approved" } else { "rejected" };
             let attempt_key = roko_cli::graph_task_dispatch::record_review(
                 &wd, &plan_id, &task_id, decision, &note,
@@ -1818,8 +1666,8 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
 
-        PlanCmd::Status { plan_dir, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        PlanCmd::Status { plan_dir } => {
+            let wd = resolve_workdir(cli);
             // Read-only status inspection: skip the lock when a server owns
             // the workspace; otherwise take the shared lock as usual.
             let _lock = roko_cli::serve_client::read_lock_unless_served(&wd)?;
@@ -1893,23 +1741,6 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
-
-        PlanCmd::Shorthand(words) => {
-            // `roko plan "add cursor support"` → delegate to plan generate
-            Box::pin(cmd_plan(
-                cli,
-                PlanCmd::Generate {
-                    source: words,
-                    from_file: None,
-                    context: vec![],
-                    from_notes: false,
-                    tag: None,
-                    from_backlog: None,
-                    max_usd: None,
-                },
-            ))
-            .await
-        }
     }
 }
 
@@ -1979,13 +1810,6 @@ async fn cmd_plan_dir_status(
     let tasks_file = roko_cli::task_parser::TasksFile::parse(&tasks_path)
         .with_context(|| format!("parse {}", tasks_path.display()))?;
 
-    // Build per-plan completion counts from the executor snapshot.
-    let state_map: std::collections::HashMap<String, (usize, usize)> = read_executor_state(workdir)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(id, done, total)| (id, (done, total)))
-        .collect();
-
     let plan_id_from_toml = tasks_file.meta.plan.as_str();
     let plan_id = if plan_id_from_toml.is_empty() {
         plan_id_raw
@@ -2002,21 +1826,13 @@ async fn cmd_plan_dir_status(
         })
         .count();
 
-    let (mut done_tasks, total_from_state) = state_map
-        .get(plan_id)
-        .copied()
-        .unwrap_or((done_from_toml, total_tasks));
-
-    let effective_total = if total_from_state > 0 {
-        total_from_state
-    } else {
-        total_tasks
-    };
+    let mut done_tasks = done_from_toml;
+    let effective_total = total_tasks;
 
     // Overlay the Graph engine checkpoint status. The graph engine writes
     // terminal state to `.roko/state/graph/<safe-plan-id>/checkpoint.json`
-    // rather than updating tasks.toml or the legacy executor snapshot. Read it
-    // here so that `plan status` reflects the same data as `plan list`.
+    // rather than updating tasks.toml. Read it here so that `plan status`
+    // reflects the same data as `plan list`.
     // A run whose process died reads interrupted, as serve says it
     // (bug-df0e79).
     let graph_status =
@@ -2122,8 +1938,8 @@ async fn cmd_plan_dir_status(
 
 async fn cmd_plan_queue(cli: &Cli, cmd: QueueCmd) -> Result<i32> {
     match cmd {
-        QueueCmd::Show { file, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        QueueCmd::Show { file } => {
+            let wd = resolve_workdir(cli);
             let manifest_path = if file.is_absolute() {
                 file
             } else {
@@ -2162,8 +1978,8 @@ async fn cmd_plan_queue(cli: &Cli, cmd: QueueCmd) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
-        QueueCmd::Validate { file, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        QueueCmd::Validate { file } => {
+            let wd = resolve_workdir(cli);
             let manifest_path = if file.is_absolute() {
                 file
             } else {
@@ -2201,8 +2017,8 @@ async fn cmd_plan_queue(cli: &Cli, cmd: QueueCmd) -> Result<i32> {
                 Ok(EXIT_FAILURE)
             }
         }
-        QueueCmd::Init { output, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        QueueCmd::Init { output } => {
+            let wd = resolve_workdir(cli);
             let output_path = if output.is_absolute() {
                 output
             } else {
@@ -2249,13 +2065,8 @@ async fn cmd_plan_queue(cli: &Cli, cmd: QueueCmd) -> Result<i32> {
 /// Handle `roko resume [run-id]` by locating the snapshot and delegating
 /// to `cmd_plan` with a synthesized `PlanCmd::Run`. `max_tasks` is the run's
 /// `--max-tasks`, which never stops a checkpoint from resuming.
-pub(crate) async fn cmd_resume(
-    cli: &Cli,
-    run_id: Option<String>,
-    workdir: Option<std::path::PathBuf>,
-    max_tasks: usize,
-) -> Result<i32> {
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+pub(crate) async fn cmd_resume(cli: &Cli, run_id: Option<String>, max_tasks: usize) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
     // A Graph run's id names its plan's checkpoint, current or set aside by a
     // run that started the plan over (bug-cbdb6b).
     if let Some(id) = run_id.as_deref()
@@ -2264,28 +2075,10 @@ pub(crate) async fn cmd_resume(
     {
         return resume_graph_run(cli, &workdir, &plan_id, id, max_tasks).await;
     }
-    let snapshot = if let Some(ref id) = run_id {
-        // Try a named checkpoint, then the authoritative unified snapshot,
-        // then the legacy executor only when the unified file is absent.
-        let specific = workdir.join(format!(".roko/state/{id}.json"));
-        if specific.exists() {
-            specific
-        } else if workdir.join(".roko/state/state-snapshot.json").exists() {
-            workdir.join(".roko/state/state-snapshot.json")
-        } else {
-            workdir.join(".roko/state/executor.json")
-        }
-    } else {
-        let unified = workdir.join(".roko/state/state-snapshot.json");
-        // Graph engine runs checkpoint each plan under this root.
-        let graph_root = workdir.join(".roko/state/graph");
-        if unified.exists() {
-            unified
-        } else if graph_root.is_dir() {
-            graph_root
-        } else {
-            workdir.join(".roko/state/executor.json")
-        }
+    // A named checkpoint file, or the Graph checkpoints of every plan.
+    let snapshot = match run_id.as_deref() {
+        Some(id) => workdir.join(format!(".roko/state/{id}.json")),
+        None => workdir.join(".roko/state/graph"),
     };
 
     if !snapshot.exists() {
@@ -2322,9 +2115,7 @@ pub(crate) async fn cmd_resume(
     }
     let plan_cmd = PlanCmd::Run {
         plans_dir: plan_dir,
-        engine: PlanEngine::default(),
         resume_plan: Some(snapshot),
-        workdir: Some(workdir),
         approval: false,
         no_tui: true,
         max_retries: None,
@@ -2390,9 +2181,7 @@ async fn resume_graph_run(
     }
     let plan_cmd = PlanCmd::Run {
         plans_dir: plan.dir.clone(),
-        engine: PlanEngine::default(),
         resume_plan: Some(workdir.join(".roko/state/graph")),
-        workdir: Some(workdir.to_path_buf()),
         approval: false,
         no_tui: true,
         max_retries: None,
@@ -3190,157 +2979,6 @@ fn print_dag_analysis(dag_dir: &Path, json: bool) -> Result<Option<i32>> {
     }
 }
 
-pub(crate) fn read_executor_state(
-    workdir: &std::path::Path,
-) -> Option<Vec<(String, usize, usize)>> {
-    let executor_path = RokoLayout::for_project(workdir).executor_snapshot();
-    if !executor_path.is_file() {
-        return None;
-    }
-
-    let contents = std::fs::read_to_string(&executor_path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&contents).ok()?;
-
-    if let Some(plans) = value.get("plans").and_then(serde_json::Value::as_array) {
-        let mut entries = Vec::with_capacity(plans.len());
-        for plan in plans {
-            let id = json_str_field(plan, &["plan_id", "id"]).unwrap_or("unknown");
-            let tasks_done =
-                json_usize_field(plan, &["tasks_completed", "completed_tasks"]).unwrap_or(0);
-            let tasks_total =
-                json_usize_field(plan, &["tasks_total", "total_tasks", "task_count"]).unwrap_or(0);
-            entries.push((id.to_string(), tasks_done, tasks_total));
-        }
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        return Some(entries);
-    }
-
-    if let Some(plan_states) = value
-        .get("plan_states")
-        .and_then(serde_json::Value::as_object)
-    {
-        let completed_counts = read_run_state_completed_counts(workdir);
-        let discovered_totals = discovered_plan_totals(workdir);
-        let mut entries = Vec::with_capacity(plan_states.len());
-
-        for (plan_id, plan_state) in plan_states {
-            let tasks_total = discovered_totals.get(plan_id).copied().unwrap_or_else(|| {
-                json_usize_field(plan_state, &["tasks_total", "total_tasks", "task_count"])
-                    .unwrap_or(0)
-            });
-            let mut tasks_done = completed_counts.get(plan_id).copied().unwrap_or(0);
-            if tasks_done == 0
-                && tasks_total > 0
-                && json_str_field(
-                    plan_state
-                        .get("current_phase")
-                        .unwrap_or(&serde_json::Value::Null),
-                    &["kind"],
-                )
-                .is_some_and(|kind| {
-                    kind.eq_ignore_ascii_case("complete") || kind.eq_ignore_ascii_case("completed")
-                })
-            {
-                tasks_done = tasks_total;
-            }
-            entries.push((plan_id.clone(), tasks_done, tasks_total));
-        }
-
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        return Some(entries);
-    }
-
-    if let Some(tasks) = value.get("tasks").and_then(serde_json::Value::as_array) {
-        let mut progress: std::collections::BTreeMap<String, (usize, usize)> =
-            std::collections::BTreeMap::new();
-        for task in tasks {
-            let Some(plan_id) = json_str_field(task, &["plan", "plan_id"]) else {
-                continue;
-            };
-            let entry = progress.entry(plan_id.to_string()).or_insert((0, 0));
-            entry.0 += 1;
-
-            let status = task
-                .get("status")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if matches!(
-                status.as_str(),
-                "done" | "complete" | "completed" | "passed" | "skipped"
-            ) {
-                entry.1 += 1;
-            }
-        }
-
-        return Some(
-            progress
-                .into_iter()
-                .map(|(plan_id, (tasks_total, tasks_done))| (plan_id, tasks_done, tasks_total))
-                .collect(),
-        );
-    }
-
-    Some(Vec::new())
-}
-
-fn discovered_plan_totals(workdir: &std::path::Path) -> std::collections::HashMap<String, usize> {
-    roko_cli::plan::summarize_discovered_plans(workdir)
-        .ok()
-        .map(|summaries| {
-            summaries
-                .into_iter()
-                .map(|summary| (summary.id, summary.task_count))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn read_run_state_completed_counts(
-    workdir: &std::path::Path,
-) -> std::collections::HashMap<String, usize> {
-    let run_state_path = RokoLayout::for_project(workdir).run_state_path();
-    let Ok(contents) = std::fs::read_to_string(&run_state_path) else {
-        return std::collections::HashMap::new();
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
-        return std::collections::HashMap::new();
-    };
-    let Some(completed_tasks) = value
-        .get("completed_tasks")
-        .and_then(serde_json::Value::as_object)
-    else {
-        return std::collections::HashMap::new();
-    };
-
-    completed_tasks
-        .iter()
-        .map(|(plan_id, tasks)| {
-            (
-                plan_id.clone(),
-                tasks.as_array().map_or(0, std::vec::Vec::len),
-            )
-        })
-        .collect()
-}
-
-fn json_str_field<'a>(value: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|key| value.get(*key).and_then(serde_json::Value::as_str))
-}
-
-fn json_usize_field(value: &serde_json::Value, keys: &[&str]) -> Option<usize> {
-    keys.iter()
-        .find_map(|key| value.get(*key).and_then(serde_json::Value::as_u64))
-        .map(|count| count as usize)
-}
-
-pub(crate) fn plan_path_exists(workdir: &std::path::Path, plan_id: &str) -> bool {
-    let plan_dir = workdir.join("plans").join(plan_id);
-    let roko_plan_dir = RokoLayout::for_project(workdir).plan_dir(plan_id);
-    plan_dir.exists() || roko_plan_dir.exists()
-}
-
 /// Format validation diagnostics for a tasks.toml file into a string context
 /// block suitable for embedding in agent prompts and error messages.
 fn format_pre_validation_context(
@@ -3444,15 +3082,9 @@ fn print_parallel_schedule(schedule: &ParallelSchedule) {
 /// complete on disk. The engine validates the freshly loaded set again under
 /// its workspace lock to fail closed if plan files change between preflight
 /// and execution.
-fn validate_graph_selected_plans_before_run(
-    engine: PlanEngine,
-    workdir: &Path,
-    plans_dir: &Path,
-) -> Result<()> {
-    if matches!(engine, PlanEngine::Graph) {
-        let plans = roko_cli::runner::plan_loader::load_plans(plans_dir)?;
-        roko_cli::graph_execution::plan_set_order(workdir, plans_dir, &plans)?;
-    }
+fn validate_graph_selected_plans_before_run(workdir: &Path, plans_dir: &Path) -> Result<()> {
+    let plans = roko_cli::runner::plan_loader::load_plans(plans_dir)?;
+    roko_cli::graph_execution::plan_set_order(workdir, plans_dir, &plans)?;
     Ok(())
 }
 
@@ -3729,12 +3361,6 @@ mod tests {
         assert_ne!(outcome(None), roko_cli::spec_red_on_base::Outcome::Pass);
     }
 
-    #[test]
-    fn read_executor_state_returns_none_without_snapshot() {
-        let dir = tempdir().expect("tempdir");
-        assert!(read_executor_state(dir.path()).is_none());
-    }
-
     /// gap-20ab07: `plan status` shows an interrupted or cancelled Graph run
     /// as such, not through the task statuses in tasks.toml.
     #[test]
@@ -3813,21 +3439,6 @@ mod tests {
     }
 
     #[test]
-    fn read_executor_state_parses_plans_array() {
-        let dir = tempdir().expect("tempdir");
-        let state_dir = RokoLayout::for_project(dir.path()).state_dir();
-        std::fs::create_dir_all(&state_dir).expect("state dir");
-        std::fs::write(
-            state_dir.join("executor.json"),
-            r#"{"plans":[{"plan_id":"plan-a","tasks_completed":1,"tasks_total":3}]}"#,
-        )
-        .expect("write executor state");
-
-        let state = read_executor_state(dir.path()).expect("state");
-        assert_eq!(state, vec![("plan-a".to_string(), 1, 3)]);
-    }
-
-    #[test]
     fn graph_selected_plan_preflight_runs_without_creating_workspace_lock() {
         let workspace = tempdir().expect("tempdir");
         let plans_dir = workspace.path().join("plans");
@@ -3849,12 +3460,8 @@ depends_on_plan = ["missing-foundation"]
         .expect("write consumer plan");
         let lock_path = workspace.path().join(".roko/runtime/roko.lock");
 
-        let error = validate_graph_selected_plans_before_run(
-            PlanEngine::Graph,
-            workspace.path(),
-            &plans_dir,
-        )
-        .expect_err("unknown selected dependency");
+        let error = validate_graph_selected_plans_before_run(workspace.path(), &plans_dir)
+            .expect_err("unknown selected dependency");
 
         assert!(error.to_string().contains("missing-foundation"));
         assert!(

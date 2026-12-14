@@ -12,12 +12,8 @@ struct ResearchArtifactHit {
 
 /// `roko think <question>` - read-only research over local explain,
 /// knowledge, research artifacts, and repository context.
-pub(crate) async fn cmd_think(
-    cli: &Cli,
-    question: Vec<String>,
-    workdir: Option<PathBuf>,
-) -> Result<i32> {
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+pub(crate) async fn cmd_think(cli: &Cli, question: Vec<String>) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
     let question = question.join(" ");
     let question = question.trim();
     if question.is_empty() {

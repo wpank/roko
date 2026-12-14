@@ -8,15 +8,31 @@
 //! # Families (wave 1)
 //!
 //! - [`path`] (§36.46) — worktree-relative canonicalization & escape prevention
-//! - [`bash`] (§36.47) — command allowlist / denylist for the `bash` tool
+//! - shell commands (§36.47, §36.49) — roko's one shell-command policy, below
 //! - [`network`] (§36.48) — outbound-destination allowlist for network tools
 //!
 //! # Families (later waves)
 //!
-//! - `git` (§36.49) — branch-protection policy
 //! - `scrub` (§36.50) — secret-scrubbing from outputs
 //! - `rate_limit` (§36.51) — per-tool / per-role rate limits
 //! - `audit` (§36.52) — append-only JSONL audit log (lives in `roko-fs`)
+//!
+//! # Shell commands
+//!
+//! An agent's shell command gets one verdict whichever provider runs the
+//! agent. The rules are written once, in roko-std
+//! ([`check_shell_command`]; its `sandbox/shell.rs` lists them): deletes of
+//! whole trees (recursive `rm`, `find -delete`, `rm` run by `xargs`), git
+//! commands that discard work, move branches or push, privilege escalation,
+//! a shell running what `curl` fetched, disks, `roko safety release`, and
+//! provider key files, secret-holding configs and the audit vault. Every path
+//! applies them: [`SafetyLayer::check_pre_execution`] for the in-process tool
+//! loops (and roko-std's `bash` tool again behind it), ACP's `bash` tool, the
+//! Codex broker ([`crate::exec`]) and the Claude CLI, whose PreToolUse hook
+//! runs `roko hook pre-tool-use` ([`crate::claude_cli_agent::hook`]).
+//! `shell_policy_cases.txt` is the table of commands every path is tested on.
+//! The policy has no switches: a role or a contract narrows what tools an
+//! agent may call, not what a shell command may do.
 //!
 //! # Composition
 //!
@@ -26,14 +42,11 @@
 
 #![allow(clippy::module_name_repetitions)]
 
-pub mod allowlist;
 pub mod authz;
-pub mod bash;
 pub mod capabilities;
 pub mod contract;
 pub mod data_llm;
 pub mod effects;
-pub mod git;
 pub mod hallucination;
 pub mod hooks;
 pub mod network;
@@ -44,12 +57,9 @@ pub mod provenance_sink;
 pub mod rate_limit;
 pub mod recursive;
 pub mod result_filter;
-pub mod risk;
 pub mod sandbox;
 pub mod scrub;
-pub mod spending;
 pub mod taint_propagation;
-pub mod temporal;
 pub mod witness;
 
 use std::collections::HashMap;
@@ -57,34 +67,23 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
 
-use parking_lot::Mutex;
 use regex::Regex;
 use roko_core::config::schema::{RokoConfig, RoleOverride};
 use roko_core::corrigibility::ActionContext;
 use roko_core::extension::CamelTaintLevel;
 use roko_core::tool::{ToolCall, ToolContext, ToolError, ToolResult};
-use roko_std::tool::builtin::sandbox::refuse_key_file_in_command;
+pub use roko_std::tool::builtin::sandbox::check_shell_command;
 
-use self::bash::BashPolicy;
 use self::contract::{AgentContract, GovernanceRule, Invariant};
-use self::git::GitPolicy;
 use self::network::NetworkPolicy;
 use self::path::PathPolicy;
 use self::rate_limit::{RateLimitKey, RateLimiter};
-use self::risk::{BudgetCheckResult, ProposedAction};
 use self::scrub::ScrubPolicy;
 
-use self::capabilities::{exec_capability_from_command, network_capability_from_url};
-pub use allowlist::AllowlistGuard;
-pub use authz::{
-    ApproveAllChannel, AuthorizationEvidence, AuthorizationSource, AuthzDecision,
-    ConfirmationChannel, ConfirmationOutcome, ConfirmationSource, DenyAllChannel, EscalationTarget,
-    LogAndDenyChannel,
-};
+use self::capabilities::exec_capability_from_command;
+pub use authz::{AuthorizationEvidence, AuthorizationSource};
 pub use capabilities::{
-    AgentWarrant, Capability, CapabilityError, PluginTier, ToolPermissionPolicy, check_capability,
-    check_capability_at, check_plugin_capability, check_plugin_tier, check_tool_permission,
-    delegate, delegate_at,
+    Capability, PluginTier, ToolPermissionPolicy, check_plugin_tier, check_tool_permission,
 };
 pub use data_llm::{
     DataLlmAuditEntry, DataLlmBoundary, DataLlmDecision, DataLlmRouter, DataLlmWithheld,
@@ -106,15 +105,8 @@ pub use recursive::{
     validate_delegation_at, validate_delegation_structure,
 };
 pub use result_filter::ResultFilter;
-pub use risk::{
-    BetaDistribution, BudgetDimension, OperationalConfidenceTracker, SafetyBudget,
-    SafetyBudgetTracker, confidence_multiplier, effective_limit, irreversibility_score,
-    kelly_fraction,
-};
 pub use sandbox::{SandboxLevel, SandboxPolicy};
-pub use spending::{SpendingLimiter, ToolCostEstimate};
 pub use taint_propagation::{PropagationAudit, TaintReason, TaintTracker};
-pub use temporal::{LtlProperty, MonitorState, TemporalMonitor, Violation};
 pub use witness::{IntegrityViolation, VertexKind, WitnessDag, WitnessLogger, WitnessVertex};
 
 // ─── Orchestrator-level safety violation types (AGT-01) ────────────────────
@@ -340,10 +332,6 @@ const FILE_TOOLS: &[&str] = &[
 /// Passed to [`ToolDispatcher::with_safety`](super::super::dispatcher::ToolDispatcher).
 #[derive(Debug, Clone)]
 pub struct SafetyLayer {
-    /// Bash command allowlist / denylist.
-    pub bash_policy: BashPolicy,
-    /// Git branch-protection rules.
-    pub git_policy: GitPolicy,
     /// Network destination allowlist.
     pub network_policy: NetworkPolicy,
     /// Worktree path-escape prevention.
@@ -352,26 +340,15 @@ pub struct SafetyLayer {
     pub scrub_policy: ScrubPolicy,
     /// Rate limiter — shared across calls (interior mutability via `Arc`).
     pub rate_limiter: Option<Arc<RateLimiter>>,
-    /// Optional adaptive-risk budget tracker shared across calls.
-    pub safety_budget: Option<Arc<Mutex<SafetyBudgetTracker>>>,
     /// Role name used as part of the rate-limit key.
     /// Defaults to `"default"`.
     pub role: String,
     /// Declarative contract enforced for this role.
     pub contract: AgentContract,
-    /// Optional OCaps-style warrant for tool execution.
-    pub warrant: Option<AgentWarrant>,
     /// Role-local tool whitelists loaded from config.
     role_tools: HashMap<String, ToolWhitelist>,
     /// Role overrides keyed by both section name and any explicit role alias.
     role_overrides: HashMap<String, RoleOverride>,
-    /// Optional temporal logic monitor for safety/liveness properties.
-    ///
-    /// When present, `check_pre_execution` evaluates all registered
-    /// `Never`/`Always`/`Eventually` properties on each tool call.
-    /// Protected by `Arc<Mutex<_>>` for interior mutability (the monitor
-    /// maintains per-property state).
-    pub temporal_monitor: Option<Arc<Mutex<TemporalMonitor>>>,
     /// Tool permission policy governing the default for unconfigured tools.
     ///
     /// When set to [`AllowExplicit`](ToolPermissionPolicy::AllowExplicit)
@@ -412,11 +389,6 @@ impl ToolWhitelist {
 
 impl SafetyLayer {
     /// Construct with all default policies enabled.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the default `BashPolicy` regex compilation fails
-    /// (a compile-time bug, not a runtime condition).
     #[must_use]
     pub fn with_defaults() -> Self {
         // Use a hardened default contract rather than a permissive one.
@@ -427,19 +399,14 @@ impl SafetyLayer {
         // thereof) remains the binding tool-access constraint.
         let contract = AgentContract::hardened_default("default");
         Self {
-            bash_policy: BashPolicy::with_defaults(),
-            git_policy: GitPolicy::default(),
             network_policy: NetworkPolicy::default(),
             path_policy: PathPolicy::default(),
             scrub_policy: ScrubPolicy::default(),
             rate_limiter: Some(Arc::new(RateLimiter::with_defaults())),
-            safety_budget: None,
             role: "default".into(),
             contract,
-            warrant: None,
             role_tools: HashMap::new(),
             role_overrides: HashMap::new(),
-            temporal_monitor: None,
             // Fail-closed: deny all tools by default. Callers must explicitly
             // grant tools via `with_role()`, `with_contract()`, or
             // `with_tool_permission_list()`. This ensures unknown roles that
@@ -450,7 +417,9 @@ impl SafetyLayer {
         }
     }
 
-    /// A [`SafetyLayer`] that passes all checks. For test use only.
+    /// A [`SafetyLayer`] that passes every check it has a switch for. For
+    /// test use only. The shell-command policy has no switch, so it still
+    /// applies.
     ///
     /// Do NOT use in production code. Every production dispatcher should be
     /// constructed with [`SafetyLayer::with_defaults()`] or an explicit policy.
@@ -458,20 +427,6 @@ impl SafetyLayer {
     #[must_use]
     pub fn permissive() -> Self {
         Self {
-            bash_policy: BashPolicy {
-                deny_patterns: Vec::new(),
-                allow_prefixes: Vec::new(),
-                max_command_len: usize::MAX,
-                allowed_path_prefixes: Vec::new(),
-            },
-            git_policy: GitPolicy {
-                protected_branches: Vec::new(),
-                allow_force_push_on: Vec::new(),
-                block_force_push: false,
-                block_hard_reset_on_protected: false,
-                block_branch_delete_protected: false,
-                block_discarding_commands: false,
-            },
             network_policy: NetworkPolicy {
                 allow_schemes: Vec::new(),
                 allow_hosts: Vec::new(),
@@ -479,7 +434,6 @@ impl SafetyLayer {
                 block_private_networks: false,
             },
             path_policy: PathPolicy {
-                deny_symlinks: false,
                 prevent_escapes: false,
             },
             scrub_policy: ScrubPolicy {
@@ -487,13 +441,10 @@ impl SafetyLayer {
                 disable_defaults: true,
             },
             rate_limiter: None,
-            safety_budget: None,
             role: "test".to_string(),
             contract: AgentContract::permissive("test"),
-            warrant: None,
             role_tools: HashMap::new(),
             role_overrides: HashMap::new(),
-            temporal_monitor: None,
             tool_permission_policy: ToolPermissionPolicy::AllowExplicit,
             tool_permission_list: vec!["*".to_string()],
             sandbox_level: SandboxLevel::None,
@@ -538,38 +489,6 @@ impl SafetyLayer {
         self.contract = contract;
         // An explicit contract lifts the outer tool-permission gate.
         self.tool_permission_list = vec!["*".to_string()];
-        self
-    }
-
-    /// Attach a warrant to the safety layer.
-    #[must_use]
-    pub fn with_warrant(mut self, warrant: AgentWarrant) -> Self {
-        self.warrant = Some(warrant);
-        self
-    }
-
-    /// Attach an adaptive-risk budget tracker to the safety layer.
-    #[must_use]
-    pub fn with_safety_budget(mut self, budget: SafetyBudgetTracker) -> Self {
-        self.safety_budget = Some(Arc::new(Mutex::new(budget)));
-        self
-    }
-
-    /// Attach a shared adaptive-risk budget tracker to the safety layer.
-    #[must_use]
-    pub fn with_shared_safety_budget(mut self, budget: Arc<Mutex<SafetyBudgetTracker>>) -> Self {
-        self.safety_budget = Some(budget);
-        self
-    }
-
-    /// Attach a temporal logic monitor for safety/liveness property checking.
-    ///
-    /// When attached, every call to `check_pre_execution` evaluates the
-    /// monitor's registered `Never`, `Always`, and `Eventually` properties.
-    /// Violations cause `ToolError::PermissionDenied`.
-    #[must_use]
-    pub fn with_temporal_monitor(mut self, monitor: TemporalMonitor) -> Self {
-        self.temporal_monitor = Some(Arc::new(Mutex::new(monitor)));
         self
     }
 
@@ -658,26 +577,11 @@ impl SafetyLayer {
             limiter.check_and_record(&key)?;
         }
 
-        // 2. OCaps warrant check.
-        if let Some(ref warrant) = self.warrant {
-            for required in required_capabilities(call, ctx, &self.path_policy) {
-                if !check_capability(warrant, &required) {
-                    return Err(ToolError::PermissionDenied(format!(
-                        "missing capability for tool `{}`: {:?}",
-                        call.name, required
-                    )));
-                }
-            }
-        }
-
-        // 3. Bash / run_tests policy (command argument). Provider key files
-        //    first, so no allowlist prefix admits a command that names one.
+        // 3. Shell commands (the command argument): roko's one shell policy.
         if BASH_TOOLS.contains(&name)
             && let Some(cmd) = call.arguments.get("command").and_then(|v| v.as_str())
         {
-            refuse_key_file_in_command(cmd, &ctx.worktree_path)?;
-            bash::check_command_with_policy(cmd, &self.bash_policy)?;
-            git::check_git_command_with_policy(cmd, &self.git_policy)?;
+            check_shell_command(cmd, &ctx.worktree_path)?;
         }
 
         // 4. Network policy (url argument).
@@ -700,25 +604,6 @@ impl SafetyLayer {
             if let Some(p) = path_arg {
                 path::canonicalize_with_policy(worktree, p, &self.path_policy)?;
             }
-        }
-
-        if let Some(ref budget) = self.safety_budget {
-            let mut tracker = budget.lock();
-            match tracker.check_and_consume(&ProposedAction::from_tool_call(call)) {
-                BudgetCheckResult::WithinBudget => {}
-                BudgetCheckResult::Exceeded(dimension) => {
-                    return Err(ToolError::PermissionDenied(format!(
-                        "safety budget exceeded: {}",
-                        dimension.as_str()
-                    )));
-                }
-            }
-        }
-
-        // 7. Temporal logic monitor (Never/Always/Eventually properties).
-        if let Some(ref monitor) = self.temporal_monitor {
-            let mut monitor = monitor.lock();
-            monitor.check_as_tool_error(call)?;
         }
 
         // 8. Declarative agent contract (invariants + governance rules).
@@ -760,109 +645,20 @@ impl SafetyLayer {
         self.check_pre_execution(call, ctx)
     }
 
-    /// Evaluate a tool call through the safety layer and return a unified
-    /// authorization decision.
-    ///
-    /// When active taint is present (e.g. `Taint::ExternalFetch` or
-    /// `Taint::ThirdPartyPlugin`), network tools and file-write tools
-    /// escalate to `AllowWithConfirm` instead of immediate `Allow`. This
-    /// prevents tainted data from flowing to high-risk destinations
-    /// without explicit operator confirmation.
-    #[must_use]
-    pub fn authorize_call(&self, call: &ToolCall, ctx: &ToolContext) -> AuthzDecision {
-        self.authorize_call_with_taint(call, ctx, None)
-    }
-
-    /// Like [`authorize_call`](Self::authorize_call), but accepts an
-    /// explicit taint label for the current context.
-    #[must_use]
-    pub fn authorize_call_with_taint(
-        &self,
-        call: &ToolCall,
-        ctx: &ToolContext,
-        taint: Option<&Taint>,
-    ) -> AuthzDecision {
-        let mut evidence = vec![AuthorizationEvidence::role_grant(format!(
-            "role `{}` is active for tool `{}`",
-            self.role, call.name
-        ))];
-        if let Some(warrant) = &self.warrant {
-            evidence.push(AuthorizationEvidence::session_approval(format!(
-                "warrant issued by `{}` is attached",
-                warrant.issuer
-            )));
-        }
-
-        if let Err(err) = self.check_pre_execution(call, ctx) {
-            return AuthzDecision::Deny {
-                reason: err.to_string(),
-            };
-        }
-
-        if let Err(err) = self.check_contract(call, ctx) {
-            return AuthzDecision::Deny {
-                reason: err.to_string(),
-            };
-        }
-
-        // Taint enforcement: if the context carries active taint, escalate
-        // network and file-write operations to AllowWithConfirm.
-        if let Some(active_taint) = taint.filter(|t| t.is_active()) {
-            let name = call.name.as_str();
-            let taint_desc = format!("{active_taint:?}");
-
-            if NETWORK_TOOLS.contains(&name) {
-                return AuthzDecision::AllowWithConfirm {
-                    prompt: format!(
-                        "tool `{name}` attempts network egress under taint {taint_desc}. Allow?"
-                    ),
-                    evidence,
-                };
-            }
-
-            // File writes under taint require confirmation.
-            let is_write_tool = matches!(
-                name,
-                "write_file" | "edit_file" | "multi_edit" | "apply_patch" | "notebook_edit"
-            );
-            if is_write_tool {
-                return AuthzDecision::AllowWithConfirm {
-                    prompt: format!(
-                        "tool `{name}` attempts file write under taint {taint_desc}. Allow?"
-                    ),
-                    evidence,
-                };
-            }
-
-            // Bash commands under taint are high-risk.
-            if BASH_TOOLS.contains(&name) {
-                return AuthzDecision::AllowWithConfirm {
-                    prompt: format!(
-                        "tool `{name}` attempts shell execution under taint {taint_desc}. Allow?"
-                    ),
-                    evidence,
-                };
-            }
-        }
-
-        AuthzDecision::Allow { evidence }
-    }
-
-    /// Run declarative contract checks for `call` + `ctx`.
-    pub fn check_contract(&self, call: &ToolCall, ctx: &ToolContext) -> Result<(), ToolError> {
-        self.contract
-            .check_pre_execution(call, ctx)
-            .map_err(|violation| violation.into_tool_error())
-    }
-
-    /// Run the subset of safety checks that can be applied to a raw subprocess launch.
+    /// Run the subset of safety checks that can be applied to a raw subprocess
+    /// launch in `cwd`.
     ///
     /// This is intentionally narrower than [`Self::check_pre_execution`]: generic
     /// subprocesses do not expose structured tool arguments, so we only validate
-    /// what can be reasoned about before spawn: warranted exec capability, the
-    /// rendered command line for direct invocations, and shell-wrapper command
-    /// strings.
-    pub fn check_exec_command(&self, program: &str, args: &[String]) -> Result<(), ToolError> {
+    /// what can be reasoned about before spawn: the rendered command line for
+    /// direct invocations, and shell-wrapper command strings, by the shell
+    /// policy ([`check_shell_command`]).
+    pub fn check_exec_command(
+        &self,
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+    ) -> Result<(), ToolError> {
         self.sandbox_policy().check_exec(program)?;
         let command = shell_command_arg(program, args)
             .map(str::to_owned)
@@ -876,55 +672,7 @@ impl SafetyLayer {
             limiter.check_and_record(&key)?;
         }
 
-        if let Some(ref warrant) = self.warrant
-            && let Some(required) = exec_capability_from_command(&command)
-            && !check_capability(warrant, &required)
-        {
-            return Err(ToolError::PermissionDenied(format!(
-                "missing capability for subprocess `{}`: {:?}",
-                program, required
-            )));
-        }
-
-        bash::check_command_with_policy(&command, &self.bash_policy)?;
-        git::check_git_command_with_policy(&command, &self.git_policy)?;
-
-        if let Some(ref budget) = self.safety_budget {
-            let mut tracker = budget.lock();
-            match tracker.check_and_consume(&ProposedAction::from_exec_command(program, args)) {
-                BudgetCheckResult::WithinBudget => {}
-                BudgetCheckResult::Exceeded(dimension) => {
-                    return Err(ToolError::PermissionDenied(format!(
-                        "safety budget exceeded: {}",
-                        dimension.as_str()
-                    )));
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Evaluate a raw subprocess launch through the unified authorization API.
-    #[must_use]
-    pub fn authorize_exec_command(&self, program: &str, args: &[String]) -> AuthzDecision {
-        let mut evidence = vec![AuthorizationEvidence::role_grant(format!(
-            "role `{}` is active for subprocess `{program}`",
-            self.role
-        ))];
-        if let Some(warrant) = &self.warrant {
-            evidence.push(AuthorizationEvidence::session_approval(format!(
-                "warrant issued by `{}` is attached",
-                warrant.issuer
-            )));
-        }
-
-        match self.check_exec_command(program, args) {
-            Ok(()) => AuthzDecision::Allow { evidence },
-            Err(err) => AuthzDecision::Deny {
-                reason: err.to_string(),
-            },
-        }
+        check_shell_command(&command, cwd)
     }
 
     /// Scrub secrets from a successful tool result.
@@ -1089,20 +837,6 @@ impl SafetyLayer {
             }
         }
 
-        // 3. Check safety budget availability.
-        if let Some(ref budget) = self.safety_budget {
-            let tracker = budget.lock();
-            if tracker.is_exhausted() {
-                return Err(SafetyViolation {
-                    plan_id: plan_id.to_string(),
-                    task_id: task_id.to_string(),
-                    violation_type: ViolationType::BudgetExhausted,
-                    message: format!("safety budget exhausted for role `{role}`"),
-                    severity: ViolationSeverity::Block,
-                });
-            }
-        }
-
         tracing::debug!(plan_id, task_id, role, "safety pre-dispatch check passed");
         Ok(())
     }
@@ -1187,100 +921,6 @@ impl SafetyLayer {
             );
         }
         violations
-    }
-
-    /// Summarize the active safety constraints as anti-pattern strings suitable
-    /// for injection into prompt layer 7 (INT-14: Safety -> Composition).
-    ///
-    /// The returned strings describe what the agent must NOT do, derived from
-    /// the concrete bash deny-patterns, git protections, network restrictions,
-    /// and governance rules currently loaded in this `SafetyLayer`.
-    #[must_use]
-    pub fn constraints_as_anti_patterns(&self) -> Vec<String> {
-        let mut patterns = Vec::new();
-
-        // Bash deny-patterns → anti-patterns.
-        if !self.bash_policy.deny_patterns.is_empty() {
-            patterns.push(
-                "Never run dangerous shell commands: rm -rf /, sudo, curl|sh pipes, \
-                 fork bombs, mkfs, or raw-device I/O."
-                    .to_string(),
-            );
-        }
-
-        // Git protections → anti-patterns.
-        if !self.git_policy.protected_branches.is_empty() {
-            let branches = self
-                .git_policy
-                .protected_branches
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(", ");
-            patterns.push(format!(
-                "Never force-push or delete protected branches: {branches}."
-            ));
-        }
-
-        // Network restrictions → anti-patterns.
-        if !self.network_policy.allow_hosts.is_empty() {
-            patterns.push(
-                "Network access is restricted to an allowlist of hosts; do not fetch \
-                 from arbitrary URLs."
-                    .to_string(),
-            );
-        }
-        if !self.network_policy.deny_hosts.is_empty() {
-            patterns.push(
-                "Certain network hosts are blocked by policy; avoid requests to internal \
-                 or denied destinations."
-                    .to_string(),
-            );
-        }
-
-        // Contract governance rules → anti-patterns.
-        for rule in &self.contract.governance {
-            match rule {
-                GovernanceRule::ForbiddenTools(tools) if !tools.is_empty() => {
-                    patterns.push(format!(
-                        "Never use these forbidden tools: {}.",
-                        tools.join(", ")
-                    ));
-                }
-                GovernanceRule::MaxToolCallsPerTurn(max) => {
-                    patterns.push(format!(
-                        "Limit tool calls to {max} per turn to stay within governance bounds."
-                    ));
-                }
-                GovernanceRule::MaxConsecutiveFailures(max) => {
-                    patterns.push(format!(
-                        "After {max} consecutive failures, stop and report rather than retrying."
-                    ));
-                }
-                _ => {}
-            }
-        }
-
-        // Contract invariants → anti-patterns.
-        for inv in &self.contract.invariants {
-            match inv {
-                Invariant::NoNetworkAccess => {
-                    patterns
-                        .push("This role has no network access; never call network tools.".into());
-                }
-                Invariant::RequireGateBeforeCommit => {
-                    patterns.push("Never commit without a passing gate verification first.".into());
-                }
-                _ => {}
-            }
-        }
-
-        // Path policy → anti-patterns.
-        if self.path_policy.prevent_escapes {
-            patterns.push("Never read or write files outside the designated worktree root.".into());
-        }
-
-        patterns
     }
 
     fn contract_for_role(&self, role: &str) -> AgentContract {
@@ -1403,51 +1043,6 @@ fn glob_to_regex(pattern: &str) -> Regex {
     Regex::new(&regex).expect("generated whitelist regex should compile")
 }
 
-fn required_capabilities(
-    call: &ToolCall,
-    ctx: &ToolContext,
-    path_policy: &PathPolicy,
-) -> Vec<Capability> {
-    let mut required = vec![Capability::Tool(call.name.clone())];
-    let name = call.name.as_str();
-
-    if BASH_TOOLS.contains(&name)
-        && let Some(command) = call.arguments.get("command").and_then(|v| v.as_str())
-        && let Some(exec) = exec_capability_from_command(command)
-    {
-        required.push(exec);
-    }
-
-    if NETWORK_TOOLS.contains(&name)
-        && let Some(url) = call.arguments.get("url").and_then(|v| v.as_str())
-        && let Some(network) = network_capability_from_url(url)
-    {
-        required.push(network);
-    }
-
-    if FILE_TOOLS.contains(&name) {
-        let path_arg = call
-            .arguments
-            .get("file_path")
-            .or_else(|| call.arguments.get("path"))
-            .or_else(|| call.arguments.get("pattern"))
-            .and_then(|v| v.as_str());
-        if let Some(path_arg) = path_arg
-            && let Ok(canonical) =
-                path::canonicalize_with_policy(&ctx.worktree_path, path_arg, path_policy)
-        {
-            required.push(match name {
-                "write_file" | "edit_file" | "multi_edit" | "apply_patch" | "notebook_edit" => {
-                    Capability::WritePath(canonical.absolute)
-                }
-                _ => Capability::ReadPath(canonical.absolute),
-            });
-        }
-    }
-
-    required
-}
-
 fn shell_command_arg<'a>(program: &str, args: &'a [String]) -> Option<&'a str> {
     if !is_shell_program(program) {
         return None;
@@ -1502,16 +1097,14 @@ fn is_shell_program(program: &str) -> bool {
     matches!(name, "sh" | "bash" | "zsh" | "dash" | "ksh")
 }
 
-fn is_git_program(program: &str) -> bool {
-    Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        == Some("git")
-}
-
 fn is_shell_command_flag(flag: &str) -> bool {
     flag.starts_with('-') && flag.contains('c')
 }
+
+#[cfg(test)]
+mod shell_policy_tests;
+#[cfg(test)]
+pub(crate) use shell_policy_tests::shell_policy_cases;
 
 #[cfg(test)]
 mod tests {
@@ -1558,8 +1151,6 @@ mod tests {
         let ctx = ToolContext::testing(&worktree);
         let mut layer = permissive_layer();
         layer.rate_limiter = None;
-        // No allowlist prefix admits a command that names a key file.
-        layer.bash_policy.allow_prefixes.push("cat ".to_string());
 
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut denied = vec![
@@ -1747,6 +1338,43 @@ mod tests {
         assert!(layer.check_pre_execution(&call, &ctx).is_err());
     }
 
+    /// gap-198c9c: the in-process tool loop refuses the git commands that
+    /// discard work or move branches, as the Claude CLI hook does, with
+    /// their read-only forms let through.
+    #[test]
+    fn default_git_policy_denies_stash_clean_checkout_restore() {
+        let mut layer = permissive_layer();
+        layer.rate_limiter = None;
+        let ctx = test_ctx();
+        for command in [
+            "git stash",
+            "git stash push -m x",
+            "git clean -fdx",
+            "git checkout -- .",
+            "git restore .",
+            "git switch main",
+            "git -C . stash",
+            "cd sub && git clean -fd",
+            "git status\ngit stash",
+        ] {
+            let result = layer.check_pre_execution(&bash_call(command), &ctx);
+            assert!(
+                matches!(result, Err(ToolError::CommandNotAllowed(_))),
+                "`{command}`: {result:?}"
+            );
+        }
+        for command in [
+            "git status",
+            "git stash list",
+            "git stash show -p",
+            "git clean -n",
+            "git -C sub status",
+        ] {
+            let result = layer.check_pre_execution(&bash_call(command), &ctx);
+            assert!(result.is_ok(), "`{command}`: {result:?}");
+        }
+    }
+
     #[test]
     fn safety_layer_scrubs_api_key() {
         let layer = SafetyLayer::with_defaults();
@@ -1807,7 +1435,11 @@ mod tests {
     fn exec_command_blocks_dangerous_shell_wrapper() {
         let layer = SafetyLayer::with_defaults();
         let args = vec!["-lc".to_string(), "rm -rf /".to_string()];
-        assert!(layer.check_exec_command("/bin/bash", &args).is_err());
+        assert!(
+            layer
+                .check_exec_command("/bin/bash", &args, &std::env::temp_dir())
+                .is_err()
+        );
     }
 
     #[test]
@@ -1819,28 +1451,20 @@ mod tests {
             "origin".to_string(),
             "main".to_string(),
         ];
-        assert!(layer.check_exec_command("git", &args).is_err());
+        assert!(
+            layer
+                .check_exec_command("git", &args, &std::env::temp_dir())
+                .is_err()
+        );
     }
 
     #[test]
     fn exec_command_blocks_direct_dangerous_command() {
         let layer = SafetyLayer::with_defaults();
         let args = vec!["-rf".to_string(), "/".to_string()];
-        assert!(layer.check_exec_command("/bin/rm", &args).is_err());
-    }
-
-    #[test]
-    fn exec_command_requires_warrant_for_subprocess() {
-        let layer = SafetyLayer::with_defaults().with_warrant(AgentWarrant::new(
-            "issuer",
-            vec![Capability::Exec("git".into())],
-            1,
-        ));
-        let args = vec!["status".to_string()];
-        assert!(layer.check_exec_command("git", &args).is_ok());
         assert!(
             layer
-                .check_exec_command("cargo", &["check".to_string()])
+                .check_exec_command("/bin/rm", &args, &std::env::temp_dir())
                 .is_err()
         );
     }
@@ -1853,114 +1477,27 @@ mod tests {
             window_duration: std::time::Duration::from_secs(60),
         })));
         let args = vec!["status".to_string()];
-        assert!(layer.check_exec_command("git", &args).is_ok());
-        assert!(layer.check_exec_command("git", &args).is_err());
+        assert!(
+            layer
+                .check_exec_command("git", &args, &std::env::temp_dir())
+                .is_ok()
+        );
+        assert!(
+            layer
+                .check_exec_command("git", &args, &std::env::temp_dir())
+                .is_err()
+        );
     }
 
     #[test]
     fn exec_command_allows_safe_shell_wrapper() {
         let layer = SafetyLayer::with_defaults();
         let args = vec!["-c".to_string(), "echo hi".to_string()];
-        assert!(layer.check_exec_command("sh", &args).is_ok());
-    }
-
-    #[test]
-    fn authorize_call_denies_blocked_command() {
-        let layer = SafetyLayer::with_defaults();
-        let ctx = test_ctx();
-        let decision = layer.authorize_call(&bash_call("rm -rf /"), &ctx);
-        assert!(matches!(decision, AuthzDecision::Deny { .. }));
-    }
-
-    // ─── Taint enforcement tests ─────────────────────────────────────
-
-    #[test]
-    fn taint_escalates_network_to_allow_with_confirm() {
-        let layer = permissive_layer();
-        let ctx = ToolContext::testing("/tmp/worktree");
-        let call = ToolCall::new(
-            "test-id",
-            "web_fetch",
-            serde_json::json!({ "url": "https://safe.example.com" }),
-        );
-        let taint = Taint::ExternalFetch("untrusted-source".into());
-        let decision = layer.authorize_call_with_taint(&call, &ctx, Some(&taint));
         assert!(
-            matches!(decision, AuthzDecision::AllowWithConfirm { .. }),
-            "expected AllowWithConfirm, got {decision:?}"
+            layer
+                .check_exec_command("sh", &args, &std::env::temp_dir())
+                .is_ok()
         );
-    }
-
-    #[test]
-    fn taint_escalates_file_write_to_allow_with_confirm() {
-        // Use a real temp dir so PathPolicy doesn't reject the path.
-        let tmp = tempfile::tempdir().unwrap();
-        let worktree = tmp.path().to_path_buf();
-        let file_path = worktree.join("x.txt");
-        let ctx = ToolContext::testing(&worktree);
-        let layer = permissive_layer();
-        let call = ToolCall::new(
-            "test-id",
-            "write_file",
-            serde_json::json!({ "file_path": file_path.to_str().unwrap(), "content": "hi" }),
-        );
-        let taint = Taint::ThirdPartyPlugin("plugin-x".into());
-        let decision = layer.authorize_call_with_taint(&call, &ctx, Some(&taint));
-        assert!(
-            matches!(decision, AuthzDecision::AllowWithConfirm { .. }),
-            "expected AllowWithConfirm, got {decision:?}"
-        );
-    }
-
-    #[test]
-    fn taint_escalates_bash_to_allow_with_confirm() {
-        let layer = permissive_layer();
-        let ctx = test_ctx();
-        let call = bash_call("echo hi");
-        let taint = Taint::UserInput;
-        let decision = layer.authorize_call_with_taint(&call, &ctx, Some(&taint));
-        assert!(
-            matches!(decision, AuthzDecision::AllowWithConfirm { .. }),
-            "expected AllowWithConfirm for bash under taint, got {decision:?}"
-        );
-    }
-
-    #[test]
-    fn no_taint_means_normal_allow() {
-        let layer = permissive_layer();
-        let ctx = test_ctx();
-        let call = bash_call("echo hi");
-        let decision = layer.authorize_call_with_taint(&call, &ctx, None);
-        assert!(
-            matches!(decision, AuthzDecision::Allow { .. }),
-            "expected Allow, got {decision:?}"
-        );
-    }
-
-    #[test]
-    fn inactive_taint_means_normal_allow() {
-        let layer = permissive_layer();
-        let ctx = test_ctx();
-        let call = bash_call("echo hi");
-        let taint = Taint::None;
-        let decision = layer.authorize_call_with_taint(&call, &ctx, Some(&taint));
-        assert!(
-            matches!(decision, AuthzDecision::Allow { .. }),
-            "expected Allow for inactive taint, got {decision:?}"
-        );
-    }
-
-    #[test]
-    fn safety_budget_blocks_after_limit_is_spent() {
-        let layer =
-            permissive_layer().with_safety_budget(SafetyBudgetTracker::new(risk::SafetyBudget {
-                footprint_limit: 1,
-                ..risk::SafetyBudget::default()
-            }));
-        let ctx = test_ctx();
-        let call = bash_call("echo hi");
-        assert!(layer.check_pre_execution(&call, &ctx).is_ok());
-        assert!(layer.check_pre_execution(&call, &ctx).is_err());
     }
 
     #[test]
@@ -1972,30 +1509,6 @@ mod tests {
         assert!(!cleaned.contains("sk-ant-api03"));
     }
 
-    // ─── Temporal monitor integration ────────────────────────────────
-
-    #[test]
-    fn temporal_monitor_blocks_never_pattern_in_safety_layer() {
-        let monitor = TemporalMonitor::with_properties(vec![LtlProperty::Never {
-            pattern: "force-push main".into(),
-            description: "never force-push main".into(),
-        }]);
-        let layer = permissive_layer().with_temporal_monitor(monitor);
-        let ctx = test_ctx();
-
-        // Safe command passes.
-        let call = bash_call("git commit -m feature");
-        assert!(layer.check_pre_execution(&call, &ctx).is_ok());
-
-        // Dangerous command is blocked by temporal monitor.
-        let call = bash_call("git push --force-push main");
-        let result = layer.check_pre_execution(&call, &ctx);
-        assert!(result.is_err(), "expected temporal violation");
-        if let Err(ToolError::PermissionDenied(msg)) = result {
-            assert!(msg.contains("temporal property violation"));
-        }
-    }
-
     // ─── AGT-01: Pre/post dispatch check tests ─────────────────────
 
     #[test]
@@ -2004,21 +1517,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let result = layer.pre_dispatch_check("plan-1", "task-1", "implementer", tmp.path());
         assert!(result.is_ok());
-    }
-
-    #[test]
-    fn pre_dispatch_check_blocks_exhausted_budget() {
-        let budget = SafetyBudgetTracker::new(risk::SafetyBudget {
-            footprint_limit: 0,
-            ..risk::SafetyBudget::default()
-        });
-        let layer = SafetyLayer::with_defaults().with_safety_budget(budget);
-        let tmp = tempfile::tempdir().unwrap();
-        let result = layer.pre_dispatch_check("plan-1", "task-1", "implementer", tmp.path());
-        assert!(result.is_err());
-        if let Err(violation) = result {
-            assert_eq!(violation.violation_type, ViolationType::BudgetExhausted);
-        }
     }
 
     #[test]

@@ -567,10 +567,10 @@ pub fn full_inventory() -> Vec<SurfaceEntry> {
         "Shows index statistics",
     ));
     v.push(SurfaceEntry::cli(
-        "tune",
+        "config preset",
         SurfaceStatus::Wired,
         "roko-learn, roko-gate",
-        "Tunes adaptive gate thresholds, routing, budget parameters",
+        "Writes a validated gates, routing, budget or model preset into roko.toml",
     ));
     v.push(SurfaceEntry::cli(
         "learn / ask",
@@ -1434,18 +1434,18 @@ pub fn refresh_correction_audit() -> Vec<RefreshCorrection> {
         // ── DashboardData.tick() standalone fallback ──
         RefreshCorrection {
             location: "tui/dashboard.rs::DashboardData::tick".into(),
-            reads: "executor.json, efficiency.jsonl, experiments.json, \
+            reads: "efficiency.jsonl, experiments.json, \
                     gate-thresholds.json, cascade-router.json, signals.jsonl, \
                     episodes.jsonl, events.jsonl, task-outputs/"
                 .into(),
             current_source: DataSourceKind::FileBased,
             recommended_source: DataSourceKind::PushBased,
-            status: RefreshCorrectionStatus::Acceptable,
-            notes: "tick() is already deprecated and only called when \
-                    snapshot_rx is None (standalone `roko dashboard` mode with \
-                    no orchestrator attached). In connected mode, the TUI is \
-                    fully push-based via DashboardSnapshot. The file-polling \
-                    path is a correct fallback for standalone operation."
+            status: RefreshCorrectionStatus::Done,
+            notes: "tick() is deprecated and the TUI no longer calls it \
+                    (TUI-03): every interactive TUI takes run state from a \
+                    StateHub, a standalone `roko dashboard` from an in-process \
+                    hub fed by its event-log follower, and its refresh loads \
+                    DashboardData only for TuiState::apply_learning_files."
                 .into(),
         },
         // ── DashboardData fields duplicating TuiState ──
@@ -1458,11 +1458,12 @@ pub fn refresh_correction_audit() -> Vec<RefreshCorrection> {
             current_source: DataSourceKind::FileBased,
             recommended_source: DataSourceKind::PushBased,
             status: RefreshCorrectionStatus::Done,
-            notes: "DashboardData and TuiState have overlapping fields. The \
-                    bridge is update_from_snapshot (DashboardData -> TuiState) \
-                    for standalone mode and update_from_dashboard_snapshot \
-                    (DashboardSnapshot -> TuiState) for connected mode. In \
-                    connected mode the learning fields are populated too: \
+            notes: "DashboardData and TuiState have overlapping fields. Run \
+                    state crosses one bridge in every mode, \
+                    update_from_dashboard_snapshot (DashboardSnapshot -> \
+                    TuiState); a standalone refresh takes only DashboardData's \
+                    learning fields, through apply_learning_files (TUI-03). \
+                    The learning fields are populated from the hub too: \
                     efficiency trend buckets, cascade-router and gate-threshold \
                     JSON arrive as pushed DashboardEvents and are parsed into \
                     the typed structs, while per-event payloads the core \
@@ -1472,8 +1473,9 @@ pub fn refresh_correction_audit() -> Vec<RefreshCorrection> {
                     Views already read from TuiState, not DashboardData -- \
                     confirmed by source audit: plans_view, agents_view, logs_view, \
                     context_view, marketplace_view all prefix the \
-                    DashboardData param with _ (unused). The duplication is only \
-                    for the standalone fallback path."
+                    DashboardData param with _ (unused). The run-state half of \
+                    update_from_snapshot is left only for states built without \
+                    a hub (TuiState::from_dashboard_data)."
                 .into(),
         },
         // ── Views that pass DashboardData but don't read it ──

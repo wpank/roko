@@ -116,10 +116,10 @@ pub mod state_hub {
     pub use roko_runtime::state_hub::*;
 }
 
-pub mod agent_config;
 pub mod agent_episode;
 pub mod agent_exec;
 pub mod agent_spawn;
+pub mod agents_registry;
 pub mod audit;
 pub mod auth;
 pub mod auth_detect;
@@ -136,11 +136,13 @@ pub mod chat_history;
 pub mod chat_host;
 pub mod chat_inline;
 pub mod chat_session;
+/// roko-gate's check-environment probe: one file holds both crates' check paths to the same
+/// rules (bug-3c4600).
 #[cfg(all(test, unix))]
+#[path = "../../roko-gate/src/check_env_probe.rs"]
 mod check_env_probe;
 #[cfg(all(test, unix))]
 mod check_process_probe;
-pub mod clean;
 pub mod cli_signals;
 /// Subcommand implementations that live in the library; the `roko` binary's
 /// own `commands` module re-exports them.
@@ -149,6 +151,8 @@ pub mod commands {
     pub mod learn_loops;
     pub mod safety;
 }
+pub mod cli_output;
+pub mod cli_reporter;
 pub mod config;
 pub mod config_cmd;
 pub mod config_helpers;
@@ -158,13 +162,10 @@ pub mod custody;
 pub mod daemon;
 pub mod demo_cmd;
 pub mod demo_seed;
-pub mod deployment;
 pub mod dispatch;
 pub mod dispatch_v2;
 pub mod doctor;
-pub mod dry_run;
 pub mod effects_apply;
-pub mod episode;
 pub mod event_sources;
 pub mod execution_control;
 pub mod exit_codes;
@@ -177,7 +178,6 @@ pub(crate) mod graph_command;
 pub mod graph_entry_cells;
 pub mod graph_execution;
 pub mod graph_task_dispatch;
-pub mod hints;
 pub mod index;
 pub mod inference_observer;
 #[path = "commands/init.rs"]
@@ -185,18 +185,11 @@ pub mod init;
 pub mod inject;
 pub mod inline;
 pub(crate) mod knowledge_helpers;
-#[path = "../../../scripts/layer_check.rs"]
-pub mod layer_check;
 pub mod learn_view;
 pub mod learning_helpers;
 pub mod loop_canary;
 pub mod model_selection;
 pub mod note_cluster;
-// oneshot.rs was removed in #363 (zero callers after develop deprecation).
-// The legacy 21K-line orchestrate.rs engine was deleted in E12-T07.
-// The Runner-v2 event_loop.rs was deleted; the Graph engine is the sole execution engine.
-pub mod cli_output;
-pub mod cli_reporter;
 pub mod orchestrator;
 pub mod output_format;
 pub mod pipe;
@@ -205,7 +198,6 @@ pub mod plan_authoring;
 pub mod plan_brief;
 pub mod plan_estimate;
 pub mod plan_generate;
-pub mod plan_generator;
 pub mod plan_import;
 pub mod plan_policy;
 pub mod plan_status_view;
@@ -213,11 +205,9 @@ pub mod plan_validate;
 pub mod plan_write_view;
 pub mod projection;
 pub mod prompting;
-pub mod repl;
 pub mod replay;
 pub mod repo_context;
 pub mod research;
-pub mod resolved_overrides;
 pub mod run;
 pub mod run_inline;
 pub mod runner;
@@ -227,17 +217,13 @@ pub mod scaffold;
 pub mod scope_resolver;
 pub mod secrets;
 pub mod share;
-pub mod snapshot_migrate;
-pub mod snapshot_reconcile;
 pub mod spec_gate;
 pub mod spec_red_on_base;
-pub mod spinner;
 pub mod status;
 pub mod status_view;
 pub mod subscriptions;
 pub mod surface_inventory;
 pub mod task_accept;
-pub mod task_helpers;
 pub mod task_parser;
 pub mod term_style;
 pub mod transcript;
@@ -263,15 +249,9 @@ pub use config::{
 
 pub use config_cmd::{EditTarget, WizardInputs, run_init_wizard};
 pub use daemon::{DaemonConfig, DaemonMode, DaemonState, DaemonStatus};
-pub use deployment::SigstoreVerifier;
-pub use episode::EpisodePolicy;
 pub use inject::{InjectKind, InjectRequest};
-pub use layer_check::LayerViolation;
-// oneshot re-exports removed in #363 (module deleted).
-// orchestrate re-exports removed in E12-T07 (module deleted).
 pub use pipe::{PipeInput, PipeMode, stdin_is_tty};
 pub use plan::{Plan, PlanSummary, PlanTask};
-pub use repl::{ReplCommand, ReplMode, WorkspaceContext};
 pub use run::{RunReport, RunUsage, run_once};
 pub use secrets::SecretsCmd;
 pub use status::{SessionStatus, StatusDiagnostic, collect_session_status};

@@ -22,6 +22,9 @@ links = { depends_on = ["bug-ceab60"], blocks = [], related = ["bug-ceab60", "bu
 [[verify]]
 command = "python3 -c \"import json,subprocess,sys; g='crates/roko-agent/src/claude_cli_guard.py'; cmds=['ls | xargs rm', 'xargs rm < list.txt']; sys.exit(any(subprocess.run(['python3',g],input=json.dumps({'tool_name':'Bash','tool_input':{'command':c}}),text=True,capture_output=True).returncode != 2 for c in cmds))\""
 
+[[verify]]
+command = "grep -q '^deny ls | xargs rm$' crates/roko-agent/src/safety/shell_policy_cases.txt && grep -q '^deny xargs rm < list.txt$' crates/roko-agent/src/safety/shell_policy_cases.txt && grep -rqw 'fn shell_policy_cases_agree' crates/roko-agent/src && cargo test -p roko-agent --lib shell_policy_cases_agree"
+
 [closed]
 at = 2026-09-30
 by = "coordinator (session 7622b882)"

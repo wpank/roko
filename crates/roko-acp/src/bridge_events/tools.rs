@@ -63,7 +63,7 @@ pub(crate) fn write_session_mcp_config(
 
     let config = serde_json::json!({ "mcpServers": servers });
     let roko_dir = workdir.join(".roko");
-    let _ = std::fs::create_dir_all(&roko_dir);
+    let _ = roko_core::roko_dir::create_dir_all(&roko_dir);
     let path = roko_dir.join("session-mcp.json");
     match std::fs::write(
         &path,
@@ -292,7 +292,11 @@ pub(crate) fn unique_tool_name(base: &str, used: &mut HashSet<String>) -> String
     }
 
     // Fallback: generate a UUID-based name instead of panicking.
-    let fallback = format!("{}_fallback_{}", &base[..base.len().min(32)], used.len());
+    let fallback = format!(
+        "{}_fallback_{}",
+        &base[..base.floor_char_boundary(32)],
+        used.len()
+    );
     warn!(
         base_name = %base,
         attempts = MAX_UNIQUE_TOOL_NAME_SUFFIX,

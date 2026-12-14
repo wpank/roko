@@ -3,12 +3,8 @@
 //! Small, pure functions that pull typed values out of the `episode.extra`
 //! JSON map.  Shared across multiple sub-modules of `runtime_feedback`.
 
-use std::collections::HashMap;
-use std::path::Path;
-
 use crate::costs_db::CostRecord;
 use crate::episode_logger::Episode;
-use roko_core::agent::AgentRole;
 
 // ── Extra-field accessors ─────────────────────────────────────────────
 
@@ -125,18 +121,6 @@ pub(crate) fn episode_agent_label(episode: &Episode) -> String {
     }
 
     episode.id.clone()
-}
-
-/// Parse an [`AgentRole`] from either the persisted kebab-case label or the
-/// debug-style variant name used by `format!("{role:?}")` in orchestration.
-pub(crate) fn parse_agent_role(raw: &str) -> Option<AgentRole> {
-    if let Ok(role) = serde_json::from_str::<AgentRole>(&format!("\"{raw}\"")) {
-        return Some(role);
-    }
-
-    std::iter::once(AgentRole::Conductor)
-        .chain(AgentRole::ALL_AGENTS.iter().copied())
-        .find(|role| raw == format!("{role:?}"))
 }
 
 // ── Gate counts ───────────────────────────────────────────────────────
@@ -357,14 +341,4 @@ pub(crate) fn derive_cost_record(
         api_equiv_usd: None,
         price_snapshot_id: None,
     })
-}
-
-/// Load persisted local reward functions, or return an empty map.
-pub(crate) fn load_local_rewards(
-    path: &Path,
-) -> HashMap<String, crate::local_reward::LocalRewardFunction> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_default()
 }

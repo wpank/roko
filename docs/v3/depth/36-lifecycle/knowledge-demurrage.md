@@ -1,7 +1,7 @@
 # Knowledge Demurrage
 
 > **v3 depth file** -- `/docs/v3/depth/36-lifecycle/knowledge-demurrage.md`
-> Canonical source: v1 `docs/v1/17-lifecycle/11-knowledge-demurrage.md`
+> Canonical source: v1 `docs/archive/v1/17-lifecycle/11-knowledge-demurrage.md`
 > Status: **Current** (balance-based demurrage, tier progression, and cold
 > storage archival are live in `roko-neuro`)
 

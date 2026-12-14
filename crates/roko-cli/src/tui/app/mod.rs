@@ -41,25 +41,24 @@ use sysinfo::{Disks, Networks, Pid, ProcessStatus, ProcessesToUpdate, System};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::approval_ipc::ApprovalRequest;
-use super::dashboard::{DashboardData, DashboardScaffold, Theme};
+use super::dashboard::{DashboardData, Theme};
 use super::effects_config::EffectsConfig;
 use super::event::{
     Event, EventHandler, FrameStats, RenderDirty, TickPolicyInputs, next_tick_policy,
 };
+use super::event_log_follow::EventLogFollower;
 use super::fs_watch::{self, FsRefresh, FsWatchHandle};
 use super::git_watch::{self, GitRefresh, GitWatchHandle};
 use super::input::{self, ConfirmAction, FocusZone, InputMode, TuiAction};
 use super::modals::{
     self as modals_mod, Milestone, ModalState, QueueTask, TaskPickerRow, WaveInfo, WavePlanEntry,
 };
-use super::pages::{PageId, PageRegistry};
+use super::pages::PageId;
 use super::state::{PendingApproval, PlanEntry, TaskRowStatus, TuiState};
 use super::tabs::Tab;
 use super::verdicts::VerdictsAggregator;
 use super::views::{self, ViewState};
 use super::ws_client::AgentStreamClient;
-
-pub use event_loop::run;
 
 /// Why the TUI closed (bug-a362b8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,11 +72,9 @@ pub enum TuiExit {
     Stopped,
 }
 
-/// Interactive dashboard shell backed by the existing snapshot renderer.
-///
-/// Supports two rendering paths:
-/// - **Mori-style tabs** (F1-F10): full TuiState + views + modals + postfx
-/// - **Legacy scaffold pages**: original PageId-based rendering
+/// Interactive dashboard: the F1-F10 tabs drawn from `TuiState`, with their
+/// modals and post-FX. The pages of the text view (`roko dashboard --text`)
+/// are not drawn here: `--page` opens the tab that shows the page it names.
 ///
 /// All expensive I/O stays off the render path. System metrics run on a
 /// background thread, while filesystem and git refreshes run only on watcher
@@ -98,15 +95,13 @@ pub struct App {
     /// Keyboard scroll acceleration state for held-key scrolling.
     scroll_accel: super::scroll::ScrollAccel,
 
-    // -- Legacy scaffold state (kept for text-mode compatibility) --
-    /// Currently selected dashboard page (legacy path).
-    pub current_page: PageId,
-    /// Shared dashboard data model, refreshed on tick.
+    // -- Disk-loaded decoration --
+    /// What a standalone dashboard's refresh loads from disk for what the
+    /// hub does not carry (learning files, the signal log's gate verdicts):
+    /// `TuiState::apply_learning_files` takes from it. Never run state; empty
+    /// until the first such refresh, and always empty for a TUI connected to
+    /// its caller's hub.
     pub data: DashboardData,
-    /// Static page scaffold used by the legacy renderer.
-    scaffold: DashboardScaffold,
-    /// Last seen dashboard data generation used to avoid redundant scaffold rebuilds.
-    last_data_gen: u64,
     /// Incremental substrate reader for gate verdict trends.
     verdicts_aggregator: Option<VerdictsAggregator>,
 
@@ -117,12 +112,6 @@ pub struct App {
     exit: TuiExit,
     /// Timestamp of the last data refresh.
     pub last_refresh: Instant,
-    /// Per-page scroll position (legacy).
-    pub scroll_offset: HashMap<PageId, u16>,
-    /// Selected signal row on the Signals page (legacy).
-    pub signal_selection: usize,
-    /// Selected gate-failure row on the Verify Results page (legacy).
-    pub gate_failure_selection: usize,
     // -- Background I/O channels --
     /// Background system metrics receiver (CPU/MEM collected off main thread).
     sys_rx: Option<watch::Receiver<SysSnapshot>>,
@@ -142,14 +131,10 @@ pub struct App {
     pub approval_rx: Option<mpsc::Receiver<ApprovalRequest>>,
     /// Pending response channel for the active approval modal.
     pending_approval_response: Option<oneshot::Sender<bool>>,
-    /// Owning handle for the in-process or connected state hub.
-    _state_hub: Option<crate::state_hub::SharedStateHub>,
-    /// Whether this app should refresh the StateHub from on-disk dashboard state.
-    ///
-    /// Standalone `roko dashboard` uses a local hub backed by disk replay.
-    /// Connected approval/dashboard sessions receive live events from their
-    /// caller and must not import stale historical runs from disk.
-    replay_disk_snapshots: bool,
+    /// The hub the TUI shows, its one source of run state: an in-process
+    /// one fed by `event_log` for a standalone dashboard, the caller's for a
+    /// connected TUI.
+    state_hub: crate::state_hub::SharedStateHub,
     /// Optional signal used by an owning command to shut down the TUI.
     shutdown_rx: Option<std_mpsc::Receiver<()>>,
     /// Whether this connected TUI should exit when its observed run completes.
@@ -161,11 +146,13 @@ pub struct App {
     tab_transition: Option<(Instant, Duration)>,
     /// Whether a plan has been observed in this connected TUI session.
     connected_plan_observed: bool,
-    /// Live dashboard snapshot receiver from `StateHub` when connected.
-    pub snapshot_rx: Option<tokio::sync::watch::Receiver<roko_core::DashboardSnapshot>>,
-    /// Lossless live event subscription paired with `snapshot_rx`. This is
-    /// the primary transcript source; disk/task tails are recovery only.
-    state_events: Option<crate::state_hub::StateHubSubscription>,
+    /// The hub's materialized snapshot: plans, tasks, agents, gates and
+    /// SPENT reach `TuiState` through it alone.
+    snapshot_rx: tokio::sync::watch::Receiver<roko_core::DashboardSnapshot>,
+    /// Lossless live event subscription paired with `snapshot_rx`: the
+    /// transcript's source, and the lifecycle events that move TUI-local
+    /// timers.
+    state_events: crate::state_hub::StateHubSubscription,
     /// Last error entry surfaced from the live snapshot stream.
     last_snapshot_error_marker: Option<(String, u64)>,
     /// Number of gate verdicts already processed for toast generation.
@@ -183,22 +170,18 @@ pub struct App {
     refresh_rate: Duration,
     /// Last known terminal size used for hit-testing.
     terminal_size: (u16, u16),
-    /// Flag set by sync methods to request an async refresh on next loop
-    /// iteration (verdicts open/tick are async and cannot be called from sync
-    /// dispatch_action).
+    /// Set by `dispatch_action` to have the loop run a full refresh once the
+    /// key that asked for it is handled.
     pending_refresh: bool,
     /// Accumulated dirty-frame reasons since the last draw. The render loop
     /// draws only when this is non-empty after coalescing all ready inputs.
     render_dirty: RenderDirty,
     /// Per-session render telemetry (frame count, skipped ticks, latencies).
     frame_stats: FrameStats,
-    /// Hash of the last applied snapshot file for incremental change detection (RC-6).
-    /// When the standalone dashboard detects a filesystem change, it reads only the
-    /// snapshot hash first and skips the full re-bootstrap when unchanged.
-    last_snapshot_hash: Option<u64>,
-    /// Byte offset into `events.jsonl` for incremental event replay (RC-6).
-    /// Only new events after this offset are replayed, avoiding O(n) re-reads.
-    last_events_offset: u64,
+    /// Where a standalone dashboard is in `.roko/events.jsonl`, which feeds
+    /// its in-process hub; `None` for a TUI connected to its caller's hub.
+    /// Whether it is `Some` is what makes a dashboard standalone.
+    event_log: Option<EventLogFollower>,
     /// Sender for in-process execution commands to the runner/graph event loop.
     exec_cmd_sender: Option<crate::execution_control::ExecutionCommandSender>,
     /// Receiver for command acknowledgements from the executor.
@@ -498,7 +481,7 @@ impl std::fmt::Debug for App {
         f.debug_struct("App")
             .field("workdir", &self.workdir)
             .field("running", &self.running)
-            .field("current_page", &self.current_page)
+            .field("active_tab", &self.tui_state.active_tab)
             .finish_non_exhaustive()
     }
 }
@@ -629,7 +612,7 @@ fn tui_log_path(workdir: &Path) -> PathBuf {
 
 fn tui_log_dispatch(workdir: &Path) -> Result<tracing::Dispatch> {
     let roko_dir = workdir.join(".roko");
-    std::fs::create_dir_all(&roko_dir)
+    roko_core::roko_dir::create_dir_all(&roko_dir)
         .with_context(|| format!("create TUI log directory {}", roko_dir.display()))?;
 
     let log_path = tui_log_path(workdir);
@@ -857,15 +840,26 @@ fn resolve_agent_stream_auth_token() -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-/// Map a Mori-style Tab to a legacy PageId (best effort).
-fn tab_to_page(tab: Tab) -> Option<PageId> {
-    match tab {
-        Tab::Dashboard => Some(PageId::Health),
-        Tab::Plans => Some(PageId::PlanView),
-        Tab::Agents => Some(PageId::AgentStatus),
-        Tab::Logs => Some(PageId::LogView),
-        Tab::Config => Some(PageId::ConfigView),
-        Tab::Git | Tab::Inspect | Tab::Marketplace | Tab::Learning | Tab::Providers => None,
+/// The tab that shows `page`, a page of the text view that
+/// `roko dashboard --page` names; `None` for a page only the text view prints.
+const fn tab_for_page(page: PageId) -> Option<Tab> {
+    match page {
+        PageId::Health => Some(Tab::Dashboard),
+        PageId::PlanView => Some(Tab::Plans),
+        PageId::AgentStatus => Some(Tab::Agents),
+        PageId::LogView => Some(Tab::Logs),
+        PageId::ConfigView => Some(Tab::Config),
+        PageId::Signals => Some(Tab::Inspect),
+        PageId::Learning => Some(Tab::Learning),
+        PageId::ProviderHealth => Some(Tab::Providers),
+        PageId::Trends
+        | PageId::Correlations
+        | PageId::GateResults
+        | PageId::Parameters
+        | PageId::Experiments
+        | PageId::Optimizer
+        | PageId::ModelComparison
+        | PageId::Dreams => None,
     }
 }
 
@@ -1032,58 +1026,41 @@ fn snapshot_has_content(snapshot: &roko_core::DashboardSnapshot) -> bool {
 // -----------------------------------------------------------------------
 
 impl App {
-    /// Build a new app from a workspace root.
+    /// Build a standalone app from a workspace root.
     #[must_use]
     pub fn new(root: impl AsRef<Path>) -> Self {
-        let state_hub = crate::state_hub::SharedStateHub::new_in_process();
-        let _ = state_hub.bootstrap_from_workdir(root.as_ref());
-        // Replay events.jsonl to pick up events from roko run / roko serve.
-        let events_path = root.as_ref().join(".roko").join("events.jsonl");
-        let count = state_hub.replay_log_into_snapshot(&events_path);
-        if count > 0 {
-            tracing::info!(count, path = %events_path.display(), "replayed events from log");
-        }
-        Self::new_connected_with_state_hub(root, None, state_hub, true)
+        Self::new_with_page(root, None)
     }
 
-    /// Build a new app from a workspace root with an initial page selection.
+    /// Build a standalone app from a workspace root with an initial page
+    /// selection: its in-process hub is bootstrapped from the workspace and
+    /// fed by `.roko/events.jsonl`, which runs in other processes append to.
     #[must_use]
     pub fn new_with_page(root: impl AsRef<Path>, initial_page: Option<PageId>) -> Self {
         let state_hub = crate::state_hub::SharedStateHub::new_in_process();
-        let _ = state_hub.bootstrap_from_workdir(root.as_ref());
-        // Replay events.jsonl to pick up events from roko run / roko serve.
-        let events_path = root.as_ref().join(".roko").join("events.jsonl");
-        let count = state_hub.replay_log_into_snapshot(&events_path);
-        if count > 0 {
-            tracing::info!(count, path = %events_path.display(), "replayed events from log");
-        }
-        Self::new_connected_with_state_hub(root, initial_page, state_hub, true)
+        // Seeded once: bootstrap is once-only, and the event log carries
+        // everything after it. A store it cannot read is left out with a
+        // warning.
+        state_hub.bootstrap_from_workdir(root.as_ref());
+        let event_log =
+            EventLogFollower::start(&state_hub, root.as_ref().join(".roko").join("events.jsonl"));
+        let mut app = Self::new_on_hub(root, initial_page, state_hub);
+        app.event_log = Some(event_log);
+        app
     }
 
+    /// The parts of every app. Run state comes from `state_hub` alone: its
+    /// snapshot now, if it has any, then what the hub publishes; nothing is
+    /// loaded from disk.
     fn new_with_page_inner(
         root: impl AsRef<Path>,
-        initial_page: Option<PageId>,
-        state_hub: Option<crate::state_hub::SharedStateHub>,
-        replay_disk_snapshots: bool,
+        state_hub: crate::state_hub::SharedStateHub,
     ) -> Self {
         let workdir = root.as_ref().to_path_buf();
         let refresh_rate = configured_tui_refresh_rate(&workdir);
         let terminal_size = size().unwrap_or((80, 24));
-        let mut scaffold = DashboardScaffold::new_in(&workdir);
-        if let Some(page) = initial_page {
-            let _ = scaffold.set_active_page(page);
-        }
-        // When connected to a live StateHub, skip disk loading — the hub is
-        // the source of truth and will populate state via snapshot events.
-        // Only fall back to disk for the standalone `roko dashboard` command.
-        let data = if state_hub.is_some() {
-            DashboardData::default()
-        } else {
-            DashboardData::load_best_effort(&workdir)
-        };
-        let last_data_gen = data.generation;
         let mut tui_state = TuiState::new();
-        tui_state.update_from_snapshot(&data);
+        tui_state.orchestrator_state = String::from("idle");
         tui_state.workdir = workdir.clone();
         // Warm the config editor cache so the first F6 press (and headless
         // --snapshot draws) renders config fields, not an empty editor.
@@ -1092,24 +1069,39 @@ impl App {
         tui_state.refresh_mcp_config_view();
         tui_state.refresh_conductor_snapshot();
 
+        let mut notifications = VecDeque::new();
+        let mut last_snapshot_error_marker = None;
+        let mut last_seen_gate_count = 0;
+        let mut last_seen_plan_phases = HashMap::new();
+        let snapshot_rx = state_hub.snapshot();
+        if snapshot_has_content(&snapshot_rx.borrow()) {
+            let snapshot = snapshot_rx.borrow();
+            apply_dashboard_snapshot(
+                &mut tui_state,
+                &mut notifications,
+                &mut last_snapshot_error_marker,
+                &mut last_seen_gate_count,
+                &mut last_seen_plan_phases,
+                &snapshot,
+            );
+        }
+        // Subscribe after applying the snapshot so replay cannot duplicate
+        // already-materialized output. The live event bus is the
+        // authoritative stream for text and tool records.
+        let state_events = state_hub.subscribe_events_from(state_hub.cursor_snapshot().next_seq);
+
         let mut app = Self {
             workdir,
             tui_state,
             fx_config: EffectsConfig::default(),
             pfx_bufs: super::postfx_pipeline::PostFxBuffers::default(),
-            notifications: VecDeque::new(),
+            notifications,
             scroll_accel: super::scroll::ScrollAccel::new(),
-            current_page: scaffold.active_page(),
-            data,
-            scaffold,
-            last_data_gen,
+            data: DashboardData::default(),
             verdicts_aggregator: None,
             running: true,
             exit: TuiExit::Quit,
             last_refresh: Instant::now(),
-            scroll_offset: HashMap::new(),
-            signal_selection: 0,
-            gate_failure_selection: 0,
             sys_rx: None,
             agent_topology_rx: None,
             agent_topology_in_flight: false,
@@ -1119,18 +1111,17 @@ impl App {
             process_supervisor: None,
             approval_rx: None,
             pending_approval_response: None,
-            _state_hub: state_hub,
-            replay_disk_snapshots,
+            state_hub,
             shutdown_rx: None,
             exit_on_plan_completion: false,
             capture_mouse: true,
             tab_transition: None,
             connected_plan_observed: false,
-            snapshot_rx: None,
-            state_events: None,
-            last_snapshot_error_marker: None,
-            last_seen_gate_count: 0,
-            last_seen_plan_phases: HashMap::new(),
+            snapshot_rx,
+            state_events,
+            last_snapshot_error_marker,
+            last_seen_gate_count,
+            last_seen_plan_phases,
             agent_stream_clients: HashMap::new(),
             agent_stream_server_url: resolve_agent_stream_server_url(),
             agent_stream_auth_token: resolve_agent_stream_auth_token(),
@@ -1139,8 +1130,7 @@ impl App {
             pending_refresh: false,
             render_dirty: RenderDirty::NONE,
             frame_stats: FrameStats::default(),
-            last_snapshot_hash: None,
-            last_events_offset: 0,
+            event_log: None,
             exec_cmd_sender: None,
             exec_ack_receiver: None,
             pending_exec_commands: std::collections::HashMap::new(),
@@ -1150,8 +1140,7 @@ impl App {
             surface_event_tx: tokio::sync::broadcast::channel(64).0,
         };
         app.fx_config = EffectsConfig::load_from_root(&app.workdir);
-        // Verdicts aggregator starts as None and is populated on the first
-        // async tick (open/tick are now async — cannot call from sync ctor).
+        // The verdicts aggregator opens when `main_loop` starts.
 
         // First-run detection: show welcome modal if roko.toml is absent
         // and .roko/ directory doesn't exist.
@@ -1180,41 +1169,35 @@ impl App {
         initial_page: Option<PageId>,
         state_hub: &crate::state_hub::SharedStateHub,
     ) -> Self {
-        Self::new_connected_with_state_hub(root, initial_page, state_hub.clone(), false)
+        Self::new_on_hub(root, initial_page, state_hub.clone())
     }
 
-    fn new_connected_with_state_hub(
+    /// An app on `state_hub`, opened on `initial_page` when one is given.
+    fn new_on_hub(
         root: impl AsRef<Path>,
         initial_page: Option<PageId>,
         state_hub: crate::state_hub::SharedStateHub,
-        replay_disk_snapshots: bool,
     ) -> Self {
-        let mut app = Self::new_with_page_inner(
-            root,
-            initial_page,
-            Some(state_hub.clone()),
-            replay_disk_snapshots,
-        );
-        let snapshot_rx = state_hub.snapshot();
-        // Verdicts aggregator starts as None; populated on first async tick.
-        if snapshot_has_content(&snapshot_rx.borrow()) {
-            let snapshot = snapshot_rx.borrow();
-            apply_dashboard_snapshot(
-                &mut app.tui_state,
-                &mut app.notifications,
-                &mut app.last_snapshot_error_marker,
-                &mut app.last_seen_gate_count,
-                &mut app.last_seen_plan_phases,
-                &snapshot,
-            );
+        let mut app = Self::new_with_page_inner(root, state_hub);
+        if let Some(page) = initial_page {
+            app.open_page(page);
         }
-        app.snapshot_rx = Some(snapshot_rx);
-        // Subscribe after capturing the initial snapshot so replay cannot
-        // duplicate already-materialized output. The live event bus is the
-        // authoritative stream for text and tool records.
-        app.state_events =
-            Some(state_hub.subscribe_events_from(state_hub.cursor_snapshot().next_seq));
         app
+    }
+
+    /// Open the tab that shows `page`, as if the person had switched to it;
+    /// for a page only the text view prints, say how to print it.
+    fn open_page(&mut self, page: PageId) {
+        match tab_for_page(page) {
+            Some(tab) => self.dispatch_action(TuiAction::SwitchTab(tab)),
+            None => self
+                .notifications
+                .push_back(super::modals::Notification::warn(format!(
+                    "{} has no tab here: `roko dashboard --text --page {}` prints it",
+                    page.label(),
+                    page.slug()
+                ))),
+        }
     }
 
     /// Build a headless app from one materialized dashboard snapshot.
@@ -1227,15 +1210,9 @@ impl App {
         root: impl AsRef<Path>,
         snapshot: &roko_core::DashboardSnapshot,
     ) -> Self {
-        let mut app = Self::new_with_page_inner(root, None, None, false);
-        apply_dashboard_snapshot(
-            &mut app.tui_state,
-            &mut app.notifications,
-            &mut app.last_snapshot_error_marker,
-            &mut app.last_seen_gate_count,
-            &mut app.last_seen_plan_phases,
-            snapshot,
-        );
+        let state_hub = crate::state_hub::SharedStateHub::new_in_process();
+        state_hub.apply_snapshot(snapshot.clone());
+        let mut app = Self::new_with_page_inner(root, state_hub);
         // A materialized capture has no previous frame, so historical gate,
         // plan, and error records are state rather than new toast events.
         // Recreating them on every continuous capture would obscure the very
@@ -1403,40 +1380,6 @@ impl App {
     /// Best-effort: drops the event silently if no receivers are subscribed.
     fn emit_surface_event(&self, event: roko_core::runtime_event::SurfaceEvent) {
         let _ = self.surface_event_tx.send(event);
-    }
-
-    /// Return the active page (legacy).
-    #[must_use]
-    pub const fn current_page(&self) -> PageId {
-        self.current_page
-    }
-
-    /// Return the active page (legacy).
-    #[must_use]
-    pub const fn active_page(&self) -> PageId {
-        self.current_page
-    }
-
-    fn pages(&self) -> PageRegistry {
-        PageRegistry::from_dashboard(&self.scaffold)
-    }
-
-    fn clamp_signal_selection(&mut self) {
-        let len = self.tui_state.recent_signals.len();
-        if len == 0 {
-            self.signal_selection = 0;
-        } else if self.signal_selection >= len {
-            self.signal_selection = len - 1;
-        }
-    }
-
-    fn clamp_gate_failure_selection(&mut self) {
-        let len = self.tui_state.gate_results_page.failure_rows.len();
-        if len == 0 {
-            self.gate_failure_selection = 0;
-        } else if self.gate_failure_selection >= len {
-            self.gate_failure_selection = len - 1;
-        }
     }
 
     fn enter_terminal(&self) -> Result<TuiTerminal> {

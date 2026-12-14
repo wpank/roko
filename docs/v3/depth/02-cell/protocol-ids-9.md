@@ -135,7 +135,9 @@ Verify Cells serve four simultaneous roles:
 
 **Purpose**: Choose among candidates or next actions.
 
-**Trait**: `roko_core::traits::Route`
+**Trait**: none. `Route` is a `ProtocolId` label; its kernel trait was deleted on
+2026-12-10 (`55ad820cd`), when its only implementations were toy routers and
+`CascadeRouter` had never implemented it. The contract below is the deleted trait's.
 
 **Contract**:
 ```rust
@@ -225,7 +227,9 @@ Pulses (immediate reactions) and graduated Signals (durable decisions).
 
 **Purpose**: Passive observation without modification.
 
-**Trait**: `roko_core::traits::Observe`
+**Trait**: none. `Observe` is a `ProtocolId` label; its kernel trait, implemented only in
+a test file, was deleted on 2026-12-10 (`55ad820cd`). The contract below is the deleted
+trait's.
 
 **Contract**:
 ```rust
@@ -275,7 +279,9 @@ in `roko-core::connector`.
 
 **Purpose**: Event-driven activation.
 
-**Trait**: `roko_core::traits::Trigger`
+**Trait**: none. `Trigger` is a `ProtocolId` label; its kernel trait, implemented only in
+a test file, was deleted on 2026-12-10 (`55ad820cd`). The contract below is the deleted
+trait's.
 
 **Contract**:
 ```rust
@@ -290,8 +296,8 @@ Trigger Cells fire when specific conditions are met: cron schedules,
 filesystem changes, chain events, webhook arrivals, Bus Pulses, or
 manual invocation.
 
-The `Trigger` trait coexists with the declarative trigger runtime
-(E31, 7 source types) which binds conditions to Graph execution.
+The declarative trigger runtime (E31, 7 source types) binds conditions to
+Graph execution; it never implemented the deleted `Trigger` trait.
 
 ---
 
@@ -327,7 +333,7 @@ grep -rn 'ProtocolId::Verify' crates/ --include='*.rs' | grep -v target/ | grep 
 | File | Contents |
 |---|---|
 | `crates/roko-core/src/cell.rs` | ProtocolId enum |
-| `crates/roko-core/src/traits.rs` | Store, Score, Verify, Route, Compose, React, Observe, Connect, Trigger traits |
+| `crates/roko-core/src/traits.rs` | The protocol traits Store, Score, Verify, Compose, React and Connect (plus ColdStore and Bus) |
 | `crates/roko-graph/src/cells/` | Concrete Cell implementations declaring ProtocolIds |
-| `crates/roko-gate/src/` | 19 gate rung implementations (Verify protocol) |
+| `crates/roko-gate/src/` | Gate implementations (Verify protocol) |
 | `crates/roko-learn/src/` | CascadeRouter (Route), QualityJudge (Score) |

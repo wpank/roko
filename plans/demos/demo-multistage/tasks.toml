@@ -27,7 +27,7 @@ depends_on = []
 read_files = [
     { path = "README.md", lines = "1-180", why = "Observe the documented product purpose and contributor entry points." },
     { path = "Cargo.toml", lines = "1-120", why = "Observe the workspace shape and executable packages." },
-    { path = "docs/v1/00-architecture/15-crate-map.md", lines = "1-180", why = "Compare the documented crate responsibilities with the workspace manifest." },
+    { path = "docs/archive/v1/00-architecture/15-crate-map.md", lines = "1-180", why = "Compare the documented crate responsibilities with the workspace manifest." },
 ]
 symbols = [
     "README quick-start and development commands",
@@ -47,7 +47,7 @@ fail_msg = "Discovery note must exist with all required sections."
 
 [[task.verify]]
 phase = "evidence"
-command = "for source in README.md Cargo.toml docs/v1/00-architecture/15-crate-map.md; do rg -Fq \"$source\" demo/multistage-plan/discovery.md || exit 1; done"
+command = "for source in README.md Cargo.toml docs/archive/v1/00-architecture/15-crate-map.md; do rg -Fq \"$source\" demo/multistage-plan/discovery.md || exit 1; done"
 fail_msg = "Discovery note must cite every inspected source path."
 
 [[task]]
@@ -74,7 +74,7 @@ depends_on = ["STAGE-1A"]
 read_files = [
     { path = "README.md", lines = "1-180", why = "Ground the manifest in documented repository behavior." },
     { path = "Cargo.toml", lines = "1-120", why = "Ground the manifest in the real workspace structure." },
-    { path = "docs/v1/00-architecture/15-crate-map.md", lines = "1-180", why = "Ground lifecycle stages in documented crate responsibilities." },
+    { path = "docs/archive/v1/00-architecture/15-crate-map.md", lines = "1-180", why = "Ground lifecycle stages in documented crate responsibilities." },
 ]
 symbols = [
     "schema_version = 1",
@@ -89,7 +89,7 @@ anti_patterns = [
 
 [[task.verify]]
 phase = "structural"
-command = "python3 -c 'import json; p=\"demo/multistage-plan/evidence.json\"; d=json.load(open(p)); assert list(d)==[\"schema_version\",\"subject\",\"sources\",\"stages\",\"acceptance\"]; assert d[\"schema_version\"]==1; assert d[\"subject\"]==\"roko-onboarding-demo\"; assert set(d[\"sources\"])=={\"README.md\",\"Cargo.toml\",\"docs/v1/00-architecture/15-crate-map.md\"}'"
+command = "python3 -c 'import json; p=\"demo/multistage-plan/evidence.json\"; d=json.load(open(p)); assert list(d)==[\"schema_version\",\"subject\",\"sources\",\"stages\",\"acceptance\"]; assert d[\"schema_version\"]==1; assert d[\"subject\"]==\"roko-onboarding-demo\"; assert set(d[\"sources\"])=={\"README.md\",\"Cargo.toml\",\"docs/archive/v1/00-architecture/15-crate-map.md\"}'"
 fail_msg = "Evidence manifest must have the exact required top-level schema and sources."
 
 [[task.verify]]

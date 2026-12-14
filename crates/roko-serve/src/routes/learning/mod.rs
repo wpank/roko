@@ -1,14 +1,12 @@
-//! Learning data endpoints — efficiency, cascade router, experiments, gate thresholds, reflexes.
+//! Learning data endpoints — efficiency, costs, retries, cost tiers, gate thresholds, reflexes,
+//! playbooks, the loop audit and the homeostat.
 
-pub(super) mod experiments;
-pub(crate) mod helpers;
 pub(crate) mod homeostasis;
 pub(crate) mod loops;
 pub(crate) mod router_state;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
 
 use axum::extract::{Query, State};
 use axum::routing::{get, post};
@@ -17,16 +15,14 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::error::ApiError;
-use crate::projection_contract::{DataQuality, ProjectionQuery, RuntimeProjectionSet};
+use crate::runtime_projection::{DataQuality, ProjectionQuery, RuntimeProjectionSet};
 use crate::state::AppState;
 use roko_gate::adaptive_threshold::AdaptiveThresholds;
 use roko_learn::efficiency::AgentEfficiencyEvent;
-use roko_learn::provider_health::{HealthState, ProviderStatus};
 use roko_learn::reflex_store::{MAX_RULES, ReflexRule, ReflexStore};
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/c-factor/trend", get(router_state::cfactor_trend))
         .route("/learn/model-scorecard", get(model_scorecard))
         .route("/learn/rungs", get(learn_rungs))
         .route("/learning/model-scorecard", get(model_scorecard))
@@ -34,25 +30,14 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/learn/efficiency", get(efficiency))
         .route("/learning/costs", get(costs))
         .route("/learn/costs", get(costs))
-        .route("/learning/provider-outcomes", get(provider_outcomes))
-        .route("/learn/provider-outcomes", get(provider_outcomes))
         .route("/learning/retries", get(retries))
         .route("/learn/retries", get(retries))
         .route("/learning/runtime-feedback", get(runtime_feedback))
         .route("/learn/runtime-feedback", get(runtime_feedback))
-        .route("/learning/cascade-router", get(learn_router_snapshot))
-        .route("/learn/cascade-router", get(learn_router_snapshot))
-        .route("/learning/cascade", get(router_state::cascade))
         .route("/learning/cost-tiers", get(router_state::cost_tiers))
         .route("/learn/cost-tiers", get(router_state::cost_tiers))
-        .route("/learn/cascade", get(router_state::cascade))
-        .route("/learn/experiments", get(experiments::experiments))
-        .route("/learning/experiments", get(experiments::experiments))
         .route("/learn/adaptive-thresholds", get(adaptive_thresholds))
         .route("/learning/adaptive-thresholds", get(adaptive_thresholds))
-        .route("/learning/gate-thresholds", get(gate_thresholds))
-        .route("/learn/gate-thresholds", get(gate_thresholds))
-        .route("/learn/router", get(learn_router_snapshot))
         .route("/executor/state", get(executor_state))
         // T0 reflex store — mirrors `roko learn reflexes`
         .route("/learn/reflexes", get(reflexes))
@@ -107,15 +92,6 @@ async fn costs(
     Ok(Json(projections.project("cost_state", &query)?))
 }
 
-/// `GET /api/learning/provider-outcomes` — provider/model outcome proof surface.
-async fn provider_outcomes(
-    State(state): State<Arc<AppState>>,
-    Query(query): Query<ProjectionQuery>,
-) -> Result<Json<Value>, ApiError> {
-    let projections = RuntimeProjectionSet::load(&state).await?;
-    Ok(Json(projections.project("provider_state", &query)?))
-}
-
 /// `GET /api/learning/retries` — retry attempt proof surface.
 async fn retries(
     State(state): State<Arc<AppState>>,
@@ -134,20 +110,6 @@ async fn runtime_feedback(
     Ok(Json(projections.project("runtime_feedback", &query)?))
 }
 
-/// `GET /api/learning/gate-thresholds` — read `.roko/learn/gate-thresholds.json`.
-async fn gate_thresholds(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
-    let projections = RuntimeProjectionSet::load(&state).await?;
-    let learning = projections.project("learning_policy_state", &ProjectionQuery::default())?;
-    let node = learning
-        .get("gate_thresholds")
-        .cloned()
-        .unwrap_or(Value::Null);
-    Ok(Json(source_projection_payload(
-        node,
-        projections.evidence(),
-    )))
-}
-
 /// `GET /api/learn/adaptive-thresholds` — summarize `.roko/learn/gate-thresholds.json`.
 async fn adaptive_thresholds(
     State(state): State<Arc<AppState>>,
@@ -159,31 +121,7 @@ async fn adaptive_thresholds(
     Ok(Json(build_adaptive_thresholds_response(&path, &thresholds)))
 }
 
-/// `GET /api/learn/router` — return the cascade router snapshot as JSON.
-async fn learn_router_snapshot(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Value>, ApiError> {
-    let projections = RuntimeProjectionSet::load(&state).await?;
-    let learning = projections.project("learning_policy_state", &ProjectionQuery::default())?;
-    let node = learning
-        .get("cascade_router")
-        .cloned()
-        .unwrap_or(Value::Null);
-    let raw_router = node.get("value").cloned().unwrap_or_else(|| node.clone());
-    let models = cascade_router_availability(&state, &raw_router);
-    let data_quality = cascade_router_data_quality(&raw_router);
-    let mut payload = source_projection_payload(node, projections.evidence());
-    if let Value::Object(map) = &mut payload {
-        map.insert("models".to_string(), Value::Array(models));
-        map.insert(
-            "data_quality".to_string(),
-            serde_json::to_value(data_quality).unwrap_or(Value::Null),
-        );
-    }
-    Ok(Json(payload))
-}
-
-/// `GET /api/executor/state` — return the executor snapshot as JSON.
+/// `GET /api/executor/state` — the hub's plans, tasks, agents and gate rows.
 async fn executor_state(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
     let projections = RuntimeProjectionSet::load(&state).await?;
     Ok(Json(
@@ -511,126 +449,6 @@ fn build_efficiency_response_with_evidence(
     }
 }
 
-fn source_projection_payload(node: Value, evidence: Value) -> Value {
-    let projection_state = node
-        .get("state")
-        .cloned()
-        .unwrap_or_else(|| Value::String("unknown".to_string()));
-    let source = node
-        .get("source")
-        .cloned()
-        .or_else(|| node.get("path").cloned())
-        .unwrap_or(Value::Null);
-    let raw = node.get("value").cloned();
-
-    if let Some(Value::Object(mut map)) = raw.clone() {
-        map.entry("projection_state".to_string())
-            .or_insert(projection_state);
-        if !source.is_null() {
-            map.entry("source".to_string()).or_insert(source);
-        }
-        map.entry("value".to_string())
-            .or_insert(raw.unwrap_or(Value::Null));
-        map.insert("evidence".to_string(), evidence);
-        return Value::Object(map);
-    }
-
-    if let Some(value) = raw {
-        return json!({
-            "projection_state": projection_state,
-            "source": source,
-            "value": value,
-            "evidence": evidence,
-        });
-    }
-
-    match node {
-        Value::Object(mut map) => {
-            map.insert("evidence".to_string(), evidence);
-            Value::Object(map)
-        }
-        other => json!({
-            "projection_state": projection_state,
-            "source": source,
-            "value": other,
-            "evidence": evidence,
-        }),
-    }
-}
-
-fn cascade_router_availability(state: &AppState, router: &Value) -> Vec<Value> {
-    let config = state.load_roko_config();
-    let providers_by_slug: HashMap<String, String> = config
-        .effective_models()
-        .into_values()
-        .map(|profile| (profile.slug, profile.provider))
-        .collect();
-    let mut models = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-
-    for slug in cascade_router_slugs(router) {
-        if !seen.insert(slug.clone()) {
-            continue;
-        }
-        let available = providers_by_slug
-            .get(&slug)
-            .map(|provider| provider_status_available(&state.provider_health.get(provider)))
-            .unwrap_or(false);
-        models.push(json!({
-            "model_slug": slug,
-            "available": available,
-        }));
-    }
-
-    models.sort_by(|a, b| {
-        a.get("model_slug")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .cmp(b.get("model_slug").and_then(Value::as_str).unwrap_or(""))
-    });
-
-    models
-}
-
-fn cascade_router_data_quality(router: &Value) -> DataQuality {
-    let entry_count = cascade_router_slugs(router).len();
-    DataQuality::from_counts(entry_count > 0, entry_count, 0)
-}
-
-fn cascade_router_slugs(router: &Value) -> Vec<String> {
-    let mut slugs = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-
-    if let Some(values) = router.get("model_slugs").and_then(Value::as_array) {
-        for slug in values
-            .iter()
-            .filter_map(Value::as_str)
-            .map(ToOwned::to_owned)
-        {
-            if seen.insert(slug.clone()) {
-                slugs.push(slug);
-            }
-        }
-    }
-    if let Some(keys) = router.get("confidence_stats").and_then(Value::as_object) {
-        for slug in keys.keys().cloned() {
-            if seen.insert(slug.clone()) {
-                slugs.push(slug);
-            }
-        }
-    }
-
-    slugs
-}
-
-fn provider_status_available(status: &ProviderStatus) -> bool {
-    match status.state {
-        HealthState::Healthy => true,
-        HealthState::Unhealthy { recovery_at } => Instant::now() >= recovery_at,
-        HealthState::Probing => false,
-    }
-}
-
 /// Build a structured response from the adaptive gate threshold store.
 fn build_adaptive_thresholds_response(
     path: &std::path::Path,
@@ -908,53 +726,6 @@ mod tests {
     use crate::runtime::NoOpRuntime;
     use crate::state::AppState;
     use roko_core::config::ServeAuthConfig;
-    use roko_learn::aggregate::CFactorBucket;
-
-    fn snapshot() -> router_state::CascadeSnapshotData {
-        let mut confidence_stats = HashMap::new();
-        confidence_stats.insert(
-            "claude-sonnet-4-5".to_string(),
-            router_state::PersistedModelStatsData {
-                trials: 50,
-                successes: 45,
-            },
-        );
-        confidence_stats.insert(
-            "claude-haiku-4-5".to_string(),
-            router_state::PersistedModelStatsData {
-                trials: 30,
-                successes: 20,
-            },
-        );
-
-        router_state::CascadeSnapshotData {
-            model_slugs: vec![
-                "claude-sonnet-4-5".to_string(),
-                "claude-haiku-4-5".to_string(),
-                "claude-opus-4-6".to_string(),
-            ],
-            confidence_stats,
-        }
-    }
-
-    #[test]
-    fn cascade_response_summarizes_weights_and_recommendations() -> Result<(), Box<dyn Error>> {
-        let _path = std::path::Path::new("/tmp/.roko/learn/cascade-router.json");
-        let response = {
-            // Call cascade endpoint logic via public handler if needed
-            // For unit tests, we verify the cascade response structure
-            let snapshot = snapshot();
-            let total_observations = snapshot
-                .confidence_stats
-                .values()
-                .map(|s| s.trials)
-                .sum::<u64>();
-            assert_eq!(total_observations, 80);
-            assert_eq!(snapshot.model_slugs.len(), 3);
-            Ok(())
-        };
-        response
-    }
 
     fn efficiency_event(
         plan_id: &str,
@@ -1025,80 +796,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn cascade_alias_is_served_under_api_grouping() -> Result<(), Box<dyn Error>> {
-        let (dir, state) = test_state()?;
-        let learn_dir = dir.path().join(".roko").join("learn");
-        tokio::fs::create_dir_all(&learn_dir)
-            .await
-            .map_err(|err| anyhow!("failed to create learn dir for cascade alias test: {err}"))?;
-        let cascade_path = learn_dir.join("cascade-router.json");
-        tokio::fs::write(
-            &cascade_path,
-            serde_json::json!({
-                "model_slugs": ["claude-sonnet-4-5"],
-                "confidence_stats": {
-                    "claude-sonnet-4-5": { "trials": 50, "successes": 30 }
-                }
-            })
-            .to_string(),
-        )
-        .await
-        .map_err(|err| anyhow!("failed to write cascade snapshot fixture: {err}"))?;
-
-        let app = build_router(
-            Arc::clone(&state),
-            &[],
-            ServeAuthConfig {
-                enabled: false,
-                ..ServeAuthConfig::default()
-            },
-        );
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/api/learning/cascade")
-                    .body(Body::empty())
-                    .map_err(|err| anyhow!("failed to build cascade alias request: {err}"))?,
-            )
-            .await
-            .map_err(|err| anyhow!("cascade alias request failed: {err}"))?;
-
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .map_err(|err| anyhow!("failed to read cascade alias response body: {err}"))?;
-        let payload: serde_json::Value = serde_json::from_slice(&body)
-            .map_err(|err| anyhow!("failed to parse cascade alias response body: {err}"))?;
-        assert_eq!(payload["source"], cascade_path.display().to_string());
-        assert_eq!(payload["routing_stats"]["total_observations"], 50);
-        assert_eq!(payload["model_weights"][0]["model"], "claude-sonnet-4-5");
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn experiments_returns_empty_store_when_missing() -> Result<(), Box<dyn Error>> {
-        let (_dir, state) = test_state()?;
-
-        let response = experiments::experiments(State(state))
-            .await
-            .map_err(|err| {
-                anyhow!(
-                    "missing experiments endpoint should succeed: {}",
-                    err.message
-                )
-            })?;
-        let body = response.0;
-
-        assert_eq!(body.running_experiments, 0);
-        assert_eq!(body.concluded_experiments, 0);
-        assert!(body.active_experiments.is_empty());
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn learn_alias_routes_expose_cascade_router_cost_tiers_and_gate_thresholds()
-    -> Result<(), Box<dyn Error>> {
+    async fn learn_cost_tiers_route_summarizes_the_cascade_router() -> Result<(), Box<dyn Error>> {
         let (dir, state) = test_state()?;
         let learn_dir = dir.path().join(".roko").join("learn");
         tokio::fs::create_dir_all(&learn_dir)
@@ -1121,25 +819,6 @@ mod tests {
         .await
         .map_err(|err| anyhow!("failed to write cascade snapshot fixture: {err}"))?;
 
-        let gate_thresholds_path = learn_dir.join("gate-thresholds.json");
-        tokio::fs::write(
-            &gate_thresholds_path,
-            serde_json::json!({"hello": "world"}).to_string(),
-        )
-        .await
-        .map_err(|err| anyhow!("failed to write gate thresholds fixture: {err}"))?;
-
-        let mut config = state.load_roko_config().as_ref().clone();
-        config.models.insert(
-            "sonnet-4-5".into(),
-            roko_core::config::schema::ModelProfile {
-                provider: "anthropic".into(),
-                slug: "claude-sonnet-4-5".into(),
-                ..Default::default()
-            },
-        );
-        state.store_roko_config(config);
-
         let app = build_router(
             Arc::clone(&state),
             &[],
@@ -1149,52 +828,7 @@ mod tests {
             },
         );
 
-        let cascade_response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/api/learn/cascade-router")
-                    .body(Body::empty())
-                    .map_err(|err| {
-                        anyhow!("failed to build cascade-router alias request: {err}")
-                    })?,
-            )
-            .await
-            .map_err(|err| anyhow!("cascade-router alias request failed: {err}"))?;
-        assert_eq!(cascade_response.status(), axum::http::StatusCode::OK);
-        let cascade_body = axum::body::to_bytes(cascade_response.into_body(), usize::MAX)
-            .await
-            .map_err(|err| anyhow!("failed to read cascade-router alias response body: {err}"))?;
-        let cascade_payload: serde_json::Value = serde_json::from_slice(&cascade_body)
-            .map_err(|err| anyhow!("failed to parse cascade-router alias response body: {err}"))?;
-        assert_eq!(
-            cascade_payload["model_slugs"]
-                .as_array()
-                .expect("invariant: cascade response should contain a model_slugs array")
-                .len(),
-            2
-        );
-        assert_eq!(cascade_payload["data_quality"]["has_real_data"], true);
-        assert_eq!(cascade_payload["data_quality"]["entry_count"], 3);
-        assert_eq!(cascade_payload["data_quality"]["null_cost_count"], 0);
-        let models = cascade_payload["models"]
-            .as_array()
-            .expect("invariant: cascade response should contain a models array");
-        assert_eq!(models.len(), 3);
-        let sonnet = models
-            .iter()
-            .find(|model| model["model_slug"] == "claude-sonnet-4-5")
-            .expect("configured model should be present");
-        assert_eq!(sonnet["available"], true);
-        let haiku = models
-            .iter()
-            .find(|model| model["model_slug"] == "claude-haiku-4-5")
-            .expect("unconfigured model should be present");
-        assert_eq!(haiku["available"], false);
-
         let cost_tiers_response = app
-            .clone()
             .oneshot(
                 Request::builder()
                     .method("GET")
@@ -1215,25 +849,6 @@ mod tests {
         assert_eq!(cost_tiers_payload["T1"], 50);
         assert_eq!(cost_tiers_payload["T2"], 4);
 
-        let thresholds_response = app
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/api/learn/gate-thresholds")
-                    .body(Body::empty())
-                    .map_err(|err| {
-                        anyhow!("failed to build gate-thresholds alias request: {err}")
-                    })?,
-            )
-            .await
-            .map_err(|err| anyhow!("gate-thresholds alias request failed: {err}"))?;
-        assert_eq!(thresholds_response.status(), axum::http::StatusCode::OK);
-        let thresholds_body = axum::body::to_bytes(thresholds_response.into_body(), usize::MAX)
-            .await
-            .map_err(|err| anyhow!("failed to read gate-thresholds alias response body: {err}"))?;
-        let thresholds_payload: serde_json::Value = serde_json::from_slice(&thresholds_body)
-            .map_err(|err| anyhow!("failed to parse gate-thresholds alias response body: {err}"))?;
-        assert_eq!(thresholds_payload["hello"], "world");
         Ok(())
     }
 
@@ -1244,29 +859,6 @@ mod tests {
         assert!(!response.data_quality.has_real_data);
         assert_eq!(response.data_quality.entry_count, 0);
         assert_eq!(response.data_quality.null_cost_count, 0);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn experiments_returns_500_for_invalid_json() -> Result<(), Box<dyn Error>> {
-        let (dir, state) = test_state()?;
-        let path = dir.path().join(".roko/learn/experiments.json");
-        let path_parent = path
-            .parent()
-            .ok_or_else(|| anyhow!("experiments fixture path should have a parent directory"))?;
-        tokio::fs::create_dir_all(path_parent)
-            .await
-            .map_err(|err| anyhow!("failed to create learn dir for experiments test: {err}"))?;
-        tokio::fs::write(&path, "{not-json}")
-            .await
-            .map_err(|err| anyhow!("failed to write corrupt experiments fixture: {err}"))?;
-
-        let err = match experiments::experiments(State(state)).await {
-            Ok(_) => return Err(anyhow!("corrupt experiments should fail").into()),
-            Err(err) => err,
-        };
-
-        assert_eq!(err.status, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-        Ok(())
     }
 
     #[test]
@@ -1302,134 +894,6 @@ mod tests {
         assert_eq!(response.cost_trend.len(), 2);
         assert!((response.cost_trend[0].cumulative_cost_usd - 3.0).abs() < 1e-9);
         assert!((response.cost_trend[1].cumulative_cost_usd - 6.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn cfactor_trend_window_defaults_to_24h_and_supports_7d() {
-        use chrono::Duration;
-        assert_eq!(
-            router_state::parse_cfactor_trend_window(None),
-            (Duration::hours(1), 24)
-        );
-        assert_eq!(
-            router_state::parse_cfactor_trend_window(Some("24h")),
-            (Duration::hours(1), 24)
-        );
-        assert_eq!(
-            router_state::parse_cfactor_trend_window(Some("7d")),
-            (Duration::hours(1), 168)
-        );
-        assert_eq!(
-            router_state::parse_cfactor_trend_window(Some("unexpected")),
-            (Duration::hours(1), 24)
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn cfactor_trend_returns_empty_array_when_missing() -> Result<(), Box<dyn Error>> {
-        let (_dir, state) = test_state()?;
-
-        let response = build_router(
-            Arc::clone(&state),
-            &[],
-            ServeAuthConfig {
-                enabled: false,
-                ..ServeAuthConfig::default()
-            },
-        )
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/api/c-factor/trend")
-                .body(Body::empty())
-                .map_err(|err| anyhow!("failed to build c-factor trend request: {err}"))?,
-        )
-        .await
-        .map_err(|err| anyhow!("c-factor trend request failed: {err}"))?;
-
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .map_err(|err| anyhow!("failed to read c-factor trend response body: {err}"))?;
-        let payload: serde_json::Value = serde_json::from_slice(&body)
-            .map_err(|err| anyhow!("failed to parse c-factor trend response body: {err}"))?;
-        assert_eq!(
-            payload["trend"]
-                .as_array()
-                .expect("invariant: c-factor trend response should contain a trend array")
-                .len(),
-            0
-        );
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn cfactor_trend_returns_hourly_buckets_for_default_window() -> Result<(), Box<dyn Error>>
-    {
-        let (dir, state) = test_state()?;
-        let learn_dir = dir.path().join(".roko").join("learn");
-        tokio::fs::create_dir_all(&learn_dir)
-            .await
-            .map_err(|err| anyhow!("failed to create learn dir for c-factor trend test: {err}"))?;
-        let now = chrono::Utc::now();
-        let now_ms = now.timestamp_millis();
-        let hour_ms: i64 = 3_600_000;
-        let hour_start_ms = (now_ms / hour_ms) * hour_ms;
-        let t1 = chrono::DateTime::from_timestamp_millis(hour_start_ms + 10 * 60_000)
-            .unwrap()
-            .to_rfc3339();
-        let t2 = chrono::DateTime::from_timestamp_millis(hour_start_ms + 40 * 60_000)
-            .unwrap()
-            .to_rfc3339();
-        tokio::fs::write(
-            learn_dir.join("c-factor.jsonl"),
-            [
-                serde_json::json!({
-                    "computed_at": t1,
-                    "overall": 0.35
-                })
-                .to_string(),
-                serde_json::json!({
-                    "computed_at": t2,
-                    "overall": 0.65
-                })
-                .to_string(),
-            ]
-            .join("\n")
-                + "\n",
-        )
-        .await
-        .map_err(|err| anyhow!("failed to write c-factor trend fixture: {err}"))?;
-
-        let response = build_router(
-            Arc::clone(&state),
-            &[],
-            ServeAuthConfig {
-                enabled: false,
-                ..ServeAuthConfig::default()
-            },
-        )
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/api/c-factor/trend")
-                .body(Body::empty())
-                .map_err(|err| anyhow!("failed to build c-factor trend request: {err}"))?,
-        )
-        .await
-        .map_err(|err| anyhow!("c-factor trend request failed: {err}"))?;
-
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .map_err(|err| anyhow!("failed to read c-factor trend response body: {err}"))?;
-        let payload: serde_json::Value = serde_json::from_slice(&body)
-            .map_err(|err| anyhow!("failed to parse c-factor trend response body: {err}"))?;
-        let trend: Vec<CFactorBucket> = serde_json::from_value(payload["trend"].clone())
-            .map_err(|err| anyhow!("failed to parse c-factor trend response trend field: {err}"))?;
-        assert_eq!(trend.len(), 24);
-        assert!(trend.iter().any(|bucket| bucket.samples == 2));
-        Ok(())
     }
 
     #[test]

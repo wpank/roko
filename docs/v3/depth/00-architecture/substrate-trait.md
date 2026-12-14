@@ -1,12 +1,13 @@
 # The Substrate (Store) Trait
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/substrate-trait.md`
-> Canonical source: v1 `docs/v1/00-architecture/07-substrate-trait.md`
-> Implementation: `crates/roko-core/src/traits.rs` (Store + Substrate traits),
+> Canonical source: v1 `docs/archive/v1/00-architecture/07-substrate-trait.md`
+> Implementation: `crates/roko-core/src/traits.rs` (the Store trait),
 > `crates/roko-fs/src/file_substrate.rs` (FileSubstrate)
 > Status: **Shipping** -- Store trait with `put`, `get`, `query`, `query_similar`, `prune`,
-> `len`, `is_empty`. Substrate is a blanket-impl alias: `impl<T: Store> Substrate for T {}`.
-> MemorySubstrate and FileSubstrate are implemented. ColdStore (archival) is also shipping.
+> `len`, `is_empty`. The `Substrate` alias of Store was deleted on 2026-12-10 (`55ad820cd`);
+> code names `Store` directly (`CellContext.store` is an `Arc<dyn Store>`). MemorySubstrate and
+> FileSubstrate are implemented. ColdStore (archival) is also shipping.
 
 ---
 
@@ -267,7 +268,7 @@ The two-fabric kernel story:
 ## Cross-References
 
 - `bus-transport-fabric.md` -- The Bus sibling fabric
-- `synapse-traits-12.md` -- All 12 kernel traits
+- `synapse-traits-12.md` -- The kernel traits
 - `score-7-axis-appraisal.md` -- How Score and Decay drive Store queries
 - `decay-variants-and-tier-matrix.md` -- How pruning uses decay
 - `naming-and-glossary.md` -- Canonical terminology

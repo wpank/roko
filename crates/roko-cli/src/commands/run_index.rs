@@ -24,9 +24,6 @@ pub(crate) enum RunIndexCmd {
         /// Perform atomic replacements. Without this flag the command is read-only.
         #[arg(long)]
         apply: bool,
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
         /// Maximum aggregate bytes read across runner/runtime generations.
         #[arg(long, default_value_t = 512 * 1024 * 1024)]
         max_bytes: u64,
@@ -106,7 +103,6 @@ struct ScanState {
 pub(crate) async fn cmd_run_index(cli: &Cli, cmd: RunIndexCmd) -> Result<i32> {
     let RunIndexCmd::Repair {
         apply,
-        workdir,
         max_bytes,
         max_records,
         max_indexes,
@@ -125,7 +121,7 @@ pub(crate) async fn cmd_run_index(cli: &Cli, cmd: RunIndexCmd) -> Result<i32> {
         bail!("--deadline-secs must be greater than zero");
     }
 
-    let workdir = workdir.unwrap_or_else(|| resolve_workdir(cli));
+    let workdir = resolve_workdir(cli);
     let report = tokio::task::spawn_blocking(move || {
         repair_indexes(
             &workdir,
@@ -607,7 +603,7 @@ impl StagingSet {
         if parent.exists() {
             reject_symlink(parent, "run index directory")?;
         } else {
-            std::fs::create_dir_all(parent)
+            roko_core::roko_dir::create_dir_all(parent)
                 .with_context(|| format!("create run index directory {}", parent.display()))?;
         }
         ensure_directory_inside(parent, &self.roko_dir)?;
@@ -750,7 +746,7 @@ impl RepairLocks {
             if runtime.exists() {
                 reject_symlink(&runtime, "runtime lock directory")?;
             } else {
-                std::fs::create_dir_all(&runtime)?;
+                roko_core::roko_dir::create_dir_all(&runtime)?;
             }
             ensure_directory_inside(&runtime, roko_dir)?;
         }

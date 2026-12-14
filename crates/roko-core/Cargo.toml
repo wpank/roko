@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Roko kernel: Signal type and the six universal traits (Substrate, Scorer, Gate, Router, Composer, Policy)."
+description = "Roko kernel: the Signal type, the eight kernel traits (Store, ColdStore, Score, Verify, Compose, React, Bus, Connect), and the config schema and shared types every roko crate uses."
 
 [lints]
 workspace = true
@@ -40,7 +40,10 @@ tracing = { workspace = true }
 arc-swap = "1"
 notify = { workspace = true }
 uuid = { workspace = true }
-rand = { workspace = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+# `roko_dir`: opening, judging and tightening `.roko` without following links.
+rustix = { version = "1.1.4", features = ["fs", "process"] }
 
 [dev-dependencies]
 proptest = { workspace = true }

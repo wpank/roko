@@ -1,5 +1,7 @@
 # 23 -- Arenas, Evals, and Bounties
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Arena = universal measurement surface. Eval = calibration against ground truth. Bounty = paid task with escrow. All three feed the reputation registry and the cascade router's learning loop. The 7-step flywheel converts raw attempts into calibrated knowledge. Pattern extraction produces Heuristic Signals with mandatory falsifiers.
 
 **Depends on**: [01-SIGNAL](01-SIGNAL.md) (Signal/Pulse, demurrage, HDC fingerprints, Heuristic kind), [02-CELL](02-CELL.md) (Cell trait, Verify protocol, predict-publish-correct, conjunctive/Pareto scoring), [03-GRAPH](03-GRAPH.md) (Graph composition), [04-EXECUTION](04-EXECUTION.md) (Flow lifecycle), [07-LEARNING](07-LEARNING.md) (4 loops, Variance Inequality), [06-MEMORY](06-MEMORY.md) (demurrage, knowledge distillation), [22-REGISTRIES](22-REGISTRIES.md) (reputation registry, InsightStore), [08-GATEWAY](08-GATEWAY.md) (CascadeRouter)

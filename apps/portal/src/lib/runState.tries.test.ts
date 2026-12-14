@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { WireDashboardEvent, WireDashboardSnapshot } from '@/api/contracts';
-import { fromSnapshot } from '@/lib/runState';
+import { applyEvent, fromSnapshot } from '@/lib/runState';
 import { foldEvents } from '@/test/dom';
 
 const KEY = 'greeting/T3';
@@ -138,7 +138,7 @@ describe('tries', () => {
       errors: [],
       stats: { cost_usd_total: 0, total_input_tokens: 0, total_output_tokens: 0 },
     } as WireDashboardSnapshot;
-    const task = fromSnapshot(snapshot, 9_000).tasks[KEY]!;
+    const task = fromSnapshot(snapshot).tasks[KEY]!;
     expect(task.attempts).toBe(2);
     expect(task.tries?.map((t) => [t.attempt, t.state])).toEqual([
       [1, 'failed'],
@@ -153,6 +153,50 @@ describe('the plan check', () => {
       { type: 'plan_started', plan_id: 'greeting', tasks_total: 3 },
       { type: 'plan_check_finished', plan_id: 'greeting', passed: true, name: 'runs', step: 1, steps: 1 },
     ]);
-    expect(checked.plans.greeting!.planCheck).toEqual({ passed: true, name: 'runs' });
+    expect(checked.plans.greeting!.planChecks).toEqual([{ step: 1, steps: 1, name: 'runs', passed: true }]);
+  });
+
+  it('keeps each step’s own latest result, in step order, and a new run starts with none', () => {
+    const step = (n: number, passed: boolean): WireDashboardEvent => ({
+      type: 'plan_check_finished', plan_id: 'greeting', passed, name: `step ${n}`, step: n, steps: 3,
+    });
+    const checked = foldEvents([
+      { type: 'plan_started', plan_id: 'greeting', tasks_total: 3 },
+      step(2, true),
+      step(1, true),
+      step(2, false),
+      { type: 'plan_completed', plan_id: 'greeting', success: false },
+    ]);
+    expect(checked.plans.greeting!.planChecks).toEqual([
+      { step: 1, steps: 3, name: 'step 1', passed: true },
+      { step: 2, steps: 3, name: 'step 2', passed: false },
+    ]);
+    const again = applyEvent(checked, { type: 'plan_started', plan_id: 'greeting', tasks_total: 3 }, 9_000);
+    expect(again.plans.greeting!.planChecks).toEqual([]);
+  });
+
+  it('comes back from the snapshot after a reload', () => {
+    const run = fromSnapshot(
+      {
+        plans: {
+          greeting: {
+            plan_id: 'greeting', phase: 'failed', active: false, tasks_total: 3, tasks_done: 3, tasks_failed: 0,
+            plan_checks: [
+              { step: 1, steps: 3, name: 'cargo build', passed: true },
+              { step: 2, steps: 3, name: 'cargo test', passed: false },
+            ],
+          },
+        },
+        tasks: {},
+        agents: {},
+        gates: [],
+        errors: [],
+        stats: { cost_usd_total: 0, total_input_tokens: 0, total_output_tokens: 0 },
+      },
+    );
+    expect(run.plans.greeting!.planChecks).toEqual([
+      { step: 1, steps: 3, name: 'cargo build', passed: true },
+      { step: 2, steps: 3, name: 'cargo test', passed: false },
+    ]);
   });
 });

@@ -22,6 +22,9 @@ links = { depends_on = [], blocks = [], related = ["bug-f4e133", "bug-66f5a1", "
 [[verify]]
 command = "python3 -c \"import json,subprocess,sys; g='crates/roko-agent/src/claude_cli_guard.py'; cmds=['find . -name x | xargs rm','fd -e rs -x rm','ssh host rm -rf /srv/app','parallel rm -rf ::: a b']; sys.exit(any(subprocess.run(['python3',g],input=json.dumps({'tool_name':'Bash','tool_input':{'command':c}}),text=True,capture_output=True).returncode != 2 for c in cmds))\""
 
+[[verify]]
+command = "grep -q '^deny find . -name x | xargs rm$' crates/roko-agent/src/safety/shell_policy_cases.txt && grep -q '^deny fd -e rs -x rm$' crates/roko-agent/src/safety/shell_policy_cases.txt && grep -q '^deny ssh host rm -rf /srv/app$' crates/roko-agent/src/safety/shell_policy_cases.txt && grep -q '^deny parallel rm -rf ::: a b$' crates/roko-agent/src/safety/shell_policy_cases.txt && grep -rqw 'fn shell_policy_cases_agree' crates/roko-agent/src && cargo test -p roko-agent --lib shell_policy_cases_agree"
+
 [closed]
 at = 2026-09-30
 by = "coordinator (session 7622b882)"

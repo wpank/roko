@@ -34,9 +34,11 @@ jobs:
   deploy:
     name: Deploy
     runs-on: ubuntu-latest
-    # Held off until bug-7eef96 (a Privy JWT grants admin on publicly bound servers) is fixed:
-    # otherwise the first push to main would ship that server. To re-enable after the fix,
-    # set the repository variable ALLOW_PUBLIC_DEPLOY=true.
+    # Fly builds the root Dockerfile remotely (a release build of roko-cli).
+    timeout-minutes: 60
+    # Skipped unless the repository variable ALLOW_PUBLIC_DEPLOY is true. It first held back
+    # bug-7eef96 (a Privy JWT granted admin on publicly bound servers), which is fixed; it now
+    # stays unset because publishing needs Will's go (gap-8636f8).
     if: ${{ vars.ALLOW_PUBLIC_DEPLOY == 'true' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
     steps:
       - uses: actions/checkout@v4

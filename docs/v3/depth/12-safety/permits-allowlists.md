@@ -1,7 +1,7 @@
 # Permits and Allowlists
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/permits-allowlists.md`
-> Canonical source: v1 `docs/v1/11-safety/04-permits-allowlists.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/04-permits-allowlists.md`
 > Status: **Shipping**. Role-based permissions, task-level tool filters, and
 > `AgentContract` tool policy are live. Unknown roles deny all tools.
 

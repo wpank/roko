@@ -130,7 +130,7 @@ Observability is part of the container contract:
 
 - Structured logs go to stderr by default (via `tracing`)
 - `/metrics` exposes Prometheus-compatible metrics
-- `/healthz` and `/readyz` match orchestrator probes
+- `/health` (liveness) and `/ready` (readiness) answer orchestrator probes
 - OpenTelemetry can be enabled through standard environment variables
 
 For shared container hosts, multi-tenancy is enforced by the service
@@ -187,7 +187,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?Required}
       RUST_LOG: info
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:6677/readyz"]
+      test: ["CMD", "curl", "-f", "http://localhost:6677/health"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -196,9 +196,9 @@ volumes:
   roko_data:
 ```
 
-Health checks use `/readyz` so Compose, Helm, Fly.io, and Kubernetes all
-agree on readiness. A shared volume gives the container a durable state
-directory.
+Health checks use `/health`, the path the shipped Fly.io and Railway configs
+probe; `/ready` is the readiness probe. A shared volume gives the container a
+durable state directory.
 
 ### docker-compose.dev.yml
 

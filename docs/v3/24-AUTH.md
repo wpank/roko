@@ -245,10 +245,12 @@ accept an unauthenticated callback.
 ## 5. Scope-Based Route Authorization
 
 After a credential is validated, the middleware checks whether the caller's scope
-is sufficient for the requested route. A static `ROUTE_SCOPE_MANIFEST` in the
-middleware maps every mutating route prefix to a required scope. A prefix matches
-only at a path-segment boundary: `/api/run` covers `/api/run/...` but not
-`/api/runs`, which has its own entry.
+is sufficient for the requested route. One table, `ROUTE_GUARDS` in
+`routes/route_guard.rs`, says what each route needs: the scope here and the RBAC
+permission of §6. A row covers a set of methods and a path pattern (`*` is one
+segment, a final `**` any further segments), matched against the path the client
+sent, so `/api/run/**` covers `/api/run/...` but not `/api/runs`. The first
+matching row wins.
 
 ### 5.1 Scope Hierarchy
 
@@ -263,7 +265,7 @@ An `"admin"` scope satisfies any route requirement. `"write"` satisfies `"write"
 and `"read"`. Scoped tokens like `"agent:write"` only satisfy their exact scope
 and `"read"`.
 
-### 5.2 Route Scope Manifest (excerpt)
+### 5.2 Route guards (excerpt)
 
 | Route prefix | Required scope |
 |--------------|---------------|
@@ -273,6 +275,7 @@ and `"read"`.
 | `/api/secrets` | `admin` |
 | `/api/config` | `admin` |
 | `/api/registries` | `admin` |
+| `/api/safety` | `admin` |
 | `/api/events/ingest` | `agent:write` |
 | `/api/agents` | `agent:write` |
 | `/relay` | `agent:write` |
@@ -284,10 +287,11 @@ and `"read"`.
 | `/api/run` | `write` |
 | All other GET/HEAD/OPTIONS | `read` |
 
-Extension routes registered by plugins at startup are checked against the same
-scope vocabulary via `register_extension_route_scopes`. Unclassified mutating
-routes fall through to `SCOPE_WRITE_UNCLASSIFIED`, which is the fail-closed
-sentinel.
+The scopes plugins declare for their webhook routes are registered at startup
+(`register_extension_route_scopes`) and read only for a path no row matches. A
+mutating route with no row needs `write:unclassified`, which acts as `write`, and
+`config:edit`: it fails closed. `route_guard.snapshot` lists what every
+inventoried route needs, and a test fails for a route with no row.
 
 ### 5.3 Enforcement Modes
 

@@ -1,5 +1,7 @@
 # 25 — Deployment
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [32-DEPLOYMENT.md](../v3/32-DEPLOYMENT.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Local development, cloud deployment, daemon lifecycle, WASM packaging, brain export/import with Merkle-CRDT sync, secrets management, and worker mode. The same binary runs everywhere; configuration selects the scale. Every deployment artifact is a Graph of Cells processing Signals through Bus and Store.
 
 > **Implementation status:** IMPLEMENTED (~80%) — Daemon lifecycle (start/stop/status/logs/install) IMPLEMENTED with systemd integration. `roko serve` on :6677 IMPLEMENTED. `roko worker` IMPLEMENTED. Integrity-protected knowledge file export/import and staged directory backup/restore IMPLEMENTED. Deploy commands (railway/fly/docker) PARTIAL. WASM packaging and network Merkle-CRDT peer sync NOT implemented.

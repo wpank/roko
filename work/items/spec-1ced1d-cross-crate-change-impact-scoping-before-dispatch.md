@@ -8,11 +8,11 @@ severity = "p2"
 size = "L"
 subsystem = ["roko-cli/impact-analysis"]
 created = 2026-09-29
-updated = 2026-10-27
+updated = 2026-12-11
 last_verified = 2026-10-27
 last_verified_rev = "15335e2f9"
 source = "tmp/backlog/231-cross-crate-change-impact-scoping.md"
-anchors = ["crates/roko-cli/src/runner/impact_analysis.rs::analyze", "crates/roko-cli/src/runner/preflight.rs::check_declared_change_impact", "crates/roko-cli/src/graph_task_dispatch/verification.rs::GraphTaskDispatcher::settle_task_verification", "crates/roko-cli/src/dispatch/prompt_builder.rs::declared_impact_context", "crates/roko-cli/src/graph_task_dispatch/inert_settings.rs::graph_engine_inert_settings", "crates/roko-cli/src/graph_task_dispatch/verify_focus.rs", "crates/roko-cli/src/commands/impact.rs::cmd_impact"]
+anchors = ["crates/roko-cli/src/runner/impact_analysis.rs::analyze", "crates/roko-cli/src/graph_task_dispatch/verification.rs::GraphTaskDispatcher::settle_task_verification", "crates/roko-cli/src/dispatch/prompt_builder.rs::declared_impact_context", "crates/roko-cli/src/graph_task_dispatch/inert_settings.rs::graph_engine_inert_settings", "crates/roko-cli/src/graph_task_dispatch/verify_focus.rs", "crates/roko-cli/src/commands/impact.rs::cmd_impact"]
 goal = "core"
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
@@ -82,6 +82,11 @@ Done and live: the analysis library and its unit fixtures (spec checklist 1-3 at
 preflight diagnostic, the reverse-dependent compile gate, planned-vs-actual telemetry from the gate.
 Not started: the runtime fixture (spec acceptance 1), plan-generation `read_files` enrichment, latency
 reporting, fixed-SHA scoped-vs-full benchmark. The August status notes below predate the deletion.
+
+2026-12-11: `runner/preflight.rs` was deleted with its uncalled `run_preflight_checks` (4cd0e05cf,
+find-3cf07e), and `check_declared_change_impact` with it. Step 1 below now brings that check back from
+`git show 4cd0e05cf^:crates/roko-cli/src/runner/preflight.rs` into the code that calls it
+(`run_graph_plan`, `roko plan validate`), rather than making a private function public.
 
 ## Plan
 

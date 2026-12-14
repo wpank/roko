@@ -9,11 +9,11 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-core/config", "roko-cli/inert_settings"]
 created = 2026-10-15
-updated = 2026-10-27
+updated = 2026-12-10
 last_verified = 2026-10-27
 last_verified_rev = "15335e2f9"
 source = "status-quo-2026-10-15#finding-42"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/inert_settings.rs::graph_engine_inert_settings", "crates/roko-core/src/config/presets.rs", "roko.toml", "crates/roko-core/src/config/learning.rs::LearningConfig", "crates/roko-learn/src/routing_extras.rs::LookaheadRouter"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/inert_settings.rs::graph_engine_inert_settings", "crates/roko-core/src/config/presets.rs", "roko.toml", "crates/roko-core/src/config/learning.rs::LearningConfig"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["spec-9a3131", "spec-1ced1d"], supersedes = [], duplicate_of = "" }
 
@@ -79,3 +79,11 @@ this item's list and its test. That makes nine, which the test should cover:
 
 The dream keys `dream_on_completion` and `[learning.dreams] trigger_on_plan_complete` are inert too, but they are
 gap-01fb50's.
+
+2026-12-10 (refactor round, CORE-15, find-3f4a85): `learning.knowledge_wave_context`, `learning.file_intel_max_entries`
+and `learning.warning_max_entries` were removed from the schema (`REMOVED_CONFIG_KEYS`: an old roko.toml still loads,
+with a "was removed" warning), so they leave this item's list; the other knobs still stand.
+
+2026-12-10 (refactor round, RE1, find-f8889a): `crates/roko-learn/src/routing_extras.rs` (`LookaheadRouter`,
+`route_with_lookahead`) is deleted: nothing called it. `use_lookahead_router` stays on this item's list, now with no
+code behind it at all; the anchor to routing_extras.rs is dropped.

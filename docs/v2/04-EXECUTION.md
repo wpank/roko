@@ -1,10 +1,12 @@
 # 04 — Execution Engine
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [04-EXECUTION.md](../v3/04-EXECUTION.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > A single runtime for ALL Graphs. Manages Flow lifecycle, Hot Graph ticking, deterministic replay via the Workflow/Activity split, failure strategies, resumability, budget enforcement, and concurrency. Every lifecycle event is a Pulse on Bus. The cognitive loop is a 7-Cell Hot Graph with T0 short-circuit handling ~80% of ticks at zero cost.
 > **Implementation status:** CONVERGED — **Graph is the sole production engine** (default
-> `PlanEngine::Graph`); WorkflowEngine deleted (#276); Runner-v2 retained as `--engine legacy`
-> only. GraphEngine provides sequential or bounded parallel DAG execution, output flow between
-> topological waves, Activity replay/recording, and restart-durable Hot tick/output/budget
+> `PlanEngine::Graph`); WorkflowEngine deleted (#276); Runner-v2 deleted on 2026-09-06
+> (`6b5da8616`), and `--engine legacy` exits with an error. GraphEngine provides
+> sequential or bounded parallel DAG execution, output flow between topological waves, Activity replay/recording, and restart-durable Hot tick/output/budget
 > state carry-over. FlowStatus tracking and the full 9-step runner loop exist. Conditional
 > routing is live across sequential, parallel, snapshot-resume, and Flow paths, including
 > normal untaken-branch semantics. Live provider dispatch for converted plan tasks,
@@ -512,12 +514,12 @@ roko plan run plans/my-plan/
 # Resume from the latest checkpoint
 roko plan run plans/my-plan/ --resume-plan
 
-# Use the legacy Runner-v2 engine (deprecated, retained for one release cycle)
-roko plan run plans/my-plan/ --engine legacy
-
-# The canonical crash-recovery snapshot is written here
-jq . .roko/state/state-snapshot.json
+# The checkpoint a resume reads (one directory per plan)
+jq . .roko/state/graph/my-plan/checkpoint.json
 ```
+
+`--engine legacy` (alias `runner-v2`) still parses but exits with an error: the Runner-v2
+engine was deleted on 2026-09-06 (`6b5da8616`).
 
 ---
 

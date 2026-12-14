@@ -56,9 +56,9 @@ struct DiffBase {
 pub(super) struct DiffBases {
     bases: parking_lot::Mutex<HashMap<String, DiffBase>>,
     /// The paths each task's latest attempt changed, by attempt key, kept
-    /// from the screen's diff for the dispatch outcome
-    /// ([`GraphTaskDispatcher::take_changed_files`]): once the task passes,
-    /// its base is gone.
+    /// from the screen's diff for the feedback of an attempt the plan branch
+    /// refuses ([`GraphTaskDispatcher::take_changed_files`]): by then the
+    /// task's base is gone.
     changed: parking_lot::Mutex<HashMap<String, Vec<String>>>,
 }
 
@@ -496,10 +496,7 @@ fn blob_id(id: &str) -> Option<String> {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use roko_graph::cells::NoopAttemptRecorder;
-
     use super::*;
-    use crate::graph_task_dispatch::streaming_event_channel_capacity;
     use crate::graph_task_dispatch::tests::{
         VERIFY_PROVIDER, make_spec, make_test_dispatcher, no_auto_fix, verify_step,
     };
@@ -630,9 +627,10 @@ printf '%s\n' '{"type":"content_block_delta","delta":{"text":"done"}}'
 printf '%s\n' '{"type":"result","session_id":"s","model":"claude-sonnet-4-6","total_cost_usd":0.01,"usage":{"input_tokens":5,"output_tokens":10}}'
 "#;
 
-    /// Stream one attempt of a task that must change `src/lib.rs`, in a git
-    /// repository whose fake Claude CLI runs `provider`.
-    async fn stream_attempt(provider: &str) -> Result<TaskDispatchOutcome> {
+    /// Dispatch one attempt of a task that must change `src/lib.rs`, in a git
+    /// repository whose fake Claude CLI runs `provider`: its result, and the
+    /// paths the screen's diff kept for it.
+    async fn dispatch_attempt(provider: &str) -> (Result<Vec<Signal>>, Vec<String>) {
         let temp = tempfile::tempdir().expect("tempdir");
         commit_repo(
             temp.path(),
@@ -647,41 +645,41 @@ printf '%s\n' '{"type":"result","session_id":"s","model":"claude-sonnet-4-6","to
         .await;
         task.files = vec!["src/lib.rs".to_string()];
         task.verify = vec![verify_step("structural", "grep -q 'fn two' src/lib.rs")];
-        let lease = TaskLease {
-            path: temp.path().to_path_buf(),
-            fingerprint: "test-fingerprint".to_string(),
-        };
-        let (event_tx, _event_rx) = tokio::sync::mpsc::channel(streaming_event_channel_capacity());
-        dispatcher
-            .dispatch_streaming(
+        let result = dispatcher
+            .dispatch(
                 &make_spec(&task),
                 Vec::new(),
                 &CellContext::new().with_cell_id("T-STREAM".to_string()),
-                &lease,
-                event_tx,
-                &NoopAttemptRecorder,
             )
-            .await
+            .await;
+        let kept = dispatcher
+            .diff_bases
+            .changed
+            .lock()
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        (result, kept)
     }
 
     #[tokio::test]
-    async fn streaming_attempts_record_their_diff_base_and_changed_files() {
-        // With a base recorded, the screen's diff checks see a streamed
-        // attempt: one that changes nothing, on a tree that does not already
-        // pass its verify steps, is rejected.
-        let error = stream_attempt(VERIFY_PROVIDER)
-            .await
-            .expect_err("a streamed attempt that changed nothing");
+    async fn attempts_record_their_diff_base_and_changed_files() {
+        // With a base recorded, the screen's diff checks see the attempt:
+        // one that changes nothing, on a tree that does not already pass its
+        // verify steps, is rejected.
+        let (result, kept) = dispatch_attempt(VERIFY_PROVIDER).await;
+        let error = result.expect_err("an attempt that changed nothing");
         assert!(
             matches!(&error, RokoError::Verify { gate, .. } if gate == "pre_verify:no_changes"),
             "{error}"
         );
+        assert!(kept.is_empty(), "{kept:?}");
 
-        // A streamed attempt that changes a file reports it.
-        let outcome = stream_attempt(ADDS_TWO)
-            .await
-            .expect("the streamed change passes");
-        assert_eq!(outcome.outcome, TaskDispatchOutcomeKind::Succeeded);
-        assert_eq!(outcome.changed_files, ["src/lib.rs"]);
+        // An attempt that changes a file passes, and its change is kept for
+        // the feedback of a refused landing.
+        let (result, kept) = dispatch_attempt(ADDS_TWO).await;
+        result.expect("the change passes");
+        assert_eq!(kept, ["src/lib.rs"]);
     }
 }

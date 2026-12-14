@@ -63,9 +63,7 @@ async fn get_config(State(state): State<Arc<AppState>>) -> Result<Json<Value>, A
     Ok(Json(value))
 }
 
-/// `GET /api/config/toml` — return the raw `roko.toml` content as `text/toml`.
-///
-/// Used by Builder workspaces to copy the live config into ephemeral directories.
+/// `GET /api/config/toml` — return the live config as TOML, secrets masked.
 async fn get_config_toml(
     State(state): State<Arc<AppState>>,
 ) -> Result<([(axum::http::header::HeaderName, &'static str); 1], String), ApiError> {
@@ -116,39 +114,18 @@ fn update_config_transaction_with_hook<F>(
 where
     F: FnOnce(),
 {
-    update_config_transaction_with_hooks(state, partial, after_lock, || {})
+    update_config_transaction_with_persistence_hook(state, partial, after_lock, || {})
 }
 
-fn update_config_transaction_with_hooks<F, G>(
-    state: &AppState,
-    partial: Value,
-    after_lock: F,
-    before_ephemeral_propagation: G,
-) -> Result<UpdateCommit, ApiError>
-where
-    F: FnOnce(),
-    G: FnOnce(),
-{
-    update_config_transaction_with_persistence_hook(
-        state,
-        partial,
-        after_lock,
-        || {},
-        before_ephemeral_propagation,
-    )
-}
-
-fn update_config_transaction_with_persistence_hook<F, G, H>(
+fn update_config_transaction_with_persistence_hook<F, G>(
     state: &AppState,
     partial: Value,
     after_lock: F,
     before_main_persistence: G,
-    before_ephemeral_propagation: H,
 ) -> Result<UpdateCommit, ApiError>
 where
     F: FnOnce(),
     G: FnOnce(),
-    H: FnOnce(),
 {
     let _owner = CONFIG_MUTATION_GATE
         .lock()
@@ -198,35 +175,11 @@ where
     roko_fs::atomic_write_bytes(&config_path, source_toml.as_bytes())
         .map_err(|e| ApiError::internal(format!("write roko.toml: {e}")))?;
 
-    // The request's blocking transaction owns main-file persistence,
-    // propagation, and live publication as one ordered unit. Once this task
-    // starts, dropping the async request future does not cancel it. Keeping the
-    // ownership gate through propagation prevents an older accepted update
-    // from overwriting a newer generation in an ephemeral workspace.
-    before_ephemeral_propagation();
-    let workspaces = state
-        .ephemeral_workspaces
-        .blocking_read()
-        .values()
-        .map(|workspace| (workspace.id.clone(), workspace.path.clone()))
-        .collect::<Vec<_>>();
-    for (workspace_id, path) in workspaces {
-        let workspace_config = path.join("roko.toml");
-        if let Err(error) = roko_fs::atomic_write_bytes(&workspace_config, source_toml.as_bytes()) {
-            // Ephemeral copies are best-effort replicas. A failure is isolated
-            // to that workspace and does not roll back authoritative main-file
-            // truth or leave the main file and live state divergent.
-            tracing::warn!(
-                %workspace_id,
-                path = %workspace_config.display(),
-                %error,
-                "failed to propagate committed config to ephemeral workspace"
-            );
-        }
-    }
-
-    // Main-file atomic persistence is the authoritative fallible commit. The
-    // live swap is infallible and occurs before releasing mutation ownership.
+    // The request's blocking transaction owns main-file persistence and live
+    // publication as one ordered unit: once this task starts, dropping the
+    // async request future does not cancel it. Main-file atomic persistence is
+    // the authoritative fallible commit; the live swap is infallible and
+    // occurs before releasing mutation ownership.
     state.store_roko_config(effective_updated);
     let generation = CONFIG_MUTATION_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     tracing::debug!(generation, path = %config_path.display(), "committed config update");
@@ -1474,7 +1427,6 @@ default_model = "first"
                 std::fs::remove_file(&config_path).expect("remove source before persistence");
                 std::fs::create_dir(&config_path).expect("replace target with directory");
             },
-            || {},
         )
         .expect_err("atomic replacement of a directory must fail");
 
@@ -1487,18 +1439,6 @@ default_model = "first"
     fn waiting_reload_cannot_publish_stale_work_over_put_generation() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = test_state(dir.path().to_path_buf(), RokoConfig::default());
-        let workspace = dir.path().join("ephemeral-reload-order");
-        std::fs::create_dir_all(&workspace).expect("create ephemeral workspace");
-        state.ephemeral_workspaces.blocking_write().insert(
-            "reload-order".to_string(),
-            crate::state::WorkspaceInfo {
-                id: "reload-order".to_string(),
-                path: workspace.clone(),
-                created_at: 0,
-                last_accessed_at: 0,
-                status: crate::state::WorkspaceStatus::Active,
-            },
-        );
 
         let mut stale = RokoConfig::default();
         stale.server.port = 1111;
@@ -1550,53 +1490,30 @@ default_model = "first"
         .expect("parse persisted config");
         assert_eq!(persisted.server.bind, live.server.bind);
         assert_eq!(persisted.server.port, live.server.port);
-        let ephemeral: RokoConfig = toml::from_str(
-            &std::fs::read_to_string(workspace.join("roko.toml")).expect("read propagated config"),
-        )
-        .expect("parse propagated config");
-        assert_eq!(
-            ephemeral, persisted,
-            "reload raced or rewrote PUT propagation"
-        );
     }
 
+    /// A newer PUT waits while an older one holds config ownership, and the
+    /// newer one's write is what the file and the live generation end with.
     #[test]
-    fn older_put_cannot_propagate_after_newer_put() {
+    fn newer_put_waits_for_an_older_one_and_wins() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = test_state(dir.path().to_path_buf(), RokoConfig::default());
-        let workspace = dir.path().join("ephemeral-ordered");
-        std::fs::create_dir_all(&workspace).expect("create ephemeral workspace");
-        state.ephemeral_workspaces.blocking_write().insert(
-            "ordered".to_string(),
-            crate::state::WorkspaceInfo {
-                id: "ordered".to_string(),
-                path: workspace.clone(),
-                created_at: 0,
-                last_accessed_at: 0,
-                status: crate::state::WorkspaceStatus::Active,
-            },
-        );
 
         let (older_ready_tx, older_ready_rx) = std::sync::mpsc::channel();
         let (release_older_tx, release_older_rx) = std::sync::mpsc::channel();
         let older_state = Arc::clone(&state);
         let older = std::thread::spawn(move || {
-            update_config_transaction_with_hooks(
+            update_config_transaction_with_hook(
                 &older_state,
                 serde_json::json!({"server": {"port": 1111}}),
-                || {},
                 || {
-                    older_ready_tx
-                        .send(())
-                        .expect("signal older before propagation");
-                    release_older_rx.recv().expect("release older propagation");
+                    older_ready_tx.send(()).expect("signal older ownership");
+                    release_older_rx.recv().expect("release older PUT");
                 },
             )
             .expect("commit older PUT");
         });
-        older_ready_rx
-            .recv()
-            .expect("older reached propagation barrier");
+        older_ready_rx.recv().expect("older holds ownership");
 
         let newer_state = Arc::clone(&state);
         let newer = std::thread::spawn(move || {
@@ -1606,11 +1523,7 @@ default_model = "first"
         std::thread::sleep(std::time::Duration::from_millis(75));
         assert!(
             !newer.is_finished(),
-            "newer PUT entered while older propagation retained ownership"
-        );
-        assert!(
-            !workspace.join("roko.toml").exists(),
-            "older propagated before its deterministic release"
+            "newer PUT entered while the older one held ownership"
         );
 
         release_older_tx.send(()).expect("release older PUT");
@@ -1623,53 +1536,35 @@ default_model = "first"
             &std::fs::read_to_string(dir.path().join("roko.toml")).expect("read main config"),
         )
         .expect("parse main config");
-        let replica: RokoConfig = toml::from_str(
-            &std::fs::read_to_string(workspace.join("roko.toml")).expect("read ephemeral config"),
-        )
-        .expect("parse ephemeral config");
         assert_eq!(main.server.port, 2222);
-        assert_eq!(replica, main, "older propagation overwrote newer truth");
         let expected = effective_from_source(&dir.path().join("roko.toml"), &main);
         assert_eq!(*live, expected, "live effective generation diverged");
     }
 
+    /// A PUT whose caller goes away still writes the file and publishes the
+    /// live generation: the blocking transaction owns both.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancelled_put_finishes_propagation_and_publication() {
+    async fn cancelled_put_finishes_persistence_and_publication() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = test_state(dir.path().to_path_buf(), RokoConfig::default());
-        let workspace = dir.path().join("ephemeral-cancelled");
-        tokio::fs::create_dir_all(&workspace)
-            .await
-            .expect("create ephemeral workspace");
-        state.ephemeral_workspaces.write().await.insert(
-            "cancelled".to_string(),
-            crate::state::WorkspaceInfo {
-                id: "cancelled".to_string(),
-                path: workspace.clone(),
-                created_at: 0,
-                last_accessed_at: 0,
-                status: crate::state::WorkspaceStatus::Active,
-            },
-        );
 
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let transaction_state = Arc::clone(&state);
         let caller = tokio::spawn(async move {
             tokio::task::spawn_blocking(move || {
-                update_config_transaction_with_hooks(
+                update_config_transaction_with_hook(
                     &transaction_state,
                     serde_json::json!({"server": {"port": 3333}}),
-                    || {},
                     || {
                         ready_tx.send(()).expect("signal transaction ownership");
-                        release_rx.recv().expect("release propagation");
+                        release_rx.recv().expect("release transaction");
                     },
                 )
             })
             .await
         });
-        ready_rx.await.expect("transaction reached propagation");
+        ready_rx.await.expect("transaction holds ownership");
         caller.abort();
         assert!(caller.await.expect_err("caller cancelled").is_cancelled());
         release_tx.send(()).expect("release detached transaction");
@@ -1687,50 +1582,9 @@ default_model = "first"
                 .expect("read main config"),
         )
         .expect("parse main config");
-        let replica: RokoConfig = toml::from_str(
-            &tokio::fs::read_to_string(workspace.join("roko.toml"))
-                .await
-                .expect("read ephemeral config"),
-        )
-        .expect("parse ephemeral config");
         assert_eq!(main.server.port, 3333);
-        assert_eq!(replica, main);
         let expected = effective_from_source(&dir.path().join("roko.toml"), &main);
         assert_eq!(*state.load_roko_config(), expected);
-    }
-
-    #[test]
-    fn ephemeral_write_failure_does_not_diverge_main_and_live() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let state = test_state(dir.path().to_path_buf(), RokoConfig::default());
-        let workspace = dir.path().join("ephemeral-failure");
-        std::fs::create_dir_all(workspace.join("roko.toml"))
-            .expect("make replica target unwritable as a file");
-        state.ephemeral_workspaces.blocking_write().insert(
-            "failure".to_string(),
-            crate::state::WorkspaceInfo {
-                id: "failure".to_string(),
-                path: workspace.clone(),
-                created_at: 0,
-                last_accessed_at: 0,
-                status: crate::state::WorkspaceStatus::Active,
-            },
-        );
-
-        update_config_transaction(&state, serde_json::json!({"server": {"port": 4444}}))
-            .expect("ephemeral failure is non-authoritative");
-
-        let main: RokoConfig = toml::from_str(
-            &std::fs::read_to_string(dir.path().join("roko.toml")).expect("read main config"),
-        )
-        .expect("parse main config");
-        assert_eq!(main.server.port, 4444);
-        let expected = effective_from_source(&dir.path().join("roko.toml"), &main);
-        assert_eq!(*state.load_roko_config(), expected);
-        assert!(
-            workspace.join("roko.toml").is_dir(),
-            "failed replica must remain isolated"
-        );
     }
 
     #[test]
@@ -1798,9 +1652,6 @@ slug = "global-shared"
             assert!(committed.models.contains_key("local"));
             assert!(!committed.models.contains_key("shared"));
             assert!(!committed.providers.contains_key("global-provider"));
-            let replica = std::fs::read_to_string(workdir.join("ephemeral/roko.toml"))
-                .expect("read source replica");
-            assert_eq!(replica, source_text, "replica diverged from project source");
         }
     }
 
@@ -1828,19 +1679,6 @@ slug = "global-shared"
         let before = state.load_roko_config();
         assert_eq!(before.agent.default_model, "shared");
         assert_eq!(before.models["shared"].provider, "global-provider");
-
-        let workspace = workdir.join("ephemeral");
-        std::fs::create_dir_all(&workspace).expect("create ephemeral workspace");
-        state.ephemeral_workspaces.blocking_write().insert(
-            "exact-key-replica".to_string(),
-            crate::state::WorkspaceInfo {
-                id: "exact-key-replica".to_string(),
-                path: workspace,
-                created_at: 0,
-                last_accessed_at: 0,
-                status: crate::state::WorkspaceStatus::Active,
-            },
-        );
 
         update_config_transaction(&state, serde_json::json!({"server": {"port": 4333}}))
             .expect("commit unrelated PUT");
@@ -1942,12 +1780,6 @@ slug = "global-slug"
             assert!(!after.contains("global-model"));
             assert!(after.contains("authorization_file"));
             assert!(after.contains("${CTRL02_INTERPOLATED}"));
-            let replica = std::fs::read_to_string(workdir.join("ephemeral/roko.toml"))
-                .expect("read source replica");
-            assert_eq!(
-                replica, after,
-                "replica received effective rather than source bytes"
-            );
         }
     }
 
@@ -1973,25 +1805,10 @@ slug = "global-slug"
             reload_config_from_disk(&state).expect("reload effective config");
         }
 
-        let workspace = workdir.join("ephemeral");
-        std::fs::create_dir_all(&workspace).expect("create ephemeral workspace");
-        state.ephemeral_workspaces.blocking_write().insert(
-            "source-replica".to_string(),
-            crate::state::WorkspaceInfo {
-                id: "source-replica".to_string(),
-                path: workspace.clone(),
-                created_at: 0,
-                last_accessed_at: 0,
-                status: crate::state::WorkspaceStatus::Active,
-            },
-        );
-
         let before_source =
             std::fs::read_to_string(workdir.join("roko.toml")).expect("read source before PUT");
         let before_live = state.load_roko_config();
         if mode == "reject" {
-            std::fs::write(workspace.join("roko.toml"), "replica sentinel\n")
-                .expect("seed replica");
             let error = update_config_transaction(
                 &state,
                 serde_json::json!({
@@ -2015,11 +1832,6 @@ slug = "global-slug"
                 before_source
             );
             assert_eq!(*state.load_roko_config(), *before_live);
-            assert_eq!(
-                std::fs::read_to_string(workspace.join("roko.toml"))
-                    .expect("read retained replica"),
-                "replica sentinel\n"
-            );
             return;
         }
 

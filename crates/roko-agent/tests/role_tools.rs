@@ -1,5 +1,6 @@
 //! Integration tests for role-scoped tool whitelist enforcement.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,9 +45,11 @@ fn resolver_for(entries: Vec<(&'static str, Arc<dyn ToolHandler>)>) -> Arc<dyn H
     })
 }
 
-fn full_capability_ctx() -> ToolContext {
+/// A context rooted at `workspace`, a temp dir of the test's own: the
+/// dispatcher keeps immune state beneath its context's root (bug-234204).
+fn full_capability_ctx(workspace: &Path) -> ToolContext {
     ToolContext::new(
-        "/tmp/ux27-role-tools",
+        workspace,
         Duration::from_secs(5),
         ToolPermission {
             read: true,
@@ -82,6 +85,7 @@ fn dispatcher_for(
 
 #[tokio::test]
 async fn explicit_allow_permits_listed_tool() {
+    let workspace = tempfile::tempdir().unwrap();
     let dispatcher = dispatcher_for(
         "sheller",
         r#"
@@ -96,7 +100,7 @@ tools = ["bash"]
     let result = dispatcher
         .dispatch(
             ToolCall::new("allow-sheller", "bash", json!({ "command": "echo ready" })),
-            &full_capability_ctx(),
+            &full_capability_ctx(workspace.path()),
         )
         .await;
 
@@ -108,6 +112,7 @@ tools = ["bash"]
 
 #[tokio::test]
 async fn explicit_deny_blocks_unlisted_tool() {
+    let workspace = tempfile::tempdir().unwrap();
     let dispatcher = dispatcher_for(
         "reader",
         r#"
@@ -122,7 +127,7 @@ tools = ["read_file"]
     let result = dispatcher
         .dispatch(
             ToolCall::new("deny-reader", "bash", json!({ "command": "echo ready" })),
-            &full_capability_ctx(),
+            &full_capability_ctx(workspace.path()),
         )
         .await;
 
@@ -137,6 +142,7 @@ tools = ["read_file"]
 
 #[tokio::test]
 async fn glob_allow_matches_git_star() {
+    let workspace = tempfile::tempdir().unwrap();
     let dispatcher = dispatcher_for(
         "git-only",
         r#"
@@ -151,7 +157,7 @@ tools = ["git-*"]
     let result = dispatcher
         .dispatch(
             ToolCall::new("allow-git-star", "git-commit", json!({})),
-            &full_capability_ctx(),
+            &full_capability_ctx(workspace.path()),
         )
         .await;
 
@@ -163,6 +169,7 @@ tools = ["git-*"]
 
 #[tokio::test]
 async fn no_whitelist_denies_tool_call() {
+    let workspace = tempfile::tempdir().unwrap();
     let dispatcher = dispatcher_for(
         "adhoc",
         r#"
@@ -176,7 +183,7 @@ model = "mock"
     let result = dispatcher
         .dispatch(
             ToolCall::new("deny-adhoc", "bash", json!({ "command": "echo ready" })),
-            &full_capability_ctx(),
+            &full_capability_ctx(workspace.path()),
         )
         .await;
 

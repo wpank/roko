@@ -44,7 +44,7 @@ prompts read (section 2). No loop has a measured effect on outcomes yet.
 
 > **Crate:** `roko-learn` -- **Module:** `episode_logger.rs`
 > **Persistence:** `.roko/episodes.jsonl` (append-only JSONL)
-> **Cross-references:** [depth/08-learning/01-episode-logger.md](depth/08-learning/01-episode-logger.md)
+> **Cross-references:** [depth/08-learning/episode-logger.md](depth/08-learning/episode-logger.md)
 
 The episode logger is the foundational data substrate for all learning in Roko.
 Every agent turn -- regardless of outcome -- produces exactly one `Episode`
@@ -103,50 +103,20 @@ concurrent writes within a single process. The critical section is a single
 `write_all` syscall. Separate processes append independently -- the OS
 guarantees atomicity for `O_APPEND` writes below `PIPE_BUF`.
 
-### 1.3 Integration with LearningRuntime
+### 1.3 Who appends episodes
 
-The episode logger is the first subsystem updated by
-`LearningRuntime::record_completed_run()`. The runtime appends the episode
-before updating any downstream subsystem:
+Two writers append to `.roko/episodes.jsonl`, under one rule each (find-e6f156):
 
-```
-CompletedRunInput
-    |
-    +-- 1. EpisodeLogger::append(episode)          <-- raw persistence
-    +-- 2. CostsLog::append(cost_record)
-    +-- 3. PlaybookStore::record_outcome()
-    +-- 4. PlaybookRules::validate() / contradict()
-    +-- 5. SkillLibrary::record_use()
-    +-- 6. TaskMetric -> regression history
-    +-- 7. ExperimentStore::record_outcome()
-    +-- 8. (removed: PatternMiner::ingest_episode(), gap-4adfa7)
-    +-- 9. CascadeRouter::update()
-    +-- 10. CFactor::compute()
-```
+- **A Graph run**: `EpisodeSink` (`crates/roko-cli/src/runtime_feedback/episodes.rs`) appends one episode per
+  settled attempt, carrying the verdict's `learning_label`. The run's learners (router, experiments, playbooks,
+  knowledge) read that label, not `success`.
+- **A capture** (`roko research`, plan writing, agent exec, `roko bench`): `LearningRuntime::record_completed_run()`
+  (`crates/roko-learn/src/runtime_feedback/mod.rs`) appends the episode, then the records derived from it (an
+  efficiency summary, gate outcomes, a retry outcome, a knowledge seed, a provider/model outcome) and its cost row.
+  No check settled a capture, so it trains no learned store.
 
-```mermaid
-flowchart LR
-    A["Episode Recorded"] --> B["HDC Fingerprint"]
-    B --> C["Playbook Match"]
-    C --> D["Cascade Update"]
-    D --> E["Efficiency Event"]
-
-    A -.- A1[".roko/episodes.jsonl"]
-    B -.- B1["roko-primitives::hdc\n10,240-bit vector"]
-    C -.- C1["Top-N rules injected\ninto system prompt"]
-    D -.- D1["Stage 1/2/3 stats\nupdated per model"]
-    E -.- E1[".roko/learn/efficiency.jsonl"]
-
-    style A fill:#2d6a4f,color:#fff
-    style B fill:#40916c,color:#fff
-    style C fill:#52b788,color:#fff
-    style D fill:#74c69d,color:#000
-    style E fill:#95d5b2,color:#000
-```
-
-This ordering ensures crash-safety: if the process fails at step 5, the raw
-episode is already on disk and can be replayed on restart to reconstruct
-downstream state.
+The episode is appended before anything derived from it, so a process that fails afterwards leaves the raw episode
+on disk.
 
 ### 1.4 HDC Fingerprinting
 
@@ -176,7 +146,7 @@ system running 100 tasks/day at ~2 KB/episode, the log grows ~73 MB/year.
 
 > **Crate:** `roko-learn` -- **Modules:** `playbook.rs`, `playbook_rules.rs`
 > **Persistence:** `.roko/learn/playbooks/` (JSON per playbook), `.roko/learn/playbook-rules.toml`
-> **Cross-references:** [depth/08-learning/02-playbook-store.md](depth/08-learning/02-playbook-store.md)
+> **Cross-references:** [depth/08-learning/playbook-store.md](depth/08-learning/playbook-store.md)
 
 The playbook system captures and reuses procedural knowledge from past
 executions. It has two components: **PlaybookStore** (ordered step sequences)
@@ -369,7 +339,7 @@ augment the GRASP admission gate with post-admission refinement cycles.
 
 > **Crate:** `roko-learn` -- **Module:** `cascade_router.rs`
 > **Persistence:** `.roko/learn/cascade-router.json`
-> **Cross-references:** [depth/08-learning/03-cascade-router.md](depth/08-learning/03-cascade-router.md), [depth/08-learning/04-bandit-algorithms.md](depth/08-learning/04-bandit-algorithms.md)
+> **Cross-references:** [depth/08-learning/cascade-router.md](depth/08-learning/cascade-router.md), [depth/08-learning/bandits-ucb-thompson-linucb.md](depth/08-learning/bandits-ucb-thompson-linucb.md)
 
 The cascade router is Roko's central model selection system. It answers:
 "Given a task with these features, which LLM model should run it?" The answer
@@ -677,7 +647,7 @@ When GLR(t) > beta(t, delta), declare best arm with confidence >= 1 - delta.
 ## 5. HDC Clustering
 
 > **Crate:** `roko-learn` -- **Module:** `hdc_clustering.rs`
-> **Cross-references:** [depth/08-learning/05-hdc-clustering.md](depth/08-learning/05-hdc-clustering.md)
+> **Cross-references:** [depth/08-learning/hdc-clustering.md](depth/08-learning/hdc-clustering.md)
 
 HDC (hyperdimensional computing) clustering groups episodes by semantic
 similarity using 10,240-bit binary vectors. This enables pattern discovery
@@ -721,7 +691,7 @@ similarity above `TEMPLATE_SUGGESTION_MIN_SIMILARITY` = 0.7.
 ## 6. Hindsight Adjustments
 
 > **Crate:** `roko-learn` -- **Module:** `hindsight.rs`
-> **Cross-references:** [depth/08-learning/06-hindsight-adjustments.md](depth/08-learning/06-hindsight-adjustments.md)
+> **Cross-references:** [depth/08-learning/hindsight-adjustments.md](depth/08-learning/hindsight-adjustments.md)
 
 Hindsight relabeling corrects earlier episode outcomes with later evidence. The
 design below decomposes failed trajectories into sub-goals and marks achieved
@@ -771,7 +741,7 @@ achieve their primary goal.
 ## 7. C-Factor Governance
 
 > **Crate:** `roko-learn` -- **Module:** `cfactor.rs`
-> **Cross-references:** [depth/08-learning/07-cfactor.md](depth/08-learning/07-cfactor.md)
+> **Cross-references:** [depth/08-learning/c-factor-governance.md](depth/08-learning/c-factor-governance.md)
 
 The C-Factor (Collective Capability Factor) measures collective intelligence
 across a cohort of agents. It is a diagnostic sensor -- a covariate that
@@ -833,7 +803,7 @@ Minority Report React Cells) remain target design.
 ## 8. A/B Experiments (Prompt Experiments)
 
 > **Crate:** `roko-learn` -- **Module:** `prompt_experiment.rs`
-> **Cross-references:** [depth/08-learning/08-experiments.md](depth/08-learning/08-experiments.md)
+> **Cross-references:** [depth/08-learning/experiments-ab.md](depth/08-learning/experiments-ab.md)
 
 Prompt experiments implement DSPy-style (Khattab et al. 2024) prompt
 optimization: define a section, generate variants, assign variants using
@@ -875,7 +845,7 @@ across those runtimes remains follow-up work.
 
 > **Crate:** `roko-learn` -- **Module:** `efficiency.rs`
 > **Persistence:** `.roko/learn/efficiency.jsonl`
-> **Cross-references:** [depth/08-learning/09-efficiency-events.md](depth/08-learning/09-efficiency-events.md)
+> **Cross-references:** [depth/08-learning/task-metrics-and-baselines.md](depth/08-learning/task-metrics-and-baselines.md)
 
 Per-turn efficiency events capture fine-grained telemetry about each agent
 dispatch:
@@ -910,7 +880,7 @@ and adjusts section weights accordingly.
 
 ## 10. Autocatalytic Compounding (Kauffman 1993)
 
-> **Cross-references:** [depth/08-learning/10-autocatalytic.md](depth/08-learning/10-autocatalytic.md)
+> **Cross-references:** [depth/08-learning/autocatalytic-compounding.md](depth/08-learning/autocatalytic-compounding.md)
 
 > **Status (2026-09-29): a hypothesis, not a result.** No measurement shows Roko's
 > learning compounding, and recent studies argue against expecting it:
@@ -1038,7 +1008,7 @@ flowchart TD
 
 > **Theoretical basis:** Ashby's Law of Requisite Variety, Beer's Viable System
 > Model, Good Regulator Theorem (Argyris & Schon 1978)
-> **Cross-references:** [depth/08-learning/11-feedback-loops.md](depth/08-learning/11-feedback-loops.md)
+> **Cross-references:** [depth/08-learning/8-missing-feedback-loops.md](depth/08-learning/8-missing-feedback-loops.md)
 
 ```
 +---------------------------------------------------------------------+
@@ -1235,7 +1205,7 @@ status note explains why that remains a hypothesis.
 
 ## 12. Self-Improvement Frameworks
 
-> **Cross-references:** [depth/08-learning/12-self-improvement.md](depth/08-learning/12-self-improvement.md)
+> **Cross-references:** [depth/08-learning/self-improvement-frameworks.md](depth/08-learning/self-improvement-frameworks.md)
 
 Each major framework in the agent self-improvement literature maps to a
 concrete Roko subsystem:
@@ -1467,26 +1437,26 @@ cargo test -p roko-learn
 
 ## 17. Depth Files
 
-| # | File | Content |
-|---|------|---------|
-| 01 | [depth/08-learning/01-episode-logger.md](depth/08-learning/01-episode-logger.md) | Episode schema, append pipeline, HDC fingerprinting, tiered storage, importance scoring, clustering |
-| 02 | [depth/08-learning/02-playbook-store.md](depth/08-learning/02-playbook-store.md) | PlaybookStore, PlaybookRules, trigger system, confidence dynamics, GRASP admission gate, SkillZip compression |
-| 03 | [depth/08-learning/03-cascade-router.md](depth/08-learning/03-cascade-router.md) | Three-stage cascade, stage transitions, provider health, Pareto pruning, lookahead routing, calibration |
-| 04 | [depth/08-learning/04-bandit-algorithms.md](depth/08-learning/04-bandit-algorithms.md) | UCB1 formula and regret bound, Thompson Beta posterior, LinUCB context matrix, Track-and-Stop GLR (removed), BanditBank |
-| 05 | [depth/08-learning/05-hdc-clustering.md](depth/08-learning/05-hdc-clustering.md) | Incremental DBSCAN, codebook defragmentation, template suggestion, cluster evolution |
-| 06 | [depth/08-learning/06-hindsight-adjustments.md](depth/08-learning/06-hindsight-adjustments.md) | Sub-goal extraction, relabeling protocol, append-only guarantee, SiriuS connection |
-| 07 | [depth/08-learning/07-cfactor.md](depth/08-learning/07-cfactor.md) | Five process variables, learned weights, Goodhart defense, WisdomGate, anti-groupthink |
-| 08 | [depth/08-learning/08-experiments.md](depth/08-learning/08-experiments.md) | Experiment lifecycle, durable assignments, conclusion criteria, Variance Inequality |
-| 09 | [depth/08-learning/09-efficiency-events.md](depth/08-learning/09-efficiency-events.md) | PromptSectionMeta, warm/cold start tracking, section effectiveness |
-| 10 | [depth/08-learning/10-autocatalytic.md](depth/08-learning/10-autocatalytic.md) | Seven compounding loops, Kauffman condition, feedback graph, KPI panel |
-| 11 | [depth/08-learning/11-feedback-loops.md](depth/08-learning/11-feedback-loops.md) | Eight cybernetic loops, data flow specs, wiring recipes, cross-loop interaction matrix |
-| 12 | [depth/08-learning/12-self-improvement.md](depth/08-learning/12-self-improvement.md) | Reflexion, ExpeL, Voyager, DSPy, GRASP, SiriuS, SkillZip mappings, safety invariants |
-| 13 | [depth/08-learning/13-thompson-sampling.md](depth/08-learning/13-thompson-sampling.md) | Beta posterior, drift handling, discount factor tuning |
-| 14 | [depth/08-learning/14-pattern-discovery.md](depth/08-learning/14-pattern-discovery.md) | Trigram mining, HDC cluster extraction, pattern-to-rule promotion |
-| 15 | [depth/08-learning/15-stability-mechanisms.md](depth/08-learning/15-stability-mechanisms.md) | Hysteresis, frequency separation, damping, oscillation prevention |
-| 16 | [depth/08-learning/16-cost-normalization.md](depth/08-learning/16-cost-normalization.md) | Reward scaling, budget guardrails, cost-spectrum routing |
-| 17 | [depth/08-learning/17-provider-health.md](depth/08-learning/17-provider-health.md) | Circuit breaker states, error classification, cooldown policy |
-| 18 | [depth/08-learning/18-pareto-pruning.md](depth/08-learning/18-pareto-pruning.md) | Cost-quality Pareto frontier, dominated model removal |
-| 19 | [depth/08-learning/19-router-calibration.md](depth/08-learning/19-router-calibration.md) | Platt scaling, isotonic regression, ECE metric, auto-recalibration |
-| 20 | [depth/08-learning/20-loop-graph-target.md](depth/08-learning/20-loop-graph-target.md) | L1-L4 declarative Loop Graph TOML definitions, predict-publish-correct pattern |
-| 21 | [depth/08-learning/21-improvement-measurement.md](depth/08-learning/21-improvement-measurement.md) | Scorecard, significance tests, holdout experiments, monotonicity tracking, gate gaming |
+| File | Content |
+|------|---------|
+| [depth/08-learning/episode-logger.md](depth/08-learning/episode-logger.md) | Episode schema, append pipeline, HDC fingerprinting, tiered storage, importance scoring, clustering |
+| [depth/08-learning/playbook-store.md](depth/08-learning/playbook-store.md) | PlaybookStore, PlaybookRules, trigger system, confidence dynamics, GRASP admission gate, SkillZip compression |
+| [depth/08-learning/skill-library-voyager.md](depth/08-learning/skill-library-voyager.md) | Voyager-style skill library: prompt-template skills, gate-pipeline validation, HDC retrieval |
+| [depth/08-learning/cascade-router.md](depth/08-learning/cascade-router.md) | Three-stage cascade, stage transitions, provider health, Pareto pruning, lookahead routing, calibration (Platt scaling, isotonic regression, ECE) |
+| [depth/08-learning/bandits-ucb-thompson-linucb.md](depth/08-learning/bandits-ucb-thompson-linucb.md) | UCB1 formula and regret bound, Thompson Beta posterior, LinUCB context matrix, Track-and-Stop GLR (removed), BanditBank |
+| [depth/08-learning/thompson-sampling-drift.md](depth/08-learning/thompson-sampling-drift.md) | Beta posterior, drift handling, discount factor tuning |
+| [depth/08-learning/hdc-clustering.md](depth/08-learning/hdc-clustering.md) | Incremental DBSCAN, codebook defragmentation, template suggestion, cluster evolution |
+| [depth/08-learning/pattern-discovery-trigram.md](depth/08-learning/pattern-discovery-trigram.md) | Trigram mining, HDC cluster extraction, pattern-to-rule promotion |
+| [depth/08-learning/hindsight-adjustments.md](depth/08-learning/hindsight-adjustments.md) | Sub-goal extraction, relabeling protocol, append-only guarantee, SiriuS connection |
+| [depth/08-learning/c-factor-governance.md](depth/08-learning/c-factor-governance.md) | Five process variables, learned weights, Goodhart defense, WisdomGate, anti-groupthink |
+| [depth/08-learning/collective-calibration.md](depth/08-learning/collective-calibration.md) | The 31.6x heuristic, the C-Factor composite metric, leave-one-out contributions |
+| [depth/08-learning/experiments-ab.md](depth/08-learning/experiments-ab.md) | Experiment lifecycle, durable assignments, conclusion criteria, Variance Inequality |
+| [depth/08-learning/task-metrics-and-baselines.md](depth/08-learning/task-metrics-and-baselines.md) | Per-gate metrics, per-slice baselines, efficiency events with prompt-level attribution (PromptSectionMeta), A-D grading |
+| [depth/08-learning/regression-detection.md](depth/08-learning/regression-detection.md) | Baseline-relative comparison, per-slice analysis, thresholds, alert severity, corrective feedback to routing |
+| [depth/08-learning/autocatalytic-compounding.md](depth/08-learning/autocatalytic-compounding.md) | Seven compounding loops, Kauffman condition, feedback graph, KPI panel |
+| [depth/08-learning/8-missing-feedback-loops.md](depth/08-learning/8-missing-feedback-loops.md) | Eight cybernetic loops, data flow specs, wiring recipes, cross-loop interaction matrix |
+| [depth/08-learning/self-improvement-frameworks.md](depth/08-learning/self-improvement-frameworks.md) | Reflexion, ExpeL, Voyager, DSPy, GRASP, SiriuS, SkillZip mappings, safety invariants |
+| [depth/08-learning/stability-mechanisms.md](depth/08-learning/stability-mechanisms.md) | Hysteresis, frequency separation, damping, oscillation prevention |
+| [depth/08-learning/cost-normalization.md](depth/08-learning/cost-normalization.md) | Reward scaling, budget guardrails, cost-spectrum routing |
+| [depth/08-learning/provider-health-circuit-breaker.md](depth/08-learning/provider-health-circuit-breaker.md) | Circuit breaker states, error classification, cooldown policy |
+| [depth/08-learning/pareto-frontier-pruning.md](depth/08-learning/pareto-frontier-pruning.md) | Cost-quality Pareto frontier, dominated model removal |

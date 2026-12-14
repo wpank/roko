@@ -1,7 +1,7 @@
 # Taint Tracking and Information Flow Control
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/taint-tracking-ifc.md`
-> Canonical source: v1 `docs/v1/11-safety/03-taint-tracking.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/03-taint-tracking.md`
 > Status: **Complete** (E34 8/8). Trust-origin taint lattice is live via `TaintTracker`
 > and `TrustOriginTaintLevel`. Monotonic propagation, durable persistence, and Signal
 > observation are wired. Provider-owned internal trace Signals and broad adaptive immune

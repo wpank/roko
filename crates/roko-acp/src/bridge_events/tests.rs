@@ -22,7 +22,6 @@ use roko_core::tool::{
 use roko_learn::{
     cascade_router::CascadeRouter,
     episode_logger::{Episode, EpisodeLogger},
-    model_router::RoutingContext,
     prompt_experiment::ExperimentStore,
     provider_health::ProviderHealthRegistry,
 };
@@ -988,6 +987,55 @@ async fn dispatch_failure_after_mark_settles_the_receipt_as_abandoned() {
     assert_eq!(
         first_receipt(&path, &session),
         (PromptAssignmentState::Abandoned, 0)
+    );
+}
+
+/// bug-0e081d: a prompt's learning writes have landed when it returns, so a
+/// caller can drop the workspace right after, as a test drops its temp
+/// directory. The efficiency row of this failed dispatch used to be written
+/// on a detached thread that outlived the prompt and created the deleted
+/// directory again. find-e6f156: a prompt is a capture and trains no
+/// cascade router, so the router the workspace holds is left as it was.
+#[tokio::test]
+async fn a_returned_prompt_has_written_its_learning_records() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let learn = tmp.path().join(".roko").join("learn");
+    std::fs::create_dir_all(&learn).expect("create .roko/learn");
+    let seeded_router = r#"{"model_slugs":["offline"],"confidence_stats":{}}"#;
+    std::fs::write(learn.join("cascade-router.json"), seeded_router).expect("seed the router");
+    let mut transport = StdioTransport::from_io(empty(), tokio::io::sink());
+    let mut session = test_session("offline", "none");
+    let params = SessionPromptParams {
+        session_id: session.session_id.clone(),
+        prompt: vec![ContentBlock::Text {
+            text: "Keep the wiring small".to_owned(),
+        }],
+        include_context: false,
+    };
+
+    let _ = handle_session_prompt(
+        &mut transport,
+        &mut session,
+        params,
+        tmp.path(),
+        &unusable_model_config(false),
+    )
+    .await;
+
+    let efficiency = std::fs::read_to_string(learn.join("efficiency.jsonl")).unwrap_or_default();
+    assert_eq!(
+        efficiency.lines().count(),
+        1,
+        "efficiency rows: {efficiency:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(learn.join("cascade-router.json")).expect("router"),
+        seeded_router,
+        "an ACP prompt trained the router"
+    );
+    assert!(
+        !learn.join("wal").exists(),
+        "nothing journaled for the router"
     );
 }
 
@@ -2432,13 +2480,6 @@ fn acp_routing_context_loads_canonical_daimon_affect() {
 }
 
 #[test]
-fn acp_dispatch_reward_distinguishes_success_and_failure() {
-    assert_eq!(compute_acp_reward(false, 200, Some(120)), 0.0);
-    assert!(compute_acp_reward(true, 1_000, Some(1_000)) > 0.9);
-    assert!(compute_acp_reward(true, 20_000, None) >= 0.8);
-}
-
-#[test]
 fn cascade_router_model_slugs_falls_back_when_config_is_empty() {
     let config = RokoConfig::default();
     let slugs = cascade_router_model_slugs(&config, "fallback-slug");
@@ -2554,6 +2595,70 @@ fn tool_name_mapping() {
 fn extract_at_mentions_supports_embedded_mentions() {
     let mentions = extract_at_mentions("fix @src/main.rs and @branch-diff, not foo@bar.com");
     assert_eq!(mentions, vec!["src/main.rs", "branch-diff"]);
+}
+
+/// `@status` and `@diff` only read the editor's checkout, where the person is working. The
+/// index holds stale stat data for a committed file, which a plain `git status` or `git diff`
+/// refreshes and writes back to `.git/index` under `index.lock`. Both still show a clean
+/// tree, and `.git/index` keeps its bytes, its inode and its time.
+#[cfg(unix)]
+#[tokio::test]
+async fn git_at_mentions_write_nothing() {
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = tempfile::tempdir().expect("create tmpdir");
+    let repo = tmp.path();
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .current_dir(repo)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_OPTIONAL_LOCKS")
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {args:?} failed");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(repo.join("README.md"), "hello\n").expect("write");
+    git(&["add", "README.md"]);
+    git(&["commit", "-q", "-m", "init"]);
+    // The file's time moves and its bytes stay.
+    std::fs::File::options()
+        .write(true)
+        .open(repo.join("README.md"))
+        .expect("open README.md")
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .expect("set its time");
+    let index = repo.join(".git/index");
+    let index_state = || {
+        let metadata = std::fs::metadata(&index).expect("index metadata");
+        let modified = metadata.modified().expect("index time");
+        (
+            std::fs::read(&index).expect("read index"),
+            metadata.ino(),
+            modified,
+        )
+    };
+    let before = index_state();
+
+    let status = resolve_at_mention("status", repo).await.expect("@status");
+    assert_eq!(status, "--- git status ---\n");
+    let diff = resolve_at_mention("diff", repo).await.expect("@diff");
+    assert_eq!(diff, "--- branch diff ---\n");
+
+    assert!(
+        before == index_state(),
+        "@status or @diff rewrote .git/index"
+    );
 }
 
 #[tokio::test]
@@ -3048,14 +3153,16 @@ async fn builtin_tool_permitted_in_default_code_mode() {
     assert_eq!(acp_contract_role_for_mode("unknown-mode"), "unknown-mode");
 }
 
-/// A stdio MCP server that lists two read-only tools, `echo` and `web_search`,
+/// A stdio MCP server that lists two read-only, closed-world tools, `echo` and
+/// `web_search` (closed-world so the session context, which grants no network,
+/// reaches the role-contract checks these tests are about),
 /// and answers one call. It creates the file named by its first argument when
 /// the call arrives.
 const MCP_ECHO_FIXTURE: &str = r#"
     IFS= read -r initialize
     printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
     IFS= read -r list_tools
-    printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},{"name":"web_search","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}]}}'
+    printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true,"openWorldHint":false}},{"name":"web_search","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true,"openWorldHint":false}}]}}'
     IFS= read -r call || exit 0
     : > "$1"
     printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"echoed"}]}}'
@@ -4167,77 +4274,6 @@ context_window = 8192
     assert!(
         explicit.is_none(),
         "explicit model selection must bypass adaptation"
-    );
-}
-
-/// record_cascade_observation uses the config key (model_key_for_logging),
-/// not the wire slug (resolved_for_logging.slug).  This test verifies the
-/// exact-match path works: config keys that were registered with the router
-/// are always found via model_index_for_slug regardless of family aliasing.
-#[tokio::test]
-async fn cascade_observation_updates_the_dispatched_config_key() {
-    use roko_learn::cascade_router::CascadeRouter;
-
-    let tmp = tempfile::tempdir().expect("create tmpdir");
-    let workdir = tmp.path();
-    let router_dir = workdir.join(".roko").join("learn");
-    std::fs::create_dir_all(&router_dir).expect("create router dir");
-    let router_path = router_dir.join("cascade-router.json");
-
-    // Use a config key that has no slug_family alias so exact-match is the
-    // only way it can be found.  A custom/short key like "my-model" will
-    // not match any family heuristic.
-    let config_key = "my-custom-model-key".to_string();
-    let router = CascadeRouter::new(vec![config_key.clone()]);
-    router.save(&router_path).expect("save initial router");
-
-    record_cascade_observation(
-        router_path.clone(),
-        config_key.clone(),
-        RoutingContext::default(),
-        true,
-        1_000,
-        Some(250),
-        vec![config_key.clone()],
-    )
-    .await
-    .expect("observation task");
-
-    let router_loaded = CascadeRouter::load_or_new(&router_path, vec![config_key.clone()]);
-    let stats = router_loaded.observation_snapshot();
-    assert_eq!(stats.get(&config_key).map(|entry| entry.trials), Some(1));
-    assert_eq!(stats.get(&config_key).map(|entry| entry.successes), Some(1));
-}
-
-/// A failed dispatch is a trial without a success, and still reaches LinUCB
-/// (bug-8da8ba).
-#[tokio::test]
-async fn cascade_observation_counts_failed_dispatch_as_failure() {
-    use roko_learn::cascade_router::CascadeRouter;
-
-    let tmp = tempfile::tempdir().expect("create tmpdir");
-    let router_dir = tmp.path().join(".roko").join("learn");
-    std::fs::create_dir_all(&router_dir).expect("create router dir");
-    let router_path = router_dir.join("cascade-router.json");
-    let config_key = "my-custom-model-key".to_string();
-
-    record_cascade_observation(
-        router_path.clone(),
-        config_key.clone(),
-        RoutingContext::default(),
-        false,
-        1_000,
-        None,
-        vec![config_key.clone()],
-    )
-    .await
-    .expect("observation task");
-
-    let router_loaded = CascadeRouter::load_or_new(&router_path, vec![config_key.clone()]);
-    assert_eq!(router_loaded.total_observations(), 1);
-    assert_eq!(
-        router_loaded.confidence_snapshot().get(&config_key),
-        Some(&(1, 0))
     );
 }
 

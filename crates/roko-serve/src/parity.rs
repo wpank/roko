@@ -239,7 +239,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
         // -- Agent roster --
         ParityEntry {
             feature: "Agent roster and output".into(),
-            dashboard_route: Some("GET /api/managed-agents".into()),
+            dashboard_route: Some("GET /api/agents".into()),
             tui_tab: Some("F3 Agents".into()),
             tui_subview: Some("Agent list + output pane".into()),
             cli_fallback: Some("roko status (agent count)".into()),
@@ -259,7 +259,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
         // -- Verify results --
         ParityEntry {
             feature: "Verify results".into(),
-            dashboard_route: Some("GET /api/gates/summary, GET /api/gates/history".into()),
+            dashboard_route: Some("GET /api/gates/summary, GET /api/gates/{gate}/history".into()),
             tui_tab: Some("F2 Plans".into()),
             tui_subview: Some("Verify result badges".into()),
             cli_fallback: Some("roko plan run <dir> (gate output in log)".into()),
@@ -329,7 +329,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
         // -- C-Factor metrics --
         ParityEntry {
             feature: "C-Factor metrics".into(),
-            dashboard_route: Some("GET /api/metrics/c_factor".into()),
+            dashboard_route: None,
             tui_tab: Some("F1 Dashboard".into()),
             tui_subview: Some("C-Factor gauge".into()),
             cli_fallback: Some("roko status (summary)".into()),
@@ -349,9 +349,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
         // -- Cost tier / model routing --
         ParityEntry {
             feature: "Cost tiers / model routing".into(),
-            dashboard_route: Some(
-                "GET /api/learn/cost-tiers, GET /api/learn/cascade-router".into(),
-            ),
+            dashboard_route: Some("GET /api/learn/cost-tiers".into()),
             tui_tab: None,
             tui_subview: None,
             cli_fallback: None,
@@ -411,7 +409,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
         // -- Experiments --
         ParityEntry {
             feature: "Prompt experiments (A/B)".into(),
-            dashboard_route: Some("GET /api/learn/experiments".into()),
+            dashboard_route: None,
             tui_tab: None,
             tui_subview: None,
             cli_fallback: None,
@@ -441,11 +439,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
         // -- Metrics summary --
         ParityEntry {
             feature: "Metrics summary (velocity, coverage, success rate)".into(),
-            dashboard_route: Some(
-                "GET /api/metrics/summary, GET /api/metrics/velocity, \
-                 GET /api/metrics/coverage, GET /api/metrics/success_rate"
-                    .into(),
-            ),
+            dashboard_route: None,
             tui_tab: Some("F1 Dashboard".into()),
             tui_subview: Some("Summary cards".into()),
             cli_fallback: Some("roko status".into()),

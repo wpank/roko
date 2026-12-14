@@ -27,7 +27,6 @@ use roko_core::foundation::{
 };
 use roko_core::task::{TaskCategory, TaskComplexityBand};
 use roko_gateway::{BatchResult as PipelineBatchResult, InferenceRequest as PipelineRequest};
-use roko_learn::bandits::UcbBandit;
 use roko_learn::cascade_router::CascadeRouter;
 use roko_learn::model_call_feedback::load_recovered_router;
 use roko_learn::model_router::RoutingContext;
@@ -958,8 +957,7 @@ fn provider_id_for_model(
     None
 }
 
-/// Select the optimal model via the [`CascadeRouter`] (D1: cached in AppState),
-/// optionally refined by a [`UcbBandit`] when one has been trained.
+/// Select the optimal model via the [`CascadeRouter`] (D1: cached in AppState).
 ///
 /// On first call the router is loaded from disk and cached. Subsequent
 /// requests read the cached instance through an `RwLock`, avoiding
@@ -969,10 +967,6 @@ fn provider_id_for_model(
 /// iteration) they are parsed into the corresponding enum variants and used
 /// to populate the [`RoutingContext`]. Missing fields fall back to sensible
 /// defaults (matching previous hardcoded behaviour).
-///
-/// After the cascade router selects a model, we check for a persisted
-/// [`UcbBandit`] at `.roko/learn/model-bandit.json`. If the bandit has
-/// been trained (>0 total pulls) its selection overrides the cascade pick.
 async fn select_model_via_router(state: &AppState, hints: &RoutingHints) -> String {
     let config = state.load_roko_config();
     let mut all_model_slugs: Vec<String> = config.model_slugs_for_cascade();
@@ -1034,7 +1028,7 @@ async fn select_model_via_router(state: &AppState, hints: &RoutingHints) -> Stri
     };
 
     // D1: use cached CascadeRouter — fast path reads, slow path loads once.
-    let cascade_pick = {
+    {
         let guard = state.cascade_router.read().await;
         if let Some(ref router) = *guard {
             router
@@ -1056,22 +1050,7 @@ async fn select_model_via_router(state: &AppState, hints: &RoutingHints) -> Stri
                 .explain_routing(&routing_ctx, &candidate_slugs)
                 .selected_model
         }
-    };
-
-    // -- A4: bandit refinement ---------------------------------------------
-    //
-    // Attempt to load a persisted UcbBandit. When it has been trained
-    // (total_pulls > 0) we use its selection to refine the cascade pick.
-    // On any failure we silently fall back to the cascade result.
-    let bandit_path = state.workdir.join(".roko/learn/model-bandit.json");
-    if let Ok(bandit) = UcbBandit::load(&bandit_path, candidate_slugs) {
-        if bandit.total_pulls() > 0 {
-            let bandit_pick = bandit.select();
-            return bandit_pick;
-        }
     }
-
-    cascade_pick
 }
 
 // ---------------------------------------------------------------------------
@@ -1089,7 +1068,7 @@ mod tests {
     use axum::http::Request;
     use roko_agent::GatewayEvent;
     use roko_agent::ModelCallService;
-    use roko_agent::task_runner::{CostTable, ModelPricing};
+    use roko_agent::{CostTable, ModelPricing};
     use roko_core::agent::ProviderKind;
     use roko_core::config::ServeAuthConfig;
     use roko_core::config::schema::{ModelProfile, ProviderConfig};

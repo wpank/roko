@@ -9,9 +9,9 @@ goal = "hermes"
 size = "M"
 subsystem = ["roko-serve/routes"]
 created = 2026-10-17
-updated = 2026-10-17
+updated = 2026-12-10
 source = "round v6 plugin-runs (P-3) after dogfood-will's Run 4"
-anchors = ["crates/roko-serve/src/routes/runs.rs::get_dashboard_runs", "crates/roko-runtime/src/run_registry.rs::RunManifest"]
+anchors = ["crates/roko-serve/src/routes/runs.rs::get_dashboard_runs", "crates/roko-cli/src/graph_execution/run_manifest.rs::record_origin"]
 links = { depends_on = ["bug-c872f6"], blocks = [], related = ["bug-c872f6"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -40,7 +40,8 @@ undercuts the cost story.
 ## Where
 
 - `crates/roko-serve/src/routes/runs.rs::get_dashboard_runs`: the existing run listing.
-- `crates/roko-runtime/src/run_registry.rs::RunManifest`: no `origin`.
+- `crates/roko-cli/src/graph_execution/run_manifest.rs`: the run manifest (`.roko/runs/<run>/manifest.json`);
+  `record_origin` writes a run's `origin` into it.
 - bug-c872f6: a terminal plan run gets two unrelated ids.
 
 ## Current state
@@ -58,3 +59,8 @@ Open. The plugin works around it (labels plus the local ledger), see `tmp/hermes
 ## Done when
 
 `[[verify]]` passes: the run list returns a terminal-started run with origin `cli`, its start and end and its cost.
+
+## Notes
+
+- 2026-12-10 (RE3, work/refactor-services): re-anchored at roko-cli's `graph_execution/run_manifest.rs`. The old
+  anchor, roko-runtime's `run_registry.rs::RunManifest`, had no user and is deleted (audit XCUT-04).

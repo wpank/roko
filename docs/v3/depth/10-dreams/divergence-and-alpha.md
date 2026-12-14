@@ -1,7 +1,7 @@
 # Divergence and the Alpha Convergence Problem
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/divergence-and-alpha.md`
-> Canonical source: v1 `docs/v1/10-dreams/08-divergence-and-alpha.md`
+> Canonical source: v1 `docs/archive/v1/10-dreams/08-divergence-and-alpha.md`
 > Implementation: Cross-cutting -- `roko-dreams` (replay), `roko-neuro` (knowledge),
 > `roko-daimon` (affect), `roko-primitives` (HDC)
 > Status: **Architectural** -- the three-level divergence mechanism is a structural

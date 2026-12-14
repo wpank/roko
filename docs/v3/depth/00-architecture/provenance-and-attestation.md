@@ -1,7 +1,7 @@
 # Provenance and Attestation
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/provenance-and-attestation.md`
-> Canonical source: v1 `docs/v1/00-architecture/05-provenance-and-attestation.md`
+> Canonical source: v1 `docs/archive/v1/00-architecture/05-provenance-and-attestation.md`
 > Implementation: `crates/roko-core/src/engram.rs` (Provenance struct), `crates/roko-agent/src/safety/`
 > Status: **Shipping** -- base Provenance (author, trust, session, taint) is on every Signal.
 > Trust-origin IFC lattice with TaintTracker, five-layer immune Graph, and mandatory audited

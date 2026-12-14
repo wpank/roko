@@ -1,0 +1,30 @@
+{"plans":[{"conflicts_with":[],"depends_on":[],"plan_id":"greeting","tasks_total":2,"title":"Say hello from the command line","wave":0}],"ts_millis":1780000000000,"type":"plan_set_loaded"}
+{"plan_id":"greeting","tasks_total":2,"ts_millis":1780000000250,"type":"plan_started"}
+{"phase":"implement","plan_id":"greeting","task_id":"T1","title":"Write the greeting module","ts_millis":1780000000500,"type":"task_started"}
+{"agent_id":"greeting/T1","attempt":1,"model":"glm-4.7","plan_id":"greeting","provider":"fake-model","role":"implementer","task_id":"T1","ts_millis":1780000000750,"type":"agent_spawned"}
+{"attempt":1,"attempt_cost_usd":0.25,"cache_read_tokens":0,"call":1,"cost_usd":0.25,"finish_reason":"stop","first_token_ms":200,"input_tokens":1200,"model":"glm-4.7","outcome":"ok","output_tokens":300,"plan_id":"greeting","reasoning_tokens":0,"task_id":"T1","ts_millis":1780000001000,"type":"call_cost","wall_ms":900}
+{"agent_id":"greeting/T1","attempt":1,"plan_id":"greeting","task_id":"T1","ts_millis":1780000001250,"type":"agent_completed"}
+{"gate":"verify[0:test]","output_text":"test greets ... FAILED","passed":false,"plan_id":"greeting","task_id":"T1","ts_millis":1780000001500,"type":"gate_result"}
+{"attempt":1,"metric":"cost_usd","plan_id":"greeting","task_id":"T1","ts_millis":1780000001750,"type":"efficiency_event","value":0.25}
+{"attempt":1,"blame":"","climbed":false,"cost_usd":0.25,"detail":"1 test failed","duration_ms":1500,"escalations":0,"exhausted":false,"failed_check":"verify:0/test","failures_on_rung":0,"model":"glm-4.7","plan_id":"greeting","provider":"fake-model","reason":"","rung":null,"task_id":"T1","ts_millis":1780000002000,"type":"attempt_settled","usage":{"cache_read":null,"in":null,"out":null,"reasoning":null},"verdict":"gate_failed"}
+{"agent_id":"greeting/T1","attempt":2,"model":"glm-4.7","plan_id":"greeting","provider":"fake-model","role":"implementer","task_id":"T1","ts_millis":1780000002250,"type":"agent_spawned"}
+{"attempt":2,"attempt_cost_usd":0.5,"cache_read_tokens":0,"call":1,"cost_usd":0.5,"finish_reason":"stop","first_token_ms":200,"input_tokens":1200,"model":"glm-4.7","outcome":"ok","output_tokens":300,"plan_id":"greeting","reasoning_tokens":0,"task_id":"T1","ts_millis":1780000002500,"type":"call_cost","wall_ms":900}
+{"agent_id":"greeting/T1","attempt":2,"plan_id":"greeting","task_id":"T1","ts_millis":1780000002750,"type":"agent_completed"}
+{"gate":"verify[0:test]","output_text":"test greets ... ok","passed":true,"plan_id":"greeting","task_id":"T1","ts_millis":1780000003000,"type":"gate_result"}
+{"attempt":2,"metric":"cost_usd","plan_id":"greeting","task_id":"T1","ts_millis":1780000003250,"type":"efficiency_event","value":0.5}
+{"attempt":2,"blame":"","climbed":false,"cost_usd":0.5,"duration_ms":1500,"escalations":0,"exhausted":false,"failures_on_rung":0,"model":"glm-4.7","plan_id":"greeting","provider":"fake-model","reason":"","rung":null,"task_id":"T1","ts_millis":1780000003500,"type":"attempt_settled","usage":{"cache_read":null,"in":null,"out":null,"reasoning":null},"verdict":"passed"}
+{"outcome":"passed","plan_id":"greeting","task_id":"T1","ts_millis":1780000003750,"type":"task_completed"}
+{"phase":"implement","plan_id":"greeting","task_id":"T2","title":"Add the command-line entry point","ts_millis":1780000004000,"type":"task_started"}
+{"agent_id":"greeting/T2","attempt":1,"model":"glm-4.7","plan_id":"greeting","provider":"fake-model","role":"implementer","task_id":"T2","ts_millis":1780000004250,"type":"agent_spawned"}
+{"attempt":1,"attempt_cost_usd":0.125,"cache_read_tokens":0,"call":1,"cost_usd":0.125,"finish_reason":"stop","first_token_ms":200,"input_tokens":1200,"model":"glm-4.7","outcome":"ok","output_tokens":300,"plan_id":"greeting","reasoning_tokens":0,"task_id":"T2","ts_millis":1780000004500,"type":"call_cost","wall_ms":900}
+{"agent_id":"greeting/T2","attempt":1,"plan_id":"greeting","task_id":"T2","ts_millis":1780000004750,"type":"agent_completed"}
+{"gate":"verify[0:build]","output_text":"Finished `dev` profile","passed":true,"plan_id":"greeting","task_id":"T2","ts_millis":1780000005000,"type":"gate_result"}
+{"attempt":1,"metric":"cost_usd","plan_id":"greeting","task_id":"T2","ts_millis":1780000005250,"type":"efficiency_event","value":0.125}
+{"attempt":1,"blame":"","climbed":false,"cost_usd":0.125,"duration_ms":1500,"escalations":0,"exhausted":false,"failures_on_rung":0,"model":"glm-4.7","plan_id":"greeting","provider":"fake-model","reason":"","rung":null,"task_id":"T2","ts_millis":1780000005500,"type":"attempt_settled","usage":{"cache_read":null,"in":null,"out":null,"reasoning":null},"verdict":"passed"}
+{"outcome":"passed","plan_id":"greeting","task_id":"T2","ts_millis":1780000005750,"type":"task_completed"}
+{"command":"cargo build --workspace","name":"cargo build","plan_id":"greeting","scope":"workspace","source":"authored","stage":"in_place","step":1,"steps":2,"ts_millis":1780000006000,"type":"plan_check_started"}
+{"elapsed_ms":500,"exit_code":0,"name":"cargo build","passed":true,"plan_id":"greeting","scope":"workspace","stage":"in_place","step":1,"steps":2,"ts_millis":1780000006250,"type":"plan_check_finished"}
+{"command":"cargo test --workspace","name":"cargo test","plan_id":"greeting","scope":"workspace","source":"authored","stage":"in_place","step":2,"steps":2,"ts_millis":1780000006500,"type":"plan_check_started"}
+{"elapsed_ms":500,"exit_code":0,"name":"cargo test","passed":true,"plan_id":"greeting","scope":"workspace","stage":"in_place","step":2,"steps":2,"ts_millis":1780000006750,"type":"plan_check_finished"}
+{"plan_id":"greeting","success":true,"ts_millis":1780000007000,"type":"plan_completed"}
+{"cleanup_degraded":false,"duration_ms":7750,"outcome":"succeeded","run_id":"31e52490-4366-4ca8-9aa5-7e1e81b45fc1","surviving_agent_ids":[],"surviving_agent_pids":[],"ts_millis":1780000007250,"type":"run_completed"}

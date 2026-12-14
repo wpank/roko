@@ -47,7 +47,7 @@ cargo build --release \
 |-----------|------|---------|
 | Signal + Score | ~15KB | Core type, 7-axis appraisal |
 | ContentHash (BLAKE3) | ~30KB | Content addressing |
-| Kernel trait defs | ~5KB | 12 trait interfaces |
+| Kernel trait defs | ~5KB | 8 trait interfaces |
 | DefaultScorer | ~10KB | Score computation |
 | DefaultRouter | ~10KB | Selection logic |
 | DefaultComposer | ~15KB | Context assembly under budget |

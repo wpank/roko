@@ -390,11 +390,16 @@ pub(crate) async fn resolve_file_uri(uri: &str, workdir: &Path) -> anyhow::Resul
     ))
 }
 
+/// What an `@` mention in a prompt stands for: the checkout's diff, recent commits or status,
+/// or a file. The git ones only read the editor's checkout, where the person works: none
+/// writes `.git/index` (`--no-optional-locks` for `git status`, `diff.autoRefreshIndex=false`
+/// for `git diff`, which ignores that flag), so none takes the `index.lock` their own git or
+/// their editor's needs.
 pub(crate) async fn resolve_at_mention(label: &str, workdir: &Path) -> anyhow::Result<String> {
     match label {
         "branch-diff" | "diff" => {
             let output = tokio::process::Command::new("git")
-                .args(["diff"])
+                .args(["-c", "diff.autoRefreshIndex=false", "diff"])
                 .current_dir(workdir)
                 .output()
                 .await?;
@@ -416,7 +421,7 @@ pub(crate) async fn resolve_at_mention(label: &str, workdir: &Path) -> anyhow::R
         }
         "status" | "git-status" => {
             let output = tokio::process::Command::new("git")
-                .args(["status", "--short"])
+                .args(["--no-optional-locks", "status", "--short"])
                 .current_dir(workdir)
                 .output()
                 .await?;
@@ -516,11 +521,7 @@ pub(crate) fn truncate_with_limit(text: &str, limit: usize, suffix: &str) -> Str
         return text.to_owned();
     }
 
-    let mut end = limit;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-
+    let end = text.floor_char_boundary(limit);
     let mut truncated = String::with_capacity(end + suffix.len());
     truncated.push_str(&text[..end]);
     truncated.push_str(suffix);

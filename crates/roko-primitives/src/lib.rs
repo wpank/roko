@@ -7,48 +7,18 @@
 //!   Hamming similarity, serialization, deterministic seeding)
 //! - [`InferenceTier`]: three-tier inference gate (T0/T1/T2) with u8 conversion
 //! - [`TierRouter`]: pure model-selection function mapping tier + vitality -> model name
+//! - [`PadVector`]: a pleasure-arousal-dominance affect vector
 //!
 //! Any crate that needs HDC or tier routing should depend on this crate directly rather
 //! than pulling in higher-level workspace crates.
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
-// Math module docs (manifold, robust_stats, sheaf) legitimately need long first
-// paragraphs to describe the algorithm — splitting them would lose coherence.
-#![allow(clippy::too_long_first_doc_paragraph)]
 
-/// HDC codebook: deterministic symbol allocation, role-filler binding,
-/// pattern store, and cross-domain resonance detection (TA-05).
-pub mod codebook;
 pub mod hdc;
-/// Riemannian geometry: metric tensors, Christoffel symbols, geodesics,
-/// Ricci curvature, and Frechet means for execution cost manifolds (TA-06).
-pub mod manifold;
 pub mod pad;
-/// Robust statistics: trimmed mean, MAD, Hodges-Lehmann estimator (TA-10).
-pub mod robust_stats;
-/// Cellular sheaves for oracle consistency checking: coboundary operators,
-/// sheaf Laplacian, inconsistency scores, and outlier identification (TA-13).
-pub mod sheaf;
-/// Topological Data Analysis: persistence diagrams, Takens embedding,
-/// persistence landscapes (TA-09).
-pub mod tda;
 pub mod tier;
-/// Tropical (max-plus) algebra: `TropicalF64`, polynomials, tropical attention,
-/// and adversarial distance computation (TA-14).
-pub mod tropical;
 
-/// P4-27: HDC fingerprint migration framework for version upgrades.
-pub mod hdc_migration;
-/// RAG-07: HNSW-style ANN index for dense f32 vectors (brute-force cosine search).
-pub mod hnsw;
-/// P4-26: Locality-Sensitive Hashing index for sub-linear HDC similarity search.
-pub mod lsh;
-
-pub use codebook::{
-    Codebook, CodingCodebook, PatternStore, RESONANCE_THRESHOLD, ResonanceResult, StoredPattern,
-    detect_cross_domain_resonance, role_bind, unbind,
-};
 pub use hdc::{
     BundleAccumulator, DecayingBundleAccumulator, HDC_BITS, HDC_BYTES, HdcVector, ItemMemory,
 };

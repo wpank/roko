@@ -859,7 +859,6 @@ mod tests {
             routing.fast_task_model.as_str(),
             routing.standard_task_model.as_str(),
             routing.complex_task_model.as_str(),
-            config.conductor.auto_fix_model.as_str(),
         ];
         let rungs = routing.ladder.rungs.iter().map(|rung| rung.model.as_str());
 

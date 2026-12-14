@@ -8,7 +8,7 @@
  * its tasks.
  */
 import type { WireCheckpointRun } from '@/api/contracts';
-import { formatCost } from '@/lib/formatters';
+import { money } from '@/lib/words';
 
 const TRAILING_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -50,7 +50,7 @@ export function resumeQuestion(run: WireCheckpointRun): ResumeQuestion {
     `passed ${taskList(run.passed_tasks)}`;
   const spent =
     run.spent_usd !== undefined && run.spent_usd > 0
-      ? `; the ${formatCost(run.spent_usd)} it spent stays spent`
+      ? `; the ${money(run.spent_usd)} it spent stays spent`
       : '';
   const startOver = `Start over sets that run aside and runs every task again${spent}.`;
   const left = run.tasks_left;
@@ -77,6 +77,6 @@ export function setAsideFacts(run: WireCheckpointRun): string {
   const facts = [run.status];
   if (run.passed_tasks.length > 0) facts.push(`passed ${taskList(run.passed_tasks)}`);
   if (run.tasks_left.length > 0) facts.push(`left ${taskList(run.tasks_left)}`);
-  if (run.spent_usd !== undefined && run.spent_usd > 0) facts.push(`spent ${formatCost(run.spent_usd)}`);
+  if (run.spent_usd !== undefined && run.spent_usd > 0) facts.push(`spent ${money(run.spent_usd)}`);
   return `Started over: set aside run ${shortRunId(run.run_id)} (${facts.join('; ')}).`;
 }

@@ -9,13 +9,13 @@ goal = "truth"
 size = "S"
 subsystem = ["roko-cli/research", "roko-acp/bridge_events"]
 created = 2026-10-27
-updated = 2026-10-27
+updated = 2026-12-10
 last_verified = 2026-10-27
 source = "bug-41e2de worker, 2026-10-27"
 discovered_from = "bug-41e2de"
-anchors = ["crates/roko-cli/src/commands/util.rs::build_capture_episode", "crates/roko-cli/src/commands/research.rs", "crates/roko-acp/src/bridge_events/cost.rs::append_acp_episode"]
+anchors = ["crates/roko-cli/src/commands/research.rs::record_research_episode", "crates/roko-acp/src/bridge_events/cost.rs::append_acp_episode"]
 lane = "rust-cold"
-links = { depends_on = [], blocks = [], related = ["bug-41e2de"], supersedes = [], duplicate_of = "" }
+links = { depends_on = [], blocks = [], related = ["bug-41e2de", "bug-bf7bb8"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -rqw 'fn research_capture_episode_starts_before_it_completes' crates/roko-cli/ && cargo test -p roko-cli research_capture_episode_starts_before_it_completes"
@@ -81,3 +81,9 @@ Both `[[verify]]` commands pass, and a `roko research` capture and an ACP dispat
 ## Notes
 
 Existing rows stay as written. Keep `Episode::new`'s signature.
+
+2026-12-10 (refactor round, RE1, bug-bf7bb8, branch work/refactor-learn): the research half is fixed. The binary's
+duplicate capture builder is deleted; research.rs reads `Utc::now()` beside each of its 8 timers and records through
+`agent_exec::persist_capture_episode` via `record_research_episode`, and this item's first `[[verify]]` test,
+`research_capture_episode_starts_before_it_completes`, exists and passes. The ACP half (`append_acp_episode` in
+roko-acp's `bridge_events/cost.rs`) is unchanged and is what keeps this item open.

@@ -39,7 +39,7 @@ external Rust projects might depend on.
 |-------|---------------|-------------|
 | `roko-cli` | `roko-cli` | `cargo install roko-cli` -- main user binary |
 | `roko-serve` | `roko-serve` | `cargo install roko-serve` -- HTTP API server |
-| `roko-core` | `roko-core` | Library: Signal + 12 kernel traits, config |
+| `roko-core` | `roko-core` | Library: Signal + 8 kernel traits, config |
 | `roko-std` | `roko-std` | Library: default trait implementations |
 | `roko-agent` | `roko-agent` | Library: 12 LLM provider kinds, MCP client |
 | `roko-gate` | `roko-gate` | Library: 19 gates, 7-rung pipeline |

@@ -1,4 +1,4 @@
-//! Composable system prompt builder with 9 layers ("role prompt templates").
+//! Composable system prompt builder with 9 layers.
 //!
 //! These are *internal* prompt assembly fragments — not to be confused with
 //! "agent blueprints" in `roko-serve/src/templates.rs`, which define cloud
@@ -33,11 +33,11 @@
 //!
 //! Anti-pattern #8: **no `std::fs`**. All content arrives via builder methods.
 
+use crate::budget::{PromptBudget, adaptive_budget_for};
 use crate::prompt::estimate_tokens;
 use crate::prompt::{
     AttentionBidder, CacheLayer, Placement, PromptComposer, PromptSection, SectionPriority,
 };
-use crate::templates::common::{PromptBudget, adaptive_budget_for};
 use crate::token_counter::TokenCounter;
 use crate::{ContextChunk, GateFeedback, PadState};
 use roko_core::tool::ToolDef;
@@ -2360,7 +2360,7 @@ mod tests {
     /// is not cut for them.
     #[test]
     fn declared_files_follow_the_relevant_context_under_their_own_budget() {
-        let budget = crate::templates::common::budget_for(AgentRole::Implementer);
+        let budget = crate::budget::budget_for(AgentRole::Implementer);
         // More than the relevant context may hold, less than the files may.
         let files = format!("{}END", "x".repeat(budget.runner_context * 4));
         let sections = SystemPromptBuilder::new("ROLE")

@@ -1,6 +1,6 @@
 # ALMA Three-Layer Temporal Model
 
-> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/v1/09-daimon/02-alma-three-layer-temporal.md`
+> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/archive/v1/09-daimon/02-alma-three-layer-temporal.md`
 
 ---
 

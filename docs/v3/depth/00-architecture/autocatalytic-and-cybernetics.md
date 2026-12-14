@@ -1,6 +1,6 @@
 # 00-ARCH -- Autocatalytic Improvement and Cybernetics
 
-> **Parent**: [00-ARCHITECTURE](../../00-ARCHITECTURE.md)
+> **Parent**: [00-INDEX](../../00-INDEX.md)
 >
 > Roko is designed so that performance, capability, and quality improve superlinearly
 > with accumulated usage, deployment count, and connected data. The seven compounding
@@ -240,7 +240,7 @@ Variety of problems -----> Must be matched by -----> Variety of responses
 ```
 
 The five primitives (Signal, Pulse, Cell, Graph, Protocol) provide the fixed
-structural variety. The 12 traits provide the fixed behavioral variety. Everything
+structural variety. The kernel traits provide the fixed behavioral variety. Everything
 else -- tool definitions, provider adapters, gate implementations, role templates,
 plugin surfaces -- is extensible variety that grows with the problem domain.
 
@@ -414,7 +414,7 @@ within-session benchmark scores.
 
 ## Cross-References
 
-- [00-ARCHITECTURE](../../00-ARCHITECTURE.md) -- Parent chapter
+- [00-INDEX](../../00-INDEX.md) -- Parent chapter
 - [c-factor-collective-intelligence.md](c-factor-collective-intelligence.md) -- C-factor metric details
 - [cognitive-cross-cuts.md](cognitive-cross-cuts.md) -- Neuro, Daimon, Dreams injection points
 - [design-principles-frontier-summary.md](design-principles-frontier-summary.md) -- Design principles

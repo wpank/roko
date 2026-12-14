@@ -884,7 +884,7 @@ impl GroupRuntime {
     ) -> Result<(), GroupRuntimeError> {
         let json = serde_json::to_vec_pretty(&next)
             .map_err(|error| GroupRuntimeError::Storage(error.to_string()))?;
-        roko_core::io::atomic_write_async(&self.path, &json)
+        roko_core::io::atomic_write_bytes_async(&self.path, &json)
             .await
             .map_err(|error| {
                 GroupRuntimeError::Storage(format!(
@@ -925,7 +925,7 @@ fn load_state(path: &Path) -> Result<PersistedGroupState, GroupRuntimeError> {
 fn persist_state_sync(path: &Path, state: &PersistedGroupState) -> Result<(), GroupRuntimeError> {
     let json = serde_json::to_vec_pretty(state)
         .map_err(|error| GroupRuntimeError::Storage(error.to_string()))?;
-    roko_core::io::atomic_write(path, &json).map_err(|error| {
+    roko_core::io::atomic_write_bytes(path, &json).map_err(|error| {
         GroupRuntimeError::Storage(format!(
             "persist group state at {}: {error}",
             path.display()

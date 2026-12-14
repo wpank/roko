@@ -1,7 +1,7 @@
 # The Hypnagogia Engine: Four-Layer Creative Onset
 
 > **v3 depth file** -- `/docs/v3/depth/10-dreams/hypnagogia-engine.md`
-> Canonical source: v1 `docs/v1/10-dreams/07-hypnagogia-engine.md`
+> Canonical source: v1 `docs/archive/v1/10-dreams/07-hypnagogia-engine.md`
 > Implementation: `crates/roko-dreams/src/hypnagogia.rs`
 > Status: **Wired** -- `HypnagogiaEngine` runs before the structured NREM/REM/Integration
 > phases; entries counted in `DreamCycleReport::hypnagogia_entries_count`

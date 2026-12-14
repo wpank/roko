@@ -23,8 +23,10 @@ use roko_agent::process::{
 };
 use roko_agent::provider::claude_cli::stream::parse_stream_line;
 use roko_agent::safety::contract::AgentContract;
-use roko_compose::system_prompt_builder::SystemPromptBuilder;
-use roko_compose::{ProjectConventions, TokenCounter, detect_conventions};
+use roko_compose::{
+    ProjectConventions, PromptSurface, RoleSystemPromptSpec, TaskContext, TokenCounter,
+    detect_conventions,
+};
 use roko_core::agent::ProviderKind;
 use roko_core::child_env::CredentialScrub;
 use roko_core::config::DEFAULT_TTFT_TIMEOUT_MS;
@@ -34,19 +36,15 @@ use roko_core::foundation::{
     CachePolicy, ChatMessage, FeedbackSink, MessageRole, ModelCallRequest, ModelCaller,
     ModelStreamEvent, TokenUsage, caller,
 };
-use roko_core::{Body, Context, Kind, OperatingFrequency, Signal};
-use roko_learn::cascade_router::CascadeRouter;
+use roko_core::{AgentRole, Body, Context, Kind, OperatingFrequency, Signal};
 use roko_learn::feedback_service::FeedbackService;
-use roko_learn::model_call_feedback::{ModelCallJournal, load_recovered_router};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command as TokioCommand;
 use tokio::signal;
 
 use crate::config::Config;
-use crate::learning_helpers::{
-    capture_runtime_model_slugs, provider_id_for_model, record_persisted_provider_outcome,
-};
+use crate::learning_helpers::{provider_id_for_model, record_persisted_provider_outcome};
 use crate::model_selection::EffectiveModelSelection;
 
 const CHAT_SYSTEM_PROMPT_TOKEN_BUDGET: usize = 4_000;
@@ -71,43 +69,22 @@ const SKIP_DIR_NAMES: [&str; 12] = [
     "venv",
 ];
 
+/// A chat turn's model-call feedback: its efficiency row and its cost row,
+/// through [`FeedbackService`]. A chat turn is a capture, so it trains
+/// nothing: the cascade router learns from settled verdicts on Graph runs
+/// (find-e6f156). Provider health is recorded apart
+/// (`record_chat_provider_health`).
 struct ChatFeedbackRuntime {
     sink: Arc<dyn FeedbackSink>,
-    cascade_router: Option<Arc<CascadeRouter>>,
-    cascade_journal: Arc<ModelCallJournal>,
 }
 
 impl ChatFeedbackRuntime {
-    fn new(workdir: &Path, config: &RokoConfig, model_slug: &str) -> Self {
-        let cascade_path = workdir
-            .join(".roko")
-            .join("learn")
-            .join("cascade-router.json");
-        let cascade_model_slugs = capture_runtime_model_slugs(config, model_slug);
-        // The snapshot first takes what a crashed writer journaled and never
-        // saved (bug-8a78e1).
-        let cascade_router = (!cascade_model_slugs.is_empty())
-            .then(|| Arc::new(load_recovered_router(&cascade_path, cascade_model_slugs)));
-        // Observations are journaled in the learning WAL until `flush` saves
-        // them (find-0dc1d5).
-        let cascade_journal = Arc::new(ModelCallJournal::for_snapshot(&cascade_path));
-
+    fn new(workdir: &Path) -> Self {
         // Nothing else costs a chat turn's model call (bug-724982).
-        let roko_dir = workdir.join(".roko");
-        let feedback_service = FeedbackService::from_roko_dir(&roko_dir).with_cost_records();
-        let sink: Arc<dyn FeedbackSink> = match &cascade_router {
-            Some(router) => Arc::new(
-                feedback_service
-                    .with_cascade_router(Arc::clone(router))
-                    .with_cascade_journal(Arc::clone(&cascade_journal)),
-            ),
-            None => Arc::new(feedback_service),
-        };
-
+        let feedback_service =
+            FeedbackService::from_roko_dir(&workdir.join(".roko")).with_cost_records();
         Self {
-            sink,
-            cascade_router,
-            cascade_journal,
+            sink: Arc::new(feedback_service),
         }
     }
 
@@ -117,16 +94,6 @@ impl ChatFeedbackRuntime {
                 error = %error,
                 context,
                 "failed to flush chat model-call feedback"
-            );
-        }
-        if let Some(router) = &self.cascade_router
-            && let Err(error) = self.cascade_journal.save(router)
-        {
-            tracing::warn!(
-                path = %self.cascade_journal.snapshot_path().display(),
-                error = %error,
-                context,
-                "failed to persist chat cascade observation"
             );
         }
     }
@@ -467,24 +434,6 @@ impl ChatAgentSession {
         workdir: PathBuf,
         model_selection: EffectiveModelSelection,
     ) -> Result<Self> {
-        // #245: validate against ChatLight profile.
-        let chat_overrides = roko_execution::overrides_for_chat(
-            Some(model_selection.effective_model_key.clone()),
-            None,
-        );
-        let service_request = roko_execution::NonPlanServiceRequest::new(
-            roko_execution::profiles::RuntimeProfile::ChatLight,
-            workdir.clone(),
-            chat_overrides,
-        );
-        let _service_handle = roko_execution::build_non_plan_services(&service_request)
-            .map_err(|e| anyhow::anyhow!("chat session service validation: {e}"))?;
-        tracing::debug!(
-            instance_id = %_service_handle.instance_id(),
-            profile = %_service_handle.profile(),
-            "validated ChatAgentSession service request"
-        );
-
         let system_prompt = build_chat_system_prompt(&workdir, config);
         let allowed_tools_csv = resolve_tool_policy(&workdir);
         let mcp_config = resolve_mcp_config(&workdir, config);
@@ -804,7 +753,7 @@ impl ChatAgentSession {
         });
 
         let config = self.model_call_config();
-        let feedback = ChatFeedbackRuntime::new(&self.workdir, &config, &model_slug);
+        let feedback = ChatFeedbackRuntime::new(&self.workdir);
         let mut caller = ModelCallService::new(model_slug.clone())
             .with_config(config.clone())
             .with_working_dir(&self.workdir)
@@ -1330,8 +1279,11 @@ fn build_streaming_command(session: &ChatAgentSession, program: &Path) -> TokioC
     }
     // Marked as an agent's process (gap-31e8a7).
     roko_core::child_env::mark_agent_process(cmd.as_std_mut(), CHAT_AGENT_ID);
-    cmd.env("CARGO_INCREMENTAL", "0");
-    cmd.env("CARGO_BUILD_JOBS", "2");
+    roko_core::child_env::apply_cargo_child_policy(
+        cmd.as_std_mut(),
+        &roko_core::child_env::gate_limits(),
+        roko_core::child_env::CargoChild::Agent,
+    );
     cmd.env_remove("CLAUDECODE");
     tracing::debug!(
         isolation = ?isolation.tags(),
@@ -1659,46 +1611,45 @@ pub async fn send_turn_streaming_inline(
     result
 }
 
-/// Build a system prompt for interactive and one-shot chat using the shared
-/// `SystemPromptBuilder`.
+/// The system prompt for interactive and one-shot chat, built like every
+/// roko system prompt through `RoleSystemPromptSpec`, for the chat surface:
+/// the chat identity, the workspace's conventions, the working directory and
+/// project as the domain layer, and the git branch and language hints as the
+/// context layer, fitted to the chat token budget.
 ///
-/// Workspace context is inferred from the working directory. If the composed
-/// prompt ends up empty for any reason, fall back to a minimal role identity.
+/// If the composed prompt ends up empty for any reason, it falls back to the
+/// chat identity alone.
 fn build_chat_system_prompt(workdir: &Path, config: &Config) -> String {
-    let role_identity = "You are an expert software engineer working in an interactive chat session. You help inspect, understand, and edit the current repository. Stay concise, grounded in the workspace, and prefer existing code over inventing new abstractions.";
-
-    let mut builder = SystemPromptBuilder::new(role_identity);
-
-    if let Some(conventions) = gather_workspace_conventions(workdir) {
-        builder = builder.with_conventions(conventions);
-    }
-
-    let project_name = project_name_for(workdir);
-    builder = builder.with_domain(format!(
+    let mut task_context = TaskContext::new("").with_domain_notes(format!(
         "Working directory: {}\nProject: {}",
         workdir.display(),
-        project_name
+        project_name_for(workdir)
     ));
+    if let Ok(context) = gather_workspace_context(workdir)
+        && !context.trim().is_empty()
+    {
+        task_context = task_context.with_context(context);
+    }
 
-    if let Ok(context) = gather_workspace_context(workdir) {
-        if !context.trim().is_empty() {
-            builder = builder.with_context(context);
-        }
+    let mut spec = RoleSystemPromptSpec::new(AgentRole::Implementer, task_context, "")
+        .with_surface(PromptSurface::Chat);
+    if let Some(conventions) = gather_workspace_conventions(workdir) {
+        spec = spec.with_extra_conventions(conventions);
     }
 
     let token_budget = config
         .prompt
         .token_budget
         .clamp(1, CHAT_SYSTEM_PROMPT_TOKEN_BUDGET);
-    let prompt =
-        builder
-            .with_token_budget(token_budget)
-            .build_with_counter(&TokenCounter::Heuristic {
-                chars_per_token: 4.0,
-            });
+    let prompt = spec.build_with_token_budget(
+        token_budget,
+        &TokenCounter::Heuristic {
+            chars_per_token: 4.0,
+        },
+    );
 
     if prompt.trim().is_empty() {
-        role_identity.to_string()
+        roko_compose::role_identity::CHAT.to_string()
     } else {
         prompt
     }
@@ -2038,61 +1989,6 @@ where
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-// ---------------------------------------------------------------------------
-// #245: Non-plan service migration adapter (Lane D1)
-// ---------------------------------------------------------------------------
-
-/// Thin adapter that validates a chat session request against the
-/// [`roko_execution::profiles::ProfileMatrix`] before the session is
-/// constructed.
-///
-/// When #243 lands, this adapter will be replaced by a direct call to
-/// `RuntimeServicesBuilder::build()`. Until then it serves as the
-/// consumer-side contract: callers translate their CLI/ACP params into
-/// `ExecutionOverrides` and validate against the `ChatLight` profile.
-///
-/// **Spec constraint (Lane D1):** this adapter does not edit
-/// `commands/plan.rs` or any plan-path type.
-pub struct ChatSessionServiceAdapter;
-
-impl ChatSessionServiceAdapter {
-    /// Validate that the chat session satisfies the `ChatLight` profile
-    /// and return a handle for cost settlement correlation.
-    ///
-    /// The caller must still construct `ChatAgentSession` and
-    /// `ChatFeedbackRuntime` as before — this adapter only validates
-    /// the profile matrix and provides the correlation handle.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the profile matrix validation fails.
-    pub fn validate(
-        workdir: &Path,
-        model: Option<String>,
-        provider: Option<String>,
-    ) -> anyhow::Result<roko_execution::NonPlanServiceHandle> {
-        use roko_execution::profiles::RuntimeProfile;
-
-        let exec_overrides = roko_execution::overrides_for_chat(model, provider);
-        let request = roko_execution::NonPlanServiceRequest::new(
-            RuntimeProfile::ChatLight,
-            workdir.to_path_buf(),
-            exec_overrides,
-        );
-        let handle = roko_execution::validate_service_request(&request)
-            .map_err(|e| anyhow::anyhow!("chat session service validation: {e}"))?;
-
-        tracing::debug!(
-            instance_id = %handle.instance_id(),
-            profile = %handle.profile(),
-            required = ?handle.required_bundles(),
-            "validated chat session service request"
-        );
-
-        Ok(handle)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2112,28 +2008,6 @@ mod tests {
             source: crate::model_selection::SelectionSource::ProjectDefault,
             reason: "test selection".to_string(),
         }
-    }
-
-    /// bug-8a78e1: chat routes with what a crashed writer journaled and
-    /// never saved, replayed into the snapshot before chat loads it.
-    #[test]
-    fn chat_routes_with_what_a_crashed_writer_journaled() {
-        let workdir = tempdir().unwrap();
-        let learn_dir = workdir.path().join(".roko").join("learn");
-        let model = "chat-journal-model";
-        {
-            let router = CascadeRouter::new(vec![model.to_string()]);
-            let journal = ModelCallJournal::for_learn_dir(&learn_dir);
-            journal.observe_model_call(&router, model, "implementer", true, 1_000);
-            // The writer dies before it saves.
-        }
-
-        let feedback = ChatFeedbackRuntime::new(workdir.path(), &RokoConfig::default(), model);
-        let router = feedback.cascade_router.as_ref().expect("chat's router");
-        assert_eq!(
-            router.confidence_snapshot().get(model).copied(),
-            Some((1, 1))
-        );
     }
 
     /// bug-a9a251: a chat session takes the workspace's MCP config or roko's
@@ -2649,9 +2523,11 @@ max_output = 4096
             "{health}"
         );
 
-        let router =
-            std::fs::read_to_string(learn_dir.join("cascade-router.json")).expect("router log");
-        assert!(router.contains("mock-chat"), "{router}");
+        // A chat turn is a capture: it trains no router (find-e6f156).
+        assert!(
+            !learn_dir.join("cascade-router.json").exists(),
+            "a chat turn wrote the router"
+        );
     }
 
     /// bug-724982: a chat turn whose model call reported usage writes one
@@ -3105,6 +2981,19 @@ sleep 5
             }
             other => panic!("expected Display, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn chat_system_prompt_is_the_chat_surface_of_the_role_prompt() {
+        let workdir = tempfile::tempdir().expect("tempdir");
+        let prompt = build_chat_system_prompt(workdir.path(), &Config::default());
+        assert!(
+            prompt.starts_with(roko_compose::role_identity::CHAT),
+            "{prompt}"
+        );
+        assert!(prompt.contains("Working directory:"), "{prompt}");
+        assert!(prompt.contains("## Project Conventions"), "{prompt}");
+        assert!(!prompt.contains("tool allowlist"), "{prompt}");
     }
 
     #[test]

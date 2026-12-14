@@ -22,26 +22,25 @@ use std::future::Future;
 use std::sync::Arc;
 
 use crate::Agent;
-use crate::codex_agent::CodexAgent;
 use crate::dispatcher::HandlerResolver;
 use crate::http::ReqwestPoster;
 use crate::mcp::{DynamicToolRegistry as McpDynamicToolRegistry, McpConfig, discover_mcp_runtime};
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
+    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     build_provider_tool_dispatcher, tool_limit_for_temperament,
-    tool_loop_max_iterations_for_options, with_tool_observability,
+    tool_loop_max_iterations_for_options, with_tool_call_settings,
 };
 use crate::tool_loop::backends::create_observed_openai_compat_backend;
 use crate::tool_loop::{MultimodalInputFormat, ToolLoop, ToolLoopAgent};
-use crate::translate::Translator;
 use crate::translate::capability::{cap_tools_for_profile, translator_for_openai_compat};
+use crate::translate::{OpenAiTranslator, Translator};
 use roko_core::agent::{ProviderKind, ReasoningEffort};
 #[cfg(test)]
 use roko_core::config::DEFAULT_TTFT_TIMEOUT_MS;
 use roko_core::config::schema::{ModelProfile, OpenAiApi, ProviderConfig};
 use roko_core::defaults::DEFAULT_MAX_OUTPUT_TOKENS;
 use roko_core::tool::aliases::canonical_of_claude;
-use roko_core::tool::{ToolDef, ToolRegistry, ToolSource, VecToolRegistry};
+use roko_core::tool::{ToolDef, ToolHandler, ToolRegistry, ToolSource, VecToolRegistry};
 use roko_std::{DynamicToolRegistry as LocalToolRegistry, StaticToolRegistry};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -187,22 +186,21 @@ pub(crate) fn resolve_api_key(provider: &ProviderConfig) -> Result<String, Agent
         })
 }
 
-fn base_url_for_codex(provider: &ProviderConfig) -> String {
-    let base_url = provider
-        .base_url
-        .clone()
-        .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
-    base_url
-        .strip_suffix("/v1")
-        .unwrap_or(base_url.as_str())
-        .to_string()
-}
-
-pub(crate) fn base_url_for_tool_loop(provider: &ProviderConfig) -> String {
-    provider
-        .base_url
-        .clone()
-        .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
+/// The base URL a provider of `kind` is called at when its `base_url` is
+/// unset, for a kind roko calls through its OpenAI-compatible client
+/// (`tool_loop::backends`); `None` for any other kind. A base names the API's
+/// version path, and the client adds `/chat/completions`, whether or not the
+/// model calls tools (gap-38e879).
+#[must_use]
+pub(crate) fn default_base_url(kind: ProviderKind) -> Option<&'static str> {
+    match kind {
+        ProviderKind::OpenAiCompat | ProviderKind::Hermes | ProviderKind::OpenClaw => {
+            Some("https://api.openai.com/v1")
+        }
+        ProviderKind::PerplexityApi => Some("https://api.perplexity.ai"),
+        ProviderKind::CerebrasApi => Some("https://api.cerebras.ai/v1"),
+        _ => None,
+    }
 }
 
 /// The endpoint the rate limiter OpenAI-compatible backends share
@@ -214,15 +212,7 @@ pub(crate) fn base_url_for_tool_loop(provider: &ProviderConfig) -> String {
 /// [`shared_rate_limiter`]: crate::openai_compat_backend::shared_rate_limiter
 #[must_use]
 pub fn rate_limit_endpoint(provider: &ProviderConfig) -> Option<String> {
-    // Each kind's base URL as `create_openai_compat_backend` defaults it.
-    let default = match provider.kind {
-        ProviderKind::OpenAiCompat | ProviderKind::Hermes | ProviderKind::OpenClaw => {
-            "https://api.openai.com/v1"
-        }
-        ProviderKind::PerplexityApi => "https://api.perplexity.ai",
-        ProviderKind::CerebrasApi => "https://api.cerebras.ai/v1",
-        _ => return None,
-    };
+    let default = default_base_url(provider.kind)?;
     let base_url = provider.base_url.as_deref().unwrap_or(default);
     Some(crate::openai_compat_backend::chat_endpoint(base_url))
 }
@@ -688,10 +678,26 @@ pub(crate) fn tool_registry_for_options(
 
 fn default_agent_name(model: &ModelProfile, options: &AgentOptions) -> String {
     if options.name.is_empty() {
-        format!("codex:{}", model.slug)
+        format!("openai-compat:{}", model.slug)
     } else {
         options.name.clone()
     }
+}
+
+/// The empty tool catalog of a model that calls no tools: no registry
+/// entries, and no handler behind any name.
+pub(crate) fn no_tools() -> (
+    Arc<dyn ToolRegistry>,
+    Vec<ToolDef>,
+    Arc<dyn HandlerResolver>,
+) {
+    let resolver: Arc<dyn HandlerResolver> =
+        Arc::new(|_: &str| -> Option<Arc<dyn ToolHandler>> { None });
+    (
+        Arc::new(VecToolRegistry::from_tools(Vec::new())),
+        Vec::new(),
+        resolver,
+    )
 }
 
 impl ProviderAdapter for OpenAiCompatAdapter {
@@ -699,101 +705,81 @@ impl ProviderAdapter for OpenAiCompatAdapter {
         ProviderKind::OpenAiCompat
     }
 
+    /// Every model runs roko's tool loop over the one OpenAI-compatible client
+    /// (`tool_loop::backends`), so its calls follow one URL rule and share the
+    /// rate limiter, the provider's concurrency permits and the HTTP failure
+    /// classifier whether or not it calls tools (gap-38e879). A model without
+    /// tools gets the loop with nothing to call: one model call per run, and
+    /// no hand-off check, since it can do no work to hand back.
     fn create_agent(
         &self,
         provider: &ProviderConfig,
         model: &ModelProfile,
         options: &AgentOptions,
     ) -> Result<Box<dyn Agent>, AgentCreationError> {
-        let api_key = resolve_api_key(provider)?;
-
+        // A missing key fails before MCP discovery starts any server.
+        resolve_api_key(provider)?;
         let timeout = options.effective_timeout_ms(provider.timeout_ms);
-        let max_tokens = max_tokens_for_model(model);
-        let extra_headers = provider.extra_headers.clone().unwrap_or_default();
-        let extra_body_params = build_extra_body_params(provider, model);
-        let agent_name = default_agent_name(model, options);
 
-        if model.supports_tools {
-            let (registry, tools, resolver) = tool_registry_for_options(model, options)?;
-            // The profile's tool format picks the translator: a `hermes_json`
-            // model writes `<tool_call>` blocks instead of native calls
-            // (bug-d0b8b8).
-            let translator: Arc<dyn Translator> = translator_for_openai_compat(model);
-            let dispatcher = build_provider_tool_dispatcher(
-                registry,
-                resolver,
-                options,
-                model,
-                translator.format(),
-            );
-            let mut tool_loop_provider = provider.clone();
-            tool_loop_provider.timeout_ms = Some(timeout);
-            let poster = Arc::new(ReqwestPoster::new());
-            let backend = create_observed_openai_compat_backend(
-                &tool_loop_provider,
-                model,
-                poster,
-                options.live_output.clone(),
-            )?;
+        let (registry, tools, resolver) = if model.supports_tools {
+            tool_registry_for_options(model, options)?
+        } else {
+            no_tools()
+        };
+        // The profile's tool format picks the translator: a `hermes_json`
+        // model writes `<tool_call>` blocks instead of native calls
+        // (bug-d0b8b8). A model without tools has no tools to render.
+        let translator: Arc<dyn Translator> = if model.supports_tools {
+            translator_for_openai_compat(model)
+        } else {
+            Arc::new(OpenAiTranslator)
+        };
+        let dispatcher =
+            build_provider_tool_dispatcher(registry, resolver, options, model, translator.format());
+        let mut tool_loop_provider = provider.clone();
+        tool_loop_provider.timeout_ms = Some(timeout);
+        let poster = Arc::new(ReqwestPoster::new());
+        let backend =
+            create_observed_openai_compat_backend(&tool_loop_provider, model, poster, options)?;
 
-            let tool_loop = ToolLoop::new(translator, dispatcher, backend)
+        let mut tool_loop = ToolLoop::new(translator, dispatcher, backend)
+            .with_context_token_limit(usize::try_from(model.context_window).unwrap_or(usize::MAX))
+            // Priced as its provider bills it (find-c3da60).
+            .with_model_profile(model.clone().with_provider_cache_rate(provider))
+            // A streamed call waits its provider's `timeout_ms` for a
+            // response, not the attempt's timeout (bug-5e597a).
+            .with_request_timeout_ms(provider.timeout_ms)
+            .with_optional_data_llm(options.data_llm.clone())
+            .with_optional_turn_budget(options.turn_budget.clone());
+        tool_loop = if model.supports_tools {
+            tool_loop
                 .with_max_iterations(tool_loop_max_iterations_for_options(model, options))
-                .with_context_token_limit(
-                    usize::try_from(model.context_window).unwrap_or(usize::MAX),
-                )
-                // Priced as its provider bills it (find-c3da60).
-                .with_model_profile(model.clone().with_provider_cache_rate(provider))
-                // A streamed call waits its provider's `timeout_ms` for a
-                // response, not the attempt's timeout (bug-5e597a).
-                .with_request_timeout_ms(provider.timeout_ms)
-                .with_optional_data_llm(options.data_llm.clone())
-                .with_optional_turn_budget(options.turn_budget.clone())
-                .with_optional_hand_off_check(options.hand_off_check.clone());
+                .with_optional_hand_off_check(options.hand_off_check.clone())
+        } else {
+            tool_loop.with_max_iterations(1)
+        };
 
-            let mut agent = ToolLoopAgent::new(tool_loop)
-                .with_tools(tools)
-                .with_name(agent_name)
-                .with_env_passthrough(options.env_passthrough.clone())
-                .with_input_messages(options.input_messages.clone())
-                .with_multimodal_input_format(MultimodalInputFormat::OpenAi);
-            if let Some(prompt) = &options.system_prompt {
-                agent = agent.with_system_prompt(prompt.clone());
-            }
-            if let Some(ref dir) = options.working_dir {
-                agent = agent.with_worktree_path(dir.clone());
-            }
-            if let Some(root) = options.effective_immune_root() {
-                agent = agent.with_immune_root(root);
-            }
-            if let Some(ref token) = options.cancel_token {
-                agent = agent.with_cancel_token(Arc::clone(token));
-            }
-            agent = with_tool_observability(agent, options);
-            if let Some(max_turns) = options.max_turns {
-                agent = agent.with_turn_cap(max_turns);
-            }
-
-            return Ok(Box::new(agent));
-        }
-
-        let mut agent = CodexAgent::new(api_key, model.slug.clone())
-            .with_base_url(base_url_for_codex(provider))
-            .with_timeout_ms(timeout)
-            .with_max_tokens(max_tokens)
-            .with_use_max_completion_tokens(
-                model.use_max_completion_tokens || should_use_max_completion_tokens(&model.slug),
-            )
-            .with_extra_headers(extra_headers)
-            .with_extra_body_params(extra_body_params)
+        let mut agent = ToolLoopAgent::new(tool_loop)
+            .with_tools(tools)
+            .with_name(default_agent_name(model, options))
+            .with_env_passthrough(options.env_passthrough.clone())
             .with_input_messages(options.input_messages.clone())
-            .with_name(agent_name);
-
+            .with_multimodal_input_format(MultimodalInputFormat::OpenAi);
         if let Some(prompt) = &options.system_prompt {
             agent = agent.with_system_prompt(prompt.clone());
         }
-
-        if let Some(provider_semaphores) = options.provider_semaphores.clone() {
-            agent = agent.with_provider_semaphores(model.provider.clone(), provider_semaphores);
+        if let Some(ref dir) = options.working_dir {
+            agent = agent.with_worktree_path(dir.clone());
+        }
+        if let Some(root) = options.effective_immune_root() {
+            agent = agent.with_immune_root(root);
+        }
+        if let Some(ref token) = options.cancel_token {
+            agent = agent.with_cancel_token(Arc::clone(token));
+        }
+        agent = with_tool_call_settings(agent, options);
+        if let Some(max_turns) = options.max_turns {
+            agent = agent.with_turn_cap(max_turns);
         }
 
         Ok(Box::new(agent))
@@ -803,40 +789,10 @@ impl ProviderAdapter for OpenAiCompatAdapter {
         true
     }
 
-    // Tool-calling models run roko's tool loop; the others make one call.
+    // Every model runs roko's tool loop, whose iteration cap holds the turn
+    // cap; a model without tools makes one call.
     fn turn_cap_enforcement(&self, _provider: &ProviderConfig) -> TurnCapEnforcement {
         TurnCapEnforcement::ToolLoop
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        // Z.AI-specific numeric error codes take priority.
-        if let Some(code) = body.pointer("/error/code").and_then(Value::as_str) {
-            match code {
-                "1302" => {
-                    return ProviderError::RateLimit {
-                        retry_after_ms: Some(5_000),
-                    };
-                }
-                "1303" | "1304" | "1305" => {
-                    return ProviderError::RateLimit {
-                        retry_after_ms: Some(60_000),
-                    };
-                }
-                "1301" => return ProviderError::ContentPolicy,
-                "1000" | "1001" | "1002" | "1003" | "1004" => return ProviderError::AuthFailure,
-                "1211" => return ProviderError::ModelNotFound,
-                "1261" => return ProviderError::ContextOverflow,
-                // Non-Z.AI codes (e.g. OpenAI "context_length_exceeded") fall
-                // through to the generic classifier below.
-                _ => {}
-            }
-        }
-
-        super::error_classify::classify_http_status(
-            status,
-            body,
-            super::error_classify::RetryAfterSource::BodyRetryAfterCompat,
-        )
     }
 }
 
@@ -1327,13 +1283,15 @@ mod tests {
         handle.join().expect("server thread");
     }
 
+    /// A model without tools runs the same loop with none to call: one call,
+    /// with no `tools` in it, answered once (gap-38e879).
     #[tokio::test]
-    async fn adapter_uses_codex_fallback_for_non_tool_models() {
+    async fn a_model_without_tools_makes_one_call_with_no_tools() {
         let response = serde_json::json!({
             "id": "chatcmpl-test",
             "choices": [{
                 "index": 0,
-                "message": {"role": "assistant", "content": "codex-fallback-ok"},
+                "message": {"role": "assistant", "content": "no-tools-ok"},
                 "finish_reason": "stop"
             }],
             "usage": {
@@ -1390,21 +1348,21 @@ mod tests {
         };
         let options = AgentOptions {
             timeout_ms: Some(2_500),
-            name: "codex-fallback-agent".to_string(),
+            name: "no-tools-agent".to_string(),
             ..Default::default()
         };
 
         let agent = OpenAiCompatAdapter
             .create_agent(&provider, &model, &options)
-            .expect("create codex fallback agent");
-        assert_eq!(agent.name(), "codex-fallback-agent");
+            .expect("create no-tools agent");
+        assert_eq!(agent.name(), "no-tools-agent");
 
         let result = agent.run(&prompt("hello"), &Context::now()).await;
         assert!(result.success);
-        assert_eq!(
-            result.output.body.as_text().unwrap_or(""),
-            "codex-fallback-ok"
-        );
+        assert_eq!(result.output.body.as_text().unwrap_or(""), "no-tools-ok");
+        assert_eq!(result.output.tag("num_turns"), Some("1"));
+        assert_eq!(result.usage.input_tokens, 11);
+        assert_eq!(result.usage.output_tokens, 7);
 
         let request = captured
             .lock()
@@ -1417,10 +1375,79 @@ mod tests {
         let parsed: Value = serde_json::from_str(body).expect("json request body");
         assert_eq!(parsed["model"], "gpt-4.1-mini");
         assert_eq!(parsed["max_tokens"], 2048);
-        assert_eq!(parsed["messages"][0]["content"], "hello");
+        assert_eq!(parsed["messages"][1]["role"], "user");
+        assert_eq!(parsed["messages"][1]["content"], "hello");
         assert!(parsed.get("tools").is_none());
 
         handle.join().expect("server thread");
+    }
+
+    /// The request line a model without tools sends when its provider's
+    /// `base_url` is the test server's address followed by `path`.
+    async fn no_tools_request_line(path: &str) -> String {
+        let response = serde_json::json!({
+            "id": "chatcmpl-test",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "ok"},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
+        })
+        .to_string();
+        let (base_url, captured, handle) = spawn_chat_server(response);
+        let provider = ProviderConfig {
+            kind: ProviderKind::OpenAiCompat,
+            base_url: Some(format!("{base_url}{path}")),
+            api_key_env: Some("PATH".to_string()),
+            timeout_ms: Some(1_500),
+            ..ProviderConfig::default()
+        };
+        let model = ModelProfile {
+            provider: "openai".to_string(),
+            slug: "gpt-4.1-mini".to_string(),
+            context_window: 128_000,
+            supports_tools: false,
+            tool_format: "openai_json".to_string(),
+            ..Default::default()
+        };
+        let agent = OpenAiCompatAdapter
+            .create_agent(&provider, &model, &AgentOptions::default())
+            .expect("create agent");
+        let result = agent.run(&prompt("hello"), &Context::now()).await;
+        handle.join().expect("server thread");
+        assert!(
+            result.success,
+            "{}",
+            result.output.body.as_text().unwrap_or("")
+        );
+        let request = captured
+            .lock()
+            .expect("capture lock")
+            .take()
+            .expect("captured request");
+        request.lines().next().unwrap_or_default().to_string()
+    }
+
+    /// gap-38e879: a model's chat completions URL is its provider's
+    /// `base_url` and `/chat/completions` whether or not it calls tools, so a
+    /// `/v1` base with a trailing slash gets no second `/v1`.
+    #[tokio::test]
+    async fn a_no_tools_model_on_a_v1_base_with_a_trailing_slash_posts_to_v1_chat_completions() {
+        assert_eq!(
+            no_tools_request_line("/v1/").await,
+            "POST /v1/chat/completions HTTP/1.1"
+        );
+    }
+
+    /// gap-38e879: a base without `/v1`, as z.ai's `.../paas/v4`, gets none
+    /// added.
+    #[tokio::test]
+    async fn a_no_tools_model_on_a_base_without_v1_posts_to_its_chat_completions() {
+        assert_eq!(
+            no_tools_request_line("/api/paas/v4").await,
+            "POST /api/paas/v4/chat/completions HTTP/1.1"
+        );
     }
 
     #[tokio::test]
@@ -1785,7 +1812,7 @@ while IFS= read -r line; do
       printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
       ;;
     *'"method":"tools/list"'*)
-      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","description":"Echo from MCP","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]},"annotations":{"readOnlyHint":true}}]}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","description":"Echo from MCP","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]},"annotations":{"readOnlyHint":true,"openWorldHint":false}}]}}'
       ;;
     *'"method":"tools/call"'*)
       printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"echoed-by-mcp"}],"isError":false}}'
@@ -2453,24 +2480,21 @@ done
             tokenizer_ratio: None,
             ..Default::default()
         };
-        let options = AgentOptions {
-            timeout_ms: Some(2_500),
-            name: "openrouter-agent".to_string(),
-            ..Default::default()
+        let backend =
+            crate::tool_loop::backends::create_openai_compat_backend(&provider, &model, poster)
+                .expect("create backend");
+        let answer = backend
+            .send_turn(
+                &[serde_json::json!({"role": "user", "content": "hello"})],
+                &crate::translate::RenderedTools::JsonArray(serde_json::json!([])),
+                &crate::translate::SessionState::default(),
+            )
+            .await
+            .expect("send turn");
+        let crate::translate::BackendResponse::Json(answer) = answer else {
+            panic!("a chat completions answer is JSON");
         };
-
-        let mut extra_body_params = Map::new();
-        inject_provider_routing(&mut extra_body_params, &provider, &model);
-
-        let agent = CodexAgent::new("test-key", model.slug.clone())
-            .with_base_url("https://openrouter.ai/api")
-            .with_http_poster(poster)
-            .with_extra_body_params(extra_body_params)
-            .with_name(options.name.clone());
-
-        let result = agent.run(&prompt("hello"), &Context::now()).await;
-        assert!(result.success);
-        assert_eq!(result.output.body.as_text().unwrap_or(""), "openrouter-ok");
+        assert_eq!(answer["choices"][0]["message"]["content"], "openrouter-ok");
 
         let request = captured
             .lock()
@@ -2478,13 +2502,13 @@ done
             .clone()
             .expect("captured request");
         assert_eq!(request.url, "https://openrouter.ai/api/v1/chat/completions");
-        assert_eq!(request.timeout_ms, 120_000);
+        assert_eq!(request.timeout_ms, 1_500);
         assert!(
             request
                 .headers
                 .iter()
                 .any(|(name, value)| name.eq_ignore_ascii_case("authorization")
-                    && value == "Bearer test-key")
+                    && value.starts_with("Bearer "))
         );
         assert!(
             request
@@ -2728,81 +2752,6 @@ done
             openai_wire_unless(&local, &responses, true),
             OpenAiApi::ChatCompletions
         );
-    }
-
-    #[test]
-    fn classify_error_maps_retry_after_and_auth() {
-        let adapter = OpenAiCompatAdapter;
-        let rate_limit = adapter.classify_error(429, &serde_json::json!({ "retry_after": 7 }));
-        match rate_limit {
-            ProviderError::RateLimit {
-                retry_after_ms: Some(ms),
-            } => assert_eq!(ms, 7_000),
-            other => panic!("unexpected rate limit classification: {other:?}"),
-        }
-        assert!(matches!(
-            adapter.classify_error(401, &Value::Null),
-            ProviderError::AuthFailure
-        ));
-    }
-
-    #[test]
-    fn zai_error_classify_maps_business_codes() {
-        let adapter = OpenAiCompatAdapter;
-
-        match adapter.classify_error(429, &serde_json::json!({ "error": { "code": "1302" } })) {
-            ProviderError::RateLimit {
-                retry_after_ms: Some(ms),
-            } => assert_eq!(ms, 5_000),
-            other => panic!("unexpected Z.AI classification: {other:?}"),
-        }
-
-        assert!(matches!(
-            adapter.classify_error(400, &serde_json::json!({ "error": { "code": "1261" } })),
-            ProviderError::ContextOverflow
-        ));
-    }
-
-    #[test]
-    fn classify_error_400_context_overflow() {
-        let adapter = OpenAiCompatAdapter;
-
-        // OpenAI-style context_length_exceeded
-        assert!(matches!(
-            adapter.classify_error(
-                400,
-                &serde_json::json!({
-                    "error": {
-                        "message": "This model's maximum context length is 128000 tokens. However, your messages resulted in 130000 tokens. Please reduce the length of the messages.",
-                        "type": "invalid_request_error",
-                        "code": "context_length_exceeded"
-                    }
-                })
-            ),
-            ProviderError::ContextOverflow
-        ));
-
-        // Generic context + token message
-        assert!(matches!(
-            adapter.classify_error(
-                400,
-                &serde_json::json!({
-                    "error": { "message": "context token limit exceeded" }
-                })
-            ),
-            ProviderError::ContextOverflow
-        ));
-
-        // Non-context 400 should not be ContextOverflow
-        assert!(!matches!(
-            adapter.classify_error(
-                400,
-                &serde_json::json!({
-                    "error": { "message": "invalid request format" }
-                })
-            ),
-            ProviderError::ContextOverflow
-        ));
     }
 
     // ── parse_allowed_tools_csv ───────────────────────────────────────────────

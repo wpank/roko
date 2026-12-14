@@ -8,7 +8,7 @@ severity = "p3"
 size = "M"
 subsystem = ["roko-agent/safety", "roko-cli/commands"]
 created = 2026-10-21
-updated = 2026-10-26
+updated = 2026-12-11
 last_verified = 2026-10-26
 last_verified_rev = "59ea6de81"
 source = "gap-a2787f fix (2026-10-21)"
@@ -18,6 +18,11 @@ links = { depends_on = [], blocks = [], related = ["gap-a2787f"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn default_policy_refuses_roko_safety_release' crates/roko-agent/src/safety/bash.rs && grep -qw 'fn an_agents_bash_call_that_runs_the_release_is_refused' crates/roko-cli/src/commands/safety.rs && grep -qw 'fn release_refuses_in_an_agent_environment' crates/roko-cli/src/commands/safety.rs && grep -qw 'fn a_persons_release_still_works_and_records_how' crates/roko-cli/src/commands/safety.rs && grep -qw 'fn safety_release_refuses_in_a_claude_agents_shell' crates/roko-cli/tests/safety_cli.rs && cargo test -p roko-agent --lib safety::bash && cargo test -p roko-cli --lib commands::safety && cargo test -p roko-cli --test safety_cli"
+superseded = "2026-12-11: gap-90a7b3 deleted safety/bash.rs: the release rule lives in roko-std sandbox/shell.rs (refuse_roko_release) and every path is tested on the release commands in roko-agent safety/shell_policy_cases.txt"
+superseded_by = "ec66a29f0"
+
+[[verify]]
+command = "grep -q '^deny roko safety release' crates/roko-agent/src/safety/shell_policy_cases.txt && grep -qw 'fn an_agents_bash_call_that_runs_the_release_is_refused' crates/roko-cli/src/commands/safety.rs && grep -qw 'fn release_refuses_in_an_agent_environment' crates/roko-cli/src/commands/safety.rs && grep -qw 'fn a_persons_release_still_works_and_records_how' crates/roko-cli/src/commands/safety.rs && grep -qw 'fn safety_release_refuses_in_a_claude_agents_shell' crates/roko-cli/tests/safety_cli.rs && grep -rqw 'fn shell_policy_cases_agree' crates/roko-agent/src && cargo test -p roko-agent --lib shell_policy_cases_agree && cargo test -p roko-cli --lib commands::safety && cargo test -p roko-cli --test safety_cli"
 
 [closed]
 at = 2026-10-26

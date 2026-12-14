@@ -1,6 +1,6 @@
 # 00-ARCH -- Configuration Schema
 
-> **Parent**: [00-ARCHITECTURE](../../00-ARCHITECTURE.md)
+> **Parent**: [00-INDEX](../../00-INDEX.md)
 >
 > Roko has 70+ configurable parameters spread across 30+ config structs. This depth
 > file catalogs every section, its defaults, valid ranges, interdependencies, and
@@ -64,7 +64,6 @@ pub struct RokoConfig {
     pub dreams: DreamScheduleConfig,      // Dream-cycle scheduling
     pub daimon: DaimonConfig,            // Affect-engine configuration
     pub repos: Vec<RepoConfig>,          // Per-repository blocks
-    pub retrieval: RetrievalConfig,       // RAG retrieval pipeline
 }
 ```
 
@@ -469,7 +468,7 @@ enabled = true
 
 ## Cross-References
 
-- [00-ARCHITECTURE](../../00-ARCHITECTURE.md) -- Parent chapter
+- [00-INDEX](../../00-INDEX.md) -- Parent chapter
 - [21-01 Schema Sections](../21-config/01-schema-sections.md) -- Section-level depth
 - [21-02 Provenance Internals](../21-config/02-provenance-internals.md) -- Priority/merge
 - [21-03 Migration Mechanics](../21-config/03-migration-mechanics.md) -- Migration chain

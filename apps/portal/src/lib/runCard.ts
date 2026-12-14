@@ -10,7 +10,7 @@ import type { GlyphState } from '@/lib/glyphs';
 import type { Problem } from '@/lib/planProblems';
 import { queuePosition } from '@/lib/planSet';
 import { runClock, runSpentUsd } from '@/lib/runReadings';
-import type { CheckRun, PlanRun, RunState, TaskRun, TryRun } from '@/lib/runState';
+import type { CheckRun, PlanCheckRun, PlanRun, RunState, TaskRun, TryRun } from '@/lib/runState';
 import { taskKey } from '@/lib/runState';
 import type { ToolStep } from '@/lib/streamRecord';
 import { buildTaskRows } from '@/lib/taskRows';
@@ -375,7 +375,7 @@ export function buildCard(input: CardInput): Card {
   // Every check roko runs on the work it keeps: each task's steps and rungs, then the plan's own (gap-c1726f).
   const checkStates: Signal[] = [
     ...rows.flatMap((r) => checkSignals(r, liveTask(r.id)?.checks ?? [], rungs, pads.get(r.id)!.state === 'pass')),
-    ...planCheckSignals(input.planChecks ?? 0, live?.planCheck ?? null),
+    ...planCheckSignals(input.planChecks ?? 0, live?.planChecks ?? []),
   ];
   const checksPassed = checkStates.filter((s) => s === 'pass').length;
   const checksReading: Reading = {
@@ -460,11 +460,33 @@ function checkSignals(
   return out;
 }
 
-/** The plan's own checks as signals: waiting until the plan check reports, then passed or failed together. */
-function planCheckSignals(count: number, result: { passed: boolean } | null): Signal[] {
-  const n = Math.max(count, result ? 1 : 0);
-  const signal: Signal = !result ? 'waiting' : result.passed ? 'pass' : 'fail';
-  return Array.from({ length: n }, () => signal);
+/**
+ * The plan's own checks as signals, step i from step i's own result, so each counts once (§4.8): passed or failed
+ * once that step has ended, waiting until then. A failed step ends the check, so the steps after it go on waiting.
+ * There are as many as the plan declares (`plan_checks`), or as the check says it has when that is more: a Cargo
+ * workspace's default check, which the plan doesn't declare.
+ */
+function planCheckSignals(declared: number, results: readonly PlanCheckRun[]): Signal[] {
+  const n = Math.max(declared, ...results.map(checkSteps));
+  return Array.from({ length: n }, (_, i): Signal => {
+    const result = results.find((r) => r.step === i + 1);
+    return !result ? 'waiting' : result.passed ? 'pass' : 'fail';
+  });
+}
+
+/** How many steps a plan check has, as one of its results says. */
+function checkSteps(result: PlanCheckRun): number {
+  return Math.max(result.step, result.steps);
+}
+
+/**
+ * How the plan's own check went on this run, from its steps' results: failed once a step failed (which ends it),
+ * passed once every step passed, running in between, and null before any step ended.
+ */
+export function planCheckVerdict(results: readonly PlanCheckRun[] | undefined): 'passed' | 'failed' | 'running' | null {
+  if (!results || results.length === 0) return null;
+  if (results.some((r) => !r.passed)) return 'failed';
+  return results.length >= Math.max(...results.map(checkSteps)) ? 'passed' : 'running';
 }
 
 /** What a running task does now, from its checks and its transcript's latest tool step on this try. */

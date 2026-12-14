@@ -1,5 +1,7 @@
 # 29 — FAST Development
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md), which has no page on this topic yet. How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > **Status**: P0 + IMPACT-AWARE P1 IMPLEMENTED; BUILD/LIBRARY CHECKPOINT VERIFIED; OPT-IN,
 > EXPERIMENTAL
 >

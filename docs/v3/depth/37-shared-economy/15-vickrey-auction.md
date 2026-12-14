@@ -5,7 +5,7 @@
 > examples.
 
 **Parent chapter:** [37-SHARED-ECONOMY](../../37-SHARED-ECONOMY.md) Section 10
-**Sources:** v1 spec `docs/v1/08-chain/13-vickrey-reputation-auction.md`
+**Sources:** v1 spec `docs/archive/v1/08-chain/13-vickrey-reputation-auction.md`
 
 ---
 

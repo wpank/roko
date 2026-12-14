@@ -1,69 +1,65 @@
 //! `PerplexityChatAgent` — Perplexity Sonar chat completions with search extensions.
 //!
-//! Calls `POST /chat/completions` with Perplexity-specific search parameters
-//! and preserves citations, search results, and annotations in the output
-//! signal's `"pplx_meta"` tag (JSON-serialised [`PerplexityMetadata`]).
+//! Calls `{base_url}/chat/completions` through roko's OpenAI-compatible client
+//! ([`OpenAiCompatLlmBackend`], with its shared rate limiter, concurrency
+//! permits and HTTP failure classifier), Perplexity's search parameters in the
+//! request body, and preserves citations, search results, and annotations in
+//! the output signal's `"pplx_meta"` tag (JSON-serialised [`PerplexityMetadata`]).
+//!
+//! [`PerplexityMetadata`]: crate::perplexity::types::PerplexityMetadata
 
 use crate::agent::{Agent, AgentResult};
-#[cfg(test)]
-use crate::http::HttpPostError;
-use crate::http::{HttpPoster, ReqwestPoster};
+use crate::openai_compat_backend::OpenAiCompatLlmBackend;
 use crate::perplexity::types::SearchOptions;
-use crate::perplexity::wire::{
-    apply_search_options, base_chat_body, chat_endpoint, headers, parse_pplx_meta,
-};
+use crate::perplexity::wire::{answer_error, parse_pplx_meta, search_body};
+use crate::tool_loop::LlmBackend;
 use crate::translate::openai::parse_usage_observation;
+use crate::translate::{BackendResponse, RenderedTools, SessionState};
 use crate::usage::UsageObservation;
 use async_trait::async_trait;
 use roko_core::{Body, Context, Kind, Provenance, Signal};
 use serde_json::{Value, json};
 use std::time::Instant;
 
-/// Perplexity Sonar chat agent with search-grounded completions.
+/// Perplexity Sonar chat agent with search-grounded completions, for a model
+/// that calls no tools.
 ///
-/// Unlike the generic `OpenAiAgent`, this agent:
-/// - Injects Perplexity search options (`search_domain_filter`,
-///   `search_recency_filter`, `web_search_options`, etc.) into the request.
+/// - Sends Perplexity search options (`search_domain_filter`,
+///   `search_recency_filter`, `web_search_options`, etc.) with the request.
 /// - Parses `citations`, `search_results`, and per-message `annotations`
 ///   from the response and stores them in the output signal's `"pplx_meta"` tag.
 pub struct PerplexityChatAgent {
-    api_key: String,
-    base_url: String,
+    /// The OpenAI-compatible client the call goes through.
+    client: OpenAiCompatLlmBackend,
     model_slug: String,
-    search_options: SearchOptions,
     system_prompt: Option<String>,
-    timeout_ms: u64,
     name: String,
-    poster: Box<dyn HttpPoster>,
 }
 
 impl PerplexityChatAgent {
-    /// Construct with the production reqwest-backed HTTP poster.
+    /// An agent whose call goes through `client`, configured for the model
+    /// `model_slug` on Perplexity.
     #[must_use]
     pub fn new(
-        api_key: impl Into<String>,
-        base_url: impl Into<String>,
+        client: OpenAiCompatLlmBackend,
         model_slug: impl Into<String>,
         name: impl Into<String>,
-        timeout_ms: u64,
     ) -> Self {
         Self {
-            api_key: api_key.into(),
-            base_url: base_url.into(),
+            client,
             model_slug: model_slug.into(),
-            search_options: SearchOptions::default(),
             system_prompt: None,
-            timeout_ms,
             name: name.into(),
-            poster: Box::new(ReqwestPoster::new()),
         }
     }
 
     /// Override Perplexity search options (domain filters, recency, mode, etc.).
     #[must_use]
-    pub fn with_search_options(mut self, options: SearchOptions) -> Self {
-        self.search_options = options;
-        self
+    pub fn with_search_options(self, options: SearchOptions) -> Self {
+        Self {
+            client: self.client.with_extra_body_params(search_body(&options)),
+            ..self
+        }
     }
 
     /// Set the system prompt injected before user messages.
@@ -73,27 +69,14 @@ impl PerplexityChatAgent {
         self
     }
 
-    #[cfg(test)]
-    fn with_poster(mut self, poster: Box<dyn HttpPoster>) -> Self {
-        self.poster = poster;
-        self
-    }
-
-    /// Build the request body with Perplexity-specific search parameters.
-    fn build_request(&self, prompt_text: &str) -> Value {
+    /// The request's messages: the system prompt, when set, and the prompt.
+    fn messages(&self, prompt_text: &str) -> Vec<Value> {
         let mut messages: Vec<Value> = Vec::new();
         if let Some(ref sys) = self.system_prompt {
             messages.push(json!({ "role": "system", "content": sys }));
         }
         messages.push(json!({ "role": "user", "content": prompt_text }));
-
-        let mut body = base_chat_body(&self.model_slug, messages);
-        apply_search_options(
-            body.as_object_mut()
-                .expect("Perplexity chat request must be a JSON object"),
-            &self.search_options,
-        );
-        body
+        messages
     }
 
     fn failure(&self, input: &Signal, reason: String, started: &Instant) -> AgentResult {
@@ -130,41 +113,24 @@ impl Agent for PerplexityChatAgent {
             },
         };
 
-        let body = self.build_request(&prompt_text);
-        let body_bytes = match serde_json::to_vec(&body) {
-            Ok(v) => v,
-            Err(e) => {
-                return self.failure(input, format!("request serialize failed: {e}"), &started);
+        let answer = self
+            .client
+            .send_turn(
+                &self.messages(&prompt_text),
+                &RenderedTools::JsonArray(json!([])),
+                &SessionState::default(),
+            )
+            .await;
+        let parsed = match answer {
+            Ok(BackendResponse::Json(parsed)) => parsed,
+            Ok(_) => {
+                return self.failure(input, "answer was not JSON".to_string(), &started);
             }
+            Err(error) => return self.failure(input, error.to_string(), &started),
         };
 
-        let url = chat_endpoint(&self.base_url);
-        let headers = headers(&self.api_key);
-
-        let response_text = match self
-            .poster
-            .post_json(&url, &headers, &body_bytes, self.timeout_ms)
-            .await
-        {
-            Ok(s) => s,
-            Err(e) => {
-                return self.failure(input, format!("http error: {e}"), &started);
-            }
-        };
-
-        let parsed: Value = match serde_json::from_str(&response_text) {
-            Ok(v) => v,
-            Err(e) => {
-                return self.failure(input, format!("malformed response json: {e}"), &started);
-            }
-        };
-
-        if let Some(err) = parsed.get("error") {
-            let msg = err
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown api error");
-            return self.failure(input, format!("api error: {msg}"), &started);
+        if let Some(error) = answer_error(&parsed) {
+            return self.failure(input, error, &started);
         }
 
         let content = parsed
@@ -221,7 +187,20 @@ impl Agent for PerplexityChatAgent {
 mod tests {
     use super::*;
     use crate::PerplexityMetadata;
+    use crate::http::{HttpPostError, HttpPoster};
     use std::sync::{Arc, Mutex};
+
+    /// The OpenAI-compatible client for `model_slug` at `base_url`, posting
+    /// through `poster`.
+    fn client(
+        poster: Box<dyn HttpPoster>,
+        base_url: &str,
+        model_slug: &str,
+    ) -> OpenAiCompatLlmBackend {
+        OpenAiCompatLlmBackend::new("pplx-key", model_slug)
+            .with_base_url(base_url)
+            .with_poster(poster)
+    }
 
     #[derive(Clone, Debug, Default)]
     struct Captured {
@@ -292,13 +271,10 @@ mod tests {
 
     fn agent_with(poster: Box<dyn HttpPoster>) -> PerplexityChatAgent {
         PerplexityChatAgent::new(
-            "pplx-key",
-            "https://api.perplexity.ai",
+            client(poster, "https://api.perplexity.ai", "sonar"),
             "sonar",
             "perplexity:sonar",
-            120_000,
         )
-        .with_poster(poster)
     }
 
     fn canned_ok(content: &str) -> String {
@@ -525,14 +501,11 @@ mod tests {
             ..Default::default()
         };
         let agent = PerplexityChatAgent::new(
-            "key",
-            "https://api.perplexity.ai",
+            client(Box::new(mock), "https://api.perplexity.ai", "sonar-pro"),
             "sonar-pro",
             "perplexity:sonar-pro",
-            60_000,
         )
-        .with_search_options(opts)
-        .with_poster(Box::new(mock));
+        .with_search_options(opts);
 
         let _ = agent.run(&prompt("x"), &Context::now()).await;
         let c = captured.lock().expect("lock").clone().expect("captured");
@@ -553,14 +526,11 @@ mod tests {
             ..Default::default()
         };
         let agent = PerplexityChatAgent::new(
-            "key",
-            "https://api.perplexity.ai",
+            client(Box::new(mock), "https://api.perplexity.ai", "sonar"),
             "sonar",
             "perplexity:sonar",
-            60_000,
         )
-        .with_search_options(opts)
-        .with_poster(Box::new(mock));
+        .with_search_options(opts);
 
         let _ = agent.run(&prompt("x"), &Context::now()).await;
         let c = captured.lock().expect("lock").clone().expect("captured");
@@ -575,14 +545,11 @@ mod tests {
     async fn perplexity_chat_agent_system_prompt_injected_as_first_message() {
         let (mock, captured) = MockPoster::ok(canned_ok("ok"));
         let agent = PerplexityChatAgent::new(
-            "key",
-            "https://api.perplexity.ai",
+            client(Box::new(mock), "https://api.perplexity.ai", "sonar"),
             "sonar",
             "perplexity:sonar",
-            60_000,
         )
-        .with_system_prompt("You are a research assistant.")
-        .with_poster(Box::new(mock));
+        .with_system_prompt("You are a research assistant.");
 
         let _ = agent.run(&prompt("x"), &Context::now()).await;
         let c = captured.lock().expect("lock").clone().expect("captured");
@@ -609,6 +576,8 @@ mod tests {
 
     // ── Error handling ────────────────────────────────────────────────────────
 
+    /// A 401 reads as an auth failure, classified by the client's one HTTP
+    /// failure rule.
     #[tokio::test]
     async fn perplexity_chat_agent_http_401_is_failure() {
         let (mock, _) = MockPoster::err("http 401: unauthorized");
@@ -616,7 +585,11 @@ mod tests {
         let result = agent.run(&prompt("x"), &Context::now()).await;
         assert!(!result.success);
         assert_eq!(result.output.tag("failed"), Some("true"));
-        assert!(result.output.body.as_text().expect("text").contains("401"));
+        let text = result.output.body.as_text().expect("text");
+        assert!(
+            text.contains(crate::provider::error_classify::AUTH_FAILURE_MARKER),
+            "{text}"
+        );
     }
 
     #[tokio::test]
@@ -651,7 +624,7 @@ mod tests {
                 .body
                 .as_text()
                 .expect("text")
-                .contains("malformed")
+                .contains("parse response")
         );
     }
 
@@ -691,44 +664,25 @@ mod tests {
 
     #[tokio::test]
     async fn perplexity_chat_agent_endpoint_uses_base_url() {
-        let (mock, captured) = MockPoster::ok(canned_ok("ok"));
-        let agent = PerplexityChatAgent::new(
-            "key",
-            "https://api.perplexity.ai",
-            "sonar",
-            "perplexity:sonar",
-            60_000,
-        )
-        .with_poster(Box::new(mock));
-        let _ = agent.run(&prompt("x"), &Context::now()).await;
-        let c = captured.lock().expect("lock").clone().expect("captured");
-        assert_eq!(c.url, "https://api.perplexity.ai/chat/completions");
-    }
-
-    #[tokio::test]
-    async fn perplexity_chat_agent_trailing_slash_base_url_normalized() {
-        let (mock, captured) = MockPoster::ok(canned_ok("ok"));
-        let agent = PerplexityChatAgent::new(
-            "key",
-            "https://api.perplexity.ai/",
-            "sonar",
-            "perplexity:sonar",
-            60_000,
-        )
-        .with_poster(Box::new(mock));
-        let _ = agent.run(&prompt("x"), &Context::now()).await;
-        let c = captured.lock().expect("lock").clone().expect("captured");
-        assert_eq!(c.url, "https://api.perplexity.ai/chat/completions");
+        for base_url in ["https://api.perplexity.ai", "https://api.perplexity.ai/"] {
+            let (mock, captured) = MockPoster::ok(canned_ok("ok"));
+            let agent = PerplexityChatAgent::new(
+                client(Box::new(mock), base_url, "sonar"),
+                "sonar",
+                "perplexity:sonar",
+            );
+            let _ = agent.run(&prompt("x"), &Context::now()).await;
+            let c = captured.lock().expect("lock").clone().expect("captured");
+            assert_eq!(c.url, "https://api.perplexity.ai/chat/completions");
+        }
     }
 
     #[test]
     fn perplexity_chat_agent_name_is_returned() {
         let agent = PerplexityChatAgent::new(
-            "k",
-            "https://api.perplexity.ai",
+            OpenAiCompatLlmBackend::new("k", "sonar"),
             "sonar",
             "my-pplx-agent",
-            60_000,
         );
         assert_eq!(agent.name(), "my-pplx-agent");
         assert!(!agent.supports_streaming());

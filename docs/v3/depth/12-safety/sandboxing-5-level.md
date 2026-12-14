@@ -1,7 +1,7 @@
 # Five-Level Sandboxing
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/sandboxing-5-level.md`
-> Canonical source: v1 `docs/v1/11-safety/06-sandboxing.md`
+> Canonical source: v1 `docs/archive/v1/11-safety/06-sandboxing.md`
 > Status: **Complete** (E34 8/8). Five `SandboxLevel` variants with `PluginTier`
 > mapping, `SandboxPolicy` enforcement, and path-level sandbox checks are live.
 

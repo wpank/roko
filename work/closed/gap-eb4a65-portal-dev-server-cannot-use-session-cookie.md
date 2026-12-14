@@ -7,7 +7,7 @@ triage = "verified"
 severity = "p3"
 subsystem = ["apps/portal", "roko-serve/auth"]
 created = 2026-09-29
-updated = 2026-10-15
+updated = 2026-12-10
 last_verified = 2026-10-15
 last_verified_rev = "b883db4e6"
 source = "plan:portal-programme/03c-backend-local-access#T10"
@@ -72,3 +72,10 @@ Re-checked 2026-09-29: the gap is narrower than described. Under `next dev`, lib
     origins; (3) the portal exchanges the token, opens SSE (`withCredentials: true`) and fetches with
     `credentials: 'include'` against its configured base URL when no API key is stored; (4) tests that the default
     and `unsafe_public` modes send no credentials header and that an unlisted origin still gets 403.
+- 2026-12-10 (refactor round, worker RE5): Will reversed decision 9 of 2026-10-15 when he picked option 1 of
+  bug-a5cc52. The portal now uses one same-origin base URL for everything: `apps/portal/src/lib/env.ts` (the saved
+  `roko-connection-url` profile) and the REST client's Bearer API key (`localStorage['roko-api-key']`) are deleted,
+  so REST, the snapshot, the session exchange, the probe and the event stream all go to the page's origin with the
+  session cookie. Cross-origin portal profiles are not supported; `NEXT_PUBLIC_ROKO_SERVE_URL` is only the target
+  `next dev` proxies `/api/*` to. The status stays wontfix: no credentialed CORS was added, and the CSRF same-origin
+  check is unchanged.

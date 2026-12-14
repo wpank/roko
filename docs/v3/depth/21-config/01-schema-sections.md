@@ -53,7 +53,7 @@ turn_budget_usd = 0.5
 ```
 
 Override fields: `model`, `backend`, `effort`, `temperament`, `context_limit_k`,
-`tools`, `budget`, `thresholds`, `routing_overrides`, `turn_budget_usd`.
+`tools`, `budget`, `thresholds`, `turn_budget_usd`.
 
 ### `[agent.data_llm]` -- DataLlmConfig
 
@@ -132,7 +132,7 @@ connect_timeout_ms = 5000
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `kind` | ProviderKind | *required* | Provider type (see below) |
-| `base_url` | Option\<String\> | None | API base URL |
+| `base_url` | Option\<String\> | None | API base URL, naming the API's version path (`https://api.openai.com/v1`); OpenAI-compatible calls go to `{base_url}/chat/completions` whether or not the model calls tools |
 | `api_key_env` | Option\<String\> | None | Environment variable holding the API key |
 | `command` | Option\<String\> | None | CLI binary name (for CLI providers) |
 | `args` | Option\<Vec\<String\>\> | None | CLI arguments |
@@ -281,7 +281,6 @@ survives the loader, which drops keys the serialized default config lacks.
 | `parallel_enabled` | bool | false | Enable parallel execution |
 | `express_mode` | bool | false | Skip non-essential steps |
 | `max_auto_fix_attempts` | u32 | 3 | Auto-fix retry limit |
-| `auto_fix_model` | String | MODEL_FOCUSED | Model for auto-fix attempts |
 
 ---
 
@@ -300,11 +299,8 @@ keys `replan_on_gate_failure`, `replan_max_per_plan` and `replan_gate_attempts` 
 | `auto_playbook_refresh` | bool | true | Refresh playbook rules after successful tasks. No effect |
 | `knowledge_file_intel` | bool | true | Inject file difficulty profiles into agent context. No effect |
 | `knowledge_warnings` | bool | true | Inject knowledge-store warnings into agent context. No effect |
-| `knowledge_wave_context` | bool | true | Pass wave context between tasks. No effect |
 | `knowledge_error_patterns` | bool | true | Match error signatures against known patterns. No effect |
 | `learning_min_occurrences` | usize | 2 | Occurrences before a learned rule is promoted. No effect |
-| `file_intel_max_entries` | usize | 15 | Maximum file-intel entries injected per task. No effect |
-| `warning_max_entries` | usize | 5 | Maximum warning entries injected per task. No effect |
 | `dream_on_completion` | bool | false | Opt in to dream consolidation on plan completion; otherwise dreams run on demand via `roko knowledge dream run`. No effect on Graph runs: nothing emits the plan-completion event (q-6b7cca) |
 | `use_lookahead_router` | bool | false | Pass the cascade router's pick through `LookaheadRouter`, which may choose a cheaper tier. No effect |
 | `lookahead_threshold` | f64 | 0.7 | Success probability at which the lookahead router accepts a cheaper tier. No effect |
@@ -330,8 +326,8 @@ The `dreams` and `knowledge` fields are the two sub-tables below.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `transient_confirmations` | u32 | 2 | Confirmations for Transient -> Working promotion. No effect |
-| `working_contexts` | u32 | 3 | Distinct contexts for Working -> Consolidated promotion. No effect |
+| `transient_confirmations` | u32 | 2 | Confirmations for Transient -> Working promotion, with confidence at least 0.5. A Graph run re-tiers the entries it confirms by it, from a pass that surfaced an entry or a lesson that repeats it (`roko_neuro::PromotionRule`) |
+| `working_contexts` | u32 | 3 | Distinct contexts for Working -> Consolidated promotion, with confidence at least 0.6; read as `transient_confirmations` is |
 | `consolidated_age_days` | u32 | 14 | Minimum age in days for Consolidated -> Persistent promotion. No effect |
 | `demotion_balance_threshold` | f64 | 0.1 | Minimum balance before an entry is considered for demotion. No effect |
 
@@ -491,7 +487,6 @@ The list is `REMOVED_CONFIG_KEYS` in `crates/roko-core/src/config/loader.rs`.
 | `[resources]` | `ResourcesConfig` | Disk budget and GC policy |
 | `[dreams]` | `DreamScheduleConfig` | Dream cycle scheduling |
 | `[daimon]` | `DaimonConfig` | Affect engine configuration |
-| `[retrieval]` | `RetrievalConfig` | RAG retrieval pipeline settings |
 | `[[agents]]` | `Vec<AgentDefinition>` | Named agent definitions |
 | `[[groups]]` | `Vec<GroupDefinition>` | Persistent group definitions |
 | `[[repos]]` | `Vec<RepoConfig>` | Per-repository configuration blocks |

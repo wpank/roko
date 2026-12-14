@@ -2623,9 +2623,7 @@ fn cited_episode_id(episode: &roko_learn::episode_logger::Episode) -> &str {
 }
 
 fn collect_playbooks(task: &TaskDef, workdir: &Path) -> Option<PromptSection> {
-    let root = roko_core::Workspace::open(workdir)
-        .map(|ws| ws.playbooks_dir())
-        .unwrap_or_else(|_| workdir.join(".roko").join("learn").join("playbooks"));
+    let root = roko_fs::RokoLayout::for_project(workdir).playbooks_dir();
     let playbooks: Vec<roko_learn::playbook::Playbook> = std::fs::read_dir(&root)
         .ok()?
         .filter_map(Result::ok)
@@ -3391,7 +3389,6 @@ mod tests {
             tier: "focused".into(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: vec!["src/lib.rs".into()],
             allowed_tools: Some(vec!["read_file".into(), "edit_file".into()]),
@@ -5464,14 +5461,12 @@ covers = ["AC1"]
 
     #[test]
     fn canonical_surface_used_in_assemble() {
-        // Verify that `assemble` uses the canonical `build_role_system_prompt` path
-        // by checking that the system_prompt contains role identity text from the
-        // canonical implementer template (not the old inline "# Role" header).
+        // `assemble` builds the system prompt through `RoleSystemPromptSpec`, so
+        // it opens with the implementer's identity from roko-compose's
+        // role_identity.rs (not an inline "# Role" header).
         let assembler = PromptAssembler::minimal();
         let pctx = PromptContext::from_task(&task(), &ctx());
         let p = assembler.assemble(&task(), &pctx).unwrap();
-        // The canonical implementer template starts with "You are the Implementer"
-        // or similar identity text.
         assert!(
             p.system_prompt.contains("Implementer") || p.system_prompt.contains("implementer"),
             "system_prompt should contain canonical role identity from RoleSystemPromptSpec"

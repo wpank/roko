@@ -2,8 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
-use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -15,7 +14,6 @@ pub(crate) enum AttemptPruneDisposition {
     Eligible,
     PreservedDirty,
     PreservedUnmerged,
-    PreservedResumeState,
     PreservedUnmanagedPath,
 }
 
@@ -57,14 +55,13 @@ impl AttemptPruneReport {
 /// Inspect and optionally remove runner-owned attempt worktrees and branches.
 ///
 /// The caller must hold the workspace lock for the full call. Dirty worktrees
-/// are never removed. Unmerged tips require the explicit `include_unmerged`
-/// opt-in, while attempts referenced by resumable state are always preserved.
+/// are never removed, and unmerged tips require the explicit
+/// `include_unmerged` opt-in.
 pub(crate) fn prune_attempts(
     workdir: &Path,
     apply: bool,
     include_unmerged: bool,
 ) -> Result<AttemptPruneReport> {
-    let protected = protected_resume_attempts(workdir)?;
     let linked = linked_attempt_worktrees(workdir)?;
     let branches = attempt_branches(workdir)?;
     let managed_root_raw = workdir.join(".roko").join("worktrees");
@@ -77,44 +74,40 @@ pub(crate) fn prune_attempts(
     for (id, (branch, expected_oid)) in branches {
         let worktree = linked.get(&branch).cloned();
         let expected_path = managed_root.join(&id);
-        let (disposition, detail) = if protected.contains(&id) {
-            (
-                AttemptPruneDisposition::PreservedResumeState,
-                "referenced by the current resumable plan snapshot".to_string(),
-            )
-        } else if let Some(path) = worktree.as_ref().filter(|path| *path != &expected_path) {
-            (
-                AttemptPruneDisposition::PreservedUnmanagedPath,
-                format!(
-                    "linked checkout is outside its exact managed path {}",
-                    path.display()
-                ),
-            )
-        } else if let Some(path) = worktree.as_ref() {
-            let status = git_output(
-                workdir,
-                [
-                    "-C",
-                    &path.to_string_lossy(),
-                    "status",
-                    "--porcelain",
-                    "--untracked-files=all",
-                ],
-            )?;
-            if !status.trim().is_empty() {
+        let (disposition, detail) =
+            if let Some(path) = worktree.as_ref().filter(|path| *path != &expected_path) {
                 (
-                    AttemptPruneDisposition::PreservedDirty,
+                    AttemptPruneDisposition::PreservedUnmanagedPath,
                     format!(
-                        "uncommitted evidence: {}",
-                        status.lines().collect::<Vec<_>>().join("; ")
+                        "linked checkout is outside its exact managed path {}",
+                        path.display()
                     ),
                 )
+            } else if let Some(path) = worktree.as_ref() {
+                let status = git_output(
+                    workdir,
+                    [
+                        "-C",
+                        &path.to_string_lossy(),
+                        "status",
+                        "--porcelain",
+                        "--untracked-files=all",
+                    ],
+                )?;
+                if !status.trim().is_empty() {
+                    (
+                        AttemptPruneDisposition::PreservedDirty,
+                        format!(
+                            "uncommitted evidence: {}",
+                            status.lines().collect::<Vec<_>>().join("; ")
+                        ),
+                    )
+                } else {
+                    classify_tip(workdir, &expected_oid, include_unmerged)?
+                }
             } else {
                 classify_tip(workdir, &expected_oid, include_unmerged)?
-            }
-        } else {
-            classify_tip(workdir, &expected_oid, include_unmerged)?
-        };
+            };
 
         report.entries.push(AttemptPruneEntry {
             id,
@@ -251,83 +244,6 @@ fn linked_attempt_worktrees(workdir: &Path) -> Result<BTreeMap<String, PathBuf>>
         }
     }
     Ok(linked)
-}
-
-fn protected_resume_attempts(workdir: &Path) -> Result<BTreeSet<String>> {
-    let snapshot_path = workdir.join(".roko/state/state-snapshot.json");
-    if !snapshot_path.exists() {
-        return Ok(BTreeSet::new());
-    }
-    let outer: Value = serde_json::from_slice(
-        &std::fs::read(&snapshot_path)
-            .with_context(|| format!("read {}", snapshot_path.display()))?,
-    )
-    .with_context(|| format!("parse {}", snapshot_path.display()))?;
-    let executor = nested_json(&outer, "executor_json", &snapshot_path)?;
-    let run_state = nested_json(&outer, "run_state_json", &snapshot_path)?;
-    let attempt_namespace = run_state.get("attempt_namespace").and_then(Value::as_str);
-
-    let mut resumable_plans = BTreeSet::new();
-    let plan_states = executor
-        .get("plan_states")
-        .and_then(Value::as_object)
-        .context("snapshot executor_json has no plan_states object")?;
-    for (plan_id, state) in plan_states {
-        let kind = state
-            .pointer("/current_phase/kind")
-            .and_then(Value::as_str)
-            .context("snapshot plan state has no current_phase.kind")?;
-        if !matches!(kind, "complete" | "skipped") {
-            resumable_plans.insert(plan_id.as_str());
-        }
-    }
-
-    let mut protected = BTreeSet::new();
-    if let Some(attempts) = run_state
-        .pointer("/lifecycle/task_attempts")
-        .and_then(Value::as_object)
-    {
-        for attempt in attempts.values() {
-            let Some(plan_id) = attempt.get("plan_id").and_then(Value::as_str) else {
-                continue;
-            };
-            if !resumable_plans.contains(plan_id) {
-                continue;
-            }
-            let Some(task_id) = attempt.get("task_id").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(number) = attempt.get("attempt").and_then(Value::as_u64) else {
-                continue;
-            };
-            let Ok(number) = u32::try_from(number) else {
-                continue;
-            };
-            let id = attempt_namespace.map_or_else(
-                || {
-                    roko_cli::orchestrator::worktree::format_attempt_worktree_id(
-                        plan_id, task_id, number,
-                    )
-                },
-                |namespace| {
-                    roko_cli::orchestrator::worktree::format_scoped_attempt_worktree_id(
-                        namespace, plan_id, task_id, number,
-                    )
-                },
-            );
-            protected.insert(id);
-        }
-    }
-    Ok(protected)
-}
-
-fn nested_json(outer: &Value, key: &str, path: &Path) -> Result<Value> {
-    let encoded = outer
-        .get(key)
-        .and_then(Value::as_str)
-        .with_context(|| format!("{} has no {key} string", path.display()))?;
-    serde_json::from_str(encoded)
-        .with_context(|| format!("parse {key} embedded in {}", path.display()))
 }
 
 fn git_output<const N: usize>(workdir: &Path, args: [&str; N]) -> Result<String> {
@@ -480,104 +396,5 @@ mod tests {
                 .trim(),
             advanced
         );
-    }
-
-    #[test]
-    fn completed_snapshot_does_not_protect_old_attempts() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join(".roko/state");
-        std::fs::create_dir_all(&state).unwrap();
-        let executor =
-            serde_json::json!({"plan_states":{"p":{"current_phase":{"kind":"complete"}}}});
-        let run = serde_json::json!({"lifecycle":{"task_attempts":{"p:t:1":{"plan_id":"p","task_id":"t","attempt":1}}}});
-        std::fs::write(
-            state.join("state-snapshot.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "executor_json": executor.to_string(), "run_state_json": run.to_string()
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        assert!(protected_resume_attempts(dir.path()).unwrap().is_empty());
-    }
-
-    #[test]
-    fn nonterminal_snapshot_protects_every_recorded_attempt() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join(".roko/state");
-        std::fs::create_dir_all(&state).unwrap();
-        let executor =
-            serde_json::json!({"plan_states":{"p":{"current_phase":{"kind":"implementing"}}}});
-        let run = serde_json::json!({"lifecycle":{"task_attempts":{
-            "p:t:1":{"plan_id":"p","task_id":"t","attempt":1},
-            "p:t:2":{"plan_id":"p","task_id":"t","attempt":2}
-        }}});
-        std::fs::write(
-            state.join("state-snapshot.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "executor_json": executor.to_string(), "run_state_json": run.to_string()
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let protected = protected_resume_attempts(dir.path()).unwrap();
-        assert_eq!(protected.len(), 2);
-        assert!(
-            protected.contains(
-                &roko_cli::orchestrator::worktree::format_attempt_worktree_id("p", "t", 1)
-            )
-        );
-        assert!(
-            protected.contains(
-                &roko_cli::orchestrator::worktree::format_attempt_worktree_id("p", "t", 2)
-            )
-        );
-    }
-
-    #[test]
-    fn nonterminal_snapshot_protects_run_scoped_attempt() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join(".roko/state");
-        std::fs::create_dir_all(&state).unwrap();
-        let executor =
-            serde_json::json!({"plan_states":{"p":{"current_phase":{"kind":"implementing"}}}});
-        let run = serde_json::json!({
-            "attempt_namespace": "run-current",
-            "lifecycle":{"task_attempts":{
-                "p:t:1":{"plan_id":"p","task_id":"t","attempt":1}
-            }}
-        });
-        std::fs::write(
-            state.join("state-snapshot.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "executor_json": executor.to_string(), "run_state_json": run.to_string()
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-
-        let protected = protected_resume_attempts(dir.path()).unwrap();
-        assert_eq!(
-            protected,
-            [
-                roko_cli::orchestrator::worktree::format_scoped_attempt_worktree_id(
-                    "run-current",
-                    "p",
-                    "t",
-                    1
-                )
-            ]
-            .into_iter()
-            .collect()
-        );
-    }
-
-    #[test]
-    fn malformed_existing_snapshot_fails_closed() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join(".roko/state");
-        std::fs::create_dir_all(&state).unwrap();
-        std::fs::write(state.join("state-snapshot.json"), b"not json").unwrap();
-        assert!(protected_resume_attempts(dir.path()).is_err());
     }
 }

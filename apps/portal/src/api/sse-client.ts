@@ -23,7 +23,7 @@
  */
 
 import type { ConnectionStatus, PortalStreamEvent } from '@/lib/bootstrap';
-import type { WireDashboardEvent, WireDashboardSnapshot } from '@/api/contracts';
+import type { WireDashboardEvent, WireGapPayload } from '@/api/contracts';
 
 // ---------------------------------------------------------------------------
 // Public surface
@@ -32,7 +32,7 @@ import type { WireDashboardEvent, WireDashboardSnapshot } from '@/api/contracts'
 /**
  * Callback invoked for every incoming event.
  *
- * For `event: gap` frames the parsed `GapPayload.snapshot` is wrapped in a
+ * For `event: gap` frames the parsed `WireGapPayload.snapshot` is wrapped in a
  * synthetic `{ type: 'snapshot' }` event so callers can use a single dispatch
  * path.
  */
@@ -70,16 +70,6 @@ const KEEPALIVE_TIMEOUT_MS = 60_000;
 
 /** SSE endpoint path on roko-serve. */
 const SSE_PATH = '/api/events';
-
-// ---------------------------------------------------------------------------
-// GapPayload shape (mirrors Rust `GapPayload` in `routes/sse.rs`)
-// ---------------------------------------------------------------------------
-
-interface GapPayload {
-  missed_events: number;
-  last_materialized_seq: number;
-  snapshot: WireDashboardSnapshot;
-}
 
 // ---------------------------------------------------------------------------
 // SseClient
@@ -171,25 +161,6 @@ export class SseClient {
     this.cancelKeepalive();
     this.closeEventSource();
     this.setStatus('disconnected');
-  }
-
-  /** Return the current connection status without registering a listener. */
-  getStatus(): ConnectionStatus {
-    return this.currentStatus;
-  }
-
-  /**
-   * Force an immediate reconnect regardless of the current state.
-   * Useful to expose as a manual "retry" action in the UI.
-   */
-  forceReconnect(): void {
-    if (this.destroyed) return;
-    this.reconnectAttempt = 0;
-    this.cancelReconnect();
-    this.cancelKeepalive();
-    this.closeEventSource();
-    this.setStatus('connecting');
-    this.openConnection();
   }
 
   // -------------------------------------------------------------------------
@@ -310,9 +281,9 @@ export class SseClient {
       this.lastEventId = eventId;
     }
 
-    let payload: GapPayload;
+    let payload: WireGapPayload;
     try {
-      payload = JSON.parse(data) as GapPayload;
+      payload = JSON.parse(data) as WireGapPayload;
     } catch {
       console.warn('[SseClient] Failed to parse gap payload:', data);
       return;

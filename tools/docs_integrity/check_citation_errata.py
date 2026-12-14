@@ -31,8 +31,8 @@ mention.
 Usage:
   python3 tools/docs_integrity/check_citation_errata.py [--prose] [--summary] [--manifest FILE] [PATH ...]
 
-PATH is a file or a directory (default docs/v3 and docs/v1; docs/v1 is deprecated but still published, so its
-citations get the same minimal corrections). Exit status: 0 clean, 1 errata found, 2 bad input.
+PATH is a file or a directory (default docs/v3 and docs/archive/v1; the v1 tree is archived but still published, so
+its citations keep the same minimal corrections). Exit status: 0 clean, 1 errata found, 2 bad input.
 """
 from __future__ import annotations
 
@@ -324,7 +324,7 @@ def files(paths: list[str]) -> list[Path]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("paths", nargs="*", default=["docs/v3", "docs/v1"])
+    ap.add_argument("paths", nargs="*", default=["docs/v3", "docs/archive/v1"])
     ap.add_argument("--manifest", default=str(MANIFEST))
     ap.add_argument("--summary", action="store_true", help="print counts by file and by class after the findings")
     ap.add_argument("--prose", action="store_true", help="also check how Markdown prose describes each work")

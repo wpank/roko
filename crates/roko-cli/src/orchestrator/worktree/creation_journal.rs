@@ -10,6 +10,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::git_ops::reattach_rejected;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use super::repository_access::check_repository_entry;
 use super::{
     CREATION_MARKER_DIR, CREATION_MARKER_SCHEMA, REPOSITORY_MUTATION_LOCK, RUNTIME_SHUTDOWN_WAIT,
     WorktreeError, WorktreeManager,
@@ -198,16 +200,30 @@ pub(super) struct RepositoryMutationLock {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl RepositoryMutationLock {
     pub(super) fn verify_binding(&self) -> std::io::Result<()> {
-        let held_repo =
-            validate_repository_directory(&self.repo_root_fd, "configured repository root")?;
+        let held_repo = validate_repository_directory(
+            &self.repo_root_fd,
+            &self.repo_root,
+            "configured repository root",
+        )?;
+        let git_entry = self.repo_root.join(".git");
         let held_git_entry = if self.git_entry_is_directory {
-            validate_repository_directory(&self.git_entry_fd, "repository .git directory")?
+            validate_repository_directory(
+                &self.git_entry_fd,
+                &git_entry,
+                "repository .git directory",
+            )?
         } else {
-            validate_repository_identity_file(&self.git_entry_fd, "repository .git file")?;
-            inode_identity(&rustix::fs::fstat(&self.git_entry_fd).map_err(std::io::Error::from)?)
+            validate_repository_identity_file(
+                &self.git_entry_fd,
+                &git_entry,
+                "repository .git file",
+            )?
         };
-        let held_common =
-            validate_repository_directory(&self.common_dir_fd, "Git common directory")?;
+        let held_common = validate_repository_directory(
+            &self.common_dir_fd,
+            &self.canonical_common_dir,
+            "Git common directory",
+        )?;
         validate_claim_file(&self.lock_fd, "repository mutation lock")?;
         let held_lock =
             inode_identity(&rustix::fs::fstat(&self.lock_fd).map_err(std::io::Error::from)?);
@@ -406,23 +422,23 @@ pub(super) fn open_secure_directory_at(
     .map_err(std::io::Error::from)
 }
 
+/// The inode of the repository directory `fd` (opened from `path`), once it
+/// is a directory no account but the effective user can write
+/// ([`check_repository_entry`]).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn validate_repository_directory(
     fd: &std::os::fd::OwnedFd,
+    path: &Path,
     label: &str,
 ) -> std::io::Result<super::InodeIdentity> {
     let stat = rustix::fs::fstat(fd).map_err(std::io::Error::from)?;
-    if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Directory
-        || stat.st_uid as u32 != rustix::process::geteuid().as_raw()
-        || (stat.st_mode as u32) & 0o022 != 0
-    {
+    if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Directory {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            format!(
-                "{label} must be an effective-user-owned directory without group/world write access"
-            ),
+            format!("{label} {} is not a directory", path.display()),
         ));
     }
+    check_repository_entry(&stat, path, label)?;
     Ok(inode_identity(&stat))
 }
 
@@ -469,11 +485,12 @@ pub(super) fn resolve_repository_identity(
     let git_entry_inode = inode_identity(&git_entry_stat);
     let git_entry_is_directory = rustix::fs::FileType::from_raw_mode(git_entry_stat.st_mode)
         == rustix::fs::FileType::Directory;
+    let git_entry = repo_root.join(".git");
     let canonical_common_dir = if git_entry_is_directory {
-        validate_repository_directory(&git_entry_fd, "repository .git directory")?;
-        std::fs::canonicalize(repo_root.join(".git"))?
+        validate_repository_directory(&git_entry_fd, &git_entry, "repository .git directory")?;
+        std::fs::canonicalize(&git_entry)?
     } else {
-        validate_repository_identity_file(&git_entry_fd, "repository .git file")?;
+        validate_repository_identity_file(&git_entry_fd, &git_entry, "repository .git file")?;
         let parse_fd = rustix::fs::openat(
             repo_root_fd,
             ".git",
@@ -481,8 +498,12 @@ pub(super) fn resolve_repository_identity(
             rustix::fs::Mode::empty(),
         )
         .map_err(std::io::Error::from)?;
-        let git_dir_reference =
-            read_repository_path_file(parse_fd, "repository .git file", Some("gitdir: "))?;
+        let git_dir_reference = read_repository_path_file(
+            parse_fd,
+            &git_entry,
+            "repository .git file",
+            Some("gitdir: "),
+        )?;
         let git_admin_dir = canonicalize_repository_reference(repo_root, &git_dir_reference)?;
         let git_admin_fd = rustix::fs::open(
             &git_admin_dir,
@@ -493,7 +514,11 @@ pub(super) fn resolve_repository_identity(
             rustix::fs::Mode::empty(),
         )
         .map_err(std::io::Error::from)?;
-        validate_repository_directory(&git_admin_fd, "linked-worktree Git admin directory")?;
+        validate_repository_directory(
+            &git_admin_fd,
+            &git_admin_dir,
+            "linked-worktree Git admin directory",
+        )?;
         match rustix::fs::openat(
             &git_admin_fd,
             "commondir",
@@ -503,6 +528,7 @@ pub(super) fn resolve_repository_identity(
             Ok(common_reference_fd) => {
                 let common_reference = read_repository_path_file(
                     common_reference_fd,
+                    &git_admin_dir.join("commondir"),
                     "linked-worktree commondir file",
                     None,
                 )?;
@@ -520,34 +546,42 @@ pub(super) fn resolve_repository_identity(
     })
 }
 
+/// The inode of the repository identity file `fd` (opened from `path`: a
+/// linked worktree's `.git` file or its admin directory's `commondir`), once
+/// it is a small single-link regular file no account but the effective user
+/// can write ([`check_repository_entry`]).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn validate_repository_identity_file(
     fd: &std::os::fd::OwnedFd,
+    path: &Path,
     label: &str,
 ) -> std::io::Result<super::InodeIdentity> {
     let stat = rustix::fs::fstat(fd).map_err(std::io::Error::from)?;
     if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile
-        || stat.st_uid as u32 != rustix::process::geteuid().as_raw()
-        || (stat.st_mode as u32) & 0o022 != 0
         || stat.st_nlink != 1
         || stat.st_size <= 0
         || stat.st_size > 64 * 1024
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("{label} has unsafe type, owner, mode, link count, or size"),
+            format!(
+                "{label} {} has unsafe type, link count, or size",
+                path.display()
+            ),
         ));
     }
+    check_repository_entry(&stat, path, label)?;
     Ok(inode_identity(&stat))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn read_repository_path_file(
     fd: std::os::fd::OwnedFd,
+    path: &Path,
     label: &str,
     prefix: Option<&str>,
 ) -> std::io::Result<PathBuf> {
-    validate_repository_identity_file(&fd, label)?;
+    validate_repository_identity_file(&fd, path, label)?;
     let mut bytes = Vec::new();
     std::fs::File::from(fd).read_to_end(&mut bytes)?;
     let value = std::str::from_utf8(&bytes)
@@ -1303,8 +1337,11 @@ impl WorktreeManager {
             rustix::fs::Mode::empty(),
         )
         .map_err(std::io::Error::from)?;
-        let repo_root_inode =
-            validate_repository_directory(&repo_root_fd, "configured repository root")?;
+        let repo_root_inode = validate_repository_directory(
+            &repo_root_fd,
+            &self.config.repo_root,
+            "configured repository root",
+        )?;
         let ResolvedRepositoryIdentity {
             git_entry_fd,
             git_entry_inode,
@@ -1320,8 +1357,11 @@ impl WorktreeManager {
             rustix::fs::Mode::empty(),
         )
         .map_err(std::io::Error::from)?;
-        let common_dir_inode =
-            validate_repository_directory(&common_dir_fd, "Git common directory")?;
+        let common_dir_inode = validate_repository_directory(
+            &common_dir_fd,
+            &canonical_common_dir,
+            "Git common directory",
+        )?;
         let canonical_stat = rustix::fs::statat(
             rustix::fs::CWD,
             &canonical_common_dir,

@@ -38,7 +38,6 @@
 | HTTP routes (CRUD, fire, history, dynamic webhooks) | `crates/roko-serve/src/routes/triggers.rs` |
 | CLI commands (list, show, create, fire, history) | `crates/roko-cli/src/commands/trigger.rs` |
 | Plugin trigger registry | `crates/roko-plugin/src/trigger_protocol.rs` |
-| Trigger outcome learning | `crates/roko-learn/src/trigger_outcome.rs` |
 | Space/capability execution scope | `crates/roko-serve/src/runtime.rs` (`TriggerExecutionScope`) |
 
 ---
@@ -823,25 +822,9 @@ matches = { "graph_name" = "code-review" }
 
 ## 11. Trigger Outcome Learning
 
-The `roko-learn` crate tracks per-trigger outcome statistics in
-`TriggerOutcomeStats`:
-
-```rust
-pub struct TriggerOutcomeStats {
-    pub binding_id: String,
-    pub total_firings: u64,
-    pub success_count: u64,
-    pub failure_count: u64,
-    pub mean_duration_ms: f64,
-    pub debounce_multiplier: f64,
-    pub in_cooldown: bool,
-}
-```
-
-When the failure rate exceeds the configurable threshold (default 50%) after
-a minimum of 5 observations, the learning system extends the trigger's
-debounce interval by a configurable factor (default 2x) and enters cooldown.
-This prevents repeatedly spawning Flows for consistently failing triggers.
+No learner reads trigger outcomes. Each firing is recorded in the trigger's
+durable history (section 8); nothing adjusts a binding's debounce or
+cooldown from those outcomes.
 
 ---
 
@@ -933,7 +916,6 @@ checks each variant in order. The `Store` variant uses the workspace's
 | `roko-serve` | `TriggerCoordinator` actor, `TriggerRuntimeHandle`, source lifecycle management, filter/concurrency admission, Space/capability resolution, raw chain log processing, durable lifecycle evidence, mTLS transport, HTTP routes, dynamic webhook ingress |
 | `roko-cli` | `roko trigger` subcommands (list, show, create, fire, history) |
 | `roko-plugin` | `TriggerRegistry` for plugin-defined triggers, `TriggerEntry`, `TriggerEvaluation` |
-| `roko-learn` | `TriggerOutcomeStats`, failure-rate cooldown, debounce extension |
 | `roko-chain` | `ChainEventTrigger` configuration (deprecated; behind `chain` feature flag) |
 
 ---
@@ -993,5 +975,4 @@ checks each variant in order. The `Store` variant uses the workspace's
 | [02-CELL](02-CELL.md) | Trigger protocol (arm/disarm) as a Cell trait |
 | [03-GRAPH](03-GRAPH.md) | Graph execution; every trigger fires a Graph as a Flow |
 | [12-SAFETY](12-SAFETY.md) | Capability intersection, Space grants, fail-closed enforcement |
-| [08-LEARNING](08-LEARNING.md) | Trigger outcome learning, failure-rate cooldown |
 | [16-COORDINATION](16-COORDINATION.md) | Conductor watchers (distinct from triggers but share Bus event model) |

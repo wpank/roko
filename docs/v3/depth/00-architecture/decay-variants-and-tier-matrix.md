@@ -1,8 +1,8 @@
 # Decay Variants and Knowledge Tier Matrix
 
 > **v3 depth file** -- `/docs/v3/depth/00-architecture/decay-variants-and-tier-matrix.md`
-> Canonical sources: v1 `docs/v1/00-architecture/04-decay-variants.md` and
-> `docs/v1/00-architecture/18-decay-tier-matrix.md`
+> Canonical sources: v1 `docs/archive/v1/00-architecture/04-decay-variants.md` and
+> `docs/archive/v1/00-architecture/18-decay-tier-matrix.md`
 > Implementation: `crates/roko-core/src/decay.rs`, `crates/roko-neuro/`
 > Status: **Shipping** -- the `Decay` enum (`None`, `HalfLife`, `Ttl`, `Ebbinghaus`) and
 > `KnowledgeTier` enum (`Transient`, `Working`, `Consolidated`, `Persistent`) are implemented.

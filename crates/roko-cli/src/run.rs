@@ -17,12 +17,10 @@ use roko_agent::provider::is_known_protocol_command;
 use roko_core::DashboardSnapshot;
 use roko_core::agent::resolve_model;
 use roko_core::config::schema::RokoConfig;
-use roko_learn::episode_logger::{Episode, EpisodeLogger};
-use roko_learn::playbook::Playbook;
-use roko_runtime::workflow_contract::{GateOutcome, WorkflowRunReport};
-use roko_serve::bench::BenchStrategy;
+use roko_learn::episode_logger::Episode;
+use roko_runtime::run_report::{GateOutcome, WorkflowRunReport};
 use roko_serve::runtime::RunOrigin;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Summary of a single `run` invocation.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -74,10 +72,10 @@ pub fn write_shared_workflow_run(
     let scrubbed_prompt = crate::share::scrub_share_text(prompt);
     let scrubbed_output = crate::share::scrub_share_text(&report.output);
 
-    let token = roko_core::generate_share_token();
+    let token = roko_serve::routes::shared_runs::ShareToken::generate();
     let (report_agent, report_role) = workflow_report_agent_role(report);
     let transcript = roko_serve::routes::shared_runs::RunTranscript {
-        id: token.clone(),
+        id: token.selector().to_string(),
         agent: non_empty(agent)
             .map(ToOwned::to_owned)
             .or(report_agent)
@@ -111,20 +109,14 @@ pub fn write_shared_workflow_run(
             .map(|event| event.ts.to_rfc3339())
             .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
     };
-    write_shared_transcript(workdir, &transcript)
-}
-
-fn write_shared_transcript(
-    workdir: &std::path::Path,
-    transcript: &roko_serve::routes::shared_runs::RunTranscript,
-) -> anyhow::Result<String> {
-    let token = transcript.id.clone();
-    let dir = workdir.join(".roko").join("shared");
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(
-        dir.join(format!("{token}.json")),
-        serde_json::to_string_pretty(&transcript)?,
-    )?;
+    // A share from the CLI resolves locally and never expires.
+    let metadata = roko_serve::routes::shared_runs::ShareMetadata {
+        scrubbed: true,
+        public: false,
+        expires_at: None,
+    };
+    roko_serve::routes::shared_runs::write_share(workdir, &token, metadata, &transcript)?;
+    let token = token.to_string();
 
     output_format::divider();
     output_format::step("Shared", "");
@@ -186,30 +178,11 @@ fn format_duration(d: std::time::Duration) -> String {
     }
 }
 
-// WorkflowExecutionRoute removed by #276: all callers use graph templates.
-// resolve_engine_route is retained as a no-op adapter for the --engine CLI
-// flag (#258). The only accepted value is "graph" (already the default).
-
-/// Resolve the CLI `--engine` flag. After #276, graph is the only path.
-///
-/// Unknown values log a warning but do not change behavior. This function
-/// exists so the `--engine` flag continues to parse without error.
-#[must_use]
-pub fn resolve_engine_flag(engine: Option<&str>) -> &'static str {
-    match engine {
-        None | Some("graph") | Some("graph_canary") => "graph",
-        Some(other) => {
-            tracing::warn!(
-                engine = other,
-                "unknown --engine value; graph is the only available engine after #276"
-            );
-            "graph"
-        }
-    }
-}
-
-/// CLI overrides parsed from clap args, threaded through the call chain
-/// instead of re-parsing `std::env::args_os()`.
+/// The command line's overrides of a prompt run: the global `--model`,
+/// `--role` and `--effort` and `roko run`'s `--provider`, as clap parsed
+/// them, threaded through the call chain. This is the one typed form the CLI
+/// gives its flags; every other command reads the parsed `Cli` itself, and
+/// `roko plan run` takes its flags as parameters.
 #[derive(Debug, Default, Clone)]
 pub struct CliOverrides {
     pub model: Option<String>,
@@ -890,7 +863,6 @@ fn prompt_tasks_file(
             tier: tier.to_string(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: workspace_scope(workdir),
             allowed_tools: None,
@@ -1215,7 +1187,6 @@ pub async fn run_once(
     workdir: &Path,
     config: &Config,
     prompt_text: &str,
-    _strategy: Option<BenchStrategy>,
     _external_hub: Option<&StateHub>,
 ) -> Result<RunReport> {
     let result =
@@ -1239,87 +1210,9 @@ pub async fn run_once(
     })
 }
 
-/// Extract a playbook for a successful bench run, using structured output
-/// when available and otherwise falling back to the latest episode log entry.
-pub(crate) async fn extract_bench_playbook(
-    workdir: &Path,
-    prompt: &str,
-    output_text: Option<&str>,
-) -> Result<Option<Playbook>> {
-    if let Some(playbook) = extract_playbook_from_output_text(prompt, output_text) {
-        return Ok(Some(playbook));
-    }
-
-    let Some(episode) = latest_learning_episode(workdir).await? else {
-        return Ok(None);
-    };
-    let tool_calls = roko_learn::playbook::extract_tool_calls_from_episode(&episode);
-    if tool_calls.is_empty() {
-        return Ok(None);
-    }
-
-    let task_id = non_empty(&episode.task_id).unwrap_or("bench-episode");
-    Ok(roko_learn::playbook::extract_playbook_from_episode(
-        task_id,
-        prompt,
-        &tool_calls,
-    ))
-}
-
-fn extract_playbook_from_output_text(prompt: &str, output_text: Option<&str>) -> Option<Playbook> {
-    let tool_calls = extract_tool_calls_from_output_text(output_text)?;
-    roko_learn::playbook::extract_playbook_from_episode("bench-output", prompt, &tool_calls)
-}
-
-fn extract_tool_calls_from_output_text(output_text: Option<&str>) -> Option<Vec<(String, String)>> {
-    let text = non_empty(output_text?)?;
-    let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
-    if !value.is_array() && !value.is_object() {
-        return None;
-    }
-
-    let mut episode = Episode::new("bench-output", "bench-output");
-    episode.extra.insert("tool_calls".to_string(), value);
-    let tool_calls = roko_learn::playbook::extract_tool_calls_from_episode(&episode);
-    (!tool_calls.is_empty()).then_some(tool_calls)
-}
-
-async fn latest_learning_episode(workdir: &Path) -> Result<Option<Episode>> {
-    let mut last_error: Option<anyhow::Error> = None;
-    for path in learning_episode_paths(workdir) {
-        match EpisodeLogger::read_all_lossy(&path).await {
-            Ok(episodes) => {
-                if let Some(episode) = episodes.last().cloned() {
-                    return Ok(Some(episode));
-                }
-            }
-            Err(err) => {
-                last_error = Some(anyhow!("read {}: {err}", path.display()));
-            }
-        }
-    }
-
-    if let Some(err) = last_error {
-        Err(err)
-    } else {
-        Ok(None)
-    }
-}
-
-fn learning_episode_paths(workdir: &Path) -> Vec<PathBuf> {
-    let roko = workdir.join(".roko");
-    // Prefer the canonical root log; keep pre-V3 locations as fallbacks.
-    vec![
-        roko.join("episodes.jsonl"),
-        roko.join("learn").join("episodes.jsonl"),
-        roko.join("memory").join("episodes.jsonl"),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use roko_runtime::workflow_contract::WorkflowConfig;
     use tempfile::TempDir;
 
     /// A workspace whose agent is a fake Claude CLI that says `done` at once,
@@ -2371,53 +2264,6 @@ enabled = false
     // Share transcript coverage is provided by the graph workflow path.
 
     #[test]
-    fn engine_flag_express_selects_express_config() {
-        let workflow = match "express" {
-            "express" => WorkflowConfig::express(),
-            "full" => WorkflowConfig::full(),
-            _ => WorkflowConfig::standard(),
-        };
-
-        assert!(!workflow.has_strategy);
-        assert!(!workflow.has_review);
-        assert_eq!(workflow.max_iterations, 1);
-    }
-
-    #[test]
-    fn engine_flag_full_selects_full_config() {
-        let workflow = match "full" {
-            "express" => WorkflowConfig::express(),
-            "full" => WorkflowConfig::full(),
-            _ => WorkflowConfig::standard(),
-        };
-
-        assert!(workflow.has_strategy);
-        assert!(workflow.has_review);
-        assert_eq!(workflow.max_iterations, 3);
-    }
-
-    #[test]
-    fn engine_flag_legacy_and_unknown_select_standard_config() {
-        for workflow_template in ["legacy", "v2", "standard", "unknown"] {
-            let workflow = match workflow_template {
-                "express" => WorkflowConfig::express(),
-                "full" => WorkflowConfig::full(),
-                _ => WorkflowConfig::standard(),
-            };
-
-            assert!(
-                !workflow.has_strategy,
-                "{workflow_template} should not enable strategy"
-            );
-            assert!(
-                workflow.has_review,
-                "{workflow_template} should enable review"
-            );
-            assert_eq!(workflow.max_iterations, 2);
-        }
-    }
-
-    #[test]
     fn workflow_report_outcome_reads_terminal_event() {
         let report = WorkflowRunReport {
             run_id: "run-1".to_string(),
@@ -2506,27 +2352,6 @@ enabled = false
         assert!(json.contains("[REDACTED]"), "no [REDACTED] marker found");
     }
 
-    // ── resolve_engine_flag tests (#300) ──────────────────────────────
-
-    #[test]
-    fn resolve_engine_flag_default_is_graph() {
-        assert_eq!(resolve_engine_flag(None), "graph");
-    }
-
-    #[test]
-    fn resolve_engine_flag_accepts_graph_values() {
-        assert_eq!(resolve_engine_flag(Some("graph")), "graph");
-        assert_eq!(resolve_engine_flag(Some("graph_canary")), "graph");
-    }
-
-    #[test]
-    fn resolve_engine_flag_unknown_falls_back_to_graph() {
-        // Unknown values warn but do not fail.
-        assert_eq!(resolve_engine_flag(Some("runner-v2")), "graph");
-        assert_eq!(resolve_engine_flag(Some("legacy")), "graph");
-        assert_eq!(resolve_engine_flag(Some("unknown")), "graph");
-    }
-
     #[test]
     fn cli_overrides_has_effort_field() {
         let overrides = CliOverrides {
@@ -2537,99 +2362,6 @@ enabled = false
             effort: Some("high".to_string()),
         };
         assert_eq!(overrides.effort.as_deref(), Some("high"));
-    }
-
-    // ─── #245 conformance tests ─────────────────────────────────────────
-
-    #[test]
-    fn workflow_profile_validates_via_non_plan_services() {
-        let overrides = roko_execution::overrides_for_workflow(
-            Some("sonnet".to_string()),
-            None,
-            None,
-            Some(true),
-            None,
-        );
-        let request = roko_execution::NonPlanServiceRequest::new(
-            roko_execution::profiles::RuntimeProfile::Workflow,
-            PathBuf::from("/tmp/test"),
-            overrides,
-        );
-        let handle = roko_execution::build_non_plan_services(&request).unwrap();
-        assert_eq!(
-            handle.profile(),
-            roko_execution::profiles::RuntimeProfile::Workflow
-        );
-        assert!(handle.cascade_enabled());
-        assert!(handle.feedback_enabled());
-    }
-
-    #[test]
-    fn workflow_profile_rejects_plan_profile() {
-        let overrides = roko_execution::overrides_for_workflow(None, None, None, None, None);
-        let request = roko_execution::NonPlanServiceRequest::new(
-            roko_execution::profiles::RuntimeProfile::FullPlan,
-            PathBuf::from("/tmp/test"),
-            overrides,
-        );
-        assert!(
-            roko_execution::build_non_plan_services(&request).is_err(),
-            "FullPlan must be rejected by non-plan service builder"
-        );
-    }
-
-    #[test]
-    fn workflow_runtime_services_builder_constructs_for_workflow() {
-        let tmp = TempDir::new().unwrap();
-        std::fs::create_dir_all(tmp.path().join(".roko")).unwrap();
-        let overrides = roko_execution::overrides::ExecutionOverrides {
-            model: Some("test-model".to_string()),
-            ..Default::default()
-        };
-        let services = roko_execution::RuntimeServicesBuilder::new(
-            roko_execution::profiles::RuntimeProfile::Workflow,
-            overrides,
-        )
-        .build(tmp.path())
-        .unwrap();
-        assert_eq!(
-            services.profile,
-            roko_execution::profiles::RuntimeProfile::Workflow
-        );
-    }
-
-    #[test]
-    fn chat_profile_validates_via_non_plan_services() {
-        let overrides = roko_execution::overrides_for_chat(None, None);
-        let request = roko_execution::NonPlanServiceRequest::new(
-            roko_execution::profiles::RuntimeProfile::ChatLight,
-            PathBuf::from("/tmp/test"),
-            overrides,
-        );
-        let handle = roko_execution::build_non_plan_services(&request).unwrap();
-        assert_eq!(
-            handle.profile(),
-            roko_execution::profiles::RuntimeProfile::ChatLight
-        );
-        // Chat disables affect by default
-        assert!(!handle.overrides().affect_enabled.unwrap_or(true));
-    }
-
-    #[test]
-    fn acp_profile_validates_via_non_plan_services() {
-        let overrides = roko_execution::overrides_for_acp("test-session", None, None);
-        let request = roko_execution::NonPlanServiceRequest::new(
-            roko_execution::profiles::RuntimeProfile::AgentServer,
-            PathBuf::from("/tmp/test"),
-            overrides,
-        );
-        let handle = roko_execution::build_non_plan_services(&request).unwrap();
-        assert_eq!(
-            handle.profile(),
-            roko_execution::profiles::RuntimeProfile::AgentServer
-        );
-        assert_eq!(handle.instance_id(), "acp_workflow_test-session",);
-        assert!(handle.cascade_enabled());
     }
 
     /// bug-5c25e1: the CLI config replaced the core `[budget]` with its own

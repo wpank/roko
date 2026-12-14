@@ -149,7 +149,8 @@ const SECTION_OUTCOMES: &str = "section-outcomes.jsonl";
 /// writes them since 4129, when exposure rows took over; L-know reads them
 /// only for a workspace whose runs record no exposures.
 const RETRIEVAL_OUTCOMES: &str = "retrieval-outcomes.jsonl";
-/// The retired `HoldoutExperiment`'s state, under the learn directory.
+/// The retired `HoldoutExperiment`'s state, under the learn directory. Its
+/// writer is deleted; the census reads a file an older run left behind.
 const HOLDOUT_STATE: &str = "holdout-state.json";
 /// The run directories, under the `.roko` directory.
 const RUNS_DIR: &str = "runs";

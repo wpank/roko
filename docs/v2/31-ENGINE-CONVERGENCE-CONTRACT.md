@@ -1,9 +1,11 @@
 # 31 -- Engine Convergence Contract
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [engine-convergence.md](../v3/depth/04-execution/engine-convergence.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > **Version**: 2.0
 > **Date**: 2026-09-05
-> **Scope**: Executable contract defining the post-convergence engine architecture. Graph is the sole engine; WorkflowEngine is retired (#276); Runner-v2 is retained as `--engine legacy` only. This document is the single unambiguous ownership and boundary reference for the converged engine.
-> **Implementation status:** IMPLEMENTED -- Engine convergence is complete. Graph is the default and sole production engine. WorkflowEngine has been deleted (#276); its serializable contract types are preserved in `roko-runtime::workflow_contract`. Runner-v2 remains available as `--engine legacy` (alias `runner-v2`) for one deprecation cycle. `RuntimeServices` provides the shared service facade across all 7 `RuntimeProfile` variants. `ProductionPlanTopology` builds the canonical per-task subgraph, and the 12-row `FeedbackSettler` drives completion sinks. A `GuaranteedFinallyController` was drafted but never compiled; it was deleted on 2026-10-01 (gap-ff6e83).
+> **Scope**: Executable contract defining the post-convergence engine architecture. Graph is the sole engine; WorkflowEngine is retired (#276); Runner-v2 was deleted on 2026-09-06 (`6b5da8616`). This document is the single unambiguous ownership and boundary reference for the converged engine.
+> **Implementation status:** IMPLEMENTED -- Engine convergence is complete. Graph is the default and sole production engine. WorkflowEngine has been deleted (#276); its serializable contract types are preserved in `roko-runtime::workflow_contract`. Runner-v2 was deleted on 2026-09-06 (`6b5da8616`); `--engine legacy` (alias `runner-v2`) still parses and exits with an error. `RuntimeServices` provides the shared service facade across all 7 `RuntimeProfile` variants. `ProductionPlanTopology` builds the canonical per-task subgraph, and the 12-row `FeedbackSettler` drives completion sinks. A `GuaranteedFinallyController` was drafted but never compiled; it was deleted on 2026-10-01 (gap-ff6e83).
 > **Backlog**: #242
 
 ---
@@ -21,7 +23,7 @@ This contract defined the parity requirements for replacing Runner-v2 and `Workf
 ### Post-convergence summary
 
 - **Graph** is the sole production engine (`PlanEngine::Graph`, the `#[default]` variant).
-- **Runner-v2** is retained as `--engine legacy` (alias `runner-v2`) for one deprecation cycle.
+- **Runner-v2** was deleted on 2026-09-06 (`6b5da8616`). `--engine legacy` (alias `runner-v2`) still parses and exits with an error.
 - **WorkflowEngine** has been deleted (#276). Its serializable types (`WorkflowConfig`, `WorkflowRunConfig`, `WorkflowRunReport`, `CommitOutcome`, `Phase`) are preserved in `roko-runtime::workflow_contract` for downstream consumers.
 - **RuntimeServices** provides the shared service facade. 7 `RuntimeProfile` variants (`FullPlan`, `GraphPlan`, `Workflow`, `DirectLight`, `AgentServer`, `ChatLight`, `AuthoredGraph`) select which of the 6 `ServiceBundleId` bundles (Dispatch, Prompt, Feedback, Extensions, Observation, Guards) are required, optional, or forbidden.
 - **ProductionPlanTopology** (`roko-graph::topology`) builds the canonical 11-node per-task subgraph: TaskContext + 6 enrichers (knowledge, episodes, playbook, modulation, safety, experiment) + Compose + TaskExecutor + Gate + SuccessBoundary.

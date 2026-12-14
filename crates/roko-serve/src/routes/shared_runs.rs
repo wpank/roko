@@ -1,9 +1,26 @@
-//! Shareable run transcript routes.
+//! Shareable run transcripts: the share token, the record under `.roko/shared/`, and the routes.
 //!
-//! `GET /api/shared/{token}` — JSON transcript.
-//! `GET /runs/{id}` — Self-contained HTML page.
+//! `POST /api/runs/{id}/share` (admin scope) stores a scrubbed transcript and returns a token;
+//! `GET /api/shared/{token}` (JSON) and `GET /runs/{token}` (a self-contained HTML page) serve it
+//! to anyone who holds the token, with no auth. The token is therefore a capability: whoever can
+//! guess one reads that transcript.
+//!
+//! A token is `<selector>-<verifier>`, 64 and 128 bits from the OS CSPRNG in lowercase hex
+//! ([`ShareToken`]). The selector names the record, `.roko/shared/<selector>.json`, and is not
+//! the secret: the record keeps only the verifier's SHA-256, and a read compares the presented
+//! verifier's hash with it in constant time. So the file lookup never sees the secret part, the
+//! comparison is no timing oracle, and a listing of the directory holds no working link. A record
+//! with a verifier hash opens only with the whole token, never by its selector alone.
+//!
+//! Records an older binary wrote (named by tokens like `<run id>-<pid>` or `<millis>-<bits>`)
+//! carry no verifier hash and open by their file name, as they always did; a token in the current
+//! format never opens one. `roko run --share` writes through [`write_share`] as well, so this
+//! module is the one owner of the token format and the record layout.
 
-use std::sync::{Arc, OnceLock};
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
 
 use axum::{
     extract::{Path, State},
@@ -11,14 +28,121 @@ use axum::{
     response::{Html, IntoResponse, Json, Response},
 };
 use chrono::{DateTime, Duration, Utc};
-use regex::Regex;
+use rand::RngCore;
+use rand::rngs::OsRng;
 use roko_core::obs::LogScrubber;
 use roko_core::runtime_event::{RuntimeEvent, RuntimeEventEnvelope, WorkflowOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::middleware::{constant_time_eq, hash_api_key};
 use crate::openapi::ApiErrorResponse;
 use crate::state::AppState;
+
+/// Random bytes in a token's selector: unique names for the records, not secret.
+const SELECTOR_BYTES: usize = 8;
+/// Random bytes in a token's verifier: the secret a reader must present.
+const VERIFIER_BYTES: usize = 16;
+
+/// A share's capability token, `<selector>-<verifier>` in lowercase hex (see the module doc).
+///
+/// `Debug` shows the selector only, so a token in a log line does not open the share.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ShareToken {
+    selector: String,
+    verifier: String,
+}
+
+impl ShareToken {
+    /// A fresh token from the OS CSPRNG.
+    #[must_use]
+    pub fn generate() -> Self {
+        Self {
+            selector: random_hex(SELECTOR_BYTES),
+            verifier: random_hex(VERIFIER_BYTES),
+        }
+    }
+
+    /// The token in this format, or `None` for anything else (an older token, a typo).
+    fn parse(token: &str) -> Option<Self> {
+        let (selector, verifier) = token.split_once('-')?;
+        let is_hex = |part: &str, bytes: usize| {
+            part.len() == bytes * 2 && part.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        };
+        (is_hex(selector, SELECTOR_BYTES) && is_hex(verifier, VERIFIER_BYTES)).then(|| Self {
+            selector: selector.to_string(),
+            verifier: verifier.to_string(),
+        })
+    }
+
+    /// The record's name under `.roko/shared/`, also the shared transcript's `id`. Not secret.
+    #[must_use]
+    pub fn selector(&self) -> &str {
+        &self.selector
+    }
+
+    fn verifier_sha256(&self) -> String {
+        hash_api_key(&self.verifier)
+    }
+}
+
+impl std::fmt::Display for ShareToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}-{}", self.selector, self.verifier)
+    }
+}
+
+impl std::fmt::Debug for ShareToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShareToken")
+            .field("selector", &self.selector)
+            .finish_non_exhaustive()
+    }
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0_u8; bytes];
+    OsRng.fill_bytes(&mut buf);
+    buf.iter()
+        .fold(String::with_capacity(bytes * 2), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}
+
+fn shared_dir(workdir: &FsPath) -> PathBuf {
+    workdir.join(".roko").join("shared")
+}
+
+/// Store `transcript` as the share `token` opens, at `.roko/shared/<selector>.json`, and return
+/// the record's path. The caller has scrubbed the transcript. An existing record is never
+/// overwritten.
+///
+/// # Errors
+///
+/// When the directory or the record cannot be written, or a record with that name exists.
+pub fn write_share(
+    workdir: &FsPath,
+    token: &ShareToken,
+    metadata: ShareMetadata,
+    transcript: &RunTranscript,
+) -> std::io::Result<PathBuf> {
+    let dir = shared_dir(workdir);
+    std::fs::create_dir_all(&dir)?;
+    let record = SharedTranscriptRecord {
+        metadata,
+        verifier_sha256: Some(token.verifier_sha256()),
+        transcript: transcript.clone(),
+    };
+    let json = serde_json::to_string_pretty(&record).map_err(std::io::Error::other)?;
+    let path = dir.join(format!("{}.json", token.selector()));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?
+        .write_all(json.as_bytes())?;
+    Ok(path)
+}
 
 /// A persisted run transcript for sharing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,11 +206,14 @@ pub struct ShareMetadata {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
-/// On-disk representation for newly shared transcripts.
+/// A share's record on disk, `.roko/shared/<name>.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SharedTranscriptRecord {
     #[serde(default)]
     metadata: ShareMetadata,
+    /// SHA-256 (hex) of the token's verifier; absent in records an older binary wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verifier_sha256: Option<String>,
     transcript: RunTranscript,
 }
 
@@ -108,18 +235,6 @@ enum TranscriptLookup {
     Missing,
     Expired { expires_at: DateTime<Utc> },
     Found(LoadedTranscript),
-}
-
-/// Legacy JSON transcript handler retained for internal compatibility.
-///
-/// Public shares resolve through `/api/shared/{token}`. The authenticated
-/// `/api/runs/{id}` path is owned by the run-observability API.
-pub async fn get_run_json(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    match load_transcript(&state, &id) {
-        TranscriptLookup::Found(loaded) => Json(json!(loaded.transcript)).into_response(),
-        TranscriptLookup::Expired { expires_at } => expired_share_response(expires_at),
-        TranscriptLookup::Missing => StatusCode::NOT_FOUND.into_response(),
-    }
 }
 
 /// `GET /api/shared/{token}` — JSON transcript for a shared token.
@@ -153,10 +268,7 @@ pub async fn create_share(
     if let Err(err) = crate::error::validate_path_segment(&id, "run id") {
         return err.into_response();
     }
-    let token = format!("{}-{:04x}", id, std::process::id() as u16);
-    if let Err(err) = crate::error::validate_path_segment(&token, "share token") {
-        return err.into_response();
-    }
+    let token = ShareToken::generate();
     let requested_public = payload
         .as_ref()
         .map(|Json(request)| request.public)
@@ -175,68 +287,35 @@ pub async fn create_share(
             .into_response();
     }
     let workspace_config = state.load_roko_config();
-    let shared_dir = state.workdir.join(".roko").join("shared");
-    if let Err(e) = std::fs::create_dir_all(&shared_dir) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": format!("mkdir failed: {e}")})),
-        )
-            .into_response();
-    }
-    let now = Utc::now();
-    let loaded = load_transcript_record(&state, &token)
-        .filter(|loaded| share_expired_at(&loaded.metadata, &now).is_none());
-    let had_existing_transcript = loaded.is_some();
-    let existing_public = loaded
-        .as_ref()
-        .map(|loaded| loaded.metadata.public)
-        .unwrap_or(false);
-    let existing_expires_at = loaded
-        .as_ref()
-        .and_then(|loaded| loaded.metadata.expires_at);
-    let transcript = match loaded {
-        Some(loaded) => loaded.transcript,
+    let index_state = Arc::clone(&state);
+    let index_run_id = id.clone();
+    let share_id = token.selector().to_string();
+    let indexed = tokio::task::spawn_blocking(move || {
+        transcript_from_runtime_events(&index_state, &index_run_id, &share_id)
+    })
+    .await
+    .ok()
+    .flatten();
+    let transcript = match indexed {
+        Some(transcript) => transcript,
         None => {
-            let index_state = Arc::clone(&state);
-            let index_run_id = id.clone();
-            let index_token = token.clone();
-            let indexed = tokio::task::spawn_blocking(move || {
-                transcript_from_runtime_events(&index_state, &index_run_id, &index_token)
-            })
-            .await
-            .ok()
-            .flatten();
-            match indexed {
-                Some(transcript) => transcript,
-                None => {
-                    let Some(Json(request)) = payload else {
-                        return StatusCode::NOT_FOUND.into_response();
-                    };
-                    match run_shared_prompt(&state, &token, request).await {
-                        Ok(transcript) => transcript,
-                        Err(e) => {
-                            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e})))
-                                .into_response();
-                        }
-                    }
+            let Some(Json(request)) = payload else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            match run_shared_prompt(&state, token.selector(), request).await {
+                Ok(transcript) => transcript,
+                Err(e) => {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e})))
+                        .into_response();
                 }
             }
         }
     };
-    let public = requested_public || existing_public;
-    let expires_at = if no_expire {
-        None
-    } else if had_existing_transcript {
-        existing_expires_at
-    } else {
-        Some(default_share_expires_at(
-            workspace_config.serve.share_ttl_days,
-        ))
-    };
     let metadata = ShareMetadata {
         scrubbed: true,
-        public,
-        expires_at,
+        public: requested_public,
+        expires_at: (!no_expire)
+            .then(|| default_share_expires_at(workspace_config.serve.share_ttl_days)),
     };
     let transcript = match scrub_run_transcript(transcript, state.scrubber.as_ref()) {
         Some(transcript) => transcript,
@@ -248,40 +327,28 @@ pub async fn create_share(
                 .into_response();
         }
     };
-    let path = shared_dir.join(format!("{token}.json"));
-    let stored = SharedTranscriptRecord {
-        metadata: metadata.clone(),
-        transcript: transcript.clone(),
+    let token_text = token.to_string();
+    let share_url = match share_url_for(
+        workspace_config.relay.public_url.as_deref(),
+        &token_text,
+        requested_public,
+    ) {
+        Ok(url) => url,
+        Err(error) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
+        }
     };
-    let share_url =
-        match share_url_for(workspace_config.relay.public_url.as_deref(), &token, public) {
-            Ok(url) => url,
-            Err(error) => {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
-            }
-        };
-    match serde_json::to_string_pretty(&stored) {
-        Ok(json) => {
-            if let Err(e) = std::fs::write(&path, json) {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": format!("write failed: {e}")})),
-                )
-                    .into_response();
-            }
-        }
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": format!("serialize failed: {e}")})),
-            )
-                .into_response();
-        }
+    if let Err(e) = write_share(&state.workdir, &token, metadata.clone(), &transcript) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("write failed: {e}")})),
+        )
+            .into_response();
     }
     Json(json!({
-        "token": token,
+        "token": token_text,
         "url": share_url,
-        "metadata": stored.metadata,
+        "metadata": metadata,
         "transcript": transcript,
     }))
     .into_response()
@@ -308,22 +375,21 @@ pub async fn get_run_html(State(state): State<Arc<AppState>>, Path(id): Path<Str
     }
 }
 
-fn load_transcript_record(state: &AppState, id: &str) -> Option<LoadedTranscript> {
-    crate::error::validate_path_segment(id, "share id").ok()?;
-    let path = state
-        .workdir
-        .join(".roko")
-        .join("shared")
-        .join(format!("{id}.json"));
-    let data = std::fs::read_to_string(path).ok()?;
+/// The record `token` opens, if any (see the module doc for the rules).
+fn load_transcript_record(state: &AppState, token: &str) -> Option<LoadedTranscript> {
+    crate::error::validate_path_segment(token, "share token").ok()?;
+    let parsed = ShareToken::parse(token);
+    let name = parsed.as_ref().map_or(token, ShareToken::selector);
+    let data =
+        std::fs::read_to_string(shared_dir(&state.workdir).join(format!("{name}.json"))).ok()?;
     let stored: StoredTranscript = serde_json::from_str(&data).ok()?;
-    let (metadata, transcript) = match stored {
+    let (metadata, verifier_sha256, transcript) = match stored {
         StoredTranscript::Wrapped(record) => (
             ShareMetadata {
                 scrubbed: true,
-                public: record.metadata.public,
-                expires_at: record.metadata.expires_at,
+                ..record.metadata
             },
+            record.verifier_sha256,
             record.transcript,
         ),
         StoredTranscript::Bare(transcript) => (
@@ -332,9 +398,20 @@ fn load_transcript_record(state: &AppState, id: &str) -> Option<LoadedTranscript
                 public: false,
                 expires_at: None,
             },
+            None,
             transcript,
         ),
     };
+    let opens = match (&parsed, &verifier_sha256) {
+        (Some(token), Some(expected)) => {
+            constant_time_eq(token.verifier_sha256().as_bytes(), expected.as_bytes())
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    if !opens {
+        return None;
+    }
     let transcript = scrub_run_transcript(transcript, state.scrubber.as_ref())?;
 
     Some(LoadedTranscript {
@@ -356,7 +433,7 @@ fn load_transcript(state: &AppState, id: &str) -> TranscriptLookup {
 fn transcript_from_runtime_events(
     state: &AppState,
     run_id: &str,
-    token: &str,
+    share_id: &str,
 ) -> Option<RunTranscript> {
     // Resolve the bounded per-run index. Never replay the global compatibility
     // log from a request path; old unindexed runs require an offline repair.
@@ -485,7 +562,7 @@ fn transcript_from_runtime_events(
         / 1000.0;
 
     Some(RunTranscript {
-        id: token.to_string(),
+        id: share_id.to_string(),
         agent: agent?,
         role: role?,
         prompt: prompt?,
@@ -510,7 +587,7 @@ fn transcript_from_runtime_events(
 /// (gap-38a529).
 async fn run_shared_prompt(
     state: &AppState,
-    token: &str,
+    share_id: &str,
     request: CreateShareRequest,
 ) -> Result<RunTranscript, String> {
     let prompt = request
@@ -527,7 +604,7 @@ async fn run_shared_prompt(
         .await
         .map_err(|e| format!("run shared prompt: {e}"))?;
     Ok(RunTranscript {
-        id: token.to_string(),
+        id: share_id.to_string(),
         agent: "roko-serve".to_string(),
         role: "implementer".to_string(),
         prompt,
@@ -549,6 +626,10 @@ async fn run_shared_prompt(
     })
 }
 
+/// `transcript` with every string in it redacted by roko-core's rule set for
+/// shared transcripts ([`LogScrubber::scrub_transcript`]), the one `roko run
+/// --share` redacts by too; `None` when it does not survive the trip through
+/// JSON.
 fn scrub_run_transcript(
     transcript: RunTranscript,
     scrubber: &LogScrubber,
@@ -561,7 +642,7 @@ fn scrub_run_transcript(
 fn scrub_json_value(value: &mut Value, scrubber: &LogScrubber) {
     match value {
         Value::String(text) => {
-            *text = scrub_share_text(text.as_str(), scrubber);
+            *text = scrubber.scrub_transcript(text.as_str());
         }
         Value::Array(items) => {
             for item in items {
@@ -601,34 +682,6 @@ fn expired_share_response(expires_at: DateTime<Utc>) -> Response {
         })),
     )
         .into_response()
-}
-
-fn scrub_share_text(text: &str, scrubber: &LogScrubber) -> String {
-    let redacted = scrubber.scrub(text);
-    scrub_long_secret_like_strings(&redacted)
-}
-
-fn scrub_long_secret_like_strings(text: &str) -> String {
-    let redacted = long_hex_secret_regex().replace_all(text, "$1[REDACTED]$3");
-    long_base64_secret_regex()
-        .replace_all(redacted.as_ref(), "$1[REDACTED]$3")
-        .into_owned()
-}
-
-fn long_hex_secret_regex() -> &'static Regex {
-    static REGEX: OnceLock<Regex> = OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"(^|[^0-9A-Fa-f])([0-9A-Fa-f]{32,})([^0-9A-Fa-f]|$)")
-            .expect("valid hex secret regex")
-    })
-}
-
-fn long_base64_secret_regex() -> &'static Regex {
-    static REGEX: OnceLock<Regex> = OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r"(^|[^A-Za-z0-9+/=])([A-Za-z0-9+/=]{32,})([^A-Za-z0-9+/=]|$)")
-            .expect("valid base64 secret regex")
-    })
 }
 
 fn share_url_for(
@@ -1017,6 +1070,7 @@ mod tests {
                 public: true,
                 expires_at: Some(expires_at.clone()),
             },
+            verifier_sha256: None,
             transcript: transcript.clone(),
         })
         .unwrap();
@@ -1231,17 +1285,10 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let stored = std::fs::read_dir(dir.path().join(".roko").join("shared"))
-            .map(|entries| {
-                entries.filter_map(Result::ok).any(|entry| {
-                    entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with("public-run")
-                })
-            })
-            .unwrap_or(false);
-        assert!(!stored, "a refused share must store nothing");
+        let stored = std::fs::read_dir(shared_dir(dir.path()))
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(stored, 0, "a refused share must store nothing");
 
         state.configure_listener_security("127.0.0.1", true);
         let response = create_share(
@@ -1364,5 +1411,155 @@ mod tests {
         assert_eq!(transcript.prompt, "fix the tests");
         assert!(transcript.success);
         assert!((transcript.cost_usd.unwrap() - 0.01).abs() < f64::EPSILON);
+    }
+
+    fn echo_state(dir: &tempfile::TempDir) -> Arc<AppState> {
+        use crate::deploy::manual::ManualBackend;
+
+        Arc::new(
+            AppState::new(
+                dir.path().to_path_buf(),
+                Arc::new(EchoRuntime),
+                RokoConfig::default(),
+                Arc::new(ManualBackend::default()),
+            )
+            .expect("AppState::new"),
+        )
+    }
+
+    /// Share `run_id` (running a prompt, as no such run exists) and return the token.
+    async fn share_token_for(state: &Arc<AppState>, run_id: &str) -> String {
+        let request = CreateShareRequest {
+            prompt: Some("say hello".to_string()),
+            ..CreateShareRequest::default()
+        };
+        let response = create_share(
+            State(Arc::clone(state)),
+            Path(run_id.to_string()),
+            Some(Json(request)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let shared: Value = serde_json::from_slice(&body).expect("json body");
+        shared["token"].as_str().expect("token").to_string()
+    }
+
+    /// CORE-04: a share link is a capability URL that `GET /api/shared/{token}` serves without
+    /// auth, so its token must not be derivable from the run id, the clock or the pid, and each
+    /// share mints its own.
+    #[tokio::test]
+    async fn shares_of_one_run_get_distinct_unguessable_tokens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = echo_state(&dir);
+
+        let first = share_token_for(&state, "run-x").await;
+        let second = share_token_for(&state, "run-x").await;
+
+        assert_ne!(first, second, "each share mints its own token");
+        for token in [&first, &second] {
+            assert!(
+                !token.contains("run-x"),
+                "a token must not carry the run id: {token}"
+            );
+            let hex_digits = token.chars().filter(char::is_ascii_hexdigit).count();
+            assert!(
+                hex_digits >= 48,
+                "a token carries 192 random bits (48 hex digits): {token}"
+            );
+        }
+    }
+
+    /// A share opens with its whole token only: a changed last digit, or the token without its
+    /// last part, finds nothing.
+    #[tokio::test]
+    async fn a_share_opens_only_with_its_whole_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = echo_state(&dir);
+        let token = share_token_for(&state, "run-y").await;
+
+        let read = |token: String| {
+            let state = Arc::clone(&state);
+            async move { get_shared_run(State(state), Path(token)).await.status() }
+        };
+        assert_eq!(read(token.clone()).await, StatusCode::OK);
+
+        let mut changed = token.clone();
+        let last = changed.pop().expect("non-empty token");
+        changed.push(if last == '0' { '1' } else { '0' });
+        assert_eq!(read(changed).await, StatusCode::NOT_FOUND);
+
+        let (head, _) = token.rsplit_once('-').expect("token has parts");
+        assert_eq!(read(head.to_string()).await, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn share_tokens_are_random_hex_that_parses_back() {
+        let tokens: std::collections::HashSet<String> = (0..1_000)
+            .map(|_| ShareToken::generate().to_string())
+            .collect();
+        assert_eq!(tokens.len(), 1_000, "no two tokens repeat");
+        for token in &tokens {
+            let parsed = ShareToken::parse(token).expect("a generated token parses");
+            assert_eq!(&parsed.to_string(), token);
+            assert_eq!(parsed.selector().len(), SELECTOR_BYTES * 2);
+        }
+
+        let token = ShareToken::generate();
+        assert!(
+            !format!("{token:?}").contains(&token.verifier),
+            "Debug must not print the verifier"
+        );
+        for not_a_token in ["run-x-4c52", "18c3f2a1b4d-1a2b", "ABCDEF0123456789-x", ""] {
+            assert!(ShareToken::parse(not_a_token).is_none(), "{not_a_token}");
+        }
+    }
+
+    /// A record an older binary wrote, named by its own token and with no verifier hash, still
+    /// opens by that name; a current-format token never opens such a record.
+    #[test]
+    fn a_record_without_a_verifier_opens_by_its_name_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = make_state_in_dir(&dir);
+        let shared = shared_dir(dir.path());
+        std::fs::create_dir_all(&shared).expect("shared dir");
+        let bare = serde_json::to_string(&sample_share_transcript()).expect("json");
+        std::fs::write(shared.join("run-old-4c52.json"), &bare).expect("legacy record");
+
+        assert!(load_transcript_record(&state, "run-old-4c52").is_some());
+
+        let token = ShareToken::generate();
+        std::fs::write(shared.join(format!("{}.json", token.selector())), &bare)
+            .expect("bare record under a selector");
+        assert!(
+            load_transcript_record(&state, &token.to_string()).is_none(),
+            "a token opens only a record that holds its verifier hash"
+        );
+    }
+
+    /// `roko run --share` and the share route write the same record: one `write_share` writes it,
+    /// and the whole token reads it back.
+    #[test]
+    fn write_share_round_trips_through_the_reader() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = make_state_in_dir(&dir);
+        let token = ShareToken::generate();
+        let mut transcript = sample_share_transcript();
+        transcript.id = token.selector().to_string();
+        let metadata = ShareMetadata {
+            scrubbed: true,
+            public: false,
+            expires_at: None,
+        };
+
+        write_share(dir.path(), &token, metadata.clone(), &transcript).expect("write");
+        let loaded = load_transcript_record(&state, &token.to_string()).expect("reads back");
+        assert_eq!(loaded.transcript.id, token.selector());
+        assert!(
+            write_share(dir.path(), &token, metadata, &transcript).is_err(),
+            "an existing record is never overwritten"
+        );
     }
 }

@@ -12,13 +12,13 @@ use serde_json::{Value, json};
 
 use crate::agent::Agent;
 use crate::claude_agent::{AnthropicTool, DEFAULT_ANTHROPIC_VERSION, DEFAULT_BASE_URL};
-use crate::http::{HttpPoster, ReqwestPoster};
+use crate::http::{HttpPostError, HttpPoster, ReqwestPoster};
 use crate::model_call_service::{ProviderOutcomeRecorder, provider_error_kind};
 use crate::provider::openai_compat::tool_registry_for_options;
 use crate::provider::{
     AgentCreationError, AgentOptions, ProviderError, ProviderSemaphores,
-    build_provider_tool_dispatcher, map_provider_error, tool_loop_max_iterations_for_options,
-    with_tool_observability,
+    build_provider_tool_dispatcher, describe_failed_call, error_classify,
+    tool_loop_max_iterations_for_options, with_tool_call_settings,
 };
 use crate::rate_limit::ProviderRateLimiter;
 use crate::tool_loop::{
@@ -93,7 +93,7 @@ pub(super) fn create_tool_loop_agent(
     if let Some(ref token) = options.cancel_token {
         agent = agent.with_cancel_token(Arc::clone(token));
     }
-    agent = with_tool_observability(agent, options);
+    agent = with_tool_call_settings(agent, options);
     if let Some(max_turns) = options.max_turns {
         agent = agent.with_turn_cap(max_turns);
     }
@@ -177,9 +177,6 @@ fn create_tool_loop_backend_with_api_key(
         backend = backend.with_adaptive_thinking(effort);
     } else if let Some(budget) = thinking_budget(model, options.thinking.as_ref(), max_tokens) {
         backend = backend.with_thinking_budget(budget);
-    }
-    if let Some(ref env_var) = provider.api_key_env {
-        backend = backend.with_api_key_env(env_var.clone());
     }
     if let Some(provider_semaphores) = options.provider_semaphores.clone() {
         backend = backend.with_provider_semaphores(provider_semaphores);
@@ -337,8 +334,6 @@ struct AnthropicMessagesBackend {
     rate_limiter: Option<Arc<ProviderRateLimiter>>,
     outcome_recorder: Option<Arc<dyn ProviderOutcomeRecorder>>,
     poster: Box<dyn HttpPoster>,
-    /// Environment variable name for the API key (used in error messages).
-    api_key_env: Option<String>,
     /// When `Some`, the backend includes the `thinking` block in requests
     /// and sends the `anthropic-beta: extended-thinking-*` header.
     thinking_budget: Option<u32>,
@@ -363,15 +358,9 @@ impl AnthropicMessagesBackend {
             rate_limiter: None,
             outcome_recorder: None,
             poster: Box::new(ReqwestPoster::new()),
-            api_key_env: None,
             thinking_budget: None,
             adaptive_thinking: None,
         }
-    }
-
-    fn with_api_key_env(mut self, env_var: impl Into<String>) -> Self {
-        self.api_key_env = Some(env_var.into());
-        self
     }
 
     fn with_thinking_budget(mut self, budget: u32) -> Self {
@@ -601,6 +590,33 @@ impl AnthropicMessagesBackend {
         })
     }
 
+    /// The turn error a failed call becomes, whether it was answered or
+    /// streamed: an error answer is what its status and words say
+    /// ([`error_classify::classify_http_failure`], the rule the
+    /// OpenAI-compatible backend applies too): a 429 or 529 whose words say
+    /// the credit is spent is a billing refusal, a 400 that says the prompt is
+    /// too long a context overflow, a 5xx a server error. A call that got no
+    /// answer keeps [`describe_failed_call`]'s words, which say what to check.
+    fn classify_failure(&self, error: &HttpPostError) -> LlmError {
+        let retry_after_ms = error.retry_after_secs.map(|secs| secs * 1000);
+        match error.status.and_then(|status| {
+            error_classify::classify_http_failure(
+                &self.provider_id,
+                status,
+                &error.message,
+                retry_after_ms,
+            )
+        }) {
+            Some(classified) => LlmError::Provider(classified),
+            None => LlmError::Network(describe_failed_call(
+                ProviderKind::AnthropicApi,
+                &self.provider_id,
+                Some(&self.base_url),
+                error,
+            )),
+        }
+    }
+
     fn record_failure(&self, error: &LlmError) {
         let Some(recorder) = &self.outcome_recorder else {
             return;
@@ -666,25 +682,7 @@ impl LlmBackend for AnthropicMessagesBackend {
         {
             Ok(raw) => raw,
             Err(err) => {
-                // Propagate Retry-After from 429/529 as structured error so the
-                // retry policy (E01-T12) can honour the provider's wait hint.
-                let mapped = if let Some(s) = err.status
-                    && (s == 429 || s == 529)
-                {
-                    LlmError::Provider(crate::provider::error_classify::classify_rate_limited(
-                        &err.message,
-                        err.retry_after_secs.map(|sec| sec * 1000),
-                    ))
-                } else {
-                    let decorated = map_provider_error(
-                        ProviderKind::AnthropicApi,
-                        &self.provider_id,
-                        self.api_key_env.as_deref(),
-                        Some(&self.base_url),
-                        &err,
-                    );
-                    LlmError::Network(decorated)
-                };
+                let mapped = self.classify_failure(&err);
                 self.record_failure(&mapped);
                 return Err(mapped);
             }
@@ -775,24 +773,11 @@ impl LlmBackend for AnthropicMessagesBackend {
                 .await
                 .unwrap_or_else(|e| format!("read error body: {e}"));
 
-            let mapped = if status.as_u16() == 429 || status.as_u16() == 529 {
-                LlmError::Provider(ProviderError::RateLimit {
-                    retry_after_ms: retry_after.map(|s| s * 1000),
-                })
-            } else {
-                let raw_err = crate::http::HttpPostError::http_with_retry_after(
-                    status.as_u16(),
-                    text,
-                    retry_after,
-                );
-                LlmError::Network(map_provider_error(
-                    ProviderKind::AnthropicApi,
-                    &self.provider_id,
-                    self.api_key_env.as_deref(),
-                    Some(&self.base_url),
-                    &raw_err,
-                ))
-            };
+            let mapped = self.classify_failure(&HttpPostError::http_with_retry_after(
+                status.as_u16(),
+                text,
+                retry_after,
+            ));
             self.record_failure(&mapped);
             return Err(mapped);
         }
@@ -1109,15 +1094,12 @@ fn default_thinking_budget(model: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::HttpPostError;
     use crate::provider::AgentOptions;
     use crate::provider::build_tool_dispatcher;
     use crate::provider::openai_compat::tool_registry_for_options;
     use crate::tool_loop::{LlmBackend, ToolLoop};
     use crate::translate::Translator;
-    use roko_core::tool::{
-        ToolCategory, ToolConcurrency, ToolContext, ToolDef, ToolHandler, ToolPermission,
-    };
+    use roko_core::tool::{ToolCategory, ToolConcurrency, ToolContext, ToolDef, ToolPermission};
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -1153,10 +1135,8 @@ mod tests {
 
     #[derive(Clone, Debug)]
     struct RecordedRequest {
-        url: String,
         headers: Vec<(String, String)>,
         body: Value,
-        timeout_ms: u64,
     }
 
     struct MockPoster {
@@ -1199,39 +1179,24 @@ mod tests {
     impl HttpPoster for MockPoster {
         async fn post_json(
             &self,
-            url: &str,
+            _url: &str,
             headers: &[(String, String)],
             body: &[u8],
-            timeout_ms: u64,
+            _timeout_ms: u64,
         ) -> Result<String, HttpPostError> {
             let body: Value = serde_json::from_slice(body).expect("request body must be json");
             self.requests
                 .lock()
                 .expect("requests lock")
                 .push(RecordedRequest {
-                    url: url.to_string(),
                     headers: headers.to_vec(),
                     body,
-                    timeout_ms,
                 });
             self.responses
                 .lock()
                 .expect("responses lock")
                 .pop_front()
                 .expect("queued response")
-        }
-    }
-
-    struct EchoHandler;
-
-    #[async_trait]
-    impl ToolHandler for EchoHandler {
-        fn name(&self) -> &str {
-            "echo"
-        }
-
-        async fn execute(&self, call: ToolCall, _ctx: &ToolContext) -> ToolResult {
-            ToolResult::text(call.arguments.to_string())
         }
     }
 
@@ -1535,6 +1500,150 @@ mod tests {
             ),
             "expected Provider(RateLimit {{ None }}), got {err:?}"
         );
+    }
+
+    /// A local server that answers one request with `status` and the JSON
+    /// `body`.
+    fn spawn_status_server(status: u16, body: String) -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let addr = listener.local_addr().expect("server addr");
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept request");
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_millis(500)))
+                .expect("set read timeout");
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while let Ok(n) = stream.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&request);
+                if let Some((head, sent)) = text.split_once("\r\n\r\n") {
+                    let length = head.lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    });
+                    if length.is_none_or(|length| sent.len() >= length) {
+                        break;
+                    }
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream
+                .write_all(response.as_bytes())
+                .expect("write response");
+            stream.flush().expect("flush response");
+        });
+        format!("http://{addr}")
+    }
+
+    /// An Anthropic error body of `kind` saying `message`.
+    fn anthropic_error(kind: &str, message: &str) -> String {
+        json!({"type": "error", "error": {"type": kind, "message": message}}).to_string()
+    }
+
+    /// What the Anthropic API's error answers are, whichever call made them:
+    /// a 429 whose words say the credit is spent is a billing refusal, not a
+    /// rate limit to wait out; a 400 saying the prompt is too long is a
+    /// context overflow; a 5xx is a server error; a 401 is an auth failure;
+    /// any other 4xx is a refusal in the provider's own words.
+    fn anthropic_error_answers() -> Vec<(u16, String, fn(&LlmError) -> bool)> {
+        vec![
+            (
+                429,
+                anthropic_error(
+                    "rate_limit_error",
+                    "Your credit balance is too low to access the Anthropic API. Please go to \
+                     Plans & Billing to upgrade or purchase credits.",
+                ),
+                |error| {
+                    matches!(
+                        error,
+                        LlmError::Provider(ProviderError::ProviderExhausted { message, .. })
+                            if message.contains("credit balance is too low")
+                    )
+                },
+            ),
+            (
+                400,
+                anthropic_error(
+                    "invalid_request_error",
+                    "prompt is too long: 215000 tokens > 200000 maximum",
+                ),
+                |error| matches!(error, LlmError::Provider(ProviderError::ContextOverflow)),
+            ),
+            (
+                500,
+                anthropic_error("api_error", "Internal server error"),
+                |error| matches!(error, LlmError::Provider(ProviderError::ServerError(500))),
+            ),
+            (
+                401,
+                anthropic_error("authentication_error", "invalid x-api-key"),
+                |error| matches!(error, LlmError::Provider(ProviderError::AuthFailure)),
+            ),
+            (
+                404,
+                anthropic_error("not_found_error", "model: claude-nonexistent"),
+                |error| {
+                    matches!(
+                        error,
+                        LlmError::Provider(ProviderError::RequestRefused { status: 404, message, .. })
+                            if message.contains("claude-nonexistent")
+                    )
+                },
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_streamed_call_s_error_answer_is_classified_by_its_status_and_words() {
+        for (status, body, expected) in anthropic_error_answers() {
+            let backend = AnthropicMessagesBackend::new("test-key", "claude-sonnet-4-6")
+                .with_base_url(spawn_status_server(status, body.clone()));
+            let Err(error) = backend
+                .stream_turn(
+                    &[json!({"role": "user", "content": "hi"})],
+                    &RenderedTools::JsonArray(json!([])),
+                    &SessionState::default(),
+                    &TurnConfig::default(),
+                )
+                .await
+            else {
+                panic!("HTTP {status} must fail the call");
+            };
+            assert!(expected(&error), "HTTP {status} {body}: got {error:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answered_call_s_error_answer_is_classified_by_its_status_and_words() {
+        for (status, body, expected) in anthropic_error_answers() {
+            let poster = MockPoster::new(vec![Err(HttpPostError::http(status, body.clone()))]);
+            let backend = AnthropicMessagesBackend::new("test-key", "claude-sonnet-4-6")
+                .with_base_url("https://example.test")
+                .with_poster(Box::new(poster));
+            let error = backend
+                .send_turn(
+                    &[json!({"role": "user", "content": "hi"})],
+                    &RenderedTools::JsonArray(json!([])),
+                    &SessionState::default(),
+                )
+                .await
+                .expect_err("an error answer fails the call");
+            assert!(expected(&error), "HTTP {status} {body}: got {error:?}");
+        }
     }
 
     // ─── stream_turn integration tests (backlog #192) ─────────────────
@@ -2311,20 +2420,18 @@ data: {}\n\
     impl HttpPoster for RecordingPoster {
         async fn post_json(
             &self,
-            url: &str,
+            _url: &str,
             headers: &[(String, String)],
             body: &[u8],
-            timeout_ms: u64,
+            _timeout_ms: u64,
         ) -> Result<String, HttpPostError> {
             let body = serde_json::from_slice(body).expect("request body must be json");
             self.requests
                 .lock()
                 .expect("requests lock")
                 .push(RecordedRequest {
-                    url: url.to_string(),
                     headers: headers.to_vec(),
                     body,
-                    timeout_ms,
                 });
             Ok(json!({
                 "id": "msg_1",

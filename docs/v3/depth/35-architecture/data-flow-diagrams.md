@@ -769,7 +769,7 @@ How an API request flows through `roko serve`.
   +------+--------+
   | Route Handler  |  Business logic per endpoint:
   |                |   - Read/write state via StateHub (watch::Sender)
-  |                |   - Dispatch plan execution (via RuntimeServices)
+  |                |   - Start runs (prompt runs via roko-cli's CliRuntime)
   |                |   - Query knowledge store (via KnowledgeStore)
   |                |   - Manage agents (via AgentDispatcher)
   |                |   - Configure system (via Config)
@@ -816,7 +816,6 @@ No global database, no external server dependency.
     |     |     +-- <run-id>/      Per-plan-run state
     |     |           +-- wave-N.json     Completed wave state
     |     |           +-- final.json      Final plan state
-    |     +-- state-snapshot.json  Legacy Runner-v2 snapshot (deprecated)
     |
     +-- learn/
     |     +-- cascade-router.json  Model routing state

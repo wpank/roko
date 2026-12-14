@@ -5,7 +5,6 @@
 //! - `POST   /api/feeds`               — register a feed
 //! - `GET    /api/feeds/{id}`          — get feed detail
 //! - `DELETE /api/feeds/{id}`          — unregister a feed
-//! - `GET    /api/feeds/catalog`       — list built-in feed agents and descriptors
 //!
 //! Runtime feeds (live status from the serve layer):
 //! - `GET    /api/feeds/runtime`       — list all runtime feeds with status
@@ -30,8 +29,6 @@ use crate::state::AppState;
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/feeds", get(list_feeds).post(create_feed))
-        // Catalog must be registered before the wildcard `/feeds/{id}`.
-        .route("/feeds/catalog", get(get_feed_catalog))
         // Runtime feed routes must be registered before the wildcard `/feeds/{id}`
         // so that "/feeds/runtime" is not captured as id="runtime".
         .route("/feeds/runtime", get(list_runtime_feeds))
@@ -98,24 +95,6 @@ struct CreateFeedResponse {
 struct DeleteFeedResponse {
     id: String,
     deleted: bool,
-}
-
-// ── Feed catalog types ───────────────────────────────────────────
-
-use crate::state::{FeedCatalogAgent, FeedCatalogEntry};
-
-#[derive(Debug, Serialize)]
-struct FeedCatalogResponse {
-    agents: Vec<FeedCatalogAgent>,
-    feeds: Vec<FeedCatalogEntry>,
-    stats: FeedCatalogStats,
-}
-
-#[derive(Debug, Serialize)]
-struct FeedCatalogStats {
-    total_agents: usize,
-    total_feeds: usize,
-    messages_per_sec: f64,
 }
 
 // ── Handlers ──────────────────────────────────────────────────────
@@ -237,22 +216,6 @@ async fn delete_feed(
         return Err(ApiError::not_found(format!("feed '{id}' not found")));
     }
     Ok(Json(DeleteFeedResponse { id, deleted }))
-}
-
-// ── Feed catalog handler ─────────────────────────────────────────
-
-/// `GET /api/feeds/catalog` — aggregated feed catalog from feed agents.
-async fn get_feed_catalog(State(state): State<Arc<AppState>>) -> Json<FeedCatalogResponse> {
-    let snapshot = state.feed_agent_catalog.read().await;
-    Json(FeedCatalogResponse {
-        agents: snapshot.agents.clone(),
-        feeds: snapshot.feeds.clone(),
-        stats: FeedCatalogStats {
-            total_agents: snapshot.agents.len(),
-            total_feeds: snapshot.feeds.len(),
-            messages_per_sec: snapshot.messages_per_sec,
-        },
-    })
 }
 
 // ── Runtime feed handlers ────────────────────────────────────────
@@ -384,75 +347,6 @@ mod tests {
         let payload: FeedListResponse = serde_json::from_slice(&body).expect("parse");
         assert!(payload.feeds.is_empty());
         assert_eq!(payload.total, 0);
-    }
-
-    #[cfg(feature = "chain")]
-    #[tokio::test]
-    async fn feed_catalog_contains_only_reduced_generic_agents() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir_all(dir.path().join(".roko")).expect("create .roko");
-        let mut config = RokoConfig::default();
-        config.feed_agents.enabled = true;
-        let state = test_state_with_config(dir.path().to_path_buf(), config);
-        let handles = crate::feed_agents::spawn_all(Arc::clone(&state));
-
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            loop {
-                if state.feed_agent_catalog.read().await.agents.len() == 10 {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("feed catalog populated");
-
-        let response = routes()
-            .with_state(Arc::clone(&state))
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/feeds/catalog")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("body");
-        let payload: serde_json::Value = serde_json::from_slice(&body).expect("parse");
-        let agent_ids: Vec<&str> = payload["agents"]
-            .as_array()
-            .expect("agents array")
-            .iter()
-            .map(|agent| agent["agent_id"].as_str().expect("agent id"))
-            .collect();
-        assert_eq!(
-            agent_ids,
-            [
-                "chain-watcher",
-                "gas-oracle",
-                "agent-monitor",
-                "relay-stats",
-                "system-heartbeat",
-                "block-space",
-                "tx-throughput",
-                "fee-burn",
-                "network-health",
-                "contract-activity",
-            ]
-        );
-        assert_eq!(payload["feeds"].as_array().expect("feeds array").len(), 10);
-        assert_eq!(payload["stats"]["total_agents"], 10);
-        assert_eq!(payload["stats"]["total_feeds"], 10);
-
-        state.cancel.cancel();
-        for handle in handles {
-            handle.abort();
-        }
     }
 
     #[tokio::test]

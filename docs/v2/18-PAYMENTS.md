@@ -1,5 +1,7 @@
 # 18 -- Payments
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [23-PAYMENTS-ECONOMY.md](../v3/23-PAYMENTS-ECONOMY.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Two payment protocols (x402 per-request, MPP session-based), reputation-based pricing with 5 tiers, feed marketplace economics, and relay payment flow. The current HTTP payment boundary is implemented in `roko-serve`; protocol-native Verify Cells remain the target architecture.
 
 > **Implementation status (E36, verified 2026-08-15):** payment domain types, feed pricing metadata, x402 challenge/authorization gating for paid feed reads, settlement batching, MPP accounting, reputation tier resolution, payment cost persistence, and dashboard event contracts are implemented. Cryptographic signature verification, on-chain batch submission, MPP HTTP/WS delivery, and concrete `VerifyX402Cell` / `VerifyMppCell` implementations remain planned.

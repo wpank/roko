@@ -1,7 +1,7 @@
 # New Agent Creation (Successor Patterns)
 
 > **v3 depth file** -- `/docs/v3/depth/36-lifecycle/new-agent-creation.md`
-> Canonical source: v1 `docs/v1/17-lifecycle/07-new-agent-creation.md`
+> Canonical source: v1 `docs/archive/v1/17-lifecycle/07-new-agent-creation.md`
 > Status: **Current** (lineage_id/generation fields in
 > `AgentExtendedManifest`; SuccessorConfig with exploration boost in
 > `roko-agent/src/lifecycle.rs`)

@@ -76,7 +76,6 @@ impl BridgeEventsError {
 /// Result alias for ACP event bridge operations.
 pub type Result<T> = std::result::Result<T, BridgeEventsError>;
 
-pub(crate) static CASCADE_ROUTER_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 pub(crate) static EXPERIMENT_STORE_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 // ── Cognitive events ─────────────────────────────────────────────────

@@ -83,7 +83,6 @@ describe('the running task, opened', () => {
       seed: [
         [queryKeys.planTasks('hello'), tasks],
         [queryKeys.validation('hello'), { valid: true, errors: [], warnings: [], diagnostics: [] }],
-        [queryKeys.gateRungs, []],
         [queryKeys.planCosts('hello'), 3],
       ],
     });

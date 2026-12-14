@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
@@ -12,10 +12,7 @@ use async_trait::async_trait;
 use roko_core::DashboardEvent;
 use roko_core::config::schema::RokoConfig;
 use roko_fs::RokoLayout;
-use roko_learn::playbook::PlaybookStore;
-use roko_neuro::KnowledgeStore;
 use roko_runtime::cancel::CancelToken;
-use roko_serve::bench::{BenchConfigOverrides, BenchStrategy};
 use roko_serve::plan_types::{
     CreatePlanOutcome, KeyChangeDto, PlanDiagnosticDto, PlanDiffDto, PlanSourceDto, PlanSummaryDto,
     PlanTaskDto, PlanTaskVerifyDto, PlanTasksDto, PlanValidationDto, RevisionDto, TaskChangeDto,
@@ -43,10 +40,6 @@ pub struct RokoCliRuntime {
     /// Shared metric registry from AppState so serve-launched runs increment
     /// counters visible on the live `/metrics` endpoint.
     metrics: Option<Arc<roko_core::obs::metrics::MetricRegistry>>,
-    // Lazily bound to the workspace used by the first bench task that needs it.
-    knowledge_store: OnceLock<KnowledgeStore>,
-    // Lazily bound to the workspace used by the first bench task that earns a playbook.
-    playbook_store: OnceLock<PlaybookStore>,
     /// Per-workspace extension chains shared by serve status routes and plan runs.
     extension_chains: Arc<
         std::sync::RwLock<
@@ -85,8 +78,6 @@ impl RokoCliRuntime {
             repo_registry,
             state_hub,
             metrics,
-            knowledge_store: OnceLock::new(),
-            playbook_store: OnceLock::new(),
             extension_chains: Arc::new(std::sync::RwLock::new(BTreeMap::new())),
         }
     }
@@ -160,101 +151,6 @@ impl CliRuntime for RokoCliRuntime {
         })
         .await
         .map_err(|err| anyhow::anyhow!("prompt run worker failed: {err}"))?
-    }
-
-    async fn run_once_with_config(
-        &self,
-        workdir: &Path,
-        prompt: &str,
-        overrides: &BenchConfigOverrides,
-    ) -> anyhow::Result<RunResult> {
-        // Demo strategy returns simulated results — no LLM dispatch needed.
-        if matches!(overrides.strategy, BenchStrategy::Demo) {
-            return Ok(simulate_bench_result(prompt));
-        }
-
-        // Apply model override if provided by cloning the config.
-        let mut config = self.config.clone();
-        if let Some(ref model) = overrides.model {
-            config.agent.model = Some(model.clone());
-        }
-
-        let model_override = overrides.model.clone();
-        let result =
-            dispatch_bench_prompt(workdir, &config, prompt, model_override.as_deref()).await;
-
-        match result {
-            Ok(dispatch) => {
-                let output_text = Some(dispatch.text);
-
-                // Extract playbook on success (skip for Minimal strategy).
-                if !matches!(overrides.strategy, BenchStrategy::Minimal) {
-                    match crate::run::extract_bench_playbook(
-                        workdir,
-                        prompt,
-                        output_text.as_deref(),
-                    )
-                    .await
-                    {
-                        Ok(Some(playbook)) => {
-                            let playbook_store = self.playbook_store(workdir);
-                            if let Err(err) = playbook_store.save_or_merge(&playbook).await {
-                                tracing::warn!(
-                                    error = %err,
-                                    playbook_id = %playbook.id,
-                                    "failed to save extracted playbook"
-                                );
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            tracing::warn!(error = %err, "failed to extract bench playbook");
-                        }
-                    }
-                }
-
-                // No gate checked the answer, so its verdict is `unverified`,
-                // never a pass (9319): the bench grades a task with its own
-                // executed check.
-                Ok(RunResult {
-                    success: true,
-                    output_text,
-                    usage: Some(RunResultUsage {
-                        input_tokens: dispatch.input_tokens,
-                        output_tokens: dispatch.output_tokens,
-                        model: Some(dispatch.model),
-                    }),
-                    gate_results: Vec::new(),
-                })
-            }
-            Err(err) => {
-                let error_msg = format!("{err:#}");
-
-                // Record anti-pattern on failure (skip for Minimal strategy).
-                if !matches!(overrides.strategy, BenchStrategy::Minimal) {
-                    let knowledge_store = self.knowledge_store(workdir);
-                    if let Err(record_err) = knowledge_store.record_anti_pattern_from_failure(
-                        "bench-dispatch",
-                        prompt,
-                        "model_call",
-                        &error_msg,
-                        Some(&error_msg),
-                    ) {
-                        tracing::warn!(
-                            error = %record_err,
-                            "failed to save anti-pattern from bench dispatch failure"
-                        );
-                    }
-                }
-
-                Ok(RunResult {
-                    success: false,
-                    output_text: Some(error_msg),
-                    usage: None,
-                    gate_results: Vec::new(),
-                })
-            }
-        }
     }
 
     async fn generate_plan_from_prompt(
@@ -672,6 +568,8 @@ impl CliRuntime for RokoCliRuntime {
             // start (gap-c1726f).
             plan_checks: tasks_file.meta.verify.iter().map(verify_to_dto).collect(),
             workspace_rungs: tasks_file.meta.runs_workspace_rungs(),
+            // The tasks route names them from serve's config (PORT-08).
+            workspace_rung_names: Vec::new(),
         }))
     }
 
@@ -765,12 +663,14 @@ impl CliRuntime for RokoCliRuntime {
             return Ok(None);
         };
 
+        // Where the plan's tasks.toml is, or would be for a plan that is only
+        // a legacy `.md` file.
+        let tasks_path = crate::plan::tasks_path(&plan_info)
+            .unwrap_or_else(|| plan_info.path.with_extension("").join("tasks.toml"));
+        let plan_dir = tasks_path.parent().unwrap_or(workdir);
         let source_text = match toml {
             Some(text) => text,
             None => {
-                let Some(tasks_path) = crate::plan::tasks_path(&plan_info) else {
-                    return Ok(None);
-                };
                 if !tasks_path.is_file() {
                     return Ok(None);
                 }
@@ -782,7 +682,7 @@ impl CliRuntime for RokoCliRuntime {
 
         let report = crate::plan_authoring::validate_plan_source(
             workdir,
-            plan_id,
+            plan_dir,
             &source_text,
             &self.config.models,
         );
@@ -840,7 +740,7 @@ impl CliRuntime for RokoCliRuntime {
         let source = crate::plan_authoring::starter_plan_source(slug, title);
         let report = crate::plan_authoring::validate_plan_source(
             workdir,
-            slug,
+            &plan_dir,
             &source,
             &self.config.models,
         );
@@ -1052,21 +952,6 @@ impl RokoCliRuntime {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(chains.entry(key).or_insert_with(|| chain).clone())
-    }
-
-    fn knowledge_store(&self, workdir: &Path) -> &KnowledgeStore {
-        // `run_once_with_config` is the only bench entry point, so this store can
-        // be initialized on demand from the workspace passed into that call.
-        self.knowledge_store
-            .get_or_init(|| KnowledgeStore::for_workdir(workdir))
-    }
-
-    fn playbook_store(&self, workdir: &Path) -> &PlaybookStore {
-        // `run_once_with_config` is the only bench entry point that creates
-        // playbooks, so this store can be initialized on demand from the same
-        // workspace.
-        self.playbook_store
-            .get_or_init(|| PlaybookStore::new(RokoLayout::for_project(workdir).playbooks_dir()))
     }
 }
 
@@ -1442,7 +1327,7 @@ fn refuse_unscreened_chat_run(
 /// [`roko_serve::state::RunState::of_ended_run`] gives from its task's outcome
 /// as for plan runs; its output and its cost.
 pub(crate) fn prompt_plan_result(
-    report: &roko_runtime::workflow_contract::WorkflowRunReport,
+    report: &roko_runtime::run_report::WorkflowRunReport,
     snapshot: &roko_core::DashboardSnapshot,
     cancelled: bool,
 ) -> roko_serve::runtime::PromptPlanResult {
@@ -1670,36 +1555,6 @@ fn repo_roko_config_for_workdir_path(
         .iter()
         .find(|entry| canonical_workdir == entry.root || canonical_workdir.starts_with(&entry.root))
         .and_then(|entry| entry.roko_config_path.clone())
-}
-
-/// Produce a deterministic, realistic-looking simulated result for demo mode.
-///
-/// No LLM dispatch is performed. ~88% of tasks "pass" based on a hash of the
-/// prompt, and token counts / cost are synthetic but plausible.
-fn simulate_bench_result(prompt: &str) -> RunResult {
-    // Deterministic "randomness" from prompt bytes.
-    let seed: u64 = prompt.bytes().map(|b| b as u64).sum();
-    let passed = (seed % 100) < 88;
-    let input_tokens = 800 + (seed % 600);
-    let output_tokens = 200 + (seed % 400);
-
-    RunResult {
-        success: passed,
-        output_text: Some(if passed {
-            format!(
-                "[demo] Simulated successful completion for prompt ({input_tokens}+{output_tokens} tokens)"
-            )
-        } else {
-            "[demo] Simulated failure — gate check did not pass".to_string()
-        }),
-        // A simulated run names no served model, so its cost stays unknown.
-        usage: Some(RunResultUsage {
-            input_tokens,
-            output_tokens,
-            model: None,
-        }),
-        gate_results: Vec::new(),
-    }
 }
 
 /// Dispatch a bench prompt via the `ModelCallService` path.
@@ -3373,25 +3228,21 @@ mod tests_provider_failover {
         assert!(!persisted_health(dir).is_available("limited-cli"));
     }
 
-    /// 9319: a bench run whose provider answers ends with no gate result, so
-    /// its verdict is `unverified`: the answer alone is not a pass.
+    /// 9319: a one-shot prompt whose provider answers ends with no gate
+    /// result, so its verdict is `unverified`: the answer alone is not a pass.
     #[tokio::test]
-    async fn bench_run_without_gates_is_unverified() {
+    async fn one_shot_prompt_without_gates_is_unverified() {
         let (workspace, mut config) = failover_workspace();
         let dir = workspace.path();
         // The prompt's model runs on the provider that answers.
         let primary = config.models.get_mut("primary").expect("primary model");
         primary.provider = "backup-cli".to_string();
         let runtime = RokoCliRuntime::new(config, RepoRegistry::default());
-        let overrides = BenchConfigOverrides {
-            strategy: BenchStrategy::Minimal,
-            ..BenchConfigOverrides::default()
-        };
 
         let result = runtime
-            .run_once_with_config(dir, "Say hello.", &overrides)
+            .run_once(dir, "Say hello.")
             .await
-            .expect("bench run");
+            .expect("one-shot run");
 
         let output = result.output_text.as_deref().unwrap_or_default();
         assert!(output.contains(ANSWER), "{output}");

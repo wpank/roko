@@ -89,7 +89,7 @@ Key differences:
 | Field | Core | Graph | Purpose |
 |---|---|---|---|
 | `bus` | `Arc<dyn BusErased>` | -- | Pub/sub for Pulses |
-| `store` | `Arc<dyn Substrate>` | -- | Durable Signal storage |
+| `store` | `Arc<dyn Store>` | -- | Durable Signal storage |
 | `cancel` | `CancellationToken` | -- | Cooperative shutdown (tokio) |
 | `cancel_flag` | -- | `Option<Arc<AtomicBool>>` | Cooperative shutdown (atomic) |
 | `pause_flag` | -- | `Option<Arc<AtomicBool>>` | Cooperative pause |

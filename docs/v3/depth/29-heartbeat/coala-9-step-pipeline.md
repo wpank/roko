@@ -51,7 +51,7 @@ to do nothing), execute, observe the outcome, learn.
 
 Roko adopted the CoALA framework as an early organizing taxonomy because it provides
 a rigorous, research-grounded structure for agent cognition that maps cleanly onto
-the Synapse Architecture's 12 traits. The canonical seven-step universal loop
+the Synapse Architecture's kernel traits. The canonical seven-step universal loop
 (SENSE / ASSESS / COMPOSE / ACT / VERIFY / PERSIST + BROADCAST / REACT) now
 supersedes the original 9-step narration (Roko's own elaboration: CoALA itself defines a decision cycle of planning, that is proposal, evaluation and selection, followed by execution, §4.6, and no step list), but the theoretical lineage remains
 foundational.

@@ -92,7 +92,7 @@ pub fn write_status_debounced(state_dir: &Path, status: &RunnerStatusFile) {
     };
 
     let path = status_file_path(state_dir);
-    if let Err(e) = atomic_write(&path, payload.as_bytes()) {
+    if let Err(e) = roko_fs::atomic_write_bytes(&path, payload.as_bytes()) {
         tracing::trace!(error = %e, "failed to write status.json");
         return;
     }
@@ -112,7 +112,7 @@ pub fn write_status_immediate(state_dir: &Path, status: &RunnerStatusFile) {
     };
 
     let path = status_file_path(state_dir);
-    if let Err(e) = atomic_write(&path, payload.as_bytes()) {
+    if let Err(e) = roko_fs::atomic_write_bytes(&path, payload.as_bytes()) {
         tracing::trace!(error = %e, "failed to write terminal status.json");
         return;
     }
@@ -127,17 +127,6 @@ pub fn write_status_immediate(state_dir: &Path, status: &RunnerStatusFile) {
 /// Canonical path for the lightweight status file.
 pub fn status_file_path(state_dir: &Path) -> PathBuf {
     state_dir.join("status.json")
-}
-
-/// Write `data` to a temporary file then rename, avoiding partial reads.
-fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
 }
 
 fn now_ms() -> u64 {

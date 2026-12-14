@@ -31,10 +31,10 @@
 | HDC module | `crates/roko-index/src/hdc.rs` | `HdcFingerprint`, `fingerprint_symbol()`, `fingerprint_file()`, `similarity()` |
 | Workspace module | `crates/roko-index/src/workspace.rs` | `WorkspaceIndex`, `CodeIndex` trait, `SearchResult`, `SymbolContext`, `IndexStats`, `WorkspaceMap`, all 10 query types |
 | SQLite persistence | `crates/roko-index/src/sqlite.rs` | `SqliteIndex`, `IndexStore`, schema v4, WAL mode, BLAKE3 incremental updates, `UpdateStats` |
-| Rust provider | `crates/roko-lang-rust/src/lib.rs` | `RustLanguageProvider`, `CargoBuildSystem`, heuristic parser |
+| Rust provider | `crates/roko-lang-rust/src/lib.rs` | `RustLanguageProvider`, heuristic parser |
 | Rust tree-sitter | `crates/roko-lang-rust/src/tree_sitter_parser.rs` | `TreeSitterRustProvider`, AST-based extraction (feature-gated) |
-| TypeScript provider | `crates/roko-lang-typescript/src/lib.rs` | `TypeScriptLanguageProvider`, `NpmBuildSystem`, `PnpmBuildSystem`, `YarnBuildSystem` |
-| Go provider | `crates/roko-lang-go/src/lib.rs` | `GoLanguageProvider`, `GoBuildSystem` |
+| TypeScript provider | `crates/roko-lang-typescript/src/lib.rs` | `TypeScriptLanguageProvider` |
+| Go provider | `crates/roko-lang-go/src/lib.rs` | `GoLanguageProvider` |
 | MCP server | `crates/roko-mcp-code/src/lib.rs` | 10 MCP tools via stdio JSON-RPC, `run()` entry point |
 | CLI commands | `crates/roko-cli/src/main.rs` | `roko index build/rebuild/search/stats`, `roko run-index repair` |
 
@@ -45,10 +45,9 @@
 Coding agents powered by large language models face a fundamental constraint:
 the context window is finite, but codebases are not. A 200,000-token window
 sounds generous until the math is done for a real workspace. The Roko
-codebase itself at ~1M lines across 39 workspace members exceeds that budget
-as raw text by an order of magnitude. Agents must work with partial views,
-and the quality of those partial views determines the quality of the agent's
-output.
+codebase itself exceeds that budget as raw text many times over. Agents must
+work with partial views, and the quality of those partial views determines the
+quality of the agent's output.
 
 Code intelligence is the subsystem that makes those partial views excellent.
 Rather than dumping files into the context window and hoping the relevant code
@@ -190,15 +189,10 @@ mindmap
       roko-lang-rust
       Heuristic parser
       Tree-sitter backend
-      CargoBuildSystem
     TypeScript
       roko-lang-typescript
-      NpmBuildSystem
-      PnpmBuildSystem
-      YarnBuildSystem
     Go
       roko-lang-go
-      GoBuildSystem
 ```
 
 ### 3.1 The Trait Contract
@@ -325,8 +319,6 @@ The `RustLanguageProvider` implements line-by-line heuristic parsing:
 **Visibility handling** parses `pub`, `pub(crate)`, and `pub(super)` prefixes.
 Angle bracket skipping handles generic type parameters.
 
-**Build system**: `CargoBuildSystem` implementation.
-
 **Known limitations**: Cannot parse nested function definitions, multi-line
 signatures where `fn` and the name are on different lines, macro-generated
 code, or `#[cfg]`-gated items.
@@ -345,8 +337,6 @@ The `TypeScriptLanguageProvider` handles TypeScript and JavaScript:
 - Functions, classes (mapped to `Struct`), interfaces (mapped to `Trait`),
   type aliases, constants, enums, export defaults
 
-**Build systems**: `NpmBuildSystem`, `PnpmBuildSystem`, and `YarnBuildSystem`.
-
 **Known limitations**: Cannot parse destructured exports, dynamic `import()`
 calls, or JSX/TSX component definitions.
 
@@ -361,8 +351,6 @@ interfaces, constants, and variables.
 
 **Visibility convention**: Go capitalization -- uppercase names are public,
 lowercase are private.
-
-**Build system**: `GoBuildSystem`.
 
 **Known limitations**: Cannot parse function types, build tags, or generated code.
 

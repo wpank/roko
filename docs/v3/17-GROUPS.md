@@ -19,7 +19,6 @@
 > **Source:** `crates/roko-core/src/groups.rs`,
 > `crates/roko-serve/src/group_runtime.rs`,
 > `crates/roko-serve/src/routes/groups.rs`,
-> `crates/roko-compose/src/group_context_bidder.rs`,
 > `crates/roko-cli/src/dispatch/prompt_builder.rs`
 
 ---
@@ -636,24 +635,15 @@ TaskCompleted               group.task_completed           group:{id}:coordinati
 
 ## 7. Privacy-Filtered Group Prompt Context
 
-### 7.1 GroupContextBidder
+### 7.1 How group context reaches a prompt
 
-When an agent that belongs to one or more groups assembles its prompt, group
-context enters the VCG auction through two complementary mechanisms.
-
-**The `GroupContextBidder` in `roko-compose`** implements the
-`ContextBidder` trait. It wraps a list of `GroupContextEntry` values, each
-carrying a group ID, content string, priority, and source label (e.g.,
-`"pheromone"`, `"knowledge"`, `"convention"`). Each entry becomes a
-`ContextCandidate` with:
-- `ContextSource::Pheromone` (for provenance tracking)
-- `ContextPurpose::TaskGuidance`
-- `ContextScope::Global` (scoped with a descriptive reason)
-- A fixed relevance of 0.7
-
-The bidder competes for prompt space alongside `NeuroContextBidder`,
-`TaskContextBidder`, and `ResearchContextBidder` via the VCG auction
-mechanism in the Compose protocol.
+When an agent that belongs to one or more groups assembles its prompt, its
+group context is read by the plan path's prompt builder
+(`load_group_context()`, below) and handed to `RoleSystemPromptSpec` as
+pheromone chunks (`.with_pheromones()`), which `SystemPromptBuilder` renders
+in its own section. There is no separate bidder or auction for it: a bidding
+`GroupContextBidder` in `roko-compose` was never called and was deleted with
+the rest of that crate's unused retrieval stack (find-a403de).
 
 ### 7.2 Runner-Side Privacy Filtering
 
@@ -983,7 +973,6 @@ curl "http://localhost:6677/api/groups/grp-.../events?limit=20"
 | Group config schema | `roko-core` | `src/config/schema.rs` | Implemented |
 | Durable runtime | `roko-serve` | `src/group_runtime.rs` | Implemented |
 | HTTP routes | `roko-serve` | `src/routes/groups.rs` | Implemented |
-| Context bidder | `roko-compose` | `src/group_context_bidder.rs` | Implemented |
 | Prompt integration | `roko-cli` | `src/dispatch/prompt_builder.rs` | Implemented |
 | Cluster execution | `roko-graph` + `roko-cli` | -- | Deferred |
 | On-chain registry | `roko-chain` | -- | Deferred (Phase 2+) |
@@ -1009,10 +998,6 @@ grep -rn 'route.*groups\|route.*invitations' \
 # Verify privacy-filtered group context loading
 grep -rn 'load_group_context\|can_read.*agent_id' \
   crates/roko-cli/src/dispatch/prompt_builder.rs --include='*.rs' | grep -v target/
-
-# Verify GroupContextBidder implements ContextBidder
-grep -rn 'impl ContextBidder for GroupContextBidder' \
-  crates/roko-compose/src/group_context_bidder.rs --include='*.rs' | grep -v target/
 
 # Verify TOML reconciliation
 grep -rn 'reconcile_definitions' crates/roko-serve/src/group_runtime.rs \

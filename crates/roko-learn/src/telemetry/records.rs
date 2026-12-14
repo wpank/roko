@@ -166,20 +166,10 @@ impl AttemptKey {
         chain_key(&self.run_id, &self.plan_id, &self.task_id)
     }
 
-    /// `"{chain_key}:{attempt}"`. This is the layout of roko-execution's
-    /// `TaskAttemptReceiptV1.idempotency_key`, so the receipt settler and
-    /// these records name an attempt the same way.
+    /// `"{chain_key}:{attempt}"`.
     #[must_use]
     pub fn attempt_key(&self) -> String {
         self.to_string()
-    }
-
-    /// The receipt settler's idempotency key for this attempt. roko-learn
-    /// does not depend on roko-execution, so the conversion goes through the
-    /// shared string layout.
-    #[must_use]
-    pub fn receipt_idempotency_key(&self) -> String {
-        self.attempt_key()
     }
 
     /// `"{attempt_key}#settle"`: the one settlement of this attempt.
@@ -188,7 +178,7 @@ impl AttemptKey {
         format!("{}#settle", self.attempt_key())
     }
 
-    /// Parse an attempt key or a receipt idempotency key.
+    /// Parse an attempt key.
     ///
     /// Returns `None` unless the key has exactly four `:`-separated parts,
     /// the three ids are non-empty, and the ordinal is a positive integer
@@ -1784,8 +1774,7 @@ impl ExposureRecord {
 
 /// `roko.run_manifest/1` (S01 §5.1): what produced a run's records. It
 /// lives in [`MANIFEST_FILE`] and is rewritten atomically at open, resume
-/// and close. It is not roko-runtime's `RunManifest`, the run registry's
-/// lifecycle record in `.roko/state/runs/<plan_id>.json`.
+/// and close.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunProvenanceManifest {
     /// Always [`RUN_MANIFEST_SCHEMA`].
@@ -2425,11 +2414,9 @@ mod tests {
     }
 
     #[test]
-    fn attempt_key_matches_receipt_idempotency_layout() {
-        // The literal of roko-execution's `idempotency_key_format` test.
+    fn attempt_key_layout() {
         let key = AttemptKey::new("run-1", "plan-a", "task-b", 2);
-        assert_eq!(key.receipt_idempotency_key(), "run-1:plan-a:task-b:2");
-        assert_eq!(key.attempt_key(), key.receipt_idempotency_key());
+        assert_eq!(key.attempt_key(), "run-1:plan-a:task-b:2");
         assert_eq!(key.chain_key(), "run-1:plan-a:task-b");
         assert_eq!(key.settlement_id(), "run-1:plan-a:task-b:2#settle");
         assert_eq!(AttemptKey::parse("run-1:plan-a:task-b:2"), Some(key));

@@ -9,7 +9,7 @@ goal = "tooling"
 size = "M"
 subsystem = ["roko-cli/runner", "roko-gate/production-service"]
 created = 2026-10-03
-updated = 2026-10-27
+updated = 2026-12-10
 last_verified = 2026-10-27
 last_verified_rev = "15335e2f9"
 source = "wave-7 follow-up reports 2026-10-03 (PK59 gap-147c4d)"
@@ -100,3 +100,13 @@ exercising the seven capabilities.
   into follow-up items per capability if a worker picks this up and finds seven-in-one too large for one pass.
 
 Checked 2026-10-27: 2026-10-26 recheck at 15335e2f9: zero of the seven pinned capabilities have been ported to ProductionGateService; run_gate_once is still live and still the only thing exercising them.
+
+Checked 2026-12-10 (refactor round 2026-12-09, RD4 engine): still unported, and still only `run_gate_once`'s own
+tests call it. The premise is worth re-deciding before porting: `ProductionGateService` runs only under
+`roko plan run --rich-topology` (off by default) and `roko audit` re-runs (decision 7102), while the default Graph
+path already has its own versions of two of the seven (impact analysis in `graph_task_dispatch/verify_focus.rs`,
+the pre-existing-failure judgement in `graph_task_dispatch/baseline_verify.rs`). So the seven ports matter only if
+Will keeps the rich topology as a path (engine audit ENG-04 part 3, `tmp/refactor-2026-12-09/audit/engine.md`).
+If he retires it, `run_gate_once` and its tests (gate_dispatch.rs lines ~880-3700, with `run_focused_baseline_verify`,
+`build_rung_execution_*` and `verify_step_gate` once nothing else uses them) can be deleted without any port. The
+roko-gate crate doc now maps which gates run where (find-c9245c).

@@ -19,7 +19,6 @@ context_limit_k = 300
 tools = ["read_file", "edit_file", "git-*"]
 budget = { max_tokens_per_turn = 12000, max_cost_usd_cents_per_turn = 550 }
 thresholds = { gate_pass_rate_floor = 0.72 }
-routing_overrides = { force_backend = "claude", force_tier = "focused" }
 turn_budget_usd = 5.5
 capability_requirements = ["tools", "thinking"]
 default_effort = "high"
@@ -53,10 +52,6 @@ default_effort = "high"
             thresholds: Some(roko_core::config::AgentThresholds {
                 gate_pass_rate_floor: Some(0.72),
             }),
-            routing_overrides: Some(roko_core::config::RoutingOverrides {
-                force_backend: Some("claude".to_string()),
-                force_tier: Some("focused".to_string()),
-            }),
             turn_budget_usd: Some(5.5),
             temperament: None,
             capability_requirements: Some(vec!["tools".to_string(), "thinking".to_string(),]),
@@ -87,7 +82,6 @@ model = "gpt-5.4-mini"
     assert!(role.tools.is_none());
     assert!(role.budget.is_none());
     assert!(role.thresholds.is_none());
-    assert!(role.routing_overrides.is_none());
     assert!(role.turn_budget_usd.is_none());
     assert!(role.temperament.is_none());
     assert!(role.capability_requirements.is_none());

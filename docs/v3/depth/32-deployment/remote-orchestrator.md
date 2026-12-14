@@ -57,7 +57,8 @@ plus SSE and WebSocket endpoints on a single port (6677 by default).
 ### Core REST Endpoints
 
 ```
-GET    /readyz                         Health/readiness check
+GET    /health                         Liveness check
+GET    /ready                          Readiness check
 GET    /v1/status                      Server status
 
 GET    /v1/plans                       List plans
@@ -80,8 +81,8 @@ GET    /v1/costs                      Aggregate costs
 ### Real-Time Streaming
 
 ```
-GET    /projections/:name              Query current projection state
-GET    /projections/:name/stream       SSE stream for one projection
+GET    /api/statehub/snapshot          Current dashboard state
+GET    /api/events                     SSE stream of dashboard events
 WS     /ws/*                           Bidirectional WebSocket binding
 ```
 
@@ -179,7 +180,7 @@ All webhooks verify HMAC-SHA256 signature before processing.
 3. Remote:     curl POST .../plans/:id/run
                (same Graph executor, same gates)
 
-4. Watch:      GET /projections/active_tasks/stream
+4. Watch:      GET /api/runs/:run_id/events/stream
                (same progress state as TUI)
 ```
 

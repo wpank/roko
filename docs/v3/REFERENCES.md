@@ -52,10 +52,10 @@
 - [24 -- 2025 Additions (Cross-Domain)](#24----2025-additions-cross-domain)
 - [25 -- Research to Runtime](#25----research-to-runtime)
 - [26 -- Harness Engineering (2026)](#26----harness-engineering-2026)
-- [27 -- Agent Benchmarks and Evaluation (2025--2026)](#27----agent-benchmarks-and-evaluation-2025-2026)
-- [28 -- Process Reward Models (2025--2026)](#28----process-reward-models-2025-2026)
-- [29 -- Forgetting and Memory Governance (2025--2026)](#29----forgetting-and-memory-governance-2025-2026)
-- [30 -- Agent Deployment and Production (2025--2026)](#30----agent-deployment-and-production-2025-2026)
+- [27 -- Agent Benchmarks and Evaluation (2025--2026)](#27----agent-benchmarks-and-evaluation-2025--2026)
+- [28 -- Process Reward Models (2025--2026)](#28----process-reward-models-2025--2026)
+- [29 -- Forgetting and Memory Governance (2025--2026)](#29----forgetting-and-memory-governance-2025--2026)
+- [30 -- Agent Deployment and Production (2025--2026)](#30----agent-deployment-and-production-2025--2026)
 
 ---
 

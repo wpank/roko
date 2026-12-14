@@ -25,6 +25,18 @@ let server = RokoServer::new(ServerConfig {
 server.serve().await?;
 ```
 
+## Embedded UIs
+
+roko-serve embeds two front ends at compile time, and its build script never runs npm for either:
+
+- the portal (`/`): `npm ci && npm run build:export` in `apps/portal` writes `apps/portal/out/`;
+- the demo app (`/demo`): `npm ci && npm run build` in `demo/demo-app` writes `demo/demo-app/dist/`.
+
+When one is missing, the build embeds `assets/frontend-fallback/` in its place (cfg `roko_portal_fallback` or
+`roko_demo_fallback`), and a release build warns; with `ROKO_REQUIRE_EMBEDDED_UI=1`, which the release workflow
+and the Dockerfiles set, it fails instead. After building a UI into a tree compiled without it, rebuild
+roko-serve once (`touch crates/roko-serve/build.rs`).
+
 ## Route surface
 
 ### Health + metrics
@@ -33,12 +45,9 @@ server.serve().await?;
 |--------|------|------|
 | `GET` | `/api/health` | liveness probe |
 | `GET` | `/api/status` | full status JSON |
-| `GET` | `/api/metrics` | all metrics (Prometheus-style) |
-| `GET` | `/api/metrics/summary` | compact dashboard summary |
-| `GET` | `/api/metrics/c_factor` | composite capability score |
-| `GET` | `/api/metrics/{success_rate|engagement|gate_rate|experiments|feedback_latency|velocity|coverage|model_efficiency}` | specific dimensions |
+| `GET` | `/metrics` (no `/api/`) | Prometheus text exposition |
 | `GET` | `/api/dashboard` | pre-rolled dashboard payload |
-| `GET` | `/api/gates/summary`, `/api/gates/history`, `/api/gates/{name}/history` | gate stats |
+| `GET` | `/api/gates/summary`, `/api/gates/{name}/history` | gate stats |
 | `GET` | `/api/episodes`, `/api/signals`, `/api/operations/{id}` | event-log views |
 
 ### Plans
@@ -75,7 +84,6 @@ server.serve().await?;
 
 | Method | Path | What |
 |--------|------|------|
-| `GET` | `/api/managed-agents` | list roko-managed agents |
 | `POST` | `/api/agents/register` | register an external agent |
 | `POST` | `/api/agents/{id}/stop` | graceful shutdown |
 | `POST` | `/api/agents/{id}/message` | proxied to sidecar `POST /message` |
@@ -97,7 +105,7 @@ all Agent credentials are bound to the `{id}` in the request path.
 | `GET` | `/api/agents/topology` | graph of agents + their relationships |
 | `GET` | `/api/agents/{id}/stats`, `/skills`, `/heartbeat`, `/trace` | sidecar read-through |
 | `GET` | `/api/predictions/sessions`, `/sessions/{id}`, `/claims`, `/calibration/{agent_id}` | prediction union |
-| `GET` | `/api/knowledge/entries`, `/edges`, `/search`, `/kinds` | knowledge graph |
+| `GET` | `/api/knowledge/entries`, `/search`, `/kinds` | knowledge graph |
 | `GET` | `/api/tasks`, `/tasks/stats`, `/tasks/{id}` | task union |
 | `GET` | `/api/ws` | aggregated per-agent event stream |
 
@@ -106,29 +114,22 @@ all Agent credentials are bound to the `{id}` in the request path.
 | Method | Path | What |
 |--------|------|------|
 | `GET` | `/api/learn/efficiency` | cost/token/latency rollup |
-| `GET` | `/api/learn/cascade-router`, `/cascade` | router state |
 | `GET` | `/api/learn/cost-tiers` | tier distribution |
-| `GET` | `/api/learn/experiments` | A/B variants + win rates |
-| `GET` | `/api/learn/adaptive-thresholds`, `/gate-thresholds` | EMA gate thresholds |
+| `GET` | `/api/learn/adaptive-thresholds` | EMA gate thresholds |
 
-### Dashboard projections
+### Dashboard state
 
-Dashboard and product surfaces should prefer StateHub projections over private
-runtime internals. Each projection response includes `name`, `version`,
-`cursor`, `computed_at`, `recovered`, `freshness`, and a stable `state` object.
-Use `GET /api/projections/catalog` for versions and invalidation triggers.
-
-| Method | Path | What |
-|--------|------|------|
-| `GET` | `/api/projections/agent_state` | agent roster, active state, output/cost counters |
-| `GET` | `/api/projections/plan_state` | plan and task execution state |
-| `GET` | `/api/projections/gate_state` | gate verdicts, trends, failures, threshold availability |
-| `GET` | `/api/projections/learning_policy_state` | learning and policy summaries available through StateHub |
-| `GET` | `/api/projections/{name}/stream` | SSE initial state plus projection deltas |
-
-Missing projection data is represented as `{"state":"missing", ...}` or
-`{"state":"empty", ...}` with a reason and, when applicable, the stable
-endpoint that owns the data.
+Dashboards read the StateHub through `GET /api/statehub/snapshot` (the
+materialized dashboard state in a frame with `name`, `version`, `cursor`,
+`computed_at`, `recovered`, `freshness` and `state`); live events stream from
+`GET /api/events`. At startup the hub is rebuilt from the workspace's durable
+stores (gate verdicts, episodes, efficiency totals, the cascade router and gate
+thresholds; run state arrives only as events): `recovered` is true, and
+`freshness.state` is `recovered`, until the first live event, then `live`. The
+status and learning routes build their answers from the same runtime projection
+inputs (`src/runtime_projection.rs`). Missing data is
+represented as `{"state":"missing", ...}` or `{"state":"empty", ...}` with a
+reason and, when applicable, the endpoint that owns the data.
 
 ### Subscriptions / templates / deployments / config / providers
 
@@ -177,6 +178,18 @@ role morphs narrow with exact rollback, and deactivation is descendant-safe.
 | `GET` | `/api/ws` | aggregator WebSocket (per-agent union) |
 | `GET` | `/api/events` | SSE stream of platform events |
 | `POST` | `/webhooks/github`, `/webhooks/slack`, `/webhooks/generic` | webhook ingestion |
+
+### Authorization
+
+With `serve.auth` on (the default), the `/api` router, the relay and `/mcp` sit behind three
+layers, outermost first: `require_api_key` (who is calling), `require_scope` (the key's or
+session's scope) and `require_route_permission` (the caller's RBAC role); the terminal always
+does, and the event sockets take only `require_api_key`. What a request to each route needs is
+one row of `ROUTE_GUARDS` (`src/routes/route_guard.rs`), read by both authorization layers.
+`src/routes/route_guard.snapshot` lists every inventoried route with how it is mounted
+(guarded, api-key or public) and, when guarded, its scope and permission; the public routes are
+the probes, the signed webhooks, share links and session minting, each group only when
+`serve.public_routes` lists it.
 
 ## Smoke-test recipe
 

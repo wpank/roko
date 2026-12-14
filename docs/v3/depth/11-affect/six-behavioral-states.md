@@ -1,6 +1,6 @@
 # Six Behavioral States
 
-> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/v1/09-daimon/04-six-behavioral-states.md`
+> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/archive/v1/09-daimon/04-six-behavioral-states.md`
 
 ---
 

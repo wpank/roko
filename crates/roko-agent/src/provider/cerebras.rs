@@ -16,9 +16,9 @@ use std::sync::Arc;
 use crate::Agent;
 use crate::http::ReqwestPoster;
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
+    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     build_provider_tool_dispatcher, openai_compat::tool_registry_for_options,
-    tool_loop_max_iterations_for_options, with_tool_observability,
+    tool_loop_max_iterations_for_options, with_tool_call_settings,
 };
 use crate::tool_loop::ToolLoop;
 use crate::tool_loop::agent_wrapper::ToolLoopAgent;
@@ -26,7 +26,6 @@ use crate::tool_loop::backends::create_observed_openai_compat_backend;
 use crate::translate::{StrictOpenAiTranslator, Translator};
 use roko_core::agent::ProviderKind;
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
-use serde_json::Value;
 
 /// Adapter for the Cerebras Inference API.
 ///
@@ -69,12 +68,8 @@ impl ProviderAdapter for CerebrasAdapter {
             let mut tool_loop_provider = provider.clone();
             tool_loop_provider.timeout_ms = Some(timeout);
             let poster = Arc::new(ReqwestPoster::new());
-            let backend = create_observed_openai_compat_backend(
-                &tool_loop_provider,
-                model,
-                poster,
-                options.live_output.clone(),
-            )?;
+            let backend =
+                create_observed_openai_compat_backend(&tool_loop_provider, model, poster, options)?;
 
             let tool_loop = ToolLoop::new(translator, dispatcher, backend)
                 .with_max_iterations(tool_loop_max_iterations_for_options(model, options))
@@ -115,7 +110,7 @@ Call one tool at a time. After each tool result, decide your next action.\n\n";
             if let Some(ref token) = options.cancel_token {
                 agent = agent.with_cancel_token(Arc::clone(token));
             }
-            agent = with_tool_observability(agent, options);
+            agent = with_tool_call_settings(agent, options);
             if let Some(max_turns) = options.max_turns {
                 agent = agent.with_turn_cap(max_turns);
             }
@@ -134,14 +129,6 @@ Call one tool at a time. After each tool result, decide your next action.\n\n";
 
     fn turn_cap_enforcement(&self, _provider: &ProviderConfig) -> TurnCapEnforcement {
         TurnCapEnforcement::ToolLoop
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        super::error_classify::classify_http_status(
-            status,
-            body,
-            super::error_classify::RetryAfterSource::ErrorRetryAfter,
-        )
     }
 }
 

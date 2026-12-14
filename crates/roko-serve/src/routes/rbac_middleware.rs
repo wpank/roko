@@ -11,12 +11,13 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 use super::middleware::{AuthContext, AuthMethod, scope_to_role};
-use super::route_permissions::required_permission_for;
+use super::route_guard::{request_path, route_guard_for};
 use crate::auth_audit::{AuthAuditAction, AuthAuditEvent, AuthOutcome};
 use crate::rbac::{Role, check_permission};
 use crate::state::AppState;
 
-/// Enforce the typed permission associated with the current route.
+/// Enforce the RBAC permission the request's row in `route_guard::ROUTE_GUARDS`
+/// names.
 ///
 /// This runs after credential authentication and coarse scope enforcement.
 /// JWT callers resolve their role from the persisted team membership registry;
@@ -29,7 +30,7 @@ pub(crate) async fn require_route_permission(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let Some(required) = required_permission_for(req.method(), req.uri().path()) else {
+    let Some(required) = route_guard_for(req.method(), request_path(&req)).permission else {
         return next.run(req).await;
     };
 

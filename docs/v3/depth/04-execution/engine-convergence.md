@@ -9,9 +9,8 @@
 ## Overview
 
 The execution engine went through three phases of convergence. Understanding
-this history is important for interpreting code comments, git blame, and the
-remaining `--engine legacy` flag that exists only for backward compatibility
-during the final deprecation cycle.
+this history is important for interpreting code comments and git blame. The
+`--engine` flag that chose an engine was removed on 2026-12-09 (`fa909619c`).
 
 ---
 
@@ -58,9 +57,11 @@ converted to `Graph` values via `plan_to_graph()` and executed by the
 - `CellRegistry` mapping `cell_type` strings to `Cell` implementations
 - `ProductionPlanTopology` building per-task subgraphs (11 nodes then, 5 since 9206 removed the passthrough enrichers)
 
-**Coexistence:** both engines consumed the same `RuntimeServices` value
-(#243), ensuring provider health, rate limiters, cost tables, prompt
-caches, and process supervisors were shared regardless of engine choice.
+**Coexistence:** the plan (#243) was for both engines to consume one
+`RuntimeServices` value, so that provider health, rate limiters, cost
+tables, prompt caches and process supervisors would be shared whatever the
+engine; no production path ended up building it (see "The shared builder"
+below).
 This was critical -- without shared services, the two engines would have
 maintained separate health registries and rate limiters, causing incorrect
 rate limiting and divergent health views.
@@ -75,16 +76,17 @@ absorbed by the Graph engine.
 **After #276:**
 
 - `GraphEngine` is the sole execution engine
-- Runner-v2 retained as `--engine legacy` for one release cycle
+- Runner-v2 kept as `--engine legacy` until its deletion (phase 4)
 - `ProductionPlanTopology` builds the canonical per-task subgraph (5 nodes since 9206)
 - A `GuaranteedFinallyController` was drafted but never compiled; it was deleted on
   2026-10-01 (gap-ff6e83)
 
-### Phase 4: Runner-v2 removal (current)
+### Phase 4: Runner-v2 deleted (2026-09-06)
 
-Runner-v2 is being removed. The `--engine legacy` flag and `FullPlan`
-profile exist only for backward compatibility during this final transition.
-All new execution uses `GraphPlan` exclusively.
+The Runner-v2 event loop was deleted on 2026-09-06 (`6b5da8616`).
+`--engine legacy` and `--engine runner-v2` then exited with an error until
+the flag itself was removed on 2026-12-09 (`fa909619c`); clap now rejects
+it as an unknown argument. All plan execution runs on the Graph engine.
 
 ---
 
@@ -118,7 +120,8 @@ the transition:
 
 2. **Service duplication.** Without a shared builder, each execution
    surface (CLI, serve, ACP, sidecar) independently constructed providers,
-   rate limiters, and caches. `RuntimeServicesBuilder` (#243) solved this.
+   rate limiters, and caches. `RuntimeServicesBuilder` (#243) was meant to
+   solve this.
 
 3. **Coarse resume.** Runner-v2 snapshots captured per-plan phase, not
    per-node status. A crash during enrichment required re-running the
@@ -132,15 +135,19 @@ the transition:
 
 ---
 
-## RuntimeServices as the Bridge
+## The shared builder
 
-The `RuntimeServicesBuilder` (#243) was the key enabling abstraction for
-convergence. By extracting service construction into a profile-driven
-builder, both engines could consume identical provider health registries,
-rate limiters, cost tables, prompt caches, and process supervisors.
+The `RuntimeServicesBuilder` (#243) was designed as the enabling abstraction
+for convergence: a profile-driven builder from which both engines would
+consume identical provider health registries, rate limiters, cost tables,
+prompt caches and process supervisors. No production path ended up calling
+it (refactor audit ENG-08, 2026-12-09): plan runs assemble their services in
+`crates/roko-cli/src/graph_execution/plan_runner.rs`, serve in
+`crates/roko-serve/src/service_factory.rs` and ACP in
+`crates/roko-acp/src/session.rs`.
 
-Without `RuntimeServices`, each engine would have independently constructed
-its own service instances, leading to:
+The risks it was meant to remove remain the reason to keep one construction
+path per surface. Separate construction leads to:
 
 - Duplicate provider health tracking (health status divergence between
   engines would cause confusing behavior)
@@ -150,9 +157,8 @@ its own service instances, leading to:
   for the same run)
 - Separate prompt caches (double memory usage)
 
-The builder ensures exactly one construction path regardless of engine
-choice. Now that convergence is complete, it continues to serve all seven
-runtime profiles from a single code path.
+Now that Graph is the only engine, each surface has exactly one construction
+path.
 
 ---
 
@@ -175,16 +181,10 @@ Code that references Runner-v2 concepts should be updated:
 
 ## Remaining Runner-v2 Code
 
-The following Runner-v2 artifacts still exist for the deprecation cycle:
-
-- `RuntimeProfile::FullPlan` -- profile for Runner-v2 plan execution
-- `--engine legacy` CLI flag -- selects Runner-v2 instead of Graph
-- Runner-v2 snapshot path (`.roko/state/state-snapshot.json`)
-- `PlanStateMachine` in `roko-core` -- phase transition logic
-- Legacy snapshot deserialization compat in `ExecutorSnapshot::from_json()`
-
-These will be removed once the deprecation cycle completes. New features
-should not target Runner-v2.
+None reads Runner-v2's state any more: the readers of its snapshot,
+`.roko/state/state-snapshot.json`, and of the older executor file went on
+2026-12-11 (find-0d4b9c). A workspace an older roko used may still hold them;
+nothing looks at them.
 
 ---
 
@@ -195,7 +195,7 @@ should not target Runner-v2.
 cargo run -p roko-cli -- plan run plans/<dir>
 # This uses GraphPlan profile and GraphEngine
 
-# Confirm legacy flag still works (during deprecation)
+# Confirm the removed flag is rejected
 cargo run -p roko-cli -- plan run plans/<dir> --engine legacy
-# This uses FullPlan profile and Runner-v2
+# Exits 2: clap reports --engine as an unexpected argument
 ```

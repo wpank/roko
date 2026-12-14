@@ -6,7 +6,12 @@
 
 **Parent:** [08-LEARNING](../../08-LEARNING.md)
 
-**Source:** `crates/roko-learn/src/regression.rs`
+**Source (removed 2026-12-11, find-e6f156):** `crates/roko-learn/src/regression.rs`
+
+> **Status (2026-12-11):** not built. The detector's only caller was the capture
+> path's `LearningRuntime`, which computed a report only when its caller passed a
+> `TaskMetric`, and no caller did. It was deleted with that path's learned-state
+> writes; nothing writes `task-metrics.jsonl`.
 
 **Cross-references:** [task-metrics-and-baselines](task-metrics-and-baselines.md),
 [cascade-router](cascade-router.md)

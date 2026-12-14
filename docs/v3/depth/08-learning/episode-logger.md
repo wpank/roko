@@ -290,31 +290,13 @@ importance = 0.30 * surprisal
 
 ---
 
-## 8. Integration with LearningRuntime
+## 8. Who appends episodes
 
-The episode logger is the first subsystem updated by
-`LearningRuntime::record_completed_run()`. The runtime constructs an `Episode`
-from the `CompletedRunInput` payload and appends it before updating any
-downstream subsystem:
-
-```
-CompletedRunInput
-    |
-    +-- 1. EpisodeLogger::append(episode)          <-- you are here
-    +-- 2. CostsLog::append(cost_record)
-    +-- 3. PlaybookStore::record_outcome()
-    +-- 4. PlaybookRules::validate() / contradict()
-    +-- 5. SkillLibrary::record_use()
-    +-- 6. TaskMetric -> regression history
-    +-- 7. ExperimentStore::record_outcome()
-    +-- 8. (removed: PatternMiner::ingest_episode(), gap-4adfa7)
-    +-- 9. CascadeRouter::update()
-    +-- 10. CFactor::compute()
-```
-
-This ordering ensures that the raw episode is always persisted before any
-derived computation runs. If the process crashes during step 5, the episode is
-already on disk and can be replayed on restart to reconstruct downstream state.
+A Graph run appends one episode per settled attempt through `EpisodeSink`
+(`crates/roko-cli/src/runtime_feedback/episodes.rs`), carrying the verdict's `learning_label`. A capture
+(`roko research`, plan writing, agent exec, `roko bench`) appends through
+`LearningRuntime::record_completed_run()`, which then appends the records derived from the episode and its cost row,
+and trains no learned store: no check settled it (find-e6f156).
 
 ---
 

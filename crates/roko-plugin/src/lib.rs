@@ -7,11 +7,8 @@
 )]
 //! Plugin SDK for Roko event sources and feedback collectors.
 
-pub mod dependency;
 pub mod manifest;
 pub mod registry;
-pub mod tool_registry;
-pub mod trigger_protocol;
 
 pub use roko_core::plugin::{PluginCapability, PluginTier};
 

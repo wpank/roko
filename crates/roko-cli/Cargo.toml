@@ -48,23 +48,10 @@ alloy-backend = [
 # knowledge, playbook and route readers and the decision-row builders consult
 # them. Off by default, where `faults::active` is a const `None`.
 fault-injection = ["roko-learn/fault-injection", "roko-serve/fault-injection"]
-# tui-png: Optional PNG screenshot capture for TUI visual regression testing.
-# Not required for production.
-#
-# Gates the png_renderer module, a built-in bitmap rasterizer. No heavy image
-# dependencies yet — the current implementation uses a minimal hand-rolled
-# PNG writer. No callers outside the module itself; its tests run only when
-# the feature is enabled. (The text/buffer diff module, screenshot_diff, is
-# always built: `roko screenshot --compare` and `--format ansi` use it.)
-tui-png = []
 
 [[bin]]
 name = "roko"
 path = "src/main.rs"
-
-[[bin]]
-name = "layer_check"
-path = "../../scripts/layer_check.rs"
 
 [[test]]
 name = "chain_integration"
@@ -129,7 +116,6 @@ base64 = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
 argon2 = { workspace = true }
-wasmi = { workspace = true }
 sysinfo = { workspace = true }
 ratatui = { version = "0.29", features = ["unstable-rendered-line-info"] }
 crossterm = { version = "0.28", features = ["event-stream"] }

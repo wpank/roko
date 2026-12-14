@@ -1,12 +1,14 @@
 # 27 — Orchestrator
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [04-EXECUTION.md](../v3/04-EXECUTION.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Graph-based plan execution engine. Originally designed as "runner v2" (~2,400 LOC replacing 21K), now converged into the unified Graph engine. 12 mori parity gaps with full specifications. Every runner component is a Cell processing Signals through Bus and Store.
 
-**Status**: CONVERGED; Graph is the sole production engine; Runner-v2 retained as `--engine legacy` only; WorkflowEngine deleted (#276)
-**Replaced**: `crates/roko-cli/src/orchestrate.rs` (deleted by E12-T07), `WorkflowEngine` (deleted by #276)
-**Runtime**: `crates/roko-cli/src/graph_execution/` (Graph engine) + `crates/roko-cli/src/runner/` (legacy, deprecated)
+**Status**: CONVERGED; Graph is the sole production engine; Runner-v2 deleted on 2026-09-06 (`6b5da8616`); WorkflowEngine deleted (#276)
+**Replaced**: `crates/roko-cli/src/orchestrate.rs` (deleted by E12-T07), `WorkflowEngine` (deleted by #276), the Runner-v2 event loop (deleted by `6b5da8616`)
+**Runtime**: `crates/roko-cli/src/graph_execution/` (Graph engine) + `crates/roko-cli/src/runner/` (the support modules Graph runs use: gate dispatch, persistence, merge, resume, plan loading)
 
-> **Implementation status:** CONVERGED — Graph is the sole production engine (`PlanEngine::Graph`, the `#[default]` variant). The legacy Runner-v2 event loop is retained as `--engine legacy` for one deprecation cycle. WorkflowEngine has been deleted (#276); its serializable contract types are preserved in `roko-runtime::workflow_contract`. Plan-execute-gate-persist works end-to-end via Graph with `ProductionPlanTopology`, 12-row `FeedbackSettler`, `CellResources` injection, and `RuntimeServices` (7 `RuntimeProfile` variants).
+> **Implementation status:** CONVERGED — Graph is the sole production engine (`PlanEngine::Graph`, the `#[default]` variant). The legacy Runner-v2 event loop was deleted on 2026-09-06 (`6b5da8616`); `--engine legacy` and `--engine runner-v2` still parse and exit with an error. WorkflowEngine has been deleted (#276); its serializable contract types are preserved in `roko-runtime::workflow_contract`. Plan-execute-gate-persist works end-to-end via Graph with `ProductionPlanTopology`, 12-row `FeedbackSettler`, `CellResources` injection, and `RuntimeServices` (7 `RuntimeProfile` variants).
 
 **Depends on**: [02-CELL](02-CELL.md) (Cell protocol), [03-GRAPH](03-GRAPH.md) (Graph composition), [04-EXECUTION](04-EXECUTION.md) (Engine, Flow, Activity recording), [05-AGENT](05-AGENT.md) (Agent lifecycle), [06-MEMORY](06-MEMORY.md) (Knowledge Store for context injection), [07-LEARNING](07-LEARNING.md) (Episodes, CascadeRouter, efficiency events), [15-TELEMETRY](15-TELEMETRY.md) (StateHub, Lenses)
 

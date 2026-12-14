@@ -10,7 +10,6 @@
 //!    `FeedbackFacade`, which fans out to:
 //!    - `EpisodeSink` → durable `.roko/episodes.jsonl`
 //!    - `RoutingObservationSink` → `CascadeRouter::record_confidence_outcome`
-//!    - `KnowledgeIngestionSink` → `.roko/learn/knowledge-candidates.jsonl`
 //! 4. The runner publishes a `ProjectionEvent` to `Projection` and the
 //!    CLI progress projection renders it into a structured progress
 //!    line.
@@ -31,7 +30,7 @@ use roko_cli::projection::{CliProgressPrinter, DashboardProjection};
 use roko_cli::runner::projection::{Projection, RawRuntimeEvent};
 use roko_cli::runner::types::RunnerEvent;
 use roko_cli::runtime_feedback::{
-    EpisodeSink, FeedbackEvent, FeedbackFacade, KnowledgeIngestionSink, RoutingObservationSink,
+    EpisodeSink, FeedbackEvent, FeedbackFacade, RoutingObservationSink,
 };
 use roko_cli::task_parser::TaskDef;
 use roko_learn::cascade_router::CascadeRouter;
@@ -48,7 +47,6 @@ fn task() -> TaskDef {
         tier: "focused".into(),
         frequency: None,
         model_hint: Some("claude-sonnet-4-6".into()),
-        replan_strategy: None,
         max_loc: None,
         files: vec!["src/lib.rs".into()],
         allowed_tools: Some(vec!["read_file".into()]),
@@ -133,7 +131,6 @@ async fn dispatch_feeds_feedback_facade_and_projection() {
     let roko_dir = workdir.path().join(".roko");
     std::fs::create_dir_all(roko_dir.join("learn")).unwrap();
     let episodes_path = roko_dir.join("episodes.jsonl");
-    let knowledge_path = roko_dir.join("learn/knowledge-candidates.jsonl");
 
     // ── 1. Dispatch ────────────────────────────────────────────────────
     let dispatcher = Dispatcher::new(
@@ -158,8 +155,7 @@ async fn dispatch_feeds_feedback_facade_and_projection() {
     ]));
     let facade = FeedbackFacade::new()
         .with_sink(Arc::new(EpisodeSink::at(&episodes_path)))
-        .with_sink(Arc::new(RoutingObservationSink::new(router.clone())))
-        .with_sink(Arc::new(KnowledgeIngestionSink::at(&knowledge_path)));
+        .with_sink(Arc::new(RoutingObservationSink::new(router.clone())));
     // Learners read the settled verdict's learning label: this attempt
     // passed its gate.
     let passed = AttemptVerdictRecord::settle(
@@ -216,15 +212,10 @@ async fn dispatch_feeds_feedback_facade_and_projection() {
     assert!(episodes.contains("\"model\":\"claude-sonnet-4-6\""));
     assert!(episodes.contains("\"plan_id\":\"plan-e2e\""));
 
-    let knowledge = tokio::fs::read_to_string(&knowledge_path).await.unwrap();
-    assert!(knowledge.contains("\"kind\":\"success\""));
-    assert!(knowledge.contains("\"kind\":\"gate_falsifier\""));
-
     let stats = facade.stats();
     let names: Vec<&str> = stats.per_sink.iter().map(|s| s.name).collect();
     assert!(names.contains(&"episodes"));
     assert!(names.contains(&"routing"));
-    assert!(names.contains(&"knowledge"));
 
     // ── 4. Projection — render via CLI printer + dashboard bridge ──────
     let projection = Arc::new(Projection::new("run-e2e"));

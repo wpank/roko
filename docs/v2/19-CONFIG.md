@@ -1,5 +1,7 @@
 # 19 -- Configuration
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [21-CONFIG.md](../v3/21-CONFIG.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Configuration is a Signal. `Kind::Config` carries content-addressed, versioned, lineage-tracked, demurrage-decayed configuration state. Runtime overrides resolve through a Compose Cell. Schema validation runs as a Verify Cell. Hot reload fires from a Trigger Cell. The same five primitives that govern every other subsystem govern configuration.
 
 > **Implementation status:** **E42 manifest COMPLETE (8/8); broader spec PARTIAL.** The runtime configuration layer is implemented: unified TOML loading, schema v1 -> v2 migration before deserialization, layered per-field resolution with provenance, post-merge invariant validation, selective transactional reload, inheritable domain-profile overlays, and per-section freshness warnings in `roko doctor`. Config-as-Signal (`Kind::Config`) and the `ConfigComposeCell`, `ConfigVerifyCell`, `ConfigMigrateCell`, and `ConfigWatchTrigger` protocol Cells remain aspirational. There is a synchronous reload API, but no config filesystem watcher or reload Graph yet.
@@ -555,7 +557,7 @@ effort = "low"
 turn_budget_usd = 0.5
 ```
 
-Available override fields: `model`, `backend`, `effort`, `temperament`, `context_limit_k`, `tools`, `budget`, `thresholds`, `routing_overrides`, `turn_budget_usd`.
+Available override fields: `model`, `backend`, `effort`, `temperament`, `context_limit_k`, `tools`, `budget`, `thresholds`, `turn_budget_usd`.
 
 #### `[runner]` -- CoreRunnerConfig
 
@@ -760,7 +762,6 @@ Custom rungs replace the built-in compile/lint/test defaults. Each rung is a `{ 
 | `parallel_enabled` | bool | `false` | Enable parallel task execution |
 | `express_mode` | bool | `false` | Skip strategist for quick fixes |
 | `max_auto_fix_attempts` | u32 | `3` | Auto-fix retries before replan |
-| `auto_fix_model` | String | `"claude-haiku-4-5"` | Model for auto-fix attempts |
 | `warm_implementers_per_plan` | usize | `1` | Pre-spawned warm agents |
 
 **Live in the Graph engine.** Conductor watcher config (`[conductor.watchers.*]`) is
@@ -780,10 +781,7 @@ set -- operator and author intent always take precedence.
 | `auto_playbook_refresh` | bool | `true` | Auto-update playbook rules |
 | `knowledge_file_intel` | bool | `true` | Include file intel in context |
 | `knowledge_warnings` | bool | `true` | Include warnings in context |
-| `knowledge_wave_context` | bool | `true` | Include sibling task context |
 | `knowledge_error_patterns` | bool | `true` | Include error patterns in context |
-| `file_intel_max_entries` | usize | `15` | Max file intel entries per prompt |
-| `warning_max_entries` | usize | `5` | Max warning entries per prompt |
 | `replan_on_gate_failure` | bool | `true` | Trigger replan on gate failure |
 | `gate_threshold_flush_interval` | u64 | `10` | Gate observations between adaptive-threshold writes; zero normalizes to one |
 
@@ -816,26 +814,17 @@ set -- operator and author intent always take precedence.
 |---|---|---|---|
 | `min_free_disk_mb` | u64 | `2048` | Minimum free disk space (MB) to start a plan run |
 | `warn_disk_mb` | u64 | `5120` | Warning threshold (MB); execution continues |
-| `max_plan_disk_mb` | u64 | `0` | Max disk growth per plan (MB); zero is unlimited |
-| `gc_on_plan_start` | bool | `true` | Run filesystem GC before plan execution |
-| `gc_on_plan_end` | bool | `true` | Run filesystem GC after plan completion |
-| `gc_on_failure` | bool | `true` | Run filesystem GC after plan failure |
-| `target_cleanup_enabled` | bool | `true` | Auto-remove stale Rust `target/` directories |
-| `target_max_age_days` | u64 | `3` | Max age before a target directory is cleaned |
+| `target_max_age_days` | u64 | `3` | Age past which `roko doctor disk` reports a worktree's `target/` directory as stale |
 | `log_rotation_max_mb` | u64 | `100` | Max size of JSONL logs before rotation |
-| `worktree_cleanup_on_complete` | bool | `true` | Clean up worktrees on successful plan completion |
-| `worktree_cleanup_on_failure` | bool | `true` | Clean up worktrees on plan failure |
 | `worktree_max_age_secs` | u64 | `86400` | Max worktree age before forced cleanup |
-| `auto_cleanup_on_complete` | bool | `true` | Run full cleanup pass on plan completion |
 
-**Restart required** for disk thresholds; GC policy changes are picked up on the next plan run.
+**Restart required** for disk thresholds.
 
 ### 8.17 `[prompt]` -- PromptConfig
 
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `composition_strategy` | enum | `auto` | Prompt budget allocation: `auto`, `density_greedy`, `weighted_sum`, `vcg` |
-| `vcg_warmup_observations` | u32 | `10` | Minimum bidder observations before `auto` enables VCG allocation |
 
 **Hot-reloadable.** Changes take effect on the next prompt composition.
 
@@ -1129,7 +1118,6 @@ express_mode = false
 
 [learning]
 replan_on_gate_failure = true
-file_intel_max_entries = 15
 gate_threshold_flush_interval = 10
 
 [gates]

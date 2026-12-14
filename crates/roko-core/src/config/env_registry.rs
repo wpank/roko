@@ -1,21 +1,23 @@
-//! Authoritative environment-variable registry for the roko workspace.
+//! The environment variables roko's crates read, for `roko config env list [--json]`.
 //!
-//! Every hardcoded `env::var` / `env::var_os` / `env!()` / clap `env = "…"` read
-//! across the workspace is catalogued here. The registry powers:
+//! Each variable roko reads by name has an [`EnvVarSpec`] here: its purpose, default,
+//! precedence and stability, and whether it is secret. The list never prints a value; for a
+//! secret it says only whether it is set. A name ending in `*` is a family
+//! (`ROKO__<SECTION>__<KEY>`, `ROKO_SECRET_<CATEGORY>_<PROVIDER>`).
 //!
-//! - `roko config env list [--json]` — operator reference
-//! - Secret redaction (values of `Sensitivity::Secret` are never printed)
-//! - Deprecation warnings when legacy alias names are used
-//! - Precedence documentation
+//! The test `registry_covers_every_variable_roko_reads` keeps the list whole: it scans the
+//! production source under `crates/` for names read with `env::var("…")`,
+//! `env::var_os("…")`, `env!("…")`, `option_env!("…")` or clap's `env = "…"`, for
+//! `"ROKO_…"` names held anywhere (constants, the variables roko sets on the processes it
+//! starts) and for names a `const …_ENV: &str` holds, and fails on one that is not
+//! registered. Names cargo sets at build time are its only exceptions. A name read from
+//! config at run time (a provider's `api_key_env`) is out of its reach.
 //!
 //! ## Adding a new env var
 //!
-//! 1. Add an `EnvVarSpec` entry to the appropriate category function below.
-//! 2. Run the source-comparison check to confirm the literal is covered.
-
-// Registry helpers are called from CLI commands that aren't yet wired into a
-// single compilation path; suppress until the config env command is hooked up.
-#![allow(dead_code)]
+//! Add an `EnvVarSpec` to the category function it belongs to, with `Sensitivity::Secret`
+//! for a key, token or password. A variable roko sets on a process it starts and reads
+//! there is `Stability::Internal`.
 
 use serde::Serialize;
 use std::fmt;
@@ -50,6 +52,9 @@ pub(crate) enum Stability {
     TestOnly,
     /// Demo/example binaries only.
     DemoOnly,
+    /// Set by roko on a process it starts (a CLI agent, a gate's command, a tool) and read
+    /// there; never set it yourself.
+    Internal,
     /// Standard system / third-party convention (HOME, PATH, CI, NO_COLOR, ...).
     System,
 }
@@ -76,12 +81,8 @@ pub(crate) enum ValueType {
     Enum,
     /// File-system path.
     Path,
-    /// Comma-separated list.
-    List,
     /// Base64-encoded blob.
     Base64,
-    /// Hex-encoded bytes.
-    Hex,
 }
 
 /// Functional scope of the variable.
@@ -181,8 +182,11 @@ pub(crate) fn env_registry() -> Vec<EnvVarSpec> {
     specs.extend(agent_dispatch());
     specs.extend(acp_vars());
     specs.extend(extension_registry());
-    specs.extend(mcp_scripts());
     specs.extend(fast_mode());
+    specs.extend(loop_audit());
+    specs.extend(bench());
+    specs.extend(secrets_store());
+    specs.extend(child_process_protocol());
     specs.extend(build_time());
     specs.extend(system_standard());
     specs.extend(demo_only());
@@ -211,15 +215,16 @@ pub fn print_env_list(json: bool) {
             println!("── {} ──", spec.owner);
             current_owner = spec.owner;
         }
-        // For secrets: show set/unset status, never values.
+        // For secrets: show set/unset status, never values. A family is set when any
+        // variable of it is.
+        let set = match spec.name.strip_suffix('*') {
+            Some(prefix) => std::env::vars_os()
+                .any(|(name, _)| name.to_str().is_some_and(|name| name.starts_with(prefix))),
+            None => std::env::var_os(spec.name).is_some(),
+        };
         let status = match spec.sensitivity {
-            Sensitivity::Secret => {
-                if std::env::var(spec.name).is_ok() {
-                    " (set)"
-                } else {
-                    " (unset)"
-                }
-            }
+            Sensitivity::Secret if set => " (set)",
+            Sensitivity::Secret => " (unset)",
             Sensitivity::Public => "",
         };
         let stability_tag = match spec.stability {
@@ -233,6 +238,7 @@ pub fn print_env_list(json: bool) {
             Stability::Unstable => " [unstable]".to_string(),
             Stability::TestOnly => " [test-only]".to_string(),
             Stability::DemoOnly => " [demo-only]".to_string(),
+            Stability::Internal => " [internal]".to_string(),
             Stability::BuildTime => " [build-time]".to_string(),
             Stability::System => " [system]".to_string(),
             Stability::Stable => String::new(),
@@ -323,6 +329,19 @@ fn cli_overrides() -> Vec<EnvVarSpec> {
             value_type: ValueType::Enum,
             default: "text",
             precedence: "CLI --log-format > env",
+            scope: Scope::Cli,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::Stable,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "ROKO_WORKDIR",
+            owner: "CLI overrides",
+            purpose: "Workspace whose .roko/ gets crash-report.json when roko panics before it has \
+                      parsed its arguments",
+            value_type: ValueType::Path,
+            default: "current directory",
+            precedence: "parsed --workdir > env > current directory",
             scope: Scope::Cli,
             sensitivity: Sensitivity::Public,
             stability: Stability::Stable,
@@ -446,6 +465,31 @@ fn terminal_color() -> Vec<EnvVarSpec> {
             stability: Stability::System,
             replacement: None,
         },
+        EnvVarSpec {
+            name: "COLORTERM",
+            owner: "Terminal",
+            purpose: "Terminal color depth (`truecolor`, `24bit`): the TUI picks its palette from \
+                      it",
+            value_type: ValueType::String,
+            default: "",
+            precedence: "COLORTERM > TERM",
+            scope: Scope::Tui,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::System,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "TERM",
+            owner: "Terminal",
+            purpose: "Terminal type: the TUI picks its palette from it when COLORTERM says nothing",
+            value_type: ValueType::String,
+            default: "",
+            precedence: "COLORTERM > TERM",
+            scope: Scope::Tui,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::System,
+            replacement: None,
+        },
     ]
 }
 
@@ -482,6 +526,18 @@ fn tui_accessibility() -> Vec<EnvVarSpec> {
             value_type: ValueType::Uint,
             default: "auto-detected",
             precedence: "env > terminal detection",
+            scope: Scope::Tui,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::Stable,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "ROKO_NO_MOUSE",
+            owner: "TUI accessibility",
+            purpose: "Leave the terminal's mouse alone: `roko dashboard` does not capture it",
+            value_type: ValueType::Presence,
+            default: "",
+            precedence: "env only",
             scope: Scope::Tui,
             sensitivity: Sensitivity::Public,
             stability: Stability::Stable,
@@ -1161,18 +1217,6 @@ fn server_deploy() -> Vec<EnvVarSpec> {
 fn runner_gate() -> Vec<EnvVarSpec> {
     vec![
         EnvVarSpec {
-            name: "ROKO_SKIP_PREFLIGHT",
-            owner: "Runner / gate",
-            purpose: "Skip preflight checks before task execution",
-            value_type: ValueType::Bool,
-            default: "false",
-            precedence: "env only",
-            scope: Scope::Runner,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Stable,
-            replacement: None,
-        },
-        EnvVarSpec {
             name: "ROKO_TASK_VERIFY_ONLY",
             owner: "Runner / gate",
             purpose: "Run only the authored verify command, skip pipeline gates",
@@ -1186,10 +1230,12 @@ fn runner_gate() -> Vec<EnvVarSpec> {
         },
         EnvVarSpec {
             name: "ROKO_ACP_PROGRESS",
-            owner: "Runner / gate",
-            purpose: "ACP progress reporting sink URL",
-            value_type: ValueType::String,
-            default: "",
+            owner: "ACP",
+            purpose: "Set to `1` by the ACP bridge on a slash command's `roko` subprocess: a Graph \
+                      run then prints each task's start and end on stdout as `ROKO_PROGRESS: \
+                      <json>` lines. Only the exact value `1` turns them on",
+            value_type: ValueType::Enum,
+            default: "unset",
             precedence: "env only",
             scope: Scope::Acp,
             sensitivity: Sensitivity::Public,
@@ -1206,6 +1252,32 @@ fn runner_gate() -> Vec<EnvVarSpec> {
             scope: Scope::Runner,
             sensitivity: Sensitivity::Public,
             stability: Stability::Stable,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "ROKO_EVIDENCE_RUN_ID",
+            owner: "Runner / gate",
+            purpose: "The run id scripts/run_evidence.py records a Graph run under: the run's \
+                      records and status.json carry it",
+            value_type: ValueType::String,
+            default: "a new graph-<uuid>",
+            precedence: "env > the caller's run id > a new id",
+            scope: Scope::Runner,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::Unstable,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "CARGO_BUILD_JOBS",
+            owner: "Runner / gate",
+            purpose: "Cargo's own job count; a plan run logs it beside the job cap it gives gate \
+                      commands",
+            value_type: ValueType::Uint,
+            default: "",
+            precedence: "[gates] cargo_jobs caps gate commands whatever this says",
+            scope: Scope::Gate,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::System,
             replacement: None,
         },
     ]
@@ -1251,18 +1323,6 @@ fn agent_dispatch() -> Vec<EnvVarSpec> {
             replacement: None,
         },
         EnvVarSpec {
-            name: "ROKO_ATTEST_SIGNING_KEY_HEX",
-            owner: "Agent dispatch",
-            purpose: "Hex-encoded signing key for output attestations",
-            value_type: ValueType::Hex,
-            default: "",
-            precedence: "env only; absent = no attestation",
-            scope: Scope::Runner,
-            sensitivity: Sensitivity::Secret,
-            stability: Stability::Stable,
-            replacement: None,
-        },
-        EnvVarSpec {
             name: "ROKO_DISPATCHER",
             owner: "Agent dispatch",
             purpose: "Override agent dispatcher (mock-<fixture> for testing)",
@@ -1298,36 +1358,35 @@ fn agent_dispatch() -> Vec<EnvVarSpec> {
             stability: Stability::Unstable,
             replacement: None,
         },
+        EnvVarSpec {
+            name: "GEMINI_CLI_SYSTEM_SETTINGS_PATH",
+            owner: "Agent dispatch",
+            purpose: "The Gemini CLI's system settings file: roko reads the one set here and \
+                      points the CLI at a copy that also caps its turns",
+            value_type: ValueType::Path,
+            default: "",
+            precedence: "an agent's [agent] env > env",
+            scope: Scope::Agent,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::System,
+            replacement: None,
+        },
     ]
 }
 
 fn acp_vars() -> Vec<EnvVarSpec> {
-    vec![
-        EnvVarSpec {
-            name: "ROKO_ACP_CASCADE_SELECT",
-            owner: "ACP",
-            purpose: "Enable cascade model selection in ACP sessions",
-            value_type: ValueType::Bool,
-            default: "false",
-            precedence: "env only",
-            scope: Scope::Acp,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Unstable,
-            replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_ACP_LEGACY",
-            owner: "ACP",
-            purpose: "Ignored: ACP workflow sessions always run the pipeline (gap-38a529)",
-            value_type: ValueType::Presence,
-            default: "",
-            precedence: "env only; removal planned",
-            scope: Scope::Acp,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Deprecated,
-            replacement: None,
-        },
-    ]
+    vec![EnvVarSpec {
+        name: "ROKO_ACP_CASCADE_SELECT",
+        owner: "ACP",
+        purpose: "Enable cascade model selection in ACP sessions",
+        value_type: ValueType::Bool,
+        default: "false",
+        precedence: "env only",
+        scope: Scope::Acp,
+        sensitivity: Sensitivity::Public,
+        stability: Stability::Unstable,
+        replacement: None,
+    }]
 }
 
 fn extension_registry() -> Vec<EnvVarSpec> {
@@ -1371,59 +1430,6 @@ fn extension_registry() -> Vec<EnvVarSpec> {
     ]
 }
 
-fn mcp_scripts() -> Vec<EnvVarSpec> {
-    vec![
-        EnvVarSpec {
-            name: "ROKO_MCP_SCRIPTS_TIMEOUT_SECS",
-            owner: "MCP scripts",
-            purpose: "Script execution timeout in seconds",
-            value_type: ValueType::DurationSecs,
-            default: "60",
-            precedence: "env > default",
-            scope: Scope::Mcp,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Stable,
-            replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_MCP_SCRIPTS_ENV_ALLOWLIST",
-            owner: "MCP scripts",
-            purpose: "Comma-separated list of env vars passed to scripts",
-            value_type: ValueType::List,
-            default: "PATH, HOME, etc.",
-            precedence: "env > default allowlist",
-            scope: Scope::Mcp,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Stable,
-            replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_MCP_SCRIPTS_DIR",
-            owner: "MCP scripts",
-            purpose: "Directory containing MCP scripts",
-            value_type: ValueType::Path,
-            default: "default scripts paths",
-            precedence: "ROKO_SCRIPTS_DIR (deprecated) > ROKO_MCP_SCRIPTS_DIR > default",
-            scope: Scope::Mcp,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Stable,
-            replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_SCRIPTS_DIR",
-            owner: "MCP scripts",
-            purpose: "Deprecated alias for ROKO_MCP_SCRIPTS_DIR",
-            value_type: ValueType::Path,
-            default: "",
-            precedence: "ROKO_SCRIPTS_DIR > ROKO_MCP_SCRIPTS_DIR > default",
-            scope: Scope::Mcp,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Deprecated,
-            replacement: Some("ROKO_MCP_SCRIPTS_DIR"),
-        },
-    ]
-}
-
 fn fast_mode() -> Vec<EnvVarSpec> {
     vec![
         EnvVarSpec {
@@ -1443,7 +1449,7 @@ fn fast_mode() -> Vec<EnvVarSpec> {
             owner: "FAST mode",
             purpose: "Maximum agent turns per task in FAST mode",
             value_type: ValueType::Uint,
-            default: "25",
+            default: "6",
             precedence: "env > default",
             scope: Scope::Runner,
             sensitivity: Sensitivity::Public,
@@ -1455,44 +1461,8 @@ fn fast_mode() -> Vec<EnvVarSpec> {
             owner: "FAST mode",
             purpose: "Plan-level time budget in FAST mode (seconds)",
             value_type: ValueType::DurationSecs,
-            default: "900",
+            default: "300",
             precedence: "env > default",
-            scope: Scope::Runner,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Stable,
-            replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_FAST_SETTLEMENT_HEADROOM_SECS",
-            owner: "FAST mode",
-            purpose: "Settlement headroom before deadline in FAST mode",
-            value_type: ValueType::DurationSecs,
-            default: "30",
-            precedence: "env > default",
-            scope: Scope::Runner,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Stable,
-            replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_FAST_STARTUP_DEADLINE_SECS",
-            owner: "FAST mode",
-            purpose: "Startup phase timeout in FAST mode",
-            value_type: ValueType::DurationSecs,
-            default: "120",
-            precedence: "env > default",
-            scope: Scope::Runner,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Stable,
-            replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_EVIDENCE_BUNDLE",
-            owner: "FAST mode",
-            purpose: "Path for evidence bundle output in FAST mode",
-            value_type: ValueType::Path,
-            default: "",
-            precedence: "env only; absent = no evidence bundle",
             scope: Scope::Runner,
             sensitivity: Sensitivity::Public,
             stability: Stability::Stable,
@@ -1501,45 +1471,221 @@ fn fast_mode() -> Vec<EnvVarSpec> {
     ]
 }
 
-fn build_time() -> Vec<EnvVarSpec> {
+fn loop_audit() -> Vec<EnvVarSpec> {
     vec![
         EnvVarSpec {
-            name: "ROKO_BUILD_FRONTEND",
-            owner: "Build",
-            purpose: "Force frontend build during cargo build of roko-serve",
-            value_type: ValueType::Bool,
-            default: "false",
-            precedence: "env only (build.rs)",
-            scope: Scope::Build,
+            name: "ROKO_FAULTS",
+            owner: "Loop audit",
+            purpose: "`1` turns on the loop audit's fault flags, which break a learning loop on \
+                      purpose (a build with roko-learn's fault-injection feature)",
+            value_type: ValueType::Enum,
+            default: "unset",
+            precedence: "env only",
+            scope: Scope::Cli,
             sensitivity: Sensitivity::Public,
-            stability: Stability::BuildTime,
+            stability: Stability::Unstable,
             replacement: None,
         },
         EnvVarSpec {
-            name: "SKIP_FRONTEND_BUILD",
-            owner: "Build",
-            purpose: "Skip frontend build during cargo build of roko-serve",
-            value_type: ValueType::Presence,
-            default: "",
-            precedence: "env only (build.rs)",
-            scope: Scope::Build,
+            name: "ROKO_HARNESS_SHA",
+            owner: "Loop audit",
+            purpose: "The harness commit the loop census judges declared findings against",
+            value_type: ValueType::String,
+            default: "git rev-parse HEAD",
+            precedence: "env > git rev-parse HEAD",
+            scope: Scope::Cli,
             sensitivity: Sensitivity::Public,
-            stability: Stability::BuildTime,
-            replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_REQUIRE_EMBEDDED_UI",
-            owner: "Build",
-            purpose: "Fail the roko-serve build rather than embed a UI fallback page",
-            value_type: ValueType::Bool,
-            default: "false",
-            precedence: "env only (build.rs)",
-            scope: Scope::Build,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::BuildTime,
+            stability: Stability::Unstable,
             replacement: None,
         },
     ]
+}
+
+fn bench() -> Vec<EnvVarSpec> {
+    vec![EnvVarSpec {
+        name: "VB_PYTHON",
+        owner: "Bench",
+        purpose: "The Python interpreter `roko bench viability` runs its harness with",
+        value_type: ValueType::Path,
+        default: "python3 on PATH",
+        precedence: "env > python3",
+        scope: Scope::Cli,
+        sensitivity: Sensitivity::Public,
+        stability: Stability::Unstable,
+        replacement: None,
+    }]
+}
+
+fn secrets_store() -> Vec<EnvVarSpec> {
+    vec![EnvVarSpec {
+        name: "ROKO_SECRET_*",
+        owner: "Secrets",
+        purpose: "A secret for the environment secret store, named \
+                      ROKO_SECRET_<CATEGORY>_<PROVIDER>",
+        value_type: ValueType::String,
+        default: "",
+        precedence: "env store lookup",
+        scope: Scope::Global,
+        sensitivity: Sensitivity::Secret,
+        stability: Stability::Stable,
+        replacement: None,
+    }]
+}
+
+fn child_process_protocol() -> Vec<EnvVarSpec> {
+    vec![
+        EnvVarSpec {
+            name: "ROKO_AGENT_ID",
+            owner: "Set by roko on processes it starts",
+            purpose: "On every CLI agent roko spawns and every command an agent's tool runs, the \
+                      agent's id; `roko safety release` refuses to run under it",
+            value_type: ValueType::String,
+            default: "",
+            precedence: "set by roko",
+            scope: Scope::Agent,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::Internal,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "ROKO_AGENT_SHARED_TARGET",
+            owner: "Set by roko on processes it starts",
+            purpose: "In an agent's environment, `1` gives a CLI agent the repository's own \
+                      target/ instead of one in its worktree",
+            value_type: ValueType::Bool,
+            default: "",
+            precedence: "set by roko",
+            scope: Scope::Agent,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::Internal,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "ROKO_CELL_INPUT",
+            owner: "Set by roko on processes it starts",
+            purpose: "On a graph shell cell's command, the JSON file of the node's input signals",
+            value_type: ValueType::Path,
+            default: "",
+            precedence: "set by roko",
+            scope: Scope::Runner,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::Internal,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "ROKO_EFFECT_FILE",
+            owner: "Set by roko on processes it starts",
+            purpose: "On an applied effect's receipt rungs, the file holding the effect and its \
+                      result as JSON",
+            value_type: ValueType::Path,
+            default: "",
+            precedence: "set by roko",
+            scope: Scope::Gate,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::Internal,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "ROKO_GATE_PLAN_ID",
+            owner: "Set by roko on processes it starts",
+            purpose: "On a rung's commands, the plan's id",
+            value_type: ValueType::String,
+            default: "",
+            precedence: "set by roko",
+            scope: Scope::Gate,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::Internal,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "ROKO_GATE_TASK_ID",
+            owner: "Set by roko on processes it starts",
+            purpose: "On a rung's commands, the task's id",
+            value_type: ValueType::String,
+            default: "",
+            precedence: "set by roko",
+            scope: Scope::Gate,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::Internal,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "ROKO_GATE_RUNG",
+            owner: "Set by roko on processes it starts",
+            purpose: "On a rung's commands, the rung's name",
+            value_type: ValueType::String,
+            default: "",
+            precedence: "set by roko",
+            scope: Scope::Gate,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::Internal,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "ROKO_GATE_ATTEMPT_SENTINEL",
+            owner: "Set by roko on processes it starts",
+            purpose: "On a rung's commands, the attempt's sentinel file",
+            value_type: ValueType::Path,
+            default: "",
+            precedence: "set by roko",
+            scope: Scope::Gate,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::Internal,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "ROKO_PLUGIN_MCP_TOKEN",
+            owner: "Set by roko on processes it starts",
+            purpose: "On a CLI agent, the bearer token of the plugin MCP server it may call",
+            value_type: ValueType::String,
+            default: "",
+            precedence: "set by roko",
+            scope: Scope::Agent,
+            sensitivity: Sensitivity::Secret,
+            stability: Stability::Internal,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "ROKO_SESSION_ID",
+            owner: "Set by roko on processes it starts",
+            purpose: "On a serve terminal's shell, its session id; on an agent, the session \
+                      `--resume` continues",
+            value_type: ValueType::String,
+            default: "",
+            precedence: "set by roko",
+            scope: Scope::Agent,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::Internal,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "ROKO_TOOL_ARGS",
+            owner: "Set by roko on processes it starts",
+            purpose: "On a declarative tool's command, the call's JSON arguments",
+            value_type: ValueType::String,
+            default: "",
+            precedence: "set by roko",
+            scope: Scope::Agent,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::Internal,
+            replacement: None,
+        },
+    ]
+}
+
+fn build_time() -> Vec<EnvVarSpec> {
+    vec![EnvVarSpec {
+        name: "ROKO_REQUIRE_EMBEDDED_UI",
+        owner: "Build",
+        purpose: "Fail the roko-serve build rather than embed a UI fallback page",
+        value_type: ValueType::Bool,
+        default: "false",
+        precedence: "env only (build.rs)",
+        scope: Scope::Build,
+        sensitivity: Sensitivity::Public,
+        stability: Stability::BuildTime,
+        replacement: None,
+    }]
 }
 
 fn system_standard() -> Vec<EnvVarSpec> {
@@ -1652,6 +1798,42 @@ fn system_standard() -> Vec<EnvVarSpec> {
             stability: Stability::System,
             replacement: None,
         },
+        EnvVarSpec {
+            name: "USER",
+            owner: "System",
+            purpose: "Login name: who approved an effect, released a control or fired a trigger",
+            value_type: ValueType::String,
+            default: "unknown",
+            precedence: "USER > USERNAME",
+            scope: Scope::System,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::System,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "USERNAME",
+            owner: "System",
+            purpose: "Login name where USER is unset (Windows)",
+            value_type: ValueType::String,
+            default: "unknown",
+            precedence: "USER > USERNAME",
+            scope: Scope::System,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::System,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "USERPROFILE",
+            owner: "System",
+            purpose: "User home directory on Windows, where HOME is unset",
+            value_type: ValueType::Path,
+            default: "",
+            precedence: "HOME > USERPROFILE",
+            scope: Scope::System,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::System,
+            replacement: None,
+        },
     ]
 }
 
@@ -1734,298 +1916,33 @@ fn test_only() -> Vec<EnvVarSpec> {
             stability: Stability::TestOnly,
             replacement: None,
         },
+        EnvVarSpec {
+            name: "ROKO_EXEC_STDOUT",
+            owner: "Test",
+            purpose: "What roko-agent's parity-test harness (src/testutil.rs) has a fake exec \
+                      agent print on stdout",
+            value_type: ValueType::String,
+            default: "",
+            precedence: "set by the harness",
+            scope: Scope::Agent,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::TestOnly,
+            replacement: None,
+        },
+        EnvVarSpec {
+            name: "ROKO_EXEC_STDERR",
+            owner: "Test",
+            purpose: "What roko-agent's parity-test harness (src/testutil.rs) has a fake exec \
+                      agent print on stderr",
+            value_type: ValueType::String,
+            default: "",
+            precedence: "set by the harness",
+            scope: Scope::Agent,
+            sensitivity: Sensitivity::Public,
+            stability: Stability::TestOnly,
+            replacement: None,
+        },
     ]
-}
-
-// ---------------------------------------------------------------------------
-// Shared parsers (Lane B)
-// ---------------------------------------------------------------------------
-
-/// Parse a boolean env var value using the canonical vocabulary.
-///
-/// Truthy: `1`, `true`, `yes`, `on` (case-insensitive).
-/// Falsy: everything else including empty string and absent.
-///
-/// Re-exports [`crate::config::schema::parse_bool_env`] for convenience.
-pub(crate) fn parse_bool_env(s: &str) -> bool {
-    crate::config::schema::parse_bool_env(s)
-}
-
-/// Read a boolean env var by name. Returns `None` when absent,
-/// `Some(bool)` when present.
-pub(crate) fn read_bool_env(name: &str) -> Option<bool> {
-    std::env::var(name).ok().map(|v| parse_bool_env(&v))
-}
-
-/// Parse a string as an unsigned integer, returning an error message on failure.
-pub(crate) fn parse_uint_env(s: &str) -> Result<u64, String> {
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Err("empty value".to_string());
-    }
-    trimmed
-        .parse::<u64>()
-        .map_err(|e| format!("invalid unsigned integer '{trimmed}': {e}"))
-}
-
-/// Read an unsigned integer env var by name.
-pub(crate) fn read_uint_env(name: &str) -> Option<Result<u64, String>> {
-    std::env::var(name).ok().map(|v| parse_uint_env(&v))
-}
-
-/// Parse a string as a valid URL, returning an error message on failure.
-pub(crate) fn parse_url_env(s: &str) -> Result<String, String> {
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Err("empty URL".to_string());
-    }
-    // Basic validation: must start with a scheme.
-    if trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-        || trimmed.starts_with("ws://")
-        || trimmed.starts_with("wss://")
-    {
-        Ok(trimmed.to_string())
-    } else {
-        Err(format!(
-            "invalid URL '{trimmed}': missing http(s):// or ws(s):// scheme"
-        ))
-    }
-}
-
-/// Parse a string as a duration in seconds.
-pub(crate) fn parse_duration_secs_env(s: &str) -> Result<u64, String> {
-    parse_uint_env(s)
-}
-
-/// Parse a comma-separated list env var into a `Vec<String>`.
-/// Empty items are removed; whitespace around items is trimmed.
-pub(crate) fn parse_list_env(s: &str) -> Vec<String> {
-    s.split(',')
-        .map(|item| item.trim().to_string())
-        .filter(|item| !item.is_empty())
-        .collect()
-}
-
-/// Parse an enum-style env var: returns the lowercase-trimmed value for
-/// caller-side matching.
-pub(crate) fn parse_enum_env(s: &str) -> Result<String, String> {
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Err("empty enum value".to_string());
-    }
-    Ok(trimmed.to_ascii_lowercase())
-}
-
-// ---------------------------------------------------------------------------
-// Alias resolution (Lane C)
-// ---------------------------------------------------------------------------
-
-/// Result of resolving an env var that may have a deprecated alias.
-#[derive(Debug, Clone)]
-pub(crate) struct ResolvedEnvVar {
-    /// The value that should be used.
-    pub(crate) value: String,
-    /// The actual variable name that supplied the value.
-    pub(crate) source_name: &'static str,
-    /// If a deprecated alias was read, this contains a warning message.
-    pub(crate) deprecation_warning: Option<String>,
-}
-
-/// Resolve an env var with a single deprecated alias fallback.
-///
-/// Precedence: `canonical` > `deprecated_alias`.
-/// When both are set, the canonical value wins and a warning names both.
-/// When only the deprecated alias is set, its value is used with a deprecation
-/// warning.
-pub(crate) fn resolve_with_fallback(
-    canonical: &'static str,
-    deprecated_alias: &'static str,
-) -> Option<ResolvedEnvVar> {
-    let canonical_val = std::env::var(canonical)
-        .ok()
-        .filter(|v| !v.trim().is_empty());
-    let alias_val = std::env::var(deprecated_alias)
-        .ok()
-        .filter(|v| !v.trim().is_empty());
-
-    match (canonical_val, alias_val) {
-        (Some(val), Some(_)) => {
-            // Both set: canonical wins, warn about conflict.
-            Some(ResolvedEnvVar {
-                value: val,
-                source_name: canonical,
-                deprecation_warning: Some(format!(
-                    "both {canonical} and {deprecated_alias} are set; \
-                     using {canonical} (migrate to {canonical} and remove {deprecated_alias})"
-                )),
-            })
-        }
-        (Some(val), None) => {
-            // Only canonical set: no warning.
-            Some(ResolvedEnvVar {
-                value: val,
-                source_name: canonical,
-                deprecation_warning: None,
-            })
-        }
-        (None, Some(val)) => {
-            // Only deprecated alias set: use it but warn.
-            Some(ResolvedEnvVar {
-                value: val,
-                source_name: deprecated_alias,
-                deprecation_warning: Some(format!(
-                    "{deprecated_alias} is deprecated; migrate to {canonical}"
-                )),
-            })
-        }
-        (None, None) => None,
-    }
-}
-
-/// Resolve the serve URL: `ROKO_SERVE_URL` > `ROKO_SERVER_URL` > default.
-pub(crate) fn resolve_serve_url() -> ResolvedEnvVar {
-    resolve_with_fallback("ROKO_SERVE_URL", "ROKO_SERVER_URL").unwrap_or(ResolvedEnvVar {
-        value: "http://localhost:6677".to_string(),
-        source_name: "ROKO_SERVE_URL",
-        deprecation_warning: None,
-    })
-}
-
-/// Resolve the MCP scripts directory: `ROKO_MCP_SCRIPTS_DIR` > `ROKO_SCRIPTS_DIR`.
-/// Returns `None` when neither is set.
-pub(crate) fn resolve_mcp_scripts_dir() -> Option<ResolvedEnvVar> {
-    resolve_with_fallback("ROKO_MCP_SCRIPTS_DIR", "ROKO_SCRIPTS_DIR")
-}
-
-/// Resolve the application log filter.
-///
-/// Precedence: `ROKO_LOG` > `ROKO_VERBOSE` (deprecated bool alias for debug) >
-/// `ROKO_DEBUG` (deprecated bool alias for debug) > `RUST_LOG` > default.
-///
-/// When `ROKO_VERBOSE` or `ROKO_DEBUG` are set without `ROKO_LOG`, they are
-/// treated as `ROKO_LOG=debug` equivalents with a deprecation warning.
-/// An explicit `ROKO_LOG` always wins.
-pub(crate) fn resolve_log_filter() -> ResolvedEnvVar {
-    // Explicit ROKO_LOG always wins.
-    if let Ok(val) = std::env::var("ROKO_LOG") {
-        let trimmed = val.trim().to_string();
-        if !trimmed.is_empty() {
-            // Check if deprecated aliases are also set and warn.
-            let verbose_set = std::env::var("ROKO_VERBOSE").is_ok();
-            let debug_set = std::env::var("ROKO_DEBUG").is_ok();
-            let warning = if verbose_set || debug_set {
-                let mut aliases = Vec::new();
-                if verbose_set {
-                    aliases.push("ROKO_VERBOSE");
-                }
-                if debug_set {
-                    aliases.push("ROKO_DEBUG");
-                }
-                Some(format!(
-                    "ROKO_LOG is set; ignoring deprecated {} (migrate to ROKO_LOG)",
-                    aliases.join(" and ")
-                ))
-            } else {
-                None
-            };
-            return ResolvedEnvVar {
-                value: trimmed,
-                source_name: "ROKO_LOG",
-                deprecation_warning: warning,
-            };
-        }
-    }
-
-    // ROKO_VERBOSE -> debug (deprecated).
-    if let Ok(val) = std::env::var("ROKO_VERBOSE")
-        && parse_bool_env(&val)
-    {
-        return ResolvedEnvVar {
-            value: "debug".to_string(),
-            source_name: "ROKO_VERBOSE",
-            deprecation_warning: Some(
-                "ROKO_VERBOSE is deprecated; use ROKO_LOG=debug instead".to_string(),
-            ),
-        };
-    }
-
-    // ROKO_DEBUG -> debug (deprecated).
-    if let Ok(val) = std::env::var("ROKO_DEBUG")
-        && parse_bool_env(&val)
-    {
-        return ResolvedEnvVar {
-            value: "debug".to_string(),
-            source_name: "ROKO_DEBUG",
-            deprecation_warning: Some(
-                "ROKO_DEBUG is deprecated; use ROKO_LOG=debug instead".to_string(),
-            ),
-        };
-    }
-
-    // RUST_LOG compatibility fallback.
-    if let Ok(val) = std::env::var("RUST_LOG") {
-        let trimmed = val.trim().to_string();
-        if !trimmed.is_empty() {
-            return ResolvedEnvVar {
-                value: trimmed,
-                source_name: "RUST_LOG",
-                deprecation_warning: None,
-            };
-        }
-    }
-
-    // Default.
-    ResolvedEnvVar {
-        value: "roko=info".to_string(),
-        source_name: "ROKO_LOG",
-        deprecation_warning: None,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Registry lookup helpers
-// ---------------------------------------------------------------------------
-
-/// Look up a spec by exact variable name.
-pub(crate) fn lookup_spec(name: &str) -> Option<EnvVarSpec> {
-    env_registry().into_iter().find(|s| s.name == name)
-}
-
-/// Check whether a variable name is registered (exact match).
-pub(crate) fn is_registered(name: &str) -> bool {
-    env_registry().iter().any(|s| s.name == name)
-}
-
-/// Return all registered variable names in registry order.
-pub(crate) fn registry_names() -> Vec<&'static str> {
-    env_registry().iter().map(|s| s.name).collect()
-}
-
-/// Return only the operator-facing (non-internal) variable specs.
-///
-/// Excludes `TestOnly`, `DemoOnly`, and `BuildTime` stability classes.
-pub(crate) fn operator_facing_registry() -> Vec<EnvVarSpec> {
-    env_registry()
-        .into_iter()
-        .filter(|s| {
-            !matches!(
-                s.stability,
-                Stability::TestOnly | Stability::DemoOnly | Stability::BuildTime
-            )
-        })
-        .collect()
-}
-
-/// Log a deprecation warning if `spec` is deprecated.
-pub(crate) fn warn_if_deprecated(spec: &EnvVarSpec) {
-    if spec.stability == Stability::Deprecated {
-        let replacement_msg = spec
-            .replacement
-            .map(|r| format!("; use {r} instead"))
-            .unwrap_or_default();
-        tracing::warn!("env var {} is deprecated{replacement_msg}", spec.name);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2035,7 +1952,8 @@ pub(crate) fn warn_if_deprecated(spec: &EnvVarSpec) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
+    use std::collections::{BTreeMap, BTreeSet, HashSet};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn registry_has_no_duplicate_names() {
@@ -2074,7 +1992,8 @@ mod tests {
             "ROKO_API_KEY",
             "ROKO_SERVER_AUTH_TOKEN",
             "SLACK_SIGNING_SECRET",
-            "ROKO_ATTEST_SIGNING_KEY_HEX",
+            "ROKO_PLUGIN_MCP_TOKEN",
+            "ROKO_SECRET_*",
         ] {
             assert!(
                 secret_names.contains(required),
@@ -2088,8 +2007,6 @@ mod tests {
         let registry = env_registry();
         for spec in &registry {
             if spec.stability == Stability::Deprecated {
-                // Deprecated vars should document what replaces them OR be
-                // scheduled for removal (replacement = None is ok for ACP_LEGACY).
                 assert!(
                     !spec.purpose.is_empty(),
                     "deprecated var {} needs a purpose",
@@ -2149,282 +2066,393 @@ mod tests {
         }
     }
 
-    // ── Shared parser tests ──────────────────────────────────────────
+    // ── Deprecated aliases ───────────────────────────────────────────
 
     #[test]
-    fn parse_uint_env_valid() {
-        assert_eq!(parse_uint_env("42"), Ok(42));
-        assert_eq!(parse_uint_env("  0  "), Ok(0));
-        assert_eq!(parse_uint_env("999999"), Ok(999_999));
-    }
-
-    #[test]
-    fn parse_uint_env_invalid() {
-        assert!(parse_uint_env("").is_err());
-        assert!(parse_uint_env("abc").is_err());
-        assert!(parse_uint_env("-1").is_err());
-        assert!(parse_uint_env("3.14").is_err());
-    }
-
-    #[test]
-    fn parse_url_env_valid() {
-        assert!(parse_url_env("http://localhost:6677").is_ok());
-        assert!(parse_url_env("https://api.example.com/v1").is_ok());
-        assert!(parse_url_env("ws://127.0.0.1:8080").is_ok());
-        assert!(parse_url_env("wss://secure.example.com").is_ok());
-    }
-
-    #[test]
-    fn parse_url_env_invalid() {
-        assert!(parse_url_env("").is_err());
-        assert!(parse_url_env("not-a-url").is_err());
-        assert!(parse_url_env("ftp://files.example.com").is_err());
-    }
-
-    #[test]
-    fn parse_list_env_splits_and_trims() {
-        let items = parse_list_env("foo, bar , baz");
-        assert_eq!(items, vec!["foo", "bar", "baz"]);
-    }
-
-    #[test]
-    fn parse_list_env_filters_empty() {
-        let items = parse_list_env(",, foo,,bar ,,");
-        assert_eq!(items, vec!["foo", "bar"]);
-    }
-
-    #[test]
-    fn parse_list_env_empty_string() {
-        let items = parse_list_env("");
-        assert!(items.is_empty());
-    }
-
-    #[test]
-    fn parse_enum_env_lowercases() {
-        assert_eq!(parse_enum_env("Full"), Ok("full".to_string()));
-        assert_eq!(parse_enum_env("  NONE  "), Ok("none".to_string()));
-    }
-
-    #[test]
-    fn parse_enum_env_rejects_empty() {
-        assert!(parse_enum_env("").is_err());
-        assert!(parse_enum_env("   ").is_err());
-    }
-
-    // ── Lookup helper tests ──────────────────────────────────────────
-
-    #[test]
-    fn lookup_spec_finds_known_var() {
-        let spec = lookup_spec("ROKO_MODEL");
-        assert!(spec.is_some(), "ROKO_MODEL should be in the registry");
-        assert_eq!(spec.unwrap().owner, "CLI overrides");
-    }
-
-    #[test]
-    fn lookup_spec_returns_none_for_unknown() {
-        assert!(lookup_spec("TOTALLY_UNKNOWN_VAR_12345").is_none());
-    }
-
-    #[test]
-    fn is_registered_works() {
-        assert!(is_registered("ANTHROPIC_API_KEY"));
-        assert!(!is_registered("TOTALLY_UNKNOWN_VAR_12345"));
-    }
-
-    #[test]
-    fn operator_facing_excludes_internal() {
-        let operator = operator_facing_registry();
-        for spec in &operator {
-            assert!(
-                !matches!(
-                    spec.stability,
-                    Stability::TestOnly | Stability::DemoOnly | Stability::BuildTime
-                ),
-                "{} should not appear in operator-facing registry",
-                spec.name
-            );
-        }
-        // Verify it's a strict subset.
-        assert!(operator.len() < env_registry().len());
-    }
-
-    #[test]
-    fn registry_names_returns_all() {
-        let names = registry_names();
-        assert!(names.contains(&"ROKO_MODEL"));
-        assert!(names.contains(&"ANTHROPIC_API_KEY"));
-        assert_eq!(names.len(), env_registry().len());
-    }
-
-    // ── Required inventory coverage ──────────────────────────────────
-
-    #[test]
-    fn spec_required_vars_are_registered() {
-        // Verify every variable explicitly named in the #339 spec is present.
-        let names: HashSet<&str> = registry_names().into_iter().collect();
-        let required = [
-            // CLI/log/UI
-            "ROKO_MODEL",
-            "ROKO_EFFORT",
-            "ROKO_ROLE",
-            "ROKO_QUIET",
-            "ROKO_LOG_FORMAT",
-            "ROKO_LOG",
-            "RUST_LOG",
-            "ROKO_TIMING",
-            "ROKO_LOG_RAW",
-            "ROKO_VERBOSE",
-            "ROKO_DEBUG",
-            "NO_COLOR",
-            "CLICOLOR",
-            "CLICOLOR_FORCE",
-            "ROKO_REDUCED_MOTION",
-            "ROKO_HIGH_CONTRAST",
-            "ROKO_VIEWPORT_HEIGHT",
-            // Config/runtime
-            "ROKO_CONFIG",
-            "ROKO__*",
-            "ROKO_PROVIDER",
-            "ROKO_MODEL_SLUG",
-            "ROKO_BACKEND",
-            "ROKO_CONTEXT_LIMIT_K",
-            "ROKO_MAX_AGENTS",
-            "ROKO_BUDGET_USD",
-            "ROKO_PARALLEL",
-            "ROKO_EXPRESS",
-            "ROKO_SKIP_TESTS",
-            "ROKO_CLIPPY",
-            "ROKO_GATE_MODE",
-            "ROKO_COMPILE_CONCURRENCY",
-            // Providers
-            "ANTHROPIC_API_KEY",
-            "OPENAI_API_KEY",
-            "OPENAI_API_BASE",
-            "OPENAI_BASE_URL",
-            "ZAI_MODEL",
-            // GitHub/Slack
-            "GITHUB_TOKEN",
-            "GH_TOKEN",
-            "SLACK_BOT_TOKEN",
-            "SLACK_TOKEN",
-            "SLACK_SIGNING_SECRET",
-            // Server/deploy
-            "PORT",
-            "ROKO_SERVER_AUTH_TOKEN",
-            "ROKO_SERVE_URL",
-            "ROKO_SERVER_URL",
-            "ROKO_API_KEY",
-            "ROKO_SPA_DIR",
-            "ROKO_TEMPLATE_JSON",
-            "ROKO_CONTROL_PLANE_URL",
-            "ROKO_DEPLOYMENT_ID",
-            "ROKO_WORKER_CALLBACK_TOKEN",
-            "RAILWAY_PUBLIC_DOMAIN",
-            "FLY_APP_NAME",
-            "ROKO_MIRAGE_URL",
-            "ROKO_AGENT_RELAY_URL",
-            "NUNCHI_DASHBOARD_URL",
-            // Runner/agent/ACP
-            "ROKO_SKIP_PREFLIGHT",
-            "ROKO_TASK_VERIFY_ONLY",
-            "ROKO_ACP_PROGRESS",
-            "ROKO_MCP_CONFIG",
-            "ROKO_WORKSPACE_ROOT",
-            "ROKO_ATTEST_SIGNING_KEY_HEX",
-            "ROKO_ACP_CASCADE_SELECT",
-            "ROKO_ACP_LEGACY",
-            "ROKO_EXTENSION_REGISTRY_URL",
-            "ROKO_EXTENSION_REGISTRY_PUBLISH_TOKEN",
-            "ROKO_EXTENSION_REGISTRY_SIGNING_KEY",
-            "ROKO_FAST_MODE",
-            "ROKO_FAST_MAX_AGENT_TURNS",
-            "ROKO_FAST_PLAN_DEADLINE_SECS",
-            "ROKO_FAST_SETTLEMENT_HEADROOM_SECS",
-            "ROKO_FAST_STARTUP_DEADLINE_SECS",
-            "ROKO_EVIDENCE_BUNDLE",
-            "ROKO_EXPLICIT_CARGO_CLEAN",
-            // Internal/demo
-            "ROKO_DISPATCHER",
-            "ROKO_MOCK_STATE_PATH",
-            "ROKO_DEMO_CACHE",
-            // MCP scripts
-            "ROKO_MCP_SCRIPTS_TIMEOUT_SECS",
-            "ROKO_MCP_SCRIPTS_ENV_ALLOWLIST",
-            "ROKO_SCRIPTS_DIR",
-            "ROKO_MCP_SCRIPTS_DIR",
-            // Build
-            "ROKO_BUILD_FRONTEND",
-            "SKIP_FRONTEND_BUILD",
-            // System
-            "HOME",
-            "PATH",
-            "EDITOR",
-            "CI",
-            "SHELL",
-        ];
-        for name in &required {
-            assert!(
-                names.contains(name),
-                "spec-required variable {name} is missing from the registry"
-            );
-        }
-    }
-
-    // ── Deprecated alias coverage ────────────────────────────────────
-
-    #[test]
-    fn deprecated_alias_families_are_registered() {
+    fn deprecated_aliases_name_their_replacement() {
         let registry = env_registry();
-        let deprecated: Vec<&str> = registry
+        for (alias, replacement) in [
+            ("ROKO_SERVER_URL", "ROKO_SERVE_URL"),
+            ("ROKO_VERBOSE", "ROKO_LOG=debug"),
+            ("ROKO_DEBUG", "ROKO_LOG=debug"),
+        ] {
+            let spec = registry
+                .iter()
+                .find(|spec| spec.name == alias)
+                .unwrap_or_else(|| panic!("{alias} is registered"));
+            assert_eq!(spec.stability, Stability::Deprecated, "{alias}");
+            assert_eq!(spec.replacement, Some(replacement), "{alias}");
+        }
+    }
+
+    // ── Every variable roko reads is registered ──────────────────────
+
+    /// Names production code reads that nobody sets at run time: cargo sets them for a build
+    /// script, or for `env!` when it compiles a crate. A build script's own
+    /// `cargo:rustc-env=NAME=…` outputs are found by [`build_script_outputs`].
+    const SET_BY_CARGO: &[&str] = &[
+        "CARGO_MANIFEST_DIR",
+        "CARGO_PKG_VERSION",
+        "PROFILE",
+        "TARGET",
+    ];
+
+    /// Every `.rs` file under `dir`.
+    fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_files(&path, files);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            }
+        }
+    }
+
+    /// Whether `line`, with its indentation, compiles what follows only for tests:
+    /// `#[cfg(test)]`, `#[cfg(all(test, …))]` or `#[cfg(any(test, …))]`.
+    fn is_test_cfg(line: &str) -> bool {
+        let line = line.trim_start_matches([' ', '\t']);
+        ["#[cfg(test)]", "#[cfg(all(test", "#[cfg(any(test"]
             .iter()
-            .filter(|s| s.stability == Stability::Deprecated)
-            .map(|s| s.name)
+            .any(|start| line.starts_with(start))
+    }
+
+    /// Whether `text` compiles only for tests as a whole: an inner `#![cfg(test)]` (or
+    /// `all(test, …)`, `any(test, …)`).
+    fn is_test_file(text: &str) -> bool {
+        text.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix("#!")
+                .is_some_and(|attribute| is_test_cfg(&format!("#{attribute}")))
+        })
+    }
+
+    /// The out-of-line modules `file` declares for tests only (`#[cfg(test)] mod tests;`,
+    /// with or without `#[path = "…"]`), each as its file or its path without `.rs`.
+    fn test_modules(file: &Path, text: &str) -> Vec<PathBuf> {
+        let parent = file.parent().unwrap_or(Path::new("."));
+        let stem = file
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("");
+        let module_dir = if matches!(stem, "mod" | "lib" | "main") {
+            parent.to_path_buf()
+        } else {
+            parent.join(stem)
+        };
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        let mut modules = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            if !is_test_cfg(line) {
+                continue;
+            }
+            let mut explicit = None;
+            for next in &lines[index + 1..] {
+                if let Some(path) = next.strip_prefix("#[path = \"") {
+                    explicit = path.strip_suffix("\"]").map(|path| parent.join(path));
+                    continue;
+                }
+                if next.starts_with("#[") || next.starts_with("//") {
+                    continue;
+                }
+                let declaration = next
+                    .trim_start_matches("pub(crate) ")
+                    .trim_start_matches("pub(super) ")
+                    .trim_start_matches("pub ");
+                if let Some(name) = declaration
+                    .strip_prefix("mod ")
+                    .and_then(|rest| rest.strip_suffix(';'))
+                {
+                    let module = explicit.take().unwrap_or_else(|| module_dir.join(name));
+                    modules.push(module.canonicalize().unwrap_or(module));
+                }
+                break;
+            }
+        }
+        modules
+    }
+
+    /// Whether `file` is one of the test `modules` or lies under one: `x` (or `x.rs`) stands
+    /// for `x.rs`, `x/mod.rs` and everything else in `x/`.
+    fn in_test_module(file: &Path, modules: &[PathBuf]) -> bool {
+        modules.iter().any(|module| {
+            let base = module.with_extension("");
+            file == base.with_extension("rs") || file.starts_with(&base)
+        })
+    }
+
+    /// Whether `c` can be part of an identifier.
+    fn is_ident(c: char) -> bool {
+        c.is_alphanumeric() || c == '_'
+    }
+
+    /// The end of the token at `index` and whether it is code: a comment (not code), a
+    /// string, raw string or char literal (one token), or a single character.
+    fn token(chars: &[char], index: usize) -> (usize, bool) {
+        let at = |i: usize| chars.get(i).copied();
+        let line_end = |from: usize| (from..chars.len()).find(|&i| chars[i] == '\n');
+        match chars[index] {
+            '/' if at(index + 1) == Some('/') => (line_end(index).unwrap_or(chars.len()), false),
+            '/' if at(index + 1) == Some('*') => {
+                let (mut depth, mut i) = (0usize, index);
+                while i + 1 < chars.len() {
+                    match (chars[i], chars[i + 1]) {
+                        ('/', '*') => {
+                            depth += 1;
+                            i += 2;
+                        }
+                        ('*', '/') => {
+                            depth -= 1;
+                            i += 2;
+                            if depth == 0 {
+                                return (i, false);
+                            }
+                        }
+                        _ => i += 1,
+                    }
+                }
+                (chars.len(), false)
+            }
+            '"' => {
+                let mut i = index + 1;
+                while i < chars.len() && chars[i] != '"' {
+                    i += if chars[i] == '\\' { 2 } else { 1 };
+                }
+                ((i + 1).min(chars.len()), true)
+            }
+            'r' | 'b' if index == 0 || !is_ident(chars[index - 1]) => {
+                let r = if chars[index] == 'b' {
+                    index + 1
+                } else {
+                    index
+                };
+                let hashes = (r + 1..chars.len())
+                    .take_while(|&i| chars[i] == '#')
+                    .count();
+                if at(r) != Some('r') || at(r + 1 + hashes) != Some('"') {
+                    return (index + 1, true);
+                }
+                let closes = |i: usize| (1..=hashes).all(|h| at(i + h) == Some('#'));
+                let end = (r + hashes + 2..chars.len()).find(|&i| chars[i] == '"' && closes(i));
+                end.map_or((chars.len(), true), |i| (i + 1 + hashes, true))
+            }
+            '\'' if at(index + 1) == Some('\\') => {
+                let end = (index + 3..chars.len()).find(|&i| chars[i] == '\'');
+                end.map_or((chars.len(), true), |i| (i + 1, true))
+            }
+            '\'' if at(index + 2) == Some('\'') => (index + 3, true),
+            _ => (index + 1, true),
+        }
+    }
+
+    /// Where the item starting at `start` (its attributes first) ends: after the `;` or `,`
+    /// outside any bracket that closes it, or after the `}` that closes its body.
+    fn item_end(chars: &[char], start: usize) -> usize {
+        let mut depth = 0usize;
+        let mut index = start;
+        while index < chars.len() {
+            let (end, _) = token(chars, index);
+            if end == index + 1 {
+                match chars[index] {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' => depth = depth.saturating_sub(1),
+                    '}' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            return end;
+                        }
+                    }
+                    ';' | ',' if depth == 0 => return end,
+                    _ => {}
+                }
+            }
+            index = end;
+        }
+        chars.len()
+    }
+
+    /// `source` without its comments and without the items only tests compile
+    /// ([`is_test_cfg`]): each is dropped from its attribute to its [`item_end`].
+    fn production_text(source: &str) -> String {
+        let chars: Vec<char> = source.chars().collect();
+        let mut out = String::with_capacity(source.len());
+        let (mut index, mut line_start) = (0, true);
+        while index < chars.len() {
+            if line_start {
+                let line: String = chars[index..].iter().take_while(|&&c| c != '\n').collect();
+                if is_test_cfg(&line) {
+                    index = item_end(&chars, index);
+                    line_start = false;
+                    continue;
+                }
+            }
+            let (end, code) = token(&chars, index);
+            if code {
+                out.extend(&chars[index..end]);
+            } else {
+                out.push(' ');
+            }
+            line_start = chars[end - 1] == '\n';
+            index = end;
+        }
+        out
+    }
+
+    /// What [`env_names`] matches: a name in `env::var("…")`, `env::var_os("…")`,
+    /// `env!("…")` or `option_env!("…")`, in clap's `env = "…"`, a string that is a whole
+    /// `ROKO_…` name, and the string a `const …_ENV: &str` holds.
+    fn env_name_patterns() -> Vec<regex::Regex> {
+        [
+            r#"(?:env::var|env::var_os|env!|option_env!)\(\s*"([A-Za-z_][A-Za-z0-9_]*)""#,
+            r#"\benv\s*=\s*"([A-Z_][A-Z0-9_]*)""#,
+            r#""(ROKO_[A-Z0-9_]*[A-Z0-9])""#,
+            r#"const [A-Z0-9_]*_ENV\s*:\s*&(?:'static\s+)?str\s*=\s*"([A-Za-z_][A-Za-z0-9_]*)""#,
+        ]
+        .iter()
+        .map(|pattern| regex::Regex::new(pattern).expect("pattern"))
+        .collect()
+    }
+
+    /// The variable names `source`'s production code reads or holds.
+    fn env_names(patterns: &[regex::Regex], source: &str) -> BTreeSet<String> {
+        let text = production_text(source);
+        patterns
+            .iter()
+            .flat_map(|pattern| {
+                pattern
+                    .captures_iter(&text)
+                    .map(|found| found[1].to_string())
+            })
+            .collect()
+    }
+
+    /// The names build scripts set for `env!` with `cargo:rustc-env=NAME=…`.
+    fn build_script_outputs(build_scripts: &[(PathBuf, String)]) -> BTreeSet<String> {
+        let pattern = regex::Regex::new(r"cargo:rustc-env=([A-Z0-9_]+)=").expect("pattern");
+        build_scripts
+            .iter()
+            .flat_map(|(_, text)| {
+                pattern
+                    .captures_iter(text)
+                    .map(|found| found[1].to_string())
+            })
+            .collect()
+    }
+
+    /// Every variable roko's production code reads by name, or holds as a `ROKO_…` name, is
+    /// registered, so `roko config env` lists it and marks the secrets among them. A new read
+    /// of an unregistered name fails here (the scan is the one the module doc describes).
+    #[test]
+    fn registry_covers_every_variable_roko_reads() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .canonicalize()
+            .expect("crates/");
+        let mut files = Vec::new();
+        let mut build_scripts = Vec::new();
+        for entry in std::fs::read_dir(&crates).expect("crates/").flatten() {
+            rust_files(&entry.path().join("src"), &mut files);
+            let build = entry.path().join("build.rs");
+            if let Ok(text) = std::fs::read_to_string(&build) {
+                build_scripts.push((build, text));
+            }
+        }
+        let sources: Vec<(PathBuf, String)> = files
+            .into_iter()
+            .filter_map(|file| std::fs::read_to_string(&file).ok().map(|text| (file, text)))
+            .collect();
+        assert!(sources.len() > 500, "read the workspace's sources");
+        let test_files: Vec<PathBuf> = sources
+            .iter()
+            .flat_map(|(file, text)| test_modules(file, text))
             .collect();
 
-        // The three alias families from the spec:
+        let registry = env_registry();
+        let families: Vec<&str> = registry
+            .iter()
+            .filter_map(|spec| spec.name.strip_suffix('*'))
+            .collect();
+        let compiled_in = build_script_outputs(&build_scripts);
+        let covered = |name: &str| {
+            registry.iter().any(|spec| spec.name == name)
+                || families
+                    .iter()
+                    .any(|family| name.starts_with(family) || family.trim_end_matches('_') == name)
+                || SET_BY_CARGO.contains(&name)
+                || compiled_in.contains(name)
+        };
+
+        let patterns = env_name_patterns();
+        let hints = [
+            "env::var",
+            "env!",
+            "option_env!",
+            "env =",
+            "\"ROKO_",
+            "_ENV",
+        ];
+        let mut missing: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (file, text) in sources.iter().chain(&build_scripts) {
+            if in_test_module(file, &test_files)
+                || is_test_file(text)
+                || !hints.iter().any(|hint| text.contains(hint))
+            {
+                continue;
+            }
+            for name in env_names(&patterns, text) {
+                if !covered(&name) {
+                    let shown = file
+                        .strip_prefix(&crates)
+                        .unwrap_or(file)
+                        .display()
+                        .to_string();
+                    missing.entry(name).or_default().insert(shown);
+                }
+            }
+        }
         assert!(
-            deprecated.contains(&"ROKO_SERVER_URL"),
-            "ROKO_SERVER_URL should be deprecated"
-        );
-        assert!(
-            deprecated.contains(&"ROKO_VERBOSE"),
-            "ROKO_VERBOSE should be deprecated"
-        );
-        assert!(
-            deprecated.contains(&"ROKO_DEBUG"),
-            "ROKO_DEBUG should be deprecated"
-        );
-        assert!(
-            deprecated.contains(&"ROKO_SCRIPTS_DIR"),
-            "ROKO_SCRIPTS_DIR should be deprecated"
-        );
-        assert!(
-            deprecated.contains(&"ROKO_ACP_LEGACY"),
-            "ROKO_ACP_LEGACY should be deprecated"
+            missing.is_empty(),
+            "variables read but not registered in env_registry.rs (add an EnvVarSpec for \
+             each): {missing:#?}"
         );
     }
 
+    /// The scan reads production code and leaves out comments and what only tests compile.
     #[test]
-    fn deprecated_serve_url_has_replacement() {
-        let spec = lookup_spec("ROKO_SERVER_URL").unwrap();
-        assert_eq!(spec.replacement, Some("ROKO_SERVE_URL"));
-    }
+    fn the_scan_reads_production_code_only() {
+        let source = "fn live() { std::env::var(\"ROKO_LIVE\"); } // \"ROKO_COMMENT\"\n\
+                      #[cfg(test)]\nmod tests {\n    const BRACE: char = '}';\n    \
+                      fn t() { let _ = r#\"}\"#; std::env::var(\"ROKO_TEST_ONLY\"); }\n}\n\
+                      #[cfg(all(test, unix))]\nmod probe;\n\
+                      const X_ENV: &str = \"OTHER_VAR\";\nfn after() { env!(\"ROKO_AFTER\"); }\n";
+        let names: Vec<String> = env_names(&env_name_patterns(), source)
+            .into_iter()
+            .collect();
+        assert_eq!(names, ["OTHER_VAR", "ROKO_AFTER", "ROKO_LIVE"]);
 
-    #[test]
-    fn deprecated_scripts_dir_has_replacement() {
-        let spec = lookup_spec("ROKO_SCRIPTS_DIR").unwrap();
-        assert_eq!(spec.replacement, Some("ROKO_MCP_SCRIPTS_DIR"));
-    }
+        let lib = Path::new("/w/crates/x/src/lib.rs");
+        let modules = test_modules(lib, source);
+        assert_eq!(modules, [PathBuf::from("/w/crates/x/src/probe")]);
+        assert!(in_test_module(
+            Path::new("/w/crates/x/src/probe.rs"),
+            &modules
+        ));
+        assert!(in_test_module(
+            Path::new("/w/crates/x/src/probe/deep.rs"),
+            &modules
+        ));
+        assert!(!in_test_module(
+            Path::new("/w/crates/x/src/probes.rs"),
+            &modules
+        ));
 
-    #[test]
-    fn deprecated_verbose_has_replacement() {
-        let spec = lookup_spec("ROKO_VERBOSE").unwrap();
-        assert_eq!(spec.replacement, Some("ROKO_LOG=debug"));
-    }
-
-    #[test]
-    fn deprecated_debug_has_replacement() {
-        let spec = lookup_spec("ROKO_DEBUG").unwrap();
-        assert_eq!(spec.replacement, Some("ROKO_LOG=debug"));
+        assert!(!is_test_file(source));
+        assert!(is_test_file(
+            "//! Tests.\n\n#![cfg(test)]\n\nuse super::*;\n"
+        ));
     }
 }

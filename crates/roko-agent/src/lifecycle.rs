@@ -1066,16 +1066,6 @@ impl ShutdownStep {
             Self::ReleaseResources => None,
         }
     }
-
-    /// Zero-based ordinal for ordering comparisons.
-    const fn ordinal(self) -> u8 {
-        match self {
-            Self::StopProcessing => 0,
-            Self::FlushPending => 1,
-            Self::DeregisterMesh => 2,
-            Self::ReleaseResources => 3,
-        }
-    }
 }
 
 impl std::fmt::Display for ShutdownStep {
@@ -3711,11 +3701,11 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_step_next_and_ordinal_are_consistent() {
+    fn shutdown_step_next_walks_all_in_order() {
         let mut step = Some(ShutdownStep::StopProcessing);
         let mut count = 0;
         while let Some(s) = step {
-            assert_eq!(s.ordinal() as usize, count);
+            assert_eq!(s, ShutdownStep::ALL[count]);
             step = s.next();
             count += 1;
         }

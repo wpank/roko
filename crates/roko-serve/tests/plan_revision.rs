@@ -139,6 +139,7 @@ impl CliRuntime for StubRevisionRuntime {
                 max_parallel: 1,
                 plan_checks: Vec::new(),
                 workspace_rungs: true,
+                workspace_rung_names: Vec::new(),
             }))
         } else {
             Ok(None)

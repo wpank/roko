@@ -251,7 +251,6 @@ pub(crate) struct RawServerMessage {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct ServerError {
-    code: i64,
     message: String,
     data: Option<serde_json::Value>,
 }
@@ -261,6 +260,9 @@ impl RawServerMessage {
         self.id.is_some() && self.method.is_none()
     }
 
+    /// The read loop takes anything neither a response nor a server request
+    /// as a notification; the tests check the three kinds apart.
+    #[cfg(test)]
     fn is_notification(&self) -> bool {
         self.method.is_some() && self.id.is_none()
     }
@@ -516,9 +518,13 @@ impl AcpStdioClient {
         }
         args.push("acp".into());
 
-        let mut env = HashMap::new();
-        env.insert("CARGO_INCREMENTAL".into(), "0".into());
-        env.insert("CARGO_BUILD_JOBS".into(), "2".into());
+        let env: HashMap<String, String> = roko_core::child_env::cargo_child_env(
+            &roko_core::child_env::gate_limits(),
+            roko_core::child_env::CargoChild::Agent,
+        )
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value))
+        .collect();
 
         Self::new(AcpStdioConfig {
             command: binary,
@@ -2822,7 +2828,6 @@ done
         let msg: RawServerMessage = serde_json::from_str(json).unwrap();
         assert!(msg.is_response());
         let err = msg.error.unwrap();
-        assert_eq!(err.code, -32603);
         assert_eq!(err.message, "internal");
         assert!(err.data.is_some());
         assert_eq!(err.data.unwrap()["message"].as_str(), Some("disk full"));
@@ -2833,7 +2838,6 @@ done
         let json = r#"{"id":1,"error":{"code":-32600,"message":"bad request"}}"#;
         let msg: RawServerMessage = serde_json::from_str(json).unwrap();
         let err = msg.error.unwrap();
-        assert_eq!(err.code, -32600);
         assert_eq!(err.message, "bad request");
         assert!(err.data.is_none());
     }

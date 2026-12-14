@@ -13,7 +13,7 @@ compilation gates in `roko-std`
 ## 1. WASM Target Overview
 
 The `wasm32-wasi` and `wasm32-wasip2` targets compile Roko's core
-cognitive primitives -- the Signal type, the 12 kernel traits, scoring,
+cognitive primitives -- the Signal type, the 8 kernel traits, scoring,
 routing, and composition -- into WebAssembly modules that can run in any
 WASM runtime (browser via wasm-bindgen, Cloudflare Workers, Fastly
 Compute, Deno Deploy, wasmtime, wasmer).
@@ -57,7 +57,7 @@ context scoring, knowledge retrieval, and HDC similarity search.
 
 ## 3. MemorySubstrate
 
-The MemorySubstrate is the WASM-compatible Substrate trait implementation.
+The MemorySubstrate is the WASM-compatible Store trait implementation.
 It stores Signals in a `BTreeMap<ContentHash, Signal>` in memory with
 indexed lookups by kind, tags, and time range.
 
@@ -68,7 +68,7 @@ let results = substrate.query(Query::by_kind(Kind::Observation)).await?;
 ```
 
 The trait interface is identical to FileSubstrate. Code written against
-the Substrate trait works in both native and WASM. The only difference
+the Store trait works in both native and WASM. The only difference
 is durability: MemorySubstrate loses state when the module unloads.
 
 For persistence in WASM environments, the host serializes the substrate

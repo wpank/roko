@@ -9,9 +9,8 @@
 //! `.roko/learn/gate-gaming-alerts.jsonl` (gate-gaming alerts),
 //! `.roko/episodes.jsonl` (failure reasons) and the run's
 //! `.roko/runs/<run>/attempts.jsonl` (tool policies, checks that changed the
-//! person's checkout, and why the gaming screen left a task unverified). The
-//! Runner-v2 snapshot at `.roko/state/state-snapshot.json` is read only for a
-//! plan without a Graph checkpoint.
+//! person's checkout, and why the gaming screen left a task unverified). A
+//! plan without a Graph checkpoint has no run to report.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::BufRead;
@@ -30,9 +29,6 @@ use roko_learn::GamingAlert;
 use roko_learn::costs_db::CostRecord;
 use roko_learn::episode_logger::Episode;
 use roko_learn::telemetry::{AttemptOutcome, AttemptVerdictRecord, CostSource, ToolPolicyRecord};
-use roko_runtime::{
-    DurableRunnerProjection, STATE_SNAPSHOT_RELATIVE_PATH, load_durable_runner_projection,
-};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -96,14 +92,10 @@ pub fn cmd_diagnose(workdir: &Path, plan_id: &str, verbose: bool, json: bool) ->
 #[derive(Debug, Serialize)]
 pub struct DiagnoseReport {
     pub plan_id: String,
-    /// `completed`, `failed`, `running`, `cancelled` or `interrupted` for a
-    /// Graph run; derived from the plan phase and its paused flag for a
-    /// Runner-v2 snapshot.
+    /// `completed`, `failed`, `running`, `cancelled` or `interrupted`.
     pub status: String,
     /// Where the run state came from.
     pub source: ReportSource,
-    pub phase: Option<String>,
-    pub iteration: Option<u32>,
     /// The run the plan's Graph checkpoint records.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graph_run: Option<GraphRunInfo>,
@@ -161,8 +153,6 @@ pub struct DiagnoseReport {
 pub enum ReportSource {
     /// The plan's Graph checkpoint under `.roko/state/graph/<plan>/`.
     GraphCheckpoint,
-    /// The Runner-v2 state snapshot, for a plan without a Graph checkpoint.
-    RunnerSnapshot,
 }
 
 #[derive(Debug, Serialize)]
@@ -550,22 +540,14 @@ pub struct ResumeInfo {
 pub(crate) fn build_report(workdir: &Path, plan_id: &str, verbose: bool) -> Result<DiagnoseReport> {
     let checkpoint = inspect_canonical_checkpoint(workdir, plan_id)
         .with_context(|| format!("reading the Graph checkpoint of plan '{plan_id}'"))?;
-    if let Some(checkpoint) = checkpoint {
-        return Ok(build_graph_report(workdir, plan_id, &checkpoint, verbose));
-    }
-
-    // Only a plan that last ran under the removed Runner-v2 engine has no
-    // Graph checkpoint; its state is in the unified snapshot.
-    let projection = load_durable_runner_projection(workdir).context("reading state snapshot")?;
-    let Some(projection) = projection else {
+    let Some(checkpoint) = checkpoint else {
         bail!(
-            "No run state for plan '{plan_id}': it has no Graph checkpoint under {} and there is no Runner-v2 snapshot at {}.{} Run `roko plan run` first.",
+            "No run state for plan '{plan_id}': it has no Graph checkpoint under {}.{} Run `roko plan run` first.",
             workdir.join(GRAPH_STATE_DIR).display(),
-            workdir.join(STATE_SNAPSHOT_RELATIVE_PATH).display(),
             checkpointed_plans_hint(workdir),
         );
     };
-    build_legacy_report(workdir, plan_id, &projection)
+    Ok(build_graph_report(workdir, plan_id, &checkpoint, verbose))
 }
 
 /// ` Plans with a Graph checkpoint: a, b.`, or empty when there are none.
@@ -1203,8 +1185,6 @@ fn build_graph_report(
             other => other.as_str().to_string(),
         },
         source: ReportSource::GraphCheckpoint,
-        phase: None,
-        iteration: None,
         graph_run: Some(GraphRunInfo {
             run_id: checkpoint.manifest.run_id.clone(),
             graph_fingerprint: checkpoint.manifest.graph_fingerprint.clone(),
@@ -2059,267 +2039,6 @@ fn resume_suggestion(resume: &ResumeInfo) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Runner-v2 snapshots
-// ---------------------------------------------------------------------------
-
-/// Report from the Runner-v2 snapshot, for a plan without a Graph checkpoint.
-fn build_legacy_report(
-    workdir: &Path,
-    plan_id: &str,
-    projection: &DurableRunnerProjection,
-) -> Result<DiagnoseReport> {
-    // ── Extract executor plan states ────────────────────────────────────
-    let plan_states = projection
-        .executor
-        .get("plan_states")
-        .and_then(Value::as_object);
-
-    let Some(plan_state) = plan_states.and_then(|states| states.get(plan_id)) else {
-        let available: Vec<String> = plan_states
-            .map(|states| states.keys().cloned().collect())
-            .unwrap_or_default();
-        bail!(
-            "Plan '{}' not found in state snapshot. Available plans: [{}].{}",
-            plan_id,
-            available.join(", "),
-            checkpointed_plans_hint(workdir)
-        );
-    };
-
-    // ── Phase / status ──────────────────────────────────────────────────
-    let phase = plan_state.get("current_phase").and_then(phase_name);
-    // Pausing is a flag on the plan state, not a phase.
-    let paused = plan_state
-        .get("paused")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-
-    let iteration = plan_state
-        .get("iteration")
-        .and_then(Value::as_u64)
-        .map(|v| v as u32);
-
-    let last_error = plan_state
-        .get("last_error")
-        .and_then(Value::as_str)
-        .map(String::from);
-
-    let files_changed: Vec<String> = plan_state
-        .get("files_changed")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let mut status = derive_status(phase.as_ref(), last_error.as_ref());
-    if paused && matches!(status.as_str(), "running" | "gating" | "pending") {
-        status = "paused".to_string();
-    }
-
-    // ── Gate results ────────────────────────────────────────────────────
-    let gate_results: Vec<GateResultInfo> = plan_state
-        .get("gate_results")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| {
-                    let gate_name = v.get("gate_name")?.as_str()?.to_string();
-                    let passed = v.get("passed")?.as_bool()?;
-                    let summary = v
-                        .get("summary")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-
-                    // Classify errors from gate output when the gate failed.
-                    let output = v.get("output").and_then(Value::as_str).unwrap_or("");
-                    let classified_errors = if !passed {
-                        classify_gate_errors(&gate_name, &summary, output)
-                    } else {
-                        Vec::new()
-                    };
-
-                    Some(GateResultInfo {
-                        task_id: None,
-                        gate_name,
-                        rung: v.get("rung")?.as_u64()? as u32,
-                        passed,
-                        summary,
-                        duration_ms: v.get("duration_ms").and_then(Value::as_u64).unwrap_or(0),
-                        classified_errors,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    // ── Failed task info ────────────────────────────────────────────────
-    let failed_task = if status == "failed" || last_error.is_some() {
-        // Try to identify the failed task from run_state
-        let failed_task_id = extract_failed_task_id(projection.run_state.as_ref(), plan_id);
-        let task_id_str = failed_task_id.unwrap_or_else(|| "unknown".to_string());
-
-        // Look up episode IDs from .roko/episodes.jsonl for the failed task.
-        let episode_ids = collect_episode_ids(workdir, &task_id_str);
-
-        Some(FailedTaskInfo {
-            task_id: task_id_str,
-            last_error,
-            files_changed,
-            episode_ids,
-        })
-    } else {
-        None
-    };
-
-    // ── Run state summary ───────────────────────────────────────────────
-    let run_state = projection.run_state.as_ref().map(|rs| {
-        let completed: Vec<String> = rs
-            .get("completed_tasks")
-            .and_then(Value::as_object)
-            .and_then(|m| m.get(plan_id))
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let failed: Vec<String> = rs
-            .get("failed_tasks")
-            .and_then(Value::as_object)
-            .and_then(|m| m.get(plan_id))
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        RunStateSummary {
-            tasks_total: rs.get("tasks_total").and_then(Value::as_u64).unwrap_or(0) as usize,
-            tasks_completed: rs
-                .get("tasks_completed")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize,
-            tasks_failed: rs.get("tasks_failed").and_then(Value::as_u64).unwrap_or(0) as usize,
-            total_cost_usd: rs
-                .get("total_cost_usd")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0),
-            unpriced_calls: rs
-                .get("unpriced_calls")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize,
-            total_tokens_in: rs
-                .get("total_tokens_in")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-            total_tokens_out: rs
-                .get("total_tokens_out")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-            total_agent_calls: rs
-                .get("total_agent_calls")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize,
-            completed_tasks: completed,
-            failed_tasks: failed,
-        }
-    });
-
-    // ── Git state ───────────────────────────────────────────────────────
-    let git_state = collect_git_state(workdir, plan_id);
-
-    // ── Total cost from efficiency events ────────────────────────────────
-    let total_cost_usd = collect_total_cost_usd(workdir, plan_id);
-
-    // ── Recovery suggestions ────────────────────────────────────────────
-    let suggested_recovery = build_recovery_suggestions(&status, &gate_results, git_state.as_ref());
-
-    Ok(DiagnoseReport {
-        plan_id: plan_id.to_string(),
-        status,
-        source: ReportSource::RunnerSnapshot,
-        phase,
-        iteration,
-        graph_run: None,
-        plan_dir: None,
-        failed_task,
-        tasks: Vec::new(),
-        gate_results,
-        gate_gaming_alerts: Vec::new(),
-        run_state,
-        resume: None,
-        git_state,
-        suggested_recovery,
-        notes: Vec::new(),
-        total_cost_usd,
-        plan_check_failure: None,
-        plan_check_running: None,
-        plan_check_finished: None,
-        readings: None,
-    })
-}
-
-/// A Runner-v2 phase's name. `PlanState.current_phase` is a `PlanPhase`,
-/// which serializes as an object tagged by `kind` (`{"kind": "implementing"}`);
-/// older snapshots wrote a plain string.
-fn phase_name(phase: &Value) -> Option<String> {
-    phase
-        .as_str()
-        .or_else(|| phase.get("kind").and_then(Value::as_str))
-        .map(String::from)
-}
-
-/// A Runner-v2 plan's status from its phase name (a kebab-case `PlanPhase`
-/// kind, or an older snapshot's name), else from whether it recorded an error.
-fn derive_status(phase: Option<&String>, last_error: Option<&String>) -> String {
-    if let Some(phase) = phase {
-        match phase.as_str() {
-            "done" | "complete" | "merged" | "accepted" => "completed".to_string(),
-            "failed" | "error" => "failed".to_string(),
-            "gating" | "gate" | "verifying" | "regenerating-verify" => "gating".to_string(),
-            "implementing" | "implement" | "agent" | "coding" => "running".to_string(),
-            "enriching" | "reviewing" | "doc-revision" | "auto-fixing" => "running".to_string(),
-            "merging" => "running".to_string(),
-            "queued" | "pending" | "ready" => "pending".to_string(),
-            "paused" => "paused".to_string(),
-            "skipped" => "skipped".to_string(),
-            _ => {
-                if last_error.is_some() {
-                    "failed".to_string()
-                } else {
-                    phase.clone()
-                }
-            }
-        }
-    } else if last_error.is_some() {
-        "failed".to_string()
-    } else {
-        "unknown".to_string()
-    }
-}
-
-fn extract_failed_task_id(run_state: Option<&Value>, plan_id: &str) -> Option<String> {
-    let rs = run_state?;
-    let failed = rs
-        .get("failed_tasks")?
-        .as_object()?
-        .get(plan_id)?
-        .as_array()?;
-    failed.last()?.as_str().map(String::from)
-}
-
 fn collect_git_state(workdir: &Path, plan_id: &str) -> Option<GitStateInfo> {
     let current_branch = run_git(workdir, &["rev-parse", "--abbrev-ref", "HEAD"]);
     let has_uncommitted = run_git(workdir, &["status", "--porcelain"])
@@ -2363,140 +2082,6 @@ fn run_git(workdir: &Path, args: &[&str]) -> Option<String> {
 // Error classification
 // ---------------------------------------------------------------------------
 
-/// Classify errors from gate output using regex-based pattern matching.
-///
-/// Inspects the gate name, summary, and raw output to produce structured
-/// `ClassifiedError` entries. When no raw output is available, falls back
-/// to classifying the summary line itself.
-fn classify_gate_errors(gate_name: &str, summary: &str, output: &str) -> Vec<ClassifiedError> {
-    let mut errors = Vec::new();
-
-    // If there is raw output, parse it line-by-line.
-    if !output.is_empty() {
-        errors.extend(classify_output_lines(output));
-    }
-
-    // If the raw output produced nothing, fall back to classifying the
-    // summary + gate name combination.
-    if errors.is_empty() && !summary.is_empty() {
-        let class = infer_class_from_gate_name(gate_name, summary);
-        errors.push(ClassifiedError {
-            error_class: class,
-            file: None,
-            line: None,
-            error_summary: truncate(summary, 200),
-            suggestion: suggestion_for(class),
-        });
-    }
-
-    errors
-}
-
-/// Walk raw gate output and extract classified errors from compiler/test
-/// diagnostics.
-fn classify_output_lines(output: &str) -> Vec<ClassifiedError> {
-    // Regex: `error[E0308]: mismatched types` or `error: ...`
-    let re_compile = Regex::new(r"^error(\[E\d+\])?: (.+)").expect("valid regex");
-    // Regex: `warning: ...` (clippy / lint)
-    let re_lint = Regex::new(r"^warning: (.+)").expect("valid regex");
-    // Regex: `  --> path/to/file.rs:42:10`
-    let re_location = Regex::new(r"^\s*--> (.+):(\d+):\d+").expect("valid regex");
-    // Regex: `test foo::bar ... FAILED`
-    let re_test = Regex::new(r"^test .+ \.\.\. FAILED").expect("valid regex");
-    // Regex: `thread '...' panicked at '...'`
-    let re_panic = Regex::new(r"thread '.+' panicked at").expect("valid regex");
-    // Regex: linker error patterns. Whole words only, so `build` or `world`
-    // is not read as `ld`.
-    let re_link =
-        Regex::new(r"(?i)\b(linker|ld|undefined (reference|symbol)|symbol\(s\) not found)\b")
-            .expect("valid regex");
-
-    let mut errors: Vec<ClassifiedError> = Vec::new();
-
-    // Track the most recent file/line from `-->` markers so that
-    // subsequent error lines can inherit the location.
-    let mut pending_file: Option<String> = None;
-    let mut pending_line: Option<u32> = None;
-
-    for raw_line in output.lines() {
-        let line = raw_line.trim();
-
-        // Update pending location from `-->` lines.
-        if let Some(caps) = re_location.captures(line) {
-            pending_file = caps.get(1).map(|m| m.as_str().to_string());
-            pending_line = caps.get(2).and_then(|m| m.as_str().parse().ok());
-            continue;
-        }
-
-        if let Some(caps) = re_compile.captures(line) {
-            let msg = caps.get(2).map_or("", |m| m.as_str());
-            errors.push(ClassifiedError {
-                error_class: ErrorClass::CompileError,
-                file: pending_file.take(),
-                line: pending_line.take(),
-                error_summary: truncate(msg, 200),
-                suggestion: suggestion_for(ErrorClass::CompileError),
-            });
-        } else if re_test.is_match(line) {
-            errors.push(ClassifiedError {
-                error_class: ErrorClass::TestFailure,
-                file: None,
-                line: None,
-                error_summary: truncate(line, 200),
-                suggestion: suggestion_for(ErrorClass::TestFailure),
-            });
-        } else if re_panic.is_match(line) {
-            errors.push(ClassifiedError {
-                error_class: ErrorClass::RuntimePanic,
-                file: pending_file.take(),
-                line: pending_line.take(),
-                error_summary: truncate(line, 200),
-                suggestion: suggestion_for(ErrorClass::RuntimePanic),
-            });
-        } else if re_link.is_match(line) {
-            errors.push(ClassifiedError {
-                error_class: ErrorClass::LinkError,
-                file: None,
-                line: None,
-                error_summary: truncate(line, 200),
-                suggestion: suggestion_for(ErrorClass::LinkError),
-            });
-        } else if let Some(caps) = re_lint.captures(line) {
-            let msg = caps.get(1).map_or("", |m| m.as_str());
-            errors.push(ClassifiedError {
-                error_class: ErrorClass::LintWarning,
-                file: pending_file.take(),
-                line: pending_line.take(),
-                error_summary: truncate(msg, 200),
-                suggestion: suggestion_for(ErrorClass::LintWarning),
-            });
-        }
-    }
-
-    errors
-}
-
-/// Infer an error class from the gate name when no raw output is available.
-fn infer_class_from_gate_name(gate_name: &str, summary: &str) -> ErrorClass {
-    let combined = format!("{gate_name} {summary}").to_lowercase();
-    if combined.contains("compile") || combined.contains("build") {
-        ErrorClass::CompileError
-    } else if combined.contains("test") {
-        ErrorClass::TestFailure
-    } else if combined.contains("clippy") || combined.contains("lint") {
-        ErrorClass::LintWarning
-    } else if combined.contains("link") {
-        ErrorClass::LinkError
-    } else if combined.contains("panic") {
-        ErrorClass::RuntimePanic
-    } else if combined.contains("timeout") || combined.contains("timed out") {
-        ErrorClass::Timeout
-    } else {
-        ErrorClass::Unknown
-    }
-}
-
-/// Return a human-friendly suggestion for the given error class.
 fn suggestion_for(class: ErrorClass) -> Option<String> {
     Some(
         match class {
@@ -2604,32 +2189,6 @@ fn plural(count: usize) -> &'static str {
 }
 
 // ---------------------------------------------------------------------------
-// Episode ID collection
-// ---------------------------------------------------------------------------
-
-/// Read `.roko/episodes.jsonl` and return up to 5 episode IDs whose
-/// `task_id` matches the given failed task. Returns most-recent-last.
-fn collect_episode_ids(workdir: &Path, task_id: &str) -> Vec<String> {
-    let mut ids: Vec<String> =
-        read_jsonl_lossy::<Value>(&RokoLayout::for_project(workdir).episodes_path())
-            .iter()
-            .filter(|episode| episode.get("task_id").and_then(Value::as_str) == Some(task_id))
-            // Prefer `id`; fall back to deprecated `episode_id`.
-            .filter_map(|episode| {
-                episode
-                    .get("id")
-                    .or_else(|| episode.get("episode_id"))
-                    .and_then(Value::as_str)
-            })
-            .filter(|id| !id.is_empty())
-            .map(String::from)
-            .collect();
-
-    // Keep only the last 5 (most recent).
-    ids.split_off(ids.len().saturating_sub(FAILED_TASK_EPISODE_IDS))
-}
-
-// ---------------------------------------------------------------------------
 // Cost collection from efficiency events
 // ---------------------------------------------------------------------------
 
@@ -2676,7 +2235,10 @@ pub fn render_lines(
     now_ms: i64,
 ) -> Vec<String> {
     let Some(run) = &report.graph_run else {
-        return snapshot_lines(report, style);
+        // Every report `build_report` makes has a Graph run; one built
+        // without shows its plan and status alone.
+        let title = format!("diagnose {}", style.bold(&report.plan_id));
+        return term_style::header(style, &title, &report.status);
     };
     let dot = format!(" {} ", style.glyph(Glyph::Dot));
     let state = state_words(run.checkpoint_status);
@@ -3214,319 +2776,15 @@ fn next_block(report: &DiagnoseReport, style: Style) -> Vec<String> {
     out
 }
 
-/// The report of a plan that last ran under the removed Runner-v2 engine,
-/// from its state snapshot: the failed task and its checks, and what to do.
-fn snapshot_lines(report: &DiagnoseReport, style: Style) -> Vec<String> {
-    let phase = report.phase.as_deref().unwrap_or("unknown");
-    let title = format!("diagnose {}", style.bold(&report.plan_id));
-    let context = format!(
-        "{} {} from an old run's state snapshot, phase {phase}",
-        report.status,
-        style.glyph(Glyph::Dot)
-    );
-    let mut out = term_style::header(style, &title, &context);
-    if let Some(failed) = &report.failed_task {
-        out.push(format!(
-            "  {} {}",
-            style.paint(Role::Fail, style.glyph(Glyph::Fail)),
-            failed.task_id
-        ));
-        if let Some(error) = &failed.last_error {
-            out.push(format!("    {}", style.paint(Role::Dim, error)));
-        }
-    }
-    for gate in report.gate_results.iter().filter(|gate| !gate.passed) {
-        let line = format!("check {} failed: {}", gate.gate_name, gate.summary);
-        out.push(format!("    {}", style.paint(Role::Dim, line)));
-    }
-    if !report.suggested_recovery.is_empty() {
-        out.push(String::new());
-        for line in &report.suggested_recovery {
-            out.push(format!("  {}", style.paint(Role::Dim, line)));
-        }
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
-// Recovery suggestions
-// ---------------------------------------------------------------------------
-
-fn build_recovery_suggestions(
-    status: &str,
-    gate_results: &[GateResultInfo],
-    git_state: Option<&GitStateInfo>,
-) -> Vec<String> {
-    let mut suggestions = Vec::new();
-
-    if status == "failed" {
-        let failed_gates: Vec<&GateResultInfo> =
-            gate_results.iter().filter(|g| !g.passed).collect();
-
-        if failed_gates.iter().any(|g| g.gate_name.contains("compile")) {
-            suggestions.push(
-                "Compile errors detected. Run `cargo build --workspace` to see full errors."
-                    .to_string(),
-            );
-        }
-        if failed_gates.iter().any(|g| g.gate_name.contains("test")) {
-            suggestions.push(
-                "Test failures detected. Run `cargo test --workspace` to see full output."
-                    .to_string(),
-            );
-        }
-        if failed_gates.iter().any(|g| g.gate_name.contains("clippy")) {
-            suggestions.push(
-                "Clippy warnings detected. Run `cargo clippy --workspace --no-deps -- -D warnings`."
-                    .to_string(),
-            );
-        }
-
-        if failed_gates.is_empty() {
-            suggestions.push(
-                "No gate failures recorded. Check the last_error field for agent-level failures."
-                    .to_string(),
-            );
-        }
-
-        suggestions.push("To retry: `roko plan run plans/ --resume-plan`".to_string());
-    }
-
-    if let Some(git) = git_state
-        && git.has_uncommitted_changes
-    {
-        suggestions.push(
-            "Uncommitted changes detected. Consider committing or stashing before retry."
-                .to_string(),
-        );
-    }
-
-    if status == "paused" {
-        suggestions.push("Plan is paused. Resume with `roko plan run`.".to_string());
-    }
-
-    if suggestions.is_empty() && status == "completed" {
-        suggestions.push("Plan completed successfully. No recovery needed.".to_string());
-    }
-
-    suggestions
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn derive_status_from_phases() {
-        let done: String = "done".into();
-        let failed: String = "failed".into();
-        let implementing: String = "implementing".into();
-        let queued: String = "queued".into();
-        let paused: String = "paused".into();
-        let err: String = "err".into();
-        assert_eq!(derive_status(Some(&done), None), "completed");
-        assert_eq!(derive_status(Some(&failed), None), "failed");
-        assert_eq!(derive_status(Some(&implementing), None), "running");
-        assert_eq!(derive_status(Some(&queued), None), "pending");
-        assert_eq!(derive_status(Some(&paused), None), "paused");
-        assert_eq!(derive_status(None, Some(&err)), "failed");
-        assert_eq!(derive_status(None, None), "unknown");
-    }
-
-    #[test]
-    fn derive_status_unknown_phase_with_error() {
-        let custom: String = "custom".into();
-        let oops: String = "oops".into();
-        assert_eq!(derive_status(Some(&custom), Some(&oops)), "failed");
-    }
-
-    #[test]
-    fn recovery_suggestions_compile_failure() {
-        let gates = vec![GateResultInfo {
-            task_id: None,
-            gate_name: "compile:cargo".into(),
-            rung: 1,
-            passed: false,
-            summary: "3 errors".into(),
-            duration_ms: 5000,
-            classified_errors: Vec::new(),
-        }];
-        let suggestions = build_recovery_suggestions("failed", &gates, None);
-        assert!(suggestions.iter().any(|s| s.contains("cargo build")));
-        assert!(suggestions.iter().any(|s| s.contains("resume-plan")));
-    }
-
-    #[test]
-    fn recovery_suggestions_completed() {
-        let suggestions = build_recovery_suggestions("completed", &[], None);
-        assert!(suggestions.iter().any(|s| s.contains("successfully")));
-    }
-
-    #[test]
-    fn recovery_suggestions_uncommitted_changes() {
-        let git = GitStateInfo {
-            current_branch: Some("main".into()),
-            has_uncommitted_changes: true,
-            plan_branch_exists: false,
-        };
-        let suggestions = build_recovery_suggestions("failed", &[], Some(&git));
-        assert!(suggestions.iter().any(|s| s.contains("Uncommitted")));
-    }
-
-    // ── ClassifiedError tests ────────────────────────────────────────
-
-    #[test]
-    fn classify_compile_error_from_output() {
-        let output = "\
-  --> crates/roko-cli/src/main.rs:42:10
-error[E0308]: mismatched types
-   |
-42 |     foo(bar)
-   |         ^^^ expected `u32`, found `&str`";
-        let errors = classify_gate_errors("compile:cargo", "", output);
-        assert!(!errors.is_empty());
-        assert_eq!(errors[0].error_class, ErrorClass::CompileError);
-        assert!(errors[0].error_summary.contains("mismatched types"));
-        assert_eq!(
-            errors[0].file.as_deref(),
-            Some("crates/roko-cli/src/main.rs")
-        );
-        assert_eq!(errors[0].line, Some(42));
-        assert!(errors[0].suggestion.is_some());
-    }
-
-    #[test]
-    fn classify_test_failure_from_output() {
-        let output = "test commands::diagnose::tests::my_test ... FAILED";
-        let errors = classify_gate_errors("test:cargo", "", output);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].error_class, ErrorClass::TestFailure);
-    }
-
-    #[test]
-    fn classify_panic_from_output() {
-        let output = "thread 'main' panicked at 'index out of bounds'";
-        let errors = classify_gate_errors("test:cargo", "", output);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].error_class, ErrorClass::RuntimePanic);
-    }
-
-    #[test]
-    fn classify_lint_from_output() {
-        let output = "\
-  --> crates/roko-cli/src/foo.rs:10:9
-warning: unused variable: `x`";
-        let errors = classify_gate_errors("clippy:cargo", "", output);
-        assert!(!errors.is_empty());
-        assert_eq!(errors[0].error_class, ErrorClass::LintWarning);
-        assert_eq!(
-            errors[0].file.as_deref(),
-            Some("crates/roko-cli/src/foo.rs")
-        );
-        assert_eq!(errors[0].line, Some(10));
-    }
-
-    #[test]
-    fn classify_link_error_from_output() {
-        let output = "ld: symbol(s) not found for architecture arm64";
-        let errors = classify_gate_errors("compile:cargo", "", output);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].error_class, ErrorClass::LinkError);
-    }
-
-    #[test]
-    fn classify_words_containing_ld_are_not_link_errors() {
-        let output = "cargo build of hello-world held the old build lock";
-        assert!(classify_output_lines(output).is_empty());
-    }
-
-    #[test]
-    fn classify_fallback_from_summary_when_no_output() {
-        let errors = classify_gate_errors("compile:cargo", "build failed with 3 errors", "");
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].error_class, ErrorClass::CompileError);
-        assert!(errors[0].error_summary.contains("build failed"));
-    }
-
-    #[test]
-    fn classify_unknown_gate() {
-        let errors = classify_gate_errors("custom:gate", "something went wrong", "");
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].error_class, ErrorClass::Unknown);
-        assert!(errors[0].suggestion.is_none());
-    }
-
-    #[test]
-    fn classify_empty_summary_and_output_produces_nothing() {
-        let errors = classify_gate_errors("test:cargo", "", "");
-        assert!(errors.is_empty());
-    }
-
-    #[test]
-    fn classify_passed_gate_produces_nothing() {
-        // classify_output_lines returns nothing for benign output.
-        let errors = classify_output_lines("Compiling roko-cli v0.1.0\nFinished dev [unoptimized]");
-        assert!(errors.is_empty());
-    }
 
     #[test]
     fn truncate_cuts_on_character_boundaries() {
         assert_eq!(truncate("short", 200), "short");
         assert_eq!(truncate("✗✗✗✗", 2), "✗✗...");
         assert_eq!(truncate("abcd", 4), "abcd");
-    }
-
-    // ── Episode ID tests ─────────────────────────────────────────────
-
-    #[test]
-    fn collect_episode_ids_missing_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ids = collect_episode_ids(tmp.path(), "task-1");
-        assert!(ids.is_empty());
-    }
-
-    #[test]
-    fn collect_episode_ids_filters_by_task() {
-        let tmp = tempfile::tempdir().unwrap();
-        let roko = tmp.path().join(".roko");
-        std::fs::create_dir_all(&roko).unwrap();
-        let content = [
-            r#"{"id":"ep-1","task_id":"task-1","agent_id":"a1"}"#,
-            r#"{"id":"ep-2","task_id":"task-2","agent_id":"a2"}"#,
-            r#"{"id":"ep-3","task_id":"task-1","agent_id":"a1"}"#,
-        ]
-        .join("\n");
-        std::fs::write(roko.join("episodes.jsonl"), content).unwrap();
-
-        let ids = collect_episode_ids(tmp.path(), "task-1");
-        assert_eq!(ids, vec!["ep-1", "ep-3"]);
-    }
-
-    #[test]
-    fn collect_episode_ids_caps_at_five() {
-        let tmp = tempfile::tempdir().unwrap();
-        let roko = tmp.path().join(".roko");
-        std::fs::create_dir_all(&roko).unwrap();
-        let lines: Vec<String> = (0..8)
-            .map(|i| format!(r#"{{"id":"ep-{i}","task_id":"task-1","agent_id":"a"}}"#))
-            .collect();
-        std::fs::write(roko.join("episodes.jsonl"), lines.join("\n")).unwrap();
-
-        let ids = collect_episode_ids(tmp.path(), "task-1");
-        assert_eq!(ids.len(), 5);
-        assert_eq!(ids, vec!["ep-3", "ep-4", "ep-5", "ep-6", "ep-7"]);
-    }
-
-    #[test]
-    fn collect_episode_ids_falls_back_to_episode_id_field() {
-        let tmp = tempfile::tempdir().unwrap();
-        let roko = tmp.path().join(".roko");
-        std::fs::create_dir_all(&roko).unwrap();
-        let content = r#"{"episode_id":"legacy-1","task_id":"task-1","agent_id":"a1"}"#;
-        std::fs::write(roko.join("episodes.jsonl"), content).unwrap();
-
-        let ids = collect_episode_ids(tmp.path(), "task-1");
-        assert_eq!(ids, vec!["legacy-1"]);
     }
 
     // ── Cost collection tests ────────────────────────────────────────
@@ -3593,9 +2851,7 @@ warning: unused variable: `x`";
         DiagnoseReport {
             plan_id: "test-plan".into(),
             status: status.into(),
-            source: ReportSource::RunnerSnapshot,
-            phase: Some("done".into()),
-            iteration: Some(1),
+            source: ReportSource::GraphCheckpoint,
             graph_run: None,
             plan_dir: None,
             failed_task: None,
@@ -3664,7 +2920,9 @@ warning: unused variable: `x`";
         assert_eq!(classified[0]["error_class"].as_str(), Some("compile_error"));
         assert_eq!(classified[0]["file"].as_str(), Some("src/main.rs"));
         assert_eq!(classified[0]["line"].as_u64(), Some(42));
-        assert_eq!(parsed["source"].as_str(), Some("runner_snapshot"));
+        assert_eq!(parsed["source"].as_str(), Some("graph_checkpoint"));
+        assert!(parsed.get("phase").is_none());
+        assert!(parsed.get("iteration").is_none());
         assert!(parsed.get("tasks").is_none());
     }
 
@@ -4781,111 +4039,33 @@ title = "Tidy the changelog"
 
     // ── Fallbacks ────────────────────────────────────────────────────
 
+    /// A plan without a Graph checkpoint has no run to report, whatever
+    /// Runner-v2 state an older roko left.
     #[test]
-    fn a_plan_without_a_graph_checkpoint_uses_the_runner_snapshot() {
+    fn a_plan_without_a_graph_checkpoint_has_no_run_to_report() {
         let workspace = tempfile::tempdir().expect("tempdir");
         let state = workspace.path().join(".roko/state");
         std::fs::create_dir_all(&state).expect("state dir");
         let executor = serde_json::json!({
-            "schema_version": 1,
             "plan_states": {
-                "legacy-plan": {
-                    "plan_id": "legacy-plan",
-                    "current_phase": { "kind": "implementing" },
-                    "iteration": 2,
-                    "last_error": "gate compile:cargo failed",
-                    "files_changed": ["src/lib.rs"],
-                    "gate_results": [{
-                        "gate_name": "compile:cargo",
-                        "rung": 1,
-                        "passed": false,
-                        "summary": "3 errors",
-                        "duration_ms": 1200
-                    }]
-                }
+                "legacy-plan": {"plan_id": "legacy-plan", "current_phase": {"kind": "failed"}}
             }
         });
-        std::fs::write(
-            state.join("executor.json"),
-            serde_json::to_vec(&executor).expect("serialize"),
-        )
-        .expect("executor.json");
+        for file in ["executor.json", "state-snapshot.json"] {
+            std::fs::write(state.join(file), executor.to_string()).expect("runner state");
+        }
 
-        let report = build_report(workspace.path(), "legacy-plan", false).expect("report");
-        assert_eq!(report.source, ReportSource::RunnerSnapshot);
-        // The phase, not the last error, says the plan is still being worked on.
-        assert_eq!(report.phase.as_deref(), Some("implementing"));
-        assert_eq!(report.status, "running");
-        assert_eq!(report.iteration, Some(2));
-        let failed = report.failed_task.as_ref().expect("failed task");
-        assert_eq!(
-            failed.last_error.as_deref(),
-            Some("gate compile:cargo failed")
+        let error = build_report(workspace.path(), "legacy-plan", false)
+            .expect_err("no Graph checkpoint")
+            .to_string();
+        assert!(
+            error.contains("No run state for plan 'legacy-plan'"),
+            "{error}"
         );
-        assert_eq!(failed.files_changed, ["src/lib.rs"]);
-        assert_eq!(report.gate_results[0].gate_name, "compile:cargo");
-        assert!(report.graph_run.is_none());
-        assert!(report.tasks.is_empty());
-    }
-
-    /// The report for `legacy-plan` from a Runner-v2 executor snapshot whose
-    /// state for the plan is `plan_state`.
-    fn runner_snapshot_report(plan_state: Value) -> DiagnoseReport {
-        let workspace = tempfile::tempdir().expect("tempdir");
-        let state = workspace.path().join(".roko/state");
-        std::fs::create_dir_all(&state).expect("state dir");
-        let executor = serde_json::json!({
-            "schema_version": 1,
-            "plan_states": { "legacy-plan": plan_state }
-        });
-        std::fs::write(
-            state.join("executor.json"),
-            serde_json::to_vec(&executor).expect("serialize"),
-        )
-        .expect("executor.json");
-        build_report(workspace.path(), "legacy-plan", false).expect("report")
     }
 
     #[test]
-    fn a_runner_snapshot_reports_its_phase() {
-        let running = serde_json::json!({
-            "plan_id": "legacy-plan",
-            "current_phase": { "kind": "implementing" },
-            "iteration": 1,
-            "paused": false
-        });
-        let report = runner_snapshot_report(running);
-        assert_eq!(report.phase.as_deref(), Some("implementing"));
-        assert_eq!(report.status, "running");
-        assert!(report.failed_task.is_none());
-
-        let paused = serde_json::json!({
-            "plan_id": "legacy-plan",
-            "current_phase": { "kind": "auto-fixing" },
-            "paused": true
-        });
-        let report = runner_snapshot_report(paused);
-        assert_eq!(report.phase.as_deref(), Some("auto-fixing"));
-        assert_eq!(report.status, "paused");
-        let suggestions = report.suggested_recovery.join("\n");
-        assert!(suggestions.contains("Plan is paused"), "{suggestions}");
-
-        let failed = serde_json::json!({
-            "plan_id": "legacy-plan",
-            "current_phase": { "kind": "failed", "reason": "AllTasksFailed" }
-        });
-        let report = runner_snapshot_report(failed);
-        assert_eq!(report.phase.as_deref(), Some("failed"));
-        assert_eq!(report.status, "failed");
-
-        // Older snapshots wrote the phase as a plain name.
-        let complete = phase_name(&serde_json::json!("complete"));
-        assert_eq!(complete.as_deref(), Some("complete"));
-        assert_eq!(derive_status(complete.as_ref(), None), "completed");
-    }
-
-    #[test]
-    fn missing_run_state_names_both_locations_and_the_checkpointed_plans() {
+    fn missing_run_state_names_the_graph_state_and_the_checkpointed_plans() {
         let workspace = tempfile::tempdir().expect("tempdir");
         let other = workspace.path().join(GRAPH_STATE_DIR).join("other-plan");
         std::fs::create_dir_all(&other).expect("checkpoint dir");
@@ -4899,7 +4079,7 @@ title = "Tidy the changelog"
             "{error}"
         );
         assert!(error.contains(".roko/state/graph"), "{error}");
-        assert!(error.contains("state-snapshot.json"), "{error}");
+        assert!(!error.contains("state-snapshot.json"), "{error}");
         assert!(
             error.contains("Plans with a Graph checkpoint: other-plan."),
             "{error}"

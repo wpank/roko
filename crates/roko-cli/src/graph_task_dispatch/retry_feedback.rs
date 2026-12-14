@@ -570,7 +570,7 @@ fn persist(state: &BookState, plan_id: &str) -> Option<PathBuf> {
             .map_err(std::io::Error::other)
             .and_then(|text| {
                 let text = roko_core::obs::scrub_secrets_in_json(&text);
-                roko_core::io::atomic_write(path, text.as_bytes())
+                roko_core::io::atomic_write_bytes(path, text.as_bytes())
             })
     };
     match written {
@@ -737,15 +737,12 @@ impl super::GraphTaskDispatcher {
     /// hand-back runs that attempt.
     pub fn hand_back(&self, plan_id: &str, task_id: &str, check: &str, feedback: GateFeedback) {
         self.restart_from_plan_tip(plan_id, task_id, "plan-check hand-back");
-        let key = format!("{plan_id}/{task_id}");
-        self.handed_back.lock().insert(key.clone());
-        self.unchanged_tries.lock().remove(&key);
-        let started = self
-            .task_attempts
-            .lock()
-            .get(&key)
-            .copied()
-            .unwrap_or_default();
+        let key = super::TaskRunKey::new(plan_id, task_id);
+        let started = self.task_runs.with(&key, |state| {
+            state.handed_back = true;
+            state.unchanged_try = false;
+            state.attempts_started
+        });
         let failing = [check.to_string()];
         let notice = RetryNotice {
             attempt: started,
@@ -762,9 +759,10 @@ impl super::GraphTaskDispatcher {
     /// counts as one that changed something.
     #[must_use]
     pub fn changed_nothing(&self, plan_id: &str, task_id: &str) -> bool {
-        self.unchanged_tries
-            .lock()
-            .contains(&format!("{plan_id}/{task_id}"))
+        self.task_runs
+            .with(&super::TaskRunKey::new(plan_id, task_id), |state| {
+                state.unchanged_try
+            })
     }
 }
 

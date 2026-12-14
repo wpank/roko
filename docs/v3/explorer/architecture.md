@@ -57,7 +57,6 @@ graph TB
         MCPSTDIO["roko-mcp-stdio<br/><i>JSON-RPC transport</i>"]
         PLUGIN["roko-plugin<br/><i>Signed deps, WASM hooks,<br/>strict admission</i>"]
         GATEWAY["roko-gateway<br/><i>9-stage inference pipeline,<br/>caching, cost, backpressure</i>"]
-        EVAL["roko-eval<br/><i>Evidence collector,<br/>criterion, profiles</i>"]
     end
 
     subgraph T6["Tier 6: Code Intelligence"]
@@ -96,13 +95,13 @@ graph TB
     subgraph T2["Tier 2: Execution Engine"]
         direction LR
         GRAPH["roko-graph<br/><i>Sole execution engine:<br/>DAG cells, parallel waves</i>"]
-        EXEC["roko-execution<br/><i>RuntimeServices builder,<br/>shared service facade</i>"]
+        EXEC["roko-execution<br/><i>diagnostics,<br/>authored-graph controller</i>"]
         RUNTIME["roko-runtime<br/><i>ProcessSupervisor,<br/>event bus, cancellation</i>"]
     end
 
     subgraph T1["Tier 1: Core Kernel"]
         direction LR
-        CORE["roko-core<br/><i>Signal type, 12 traits,<br/>config, tools, errors</i>"]
+        CORE["roko-core<br/><i>Signal type, 8 traits,<br/>config, tools, errors</i>"]
         PRIMS["roko-primitives<br/><i>HDC vectors, PAD affect,<br/>tier routing</i>"]
         FS["roko-fs<br/><i>JSONL substrate,<br/>GC, file layout</i>"]
         STD["roko-std<br/><i>Default trait impls,<br/>tool registry</i>"]
@@ -149,7 +148,6 @@ graph TB
 
     PLUGIN --> CORE
     GATEWAY --> CORE
-    EVAL --> CORE
     MCPGH --> MCPSTDIO
 
     CHAIN --> CORE
@@ -174,7 +172,7 @@ graph TB
     click FS "/depth/00-architecture/substrate-trait" "JSONL substrate"
     click STD "/depth/00-architecture/scorer-gate-router-composer-policy" "Default trait implementations"
     click GRAPH "/03-GRAPH" "Graph execution engine"
-    click EXEC "/04-EXECUTION" "RuntimeServices builder"
+    click EXEC "/04-EXECUTION" "Diagnostics and the authored-graph controller"
     click RUNTIME "/depth/04-execution/runtime-harness" "Process supervisor and event bus"
     click AGENT "/05-AGENT" "Agent dispatch and providers"
     click COMPOSE "/06-COMPOSITION" "Prompt composition"
@@ -195,7 +193,6 @@ graph TB
     click LANGGO "/depth/34-code-intel/language-providers" "Go language provider"
     click PLUGIN "/depth/19-tools/plugin-sdk" "Plugin SDK"
     click GATEWAY "/20-GATEWAY" "Inference gateway"
-    click EVAL "/depth/07-gates/evaluation-lifecycle" "Evaluation framework"
     click MCPGH "/depth/19-tools/mcp-github" "GitHub MCP"
     click MCPSTDIO "/depth/19-tools/mcp-architecture" "MCP stdio transport"
     click CHAIN "/23-PAYMENTS-ECONOMY" "Chain and economy"
@@ -216,7 +213,7 @@ every other crate depends on. They perform no I/O themselves.
 
 | Crate | Primary responsibility | Key types |
 |-------|----------------------|-----------|
-| [roko-core](/01-SIGNAL) | Signal type, 12 kernel traits, config, tools, errors | `Signal`, `ContentHash`, `Kind`, `Score` |
+| [roko-core](/01-SIGNAL) | Signal type, 8 kernel traits, config, tools, errors | `Signal`, `ContentHash`, `Kind`, `Score` |
 | [roko-primitives](/depth/00-architecture/score-7-axis-appraisal) | Pre-core math: HDC vectors, PAD affect, tier routing | `HdcVector`, `PadVector`, `InferenceTier` |
 | [roko-fs](/depth/00-architecture/substrate-trait) | Append-only JSONL substrate, GC, workspace layout | `FileSubstrate`, `RokoLayout` |
 | [roko-std](/depth/00-architecture/scorer-gate-router-composer-policy) | Default trait implementations, tool registry | `SumScorer`, `StaticToolRegistry` |
@@ -228,7 +225,7 @@ The machinery that runs task DAGs.
 | Crate | Primary responsibility | Key types |
 |-------|----------------------|-----------|
 | [roko-graph](/03-GRAPH) | Sole execution engine: DAG cells, wave execution, cost enforcement | `GraphEngine`, `ProductionPlanTopology` |
-| [roko-execution](/04-EXECUTION) | Shared runtime services builder for CLI/serve/ACP | `RuntimeServices` |
+| [roko-execution](/04-EXECUTION) | Diagnostic service and the authored-graph controller | `AuthoredGraphController` |
 | [roko-runtime](/depth/04-execution/runtime-harness) | Process supervisor, event bus, cancellation tokens | `ProcessSupervisor`, `EventBus` |
 
 ### Tier 3: Agent and Composition {#tier-3}
@@ -267,12 +264,12 @@ User-facing and integration surfaces.
 ### Tier 6-9: Ecosystem {#tier-6-9}
 
 Code intelligence, MCP servers, plugins, chain primitives, and standalone apps.
-See the [Crate Map](./crate-map) for the full dependency diagram.
+See the [Crate Map](./crate-map.md) for the full dependency diagram.
 
 ---
 
 ## Related
 
 - [Architecture Guide](/35-ARCHITECTURE) -- narrative companion with worked examples
-- [Crate Map](./crate-map) -- detailed dependency diagram with all 37 crates
-- [Data Flow Animator](./data-flow) -- step-through animated workflows
+- [Crate Map](./crate-map.md) -- detailed dependency diagram of the workspace crates
+- [Data Flow Animator](./data-flow.md) -- step-through animated workflows

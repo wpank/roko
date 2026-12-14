@@ -1488,21 +1488,21 @@ specifications:
 
 | # | File | Content |
 |---|------|---------|
-| 1 | `docs/v1/10-dreams/01-three-phase-cycle.md` | Phase state machine, concurrent execution, resource allocation |
-| 2 | `docs/v1/10-dreams/02-nrem-replay.md` | Full Mattar-Daw math, 4 replay modes, HDC encoding, K-medoids, SM-2, PER/HER/ERE connections, triple coupling, goal-ensemble replay (1,380 lines) |
-| 3 | `docs/v1/10-dreams/03-rem-imagination.md` | Pearl SCM levels, Boden creativity modes, backtracking counterfactuals, emotional depotentiation, conceptual blending |
-| 4 | `docs/v1/10-dreams/04-consolidation-and-staging.md` | Staging buffer schema, confidence ladder, promotion mechanics |
-| 5 | `docs/v1/10-dreams/05-dream-evolution.md` | Memetic selection, strategy evolution, BVSR theory |
-| 6 | `docs/v1/10-dreams/06-hdc-counterfactual-synthesis.md` | Vector-space counterfactuals, episode interpolation, feature substitution |
-| 7 | `docs/v1/10-dreams/07-hypnagogia-engine.md` | Four-layer pipeline, stochastic resonance, novelty search, serendipity scoring |
-| 8 | `docs/v1/10-dreams/08-divergence-and-alpha.md` | Alpha convergence problem, agent-specific experiential divergence |
-| 9 | `docs/v1/10-dreams/09-threat-simulation.md` | Revonsuo's threat simulation theory, downward counterfactuals |
-| 10 | `docs/v1/10-dreams/10-hauntology-in-dreams.md` | Derrida's hauntology, spectral agency, unique experiential ghosts |
-| 11 | `docs/v1/10-dreams/11-inner-worlds-and-rendering.md` | Internal world models, dream rendering pipeline |
-| 12 | `docs/v1/10-dreams/12-sleep-time-compute.md` | Lin et al. 2025, compute budget, sleepwalker mode, privacy |
-| 13 | `docs/v1/10-dreams/13-scheduling-and-triggers.md` | Trigger types, scheduling algorithm, plan-completion triggers |
-| 14 | `docs/v1/10-dreams/14-oneirography.md` | Dream journals, reporting, archive queries |
-| 15 | `docs/v1/10-dreams/15-cross-system-integration.md` | Integration points with NeuroStore, Daimon, CascadeRouter, Graph |
-| 16 | `docs/v1/10-dreams/16-implementation-status.md` | Implementation tracking per component |
-| 17 | `docs/v1/10-dreams/17-advanced-dream-concepts.md` | Advanced topics: triple coupling, novelty search, spreading activation |
-| 18 | `docs/v1/10-dreams/INDEX.md` | Section index and navigation |
+| 1 | `docs/archive/v1/10-dreams/01-three-phase-cycle.md` | Phase state machine, concurrent execution, resource allocation |
+| 2 | `docs/archive/v1/10-dreams/02-nrem-replay.md` | Full Mattar-Daw math, 4 replay modes, HDC encoding, K-medoids, SM-2, PER/HER/ERE connections, triple coupling, goal-ensemble replay (1,380 lines) |
+| 3 | `docs/archive/v1/10-dreams/03-rem-imagination.md` | Pearl SCM levels, Boden creativity modes, backtracking counterfactuals, emotional depotentiation, conceptual blending |
+| 4 | `docs/archive/v1/10-dreams/04-consolidation-and-staging.md` | Staging buffer schema, confidence ladder, promotion mechanics |
+| 5 | `docs/archive/v1/10-dreams/05-dream-evolution.md` | Memetic selection, strategy evolution, BVSR theory |
+| 6 | `docs/archive/v1/10-dreams/06-hdc-counterfactual-synthesis.md` | Vector-space counterfactuals, episode interpolation, feature substitution |
+| 7 | `docs/archive/v1/10-dreams/07-hypnagogia-engine.md` | Four-layer pipeline, stochastic resonance, novelty search, serendipity scoring |
+| 8 | `docs/archive/v1/10-dreams/08-divergence-and-alpha.md` | Alpha convergence problem, agent-specific experiential divergence |
+| 9 | `docs/archive/v1/10-dreams/09-threat-simulation.md` | Revonsuo's threat simulation theory, downward counterfactuals |
+| 10 | `docs/archive/v1/10-dreams/10-hauntology-in-dreams.md` | Derrida's hauntology, spectral agency, unique experiential ghosts |
+| 11 | `docs/archive/v1/10-dreams/11-inner-worlds-and-rendering.md` | Internal world models, dream rendering pipeline |
+| 12 | `docs/archive/v1/10-dreams/12-sleep-time-compute.md` | Lin et al. 2025, compute budget, sleepwalker mode, privacy |
+| 13 | `docs/archive/v1/10-dreams/13-scheduling-and-triggers.md` | Trigger types, scheduling algorithm, plan-completion triggers |
+| 14 | `docs/archive/v1/10-dreams/14-oneirography.md` | Dream journals, reporting, archive queries |
+| 15 | `docs/archive/v1/10-dreams/15-cross-system-integration.md` | Integration points with NeuroStore, Daimon, CascadeRouter, Graph |
+| 16 | `docs/archive/v1/10-dreams/16-implementation-status.md` | Implementation tracking per component |
+| 17 | `docs/archive/v1/10-dreams/17-advanced-dream-concepts.md` | Advanced topics: triple coupling, novelty search, spreading activation |
+| 18 | `docs/archive/v1/10-dreams/INDEX.md` | Section index and navigation |

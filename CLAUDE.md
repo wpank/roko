@@ -1,6 +1,8 @@
 # Roko
 
-Roko is a Rust toolkit for building agents that build themselves. 36 workspace members, ~1.2M LOC, 11,000+ tests.
+Roko is a Rust toolkit for building agents that build themselves. How it works and why: `docs/ARCHITECTURE.md`.
+How to build, test and change it: `CONTRIBUTING.md`. The docs map: `docs/README.md` (`docs/v3` is the canonical
+reference tree; `docs/archive/` is historical). Every crate has a README.
 
 **Goal**: roko is a cybernetic multi-agent orchestration harness. it turns requests into plans, executes their tasks
 via Claude agents, validates with gates, and persists results. The core loop is wired. Your job
@@ -17,17 +19,17 @@ What each subsystem is and where it lives. The table makes no maturity or status
 
 | Component | What it is | Where |
 |---|---|---|
-| Kernel | `Signal` (backed by the `Engram` struct), the 12 kernel traits, the signal-selection loop helper | `crates/roko-core/` (`src/engram.rs`, `src/loop_tick.rs`) |
+| Kernel | `Signal` (`Engram` is its legacy alias) and the 8 kernel traits | `crates/roko-core/` (`src/signal.rs`, `src/traits.rs`) |
 | Graph engine | The only plan executor: a DAG of Cells with topology, cost state and checkpoints | `crates/roko-graph/` (`src/engine.rs`) |
 | Graph plan execution (host side) | Plan runner, control, delivery, feedback, workspaces and per-task dispatch for Graph runs | `crates/roko-cli/src/graph_execution/`, `crates/roko-cli/src/graph_task_dispatch.rs` |
-| Runner support modules | Gate dispatch, persistence, output sinks, preflight, merge, resume, plan loading/DAG, queue manifests. The Runner-v2 event loop was deleted on 2026-09-06, and the `runner::run()` stub was removed in `725f21e05` | `crates/roko-cli/src/runner/` |
+| Runner support modules | Gate dispatch, persistence (record paths, event log writers, gate thresholds), event line formatting, merge, plan loading/DAG, queue manifests. The Runner-v2 event loop was deleted on 2026-09-06, the `runner::run()` stub was removed in `725f21e05`, and its run-state, resume, output-sink and preflight modules in December 2026 | `crates/roko-cli/src/runner/` |
 | Agent dispatch | Provider-neutral dispatch, prompt building, model routing; provider adapters | `crates/roko-cli/src/dispatch/`, `crates/roko-agent/` (`src/dispatcher/mod.rs`) |
 | Gates | Gate implementations and the rung pipeline; a Graph run checks a task through its authored verify steps and then `[[gates.rungs]]` in `graph_task_dispatch/verification.rs`; `run_gate_once` is kept only for its own tests until gap-c42c8e removes it; `ProductionGateService` runs the rich-topology plan-gate cells and the audit re-run | `crates/roko-gate/`, `crates/roko-cli/src/graph_task_dispatch/verification.rs`, `crates/roko-cli/src/runner/gate_dispatch.rs` |
-| Prompt assembly | Layered system prompt builder and role templates | `crates/roko-compose/` (`src/system_prompt_builder.rs`, `src/templates/`), `crates/roko-cli/src/dispatch/prompt_builder.rs` |
-| Safety | Role authorization, pre/post checks, tool policy | `crates/roko-agent/src/safety/` |
-| Runtime services | Shared `RuntimeServices` builder (the service facade for CLI, serve and ACP) | `crates/roko-execution/` |
+| Prompt assembly | Layered system prompt builder; each role's identity text; `RoleSystemPromptSpec`, the one constructor of plan, editor and chat system prompts | `crates/roko-compose/` (`src/system_prompt_builder.rs`, `src/role_identity.rs`, `src/role_prompts.rs`), `crates/roko-cli/src/dispatch/prompt_builder.rs` |
+| Safety | Role authorization, pre/post checks, tool policy; one shell-command policy (`check_shell_command`) on every agent path, which the Claude CLI hook applies by running `roko hook pre-tool-use` | `crates/roko-agent/src/safety/`, `crates/roko-std/src/tool/builtin/sandbox/shell.rs` |
+| Diagnostics and authored graphs | The diagnostic service and the controller behind `roko graph run` (the `RuntimeServices` facade was deleted on 2026-12-10, find-2ebc2a: nothing built it in production) | `crates/roko-execution/` (`src/diagnostics/`, `src/authored_graph.rs`) |
 | Process supervision | ProcessSupervisor, event bus, cancellation | `crates/roko-runtime/` |
-| Execution state | Per-plan Graph checkpoint, activity log and cost state | `.roko/state/graph/<plan>/` (`checkpoint.json`, `activities.jsonl`, `costs.json`) |
+| Execution state | Per-plan Graph checkpoint and activity log; since checkpoint schema v5 the checkpoint's committed generation holds spend, holds and the raised ceiling (find-b6a2af) | `.roko/state/graph/<plan>/` (`checkpoint.json`, `activities.jsonl`; checkpoints older than v5 also have `costs.json`) |
 | Episodes | Per-turn episode records. `hdc_fingerprint`, written only when `[learning] episode_hdc_fingerprint = true` (off by default), is `HdcVector::from_seed` of the serialized prompt and outcome, i.e. one 64-bit FNV-1a hash expanded into a vector. It identifies exact inputs; it does not measure semantic similarity | `crates/roko-cli/src/runtime_feedback/episodes.rs`, `crates/roko-primitives/src/hdc.rs`, `.roko/episodes.jsonl` |
 | Learning | Model routing (CascadeRouter), bandits, playbooks, prompt experiments, efficiency events | `crates/roko-learn/`; state in `.roko/learn/` (`cascade-router.json`, `gate-thresholds.json`, `efficiency.jsonl`) |
 | Knowledge and dreams | Durable knowledge store, distillation, tiers; offline Dream consolidation | `crates/roko-neuro/`, `crates/roko-dreams/` |
@@ -42,7 +44,7 @@ What each subsystem is and where it lives. The table makes no maturity or status
 | GitHub integration | `roko github status`; `GitHubOps` trait with no-op and live adapters; `[github]` config | `crates/roko-cli/src/commands/github.rs`, `crates/roko-cli/src/github_ops.rs`, `crates/roko-cli/src/github_ops_impl.rs`, `roko.toml` |
 | Plugins | Plugin manifests, declarative tools, capability policy, dependency resolution | `crates/roko-plugin/` |
 | Chain primitives | Chain client plus local registry, marketplace, arena and DeFi state machines; parked (see below) | `crates/roko-chain/` |
-| Signal log | The kernel substrate's log (`FileSubstrate`; a legacy `engrams.jsonl` is read only as a fallback). `roko serve` writes it; plan runs do not. `roko status` and `roko replay` read it | `.roko/signals.jsonl` (path logic in `crates/roko-fs/src/layout.rs`) |
+| Signal log | The kernel substrate's log (`FileSubstrate`; a legacy `engrams.jsonl` is read only as a fallback). `roko serve` writes it; plan runs do not. `roko status` and `roko replay` read it | `.roko/signals.jsonl` (path logic in `crates/roko-core/src/layout.rs`) |
 | Plan run records | What a plan run writes: per run, an attempt-open line and one settled verdict per attempt (`attempts.jsonl`) and the run manifest (`manifest.json`); for the workspace, the run's dashboard events (`events.jsonl`); per plan, the execution state above | `.roko/runs/<run>/` (`attempts.jsonl`, `manifest.json`), `.roko/events.jsonl` |
 
 ## Parked (off the default build)
@@ -88,19 +90,18 @@ is what happened to the old backlog. `.roko/GAPS.md` and `tmp/backlog/` are froz
 
 ## Architecture
 
-The primary protocol noun is `Signal`, backed by the `Engram` struct and its
-`pub type Signal = Engram` alias in `roko-core/src/engram.rs`. The kernel exposes 12 traits
-(Store, ColdStore, Score, Verify, Route, Compose, React, Bus, Observe, Connect, Trigger,
-Substrate). Missing or unknown safety contracts fail closed: unsupported tool use is denied.
+The primary protocol noun is `Signal` (`roko-core/src/signal.rs`); `Engram` is its legacy
+alias. The kernel exposes 8 traits, each with production implementations (Store, ColdStore,
+Score, Verify, Compose, React, Bus, Connect; `roko-core/src/traits.rs`). Missing or unknown
+safety contracts fail closed: unsupported tool use is denied.
 The conceptual workflow is query -> score -> route -> compose -> act -> verify -> write ->
 react. Production ownership is explicit: `roko run` sizes a prompt and runs it as a one-task plan,
 or as a plan it writes first, with `run_graph_plan` (backlog #276 retired `WorkflowEngine`); plans
 use the Graph engine,
-which is the only plan executor, and the core `select_compose_verify_persist` helper covers only
-the non-ACT/non-BROADCAST signal-selection subset. Backlog #260 made Graph the default. The
-Runner-v2 event loop was deleted on 2026-09-06 (`6b5da8616`); `--engine legacy` and
-`--engine runner-v2` are still parsed (`PlanEngine` in `crates/roko-cli/src/main.rs`) but rejected with an error
-(`crates/roko-cli/src/commands/plan.rs`).
+which is the only plan executor and calls the subsystems through their concrete types, not
+through a generic loop over the traits. Backlog #260 made Graph the default. The
+Runner-v2 event loop was deleted on 2026-09-06 (`6b5da8616`), and the `--engine` flag that
+selected it is gone (find-8b5295).
 `#NNN` numbers in this file are backlog items, not GitHub PRs.
 
 ## Self-hosting workflow
@@ -136,9 +137,9 @@ cargo run -p roko-cli -- status
 `roko run --plan "<prompt>"` does steps 1 and 4 in one go: it writes the plan, shows it, and asks
 before running it (`--yes` skips the question). A small change needs no plan:
 `roko run "<prompt>"` sizes the prompt and runs a small one as one checked task. The PRD pipeline
-(`roko prd`) and `roko do` were removed on 2026-10-02 (`tmp/workflow-audit/`); for one release
-they still parse and exit 1 with their replacement. `roko develop` (an error since 2026-09-04) is
-gone.
+(`roko prd`) and `roko do` were removed on 2026-10-02 (`tmp/workflow-audit/`), and their
+parse-and-exit stubs went on 2026-12-10 with `roko develop`, `dev`, `up`, `tune` and `layer-check`
+(find-8b5295). Every command takes the global `--workdir <dir>`, which wins over `--repo`.
 
 ### Opt-in FAST self-development
 
@@ -187,7 +188,7 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | Command | What it does |
 |---|---|
 | `roko plan list/show/create` | Manage plans |
-| `roko plan run <dir>` | Execute plans through the Graph engine (the only engine; `--engine legacy`/`runner-v2` exits with an error). On a terminal it shows the live view: a line per task and a footer of tasks, time and spend, then a summary ending in one Next command; `--tui` opens the dashboard instead. `--no-holdout` runs it in maximize mode (decision 4115) |
+| `roko plan run <dir>` | Execute plans through the Graph engine (the only engine). On a terminal it shows the live view: a line per task and a footer of tasks, time and spend, then a summary ending in one Next command; `--tui` opens the dashboard instead. `--no-holdout` runs it in maximize mode (decision 4115) |
 | `roko plan generate/regenerate` | Generate a plan from a prompt, file, notes or backlog spec (runs nothing), or regenerate one in place |
 | `roko plan import --mori <dir>` | Import mori plan directories (`.mori/plans/<plan>/`) as roko plans, their checks included; no model runs |
 | `roko plan index` | Rebuild or verify the deterministic plans index |
@@ -246,7 +247,6 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | `roko learn gates` | Show adaptive gate threshold state |
 | `roko learn knowledge-stats` | Show durable knowledge entry counts |
 | `roko learn inspect gates/routing/budget` | Read-only subsystem inspection (thresholds, routing, budget) |
-| `roko learn tune gates/routing/budget` | (deprecated) Alias for `learn inspect` |
 | `roko audit status/replay/reveal/incidents` | What the random deep audits of green attempts found, read-only: window estimates, the strictness ladder, routing trust, a lottery replay, a run's draws recomputed from its revealed key, incidents |
 
 ### Jobs
@@ -314,19 +314,19 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 
 | Crate | Path | What |
 |---|---|---|
-| roko-core | `crates/roko-core/` | Signal + 12 traits, types, config, tools, errors |
+| roko-core | `crates/roko-core/` | Signal + 8 kernel traits, types, config, tools, errors |
 | roko-agent | `crates/roko-agent/` | 12 LLM provider kinds (AnthropicApi, ClaudeCli, CodexCli, OpenAiCompat, CursorAcp, CursorCli, PerplexityApi, GeminiApi, GeminiCli, CerebrasApi, Hermes, OpenClaw), pools, MCP, tool loop, safety |
 | roko-agent-server | `crates/roko-agent-server/` | Per-agent HTTP sidecar: `/message` (real LLM dispatch), `/stream` WS, `/predictions`, `/research`, `/tasks` |
 | roko-serve | `crates/roko-serve/` | HTTP control plane: REST routes + SSE + WebSocket on :6677 |
-| roko-gate | `crates/roko-gate/` | 19 gates, 7-rung pipeline, adaptive thresholds |
-| roko-compose | `crates/roko-compose/` | Prompt assembly, 11 role templates, enrichment |
+| roko-gate | `crates/roko-gate/` | Gates, the 7-rung pipeline, adaptive thresholds; its README says which gates run where |
+| roko-compose | `crates/roko-compose/` | Prompt assembly: system prompt builder, role identities, `RoleSystemPromptSpec`, enrichment |
 | roko-conductor | `crates/roko-conductor/` | 13 watchers, circuit breaker, diagnosis |
 | roko-learn | `crates/roko-learn/` | Episodes, playbooks, bandits, model routing, experiments, efficiency |
 | roko-cli | `crates/roko-cli/` | CLI, plan DAG/runner, merge queue, worktree manager, ratatui TUI |
 | roko-fs | `crates/roko-fs/` | FileSubstrate (JSONL), GC, layout |
 | roko-std | `crates/roko-std/` | 35 definitions in a default build (16 executable local + 19 GitHub MCP); 52 with `--features chain` (the 17 chain tools); HTTP MCP clients/resolvers retained at runtime |
-| roko-execution | `crates/roko-execution/` | RuntimeServices builder, diagnostic service, execution control, feedback settlement |
-| roko-runtime | `crates/roko-runtime/` | ProcessSupervisor, event bus, cancellation, workflow contract |
+| roko-execution | `crates/roko-execution/` | Diagnostic service and the authored-graph controller |
+| roko-runtime | `crates/roko-runtime/` | ProcessSupervisor, event bus, cancellation, the run report |
 | roko-primitives | `crates/roko-primitives/` | HDC vectors, tier routing |
 | roko-neuro | `crates/roko-neuro/` | Durable knowledge store, distillation, tier progression |
 | roko-mcp-code | `crates/roko-mcp-code/` | Code-intelligence MCP server |
@@ -338,7 +338,7 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | roko-acp | `crates/roko-acp/` | ACP (Agent Client Protocol) server for Cursor/external agent integration |
 | roko-plugin | `crates/roko-plugin/` | Plugin manifests, executable declarative tools, canonical tier/capability policy, semantic-version/dependency resolution |
 | roko-graph | `crates/roko-graph/` | Graph engine, DAG cells, topology, cost state |
-| roko-demo | `crates/roko-demo/` | Demo/example binary for showcasing features |
+| roko-demo, mirage-rs, roko-chain-watcher | `crates/roko-demo/`, `apps/mirage-rs/`, `apps/roko-chain-watcher/` | The chain demo, its local EVM stand-in and watcher: their own workspace (`chain/Cargo.toml`), outside default builds (find-0a8cdb) |
 | roko-chain | `crates/roko-chain/` | Parked (`--features chain`): chain client/runtime primitives plus tested local registry, marketplace, arena, and DeFi state machines. daeji owns node/BFT/precompiles in a separate repo. |
 
 ## Absolute paths
@@ -353,7 +353,7 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | **Agent dispatcher** | `/Users/will/dev/nunchi/roko/roko/crates/roko-agent/src/dispatcher/mod.rs` |
 | **Safety layer** | `/Users/will/dev/nunchi/roko/roko/crates/roko-agent/src/safety/` |
 | **System prompt builder** | `/Users/will/dev/nunchi/roko/roko/crates/roko-compose/src/system_prompt_builder.rs` |
-| **Role templates** | `/Users/will/dev/nunchi/roko/roko/crates/roko-compose/src/templates/` |
+| **Role identities and prompt specs** | `/Users/will/dev/nunchi/roko/roko/crates/roko-compose/src/role_identity.rs`, `role_prompts.rs` |
 | **Work graph (status, open work)** | `/Users/will/dev/nunchi/roko/roko/work/` |
 | **Frozen gap log** | `/Users/will/dev/nunchi/roko/roko/.roko/GAPS.md` |
 | **Roko data dir** | `/Users/will/dev/nunchi/roko/roko/.roko/` |
@@ -385,10 +385,12 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 
 ```bash
 cd /Users/will/dev/nunchi/roko/roko
-rustup update stable          # Need 1.91+ for alloy deps
+rustup show                   # installs the toolchain rust-toolchain.toml pins
 cargo build --workspace
 cargo test --workspace
 cargo clippy --workspace --no-deps -- -D warnings
+# The chain workspace (roko-demo, mirage-rs, roko-chain-watcher) builds apart:
+cargo test --manifest-path chain/Cargo.toml --target-dir target --workspace --all-features
 ```
 
 ### Pre-commit checks (MANDATORY before any commit)
@@ -423,7 +425,10 @@ Long-term priorities that still hold:
 2. **Learning loops on the Graph path**: several feedback paths were attached to the deleted
    Runner-v2 event loop and have not been re-attached to Graph runs. Graph runs emit
    `FeedbackEvent::PlanCompleted` once per plan again, now for the daimon sink alone (q-6b7cca
-   option 2); the loops still to turn on are staged in spec-7a71d6.
+   option 2). Each `.roko/learn` store has one owner now: Graph runs own the learned state and a
+   capture writes only its episode and costs (find-e6f156; the table is in roko-learn's README).
+   What is left: the vision loop, serve's bench dispatch and roko serve still write the router
+   (find-c4e0f8).
 3. **roko tracks its own work**: the `roko work` CLI (it extends `roko backlog`, per
    `work/README.md`) plus plan-task `closes = [...]` links, so that roko itself maintains the work
    graph.

@@ -6,6 +6,8 @@
 //! - Standard chat models → [`PerplexityChatAgent`]
 
 use crate::agent::{Agent, AgentResult, derived_output};
+use crate::http::ReqwestPoster;
+use crate::openai_compat_backend::OpenAiCompatLlmBackend;
 use crate::perplexity::PerplexityDeepResearchAgent;
 use crate::perplexity::chat::PerplexityChatAgent;
 use crate::perplexity::embed;
@@ -14,10 +16,10 @@ use crate::perplexity::types::SearchOptions;
 use crate::provider::openai_compat::tool_registry_for_options;
 use crate::provider::{
     AgentCreationError, AgentOptions, PERPLEXITY_SEARCH_OPTIONS_ARG_PREFIX, ProviderAdapter,
-    ProviderError, TurnCapEnforcement, build_provider_tool_dispatcher,
-    tool_loop_max_iterations_for_options,
+    TurnCapEnforcement, build_provider_tool_dispatcher, tool_loop_max_iterations_for_options,
 };
 use crate::tool_loop::ToolLoop;
+use crate::tool_loop::backends::openai_compat_client;
 use crate::translate::{OpenAiTranslator, Translator};
 use async_trait::async_trait;
 use roko_core::agent::ProviderKind;
@@ -25,7 +27,6 @@ use roko_core::agent::ProviderKind;
 use roko_core::config::DEFAULT_TTFT_TIMEOUT_MS;
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
 use roko_core::{Body, Context, Kind, Provenance, Signal};
-use serde_json::Value;
 use std::sync::Arc;
 
 /// Default Perplexity API base URL.
@@ -162,9 +163,25 @@ fn perplexity_search_options(model: &ModelProfile, options: &AgentOptions) -> Se
     search_options
 }
 
+/// The OpenAI-compatible client a Perplexity model's calls go through: the
+/// client every OpenAI-compatible provider's calls go through, configured from
+/// `provider` and `model` the same way, at the timeout `options` give.
+fn perplexity_client(
+    provider: &ProviderConfig,
+    model: &ModelProfile,
+    options: &AgentOptions,
+) -> Result<OpenAiCompatLlmBackend, AgentCreationError> {
+    let mut provider = provider.clone();
+    provider.timeout_ms = Some(options.effective_timeout_ms(provider.timeout_ms));
+    let client = openai_compat_client(&provider, model, Arc::new(ReqwestPoster::new()))?
+        .ok_or(AgentCreationError::InvalidKind(provider.kind))?;
+    Ok(client
+        .with_live_output(options.live_output.clone())
+        .with_provider_semaphores(options.provider_semaphores.clone()))
+}
+
 fn perplexity_tool_loop_agent(
-    api_key: String,
-    base_url: String,
+    provider: &ProviderConfig,
     model: &ModelProfile,
     options: &AgentOptions,
 ) -> Result<Box<dyn Agent>, AgentCreationError> {
@@ -172,13 +189,9 @@ fn perplexity_tool_loop_agent(
     let translator: Arc<dyn Translator> = Arc::new(OpenAiTranslator);
     let dispatcher =
         build_provider_tool_dispatcher(registry, resolver, options, model, translator.format());
-    let timeout_ms = options.effective_timeout_ms(None);
     let backend = Arc::new(PerplexityToolLoopBackend::new(
-        api_key,
-        base_url,
-        model.slug.clone(),
-        perplexity_search_options(model, options),
-        timeout_ms,
+        perplexity_client(provider, model, options)?,
+        &perplexity_search_options(model, options),
     ));
 
     let tool_loop = ToolLoop::new(translator, dispatcher, backend.clone())
@@ -275,16 +288,22 @@ impl ProviderAdapter for PerplexityAdapter {
         }
 
         if model.supports_tools {
-            return perplexity_tool_loop_agent(api_key, base_url, model, options);
+            return perplexity_tool_loop_agent(provider, model, options);
         }
 
         let name = agent_name(options, &format!("perplexity:{}", model.slug));
-        let timeout = options.effective_timeout_ms(None);
-
-        Ok(Box::new(
-            PerplexityChatAgent::new(api_key, base_url, model.slug.clone(), name, timeout)
-                .with_search_options(perplexity_search_options(model, options)),
-        ))
+        let mut agent = PerplexityChatAgent::new(
+            perplexity_client(provider, model, options)?,
+            model.slug.clone(),
+            name,
+        )
+        .with_search_options(perplexity_search_options(model, options));
+        // The caller's instructions (a task's role prompt, the research
+        // prompt) reach a model without tools as they reach one with them.
+        if let Some(prompt) = &options.system_prompt {
+            agent = agent.with_system_prompt(prompt.clone());
+        }
+        Ok(Box::new(agent))
     }
 
     fn supports_local_tool_runtime(&self) -> bool {
@@ -293,42 +312,6 @@ impl ProviderAdapter for PerplexityAdapter {
 
     fn turn_cap_enforcement(&self, _provider: &ProviderConfig) -> TurnCapEnforcement {
         TurnCapEnforcement::ToolLoop
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        let error_msg_lower = body
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase();
-
-        match status {
-            402 => ProviderError::InsufficientCredits,
-            429 => {
-                if crate::provider::error_classify::is_billing_message(&error_msg_lower) {
-                    ProviderError::InsufficientCredits
-                } else {
-                    ProviderError::RateLimit {
-                        retry_after_ms: body
-                            .pointer("/retry_after")
-                            .and_then(|v| v.as_u64())
-                            .map(|s| s * 1000),
-                    }
-                }
-            }
-            401 => ProviderError::AuthFailure,
-            403 => {
-                if crate::provider::error_classify::is_billing_message(&error_msg_lower) {
-                    ProviderError::InsufficientCredits
-                } else {
-                    ProviderError::AuthFailure
-                }
-            }
-            404 => ProviderError::ModelNotFound,
-            408 | 504 => ProviderError::Timeout,
-            500..=599 => ProviderError::ServerError(status),
-            _ => ProviderError::Other(format!("HTTP {status}")),
-        }
     }
 }
 
@@ -547,77 +530,5 @@ mod tests {
             panic!("expected MissingApiKey error");
         };
         assert_eq!(env_name, "PERPLEXITY_API_KEY");
-    }
-
-    #[test]
-    fn perplexity_adapter_classify_rate_limit_with_retry_after() {
-        let err = PerplexityAdapter.classify_error(429, &serde_json::json!({ "retry_after": 10 }));
-        match err {
-            ProviderError::RateLimit {
-                retry_after_ms: Some(ms),
-            } => assert_eq!(ms, 10_000),
-            other => panic!("unexpected: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn perplexity_adapter_classify_rate_limit_no_retry_after() {
-        let err = PerplexityAdapter.classify_error(429, &serde_json::Value::Null);
-        assert!(matches!(
-            err,
-            ProviderError::RateLimit {
-                retry_after_ms: None
-            }
-        ));
-    }
-
-    #[test]
-    fn perplexity_adapter_classify_auth() {
-        assert!(matches!(
-            PerplexityAdapter.classify_error(401, &serde_json::Value::Null),
-            ProviderError::AuthFailure
-        ));
-        assert!(matches!(
-            PerplexityAdapter.classify_error(403, &serde_json::Value::Null),
-            ProviderError::AuthFailure
-        ));
-    }
-
-    #[test]
-    fn perplexity_adapter_classify_not_found() {
-        assert!(matches!(
-            PerplexityAdapter.classify_error(404, &serde_json::Value::Null),
-            ProviderError::ModelNotFound
-        ));
-    }
-
-    #[test]
-    fn perplexity_adapter_classify_timeout() {
-        assert!(matches!(
-            PerplexityAdapter.classify_error(408, &serde_json::Value::Null),
-            ProviderError::Timeout
-        ));
-        assert!(matches!(
-            PerplexityAdapter.classify_error(504, &serde_json::Value::Null),
-            ProviderError::Timeout
-        ));
-    }
-
-    #[test]
-    fn perplexity_adapter_classify_server_error() {
-        assert!(matches!(
-            PerplexityAdapter.classify_error(500, &serde_json::Value::Null),
-            ProviderError::ServerError(500)
-        ));
-        assert!(matches!(
-            PerplexityAdapter.classify_error(503, &serde_json::Value::Null),
-            ProviderError::ServerError(503)
-        ));
-    }
-
-    #[test]
-    fn perplexity_adapter_classify_other() {
-        let err = PerplexityAdapter.classify_error(422, &serde_json::Value::Null);
-        assert!(matches!(err, ProviderError::Other(msg) if msg == "HTTP 422"));
     }
 }

@@ -3211,11 +3211,10 @@ mod tests {
     fn mismatched_and_malformed_records_are_quarantined() {
         let dir = tempfile::tempdir().unwrap();
         let path = index_in(dir.path(), "r1");
-        std::fs::write(
+        write_private(
             &path,
             "{bad}\n{\"type\":\"run.started\",\"run_id\":\"other\"}\n{\"type\":\"run.started\",\"run_id\":\"r1\",\"event\":{\"run_id\":\"other\"}}\n{\"type\":\"run.started\",\"run_id\":\"r1\"}\n",
-        )
-        .unwrap();
+        );
         let page = read_index_page(
             &path,
             "r1",
@@ -3236,7 +3235,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = index_in(dir.path(), "r1");
         let complete = "{\"type\":\"run.started\",\"run_id\":\"r1\"}\n";
-        std::fs::write(&path, format!("{complete}{{\"type\":\"run.completed\"")).unwrap();
+        write_private(&path, &format!("{complete}{{\"type\":\"run.completed\""));
         let page = read_index_page(
             &path,
             "r1",
@@ -3258,9 +3257,9 @@ mod tests {
     fn filtered_pagination_resumes_after_last_emitted_match() {
         let dir = tempfile::tempdir().unwrap();
         let path = index_in(dir.path(), "r1");
-        std::fs::write(
+        write_private(
             &path,
-            [
+            &([
                 json!({"type":"gate.completed","run_id":"r1","rung":0}),
                 json!({"type":"agent.message","run_id":"r1","text":"between"}),
                 json!({"type":"gate.completed","run_id":"r1","rung":1}),
@@ -3269,9 +3268,8 @@ mod tests {
             .map(|value| serde_json::to_string(&value).unwrap())
             .collect::<Vec<_>>()
             .join("\n")
-                + "\n",
-        )
-        .unwrap();
+                + "\n"),
+        );
         let first = read_index_page_filtered(
             &path,
             "r1",
@@ -3304,11 +3302,10 @@ mod tests {
     fn type_filter_and_secret_scrubbing_apply_before_response() {
         let dir = tempfile::tempdir().unwrap();
         let path = index_in(dir.path(), "r1");
-        std::fs::write(
+        write_private(
             &path,
             "{\"type\":\"agent.completed\",\"run_id\":\"r1\",\"message\":\"Bearer abcdefghijklmnopqrstuvwxyz1234\"}\n{\"type\":\"run.completed\",\"run_id\":\"r1\"}\n",
-        )
-        .unwrap();
+        );
         let page = read_index_page(
             &path,
             "r1",
@@ -3701,6 +3698,118 @@ mod tests {
                 .expect("failover_refused");
             assert!((refused_usd - 0.0068).abs() < 1e-9, "{metrics}");
         }
+    }
+
+    /// gap-ae2586: SPENT reads the same from the hub's snapshot (what the
+    /// TUI and a reloading client read) as from this summary (what Hermes
+    /// reads), for one run's events: a settled try, a running try whose
+    /// provider refused a call before it failed over, a helper call, and
+    /// what earlier processes of the resumed run spent, which the summary
+    /// gives as `carried_usd` beside `cost_usd`.
+    #[test]
+    fn the_hub_snapshot_spends_what_the_run_summary_does() {
+        use roko_core::dashboard_snapshot::{
+            AttemptSettlement, DashboardEvent, DashboardSnapshot, PlanSetEntry,
+            side_call_usd_metric,
+        };
+
+        let call = |task: &str, attempt: u32, so_far: f64| DashboardEvent::CallCost {
+            plan_id: "p1".into(),
+            task_id: task.into(),
+            attempt,
+            call: 1,
+            model: "glm-4.7".into(),
+            input_tokens: 1_000,
+            output_tokens: 100,
+            cache_read_tokens: 0,
+            cost_usd: Some(0.125),
+            attempt_cost_usd: so_far,
+            reasoning_tokens: 0,
+            finish_reason: None,
+            wall_ms: None,
+            first_token_ms: None,
+            outcome: None,
+        };
+        let metric = |task: &str, metric: String, usd: f64| DashboardEvent::EfficiencyEvent {
+            plan_id: "p1".into(),
+            task_id: task.into(),
+            attempt: Some(1),
+            metric,
+            value: usd,
+        };
+        let events = [
+            DashboardEvent::PlanSetLoaded {
+                plans: vec![PlanSetEntry {
+                    plan_id: "p1".into(),
+                    tasks_total: 2,
+                    ..PlanSetEntry::default()
+                }],
+            },
+            DashboardEvent::BudgetCarried {
+                plan_id: "p1".into(),
+                carried_usd: 0.5,
+                settled_usd: 0.0,
+                ceiling_usd: None,
+                detail: String::new(),
+            },
+            DashboardEvent::PlanStarted {
+                plan_id: "p1".into(),
+                tasks_total: 2,
+            },
+            // T1's try: two calls, then its cost row and settlement.
+            call("T1", 1, 0.125),
+            call("T1", 1, 0.25),
+            metric("T1", "cost_usd".into(), 0.25),
+            DashboardEvent::AttemptSettled {
+                plan_id: "p1".into(),
+                task_id: "T1".into(),
+                attempt: 1,
+                settled: Box::new(AttemptSettlement {
+                    verdict: "passed".into(),
+                    ..AttemptSettlement::default()
+                }),
+            },
+            // T2's try, running: a call refused before it failed over, its
+            // substitute's call and a helper call.
+            call("T2", 1, 0.25),
+            metric("T2", side_call_usd_metric(FAILOVER_REFUSED_SIDE_CALL), 0.25),
+            call("T2", 1, 0.375),
+            metric("T2", side_call_usd_metric("helper"), 0.0625),
+        ];
+
+        let mut snapshot = DashboardSnapshot::default();
+        for event in &events {
+            snapshot.apply(event);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let index = index_in(dir.path(), "g1");
+        let rows = events
+            .iter()
+            .map(|event| {
+                let mut row = serde_json::to_value(event).expect("event json");
+                row["run_id"] = json!("g1");
+                row
+            })
+            .collect::<Vec<_>>();
+        write_rows(&index, &rows);
+        let page = read_index_page(
+            &index,
+            "g1",
+            EventSource::Runner,
+            0,
+            100,
+            MAX_PAGE_SCAN_BYTES,
+            &BTreeSet::new(),
+            &LogScrubber::new(),
+        )
+        .unwrap();
+        let metrics = summarize_events(&page.events)["metrics"].clone();
+        let summary_cost = metrics["cost_usd"].as_f64().expect("cost_usd");
+        assert_eq!(summary_cost, 0.6875, "{metrics}");
+        let carried = run_summary("g1", &page.events, None, &RokoConfig::default())["carried_usd"]
+            .as_f64()
+            .expect("carried_usd");
+        assert_eq!(snapshot.run_spent_usd(), summary_cost + carried);
     }
 
     /// gap-cb9044: `?skip=live_text,heartbeats` leaves a run's streamed
@@ -6376,5 +6485,97 @@ mod tests {
                 .map(|(task, status)| (task.to_string(), status.to_string()))
             )
         );
+    }
+
+    /// bug-02f151: under umask 002, Ubuntu's default for a user with their
+    /// own group, a run's events reach its route. The test runs itself again
+    /// in a child process under that umask, as the umask is the whole
+    /// process's: the child writes a run's events into a fresh workspace as a
+    /// plan run does (the global log, then the run's own index) and reads
+    /// them back through `GET /api/runs/{id}/events`.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_run_s_events_reach_its_route_under_umask_002() {
+        const CHILD: &str = "ROKO_TEST_UMASK_002_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", r#"umask 002 && exec "$0" "$@""#])
+                .arg(std::env::current_exe().expect("the test binary"))
+                .args([
+                    "--exact",
+                    "routes::runs::tests::a_run_s_events_reach_its_route_under_umask_002",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .expect("run the test under umask 002");
+            assert!(
+                output.status.success(),
+                "under umask 002:\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "the child ran no test: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &FsPath| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("probe");
+        std::fs::write(&probe, b"").unwrap();
+        assert_eq!(mode(&probe), 0o664, "the child runs under umask 002");
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let deploy_backend = Arc::from(
+                    crate::deploy::create_backend("manual", None, None, None)
+                        .expect("manual backend"),
+                );
+                let state = Arc::new(
+                    AppState::new(
+                        dir.path().to_path_buf(),
+                        Arc::new(crate::runtime::NoOpRuntime),
+                        RokoConfig::default(),
+                        deploy_backend,
+                    )
+                    .expect("AppState::new"),
+                );
+                let global = state.layout.events_jsonl_path();
+                for row in [
+                    json!({"type":"run_started","run_id":"g1","ts_millis":1}),
+                    json!({"type":"run_completed","run_id":"g1","outcome":"succeeded","duration_ms":10,"ts_millis":2}),
+                ] {
+                    let line = serde_json::to_vec(&row).unwrap();
+                    roko_fs::log_rotation::append_jsonl_line_sync(&global, &line, 100)
+                        .expect("the global log");
+                    let (_, mut index) = roko_fs::run_index::open_run_index_append(&global, "g1")
+                        .expect("the run's own index");
+                    std::io::Write::write_all(&mut index, &[line.as_slice(), b"\n"].concat())
+                        .unwrap();
+                }
+
+                let response = get_run_events(
+                    State(state),
+                    Path("g1".into()),
+                    HeaderMap::new(),
+                    Query(EventQuery::default()),
+                )
+                .await
+                .expect("the run's events");
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("body");
+                let page = serde_json::from_slice::<Value>(&body).expect("json");
+                assert_eq!(page["events"].as_array().map(Vec::len), Some(2), "{page}");
+            });
+        assert_eq!(mode(&dir.path().join(".roko")), 0o700);
     }
 }

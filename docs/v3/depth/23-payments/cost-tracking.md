@@ -1,6 +1,6 @@
 # Cost Tracking
 
-> Depth file for [23-PAYMENTS](../../23-PAYMENTS.md) -- CostsDb, CostsLog, and
+> Depth file for [23-PAYMENTS-ECONOMY](../../23-PAYMENTS-ECONOMY.md) -- CostsDb, CostsLog, and
 > per-request LLM cost recording and querying.
 
 ---

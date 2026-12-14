@@ -9,10 +9,10 @@ goal = "tooling"
 size = "S"
 subsystem = ["roko-learn", "roko-serve/routes", "roko-cli/tui"]
 created = 2026-10-15
-updated = 2026-10-15
+updated = 2026-12-10
 last_verified = 2026-10-15
 source = "status-quo-2026-10-15#finding-42"
-anchors = ["crates/roko-learn/src/holdout.rs", "crates/roko-learn/src/post_gate_reflection.rs::generate_post_gate_reflection", "crates/roko-learn/src/retrieval_outcome.rs", "crates/roko-serve/src/routes/neuro.rs", "crates/roko-cli/src/tui/views/learning_view.rs"]
+anchors = ["crates/roko-learn/src/post_gate_reflection.rs::generate_post_gate_reflection", "crates/roko-learn/src/retrieval_outcome.rs", "crates/roko-serve/src/routes/neuro.rs", "crates/roko-cli/src/tui/views/learning_view.rs"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["spec-9a3131", "q-3a1648"], supersedes = [], duplicate_of = "" }
 
@@ -64,3 +64,8 @@ The `[[verify]]` command passes and the workspace builds and tests clean.
 
 Keep `crates/roko-learn/src/homeostasis/holdout.rs`. The census in `loop_audit/census.rs` may name the retired file
 as history; that is fine. Parent: the hygiene epic spec-9a3131.
+
+2026-12-10 (refactor round, RE1, find-f8889a, commit 0403958e0): `holdout.rs` is deleted, and the loop census's
+L-holdout findings point at its own `HOLDOUT_STATE` reader of a leftover file. Still here: `post_gate_reflection.rs`,
+which `LearningRuntime::record_completed_run` (the capture path, find-e6f156) writes through and `roko learn` reads, so
+its fate follows find-e6f156; and `retrieval_outcome.rs`, which still feeds roko serve's neuro route.

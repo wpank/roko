@@ -92,8 +92,8 @@ impl GraphTaskDispatcher {
             if let Some(pack) = gates.packs.get(name) {
                 return &pack.rungs;
             }
-            let key = (spec.plan_id.clone(), format!("missing pack {name}"));
-            if self.unpacked_domains.lock().insert(key) {
+            let notice = format!("missing pack {name}");
+            if self.note_once(spec, notice) {
                 tracing::warn!(
                     plan_id = %spec.plan_id,
                     pack = name,
@@ -106,8 +106,7 @@ impl GraphTaskDispatcher {
             !matches!(domain, TaskDomain::Code) && !gates.packs.contains_key(domain.label())
         });
         if let Some(domain) = unpacked {
-            let key = (spec.plan_id.clone(), domain.label().to_string());
-            if self.unpacked_domains.lock().insert(key) {
+            if self.note_once(spec, domain.label().to_string()) {
                 tracing::info!(
                     plan_id = %spec.plan_id,
                     domain = domain.label(),
@@ -139,6 +138,13 @@ impl GraphTaskDispatcher {
         )))
     }
 
+    /// Whether `notice` about `spec`'s plan is new, which notes it: each is
+    /// logged once per plan.
+    fn note_once(&self, spec: &TaskExecutionSpec, notice: String) -> bool {
+        self.plan_runs
+            .with(&spec.plan_id, |plan| plan.notices.insert(notice))
+    }
+
     /// Warn, once per plan, that the `[profiles.<label>]` entry of `domain`
     /// sets `model`, `effort` or `max_iterations`, which the tier ladder's
     /// routing does not read (9125).
@@ -147,11 +153,7 @@ impl GraphTaskDispatcher {
             return;
         };
         let routing = own.model.is_some() || own.effort.is_some() || own.max_iterations.is_some();
-        let key = (
-            spec.plan_id.clone(),
-            format!("profile routing {}", domain.label()),
-        );
-        if routing && self.unpacked_domains.lock().insert(key) {
+        if routing && self.note_once(spec, format!("profile routing {}", domain.label())) {
             tracing::warn!(
                 plan_id = %spec.plan_id,
                 domain = domain.label(),

@@ -1,5 +1,7 @@
 # 07 -- Learning Loops
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [08-LEARNING.md](../v3/08-LEARNING.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > The architecture organizes learning as four cybernetic loops at increasing
 > timescales. Current code ships concrete learning modules and runner feedback
 > paths; realizing every loop as a declarative Loop Graph remains target design.

@@ -1,5 +1,7 @@
 # 12 — Extension System
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Extension = Cell that intercepts another Cell's pipeline. Every data flow through an Extension is tagged with its capability provenance via CaMeL IFC. Extensions cannot launder capabilities. 8 layers, 22 hooks, 6 decision enums, 5-tier packaging.
 > **Implementation status:** E32 MANIFEST COMPLETE (8/8) -- the current Rust Extension trait has 23 hooks across 8
 > layers, CaMeL IFC tags, manifest/plugin loading, dependency ordering, hook isolation,

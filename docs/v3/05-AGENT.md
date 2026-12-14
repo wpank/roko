@@ -2,7 +2,7 @@
 
 > Agent = provider-backed LLM runtime + tool loop + safety layer + cognitive
 > autonomy. The Agent trait is the bridge between Roko's deterministic kernel
-> (12 traits, Signals, Cells) and the stochastic, side-effecting world of
+> (kernel traits, Signals, Cells) and the stochastic, side-effecting world of
 > language models.
 
 > **Implementation status (2026-09):** All 12 provider kinds are wired through
@@ -298,7 +298,7 @@ graph LR
 | Field | Value |
 |-------|-------|
 | **Config key** | `kind = "openai_compat"` (alias: `open_ai_compat`) |
-| **Protocol** | OpenAI Chat Completions API (`/v1/chat/completions`) |
+| **Protocol** | OpenAI Chat Completions API at `{base_url}/chat/completions`: the base names the version path (`https://api.openai.com/v1`, z.ai's `https://api.z.ai/api/paas/v4`), for models with and without tools alike |
 | **Capabilities** | Tool calling, streaming, reasoning_content parsing, image inputs (when profile `supports_vision = true`), provider routing (OpenRouter) |
 | **Models** | Any model served via the OpenAI-compatible endpoint: GPT-5, DeepSeek, ZhipuAI GLM, Moonshot Kimi, OpenRouter, local models |
 | **Tool format** | `openai_json` |
@@ -549,9 +549,9 @@ pub struct ChatRequest {
 ## 5. Agent Roles and Role-to-Template Mapping
 
 28 `AgentRole` variants are defined at `crates/roko-core/src/agent.rs`. Each
-role maps to a compose template (in `crates/roko-compose/src/templates/`) that
-provides role-specific system prompt content through the 9-layer
-`SystemPromptBuilder`.
+built-in role has an identity text (in `crates/roko-compose/src/role_identity.rs`)
+that opens its system prompt; `RoleSystemPromptSpec` builds the rest of the prompt
+through the 9-layer `SystemPromptBuilder`.
 
 ### Role catalog
 

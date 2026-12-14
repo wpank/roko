@@ -226,6 +226,7 @@ mod tests {
 
     use super::*;
     use crate::graph_task_dispatch::GraphFeedbackContext;
+    use crate::graph_task_dispatch::task_run::TaskRunKey;
     use crate::graph_task_dispatch::tests::{
         FIXTURE_HANG_GUARD_SECS, make_spec, make_test_dispatcher, no_auto_fix,
     };
@@ -346,7 +347,9 @@ command = "false"
             "{first:?}"
         );
         assert!(
-            dispatcher.uncounted_tries.lock().is_empty(),
+            dispatcher
+                .task_runs
+                .all(|tasks| tasks.values().all(|state| !state.uncounted_try)),
             "the ladder took the blocked try off its count"
         );
         let second = dispatcher.dispatch(&spec, Vec::new(), &ctx).await;
@@ -357,11 +360,10 @@ command = "false"
             "loud\n"
         );
         let handed = dispatcher
-            .blocked
-            .lock()
-            .get("demo/T2")
-            .cloned()
-            .expect("the hand-back");
+            .task_runs
+            .with(&TaskRunKey::new("demo", "T2"), |state| {
+                state.blocked.clone()
+            });
         assert_eq!(handed.owners.len(), 1);
         assert_eq!(
             (handed.owners[0].0.as_str(), handed.owners[0].1.as_str()),

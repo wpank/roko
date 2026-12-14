@@ -4,10 +4,11 @@ Learning subsystems -- episodic memory, pattern discovery, model routing, and fe
 
 ## What it does
 
-Consumes the signal stream produced by the orchestrator and agents, persists durable records
-of what worked, and surfaces reusable knowledge back to the composer and router. Includes
-bandit-based model selection, cost-quality Pareto optimization, anomaly detection, and
-adaptive routing with budget enforcement.
+Holds the stores a run learns into and the policies that read them back. Graph runs drive it
+from roko-cli (`crates/roko-cli/src/graph_execution/plan_runner.rs` builds the feedback sinks,
+`crates/roko-cli/src/graph_task_dispatch/` calls the stores per attempt); capture episodes reach it
+through `runtime_feedback`'s `LearningRuntime`, which records a capture and trains nothing. The
+crate doc in `src/lib.rs` maps every module by who uses it.
 
 ## Key types and modules
 
@@ -15,8 +16,10 @@ adaptive routing with budget enforcement.
 - `playbook` / `playbook_rules` -- reusable patterns extracted from episodes
 - `skill_library` -- structured skills agents can invoke
 - `cascade_router` -- cost/quality model cascade with tier routing
-- `model_router` / `routing_extras` -- lookahead and calibration around cascade decisions
-- `bandits` -- Thompson sampling for model/prompt selection
+- `model_router` -- the LinUCB contextual bandit the cascade router wraps
+- `bandits` -- the elastic weight consolidation regularizer LinUCB's arms carry
+- `telemetry` / `loop_audit` -- a run's records, and the loop auditor and census that read them
+- `homeostasis` / `self_model` -- the M1 controller and the M3 self-model
 - `prompt_experiment` / `model_experiment` -- A/B experiment infrastructure
 - `pattern_discovery` -- mining episodes for recurring shapes
 - `provider_health` -- per-provider circuit breaker for LLM routing
@@ -24,7 +27,6 @@ adaptive routing with budget enforcement.
 - `anomaly` -- runaway loop, cost spike, and quality degradation detection
 - `pareto` -- cost-quality Pareto frontier computation
 - `budget` -- budget tracking and enforcement guardrails
-- `context_pack_cache` -- cached prompts keyed by task fingerprint
 - `efficiency` / `aggregate` -- per-turn efficiency JSONL telemetry
 - `bayesian_confidence` -- Beta-Binomial confidence updating (AS-07)
 - `conductor` -- learned intervention policy for conductor retries/aborts
@@ -44,7 +46,29 @@ let model = router.select(&task_context)?;
 
 ## Architecture
 
-Sits between the orchestrator (which emits events) and the composer/router (which consumes
-learned knowledge). The `event_subscriber` module fans runtime events into the appropriate
-learning subsystems. Persisted state lives under `.roko/learn/`. The cascade router and
-prompt experiments feed directly back into the agent dispatcher's model selection.
+Persisted state lives under `.roko/learn/`; shared JSON stores are written through a locked
+read-merge-write so roko serve and a plan run can share a workspace. The cascade router and
+prompt experiments feed back into dispatch's model and prompt choices.
+
+## Who writes each store
+
+Learned state, what a later dispatch reads back to choose, changes only from a settled verdict
+on the Graph path. A capture (research, plan writing, agent exec, bench, chat, an ACP prompt) has
+no verdict: its caller sets `success`. It records what it can know (its episode, its cost, its
+provider's health) and trains nothing (find-e6f156, decided 2026-12-11). Paths are under
+`.roko/learn/` unless they say otherwise.
+
+| Store | Writer | Rule |
+|---|---|---|
+| `.roko/episodes.jsonl` | Graph runs (roko-cli `EpisodeSink`); captures (`LearningRuntime`, ACP) | append-only; a learner reads the episode's `learning_label` |
+| `costs.jsonl`, `efficiency.jsonl` | every priced model call: Graph runs, captures, chat, distillation | append-only, a row per call |
+| `efficiency-summaries.jsonl`, `gate-outcomes.jsonl`, `retry-outcomes.jsonl`, `knowledge-seeds.jsonl`, `provider-model-outcomes.jsonl` | captures (`LearningRuntime`) | append-only records derived from the capture's episode |
+| `provider-health.json` | the provider-call boundary: Graph dispatch, captures, ACP, serve | locked merge; the newest record per provider wins |
+| `cascade-router.json`, `wal/` | Graph runs: the routing sink journals each settled outcome, and the run saves the router at its end (`ModelCallJournal`); roko serve and the vision loop observe their own calls too (find-c4e0f8) | the router learns from its own picks' learning labels (decision 4111); a locked delta merge |
+| `experiments.json` | Graph runs (roko-cli `graph_task_dispatch/prompt_experiment.rs`); roko serve and ACP prompts settle their own trials too (find-c4e0f8) | a locked transaction; a trial settles once |
+| `playbooks/` | Graph runs (`VerifiedPlaybookSink`, attempt outcomes, hindsight) | verified passes |
+| `section-effects.json` | Graph runs, through `feedback_service` | model-call outcomes by prompt section |
+| `gate-thresholds.json` | Graph runs (roko-cli `graph_task_dispatch/gate_learning.rs`) | `GateThresholds::update_locked` |
+| the controllers' and auditors' stores (homeostasis, self-model, loop audit, run metrics, section bandit, reflexes, error patterns, knowledge feedback) | Graph runs | settled verdicts |
+| `c-factor.jsonl` | `roko status`, `roko knowledge`, `roko bench` (`refresh_cfactor_snapshot`) | a snapshot appended on request |
+| `skills.json`, `playbook-rules.toml`, `post-gate-reflections.json`, `latency-stats.json` | none: prompting, `roko learn` and model routing read them | learned state that no Graph-path learner writes |

@@ -1,5 +1,7 @@
 # 24 -- DeFi Infrastructure
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Target architecture for the economic substrate: yield perpetuals, cooperative clearing, multi-chain data aggregation, and agent DeFi capabilities. In a future live execution path, all DeFi types are domain-specific Cell specializations implementing standard protocols and every trade flows through the DeFiRiskEngine (a Verify-protocol Cell) before execution. The shipped E41 local registries do not yet have that runtime wiring.
 
 > **Implementation status (2026-08-16): PARTIAL — E41 complete (8/8).** `roko-chain::defi` now ships local instrument types, checked bond and insurance lifecycles, reputation-option pricing, synthetic-index valuation, and provider-neutral market-rate effects. `roko-daimon` ships the two pure affect-sizing functions. The eight product HTTP paths are authenticated, scope/RBAC-classified **501 contract stubs**, not live product APIs. Yield perpetuals, cooperative clearing, venue adapters, durable/on-chain adapters, and `DeFiRiskEngine` remain ASPIRATIONAL with zero runtime callers. The former benchmark-rate vertical was removed in 2026-08 and is not a dependency of the shipped product primitives.

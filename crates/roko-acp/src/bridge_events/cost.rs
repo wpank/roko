@@ -458,14 +458,16 @@ pub(crate) fn acp_efficiency_event(
     }
 }
 
-/// Emit an [`AgentEfficiencyEvent`] to `.roko/learn/efficiency.jsonl`.
+/// Append an [`AgentEfficiencyEvent`] to `.roko/learn/efficiency.jsonl` and
+/// wait for the write.
 ///
-/// This is fire-and-forget: the write is spawned on a blocking thread so it
-/// never delays the response stream, and failures are logged but swallowed.
-pub(crate) fn emit_acp_efficiency_event(workdir: &Path, event: AgentEfficiencyEvent) {
+/// The write runs on a blocking thread, off the async workers, and it lands
+/// before this returns: a prompt's learning records settle before the prompt
+/// does (bug-0e081d). A failure is logged and swallowed.
+pub(crate) async fn emit_acp_efficiency_event(workdir: &Path, event: AgentEfficiencyEvent) {
     let path = workdir.join(".roko").join("learn").join("efficiency.jsonl");
 
-    task::spawn_blocking(move || {
+    let written = task::spawn_blocking(move || {
         let line = match serde_json::to_string(&event) {
             Ok(json) => json,
             Err(err) => {
@@ -476,7 +478,11 @@ pub(crate) fn emit_acp_efficiency_event(workdir: &Path, event: AgentEfficiencyEv
         if let Err(err) = roko_core::io::append_jsonl_line(&path, &line) {
             tracing::warn!(error = %err, "failed to write efficiency event");
         }
-    });
+    })
+    .await;
+    if let Err(error) = written {
+        tracing::warn!(error = %error, "efficiency event writer failed");
+    }
 }
 
 pub(crate) fn acp_role_for_mode(mode: &str) -> AgentRole {
@@ -654,11 +660,7 @@ pub(crate) fn truncate_to_title(text: &str, max_len: usize) -> String {
     if first_line.len() <= max_len {
         return first_line.to_owned();
     }
-    let mut end = max_len;
-    // Back up to last word boundary.
-    while end > 0 && !first_line.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = first_line.floor_char_boundary(max_len);
     // Try to find a space to break at a word boundary.
     if let Some(space_pos) = first_line[..end].rfind(' ') {
         format!("{}...", &first_line[..space_pos])
@@ -672,11 +674,7 @@ pub(crate) fn truncate_assistant_history(text: &str) -> String {
         return text.to_owned();
     }
 
-    let mut end = MAX_HISTORY_ASSISTANT_BYTES;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-
+    let end = text.floor_char_boundary(MAX_HISTORY_ASSISTANT_BYTES);
     let mut truncated = String::with_capacity(end + "...[truncated]".len());
     truncated.push_str(&text[..end]);
     truncated.push_str("...[truncated]");

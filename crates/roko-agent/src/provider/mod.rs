@@ -7,7 +7,7 @@
 //! ## Relationship to `Agent`
 //!
 //! The concrete backends in this crate, such as `ClaudeCliAgent`,
-//! `CodexAgent`, `CursorAgent`, and `OllamaAgent`, still implement
+//! `ExecAgent`, `CursorAgent` and `ToolLoopAgent`, still implement
 //! [`Agent`](crate::Agent). The provider layer does not replace that trait.
 //! Instead, it chooses and configures one of those implementations from
 //! `RokoConfig` plus a model key, then returns `Box<dyn Agent>` to the
@@ -61,7 +61,7 @@ use roko_core::config::schema::{DataLlmConfig, ModelProfile, ProviderConfig};
 use roko_core::defaults::{DEFAULT_MAX_TOOL_ITERATIONS, DEFAULT_REQUEST_TIMEOUT_MS};
 use roko_core::pricing_snapshot::PricingConfig;
 use roko_core::tool::{
-    CorrelationEnvelope, MetricsSink, ToolDef, ToolFormat, ToolRegistry, TraceSink,
+    CorrelationEnvelope, MetricsSink, ToolDef, ToolFormat, ToolPermission, ToolRegistry, TraceSink,
 };
 use roko_core::{ModelInputMessage, Temperament};
 use serde_json::Value;
@@ -616,9 +616,7 @@ pub fn build_provider_tool_dispatcher(
         format,
         ..ToolCallIdentity::default()
     };
-    if let Some(role) = options.agent_contract.as_ref().and_then(|contract| {
-        serde_json::from_value::<roko_core::AgentRole>(Value::String(contract.role.clone())).ok()
-    }) {
+    if let Some(role) = options.agent_contract.as_ref().and_then(contract_role) {
         identity.role = role;
     }
     let mut dispatcher = scoped_tool_dispatcher(registry, resolver, options.tool_audit.clone())
@@ -629,17 +627,56 @@ pub fn build_provider_tool_dispatcher(
     Arc::new(dispatcher)
 }
 
-/// Attach `options`' per-call trace and metrics sinks and its tool
-/// correlation to a tool-loop agent, so each of its tool calls leaves a
-/// trace, a metrics record and audit lines that join back to the run
-/// (find-f489db), and its tool calls' budgets (bug-c22bd9).
+/// The [`roko_core::AgentRole`] a contract binds, or `None` for a role roko
+/// does not know.
+fn contract_role(contract: &AgentContract) -> Option<roko_core::AgentRole> {
+    serde_json::from_value(Value::String(contract.role.clone())).ok()
+}
+
+/// The capabilities a tool loop built from `options` grants its tool calls:
+/// the dispatcher refuses a tool whose required permission they do not cover
+/// (`ToolPermission::satisfied_by`). Reading, writing, running commands and
+/// git are granted to every role, whose contract and tool profile allow or
+/// forbid those tools by name. The network is granted per role
+/// ([`role_reaches_network`]), so `web_fetch`, `web_search` and the MCP tools
+/// that reach the open world run only for a role whose work needs them
+/// (gap-da31f2).
 #[must_use]
-pub(crate) fn with_tool_observability(
+pub(crate) fn tool_loop_capabilities(options: &AgentOptions) -> ToolPermission {
+    ToolPermission {
+        read: true,
+        write: true,
+        exec: true,
+        git: true,
+        network: role_reaches_network(options.agent_contract.as_ref()),
+    }
+}
+
+/// Whether the role `contract` binds may reach the network from roko's own
+/// tool loop: its default permissions grant it (`AgentRole::tool_permissions`,
+/// which grants it to the researcher alone) and its contract does not keep it
+/// off (`AgentContract::permits_network`, the rule the Codex CLI's sandbox
+/// follows too). No contract, or a role roko does not know, keeps the network
+/// off.
+fn role_reaches_network(contract: Option<&AgentContract>) -> bool {
+    contract.is_some_and(|contract| {
+        contract_role(contract).is_some_and(|role| role.tool_permissions().network)
+            && contract.permits_network()
+    })
+}
+
+/// Apply `options`' settings for a tool-loop agent's tool calls: their
+/// capabilities ([`tool_loop_capabilities`]), their budgets (bug-c22bd9), and
+/// the per-call trace and metrics sinks and tool correlation that make each
+/// call leave a trace, a metrics record and audit lines that join back to the
+/// run (find-f489db). Every adapter that runs roko's own tool loop applies
+/// them.
+#[must_use]
+pub(crate) fn with_tool_call_settings(
     mut agent: crate::tool_loop::ToolLoopAgent,
     options: &AgentOptions,
 ) -> crate::tool_loop::ToolLoopAgent {
-    // The tool calls' budgets ride along with their observability: every
-    // adapter that runs roko's own tool loop applies both (bug-c22bd9).
+    agent = agent.with_capabilities(tool_loop_capabilities(options));
     if let Some(timeout) = options.tool_timeout {
         agent = agent.with_timeout(timeout);
     }
@@ -761,11 +798,6 @@ fn apply_temperament_to_iteration_cap(base: usize) -> usize {
     }
 }
 
-#[must_use]
-pub(crate) fn tool_loop_max_iterations() -> usize {
-    tool_loop_max_iterations_for_profile(None)
-}
-
 /// Per-model iteration cap with temperament adjustment.
 ///
 /// When a `ModelProfile` is provided and has `max_tool_iterations` set,
@@ -819,23 +851,6 @@ fn provider_kind_for_known_protocol_command(command: &str) -> Option<ProviderKin
         "cursor-agent" | "cursor_agent" => Some(ProviderKind::CursorAcp),
         _ => None,
     }
-}
-
-/// Find the first configured provider matching a given kind.
-fn provider_for_kind(
-    providers: &IndexMap<String, ProviderConfig>,
-    kind: ProviderKind,
-) -> Option<(String, &ProviderConfig)> {
-    let exact_key = kind.label();
-    if let Some(provider) = providers.get(exact_key)
-        && provider.kind == kind
-    {
-        return Some((exact_key.to_string(), provider));
-    }
-    providers
-        .iter()
-        .find(|(_, p)| p.kind == kind)
-        .map(|(k, p)| (k.clone(), p))
 }
 
 /// Shared semaphores that cap in-flight requests per provider.
@@ -899,10 +914,6 @@ pub trait ProviderAdapter: Send + Sync {
         model: &ModelProfile,
         options: &AgentOptions,
     ) -> Result<Box<dyn Agent>, AgentCreationError>;
-
-    /// Classify an error response into a canonical error type.
-    /// Used by health tracking to decide retry vs cooldown vs skip.
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError;
 
     /// Whether this adapter's in-process loop can consume `LocalToolRuntime`.
     ///
@@ -1337,6 +1348,27 @@ impl AgentOptions {
             .unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS)
     }
 
+    /// The safety layer an adapter builds `agent` under: the caller's
+    /// ([`Self::safety_layer`], which `create_agent_for_model` always sets),
+    /// else the scoped one, else [`SafetyLayer::with_defaults`] with a
+    /// warning. An adapter never substitutes a layer of its own: that would
+    /// drop the caller's role, contract, sandbox level, warrant and budget.
+    #[must_use]
+    pub fn safety_layer_for(&self, agent: &str) -> SafetyLayer {
+        self.safety_layer
+            .clone()
+            .or_else(current_safety_layer)
+            .unwrap_or_else(|| {
+                tracing::warn!(
+                    agent,
+                    "no safety layer in the agent options or scope: applying \
+                     SafetyLayer::with_defaults; pass a role-scoped layer in \
+                     AgentOptions::safety_layer"
+                );
+                SafetyLayer::with_defaults()
+            })
+    }
+
     /// Append Perplexity search options as a structured `extra_args` payload.
     #[must_use]
     pub fn with_perplexity_search_options(mut self, search_options: SearchOptions) -> Self {
@@ -1353,127 +1385,40 @@ impl AgentOptions {
     }
 }
 
-// ─── Human-readable provider error mapping ──────────────────────────────
+// ─── What a provider call that failed says ──────────────────────────────
 
-/// Map a raw provider error string into a human-readable message with
-/// actionable instructions.
+/// What a failed provider call says, naming the provider: a refused
+/// connection with the URL it was called at and what to check, anything else
+/// in its own words.
 ///
-/// This function inspects the error text for known patterns using simple
-/// case-insensitive string matching. It does NOT depend on reqwest or std
-/// internal types.
-///
-/// # Arguments
-/// - `kind`: The provider kind (for context in the message).
-/// - `provider_name`: The config key for this provider (e.g. "anthropic").
-/// - `api_key_env`: The environment variable name for the API key, if any.
-/// - `base_url`: The provider base URL, if known.
-/// - `err`: The error to inspect (any displayable error).
-///
-/// # Returns
-/// A human-readable error message. If no known pattern is matched, returns
-/// a generic message wrapping the original error text.
+/// A call the provider answered with an error status never comes here: its
+/// HTTP backend classifies the answer with
+/// [`error_classify::classify_http_failure`], whose typed error names the
+/// class (rate limit, billing refusal, auth failure, ...). What comes here is
+/// a call that got no answer (DNS, refused or reset connection, timeout), or
+/// a typed error rendered for a person, whose words keep the markers that
+/// provider health reads back ([`error_classify::classify_failure_text`]).
 #[must_use]
-pub fn map_provider_error(
+pub fn describe_failed_call(
     kind: ProviderKind,
     provider_name: &str,
-    api_key_env: Option<&str>,
     base_url: Option<&str>,
     err: &dyn std::fmt::Display,
 ) -> String {
     let err_text = err.to_string();
     let err_lower = err_text.to_lowercase();
-
-    let env_var = api_key_env.unwrap_or("(none)");
-    let url = base_url.unwrap_or("(unknown)");
-
-    // Usage-window refusals keep the provider's own words (and reset time) so
-    // callers can still detect them and route around the provider.
-    if error_classify::detect_provider_exhaustion(&err_text).is_some() {
-        return format!("{err_text} (provider '{provider_name}')");
-    }
-
-    if error_classify::mentions_http_401(&err_lower)
-        || err_lower.contains("authentication_error")
-        || err_lower.contains("unauthorized")
-    {
-        return format!(
-            "API key invalid for provider '{}' (HTTP 401). Check ${} or roko.toml [providers.{}].",
-            provider_name, env_var, provider_name
-        );
-    }
-
-    // Billing/credit errors must be checked before the generic 429/rate-limit
-    // block so that quota-exceeded messages that happen to mention 429 are not
-    // misclassified as transient rate limits.
-    if err_lower.contains("402")
-        || err_lower.contains("insufficient_quota")
-        || err_lower.contains("insufficient quota")
-        || err_lower.contains("insufficient funds")
-        || err_lower.contains("billing_not_active")
-        || err_lower.contains("billing not active")
-        || err_lower.contains("account_deactivated")
-        || err_lower.contains("account deactivated")
-        || err_lower.contains("payment required")
-        || (err_lower.contains("quota")
-            && (err_lower.contains("exceeded") || err_lower.contains("exhausted")))
-        || (err_lower.contains("billing")
-            && (err_lower.contains("error") || err_lower.contains("issue")))
-        || (err_lower.contains("credit") && err_lower.contains("balance"))
-    {
-        return format!(
-            "Billing error on provider '{}': insufficient credits or quota exceeded. \
-             This provider will be skipped for the remainder of this run. \
-             Top up your account or switch providers in roko.toml [providers.{}].",
-            provider_name, provider_name
-        );
-    }
-
-    if err_lower.contains("429")
-        || err_lower.contains("rate_limit")
-        || err_lower.contains("too many requests")
-    {
-        return format!(
-            "Rate limited by provider '{}' (HTTP 429). Wait and retry, or switch providers.",
-            provider_name
-        );
-    }
-
-    if err_lower.contains("404")
-        || err_lower.contains("model_not_found")
-        || err_lower.contains("model not found")
-    {
-        return format!(
-            "Model not found on provider '{}' (HTTP 404). Verify the slug in roko.toml [models.*].",
-            provider_name
-        );
-    }
-
     if err_lower.contains("connection refused")
         || err_lower.contains("connecterror")
         || err_lower.contains("tcp connect error")
     {
         return format!(
-            "Cannot reach provider '{}' at {}. Is the server running?",
-            provider_name, url
+            "Cannot reach provider '{provider_name}' at {}. Is the server running?",
+            base_url.unwrap_or("(unknown)")
         );
     }
-
-    if err_lower.contains("no such file or directory")
-        || err_lower.contains("program not found")
-        || err_lower.contains("enoent")
-    {
-        return format!(
-            "Provider binary not found on PATH for '{}'. Install it or configure a different provider in roko.toml.",
-            provider_name
-        );
-    }
-
-    // No known pattern matched — return a generic wrapper.
     format!(
-        "Provider '{}' ({}) error: {}",
-        provider_name,
-        kind.label(),
-        err_text
+        "Provider '{provider_name}' ({}) error: {err_text}",
+        kind.label()
     )
 }
 
@@ -1564,43 +1509,6 @@ impl fmt::Display for ProviderError {
 }
 
 impl std::error::Error for ProviderError {}
-
-/// Retry decision for a classified provider error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RetryAction {
-    /// Wait for the specified delay, then retry the same provider.
-    WaitAndRetry { delay_ms: u64 },
-    /// Try a different provider or backend.
-    TryFallback,
-    /// Retry with a smaller or shorter context.
-    TryWithSmallerContext,
-    /// Do not retry this error.
-    Skip,
-}
-
-/// Map a provider error class to a retry action.
-#[must_use]
-pub fn should_retry(error: &ProviderError) -> RetryAction {
-    match error {
-        ProviderError::RateLimit { retry_after_ms } => RetryAction::WaitAndRetry {
-            delay_ms: retry_after_ms.unwrap_or(5_000),
-        },
-        ProviderError::AuthFailure => RetryAction::Skip,
-        // Billing errors (insufficient credits, quota exceeded, payment
-        // required) are permanent for this run — retrying would waste time.
-        ProviderError::InsufficientCredits => RetryAction::Skip,
-        // The same provider stays refused until its usage window resets.
-        ProviderError::ProviderExhausted { .. } => RetryAction::TryFallback,
-        ProviderError::Timeout => RetryAction::TryFallback,
-        ProviderError::ServerError(_) => RetryAction::TryFallback,
-        ProviderError::ContentPolicy => RetryAction::Skip,
-        ProviderError::ContextOverflow => RetryAction::TryWithSmallerContext,
-        // The same request gets the same answer from this provider
-        // (bug-35b190).
-        ProviderError::RequestRefused { .. } => RetryAction::TryFallback,
-        _ => RetryAction::TryFallback,
-    }
-}
 
 impl ProviderError {
     #[must_use]
@@ -2398,17 +2306,18 @@ mod tests {
 
     #[test]
     fn tool_loop_iterations_derive_from_workspace_default() {
-        assert_eq!(tool_loop_max_iterations(), DEFAULT_MAX_TOOL_ITERATIONS);
+        let workspace_default = || tool_loop_max_iterations_for_profile(None);
+        assert_eq!(workspace_default(), DEFAULT_MAX_TOOL_ITERATIONS);
         assert_eq!(
-            with_temperament(Some(Temperament::Conservative), tool_loop_max_iterations),
+            with_temperament(Some(Temperament::Conservative), workspace_default),
             DEFAULT_MAX_TOOL_ITERATIONS + 10
         );
         assert_eq!(
-            with_temperament(Some(Temperament::Aggressive), tool_loop_max_iterations),
+            with_temperament(Some(Temperament::Aggressive), workspace_default),
             DEFAULT_MAX_TOOL_ITERATIONS - 15
         );
         assert_eq!(
-            with_temperament(Some(Temperament::Exploratory), tool_loop_max_iterations),
+            with_temperament(Some(Temperament::Exploratory), workspace_default),
             DEFAULT_MAX_TOOL_ITERATIONS + 20
         );
     }
@@ -2922,6 +2831,50 @@ mod tests {
         handle.join().expect("server thread");
     }
 
+    /// bug-3e0482: a Perplexity model that calls no tools gets the caller's
+    /// system prompt (a task's role prompt, the research prompt) as its
+    /// request's first message, as the tool-calling one does.
+    #[tokio::test]
+    async fn a_perplexity_model_without_tools_sends_the_system_prompt() {
+        let response = serde_json::json!({
+            "id": "chatcmpl-pplx",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "research-ok"},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 21, "completion_tokens": 9, "total_tokens": 30}
+        })
+        .to_string();
+        let (base_url, captured, handle) = spawn_chat_server(response);
+        let config = perplexity_config(Some(base_url), "sonar", false);
+        let options = AgentOptions {
+            timeout_ms: Some(45_000),
+            system_prompt: Some("Cite every source you use.".to_string()),
+            ..Default::default()
+        };
+
+        let agent = create_agent_for_model(&config, "sonar", options)
+            .expect("create perplexity chat agent");
+        let result = agent.run(&prompt("research"), &Context::now()).await;
+        assert!(result.success, "{:?}", result.output.body.as_text());
+
+        let request = captured
+            .lock()
+            .expect("capture lock")
+            .take()
+            .expect("captured request");
+        let body = request.split("\r\n\r\n").nth(1).expect("request body");
+        let parsed: serde_json::Value = serde_json::from_str(body).expect("json request body");
+        let messages = parsed["messages"].as_array().expect("messages");
+        assert_eq!(messages[0]["role"], "system", "{messages:?}");
+        assert_eq!(messages[0]["content"], "Cite every source you use.");
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(messages[1]["content"], "research");
+
+        handle.join().expect("server thread");
+    }
+
     #[test]
     fn create_agent_for_model_routes_perplexity_async_models_to_deep_research() {
         let config = perplexity_config(None, "sonar-deep-research", true);
@@ -2935,47 +2888,6 @@ mod tests {
         )
         .expect("create deep research agent");
         assert_eq!(agent.name(), "deep-research-agent");
-    }
-
-    #[test]
-    fn retry_policy_maps_error_classes() {
-        assert_eq!(
-            should_retry(&ProviderError::RateLimit {
-                retry_after_ms: Some(1_250),
-            }),
-            RetryAction::WaitAndRetry { delay_ms: 1_250 }
-        );
-        assert_eq!(
-            should_retry(&ProviderError::RateLimit {
-                retry_after_ms: None,
-            }),
-            RetryAction::WaitAndRetry { delay_ms: 5_000 }
-        );
-        assert_eq!(should_retry(&ProviderError::AuthFailure), RetryAction::Skip);
-        assert_eq!(
-            should_retry(&ProviderError::InsufficientCredits),
-            RetryAction::Skip
-        );
-        assert_eq!(
-            should_retry(&ProviderError::Timeout),
-            RetryAction::TryFallback
-        );
-        assert_eq!(
-            should_retry(&ProviderError::ServerError(503)),
-            RetryAction::TryFallback
-        );
-        assert_eq!(
-            should_retry(&ProviderError::ContentPolicy),
-            RetryAction::Skip
-        );
-        assert_eq!(
-            should_retry(&ProviderError::ContextOverflow),
-            RetryAction::TryWithSmallerContext
-        );
-        assert_eq!(
-            should_retry(&ProviderError::Other("x".to_string())),
-            RetryAction::TryFallback
-        );
     }
 
     #[tokio::test]
@@ -3325,76 +3237,13 @@ mod tests {
         drop(permit_four);
     }
 
-    // ─── map_provider_error tests ─────────────────────────────────────
+    // ─── describe_failed_call tests ──────────────────────────────────
 
     #[test]
-    fn map_provider_error_401_produces_api_key_message() {
-        let msg = map_provider_error(
-            ProviderKind::AnthropicApi,
-            "anthropic",
-            Some("ANTHROPIC_API_KEY"),
-            Some("https://api.anthropic.com/v1"),
-            &"status 401: authentication_error",
-        );
-        assert!(msg.contains("API key invalid"), "got: {msg}");
-        assert!(msg.contains("anthropic"), "got: {msg}");
-        assert!(msg.contains("ANTHROPIC_API_KEY"), "got: {msg}");
-    }
-
-    /// bug-e03f92: a 401 inside a count is not an HTTP status, so it does
-    /// not blame the API key.
-    #[test]
-    fn http_401_inside_a_count_is_not_an_api_key_error() {
-        let msg = map_provider_error(
-            ProviderKind::OpenAiCompat,
-            "openai",
-            Some("OPENAI_API_KEY"),
-            Some("https://api.openai.com/v1"),
-            &"stream ended after 1401 tokens and 401 chunks",
-        );
-        assert!(!msg.contains("API key invalid"), "got: {msg}");
-        let msg = map_provider_error(
-            ProviderKind::OpenAiCompat,
-            "openai",
-            Some("OPENAI_API_KEY"),
-            Some("https://api.openai.com/v1"),
-            &"http 401: bad key",
-        );
-        assert!(msg.contains("API key invalid"), "got: {msg}");
-    }
-
-    #[test]
-    fn map_provider_error_429_produces_rate_limit_message() {
-        let msg = map_provider_error(
-            ProviderKind::OpenAiCompat,
-            "openai",
-            Some("OPENAI_API_KEY"),
-            Some("https://api.openai.com/v1"),
-            &"429 Too Many Requests",
-        );
-        assert!(msg.contains("Rate limited"), "got: {msg}");
-        assert!(msg.contains("openai"), "got: {msg}");
-    }
-
-    #[test]
-    fn map_provider_error_404_produces_model_not_found_message() {
-        let msg = map_provider_error(
-            ProviderKind::AnthropicApi,
-            "anthropic",
-            Some("ANTHROPIC_API_KEY"),
-            None,
-            &"404: model_not_found",
-        );
-        assert!(msg.contains("Model not found"), "got: {msg}");
-        assert!(msg.contains("anthropic"), "got: {msg}");
-    }
-
-    #[test]
-    fn map_provider_error_connection_refused_produces_server_message() {
-        let msg = map_provider_error(
+    fn a_refused_connection_names_the_url_to_check() {
+        let msg = describe_failed_call(
             ProviderKind::OpenAiCompat,
             "local-llm",
-            None,
             Some("http://localhost:8080"),
             &"tcp connect error: connection refused",
         );
@@ -3404,24 +3253,10 @@ mod tests {
     }
 
     #[test]
-    fn map_provider_error_enoent_produces_binary_not_found_message() {
-        let msg = map_provider_error(
-            ProviderKind::ClaudeCli,
-            "claude",
-            None,
-            None,
-            &"No such file or directory (os error 2)",
-        );
-        assert!(msg.contains("binary not found"), "got: {msg}");
-        assert!(msg.contains("claude"), "got: {msg}");
-    }
-
-    #[test]
-    fn map_provider_error_unknown_pattern_wraps_original() {
-        let msg = map_provider_error(
+    fn any_other_failure_keeps_its_words_and_names_the_provider() {
+        let msg = describe_failed_call(
             ProviderKind::GeminiApi,
             "gemini",
-            Some("GEMINI_API_KEY"),
             None,
             &"some unknown error happened",
         );
@@ -3429,31 +3264,39 @@ mod tests {
         assert!(msg.contains("gemini"), "got: {msg}");
     }
 
+    /// PROV-03: a typed failure keeps its class through the description:
+    /// provider health reads the text back with `classify_failure_text`, and
+    /// digits in a count or a request id decide nothing (bug-e03f92).
     #[test]
-    fn map_provider_error_402_produces_billing_message() {
-        let msg = map_provider_error(
-            ProviderKind::OpenAiCompat,
-            "openai",
-            Some("OPENAI_API_KEY"),
-            Some("https://api.openai.com/v1"),
-            &"402 Payment Required",
-        );
-        assert!(msg.contains("Billing error"), "got: {msg}");
-        assert!(msg.contains("openai"), "got: {msg}");
-    }
+    fn a_typed_failure_keeps_its_class_through_the_description() {
+        use crate::tool_loop::LlmError;
 
-    #[test]
-    fn map_provider_error_insufficient_quota_produces_billing_message() {
-        let msg = map_provider_error(
-            ProviderKind::OpenAiCompat,
-            "openai",
-            Some("OPENAI_API_KEY"),
-            None,
-            &"insufficient_quota: you exceeded your current quota",
+        let class = |error: LlmError| {
+            let msg = describe_failed_call(ProviderKind::Hermes, "hermes", None, &error);
+            error_classify::classify_failure_text(&msg.to_lowercase())
+        };
+        assert_eq!(
+            class(LlmError::Provider(ProviderError::AuthFailure)),
+            "auth_failure"
         );
-        assert!(msg.contains("Billing error"), "got: {msg}");
-        assert!(msg.contains("openai"), "got: {msg}");
-        assert!(msg.contains("skipped"), "got: {msg}");
+        assert_eq!(
+            class(LlmError::Provider(ProviderError::RateLimit {
+                retry_after_ms: Some(2_000)
+            })),
+            "rate_limit"
+        );
+        assert_eq!(
+            class(LlmError::Provider(error_classify::billing_refusal(
+                r#"{"error":{"code":"1113","message":"Insufficient balance or no resource package."}}"#
+            ))),
+            "provider_exhausted"
+        );
+        assert_eq!(
+            class(LlmError::Backend(
+                "stream ended after 1401 tokens and 429 chunks".to_string()
+            )),
+            "unknown"
+        );
     }
 
     // ─── Cross-PR harness adapter pipeline integration tests ─────────

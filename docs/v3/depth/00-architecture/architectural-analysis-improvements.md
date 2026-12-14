@@ -1,6 +1,6 @@
 # 00-ARCH -- Architectural Coherence Analysis and Improvements
 
-> **Parent**: [00-ARCHITECTURE](../../00-ARCHITECTURE.md)
+> **Parent**: [00-INDEX](../../00-INDEX.md)
 >
 > A comprehensive analysis of Roko's architecture evaluated against modern research
 > in cognitive architectures (SOAR, ACT-R, LIDA), trait-based systems (Scala
@@ -96,7 +96,8 @@ meaningful composition, coarse enough for human reasoning.
 ### 3.1 Dependency Audit
 
 The five-tier dependency model (T0 Leaf -> T1 Foundation -> T2 Service -> T3
-Integration -> T4 Application) is enforced across all 39 workspace members.
+Integration -> T4 Application) is enforced by CI's layer check for every workspace
+member that declares a `[package.metadata.roko] layer`.
 
 **Clean layers (no violations)**:
 
@@ -405,12 +406,12 @@ from multiplicative to additive.
 
 ## Cross-References
 
-- [00-ARCHITECTURE](../../00-ARCHITECTURE.md) -- Parent chapter
+- [00-INDEX](../../00-INDEX.md) -- Parent chapter
 - [cognitive-cross-cuts.md](cognitive-cross-cuts.md) -- E44 functor model details
 - [design-principles-frontier-summary.md](design-principles-frontier-summary.md) -- Design principles
 - [crate-map-and-dependencies.md](crate-map-and-dependencies.md) -- Dependency tier details
 - [autocatalytic-and-cybernetics.md](autocatalytic-and-cybernetics.md) -- Compounding feedback loops
 - [c-factor-collective-intelligence.md](c-factor-collective-intelligence.md) -- C-factor details
-- `crates/roko-core/src/` -- 12 protocol traits
+- `crates/roko-core/src/traits.rs` -- the 8 kernel traits (12 when this analysis was written)
 - `crates/roko-compose/src/cross_cut.rs` -- CrossCutFunctor trait
 - `crates/roko-graph/` -- Sole execution engine

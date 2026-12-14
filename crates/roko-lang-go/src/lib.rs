@@ -1,65 +1,10 @@
-//! Go implementations of [`roko_core::BuildSystem`] and
-//! [`roko_core::LanguageProvider`].
+//! The Go [`roko_core::LanguageProvider`].
 //!
-//! - [`GoBuildSystem`]: produces `go build ./...`, `go test ./...`,
-//!   `go vet ./...`, `gofmt -l .` commands as [`BuildCommand`] descriptors.
 //! - [`GoLanguageProvider`]: parses single and grouped `import` statements and
 //!   extracts `func`, `type ... struct`, `type ... interface`, `const`, and
 //!   `var` symbols from Go source text, including grouped `const`/`var` blocks.
 
-use roko_core::build::{BuildCommand, BuildSystem};
 use roko_core::language::{Import, ImportKind, LanguageProvider, Symbol, SymbolKind, Visibility};
-use std::path::Path;
-
-// ─── GoBuildSystem ──────────────────────────────────────────────────────
-
-/// Build system implementation for Go.
-pub struct GoBuildSystem;
-
-impl BuildSystem for GoBuildSystem {
-    #[allow(clippy::unnecessary_literal_bound)]
-    fn name(&self) -> &str {
-        "go"
-    }
-
-    fn compile_cmd(&self, target_dir: &Path) -> BuildCommand {
-        BuildCommand::new("go")
-            .args(["build", "./..."])
-            .working_dir(target_dir)
-    }
-
-    fn test_cmd(&self, target_dir: &Path, filter: Option<&str>) -> BuildCommand {
-        let mut cmd = BuildCommand::new("go")
-            .args(["test", "./..."])
-            .working_dir(target_dir);
-        if let Some(f) = filter {
-            cmd = cmd.arg("-run").arg(f);
-        }
-        cmd
-    }
-
-    fn lint_cmd(&self, target_dir: &Path) -> BuildCommand {
-        BuildCommand::new("go")
-            .args(["vet", "./..."])
-            .working_dir(target_dir)
-    }
-
-    fn format_cmd(&self, target_dir: &Path, check_only: bool) -> BuildCommand {
-        if check_only {
-            BuildCommand::new("gofmt")
-                .args(["-l", "."])
-                .working_dir(target_dir)
-        } else {
-            BuildCommand::new("gofmt")
-                .args(["-w", "."])
-                .working_dir(target_dir)
-        }
-    }
-
-    fn detect_from_files(&self, file_names: &[&str]) -> bool {
-        file_names.contains(&"go.mod")
-    }
-}
 
 // ─── GoLanguageProvider ─────────────────────────────────────────────────
 
@@ -378,63 +323,6 @@ fn extract_go_identifier(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // ── GoBuildSystem tests ─────────────────────────────────────────────
-
-    #[test]
-    fn go_name_and_detect() {
-        let bs = GoBuildSystem;
-        assert_eq!(bs.name(), "go");
-        assert!(bs.detect_from_files(&["go.mod", "main.go"]));
-        assert!(!bs.detect_from_files(&["Cargo.toml", "src"]));
-    }
-
-    #[test]
-    fn go_compile_cmd() {
-        let bs = GoBuildSystem;
-        let cmd = bs.compile_cmd(Path::new("/proj"));
-        assert_eq!(cmd.program, "go");
-        assert_eq!(cmd.args, vec!["build", "./..."]);
-        assert_eq!(cmd.working_dir, Some(std::path::PathBuf::from("/proj")));
-    }
-
-    #[test]
-    fn go_test_cmd_no_filter() {
-        let bs = GoBuildSystem;
-        let cmd = bs.test_cmd(Path::new("/proj"), None);
-        assert_eq!(cmd.program, "go");
-        assert_eq!(cmd.args, vec!["test", "./..."]);
-    }
-
-    #[test]
-    fn go_test_cmd_with_filter() {
-        let bs = GoBuildSystem;
-        let cmd = bs.test_cmd(Path::new("/proj"), Some("TestFoo"));
-        assert!(cmd.args.contains(&"-run".to_string()));
-        assert!(cmd.args.contains(&"TestFoo".to_string()));
-    }
-
-    #[test]
-    fn go_lint_cmd() {
-        let bs = GoBuildSystem;
-        let cmd = bs.lint_cmd(Path::new("/proj"));
-        assert_eq!(cmd.program, "go");
-        assert!(cmd.args.contains(&"vet".to_string()));
-        assert!(cmd.args.contains(&"./...".to_string()));
-    }
-
-    #[test]
-    fn go_format_check_and_write() {
-        let bs = GoBuildSystem;
-        let check = bs.format_cmd(Path::new("/proj"), true);
-        assert_eq!(check.program, "gofmt");
-        assert!(check.args.contains(&"-l".to_string()));
-
-        let write = bs.format_cmd(Path::new("/proj"), false);
-        assert_eq!(write.program, "gofmt");
-        assert!(write.args.contains(&"-w".to_string()));
-        assert!(!write.args.contains(&"-l".to_string()));
-    }
 
     // ── GoLanguageProvider — metadata ───────────────────────────────────
 

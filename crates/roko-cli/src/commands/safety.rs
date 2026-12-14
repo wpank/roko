@@ -12,10 +12,11 @@
 //! `.roko/immune/agent-control-releases.jsonl` or
 //! `.roko/immune/tool-control-releases.jsonl` (gap-a2787f).
 //!
-//! Only a person releases a control, after reviewing it (find-d05b5e). The
-//! default bash policy refuses `roko safety release` in an agent's shell
-//! before it runs (`roko_agent::safety::bash`), and so does the Claude CLI
-//! guard. The command itself refuses to run in a process roko started for an
+//! Only a person releases a control, after reviewing it (find-d05b5e). roko's
+//! shell policy refuses `roko safety release` in an agent's shell before it
+//! runs, on every path an agent's command takes, the Claude CLI's hook
+//! included (`roko_std::tool::builtin::sandbox::check_shell_command`). The
+//! command itself refuses to run in a process roko started for an
 //! agent or a check, which it tells by the variables roko sets on them
 //! ([`roko_started_markers`]), `ROKO_AGENT_ID` on every agent process and
 //! every command roko's own tools run for one among them (gap-31e8a7): a
@@ -40,20 +41,16 @@ use roko_graph::cells::shell_exec::CELL_INPUT_ENV;
 
 use crate::effects_apply::EFFECT_FILE_ENV;
 use crate::exit_codes::{EXIT_FAILURE, EXIT_SUCCESS};
-use crate::runner::agent_stream::PROVIDER_CONFIG_DIR_PREFIX;
 use crate::runner::extension_loader::TOOL_ARGS_ENV;
 use crate::runner::gate_dispatch::GATE_RUNG_ENV;
+use roko_agent::provider::gemini_cli::SYSTEM_SETTINGS_FILE_PREFIX;
 
 /// Immune isolation controls.
 #[derive(Debug, Subcommand)]
 pub enum SafetyCmd {
     /// List the immune controls in force: agents denied before dispatch, and
     /// tools refused in this workspace.
-    Controls {
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    Controls,
     /// Release one agent's isolation control, or one tool's control (--tool
     /// and --scope), and record who did it, how and why. Only a person
     /// releases a control: the command refuses to run in a process roko
@@ -76,28 +73,21 @@ pub enum SafetyCmd {
         /// records which).
         #[arg(long)]
         by: Option<String>,
-        /// Workspace root (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
-/// Run `roko safety <cmd>`, in `--workdir` when given, else in
-/// `default_workdir()`; `json` prints JSON.
+/// Run `roko safety <cmd>` in the workspace `workdir()` names (the global
+/// `--workdir`, else `--repo`); `json` prints JSON.
 ///
 /// # Errors
 ///
 /// Fails on a control ledger that cannot be read or written (it fails
 /// closed), or on an invalid agent id, tool, scope, `--by` or `--reason`.
-pub fn cmd_safety(
-    cmd: SafetyCmd,
-    json: bool,
-    default_workdir: impl FnOnce() -> PathBuf,
-) -> Result<i32> {
+pub fn cmd_safety(cmd: SafetyCmd, json: bool, workdir: impl FnOnce() -> PathBuf) -> Result<i32> {
     run(
         cmd,
         json,
-        default_workdir,
+        workdir,
         &Caller::current(),
         &mut std::io::stdout().lock(),
         &mut std::io::stderr().lock(),
@@ -145,29 +135,26 @@ impl Caller {
 fn run(
     cmd: SafetyCmd,
     json: bool,
-    default_workdir: impl FnOnce() -> PathBuf,
+    workdir: impl FnOnce() -> PathBuf,
     caller: &Caller,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<i32> {
     match cmd {
-        SafetyCmd::Controls { workdir } => {
-            controls(&workdir.unwrap_or_else(default_workdir), json, out)
-        }
+        SafetyCmd::Controls => controls(&workdir(), json, out),
         SafetyCmd::Release {
             agent_id,
             tool,
             scope,
             reason,
             by,
-            workdir,
         } => {
             // find-d05b5e: refuse before anything is read or written.
             if let Some(marker) = roko_started_markers(&caller.env).into_iter().next() {
                 refuse_release(&marker, json, out, err)?;
                 return Ok(EXIT_FAILURE);
             }
-            let workdir = workdir.unwrap_or_else(default_workdir);
+            let workdir = workdir();
             let (by, by_source) = caller.principal(by);
             let via = ReleaseOrigin {
                 channel: ReleaseChannel::Cli,
@@ -375,9 +362,9 @@ const ROKO_PROCESS_VARIABLES: [(&[&str], &str); 5] = [
 ///   agents roko runs (plan runs, `roko run`, `roko chat`), and so on each
 ///   command their Bash tool runs; one of the two alone, as a person may set
 ///   in their own shell, is no sign;
-/// - a variable naming a file in a `roko-cli-provider-*` directory, the
-///   provider config roko writes for one CLI agent's run (Gemini's
-///   `GEMINI_CLI_SYSTEM_SETTINGS_PATH`);
+/// - a variable naming a `roko-gemini-settings-*` file, the provider config
+///   roko writes for one CLI agent's run (Gemini's
+///   `GEMINI_CLI_SYSTEM_SETTINGS_PATH`, on a turn-capped run);
 /// - [`AGENT_ID_ENV`] (`ROKO_AGENT_ID`), whatever its value, on every agent
 ///   roko runs (the Claude, Codex, Gemini, Cursor, Hermes and OpenClaw CLI
 ///   agents) and on every command its own tools run for one (`bash`,
@@ -394,9 +381,9 @@ const ROKO_PROCESS_VARIABLES: [(&[&str], &str); 5] = [
 ///
 /// An agent can unset a variable, so a sign is no boundary against an
 /// agent that hides: it keeps roko from offering the release to its agents
-/// and checks, and from recording one of theirs under a person's name. The
-/// bash policy (`roko_agent::safety::bash`) and the Claude CLI guard refuse
-/// a command whose words run the release before it runs.
+/// and checks, and from recording one of theirs under a person's name. roko's
+/// shell policy (`roko_std::tool::builtin::sandbox::check_shell_command`)
+/// refuses a command whose words run the release before it runs.
 #[must_use]
 pub fn roko_started_markers(env: &[(String, OsString)]) -> Vec<RokoMarker> {
     let value = |name: &str| {
@@ -419,13 +406,11 @@ pub fn roko_started_markers(env: &[(String, OsString)]) -> Vec<RokoMarker> {
         });
     }
     for (name, path) in env {
-        let in_provider_config_dir = Path::new(path).components().any(|component| {
-            component
-                .as_os_str()
-                .to_string_lossy()
-                .starts_with(PROVIDER_CONFIG_DIR_PREFIX)
+        let names_provider_config = Path::new(path).file_name().is_some_and(|name| {
+            name.to_string_lossy()
+                .starts_with(SYSTEM_SETTINGS_FILE_PREFIX)
         });
-        if in_provider_config_dir {
+        if names_provider_config {
             markers.push(RokoMarker {
                 variables: vec![name.clone()],
                 set_on: "a CLI agent whose provider config roko writes for its run",
@@ -490,9 +475,11 @@ mod tests {
 
     use super::*;
 
-    /// `roko safety …` as clap parses it.
+    /// `roko safety …` as clap parses it, with roko's global `--workdir`.
     #[derive(Debug, Parser)]
     struct Safety {
+        #[arg(long, global = true)]
+        workdir: Option<PathBuf>,
         #[command(subcommand)]
         cmd: SafetyCmd,
     }
@@ -522,14 +509,14 @@ mod tests {
     /// Run `roko safety <args>` as `caller`: its exit code, stdout and
     /// stderr.
     fn safety_as(caller: &Caller, args: &[&str], json: bool) -> (i32, String, String) {
-        let cmd = Safety::try_parse_from(std::iter::once("safety").chain(args.iter().copied()))
-            .unwrap_or_else(|error| panic!("{args:?}: {error}"))
-            .cmd;
+        let Safety { workdir, cmd } =
+            Safety::try_parse_from(std::iter::once("safety").chain(args.iter().copied()))
+                .unwrap_or_else(|error| panic!("{args:?}: {error}"));
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = run(
             cmd,
             json,
-            || panic!("the test passes --workdir"),
+            || workdir.expect("the test passes --workdir"),
             caller,
             &mut out,
             &mut err,
@@ -960,9 +947,8 @@ mod tests {
         let workdir = workspace.path().to_str().expect("utf-8 path");
         roko_agent::isolate_agent(workspace.path(), "live-a/cli", "operator_isolation")
             .expect("seed an isolation control");
-        let provider_config = std::env::temp_dir()
-            .join(format!("{PROVIDER_CONFIG_DIR_PREFIX}a1b2c3"))
-            .join("settings.json");
+        let provider_config =
+            std::env::temp_dir().join(format!("{SYSTEM_SETTINGS_FILE_PREFIX}a1b2c3.json"));
         let provider_config = provider_config.to_str().expect("utf-8 path");
         let cases: [(&[(&str, &str)], &str); 7] = [
             (

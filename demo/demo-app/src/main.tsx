@@ -1,10 +1,8 @@
 import { StrictMode, Suspense, lazy } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Navigate, Routes, Route, useLocation } from 'react-router';
+import { BrowserRouter, Navigate, Routes, Route } from 'react-router';
 import ErrorBoundary from './components/ErrorBoundary';
 import AppShell from './components/AppShell';
-import { ToastProvider } from './components/Toast';
-import { bootstrapTransport } from './app/bootstrap';
 import './styles/rosedust.css';
 import './styles/typography.css';
 import './styles/animations.css';
@@ -16,25 +14,6 @@ import './styles/scrollbar.css';
 import './styles/focus.css';
 import './styles/gradient-borders.css';
 
-const Landing = lazy(() => import('./pages/Landing'));
-const DashboardLayout = lazy(() => import('./pages/dashboard/Layout'));
-const CostDashboard = lazy(() => import('./pages/dashboard/CostDashboard'));
-const AgentFleet = lazy(() => import('./pages/dashboard/AgentFleet'));
-const KnowledgeGraph = lazy(() => import('./pages/dashboard/KnowledgeGraph'));
-const IntegrityView = lazy(() => import('./pages/dashboard/IntegrityView'));
-const CascadeRouter = lazy(() => import('./pages/dashboard/CascadeRouter'));
-const KnowledgeEntries = lazy(() => import('./pages/dashboard/KnowledgeEntries'));
-const DreamsView = lazy(() => import('./pages/dashboard/DreamsView'));
-const FeedsDashboard = lazy(() => import('./pages/feeds/FeedsDashboard'));
-const RelayDashboard = lazy(() => import('./pages/dashboard/RelayDashboard'));
-const Terminal = lazy(() => import('./pages/Terminal'));
-const Builder = lazy(() => import('./pages/Builder'));
-const Explorer = lazy(() => import('./pages/Explorer/index'));
-const Bench = lazy(() => import('./pages/Bench'));
-const BenchRunDetail = lazy(() => import('./pages/BenchRunDetail'));
-const BenchCompare = lazy(() => import('./pages/BenchCompare'));
-const Settings = lazy(() => import('./pages/Settings'));
-const SharePage = lazy(() => import('./pages/Share'));
 // The showcase (S10 §4.2), R1: replay-only views of one recorded bundle.
 const Overview = lazy(() => import('./pages/showcase/Overview'));
 const HeadToHead = lazy(() => import('./pages/showcase/HeadToHead'));
@@ -52,24 +31,6 @@ const FixtureRoutes =
   import.meta.env.MODE !== 'production' && import.meta.env.VITE_ALLOW_FIXTURES === '1'
     ? lazy(() => import('./showcase/fixtureRoutes'))
     : null;
-
-/** The legacy pages that moved under /lab (D23); their old top-level paths redirect. */
-const LAB_PATHS = [
-  'demo',
-  'dashboard',
-  'terminal',
-  'builder',
-  'explorer',
-  'settings',
-  'bench',
-  'share',
-];
-
-/** An old top-level path: the same page under /lab, keeping the query and hash. */
-function ToLab() {
-  const { pathname, search, hash } = useLocation();
-  return <Navigate to={`/lab${pathname}${search}${hash}`} replace />;
-}
 
 function RouteLoading() {
   return (
@@ -111,12 +72,6 @@ function RouteLoading() {
   );
 }
 
-// Initialize transport layer before React render.
-const cleanupTransport = bootstrapTransport();
-if (import.meta.hot) {
-  import.meta.hot.dispose(cleanupTransport);
-}
-
 // Derive the router basename from Vite's BASE_URL.
 // In a production build (base: '/demo/') this resolves to '/demo'.
 // In the dev server (base: '/') this resolves to '/', keeping Playwright specs unchanged.
@@ -126,51 +81,22 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter basename={routerBasename}>
       <ErrorBoundary>
-        <ToastProvider>
-          <Suspense fallback={<RouteLoading />}>
-            <Routes>
-              {FixtureRoutes && <Route path="__fixtures/*" element={<FixtureRoutes />} />}
-              <Route path="login" element={<Login />} />
-              <Route element={<AppShell />}>
-                {/* The showcase (S10 §4.2): measured claims at the home. */}
-                <Route index element={<Overview />} />
-                <Route path="p1/head-to-head" element={<HeadToHead />} />
-                <Route path="p2/audits" element={<AuditLottery />} />
-                <Route path="replays" element={<Replays />} />
-                <Route path="replay/:bundleId" element={<ReplayView />} />
-                {/* Legacy pages, local only (D23). */}
-                <Route path="lab">
-                  <Route index element={<Landing />} />
-                  {/* AppShell keeps the scenario player mounted while this path is open. */}
-                  <Route path="demo" />
-                  <Route path="dashboard" element={<DashboardLayout />}>
-                    <Route index element={<CostDashboard />} />
-                    <Route path="fleet" element={<AgentFleet />} />
-                    <Route path="knowledge" element={<KnowledgeGraph />} />
-                    <Route path="integrity" element={<IntegrityView />} />
-                    <Route path="entries" element={<KnowledgeEntries />} />
-                    <Route path="routing" element={<CascadeRouter />} />
-                    <Route path="dreams" element={<DreamsView />} />
-                    <Route path="feeds" element={<FeedsDashboard />} />
-                    <Route path="relay" element={<RelayDashboard />} />
-                  </Route>
-                  <Route path="terminal" element={<Terminal />} />
-                  <Route path="builder" element={<Builder />} />
-                  <Route path="explorer" element={<Explorer />} />
-                  <Route path="settings" element={<Settings />} />
-                  <Route path="bench" element={<Bench />} />
-                  <Route path="bench/run/:id" element={<BenchRunDetail />} />
-                  <Route path="bench/compare" element={<BenchCompare />} />
-                  <Route path="share/:token" element={<SharePage />} />
-                  <Route path="share" element={<SharePage />} />
-                </Route>
-                {LAB_PATHS.map((path) => (
-                  <Route key={path} path={`${path}/*`} element={<ToLab />} />
-                ))}
-              </Route>
-            </Routes>
-          </Suspense>
-        </ToastProvider>
+        <Suspense fallback={<RouteLoading />}>
+          <Routes>
+            {FixtureRoutes && <Route path="__fixtures/*" element={<FixtureRoutes />} />}
+            <Route path="login" element={<Login />} />
+            <Route element={<AppShell />}>
+              {/* The showcase (S10 §4.2): measured claims at the home. */}
+              <Route index element={<Overview />} />
+              <Route path="p1/head-to-head" element={<HeadToHead />} />
+              <Route path="p2/audits" element={<AuditLottery />} />
+              <Route path="replays" element={<Replays />} />
+              <Route path="replay/:bundleId" element={<ReplayView />} />
+            </Route>
+            {/* No other pages: a path with none (an old lab bookmark, a typo) opens the overview. */}
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
       </ErrorBoundary>
     </BrowserRouter>
   </StrictMode>,

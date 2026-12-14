@@ -1,106 +1,17 @@
-//! TUI event loop: `run()` async entry point and `main_loop()` sync entry point.
+//! TUI event loop: `App::run`/`run_to_exit` own the terminal and drive the
+//! one loop, `main_loop`, which reads input, drains the background channels
+//! and redraws only when something made the frame dirty.
 
-use std::io::Stdout;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use ratatui::Frame;
-use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
 use super::*;
-
-/// Run the interactive dashboard event loop (async variant).
-///
-/// Uses the same adaptive tick policy and `RenderDirty` reason accounting
-/// as the sync `main_loop()`. Draws only when dirty state has accumulated
-/// after coalescing all ready inputs.
-pub async fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> Result<()> {
-    // Populate verdicts aggregator on first async entry.
-    app.reseed_verdicts_aggregator().await;
-    app.refresh_verdicts_from_aggregator().await;
-
-    // Initial draw
-    terminal.draw(|f| app.draw(f))?;
-
-    loop {
-        // -- Adaptive tick: select policy duration --
-        let tick_duration = app.current_tick_duration();
-
-        // -- Poll terminal events with the adaptive timeout --
-        if crossterm::event::poll(tick_duration)? {
-            match crossterm::event::read()? {
-                crossterm::event::Event::Key(key) => {
-                    app.frame_stats.record_input();
-                    app.render_dirty.insert(RenderDirty::INPUT);
-                    app.handle_key(key);
-                }
-                crossterm::event::Event::Mouse(mouse) => {
-                    app.frame_stats.record_input();
-                    app.render_dirty.insert(RenderDirty::INPUT);
-                    app.handle_mouse(mouse);
-                }
-                crossterm::event::Event::Resize(width, height) => {
-                    app.terminal_size = (width, height);
-                    app.render_dirty.insert(RenderDirty::RESIZE);
-                }
-                _ => {}
-            }
-        } else {
-            // Tick (timeout expired with no input): check for animation.
-            let animated = app.tui_state.agents.iter().any(|a| a.active)
-                || app.tui_state.plans.iter().any(|p| p.active)
-                || app.has_modal()
-                || !app.notifications.is_empty();
-            if animated {
-                app.tui_state.atmosphere.tick();
-                // RC-1: advance live plan elapsed timers from their started_at
-                // Instant so the timing display updates every frame without
-                // waiting for the next DashboardSnapshot push.
-                app.tui_state.tick_elapsed();
-                app.render_dirty.insert(RenderDirty::ANIMATION);
-            }
-        }
-
-        // -- Drain pending async refresh requests from sync dispatch_action --
-        if app.pending_refresh {
-            app.pending_refresh = false;
-            app.refresh_snapshot_async().await;
-        }
-
-        // -- Coalesce: drain all channels --
-        app.drain_snapshot_channel();
-        app.drain_approval_requests();
-
-        if !app.running {
-            break;
-        }
-
-        // -- Draw only when dirty; record stats --
-        if app.render_dirty.is_dirty() {
-            let draw_reasons = app.render_dirty;
-            let input_pending = app.render_dirty.contains(RenderDirty::INPUT)
-                && app.frame_stats.last_input_at.is_some();
-            let draw_start = Instant::now();
-            terminal.draw(|f| app.draw(f))?;
-            let draw_elapsed = draw_start.elapsed();
-            app.frame_stats.record_frame(draw_elapsed, draw_reasons);
-            if input_pending {
-                if let Some(input_at) = app.frame_stats.last_input_at {
-                    app.frame_stats.record_input_to_draw(input_at.elapsed());
-                }
-            }
-            app.render_dirty.remove(draw_reasons);
-        } else {
-            app.frame_stats.record_skip();
-        }
-    }
-    Ok(())
-}
 
 impl App {
     /// Run the terminal UI until the user quits.
@@ -117,7 +28,7 @@ impl App {
         let _log_guard = tracing::dispatcher::set_default(&log_dispatch);
         tracing::info!(path = %log_path.display(), "TUI file logging enabled");
         tracing::info!(
-            connected = self._state_hub.is_some(),
+            standalone = self.event_log.is_some(),
             exit_on_plan_completion = self.exit_on_plan_completion,
             "TUI session started"
         );
@@ -175,9 +86,10 @@ impl App {
         self.sys_rx = Some(sys_rx);
 
         // ---------------------------------------------------------------
-        // Start debounced `.roko/` watcher with polling fallback
+        // A standalone dashboard follows the event log when `.roko/`
+        // changes (debounced watcher with polling fallback)
         // ---------------------------------------------------------------
-        if self._state_hub.is_none() || self.replay_disk_snapshots {
+        if self.event_log.is_some() {
             self.fs_watch = Some(fs_watch::watch_roko_dir_with_fallback(&self.workdir));
         }
 
@@ -205,8 +117,8 @@ impl App {
         // ---------------------------------------------------------------
         // Populate verdicts aggregator (sync path — no Tokio runtime)
         // ---------------------------------------------------------------
-        self.reseed_verdicts_aggregator_blocking();
-        self.refresh_verdicts_from_aggregator_blocking();
+        self.reseed_verdicts_aggregator();
+        self.refresh_verdicts_from_aggregator();
 
         // ---------------------------------------------------------------
         // Initial draw
@@ -214,7 +126,6 @@ impl App {
         terminal
             .draw(|frame| self.draw(frame))
             .context("initial TUI draw")?;
-        let mut last_draw = Instant::now();
 
         // ---------------------------------------------------------------
         // Event loop — adaptive tick policy with dirty-flag rendering
@@ -227,8 +138,7 @@ impl App {
             }
 
             // -- 2. Adaptive tick rate: select policy, update EventHandler --
-            let policy = next_tick_policy(&self.tick_policy_inputs());
-            events.set_tick_rate(policy.duration());
+            events.set_tick_rate(self.current_tick_duration());
 
             // -- 3. Wait for next event (blocks up to the policy duration) --
             match events.next().context("poll TUI event")? {
@@ -285,13 +195,7 @@ impl App {
                 self.render_dirty.insert(RenderDirty::NOTIFICATION);
             }
 
-            // -- 6. Health fallback: disk-backed dashboards without a
-            //    StateHub should still refresh periodically. --
-            if self._state_hub.is_none() && last_draw.elapsed() >= Duration::from_secs(1) {
-                self.render_dirty.insert(RenderDirty::FORCED_HEALTH);
-            }
-
-            // -- 7. Draw only when dirty; record stats --
+            // -- 6. Draw only when dirty; record stats --
             if !self.running {
                 break;
             }
@@ -312,7 +216,6 @@ impl App {
                 }
                 // Clear only the reasons that were included in this draw.
                 self.render_dirty.remove(draw_reasons);
-                last_draw = Instant::now();
             } else {
                 self.frame_stats.record_skip();
             }
@@ -604,7 +507,7 @@ impl App {
     /// Build the tick-policy inputs from current `App` state.
     ///
     /// This keeps the pure `next_tick_policy()` function free of `App`
-    /// coupling while letting both event loops share identical policy.
+    /// coupling.
     pub(super) fn tick_policy_inputs(&self) -> TickPolicyInputs {
         TickPolicyInputs {
             has_active_agents: self.tui_state.agents.iter().any(|a| a.active),
@@ -626,61 +529,18 @@ impl App {
     // Snapshot refresh helpers
     // -----------------------------------------------------------------------
 
-    /// Full refresh — async version for the connected `run()` path.
-    pub(super) async fn refresh_snapshot_async(&mut self) {
-        if self.replay_disk_snapshots || self._state_hub.is_none() {
-            self.data = DashboardData::load_best_effort(&self.workdir);
-            self.scaffold = DashboardScaffold::new_in(&self.workdir);
-            self.last_data_gen = self.data.generation;
-            self.tui_state.update_from_snapshot(&self.data);
-            if let Some(state_hub) = &self._state_hub {
-                let _ = state_hub.bootstrap_from_workdir(&self.workdir);
-                let events_path = self.workdir.join(".roko").join("events.jsonl");
-                state_hub.replay_log_into_snapshot(&events_path);
-            }
-            self.reapply_hub_snapshot();
-        }
-        self.reseed_verdicts_aggregator().await;
-        self.refresh_verdicts_from_aggregator().await;
-        self.fx_config = EffectsConfig::load_from_root(&self.workdir);
-        // Refresh cached inspect data on the 5-second cadence (P3.3).
-        if self.tui_state.inspect_needs_refresh() {
-            self.tui_state.refresh_inspect_data();
-        }
-        // Refresh cached config items on the 5-second cadence (P3.2).
-        if self.tui_state.config_needs_refresh() {
-            self.tui_state.invalidate_config_cache();
-        }
-        if self.tui_state.mcp_config_needs_refresh() {
-            self.tui_state.refresh_mcp_config_view();
-        }
-        if self.tui_state.conductor_snapshot_needs_refresh() {
-            self.tui_state.refresh_conductor_snapshot();
-        }
-        self.last_refresh = Instant::now();
-        self.clamp_signal_selection();
-        self.clamp_gate_failure_selection();
-        if self.pages().scaffold(self.current_page).is_none() {
-            self.current_page = self.scaffold.active_page();
-        }
-    }
-
-    /// Full refresh — sync version for the standalone `main_loop` path.
+    /// Full refresh, asked for by the `r` key and by dispatch_action. A
+    /// standalone dashboard catches its hub up with the event log, and
+    /// reloads from disk what the hub does not carry (learning files, the
+    /// signal log); run state still comes from the hub alone.
     pub(super) fn refresh_snapshot(&mut self) {
-        if self.replay_disk_snapshots || self._state_hub.is_none() {
+        if let Some(event_log) = self.event_log.as_mut() {
+            event_log.follow(&self.state_hub);
             self.data = DashboardData::load_best_effort(&self.workdir);
-            self.scaffold = DashboardScaffold::new_in(&self.workdir);
-            self.last_data_gen = self.data.generation;
-            self.tui_state.update_from_snapshot(&self.data);
-            if let Some(state_hub) = &self._state_hub {
-                let _ = state_hub.bootstrap_from_workdir(&self.workdir);
-                let events_path = self.workdir.join(".roko").join("events.jsonl");
-                state_hub.replay_log_into_snapshot(&events_path);
-            }
-            self.reapply_hub_snapshot();
+            self.tui_state.apply_learning_files(&self.data);
         }
-        self.reseed_verdicts_aggregator_blocking();
-        self.refresh_verdicts_from_aggregator_blocking();
+        self.reseed_verdicts_aggregator();
+        self.refresh_verdicts_from_aggregator();
         self.fx_config = EffectsConfig::load_from_root(&self.workdir);
         // Refresh cached inspect data on the 5-second cadence (P3.3).
         if self.tui_state.inspect_needs_refresh() {
@@ -697,58 +557,27 @@ impl App {
             self.tui_state.refresh_conductor_snapshot();
         }
         self.last_refresh = Instant::now();
-        self.clamp_signal_selection();
-        self.clamp_gate_failure_selection();
-        if self.pages().scaffold(self.current_page).is_none() {
-            self.current_page = self.scaffold.active_page();
-        }
-    }
-
-    #[allow(deprecated)] // tick() is deprecated but still needed for standalone mode
-    pub(super) fn tick_snapshot(&mut self) {
-        if let Err(error) = self.data.tick() {
-            tracing::warn!(
-                error = %error,
-                "dashboard incremental tick failed; falling back to full reload"
-            );
-            self.refresh_snapshot();
-            return;
-        }
-
-        self.last_data_gen = self.data.generation;
-        self.tui_state.update_from_snapshot(&self.data);
-        self.refresh_verdicts_from_aggregator_blocking();
-        self.last_refresh = Instant::now();
-        self.clamp_signal_selection();
-        self.clamp_gate_failure_selection();
     }
 
     // -----------------------------------------------------------------------
     // Verdicts aggregator
     // -----------------------------------------------------------------------
 
-    /// Apply the hub's snapshot to the TUI state again after a full refresh
-    /// loaded `DashboardData` from disk: that load replaced the plan lists,
-    /// which the snapshot owns (with its announced plan set).
-    fn reapply_hub_snapshot(&mut self) {
-        if let Some(snapshot_rx) = self.snapshot_rx.as_mut() {
-            snapshot_rx.mark_changed();
-        }
-        self.drain_snapshot_channel();
+    /// Open the gate verdict reader over the workspace's signal log.
+    pub(super) fn reseed_verdicts_aggregator(&mut self) {
+        self.verdicts_aggregator = VerdictsAggregator::open(&self.workdir).ok();
     }
 
-    pub(super) async fn reseed_verdicts_aggregator(&mut self) {
-        self.verdicts_aggregator = VerdictsAggregator::open(&self.workdir).await.ok();
-    }
-
-    pub(super) async fn refresh_verdicts_from_aggregator(&mut self) {
+    /// Fold the gate verdicts logged since the last call into the gate
+    /// trends and recent failures, here and in the hub's snapshot.
+    pub(super) fn refresh_verdicts_from_aggregator(&mut self) {
         let Some(aggregator) = self.verdicts_aggregator.as_mut() else {
             self.tui_state.gate_trends.clear();
             self.tui_state.gate_recent_failures.clear();
             return;
         };
 
-        if let Err(error) = aggregator.tick().await {
+        if let Err(error) = aggregator.tick() {
             tracing::warn!(
                 error = %error,
                 "verdicts aggregation tick failed"
@@ -759,46 +588,10 @@ impl App {
         self.tui_state.gate_trends = aggregator.gate_trends();
         self.tui_state.gate_recent_failures = aggregator.recent_failures();
 
-        if let Some(state_hub) = &self._state_hub {
-            state_hub.update_snapshot(|snapshot| {
-                snapshot.gate_trends = self.tui_state.gate_trends.clone();
-                snapshot.gate_recent_failures = self.tui_state.gate_recent_failures.clone();
-            });
-        }
-    }
-
-    /// Sync variant of [`Self::reseed_verdicts_aggregator`] for the
-    /// standalone `main_loop` path (no Tokio runtime active).
-    pub(super) fn reseed_verdicts_aggregator_blocking(&mut self) {
-        self.verdicts_aggregator = VerdictsAggregator::open_blocking(&self.workdir).ok();
-    }
-
-    /// Sync variant of [`Self::refresh_verdicts_from_aggregator`] for the
-    /// standalone `main_loop` path (no Tokio runtime active).
-    pub(super) fn refresh_verdicts_from_aggregator_blocking(&mut self) {
-        let Some(aggregator) = self.verdicts_aggregator.as_mut() else {
-            self.tui_state.gate_trends.clear();
-            self.tui_state.gate_recent_failures.clear();
-            return;
-        };
-
-        if let Err(error) = aggregator.tick_blocking() {
-            tracing::warn!(
-                error = %error,
-                "verdicts aggregation tick failed"
-            );
-            return;
-        }
-
-        self.tui_state.gate_trends = aggregator.gate_trends();
-        self.tui_state.gate_recent_failures = aggregator.recent_failures();
-
-        if let Some(state_hub) = &self._state_hub {
-            state_hub.update_snapshot(|snapshot| {
-                snapshot.gate_trends = self.tui_state.gate_trends.clone();
-                snapshot.gate_recent_failures = self.tui_state.gate_recent_failures.clone();
-            });
-        }
+        self.state_hub.update_snapshot(|snapshot| {
+            snapshot.gate_trends = self.tui_state.gate_trends.clone();
+            snapshot.gate_recent_failures = self.tui_state.gate_recent_failures.clone();
+        });
     }
 
     // -----------------------------------------------------------------------

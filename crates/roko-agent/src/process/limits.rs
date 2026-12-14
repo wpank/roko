@@ -88,9 +88,18 @@ impl ResourceLimits {
 /// subprocess. Fixed launcher paths avoid PATH substitution attacks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NetworkConfinement {
-    MacOsSeatbelt { executable: PathBuf },
-    LinuxFirejail { executable: PathBuf },
-    Unsupported { reason: String },
+    // `detect` builds each launcher only on its own platform.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    MacOsSeatbelt {
+        executable: PathBuf,
+    },
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    LinuxFirejail {
+        executable: PathBuf,
+    },
+    Unsupported {
+        reason: String,
+    },
 }
 
 impl NetworkConfinement {

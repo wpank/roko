@@ -20,6 +20,10 @@ use thiserror::Error;
 
 use super::plan_loader::Plan;
 
+/// The minutes a task that gives no `estimated_minutes` counts for in a
+/// plan's critical-path weight.
+pub const DEFAULT_ESTIMATED_MINUTES: u32 = 5;
+
 // ─── Error types ─────────────────────────────────────────────────────
 
 /// Errors returned by cross-plan DAG computation.
@@ -351,10 +355,7 @@ impl CrossPlanDag {
                     .tasks
                     .tasks
                     .iter()
-                    .map(|t| {
-                        t.estimated_minutes
-                            .unwrap_or(super::task_dag::DEFAULT_ESTIMATED_MINUTES)
-                    })
+                    .map(|t| t.estimated_minutes.unwrap_or(DEFAULT_ESTIMATED_MINUTES))
                     .sum();
                 (p.id.as_str(), weight)
             })
@@ -607,7 +608,6 @@ mod tests {
             tier: "focused".to_string(),
             frequency: None,
             model_hint: None,
-            replan_strategy: None,
             max_loc: None,
             files: files.iter().map(|s| (*s).to_string()).collect(),
             allowed_tools: None,

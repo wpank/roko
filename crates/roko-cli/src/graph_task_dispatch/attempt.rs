@@ -16,7 +16,8 @@
 //! verdict, counts as abandoned, and keeps its ordinal. An attempt the
 //! harness fails after its open line, in prompt assembly or in its
 //! cost-ledger write, settles as `harness_error`
-//! ([`GraphTaskDispatcher::fail_attempt`]).
+//! ([`Settlement::harness_failure`], through
+//! [`GraphTaskDispatcher::finish`]).
 //!
 //! Learners read only the verdict's learning label
 //! ([`SettledAttempt::learning_success`]): an attempt without one updates no
@@ -42,6 +43,7 @@ use roko_learn::telemetry::{
 use sha2::Digest;
 
 use super::audit_select::AuditSelector;
+use super::call_failure::{CallFailure, FailedCall};
 use super::failover::FailoverChain;
 use super::live_tool_calls::ToolTiming;
 use super::served_model::{ServedModel, is_cli_backend};
@@ -821,6 +823,7 @@ impl AttemptContext {
             first_token_seen,
             failure_reason,
             rung,
+            call_failure,
         } = settlement;
         let mut verdict = AttemptVerdictRecord::settle(self.identity, outcome, first_token_seen);
         verdict.task_spec_hash = Some(self.task_spec_hash);
@@ -904,6 +907,7 @@ impl AttemptContext {
         SettledAttempt {
             verdict: Arc::new(verdict),
             failure_reason,
+            call_failure,
             reflex_rule: self.reflex_rule,
             live_tool_calls: self.live_tool_calls,
             harness: self.harness,
@@ -923,6 +927,9 @@ pub(super) struct Settlement {
     /// The check that failed the attempt, when it names one:
     /// `pre_verify:<check>` for the pre-verify screen (`red_flags`).
     rung: Option<String>,
+    /// How its provider call failed, when that settled it
+    /// ([`Self::provider_failure_of`]).
+    call_failure: Option<CallFailure>,
 }
 
 impl Settlement {
@@ -940,6 +947,7 @@ impl Settlement {
                     first_token_seen: true,
                     failure_reason: None,
                     rung: None,
+                    call_failure: None,
                 }
             }
             Err(RokoError::Cancelled(reason)) => Self {
@@ -951,6 +959,7 @@ impl Settlement {
                     reason,
                 )),
                 rung: None,
+                call_failure: None,
             },
             Err(error) => Self {
                 outcome: AttemptOutcome::GateFailed,
@@ -965,19 +974,23 @@ impl Settlement {
                     }
                     _ => None,
                 },
+                call_failure: None,
             },
         }
     }
 
-    /// An unsuccessful provider result, or a provider call that errored,
-    /// with its message.
-    pub(super) fn provider_failure(message: &str, first_token_seen: bool) -> Self {
+    /// A provider call that failed as `failed` says: an unsuccessful result,
+    /// a call that errored, or one the stall watchdog cancelled. Its class
+    /// decides the outcome and leads the reason, and the settled attempt
+    /// keeps it for the ladder.
+    pub(super) fn provider_failure_of(failed: &FailedCall, first_token_seen: bool) -> Self {
         Self {
-            outcome: provider_failure_outcome(message),
+            outcome: failed.failure.outcome(),
             gate_verdict: None,
             first_token_seen,
-            failure_reason: Some(provider_failure_reason(message)),
+            failure_reason: Some(failed.reason()),
             rung: None,
+            call_failure: Some(failed.failure.clone()),
         }
     }
 
@@ -991,6 +1004,7 @@ impl Settlement {
             first_token_seen: true,
             failure_reason: Some(super::turn_policy::attempt_failure_reason("budget", reason)),
             rung: None,
+            call_failure: None,
         }
     }
 
@@ -1007,19 +1021,33 @@ impl Settlement {
                 reason,
             )),
             rung: None,
+            call_failure: None,
         }
     }
 
-    /// An attempt the stall watchdog cancelled, failed with `message`: a
-    /// timeout, whatever its message says (bug-4c553b). After its first token
-    /// the timeout is the agent's, before it the provider's.
-    pub(super) fn stalled(message: &str, first_token_seen: bool) -> Self {
-        Self {
-            outcome: AttemptOutcome::Timeout,
-            gate_verdict: None,
-            first_token_seen,
-            failure_reason: Some(super::turn_policy::stall_failure_reason(message)),
-            rung: None,
+    /// A try that ended at `bound` and was not judged by the task's checks,
+    /// or failed them as the harness's stop: the plan's budget is the
+    /// harness's ([`Self::budget_exhausted`]); a rung's spend or time is the
+    /// agent's failure on its rung ([`Self::allowance_spent`]); a rung's
+    /// turns are its turn cap.
+    pub(super) fn bounded(bound: &super::try_allowance::TryBound) -> Self {
+        use super::try_allowance::TryBound;
+        match bound {
+            TryBound::PlanBudget(reason) => Self::budget_exhausted(reason),
+            TryBound::RungSpend(reason) | TryBound::RungTime { reason, .. } => {
+                Self::allowance_spent(reason)
+            }
+            TryBound::Turns(_) => Self {
+                outcome: AttemptOutcome::TurnCap,
+                gate_verdict: None,
+                first_token_seen: true,
+                failure_reason: Some(super::turn_policy::attempt_failure_reason(
+                    "turn_cap",
+                    &bound.describe(),
+                )),
+                rung: None,
+                call_failure: None,
+            },
         }
     }
 
@@ -1027,7 +1055,8 @@ impl Settlement {
     /// stop the plan run asked for is a cancellation, which teaches nothing
     /// (bug-2b1ddc). An attempt in the shared checkout that only unguarded
     /// CLI agents could take never called a provider, so it is the harness's
-    /// failure (decision 1214). Anything else is [`Self::provider_failure`].
+    /// failure (decision 1214). Anything else is a provider failure of the
+    /// error's words ([`Self::provider_failure_of`]).
     pub(super) fn provider_call_error(error: &RokoError) -> Self {
         match error {
             RokoError::Cancelled(reason) => Self {
@@ -1039,13 +1068,14 @@ impl Settlement {
                     reason,
                 )),
                 rung: None,
+                call_failure: None,
             },
             RokoError::Gateway { category, .. }
                 if *category == super::failover::UNGUARDED_IN_CHECKOUT =>
             {
                 Self::harness_failure(error)
             }
-            _ => Self::provider_failure(&error.to_string(), false),
+            _ => Self::provider_failure_of(&FailedCall::of_message(error.to_string()), false),
         }
     }
 
@@ -1065,6 +1095,7 @@ impl Settlement {
             first_token_seen: false,
             failure_reason: Some(format!("{class}: {error}")),
             rung: None,
+            call_failure: None,
         }
     }
 }
@@ -1077,6 +1108,11 @@ pub(super) struct SettledAttempt {
     /// Class-prefixed failure reason (`"verify: …"`) for episodes and
     /// prompt-experiment settlement.
     pub(super) failure_reason: Option<String>,
+    /// How the attempt's provider call failed, when that settled it: the
+    /// ladder counts a run of infra failures by it
+    /// (`ladder::infra_failure_class`). Not on the wire: the verdict record
+    /// carries the outcome and the reason.
+    pub(super) call_failure: Option<CallFailure>,
     /// The T0 reflex rule that served the attempt, which its learning label
     /// credits or demotes ([`GraphTaskDispatcher::credit_reflex_rule`]).
     pub(super) reflex_rule: Option<uuid::Uuid>,
@@ -1136,13 +1172,9 @@ impl GraphTaskDispatcher {
         task: &TaskDef,
         ctx: &CellContext,
     ) -> AttemptContext {
-        {
-            let mut attempts = self.task_attempts.lock();
-            let started = attempts
-                .entry(format!("{}/{}", spec.plan_id, task.id))
-                .or_default();
-            *started = started.saturating_add(1);
-        }
+        self.task_runs.with(&TaskRunKey::of(spec, task), |state| {
+            state.attempts_started = state.attempts_started.saturating_add(1);
+        });
         self.attempts.audit.get_or_init(|| {
             // DP4: the plan routes by the audit trust estimates (7133).
             self.load_audit_trust();
@@ -1256,27 +1288,6 @@ impl GraphTaskDispatcher {
     /// build and config, they ran under.
     pub fn attach_run_invocation(&self, run_id: &str, inv: u32) {
         self.attempts.attach_invocation(run_id, inv);
-    }
-
-    /// Settle `attempt`, which the harness failed after its open line with
-    /// `error` (S01 §4.3), and publish its verdict, so the attempt does not
-    /// read as abandoned. `routed` is the model dispatch asked for and the
-    /// provider call's result, when the failure came after the call. Returns
-    /// `error`, for the caller to return.
-    pub(super) async fn fail_attempt(
-        &self,
-        spec: &TaskExecutionSpec,
-        task: &TaskDef,
-        attempt: AttemptContext,
-        routed: Option<(&str, &crate::dispatch_v2::AgentResultDispatch)>,
-        error: RokoError,
-    ) -> RokoError {
-        let (model_requested, dispatch) =
-            routed.map_or(("", None), |(model, dispatch)| (model, Some(dispatch)));
-        let settlement = Settlement::harness_failure(&error);
-        let settled = attempt.settle(settlement, model_requested, dispatch);
-        self.publish_settlement(spec, task, &settled).await;
-        error
     }
 }
 
@@ -2042,7 +2053,10 @@ printf '%s\n' '{"type":"result","session_id":"sess-r","model":"claude-sonnet-4-6
                 false,
             ),
             (
-                Settlement::provider_failure("error: provider unavailable", false),
+                Settlement::provider_failure_of(
+                    &FailedCall::of_message("error: provider unavailable"),
+                    false,
+                ),
                 "provider_error",
                 Blame::Infra,
                 None,

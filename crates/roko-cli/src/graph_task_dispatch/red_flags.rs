@@ -73,7 +73,7 @@ use roko_learn::telemetry::{AttemptVerdictRecord, ScopeFinding, VerifyStepVerdic
 
 use super::diff_snapshot::AttemptDiff;
 use super::retry_feedback::RetryNotice;
-use super::sibling_settle::declares;
+use super::sibling_settle::{declares, relative_to};
 use super::*;
 
 /// Prefix of the gate name, and so of the verdict's `failure_class.rung`,
@@ -225,32 +225,27 @@ impl GraphTaskDispatcher {
         workdir: &Path,
         attempt_key: &str,
         attempt_number: u32,
-        progress_tx: Option<&tokio::sync::mpsc::Sender<GraphTaskEvent>>,
         scope_findings: &mut Vec<ScopeFinding>,
     ) -> Result<Screened> {
         let role = task.role.as_deref().unwrap_or("implementer");
         // The first attempt after a hand-back of the plan's check
         // (find-5bcba7) starts a new chain: what it changed counts from the
         // tree it started on, whatever attempt of the task it is.
+        let task_key = TaskRunKey::of(spec, task);
         let handed_back = self
-            .handed_back
-            .lock()
-            .remove(&format!("{}/{}", spec.plan_id, task.id));
+            .task_runs
+            .with(&task_key, |state| std::mem::take(&mut state.handed_back));
         let chain_attempt = if handed_back { 0 } else { attempt_number };
         // First, so the attempt's changed files are kept whatever the screen
         // decides (`take_changed_files`).
         let diff = self.attempt_diff(spec, task, attempt_key, workdir).await;
         // Whether it changed anything, for a hand-back's retry budget
         // (`changed_nothing`, bug-fc05a3).
-        let task_key = format!("{}/{}", spec.plan_id, task.id);
-        if diff
+        let unchanged = diff
             .as_ref()
-            .is_some_and(|diff| diff.changes.is_empty() && diff.sibling_paths.is_empty())
-        {
-            self.unchanged_tries.lock().insert(task_key);
-        } else {
-            self.unchanged_tries.lock().remove(&task_key);
-        }
+            .is_some_and(|diff| diff.changes.is_empty() && diff.sibling_paths.is_empty());
+        self.task_runs
+            .with(&task_key, |state| state.unchanged_try = unchanged);
         // DP1 keys a green attempt's audit draw on the tree it left.
         if let (Some(diff), Some(audit)) = (&diff, self.attempts.audit()) {
             audit.note_trees(attempt_key, diff.base(), diff.result());
@@ -331,31 +326,17 @@ impl GraphTaskDispatcher {
             return Ok(Screened::UnchangedTree(UnchangedTree { rejection, notes }));
         }
         let lead = "Rejected before its verify steps ran";
-        let error = self
-            .reject_attempt(
-                spec,
-                task,
-                attempt_number,
-                progress_tx,
-                lead,
-                &rejection,
-                &notes,
-            )
-            .await;
-        Err(error)
+        Err(self.reject_attempt(spec, task, attempt_number, lead, &rejection, &notes))
     }
 
     /// Reject an attempt: its message, led by `lead` and followed by
-    /// `notes`, is logged, shown on the TUI and the progress channel, and left
-    /// as the next attempt's feedback. Returns the verify failure it settles
-    /// as.
-    #[allow(clippy::too_many_arguments)]
-    async fn reject_attempt(
+    /// `notes`, is logged, shown on the TUI, and left as the next attempt's
+    /// feedback. Returns the verify failure it settles as.
+    fn reject_attempt(
         &self,
         spec: &TaskExecutionSpec,
         task: &TaskDef,
         attempt_number: u32,
-        progress_tx: Option<&tokio::sync::mpsc::Sender<GraphTaskEvent>>,
         lead: &str,
         rejection: &Rejection,
         notes: &[String],
@@ -376,15 +357,6 @@ impl GraphTaskDispatcher {
         );
         if let Some(tui) = &self.tui_bridge {
             tui.gate_result_with_output(&spec.plan_id, &task.id, &gate, false, Some(&message));
-        }
-        if let Some(progress_tx) = progress_tx {
-            let _ = progress_tx
-                .send(GraphTaskEvent::Progress {
-                    message: format!("rejected by the pre-verify screen: {gate}"),
-                    completed: None,
-                    total: None,
-                })
-                .await;
         }
         if let Some(mut feedback) = GateFeedback::from_raw(&message) {
             if let Some(diagnosis) = &rejection.diagnosis {
@@ -420,12 +392,11 @@ impl GraphTaskDispatcher {
     /// [`TaskGateVerdict::AlreadySatisfied`], neither a learning success nor
     /// a failure, and the task completes (gap-9eb1e1). Anything else rejects
     /// the attempt as `pre_verify:no_changes`, with how its steps ended.
-    pub(super) async fn settle_unchanged_tree(
+    pub(super) fn settle_unchanged_tree(
         &self,
         spec: &TaskExecutionSpec,
         task: &TaskDef,
         attempt_number: u32,
-        progress_tx: Option<&tokio::sync::mpsc::Sender<GraphTaskEvent>>,
         unchanged: UnchangedTree,
         verified: Result<TaskGateVerdict>,
     ) -> Result<TaskGateVerdict> {
@@ -438,16 +409,6 @@ impl GraphTaskDispatcher {
                     "attempt changed nothing, and its verify steps pass on the unchanged tree: \
                      the task was already satisfied"
                 );
-                if let Some(progress_tx) = progress_tx {
-                    let message = "already satisfied: the verify steps pass on the unchanged tree";
-                    let _ = progress_tx
-                        .send(GraphTaskEvent::Progress {
-                            message: message.to_string(),
-                            completed: None,
-                            total: None,
-                        })
-                        .await;
-                }
                 return Ok(TaskGateVerdict::AlreadySatisfied);
             }
             Ok(verdict) => format!("they settled as `{}`", verdict.as_str()),
@@ -467,18 +428,7 @@ impl GraphTaskDispatcher {
         );
         rejection.message.push_str(&how_they_ended);
         let lead = "Rejected after its verify steps ran on the unchanged tree";
-        let error = self
-            .reject_attempt(
-                spec,
-                task,
-                attempt_number,
-                progress_tx,
-                lead,
-                &rejection,
-                &notes,
-            )
-            .await;
-        Err(error)
+        Err(self.reject_attempt(spec, task, attempt_number, lead, &rejection, &notes))
     }
 
     /// Settle an attempt the gaming screen flagged (find-2ba86d), once its
@@ -488,17 +438,15 @@ impl GraphTaskDispatcher {
     /// with nothing to check settles as [`TaskGateVerdict::Unverified`]:
     /// neither a learning success nor a failure, since the change may pass
     /// its checks without doing its task. It costs no retry, and the work
-    /// is held for review rather than delivered. The log, the progress
-    /// channel and the hub, as the warning `gaming:<plan>/<task>`, say why,
-    /// and so does the verdict: `steps` gains `pre_verify:gaming`, a step
+    /// is held for review rather than delivered. The log and the hub, as the
+    /// warning `gaming:<plan>/<task>`, say why, and so does the verdict: `steps` gains `pre_verify:gaming`, a step
     /// that reached no pass, with the findings as its reason. Any other
     /// result stands as it is.
-    pub(super) async fn settle_suspect(
+    pub(super) fn settle_suspect(
         &self,
         spec: &TaskExecutionSpec,
         task: &TaskDef,
         attempt_number: u32,
-        progress_tx: Option<&tokio::sync::mpsc::Sender<GraphTaskEvent>>,
         suspect: &Suspect,
         verified: Result<TaskGateVerdict>,
         steps: &mut Vec<VerifyStepVerdict>,
@@ -524,15 +472,6 @@ impl GraphTaskDispatcher {
         if let Some(tui) = &self.tui_bridge {
             tui.diagnosis(suspect.diagnosis(spec, task));
         }
-        if let Some(progress_tx) = progress_tx {
-            let _ = progress_tx
-                .send(GraphTaskEvent::Progress {
-                    message: format!("unverified: {reason}"),
-                    completed: None,
-                    total: None,
-                })
-                .await;
-        }
         steps.push(VerifyStepVerdict {
             rung: GAMING_SCREEN_RUNG.to_string(),
             passed: None,
@@ -549,30 +488,18 @@ impl GraphTaskDispatcher {
     /// screen did not flag clears its task: the task's last try decides.
     pub(super) fn note_gaming_flag(&self, verdict: &AttemptVerdictRecord) {
         let identity = &verdict.identity;
-        let mut flags = self.gaming_flags.lock();
-        match verdict.gaming_reason() {
-            Some(reason) => {
-                flags
-                    .entry(identity.plan_id.clone())
-                    .or_default()
-                    .insert(identity.task_id.clone(), reason.to_string());
-            }
-            None => {
-                if let Some(tasks) = flags.get_mut(&identity.plan_id) {
-                    tasks.remove(&identity.task_id);
-                }
-            }
-        }
+        let flag = verdict.gaming_reason().map(str::to_string);
+        self.task_runs.with(
+            &TaskRunKey::new(&identity.plan_id, &identity.task_id),
+            |state| state.gaming_flag = flag,
+        );
     }
 
     /// Why the gaming screen left each task of plan `plan_id` `unverified`
     /// whose last try in this run it flagged, by task (find-2ba86d).
     pub(crate) fn gaming_flags(&self, plan_id: &str) -> BTreeMap<String, String> {
-        self.gaming_flags
-            .lock()
-            .get(plan_id)
-            .cloned()
-            .unwrap_or_default()
+        self.task_runs
+            .by_task(plan_id, |state| state.gaming_flag.clone())
     }
 
     /// The role's post-dispatch safety check, the one ACP runs
@@ -817,17 +744,6 @@ pub(super) fn finding_list(findings: &[DiffFinding]) -> String {
         lines.push(format!("- and {} more", findings.len() - LISTED_FINDINGS));
     }
     lines.join("\n")
-}
-
-/// `path` relative to `root` when it lies inside it, comparing canonical
-/// paths as well.
-fn relative_to(path: &Path, root: &Path) -> Option<PathBuf> {
-    if let Ok(relative) = path.strip_prefix(root) {
-        return Some(relative.to_path_buf());
-    }
-    let path = path.canonicalize().ok()?;
-    let root = root.canonicalize().ok()?;
-    path.strip_prefix(root).ok().map(Path::to_path_buf)
 }
 
 /// `path` as the working tree names it: `/`-separated, with `.` and `..`

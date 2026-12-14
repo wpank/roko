@@ -69,12 +69,13 @@ required. The `TOPICS` static array is the single source of truth.
 
 ### `cognitive` -- Cognitive Architecture
 
-- **Level 1**: One noun (Signal) and 12 kernel traits. Universal loop: query,
-  score, route, compose, act, verify, write, react.
+- **Level 1**: One noun (Signal) and 8 kernel traits (Store, ColdStore, Score, Verify,
+  Compose, React, Bus, Connect), each implemented by a subsystem. A plan runs as a Graph
+  of cells that call those subsystems directly.
 - **Level 2**: Trait contracts for each phase. `SystemPromptBuilder` assembles
   9-layer prompts from role templates, domain context, and runtime state.
-- **Level 3**: Traits in `crates/roko-core/src/traits.rs`. Universal loop wired
-  in `crates/roko-cli/src/run.rs` via `run_once()`. Prompt assembly uses
+- **Level 3**: Traits in `crates/roko-core/src/traits.rs`. Plans run through
+  `run_graph_plan` (`crates/roko-cli/src/graph_execution/plan_runner.rs`). Prompt assembly uses
   `RoleSystemPromptSpec` in the runner module. Templates in
   `crates/roko-compose/src/templates/` (11 role templates).
 

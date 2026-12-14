@@ -1,22 +1,28 @@
 name: coverage
 
+# Informational: an HTML report and a JSON summary as artifacts; it gates
+# nothing. Pushes to main and manual runs only (Actions > coverage > Run
+# workflow): on every pull request it cost 31-39 uncached minutes.
 on:
-  pull_request:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 jobs:
   coverage:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # No Rust cache: GitHub keeps 10 GB per repository and the CI jobs' caches
+    # come first. An instrumented build from scratch took up to 39 minutes.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # The toolchain rust-toolchain.toml pins, as every other job builds with,
+      # plus the llvm-tools cargo-llvm-cov reads.
+      - uses: dtolnay/rust-toolchain@1.96.1
         with:
           components: llvm-tools-preview
       - uses: taiki-e/install-action@cargo-llvm-cov
-      - run: rustup override set stable
       - run: cargo llvm-cov --html --output-dir target/llvm-cov --ignore-filename-regex='(tests/|target/|testdata/|benches/)'
       - run: cargo llvm-cov report --json --summary-only --ignore-filename-regex='(tests/|target/|testdata/|benches/)' > coverage-summary.txt
       - uses: actions/upload-artifact@v4

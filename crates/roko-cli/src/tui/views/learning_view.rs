@@ -280,7 +280,7 @@ fn model_sparkline(
         .collect()
 }
 
-use crate::tui::display_utils::{display_model, event_model_slug};
+use crate::tui::display_utils::{display_model, event_model_slug, head_chars, truncate};
 
 fn render_selection_bars(frame: &mut Frame<'_>, area: Rect, tui_state: &TuiState, theme: &Theme) {
     let router = &tui_state.cascade_router;
@@ -296,12 +296,7 @@ fn render_selection_bars(frame: &mut Frame<'_>, area: Rect, tui_state: &TuiState
                 .get(slug)
                 .map(|s| s.trials)
                 .unwrap_or(0);
-            let label = display_model(Some(slug.as_str()));
-            let label = if label.len() > 12 {
-                label[..12].to_string()
-            } else {
-                label
-            };
+            let label = head_chars(&display_model(Some(slug.as_str())), 12).to_string();
             Bar::default()
                 .value(trials)
                 .label(Line::from(label))
@@ -672,12 +667,7 @@ fn render_efficiency(frame: &mut Frame<'_>, area: Rect, tui_state: &TuiState, th
         .map(|(i, (model, stats))| {
             let avg = stats.total_cost / stats.count as f64;
             let value = (avg * 10000.0).round() as u64;
-            let label = display_model(Some(model.as_str()));
-            let label = if label.len() > 12 {
-                label[..12].to_string()
-            } else {
-                label
-            };
+            let label = head_chars(&display_model(Some(model.as_str())), 12).to_string();
             Bar::default()
                 .value(value)
                 .label(Line::from(label))
@@ -782,13 +772,13 @@ fn render_playbooks(frame: &mut Frame<'_>, area: Rect, tui_state: &TuiState, the
                 None => theme.muted,
             };
 
-            let display_name = if pb.name.len() > 28 {
-                format!("{}...", &pb.name[..25])
+            let display_name = if pb.name.chars().count() > 28 {
+                format!("{}...", head_chars(&pb.name, 25))
             } else {
                 pb.name.clone()
             };
-            let display_goal = if pb.goal.len() > 40 {
-                format!("{}...", &pb.goal[..37])
+            let display_goal = if pb.goal.chars().count() > 40 {
+                format!("{}...", head_chars(&pb.goal, 37))
             } else {
                 pb.goal.clone()
             };
@@ -1033,13 +1023,10 @@ fn render_experiments(frame: &mut Frame<'_>, area: Rect, tui_state: &TuiState, t
             let leader = exp.winner_id.as_deref().unwrap_or("\u{2014}");
             Row::new(vec![
                 Cell::from(Span::styled(
-                    truncate_str(&exp.experiment_id, 24),
+                    truncate(&exp.experiment_id, 24),
                     theme.value(),
                 )),
-                Cell::from(Span::styled(
-                    truncate_str(&exp.section_name, 18),
-                    theme.value(),
-                )),
+                Cell::from(Span::styled(truncate(&exp.section_name, 18), theme.value())),
                 Cell::from(
                     Line::from(Span::styled(exp.active_variants.to_string(), theme.value()))
                         .alignment(Alignment::Right),
@@ -1049,7 +1036,7 @@ fn render_experiments(frame: &mut Frame<'_>, area: Rect, tui_state: &TuiState, t
                         .alignment(Alignment::Right),
                 ),
                 Cell::from(Span::styled(exp.status.clone(), status_style)),
-                Cell::from(Span::styled(truncate_str(leader, 16), theme.value())),
+                Cell::from(Span::styled(truncate(leader, 16), theme.value())),
             ])
         })
         .collect();
@@ -1080,14 +1067,6 @@ fn render_experiments(frame: &mut Frame<'_>, area: Rect, tui_state: &TuiState, t
         );
 
     frame.render_widget(table, area);
-}
-
-fn truncate_str(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
-        s.to_string()
-    } else {
-        format!("{}\u{2026}", &s[..max_len.saturating_sub(1)])
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1617,7 +1596,7 @@ fn render_rag_experiments(frame: &mut Frame<'_>, area: Rect, tui_state: &TuiStat
             };
 
             Row::new(vec![
-                Cell::from(Span::styled(truncate_str(&arm.arm, 28), theme.value())),
+                Cell::from(Span::styled(truncate(&arm.arm, 28), theme.value())),
                 Cell::from(
                     Line::from(Span::styled(arm.attempts.to_string(), theme.value()))
                         .alignment(Alignment::Right),

@@ -24,14 +24,12 @@ use tokio_util::sync::CancellationToken;
 use crate::dispatch_v2::CliPluginMcpConfig;
 use crate::dispatch_v2::{
     AgentDispatchRequest, AgentDispatcherV2, AgentResultDispatch, DispatchV2Error,
-    ProviderDispatchResolver, ProviderRuntime,
+    ProviderDispatchResolver,
 };
 
 use super::plugin_mcp::CliPluginMcpBridge;
 
-use super::{
-    Dispatcher, PromptAssembler, PromptCache, ResolvedAgentRuntime, RoutingLadder, WarmPool,
-};
+use super::{Dispatcher, PromptAssembler, PromptCache, RoutingLadder, WarmPool};
 
 /// The error patterns a task's prompt carries (backlog 4210): the rendered
 /// block, and the keys of the patterns in it, which the attempt's exposure
@@ -565,35 +563,6 @@ impl SharedAgentFactory {
         self.cli_plugin_mcp_bridge
             .as_ref()
             .and_then(|bridge| bridge.session_config(worktree, immune_root, contract))
-    }
-
-    /// Resolve the runtime for a model key.
-    pub fn resolve_runtime(&self, model_key: &str) -> Result<ResolvedAgentRuntime, String> {
-        let spec = self.resolver.resolve(model_key);
-        match spec.runtime {
-            ProviderRuntime::Cli(provider) => {
-                if self.local_tool_runtime.is_some()
-                    && let Some(error) = &self.cli_plugin_mcp_error
-                {
-                    return Err(format!(
-                        "model `{model_key}` requires CLI plugin handler parity, but the local MCP bridge failed: {error}"
-                    ));
-                }
-                Ok(ResolvedAgentRuntime::Cli {
-                    model: spec.model_slug,
-                    cli_provider: Some(provider),
-                })
-            }
-            ProviderRuntime::AgentResultBridge { .. } => Ok(ResolvedAgentRuntime::Bridge {
-                model: spec.model_slug,
-                provider_id: spec.provider_id,
-                roko_config: Arc::clone(&self.config),
-            }),
-            ProviderRuntime::Unsupported(unsupported) => Err(format!(
-                "model `{model_key}` resolved to unsupported provider `{}`: {}",
-                spec.provider_id, unsupported.detail
-            )),
-        }
     }
 
     /// Run one provider dispatch through the factory's shared runtime state.

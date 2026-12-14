@@ -1,6 +1,6 @@
 # 00-ARCH -- Performance and Numerical Stability
 
-> **Parent**: [00-ARCHITECTURE](../../00-ARCHITECTURE.md)
+> **Parent**: [00-INDEX](../../00-INDEX.md)
 >
 > Roko performs numerical computation throughout: decay curves, scoring, HDC
 > similarity, bandit arm selection, EMA threshold adaptation, cost normalization,
@@ -387,7 +387,7 @@ fn bench_prospect_value(b: &mut Bencher) {
 
 ## Cross-References
 
-- [00-ARCHITECTURE](../../00-ARCHITECTURE.md) -- Parent chapter
+- [00-INDEX](../../00-INDEX.md) -- Parent chapter
 - [cognitive-cross-cuts.md](cognitive-cross-cuts.md) -- Functor performance characteristics
 - [decay-variants-and-tier-matrix.md](decay-variants-and-tier-matrix.md) -- Decay math
 - [score-7-axis-appraisal.md](score-7-axis-appraisal.md) -- Score normalization

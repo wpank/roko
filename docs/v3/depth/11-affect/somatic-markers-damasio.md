@@ -1,6 +1,6 @@
 # Somatic Markers (Damasio)
 
-> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/v1/09-daimon/06-somatic-markers-damasio.md`
+> Depth file for [11-AFFECT.md](../../11-AFFECT.md) -- v1 source: `docs/archive/v1/09-daimon/06-somatic-markers-damasio.md`
 
 ---
 

@@ -3,18 +3,15 @@
 //! This task wires Gemini into the provider abstraction and selects the
 //! appropriate concrete agent shape based on model capabilities.
 
-use super::compat::GeminiCompatAgent;
 use super::embed::GeminiEmbedAgent;
 use super::native::GeminiNativeAgent;
 use crate::agent::Agent;
 use crate::http::ReqwestPoster;
-use crate::provider::openai_compat::{max_tokens_for_model, tool_registry_for_options};
+use crate::provider::openai_compat::{max_tokens_for_model, no_tools, tool_registry_for_options};
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
-    build_provider_tool_dispatcher, current_safety_layer, tool_loop_max_iterations_for_options,
-    with_tool_observability,
+    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
+    build_provider_tool_dispatcher, tool_loop_max_iterations_for_options, with_tool_call_settings,
 };
-use crate::safety::SafetyLayer;
 use crate::tool_loop::backends::create_tool_loop_backend;
 use crate::tool_loop::{MultimodalInputFormat, OpenAiCompatBackend, ToolLoop, ToolLoopAgent};
 use crate::translate::{GeminiTranslator, OpenAiTranslator, Translator};
@@ -37,13 +34,21 @@ fn gemini_tool_loop_base_url(base_url: &str) -> String {
     format!("{trimmed}/v1beta/openai/v1")
 }
 
+/// The agent of a model on Gemini's OpenAI-compatible surface: roko's tool
+/// loop over the OpenAI-compatible client at `{base}/v1beta/openai/v1`. A
+/// model without tools gets the loop with nothing to call, one model call per
+/// run, as on every OpenAI-compatible provider (gap-38e879).
 fn gemini_tool_loop_agent(
     api_key: String,
     provider: &ProviderConfig,
     model: &ModelProfile,
     options: &AgentOptions,
 ) -> Result<Box<dyn Agent>, AgentCreationError> {
-    let (registry, tools, resolver) = tool_registry_for_options(model, options)?;
+    let (registry, tools, resolver) = if model.supports_tools {
+        tool_registry_for_options(model, options)?
+    } else {
+        no_tools()
+    };
     let translator: Arc<dyn Translator> = Arc::new(OpenAiTranslator);
     let dispatcher =
         build_provider_tool_dispatcher(registry, resolver, options, model, translator.format());
@@ -67,18 +72,25 @@ fn gemini_tool_loop_agent(
         .with_extra_headers(provider.extra_headers.clone().unwrap_or_default())
         .with_extra_body_params(extra_body_params)
         .with_stream_usage(provider.stream_usage.unwrap_or(true))
-        .with_poster(Box::new(ReqwestPoster::new()));
+        .with_poster(Box::new(ReqwestPoster::new()))
+        .with_live_output(options.live_output.clone())
+        .with_provider_semaphores(options.provider_semaphores.clone());
 
-    let tool_loop = ToolLoop::new(translator, dispatcher, Arc::new(backend))
-        .with_max_iterations(tool_loop_max_iterations_for_options(model, options))
+    let mut tool_loop = ToolLoop::new(translator, dispatcher, Arc::new(backend))
         .with_context_token_limit(usize::try_from(model.context_window).unwrap_or(usize::MAX))
         .with_model_profile(model.clone())
         // A streamed call waits its provider's `timeout_ms` for a response,
         // not the attempt's timeout (bug-5e597a).
         .with_request_timeout_ms(provider.timeout_ms)
         .with_optional_data_llm(options.data_llm.clone())
-        .with_optional_turn_budget(options.turn_budget.clone())
-        .with_optional_hand_off_check(options.hand_off_check.clone());
+        .with_optional_turn_budget(options.turn_budget.clone());
+    tool_loop = if model.supports_tools {
+        tool_loop
+            .with_max_iterations(tool_loop_max_iterations_for_options(model, options))
+            .with_optional_hand_off_check(options.hand_off_check.clone())
+    } else {
+        tool_loop.with_max_iterations(1)
+    };
 
     let name = if options.name.is_empty() {
         format!("gemini-compat:{}", model.slug)
@@ -104,7 +116,7 @@ fn gemini_tool_loop_agent(
     if let Some(ref token) = options.cancel_token {
         agent = agent.with_cancel_token(Arc::clone(token));
     }
-    agent = with_tool_observability(agent, options);
+    agent = with_tool_call_settings(agent, options);
     if let Some(max_turns) = options.max_turns {
         agent = agent.with_turn_cap(max_turns);
     }
@@ -159,7 +171,7 @@ fn gemini_native_tool_loop_agent(
     if let Some(ref token) = options.cancel_token {
         agent = agent.with_cancel_token(Arc::clone(token));
     }
-    agent = with_tool_observability(agent, options);
+    agent = with_tool_call_settings(agent, options);
     if let Some(max_turns) = options.max_turns {
         agent = agent.with_turn_cap(max_turns);
     }
@@ -215,24 +227,7 @@ impl ProviderAdapter for GeminiAdapter {
         let needs_native = model.supports_grounding || model.supports_code_execution;
 
         if needs_native {
-            let safety = options
-                .safety_layer
-                .clone()
-                .or_else(current_safety_layer)
-                .unwrap_or_else(|| {
-                    // GeminiNativeAgent requires an explicit SafetyLayer at construction time.
-                    // No scoped layer was found in AgentOptions or the thread-local — this
-                    // usually means the adapter is being called outside a `with_safety_layer`
-                    // scope. The conservative `with_defaults` posture is used. Production callers
-                    // should pass a role-specific layer via `AgentOptions::safety_layer`.
-                    tracing::warn!(
-                        model = %model.slug,
-                        "GeminiNativeAgent: no safety layer in options or scope; \
-                         applying SafetyLayer::with_defaults — attach a role-scoped \
-                         layer via AgentOptions::safety_layer for explicit enforcement"
-                    );
-                    SafetyLayer::with_defaults()
-                });
+            let safety = options.safety_layer_for("gemini-native");
             Ok(Box::new(GeminiNativeAgent::new(
                 api_key,
                 base_url,
@@ -242,15 +237,8 @@ impl ProviderAdapter for GeminiAdapter {
             )))
         } else if model.supports_tools && model.tool_format == "gemini_native" {
             gemini_native_tool_loop_agent(provider, model, &options)
-        } else if model.supports_tools {
-            gemini_tool_loop_agent(api_key, provider, model, &options)
         } else {
-            Ok(Box::new(GeminiCompatAgent::new(
-                api_key,
-                base_url,
-                model.clone(),
-                &options,
-            )))
+            gemini_tool_loop_agent(api_key, provider, model, &options)
         }
     }
 
@@ -260,49 +248,6 @@ impl ProviderAdapter for GeminiAdapter {
 
     fn turn_cap_enforcement(&self, _provider: &ProviderConfig) -> TurnCapEnforcement {
         TurnCapEnforcement::ToolLoop
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        let error_msg = body
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let error_msg_lower = error_msg.to_ascii_lowercase();
-
-        match status {
-            402 => ProviderError::InsufficientCredits,
-            429 => {
-                if crate::provider::error_classify::is_billing_message(&error_msg_lower) {
-                    ProviderError::InsufficientCredits
-                } else {
-                    ProviderError::RateLimit {
-                        retry_after_ms: body
-                            .pointer("/error/details/0/retryDelay")
-                            .and_then(Value::as_str)
-                            .and_then(|s| s.trim_end_matches('s').parse::<f64>().ok())
-                            .map(|seconds| (seconds * 1000.0) as u64),
-                    }
-                }
-            }
-            401 => ProviderError::AuthFailure,
-            403 => {
-                if crate::provider::error_classify::is_billing_message(&error_msg_lower) {
-                    ProviderError::InsufficientCredits
-                } else {
-                    ProviderError::AuthFailure
-                }
-            }
-            404 => ProviderError::ModelNotFound,
-            400 => {
-                if error_msg.contains("exceeds the maximum") || error_msg.contains("token limit") {
-                    ProviderError::ContextOverflow
-                } else {
-                    ProviderError::Other(format!("Bad request: {error_msg}"))
-                }
-            }
-            500..=599 => ProviderError::ServerError(status),
-            _ => ProviderError::Other(format!("HTTP {status}")),
-        }
     }
 }
 
@@ -474,68 +419,6 @@ mod tests {
     }
 
     #[test]
-    fn gemini_adapter_classifies_rate_limit_retry_delay() {
-        let err = GeminiAdapter.classify_error(
-            429,
-            &serde_json::json!({
-                "error": {
-                    "details": [
-                        { "retryDelay": "1.5s" }
-                    ]
-                }
-            }),
-        );
-
-        match err {
-            ProviderError::RateLimit {
-                retry_after_ms: Some(ms),
-            } => assert_eq!(ms, 1_500),
-            other => panic!("unexpected error: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn gemini_adapter_classifies_context_overflow() {
-        let err = GeminiAdapter.classify_error(
-            400,
-            &serde_json::json!({
-                "error": {
-                    "message": "Request exceeds the maximum token limit."
-                }
-            }),
-        );
-        assert!(matches!(err, ProviderError::ContextOverflow));
-    }
-
-    #[test]
-    fn gemini_adapter_classifies_auth_failures() {
-        assert!(matches!(
-            GeminiAdapter.classify_error(401, &Value::Null),
-            ProviderError::AuthFailure
-        ));
-        assert!(matches!(
-            GeminiAdapter.classify_error(403, &Value::Null),
-            ProviderError::AuthFailure
-        ));
-    }
-
-    #[test]
-    fn gemini_adapter_classifies_not_found() {
-        assert!(matches!(
-            GeminiAdapter.classify_error(404, &Value::Null),
-            ProviderError::ModelNotFound
-        ));
-    }
-
-    #[test]
-    fn gemini_adapter_classifies_server_errors() {
-        assert!(matches!(
-            GeminiAdapter.classify_error(503, &Value::Null),
-            ProviderError::ServerError(503)
-        ));
-    }
-
-    #[test]
     fn gemini_tool_loop_base_url_idempotent_with_suffix() {
         let with_suffix = "https://generativelanguage.googleapis.com/v1beta/openai";
         let bare = "https://generativelanguage.googleapis.com";
@@ -567,5 +450,117 @@ mod tests {
             gemini_tool_loop_base_url(with_v1),
             gemini_tool_loop_base_url(bare)
         );
+    }
+
+    /// Serve one chat completions answer at a local address and capture the
+    /// raw request it answered.
+    fn serve_one_answer(answer: serde_json::Value) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let addr = listener.local_addr().expect("server addr");
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept request");
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .expect("set read timeout");
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 4096];
+                let n = stream.read(&mut chunk).expect("read request");
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&request);
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break;
+                    }
+                }
+            }
+            let body = answer.to_string();
+            let wire = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(wire.as_bytes()).expect("write response");
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    /// One run of a Gemini model without tools against a local server: the
+    /// agent's result and the raw request.
+    async fn no_tools_gemini_run(options: &AgentOptions) -> (crate::agent::AgentResult, String) {
+        let (base_url, server) = serve_one_answer(serde_json::json!({
+            "choices": [{"message": {"content": "compat ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 4}
+        }));
+        let provider = ProviderConfig {
+            base_url: Some(base_url),
+            timeout_ms: Some(5_000),
+            ..gemini_provider()
+        };
+        let model = ModelProfile {
+            supports_tools: false,
+            ..base_model()
+        };
+        let agent = GeminiAdapter
+            .create_agent(&provider, &model, options)
+            .expect("create agent");
+        let input = roko_core::Signal::builder(roko_core::Kind::Prompt)
+            .body(roko_core::Body::text("Say hi"))
+            .build();
+        let result = agent.run(&input, &roko_core::Context::now()).await;
+        (result, server.join().expect("server thread"))
+    }
+
+    /// A Gemini model without tools makes one call on the OpenAI-compatible
+    /// surface, through the same client and URL rule as a model with tools
+    /// (gap-38e879).
+    #[tokio::test]
+    async fn a_gemini_model_without_tools_calls_the_openai_compatible_surface() {
+        let (result, request) = no_tools_gemini_run(&AgentOptions::default()).await;
+
+        assert!(
+            result.success,
+            "{}",
+            result.output.body.as_text().unwrap_or("")
+        );
+        assert_eq!(result.output.body.as_text().ok(), Some("compat ok"));
+        assert!(
+            request.starts_with("POST /v1beta/openai/v1/chat/completions HTTP/1.1"),
+            "{request}"
+        );
+        assert!(request.contains("\"model\":\"gemini-2.5-flash-lite\""));
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer "),
+            "{request}"
+        );
+    }
+
+    /// A cached-content handle rides in the body of a model without tools.
+    #[tokio::test]
+    async fn a_gemini_model_without_tools_sends_its_cached_content() {
+        let options = AgentOptions {
+            cached_content: Some("cachedContents/cache-123".to_string()),
+            ..AgentOptions::default()
+        };
+        let (result, request) = no_tools_gemini_run(&options).await;
+
+        assert!(result.success);
+        assert!(request.contains("\"cached_content\":\"cachedContents/cache-123\""));
     }
 }

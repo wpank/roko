@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::ApiError;
-use crate::projection_contract::{ProjectionQuery, RuntimeProjectionSet};
+use crate::runtime_projection::{ProjectionQuery, RuntimeProjectionSet};
 use crate::state::AppState;
 use roko_core::{ContentHash, Signal, SignalStatus};
 

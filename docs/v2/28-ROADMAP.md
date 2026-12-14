@@ -1,8 +1,10 @@
 # 28 — Roadmap
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [39-ROADMAP.md](../v3/39-ROADMAP.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Phased implementation mapping the unified spec to existing crates. Phase 0 is what works today. Phase 1 upgrades the kernel. Phase 2 builds the Graph engine and Agent runtime. Phase 3 adds autonomy, safety, and the agent economy. Each phase is a Graph of Cells delivering Signals through Bus and Store.
 
-> **Implementation status (verified 2026-09-15):** Phase 0 ~90% IMPLEMENTED; Graph is the sole execution engine (#260 default, #276 retired WorkflowEngine; Runner-v2 retained as `--engine legacy`). Phase 1 remains partial (Pulse/Bus exist as runtime types; kernel-wide protocol convergence is incomplete). Phases 2-3 are not complete. The deprecated rate-oracle vertical was removed on 2026-08-13. `roko-serve` exposes the routes counted in `tools/http_route_inventory.snapshot.json` on :6677. `roko-gate` provides a **19-gate, 7-rung pipeline** with adaptive thresholds. All 48 epics are accepted; programme status is tracked in `.roko/GAPS.md`.
+> **Implementation status (verified 2026-09-15):** Phase 0 ~90% IMPLEMENTED; Graph is the sole execution engine (#260 default, #276 retired WorkflowEngine; Runner-v2 deleted on 2026-09-06, `6b5da8616`). Phase 1 remains partial (Pulse/Bus exist as runtime types; kernel-wide protocol convergence is incomplete). Phases 2-3 are not complete. The deprecated rate-oracle vertical was removed on 2026-08-13. `roko-serve` exposes the routes counted in `tools/http_route_inventory.snapshot.json` on :6677. `roko-gate` provides a **19-gate, 7-rung pipeline** with adaptive thresholds. All 48 epics are accepted; programme status is tracked in `.roko/GAPS.md`.
 
 **Depends on**: All preceding documents. This document is a delivery plan, not a specification. It cross-references every other document in the unified spec.
 
@@ -19,7 +21,7 @@ What is already built, working, and wired. This is the foundation the roadmap bu
 | `roko-core` | Signal (preferred name; Rust struct is `Engram`, `type Signal = Engram` alias), 6 protocols (Store/Score/Verify/Route/Compose/React) | Kernel, stable |
 | `roko-agent` | Agent specialization: 9-step pipeline, 12 LLM backends (Claude CLI, Anthropic API, OpenAI-compat, Cursor ACP, Perplexity, Gemini API, Gemini CLI, Cerebras, Cursor CLI, Hermes, OpenClaw, Codex CLI), MCP, tool loop, safety, bounded meta-agent lineage/grants and exact role morph policy | Dispatch wired; R04 meta lifecycle primitives wired |
 | `roko-agent-server` | Agent sidecar plus supervised durable relay client with bounded queues, reconnect, cursor restore, replay/snapshot handling, and ACK-after-handler-commit | Wired |
-| `roko-cli::graph_execution` | Plan state machine, task/worktree isolation, parallel executor, merge queue | Wired via Graph engine (sole engine; Runner-v2 retained as `--engine legacy`; WorkflowEngine retired #276) |
+| `roko-cli::graph_execution` | Plan state machine, task/worktree isolation, parallel executor, merge queue | Wired via Graph engine (sole engine; Runner-v2 deleted `6b5da8616`; WorkflowEngine retired #276) |
 | `roko-gate` | Verify protocol: 19 gates, 7-rung pipeline, adaptive thresholds | Wired, called per-task |
 | `roko-compose` | Compose protocol: prompt assembly, 9 templates, VCG auction, enrichment | Wired |
 | `roko-learn` | Learning Loops 1+2: episodes, cascade router, experiments, efficiency, bandits | Fully wired |

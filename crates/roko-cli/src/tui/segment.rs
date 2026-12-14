@@ -5,6 +5,7 @@ use ratatui::text::{Line, Span};
 
 use super::ansi::parse_ansi_line;
 use super::dashboard::Theme;
+use super::display_utils::head_chars;
 
 /// Semantic segment types for agent output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,18 +162,22 @@ fn insert_prompt_breaks(line: &str) -> String {
     expanded
 }
 
+/// Wrap `line` into lines of at most 120 characters: after the last sentence
+/// that ends within them, else at the last space, else after the 120th
+/// character.
 fn split_on_sentences(line: &str) -> Vec<String> {
-    if line.len() <= 120 {
+    let limit = head_chars(line, 120).len();
+    if limit == line.len() {
         return vec![line.to_string()];
     }
 
     let split_at = line
         .match_indices(". ")
         .map(|(idx, _)| idx + 1)
-        .filter(|idx| *idx <= 120)
+        .filter(|idx| *idx <= limit)
         .last()
-        .or_else(|| line[..120].rmatch_indices(' ').map(|(idx, _)| idx).next())
-        .unwrap_or(120);
+        .or_else(|| line[..limit].rmatch_indices(' ').map(|(idx, _)| idx).next())
+        .unwrap_or(limit);
 
     let (head, tail) = line.split_at(split_at);
     let mut lines = vec![head.trim_end().to_string()];
@@ -645,8 +650,24 @@ fn content_style(kind: SegmentKind, theme: &Theme) -> Style {
 
 #[cfg(test)]
 mod tests {
-    use super::{SegmentKind, output_byte_len, parse_segment_groups, render_cached_output};
+    use super::{
+        SegmentKind, output_byte_len, parse_segment_groups, render_cached_output,
+        split_on_sentences,
+    };
     use crate::tui::dashboard::Theme;
+
+    /// XCUT-08: an agent's long line is wrapped between characters, never
+    /// inside one, and measured in characters.
+    #[test]
+    fn long_lines_split_between_characters() {
+        let line = format!("{}é{}", "a".repeat(119), "b".repeat(20));
+        assert_eq!(
+            split_on_sentences(&line),
+            [format!("{}é", "a".repeat(119)), "b".repeat(20)]
+        );
+        let spaced = format!("{} {}", "é".repeat(100), "b".repeat(19));
+        assert_eq!(split_on_sentences(&spaced), [spaced.clone()]);
+    }
 
     #[test]
     fn parses_and_groups_semantic_segments() {

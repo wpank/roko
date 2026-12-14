@@ -252,7 +252,7 @@ async fn spawn_background_serve(
 fn ensure_workspace(workdir: &std::path::Path) -> Result<()> {
     let roko_dir = workdir.join(".roko");
     if !roko_dir.exists() {
-        std::fs::create_dir_all(&roko_dir)
+        roko_core::roko_dir::create_dir_all(&roko_dir)
             .with_context(|| format!("create {}", roko_dir.display()))?;
         info!("created .roko/ directory");
     }

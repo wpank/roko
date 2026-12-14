@@ -108,7 +108,7 @@ All global and subcommand-specific flags complete:
 
 ```
 roko run --<TAB>  -> --model, --effort, --role, --json, --quiet, ...
-roko plan run --<TAB> -> --engine, --resume-plan
+roko plan run --<TAB> -> --fresh, --resume-plan, --tui
 ```
 
 ## What Gets Completed

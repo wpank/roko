@@ -2,7 +2,7 @@
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
 > Source: `crates/roko-compose/src/enrichment/`
-> v1 source: `docs/v1/03-composition/04-enrichment-pipeline-13-step.md`
+> v1 source: `docs/archive/v1/03-composition/04-enrichment-pipeline-13-step.md`
 
 ---
 

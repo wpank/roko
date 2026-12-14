@@ -62,31 +62,6 @@ use super::gate_report::{
 /// Sentinel rung value for plan-level verification (not a per-task rung).
 pub const RUNG_PLAN_VERIFY: u32 = 1000;
 
-/// The `CARGO_BUILD_JOBS` limit: the gate job cap of this process
-/// (`[gates] cargo_jobs`, by default half the logical CPUs, bug-b3849c),
-/// else one job per CPU. This prevents CPU exhaustion when multiple agents
-/// run gate checks in parallel.
-fn cargo_build_jobs() -> String {
-    roko_core::child_env::gate_limits()
-        .cargo_jobs
-        .unwrap_or_else(|| {
-            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
-        })
-        .to_string()
-}
-
-/// Detect whether `sccache` is available on `PATH`. The result is cached
-/// after the first call to avoid repeated filesystem lookups.
-fn sccache_available() -> bool {
-    use std::sync::OnceLock;
-    static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
-        let path_var = std::env::var("PATH").unwrap_or_default();
-        std::env::split_paths(&path_var)
-            .any(|dir| dir.join("sccache").is_file() || dir.join("sccache.exe").is_file())
-    })
-}
-
 /// Task-definition-derived context used by [`build_rung_execution_inputs`] and
 /// [`build_rung_execution_config`] to build real `RungExecutionInputs` for
 /// advanced gate rungs (Symbol, FactCheck, LlmJudge, GeneratedTest).
@@ -590,8 +565,8 @@ fn task_fix_targets(workdir: &Path, task_files: &[String], extensions: &[&str]) 
 /// Run one auto-fix command, killing it when `limit` elapses.
 ///
 /// The command gets the check environment (roko's allowlisted variables plus
-/// `env_passthrough`, no GitHub login), not roko's own: `cargo fix` builds
-/// task code.
+/// `env_passthrough`, no GitHub login), not roko's own, and a check's job cap
+/// and niceness: `cargo fix` builds task code.
 ///
 /// Returns `Ok(None)` on timeout and `Err` when the program cannot be spawned
 /// or its environment cannot be set up.
@@ -693,15 +668,13 @@ pub async fn attempt_auto_fix(
             "attempting cargo auto-fix before agent retry"
         );
 
+        // Its job counts and niceness come from the check environment
+        // (`run_fix_command`), as a check's do.
         let mut fix_cmd = Command::new("cargo");
         fix_cmd
             .args(fix_args)
             .args(&package_args)
-            .current_dir(workdir)
-            .env("CARGO_BUILD_JOBS", cargo_build_jobs());
-        if sccache_available() {
-            fix_cmd.env("RUSTC_WRAPPER", "sccache");
-        }
+            .current_dir(workdir);
         let Some(fix_status) =
             run_fix_command(fix_cmd, bounds.timeout, bounds.env_passthrough, "cargo").await?
         else {
@@ -739,11 +712,7 @@ pub async fn attempt_auto_fix(
         // formatting clean.
         if raw.starts_with("compile") {
             let mut fmt_cmd = Command::new("cargo");
-            fmt_cmd
-                .env("CARGO_BUILD_JOBS", cargo_build_jobs())
-                .arg("fmt")
-                .args(&package_args)
-                .current_dir(workdir);
+            fmt_cmd.arg("fmt").args(&package_args).current_dir(workdir);
             let _ = run_fix_command(fmt_cmd, bounds.timeout, bounds.env_passthrough, "cargo").await;
         }
 
@@ -1886,18 +1855,10 @@ fn gate_signal(
         .with_env(plan_env, plan_id)
         .with_env(task_env, task_id)
         .with_env(rung_env, rung.to_string())
-        .with_env(sentinel_env, attempt_sentinel.to_string_lossy().to_string())
-        .with_env("CARGO_BUILD_JOBS", cargo_build_jobs());
+        .with_env(sentinel_env, attempt_sentinel.to_string_lossy().to_string());
 
-    if fast_mode_enabled() {
-        payload = payload.with_env("SKIP_FRONTEND_BUILD", "1");
-        if cargo_profile_available(workdir, "dev-fast") {
-            payload = payload.with_cargo_profile("dev-fast");
-        }
-    }
-
-    if sccache_available() && !(fast_mode_enabled() && main_target_dir.is_some()) {
-        payload = payload.with_env("RUSTC_WRAPPER", "sccache");
+    if fast_mode_enabled() && cargo_profile_available(workdir, "dev-fast") {
+        payload = payload.with_cargo_profile("dev-fast");
     }
 
     if let Some(target_dir) = main_target_dir {

@@ -53,8 +53,9 @@ const FAILOVER_REFUSED_ROLE: &str = roko_core::dashboard_snapshot::FAILOVER_REFU
 
 /// Failover refusal class of a provider that rejected roko's credentials: a
 /// login does not fix itself within a run, so the refusal is definitive and
-/// the error says how to log in (backlog 1115).
-const AUTH_FAILURE: &str = "auth_failure";
+/// the error says how to log in (backlog 1115). It is the shared failure
+/// classifier's kind for such text.
+pub(super) const AUTH_FAILURE: &str = "auth_failure";
 
 /// Failover refusal classes that waiting does not end: a login or a change
 /// to the workspace's configuration does, such as a key for a model, or an
@@ -1458,56 +1459,42 @@ impl GraphTaskDispatcher {
     }
 }
 
-/// The non-retryable error for `dispatch`'s failed result when no retry can
-/// change it, naming the reason and how to recover (backlog 1116):
-/// - an immune preflight denial that holds for every attempt: the
-///   workspace's isolation ledger cannot be read
-///   (`isolation_state_unavailable`), or the attempt's agent id is not a
-///   valid provider identity (`invalid_agent_identity`);
-/// - a provider that rejected roko's credentials.
-///
-/// `None` for any other failure, which stays retryable. That includes
-/// `agent_isolated`: each attempt runs under its own agent id (decision
-/// 1107), so the next attempt is not isolated, and a quarantined output or
-/// the stream cap, which a new call can pass.
-pub(super) fn permanent_provider_denial(
-    dispatch: &crate::dispatch_v2::AgentResultDispatch,
-) -> Option<RokoError> {
-    let output = &dispatch.result.output;
-    let text = output.body.as_text().unwrap_or_default();
-    let class = crate::dispatch_v2::classify_provider_error(&text.to_ascii_lowercase());
-    let (denial, recovery) = if output.tag("immune_denied") == Some("true") {
-        let reason = output.tag("immune_reason").unwrap_or_default();
-        let recovery = match reason {
-            "isolation_state_unavailable" => UNREADABLE_LEDGER_FIX,
-            "invalid_agent_identity" => INVALID_AGENT_ID_FIX,
-            _ => return None,
-        };
-        (
-            format!("the immune boundary denied the attempt before any call ({reason})"),
-            recovery.to_string(),
-        )
-    } else if class == AUTH_FAILURE {
-        let key_env = dispatch
-            .target
-            .provider_config
-            .as_ref()
-            .and_then(|provider| provider.api_key_env.as_deref());
-        (
-            format!(
-                "provider `{}` rejected its credentials ({text})",
-                dispatch.target.provider_id
-            ),
-            credentials_fix(dispatch.target.provider_kind, key_env),
-        )
-    } else {
-        return None;
+/// The words of an immune preflight denial that holds for every attempt, for
+/// its reason code, naming how to recover (backlog 1116): the workspace's
+/// isolation ledger cannot be read (`isolation_state_unavailable`), or the
+/// attempt's agent id is not a valid provider identity
+/// (`invalid_agent_identity`). `None` for any other reason, which a new call
+/// can pass: `agent_isolated` (each attempt runs under its own agent id,
+/// decision 1107, so the next attempt is not isolated), a quarantined output,
+/// the stream cap.
+pub(super) fn lasting_immune_denial(reason: &str) -> Option<String> {
+    let recovery = match reason {
+        "isolation_state_unavailable" => UNREADABLE_LEDGER_FIX,
+        "invalid_agent_identity" => INVALID_AGENT_ID_FIX,
+        _ => return None,
     };
-    Some(RokoError::Gateway {
-        category: PROVIDER_DENIED_CATEGORY,
-        retryable: false,
-        message: format!("{denial}, which no retry can change: {recovery}"),
-    })
+    Some(format!(
+        "the immune boundary denied the attempt before any call ({reason}), which no retry can \
+         change: {recovery}"
+    ))
+}
+
+/// The words of a provider that rejected roko's credentials in `dispatch`,
+/// whose failed result said `text`, naming how to log in (backlog 1116).
+pub(super) fn rejected_credentials(
+    dispatch: &crate::dispatch_v2::AgentResultDispatch,
+    text: &str,
+) -> String {
+    let key_env = dispatch
+        .target
+        .provider_config
+        .as_ref()
+        .and_then(|provider| provider.api_key_env.as_deref());
+    format!(
+        "provider `{}` rejected its credentials ({text}), which no retry can change: {}",
+        dispatch.target.provider_id,
+        credentials_fix(dispatch.target.provider_kind, key_env),
+    )
 }
 
 /// Why an agent of `kind` may not take an attempt in the operator's shared
@@ -2507,8 +2494,12 @@ exit 1
         assert!(message.contains("roko safety controls"), "{message}");
         assert_eq!(invocations(&calls), 1, "no call reaches the provider");
         assert_eq!(
-            dispatcher.task_attempts.lock().get("p-failover/T08"),
-            Some(&1)
+            dispatcher
+                .task_runs
+                .with(&TaskRunKey::new("p-failover", "T08"), |state| {
+                    state.attempts_started
+                }),
+            1
         );
     }
 

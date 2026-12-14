@@ -1,7 +1,7 @@
 # Agent Creation
 
 > **v3 depth file** -- `/docs/v3/depth/36-lifecycle/agent-creation.md`
-> Canonical source: v1 `docs/v1/17-lifecycle/01-agent-creation.md`
+> Canonical source: v1 `docs/archive/v1/17-lifecycle/01-agent-creation.md`
 > Status: **Current** (AgentCoreManifest/AgentExtendedManifest live in
 > `roko-agent/src/lifecycle.rs`; `roko agent create` and `roko init` wired)
 

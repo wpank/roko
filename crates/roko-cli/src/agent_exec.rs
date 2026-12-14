@@ -9,18 +9,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use crate::agent_config::{command_from_config, model_from_config};
 use crate::agent_episode::build_capture_episode;
 use crate::agent_spawn::{SpawnAgentSpec, spawn_agent_scoped};
 use crate::learning_helpers::{
-    capture_runtime_model_slugs, distillation_model_caller_on, install_capture_distillation,
-    provider_id_for_model, record_persisted_provider_outcome, resolve_capture_model_slug,
+    distillation_model_caller_on, install_capture_distillation, provider_id_for_model,
+    record_persisted_provider_outcome, resolve_capture_model_slug,
 };
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
 use roko_core::agent::ProviderKind;
 use roko_core::agent::resolve_model;
-use roko_core::config::schema::ModelProfile;
+use roko_core::config::schema::{ModelProfile, RokoConfig};
 use roko_core::pricing_snapshot::PriceSnapshot;
 use roko_core::{Body, Context, Kind, Signal, Usage};
 use roko_learn::runtime_feedback::{CompletedRunInput, LearningRuntime};
@@ -50,7 +49,8 @@ pub struct AgentExecOpts<'a> {
     pub prompt: &'a str,
     /// Working directory for the agent.
     pub workdir: &'a Path,
-    /// Model to use (e.g. "claude-sonnet-4-6"). If None, uses CLI default.
+    /// Model to use (e.g. "claude-sonnet-4-6"). If None, the workspace's
+    /// `[agent] default_model` ([`exec_model`]).
     pub model: Option<&'a str>,
     /// Reasoning effort label to pass to Claude.
     pub effort: Option<&'a str>,
@@ -275,6 +275,15 @@ pub async fn run_agent_capture_silent_recorded(
     Ok((call.exit_code, call.output))
 }
 
+/// The model a direct agent run uses: `requested`, else the loaded config's
+/// `[agent] default_model` (user, project and `ROKO_CONFIG` layers merged).
+/// It is never read off roko.toml's lines, where the first `model = ` can
+/// belong to any table, such as `[agent.data_llm]`'s data-screen model.
+#[must_use]
+pub fn exec_model(requested: Option<&str>, config: &RokoConfig) -> String {
+    requested.map_or_else(|| config.agent.default_model.clone(), str::to_string)
+}
+
 async fn run_agent_capture_impl(
     opts: AgentExecOpts<'_>,
     echo_output: bool,
@@ -290,27 +299,17 @@ async fn run_agent_capture_impl(
     // Fail fast if the agent command is still the test-only default.
     // `"cat"` just echoes the prompt back, producing garbage output.
     if !routing_enabled {
-        let cmd = command_from_config(opts.workdir).unwrap_or_default();
+        let cmd = routing_config.agent.command.as_deref().unwrap_or_default();
         if cmd == "cat" || cmd.is_empty() {
             anyhow::bail!(
                 "agent command is {:?} (the test-only default). \
                  Set `command = \"claude\"` (or another agent CLI) in roko.toml under [agent], \
                  or re-run `roko init` to generate a working config.",
-                if cmd.is_empty() { "cat" } else { &cmd }
+                if cmd.is_empty() { "cat" } else { cmd }
             );
         }
     }
-    let model = opts
-        .model
-        .map(str::to_string)
-        .or_else(|| model_from_config(opts.workdir))
-        .unwrap_or_else(|| {
-            if routing_enabled {
-                routing_config.agent.default_model.clone()
-            } else {
-                "claude-opus-4-6".to_string()
-            }
-        });
+    let model = exec_model(opts.model, &routing_config);
     let resolved = resolve_model(&routing_config, &model);
     let snapshot = crate::dispatch_v2::pricing_snapshot(&routing_config.pricing, opts.workdir);
     // bug-187c5c: the run's model calls keep to what its operation may still
@@ -482,10 +481,19 @@ async fn run_agent_capture_impl(
     })
 }
 
-/// Persist a lightweight learning episode for a direct agent-exec CLI path.
+/// Persist a lightweight learning episode for a direct CLI call: agent exec,
+/// plan writing and `roko research` record their calls here.
 ///
-/// The episode starts at `started_at`, the clock read as the agent's work
-/// began, and lasts `wall_time_ms` (bug-41e2de).
+/// A capture records what it can know, its episode, its cost and its
+/// provider's health, and trains nothing: no check settled it, so the
+/// cascade router, the prompt experiments and the other learned stores are
+/// left to Graph runs (find-e6f156).
+///
+/// The episode starts at `started_at`, the clock read as the call's work
+/// began, and lasts `wall_time_ms` (bug-41e2de). `model` is the configured
+/// model key or slug the call ran on; a call that ran no model, such as a
+/// search API request, passes `None`, and then no model or provider is
+/// credited with it.
 pub async fn persist_capture_episode(
     workdir: &Path,
     agent_command: &str,
@@ -561,13 +569,9 @@ pub async fn persist_capture_episode_distilled_by(
             .insert("provider".to_string(), serde_json::json!(provider.clone()));
     }
 
-    let model_slugs = capture_runtime_model_slugs(&config, episode.model.as_str());
-    let mut runtime = if model_slugs.is_empty() {
-        LearningRuntime::open_for_project(workdir).await
-    } else {
-        LearningRuntime::open_for_project_with_models(workdir, model_slugs).await
-    }
-    .map_err(|e| anyhow::anyhow!("open learning runtime: {e}"))?;
+    let mut runtime = LearningRuntime::open_for_project(workdir)
+        .await
+        .map_err(|e| anyhow::anyhow!("open learning runtime: {e}"))?;
     install_capture_distillation(
         &mut runtime,
         workdir,
@@ -580,8 +584,11 @@ pub async fn persist_capture_episode_distilled_by(
         .record_completed_run(completed)
         .await
         .map_err(|e| anyhow::anyhow!("record learning feedback: {e}"))?;
-    // A failed run's output says why it failed (bug-9ca6d7).
-    record_persisted_provider_outcome(workdir, &provider, (!success).then_some(output))?;
+    // Provider health counts model calls; a capture that ran no model made
+    // none. A failed run's output says why it failed (bug-9ca6d7).
+    if capture_model.is_some() {
+        record_persisted_provider_outcome(workdir, &provider, (!success).then_some(output))?;
+    }
     Ok(())
 }
 
@@ -729,6 +736,45 @@ mod tests {
     use roko_learn::episode_logger::EpisodeLogger;
     use tempfile::TempDir;
 
+    /// A workspace whose roko.toml names `[agent] default_model = "model-a"`
+    /// and, in a later table, the data-screen model `model-b`.
+    fn workspace_with_data_screen_model(providers: bool) -> TempDir {
+        let tmp = TempDir::new().expect("tempdir");
+        let routing = if providers {
+            "[providers.anthropic]\nkind = \"anthropic_api\"\n\n\
+             [models.model-a]\nprovider = \"anthropic\"\nslug = \"model-a\"\n\n"
+        } else {
+            ""
+        };
+        std::fs::write(
+            tmp.path().join("roko.toml"),
+            format!(
+                "[agent]\ndefault_model = \"model-a\"\ncommand = \"claude\"\n\n{routing}\
+                 [agent.data_llm]\nmodel = \"model-b\"\n"
+            ),
+        )
+        .expect("write roko.toml");
+        tmp
+    }
+
+    /// RUN-04: a direct agent run that names no model runs on the loaded
+    /// config's `[agent] default_model`, not on whichever `model = ` line
+    /// comes first in roko.toml (here the data-screen model).
+    #[test]
+    fn exec_model_without_a_request_is_the_agent_default_model() {
+        for providers in [false, true] {
+            let tmp = workspace_with_data_screen_model(providers);
+            let config =
+                roko_core::config::loader::load_config_unified(tmp.path()).expect("load roko.toml");
+            assert_eq!(
+                exec_model(None, &config),
+                "model-a",
+                "providers configured: {providers}"
+            );
+            assert_eq!(exec_model(Some("model-c"), &config), "model-c");
+        }
+    }
+
     #[tokio::test]
     async fn persist_capture_episode_records_learning_episode() {
         let tmp = TempDir::new().expect("tempdir");
@@ -777,6 +823,22 @@ mod tests {
         assert_eq!(
             episode.extra.get("plan_id"),
             Some(&serde_json::json!("demo"))
+        );
+        assert_eq!(
+            episode.extra.get("provider"),
+            Some(&serde_json::json!("anthropic"))
+        );
+        assert_eq!(
+            episode.extra.get("role"),
+            Some(&serde_json::json!("Strategist"))
+        );
+        assert_eq!(
+            episode.extra.get("complexity_band"),
+            Some(&serde_json::json!("standard"))
+        );
+        assert_eq!(
+            episode.extra.get("session_id"),
+            Some(&serde_json::json!("sess-1"))
         );
         assert!(
             !tmp.path()
@@ -845,19 +907,8 @@ tool_format = "openai_json"
             Some(&serde_json::json!("zai"))
         );
 
-        let cascade_path = tmp
-            .path()
-            .join(".roko")
-            .join("learn")
-            .join("cascade-router.json");
-        let cascade: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(cascade_path).unwrap()).unwrap();
-        assert_eq!(
-            cascade
-                .pointer("/confidence_stats/glm-5.1/trials")
-                .and_then(serde_json::Value::as_u64),
-            Some(1)
-        );
+        // A capture trains no router (find-e6f156).
+        assert!(!tmp.path().join(".roko/learn/cascade-router.json").exists());
 
         let health_path = tmp
             .path()
@@ -871,6 +922,103 @@ tool_format = "openai_json"
                 .pointer("/providers/zai/total_requests")
                 .and_then(serde_json::Value::as_u64),
             Some(1)
+        );
+    }
+
+    /// find-e6f156: `roko research` records its calls as captures, and a
+    /// capture, passed or failed, leaves the cascade router and the prompt
+    /// experiments as they were: no check settled it. Graph runs train them
+    /// (`runtime_feedback::routing`'s sink, saved at the run's end by
+    /// `graph_execution::learning_commit`). The capture is still recorded,
+    /// with its provider's health.
+    #[tokio::test]
+    async fn a_research_capture_leaves_the_router_as_it_was() {
+        let tmp = TempDir::new().expect("tempdir");
+        std::fs::write(tmp.path().join("roko.toml"), GLM_MINI_CONFIG).expect("write roko.toml");
+        let learn = tmp.path().join(".roko/learn");
+        std::fs::create_dir_all(&learn).expect("create .roko/learn");
+        let router = r#"{"model_slugs":["glm-5.1"],"confidence_stats":{}}"#;
+        let experiments = r#"{"experiments":{}}"#;
+        std::fs::write(learn.join("cascade-router.json"), router).expect("seed the router");
+        std::fs::write(learn.join("experiments.json"), experiments).expect("seed experiments");
+
+        for (task, success) in [("rust-editions", true), ("tokio-runtime", false)] {
+            persist_capture_episode(
+                tmp.path(),
+                "claude",
+                Some("glm-mini"),
+                "research-topic",
+                &format!("research:topic:{task}"),
+                "what changed",
+                "a summary",
+                success,
+                Utc::now(),
+                1_200,
+                None,
+            )
+            .await
+            .expect("persist capture episode");
+        }
+
+        assert_eq!(
+            std::fs::read_to_string(learn.join("cascade-router.json")).expect("router"),
+            router
+        );
+        assert_eq!(
+            std::fs::read_to_string(learn.join("experiments.json")).expect("experiments"),
+            experiments
+        );
+        assert!(
+            !learn.join("wal").exists(),
+            "nothing journaled for the router"
+        );
+        let episodes = EpisodeLogger::read_all_lossy(&tmp.path().join(".roko/episodes.jsonl"))
+            .await
+            .expect("read episodes");
+        assert_eq!(episodes.len(), 2);
+        let health = roko_learn::provider_health::ProviderHealthRegistry::load_or_new(
+            &learn.join("provider-health.json"),
+        )
+        .get("zai");
+        assert_eq!(health.total_requests, 2);
+    }
+
+    /// LEARN-04: a capture that names no model, such as `roko research
+    /// search`'s search API request, made no model call: its episode names no
+    /// model, and neither the workspace's default model nor that model's
+    /// provider is credited with it.
+    #[tokio::test]
+    async fn capture_without_a_model_credits_no_model() {
+        let tmp = TempDir::new().expect("tempdir");
+        std::fs::write(tmp.path().join("roko.toml"), GLM_MINI_CONFIG).expect("write roko.toml");
+
+        persist_capture_episode(
+            tmp.path(),
+            "perplexity",
+            None,
+            "research-search",
+            "research:search:rust-editions",
+            "rust editions",
+            "0 results",
+            false,
+            Utc::now(),
+            42,
+            None,
+        )
+        .await
+        .expect("persist capture episode");
+
+        let episodes_path = tmp.path().join(".roko").join("episodes.jsonl");
+        let episodes = EpisodeLogger::read_all_lossy(&episodes_path).await.unwrap();
+        assert_eq!(episodes.len(), 1);
+        assert_eq!(episodes[0].model, "", "no model ran");
+        assert_eq!(
+            episodes[0].extra.get("provider"),
+            Some(&serde_json::json!("perplexity"))
+        );
+        assert!(
+            !tmp.path().join(".roko/learn/provider-health.json").exists(),
+            "no model call, so no provider outcome"
         );
     }
 

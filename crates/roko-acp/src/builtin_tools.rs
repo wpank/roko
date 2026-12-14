@@ -4,13 +4,14 @@
 //! plus [`execute_acp_builtin_tool`] which dispatches tool calls to async handlers.
 //!
 //! The tools keep agents away from provider keys as roko-std's tools do: the
-//! file tools, `grep` and `bash` refuse key files such as `.roko/.env`
-//! ([`refuse_key_file`], [`refuse_key_file_in_command`]), and `bash` runs with
-//! the gate policy's environment, as roko-std's `bash` does
+//! file tools and `grep` refuse key files such as `.roko/.env`
+//! ([`refuse_key_file`]). `bash` applies roko's one shell policy
+//! ([`check_shell_command`]), as roko's own tool loop and the Claude CLI hook
+//! do: key files, recursive deletes, git commands that discard work or move
+//! branches, `sudo`, `curl | sh` and the rest. It runs with the gate
+//! policy's environment, as roko-std's `bash` does
 //! ([`roko_gate::gate_env::inherit_tool_env_from`]), marked as the session
-//! agent's ([`roko_core::child_env::mark_agent_process`]). `bash` also refuses
-//! the git commands that discard work or move branches ([`check_git_command`]),
-//! as roko's own tool loop does.
+//! agent's ([`roko_core::child_env::mark_agent_process`]).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -19,15 +20,17 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
-use roko_agent::safety::bash::check_command;
-use roko_agent::safety::git::check_git_command;
 use roko_agent::safety::network::check_url;
-use roko_std::tool::builtin::sandbox::{refuse_key_file, refuse_key_file_in_command};
+use roko_std::tool::builtin::sandbox::{
+    check_shell_command, refuse_key_file, require_within_worktree,
+};
 
 use crate::bridge_events::CognitiveEvent;
 use crate::types::{ContentBlock, PermissionAction, ToolCallKind, ToolCallStatus};
 use roko_core::defaults::DEFAULT_REQUEST_TIMEOUT_MS;
-use roko_core::tool::{ToolCategory, ToolConcurrency, ToolDef, ToolPermission, ToolSchema};
+use roko_core::tool::{
+    ToolCategory, ToolConcurrency, ToolDef, ToolError, ToolPermission, ToolSchema,
+};
 
 /// Derive the [`ToolPermission`] for a tool by name.
 ///
@@ -320,45 +323,19 @@ fn opt_u64(args: &serde_json::Value, key: &str) -> Option<u64> {
     args.get(key).and_then(|v| v.as_u64())
 }
 
-/// Resolve a path argument relative to `workdir`, rejecting traversal outside it.
+/// Resolve a path argument in `workdir` with roko-std's file-tool resolver
+/// ([`require_within_worktree`]), the one roko's own file tools use: the
+/// resolved path, which is the one to open, or why it is refused. A path is
+/// judged by where it resolves, so a symlink, live or dangling, cannot take a
+/// read or a write out of `workdir`; key files and the audit vault are
+/// refused too.
 fn resolve_path(workdir: &Path, raw: &str) -> Result<PathBuf, String> {
-    let candidate = if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
-    } else {
-        workdir.join(raw)
-    };
-    let resolved = candidate
-        .canonicalize()
-        .unwrap_or_else(|_| candidate.clone());
-    // Allow the exact workdir or any child.
-    let workdir_canon = workdir
-        .canonicalize()
-        .unwrap_or_else(|_| workdir.to_path_buf());
-    if !resolved.starts_with(&workdir_canon) {
-        return Err(format!("path '{}' escapes the working directory", raw));
-    }
-    Ok(candidate)
-}
-
-/// Like [`resolve_path`] but allows the path to not yet exist (for write_file).
-fn resolve_path_for_write(workdir: &Path, raw: &str) -> Result<PathBuf, String> {
-    let candidate = if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
-    } else {
-        workdir.join(raw)
-    };
-    // Check the parent exists and is inside workdir.
-    let parent = candidate.parent().unwrap_or(workdir);
-    let parent_canon = parent
-        .canonicalize()
-        .unwrap_or_else(|_| parent.to_path_buf());
-    let workdir_canon = workdir
-        .canonicalize()
-        .unwrap_or_else(|_| workdir.to_path_buf());
-    if !parent_canon.starts_with(&workdir_canon) {
-        return Err(format!("path '{}' escapes the working directory", raw));
-    }
-    Ok(candidate)
+    require_within_worktree(workdir, raw).map_err(|error| match error {
+        ToolError::PathOutsideWorktree(_) => {
+            format!("path '{raw}' escapes the working directory")
+        }
+        other => other.to_string(),
+    })
 }
 
 /// Execute an ACP builtin tool by name.
@@ -600,8 +577,7 @@ fn format_tool_title(name: &str, args: &serde_json::Value) -> String {
         }
         "bash" => {
             let cmd = opt_str(args, "command").unwrap_or_default();
-            let short = if cmd.len() > 60 { &cmd[..60] } else { &cmd };
-            format!("$ {short}")
+            format!("$ {}", &cmd[..cmd.floor_char_boundary(60)])
         }
         "ls" => {
             let path = opt_str(args, "path").unwrap_or_else(|| ".".into());
@@ -619,8 +595,7 @@ fn format_tool_title(name: &str, args: &serde_json::Value) -> String {
 
 async fn exec_read_file(args: &serde_json::Value, workdir: &Path) -> Result<String, String> {
     let raw_path = require_str(args, "path")?;
-    let path = resolve_path(workdir, &raw_path)?;
-    refuse_key_file(&path).map_err(|e| format!("read_file: {e}"))?;
+    let path = resolve_path(workdir, &raw_path).map_err(|e| format!("read_file: {e}"))?;
     let lines_limit = opt_u64(args, "lines");
 
     let content = tokio::fs::read_to_string(&path)
@@ -639,29 +614,26 @@ async fn exec_read_file(args: &serde_json::Value, workdir: &Path) -> Result<Stri
 async fn exec_write_file(args: &serde_json::Value, workdir: &Path) -> Result<String, String> {
     let raw_path = require_str(args, "path")?;
     let content = require_str(args, "content")?;
-    let path = resolve_path_for_write(workdir, &raw_path)?;
-    refuse_key_file(&path).map_err(|e| format!("write_file: {e}"))?;
+    let path = resolve_path(workdir, &raw_path).map_err(|e| format!("write_file: {e}"))?;
+    let len = content.len();
 
-    // Ensure parent directory exists.
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| format!("write_file: mkdir: {e}"))?;
-    }
+    // A uniquely named O_EXCL staging file, renamed over the target, so no
+    // file planted in the workdir (a symlink included) redirects the write.
+    tokio::task::spawn_blocking(move || {
+        roko_fs::atomic::atomic_write_bytes(&path, content.as_bytes())
+    })
+    .await
+    .map_err(|e| format!("write_file: join: {e}"))?
+    .map_err(|e| format!("write_file: {e}"))?;
 
-    tokio::fs::write(&path, &content)
-        .await
-        .map_err(|e| format!("write_file: {e}"))?;
-
-    Ok(format!("Wrote {} bytes to {}", content.len(), raw_path))
+    Ok(format!("Wrote {len} bytes to {raw_path}"))
 }
 
 async fn exec_edit_file(args: &serde_json::Value, workdir: &Path) -> Result<String, String> {
     let raw_path = require_str(args, "path")?;
     let old_string = require_str(args, "old_string")?;
     let new_string = require_str(args, "new_string")?;
-    let path = resolve_path(workdir, &raw_path)?;
-    refuse_key_file(&path).map_err(|e| format!("edit_file: {e}"))?;
+    let path = resolve_path(workdir, &raw_path).map_err(|e| format!("edit_file: {e}"))?;
 
     let content = tokio::fs::read_to_string(&path)
         .await
@@ -959,6 +931,13 @@ async fn manual_grep(path: &Path, pattern: &str) -> Result<String, String> {
     .map_err(|e| format!("grep: join: {e}"))?
 }
 
+/// Refuse `command`, run in `workdir`, when roko's shell policy refuses it
+/// ([`check_shell_command`]), before anything is spawned.
+fn bash_refusal(command: &str, workdir: &Path) -> Result<(), String> {
+    check_shell_command(command, workdir)
+        .map_err(|e| format!("bash: blocked by safety policy: {e}"))
+}
+
 /// Run the `bash` tool for agent `agent_id`. The command inherits
 /// `parent_env` in place of the ACP server's own environment when given,
 /// filtered by the same policy.
@@ -972,14 +951,7 @@ async fn exec_bash(
     let command = require_str(args, "command")?;
     let timeout_ms = opt_u64(args, "timeout").unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS);
 
-    // Safety gate: run command through the roko-agent bash denylist and git
-    // policy before spawning. This ensures ACP sessions honor the same policy
-    // as the agent tool dispatcher (rm -rf /, sudo, curl|sh, fork bombs, and
-    // git stash, clean, checkout, restore or push in the user's checkout).
-    check_command(&command).map_err(|e| format!("bash: blocked by safety policy: {e}"))?;
-    check_git_command(&command).map_err(|e| format!("bash: blocked by safety policy: {e}"))?;
-    refuse_key_file_in_command(&command, workdir)
-        .map_err(|e| format!("bash: blocked by safety policy: {e}"))?;
+    bash_refusal(&command, workdir)?;
 
     let mut cmd = tokio::process::Command::new("bash");
     cmd.arg("-c")
@@ -1110,16 +1082,20 @@ async fn exec_web_fetch(args: &serde_json::Value) -> Result<String, String> {
         .await
         .map_err(|e| format!("web_fetch: body: {e}"))?;
 
-    // Truncate very large responses.
+    Ok(cap_fetched_body(body))
+}
+
+/// Truncate very large `web_fetch` responses, between characters.
+fn cap_fetched_body(body: String) -> String {
     const MAX_BYTES: usize = 100_000;
     if body.len() > MAX_BYTES {
-        Ok(format!(
+        format!(
             "{}\n\n[truncated at {} bytes]",
-            &body[..MAX_BYTES],
+            &body[..body.floor_char_boundary(MAX_BYTES)],
             MAX_BYTES
-        ))
+        )
     } else {
-        Ok(body)
+        body
     }
 }
 
@@ -1179,7 +1155,7 @@ async fn exec_retrieve(args: &serde_json::Value, workdir: &Path) -> Result<Strin
                 for line in &matches {
                     // Show a trimmed version — full lines may be very long JSON.
                     let trimmed = if line.len() > 400 {
-                        format!("{}…", &line[..400])
+                        format!("{}…", &line[..line.floor_char_boundary(400)])
                     } else {
                         line.to_string()
                     };
@@ -1219,6 +1195,48 @@ mod tests {
         tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(exec_bash(&args, workdir, &[], "", None))
+    }
+
+    // ── Cuts of model and page text ──────────────────────────────────────
+
+    /// `prefix_len` ASCII bytes and then `é` (two bytes), so a cut at
+    /// `prefix_len + 1` bytes falls inside the `é`.
+    fn ascii_then_e_acute(prefix_len: usize, tail: &str) -> String {
+        format!("{}é{tail}", "a".repeat(prefix_len))
+    }
+
+    #[test]
+    fn bash_title_keeps_whole_characters() {
+        let command = ascii_then_e_acute(59, " && echo done");
+        let title = format_tool_title("bash", &serde_json::json!({ "command": command }));
+        assert_eq!(title, format!("$ {}", "a".repeat(59)));
+    }
+
+    #[test]
+    fn fetched_body_cap_keeps_whole_characters() {
+        let body = ascii_then_e_acute(99_999, "more page text");
+        let capped = cap_fetched_body(body);
+        assert!(capped.starts_with(&"a".repeat(99_999)));
+        assert!(!capped.contains('é'));
+        assert!(capped.ends_with("[truncated at 100000 bytes]"));
+    }
+
+    #[test]
+    fn retrieve_episode_preview_keeps_whole_characters() {
+        let workdir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(workdir.path().join(".roko")).expect(".roko");
+        let line = ascii_then_e_acute(399, " needle");
+        std::fs::write(
+            workdir.path().join(".roko/episodes.jsonl"),
+            format!("{line}\n"),
+        )
+        .expect("episodes");
+        let args = serde_json::json!({ "query": "needle", "source": "episodes" });
+        let text = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(exec_retrieve(&args, workdir.path()))
+            .expect("retrieve");
+        assert!(text.contains(&format!("{}…", "a".repeat(399))), "{text}");
     }
 
     // ── web_fetch safety ─────────────────────────────────────────────────
@@ -1315,6 +1333,27 @@ mod tests {
             result.is_ok(),
             "expected echo hello to pass safety check, got: {result:?}"
         );
+    }
+
+    /// gap-90a7b3: ACP's `bash` gives every command in roko's shell policy
+    /// table the verdict every other path gives it.
+    #[test]
+    fn acp_bash_gives_every_shell_policy_verdict() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = dir.path().canonicalize().expect("canonical tempdir");
+        let cases = include_str!("../../roko-agent/src/safety/shell_policy_cases.txt");
+        let mut wrong = Vec::new();
+        for line in cases
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            let (verdict, command) = line.split_once(' ').unwrap_or((line, ""));
+            let command = command.replace("\\n", "\n").replace("\\t", "\t");
+            if bash_refusal(&command, &cwd).is_err() != (verdict == "deny") {
+                wrong.push(line);
+            }
+        }
+        assert!(wrong.is_empty(), "ACP's bash disagrees on {wrong:#?}");
     }
 
     #[test]
@@ -1474,6 +1513,51 @@ mod tests {
             let err = read("innocent.txt").expect_err("symlinked key file refused");
             assert!(err.contains("provider key file blocked"), "{err}");
         }
+    }
+
+    /// The file tools judge a path by where it resolves (roko-std's
+    /// resolver), so a symlink in the workdir, live or dangling, takes no
+    /// read or write out of it.
+    #[cfg(unix)]
+    #[test]
+    fn acp_file_tools_refuse_a_symlink_out_of_the_workdir() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("tempdir");
+        let workdir = dir.path();
+        let victim = outside.path().join("victim.txt");
+        std::fs::write(&victim, "original").expect("write victim");
+        symlink(&victim, workdir.join("live.txt")).expect("live link");
+        symlink(outside.path().join("fresh.txt"), workdir.join("gone.txt")).expect("dangling");
+        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+
+        for path in ["live.txt", "gone.txt"] {
+            let write = serde_json::json!({ "path": path, "content": "payload" });
+            let err = runtime
+                .block_on(exec_write_file(&write, workdir))
+                .expect_err("write through a link out of the workdir");
+            assert!(
+                err.contains("escapes the working directory"),
+                "{path}: {err}"
+            );
+        }
+        let read = serde_json::json!({ "path": "live.txt" });
+        let err = runtime
+            .block_on(exec_read_file(&read, workdir))
+            .expect_err("read through a link out of the workdir");
+        assert!(err.contains("escapes the working directory"), "{err}");
+        assert_eq!(std::fs::read_to_string(&victim).expect("read"), "original");
+        assert!(!outside.path().join("fresh.txt").exists());
+
+        // An ordinary write still lands, as a regular file.
+        let write = serde_json::json!({ "path": "src/new.rs", "content": "fn main() {}\n" });
+        runtime
+            .block_on(exec_write_file(&write, workdir))
+            .expect("ordinary write");
+        assert_eq!(
+            std::fs::read_to_string(workdir.join("src/new.rs")).expect("read"),
+            "fn main() {}\n"
+        );
     }
 
     // ── derive_tool_permissions ──────────────────────────────────────────

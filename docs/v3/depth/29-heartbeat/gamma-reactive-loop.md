@@ -45,7 +45,7 @@ the tier gate decision:
 
 ```rust
 async fn perceive(
-    substrate: &dyn Substrate,
+    substrate: &dyn Store,
     probes: &[Box<dyn Probe>],
     state: &AgentState,
 ) -> Result<Observation> {

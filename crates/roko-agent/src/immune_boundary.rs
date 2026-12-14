@@ -275,11 +275,11 @@ impl BoundaryStore {
         }
     }
 
-    fn vault_path(&self) -> Option<PathBuf> {
+    /// The workspace whose review vault indexes this boundary's quarantined
+    /// outputs; an injected Store has none.
+    fn vault_root(&self) -> Option<&Path> {
         match self {
-            Self::Durable { workspace_root } => {
-                Some(workspace_root.join(crate::tool_immune::QUARANTINE_VAULT_RELATIVE_PATH))
-            }
+            Self::Durable { workspace_root } => Some(workspace_root.as_path()),
             Self::Injected(_) => None,
         }
     }
@@ -588,7 +588,7 @@ impl ImmuneScreenedAgent {
         decision: ImmunePipelineResult,
         stage_order: Vec<String>,
     ) -> Result<ContentHash> {
-        let vault_path = self.store.vault_path();
+        let vault_root = self.store.vault_root();
         let severity = decision.validation.containment.assessment.severity;
         let requires_isolation =
             matches!(severity, ThreatSeverity::High | ThreatSeverity::Critical);
@@ -603,7 +603,7 @@ impl ImmuneScreenedAgent {
             ProviderBoundaryEffect::DeliveryDenied,
             ProviderBoundaryEffect::QuarantineEvidencePersisted,
         ];
-        if vault_path.is_some() {
+        if vault_root.is_some() {
             effects.push(ProviderBoundaryEffect::QuarantineVaultIndexed);
         }
         if isolation.is_some() {
@@ -642,7 +642,7 @@ impl ImmuneScreenedAgent {
         validate_provider_boundary_receipt(
             &record_signal,
             Some(&original.output),
-            vault_path.is_some(),
+            vault_root.is_some(),
         )
         .map_err(roko_core::RokoError::Store)?;
 
@@ -650,9 +650,9 @@ impl ImmuneScreenedAgent {
         self.store
             .put_all(std::slice::from_ref(&original.output))
             .await?;
-        if let Some(vault_path) = vault_path {
+        if let Some(vault_root) = vault_root {
             update_vault(
-                &vault_path,
+                vault_root,
                 original.output.id,
                 anomaly,
                 decision.escalation_required,
@@ -1756,6 +1756,34 @@ mod tests {
                 .success
         );
         assert_eq!(calls_b.load(Ordering::SeqCst), 1);
+    }
+
+    /// bug-234204: a provider dispatch whose immune root does not exist is
+    /// denied before the provider runs, and the root is not created.
+    #[tokio::test]
+    async fn a_missing_immune_root_denies_dispatch_and_is_not_created() {
+        let workspace = tempdir().unwrap();
+        let missing = workspace.path().join("missing");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let boundary = ImmuneScreenedAgent::durable(
+            Box::new(CountingAgent {
+                calls: Arc::clone(&calls),
+                tampered: false,
+                preserve_lineage: true,
+            }),
+            "rootless-agent",
+            &missing,
+        );
+
+        let result = boundary.run(&prompt(), &Context::now()).await;
+
+        assert!(!result.success);
+        assert_eq!(
+            result.output.tag("immune_reason"),
+            Some("isolation_state_unavailable")
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "provider was invoked");
+        assert!(!missing.exists());
     }
 
     #[tokio::test]

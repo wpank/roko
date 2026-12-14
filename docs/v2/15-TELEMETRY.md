@@ -1,5 +1,7 @@
 # 15 -- Telemetry: Lens System and StateHub
 
+> **Superseded:** docs/v2 is no longer maintained. The canonical docs are [docs/v3](../v3/00-INDEX.md); this page's topic is in [13-TELEMETRY.md](../v3/13-TELEMETRY.md). How a run works in the code: [docs/ARCHITECTURE.md](../ARCHITECTURE.md). Building, checking and changing roko: [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 > Full observability through the Observe protocol. Lenses focus attention without modifying the subject. StateHub projects Lens output into typed projections consumed by every surface.
 
 > **Implementation status:** RUNTIME INGRESS COMPLETE (E33 manifest 9/9; 11/11 built-in executors live) — the production

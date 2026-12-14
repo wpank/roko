@@ -1038,7 +1038,6 @@ The TUI includes a post-processing pipeline (`postfx.rs`, `postfx_pipeline.rs`)
 for applying visual effects to the rendered frame buffer:
 
 - Bloom composite for ROSEDUST glow elements on truecolor terminals
-- Smoothing (`smoothing.rs`) for animation transitions
 - Atmosphere effects (`atmosphere.rs`) for ambient visual treatment
 - Effects configuration (`effects_config.rs`) for per-user tuning
 

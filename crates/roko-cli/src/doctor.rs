@@ -23,6 +23,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const DEFAULT_HEALTH_PATH: &str = "/api/health";
+/// Below this much free space `disk_health` fails, as the shared disk check
+/// does (doctor leaves that check out and reports free space once).
+const MIN_FREE_DISK_MB: u64 =
+    roko_execution::diagnostics::checks::MIN_FREE_DISK_BYTES / (1024 * 1024);
 const DOCTOR_HTTP_TIMEOUT_SECS: u64 = 2;
 
 /// Convert a shared [`DiagnosticFinding`] to a doctor-format [`DoctorCheck`].
@@ -313,6 +317,9 @@ pub async fn run_doctor(options: &DoctorOptions) -> Result<DoctorReport> {
             // Beside a running serve the lock is serve's own, which the
             // workspace_lock line says, not a conflict to kill (bug-1f5406).
             .filter(|id| options.beside_serve.is_none() || *id != DiagnosticCheckId::Lock)
+            // Free space is the disk_health line's, against the configured
+            // `[resources] warn_disk_mb` as well as the shared floor.
+            .filter(|id| *id != DiagnosticCheckId::Disk)
             .collect(),
         profile: None,
         allow_repairs: false,
@@ -325,6 +332,9 @@ pub async fn run_doctor(options: &DoctorOptions) -> Result<DoctorReport> {
     }
 
     // ── Doctor-only checks (not in the shared service) ──────────────────
+    // Each fact has one line: the Rust toolchain, the provider credentials
+    // (the claude CLI among them), the workspace lock and the layout version
+    // are the shared service's; free space is disk_health's.
     checks.push(check_workdir(&workdir));
     checks.push(check_config_presence(
         &workdir,
@@ -332,7 +342,6 @@ pub async fn run_doctor(options: &DoctorOptions) -> Result<DoctorReport> {
         &loaded_config,
     ));
     checks.push(check_layout_basics(&workdir));
-    checks.push(check_claude_cli());
     checks.extend(check_configured_provider_keys(&loaded_config));
     checks.push(check_provider_usable(&workdir, &options.credentials));
     checks.push(check_available_providers(&loaded_config));
@@ -350,7 +359,6 @@ pub async fn run_doctor(options: &DoctorOptions) -> Result<DoctorReport> {
         &workdir,
         options.config_override.as_deref(),
     ));
-    checks.push(check_rust_version());
     checks.push(check_node_version());
     let serve_bind = doctor_roko_config(&workdir, options.config_override.as_deref())
         .map(|config| config.server.bind);
@@ -360,33 +368,13 @@ pub async fn run_doctor(options: &DoctorOptions) -> Result<DoctorReport> {
         options.config_override.as_deref(),
     ));
     checks.push(check_serve_health(options.serve_url.as_deref(), &loaded_config).await?);
-    let conductor = load_conductor_config(&workdir, options.config_override.as_deref());
-    checks.push(check_dead_conductor_config(&conductor));
-    checks.push(check_v2_abstractions());
     checks.extend(check_state_layout_audit(&workdir));
     checks.extend(check_config_freshness(&workdir));
     checks.extend(check_harness_providers(&loaded_config));
     checks.extend(check_mcp_allowlist(&workdir, &loaded_config));
     checks.push(check_orphaned_tmp_files(&workdir));
     checks.push(check_plans_dir_conflict(&workdir));
-    match &options.beside_serve {
-        // Removing a stale lock file while serve runs could race the next lock
-        // serve takes, so that cleanup waits for a doctor run that holds the
-        // workspace lock itself (bug-1f5406).
-        Some(serve) => checks.push(DoctorCheck {
-            id: "stale_locks".to_string(),
-            status: DoctorStatus::Skipped,
-            message: format!(
-                "stale lock files not checked: roko serve (PID {}) holds the workspace lock",
-                serve.pid
-            ),
-            detail: None,
-            path: None,
-            url: None,
-            fix: None,
-        }),
-        None => checks.extend(check_stale_runtime_locks(&workdir)),
-    }
+    checks.extend(check_runner_lock(&workdir));
     let resources = load_resources_config(&workdir, options.config_override.as_deref());
     let (disk_health_check, disk_health) = check_disk_health(&workdir, &resources).await;
     checks.push(disk_health_check);
@@ -453,39 +441,6 @@ fn load_resources_config(
     )
     .map(|loaded| loaded.config().resources.clone())
     .unwrap_or_default()
-}
-
-fn load_conductor_config(
-    workdir: &Path,
-    config_override: Option<&Path>,
-) -> roko_core::config::schema::ConductorConfig {
-    if let Some(path) = config_override
-        && let Ok(text) = std::fs::read_to_string(path)
-        && let Ok(config) = roko_core::config::schema::RokoConfig::from_toml(&text)
-    {
-        return config.conductor;
-    }
-
-    roko_core::config::loader::load_config_validated_with_options(
-        workdir,
-        &roko_core::config::loader::LoadOptions::default(),
-    )
-    .map(|loaded| loaded.config().conductor.clone())
-    .unwrap_or_default()
-}
-
-fn check_dead_conductor_config(
-    _conductor: &roko_core::config::schema::ConductorConfig,
-) -> DoctorCheck {
-    DoctorCheck {
-        id: "dead_conductor_config".to_string(),
-        status: DoctorStatus::Ok,
-        message: "conductor config is clean (context_pressure_enabled removed)".to_string(),
-        detail: Some("conductor.watchers.* threshold overrides are runtime-live".to_string()),
-        path: None,
-        url: None,
-        fix: None,
-    }
 }
 
 /// Run only the workspace disk/resource diagnostics used by `roko doctor disk`.
@@ -1491,32 +1446,6 @@ async fn check_serve_health(
     Ok(check)
 }
 
-fn check_claude_cli() -> DoctorCheck {
-    let available = crate::auth_detect::claude_cli_available();
-
-    if available {
-        DoctorCheck {
-            id: "claude_cli".to_string(),
-            status: DoctorStatus::Ok,
-            message: "claude CLI is on PATH".to_string(),
-            detail: None,
-            path: None,
-            url: None,
-            fix: None,
-        }
-    } else {
-        DoctorCheck {
-            id: "claude_cli".to_string(),
-            status: DoctorStatus::Warn,
-            message: "claude CLI not found on PATH".to_string(),
-            detail: None,
-            path: None,
-            url: None,
-            fix: Some("npm install -g @anthropic-ai/claude-cli && claude login".to_string()),
-        }
-    }
-}
-
 /// Check API keys for all providers configured in `roko.toml`.
 ///
 /// For each provider that specifies an `api_key_env`, verifies the environment
@@ -2014,56 +1943,6 @@ fn check_available_providers(loaded_config: &LoadedConfig) -> DoctorCheck {
     }
 }
 
-fn check_rust_version() -> DoctorCheck {
-    let output = std::process::Command::new("rustc")
-        .arg("--version")
-        .output();
-
-    match output {
-        Ok(o) if o.status.success() => {
-            let version_str = String::from_utf8_lossy(&o.stdout);
-            // Parse "rustc 1.91.0 (..." into the minor version number.
-            let minor = version_str
-                .split_whitespace()
-                .nth(1)
-                .and_then(|v| v.split('.').nth(1))
-                .and_then(|m| m.parse::<u32>().ok())
-                .unwrap_or(0);
-
-            if minor >= 91 {
-                DoctorCheck {
-                    id: "rust_version".to_string(),
-                    status: DoctorStatus::Ok,
-                    message: format!("Rust version is adequate ({})", version_str.trim()),
-                    detail: None,
-                    path: None,
-                    url: None,
-                    fix: None,
-                }
-            } else {
-                DoctorCheck {
-                    id: "rust_version".to_string(),
-                    status: DoctorStatus::Fail,
-                    message: format!("Rust version below 1.91 ({})", version_str.trim()),
-                    detail: Some("alloy deps require rustc 1.91+".to_string()),
-                    path: None,
-                    url: None,
-                    fix: Some("rustup update stable".to_string()),
-                }
-            }
-        }
-        _ => DoctorCheck {
-            id: "rust_version".to_string(),
-            status: DoctorStatus::Warn,
-            message: "rustc not found on PATH".to_string(),
-            detail: None,
-            path: None,
-            url: None,
-            fix: Some("rustup update stable".to_string()),
-        },
-    }
-}
-
 fn check_node_version() -> DoctorCheck {
     let output = std::process::Command::new("node").arg("--version").output();
 
@@ -2131,76 +2010,10 @@ fn normalize_health_endpoint_url(raw_url: &str) -> Result<Url> {
     Ok(url)
 }
 
-/// Deterministic check that v2 protocol abstractions are compiled and reachable.
+/// Audit the `.roko/` state layout for canonical, legacy and orphan files
+/// (the shared `schema_version` check reads `.roko/VERSION`).
 ///
-/// This does not make network calls or spawn subprocesses. It compile-references
-/// the public types from the dependency tasks (Cell, CellContext, TypeSchema,
-/// Signal, Observe, Connect, Trigger) and verifies they are usable at runtime.
-fn check_v2_abstractions() -> DoctorCheck {
-    // Compile-time references: if any of these types are removed or renamed,
-    // this function will fail to compile, catching regressions immediately.
-    use roko_core::cell::{CellContext, CellVersion, TypeSchema};
-    use roko_core::signal::Signal;
-    use roko_core::traits::{Connect, Observe, Trigger};
-
-    // Runtime probe: verify the types can be instantiated / inspected.
-    // TypeSchema has a deterministic compatibility check we can exercise.
-    let any = TypeSchema::Any;
-    let metric = TypeSchema::OfKind(roko_core::Kind::Metric);
-    let schema_ok = any.is_compatible_with(&metric) && metric.is_compatible_with(&any);
-
-    // Verify Signal alias resolves to the same type as Engram.
-    let signal: Signal = Signal::builder(roko_core::Kind::Task).build();
-    let signal_ok = !signal.id.0.iter().all(|b| *b == 0);
-
-    // Verify CellVersion default is a valid triple.
-    let version: CellVersion = (0, 1, 0);
-    let version_ok = version.0 == 0 && version.1 == 1 && version.2 == 0;
-
-    // Compile-time trait bound assertions: never called at runtime but
-    // ensure the protocol traits exist with the expected bounds.
-    #[allow(dead_code)]
-    fn assert_observe<T: Observe>() {}
-    #[allow(dead_code)]
-    fn assert_connect<T: Connect>() {}
-    #[allow(dead_code)]
-    fn assert_trigger<T: Trigger>() {}
-    let _ = std::any::type_name::<CellContext>();
-
-    let all_ok = schema_ok && signal_ok && version_ok;
-
-    if all_ok {
-        DoctorCheck {
-            id: "v2_abstractions".to_string(),
-            status: DoctorStatus::Ok,
-            message: "phase 1 protocol abstractions are reachable".to_string(),
-            detail: Some(
-                "Cell, CellContext, TypeSchema, Signal, Observe, Connect, Trigger".to_string(),
-            ),
-            path: None,
-            url: None,
-            fix: None,
-        }
-    } else {
-        DoctorCheck {
-            id: "v2_abstractions".to_string(),
-            status: DoctorStatus::Fail,
-            message: "phase 1 protocol abstractions failed runtime probe".to_string(),
-            detail: Some(format!(
-                "schema_ok={schema_ok}, signal_ok={signal_ok}, version_ok={version_ok}"
-            )),
-            path: None,
-            url: None,
-            fix: None,
-        }
-    }
-}
-
-/// Audit the `.roko/` state layout for version, canonical, legacy and orphan
-/// files.
-///
-/// Produces up to four checks:
-/// - `state_layout_version` -- verifies `.roko/VERSION` is current.
+/// Produces up to three checks:
 /// - `state_canonical_files` -- lists which E02 canonical files are present.
 /// - `state_legacy_files` -- flags legacy files left over from V1 layouts.
 /// - `state_orphan_files` -- lists files no code writes or reads any more,
@@ -2209,8 +2022,6 @@ fn check_v2_abstractions() -> DoctorCheck {
 /// Returns an empty slice when `.roko/` does not exist (workspace not yet
 /// initialized); the `layout` check already covers that case.
 fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
-    use roko_fs::LayoutVersion;
-
     let layout = RokoLayout::for_project(workdir);
     if !layout.root().is_dir() {
         // Workspace not initialized; the `layout` check reports this already.
@@ -2219,77 +2030,7 @@ fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
 
     let mut checks = Vec::new();
 
-    // -- 1. VERSION file ------------------------------------------------------
-    let version_path = layout.version_file();
-    let version_check = if !version_path.is_file() {
-        DoctorCheck {
-            id: "state_layout_version".to_string(),
-            status: DoctorStatus::Warn,
-            message: ".roko/VERSION file is missing".to_string(),
-            detail: Some("run `roko init` to create the version file".to_string()),
-            path: Some(version_path.display().to_string()),
-            url: None,
-            fix: Some("roko init".to_string()),
-        }
-    } else {
-        let on_disk = std::fs::read_to_string(&version_path)
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .and_then(LayoutVersion::from_u32);
-
-        match on_disk {
-            Some(LayoutVersion::V3) => DoctorCheck {
-                id: "state_layout_version".to_string(),
-                status: DoctorStatus::Ok,
-                message: "storage layout is V3 (current)".to_string(),
-                detail: None,
-                path: Some(version_path.display().to_string()),
-                url: None,
-                fix: None,
-            },
-            Some(LayoutVersion::V2) => DoctorCheck {
-                id: "state_layout_version".to_string(),
-                status: DoctorStatus::Warn,
-                message: "storage layout is V2 (outdated)".to_string(),
-                detail: Some(
-                    "V2->V3 migration merges root/learn/memory episode logs into the canonical root log"
-                        .to_string(),
-                ),
-                path: Some(version_path.display().to_string()),
-                url: None,
-                fix: Some("roko init".to_string()),
-            },
-            Some(LayoutVersion::V1) => DoctorCheck {
-                id: "state_layout_version".to_string(),
-                status: DoctorStatus::Warn,
-                message: "storage layout is V1 (outdated)".to_string(),
-                detail: Some(
-                    "V1->V3 migration preserves legacy signals and converges episode storage"
-                        .to_string(),
-                ),
-                path: Some(version_path.display().to_string()),
-                url: None,
-                fix: Some("roko init".to_string()),
-            },
-            None => DoctorCheck {
-                id: "state_layout_version".to_string(),
-                status: DoctorStatus::Warn,
-                message: ".roko/VERSION contains an unrecognized value".to_string(),
-                detail: Some(
-                    std::fs::read_to_string(&version_path)
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string(),
-                ),
-                path: Some(version_path.display().to_string()),
-                url: None,
-                fix: Some("roko init".to_string()),
-            },
-        }
-    };
-    checks.push(version_check);
-
-    // -- 2. Canonical E02 files -----------------------------------------------
+    // -- 1. Canonical E02 files -----------------------------------------------
     // These are the paths that current writers target.
     let canonical_paths: &[(&str, PathBuf)] = &[
         ("episodes.jsonl", layout.root_episodes_path()),
@@ -2347,7 +2088,7 @@ fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
     };
     checks.push(canonical_check);
 
-    // -- 3. Legacy files ------------------------------------------------------
+    // -- 2. Legacy files ------------------------------------------------------
     // Files that should not exist in a migrated current workspace.
     let legacy_paths: &[(&str, PathBuf)] = &[
         ("engrams.jsonl", layout.engrams_path()),
@@ -2399,7 +2140,7 @@ fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
     };
     checks.push(legacy_check);
 
-    // -- 4. Orphan files ------------------------------------------------------
+    // -- 3. Orphan files ------------------------------------------------------
     // Files no code writes or reads any more (backlog 2128). Roko never
     // deletes them.
     let orphans = orphan_state_files(&layout);
@@ -2998,6 +2739,7 @@ async fn check_disk_health(
     resources: &roko_core::config::ResourcesConfig,
 ) -> (DoctorCheck, DiskHealthReport) {
     let free_mb = roko_fs::available_disk_mb(workdir).ok();
+    let critical = free_mb.is_some_and(|mb| mb < MIN_FREE_DISK_MB);
     let low_disk = free_mb.is_some_and(|mb| mb < resources.warn_disk_mb);
 
     // Compare on-disk checkout directories with Git's authoritative worktree
@@ -3076,9 +2818,14 @@ async fn check_disk_health(
     };
 
     // Determine overall status.
-    let has_warn =
-        low_disk || !orphaned.is_empty() || !large_jsonl.is_empty() || !stale_targets.is_empty();
-    let status = if has_warn {
+    let has_warn = critical
+        || low_disk
+        || !orphaned.is_empty()
+        || !large_jsonl.is_empty()
+        || !stale_targets.is_empty();
+    let status = if critical {
+        DoctorStatus::Fail
+    } else if has_warn {
         DoctorStatus::Warn
     } else {
         DoctorStatus::Ok
@@ -3120,7 +2867,7 @@ async fn check_disk_health(
 
     let fix = if has_warn {
         let mut fixes: Vec<&str> = Vec::new();
-        if low_disk {
+        if critical || low_disk {
             fixes.push("free disk space before running plans");
         }
         if !orphaned.is_empty() {
@@ -3147,7 +2894,9 @@ async fn check_disk_health(
     let check = DoctorCheck {
         id: "disk_health".to_string(),
         status,
-        message: if has_warn {
+        message: if critical {
+            format!("less than {MIN_FREE_DISK_MB} MB of disk space is free")
+        } else if has_warn {
             "disk health check has warnings".to_string()
         } else {
             "disk health looks good".to_string()
@@ -3757,132 +3506,30 @@ fn check_crash_report(workdir: &Path) -> DoctorCheck {
     }
 }
 
-/// Check `runtime/roko.lock` and `runtime/roko.runner.lock` for dead PIDs.
-///
-/// Each lock file is expected to contain the decimal PID of the owning process.
-/// If the PID is no longer alive (tested with `kill -0`) the lock file is a
-/// crash artifact and is automatically removed.  One `DoctorCheck` entry is
-/// emitted per inspected lock file.
-fn check_stale_runtime_locks(workdir: &Path) -> Vec<DoctorCheck> {
-    let runtime_dir = workdir.join(".roko").join("runtime");
-    if !runtime_dir.is_dir() {
-        return vec![];
-    }
-
-    let lock_files = [
-        ("workspace_lock", "roko.lock"),
-        ("runner_lock", "roko.runner.lock"),
-    ];
-
-    let mut checks = Vec::new();
-
-    for (check_id, filename) in &lock_files {
-        let lock_path = runtime_dir.join(filename);
-        if !lock_path.exists() {
-            continue;
-        }
-
-        let contents = match std::fs::read_to_string(&lock_path) {
-            Ok(c) => c,
-            Err(_) => {
-                checks.push(DoctorCheck {
-                    id: format!("stale_lock_{check_id}"),
-                    status: DoctorStatus::Warn,
-                    message: format!("could not read lock file {filename}"),
-                    detail: None,
-                    path: Some(lock_path.display().to_string()),
-                    url: None,
-                    fix: Some(format!("rm .roko/runtime/{filename}")),
-                });
-                continue;
-            }
-        };
-
-        let trimmed = contents.trim();
-        if trimmed.is_empty() {
-            // Lock file exists but holds no PID: not currently owned.
-            continue;
-        }
-
-        let pid: u32 = match trimmed.parse() {
-            Ok(p) => p,
-            Err(_) => {
-                checks.push(DoctorCheck {
-                    id: format!("stale_lock_{check_id}"),
-                    status: DoctorStatus::Warn,
-                    message: format!("{filename} contains unreadable PID ({trimmed:?})"),
-                    detail: Some(
-                        "the lock file may be corrupted; remove it if no roko process is running"
-                            .to_string(),
-                    ),
-                    path: Some(lock_path.display().to_string()),
-                    url: None,
-                    fix: Some(format!("rm .roko/runtime/{filename}")),
-                });
-                continue;
-            }
-        };
-
-        if is_pid_alive(pid) {
-            checks.push(DoctorCheck {
-                id: format!("stale_lock_{check_id}"),
-                status: DoctorStatus::Ok,
-                message: format!("{filename} held by live process (PID {pid})"),
-                detail: None,
-                path: Some(lock_path.display().to_string()),
-                url: None,
-                fix: None,
-            });
-        } else {
-            // Dead PID — automatically remove the stale lock file.
-            let removed = std::fs::remove_file(&lock_path).is_ok();
-            let (status, message, fix) = if removed {
-                (
-                    DoctorStatus::Ok,
-                    format!("removed stale {filename} (dead PID {pid})"),
-                    None,
-                )
-            } else {
-                (
-                    DoctorStatus::Warn,
-                    format!("stale {filename} (dead PID {pid}) — could not remove automatically"),
-                    Some(format!("rm .roko/runtime/{filename}")),
-                )
-            };
-            checks.push(DoctorCheck {
-                id: format!("stale_lock_{check_id}"),
-                status,
-                message,
-                detail: if removed {
-                    Some("the lock was left by a crashed roko process".to_string())
-                } else {
-                    Some("remove the file manually to unblock new roko invocations".to_string())
-                },
-                path: Some(lock_path.display().to_string()),
-                url: None,
-                fix,
-            });
-        }
-    }
-
-    checks
-}
-
-/// Return `true` if the given process ID is alive.
-///
-/// Uses `kill(pid, 0)` on Unix which is a no-op signal probe that succeeds
-/// (returns 0) if and only if a process with that PID exists and this process
-/// has permission to signal it.  Returns `false` on non-Unix platforms.
-#[cfg(unix)]
-#[allow(unsafe_code, clippy::cast_possible_wrap)]
-fn is_pid_alive(pid: u32) -> bool {
-    // SAFETY: signal 0 is a well-defined POSIX probe — no signal is delivered.
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
-}
-
-#[cfg(not(unix))]
-fn is_pid_alive(_pid: u32) -> bool {
-    false
+/// The plan runner lock (`.roko/runtime/roko.runner.lock`; the shared `lock`
+/// check covers the workspace lock): the plan run holding it, found by the lock
+/// itself, not by the PID in the file. `None` when no run holds it. Doctor only
+/// reads lock files: a PID a crashed run left behind is replaced by the next
+/// run that takes the lock, and removing a lock file could race that run
+/// (bug-1f5406).
+fn check_runner_lock(workdir: &Path) -> Option<DoctorCheck> {
+    let roko_dir = workdir.join(".roko");
+    let holder = crate::workspace_lock::runner_lock_holder(&roko_dir)?;
+    Some(DoctorCheck {
+        id: "runner_lock".to_string(),
+        status: DoctorStatus::Ok,
+        message: format!("{holder} holds the plan runner lock"),
+        detail: None,
+        path: Some(
+            roko_dir
+                .join("runtime")
+                .join("roko.runner.lock")
+                .display()
+                .to_string(),
+        ),
+        url: None,
+        fix: None,
+    })
 }
 
 /// P1-48: Remove orphaned temp files, `.corrupted` files, and stale lock
@@ -4013,8 +3660,9 @@ mod tests {
     }
 
     /// bug-1f5406: beside a running serve, the report says first that doctor
-    /// read the workspace without the lock, and skips the one check that
-    /// writes: a stale lock file stays for a doctor run that holds the lock.
+    /// read the workspace without the lock. Doctor never removes a lock file,
+    /// beside serve or not: the next run that takes the lock replaces a stale
+    /// PID.
     #[cfg(unix)]
     #[tokio::test]
     async fn doctor_beside_serve_says_so_and_leaves_lock_files_alone() {
@@ -4054,12 +3702,6 @@ mod tests {
             report.checks[0]
         );
         assert!(!conflict(&report), "serve's own lock is no conflict");
-        let stale = report
-            .checks
-            .iter()
-            .find(|check| check.id == "stale_locks")
-            .expect("the skipped lock check");
-        assert_eq!(stale.status, DoctorStatus::Skipped);
         assert!(runner_lock.exists(), "nothing is removed beside serve");
         let text = report.render_human();
         assert!(
@@ -4067,6 +3709,8 @@ mod tests {
             "{text}"
         );
 
+        // Without serve, nothing holds the lock: the live PID in its file is
+        // stale (bug-ae2a69), and no line says to kill that process.
         let report = run_doctor(&test_options(temp.path()))
             .await
             .expect("a report");
@@ -4076,10 +3720,27 @@ mod tests {
                 .iter()
                 .all(|check| check.id != "workspace_lock")
         );
-        assert!(conflict(&report), "an unknown live holder is a conflict");
         assert!(
-            !runner_lock.exists(),
-            "with the lock, the stale file is removed"
+            !conflict(&report),
+            "a live PID that holds no lock is no conflict"
+        );
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|check| check.id == "shared_lock_stale"),
+            "{:?}",
+            report.checks
+        );
+        let text = report.render_human();
+        assert!(!text.contains(&format!("kill {holder}")), "{text}");
+        assert!(
+            runner_lock.exists(),
+            "a stale lock file is left for the next run to take"
+        );
+        assert!(
+            report.checks.iter().all(|check| check.id != "runner_lock"),
+            "a stale PID holds no lock"
         );
     }
 
@@ -4608,6 +4269,46 @@ mod tests {
         );
     }
 
+    /// MISC-07: the shared diagnostic service and doctor's own checks report
+    /// each fact once: the Rust toolchain, the claude CLI (one of the shared
+    /// credential sources), the workspace lock, free disk space and the
+    /// layout version.
+    #[tokio::test]
+    async fn doctor_reports_each_fact_once() {
+        let temp = tempdir().unwrap();
+        let mut config = Config::default();
+        config.serve.auth.enabled = false;
+        write_project_config(temp.path(), config);
+        bootstrap_layout(temp.path()).await;
+
+        let report = run_doctor(&test_options(temp.path())).await.unwrap();
+
+        let ids: Vec<&str> = report.checks.iter().map(|c| c.id.as_str()).collect();
+        let count = |prefixes: &[&str]| {
+            ids.iter()
+                .filter(|id| prefixes.iter().any(|prefix| id.starts_with(prefix)))
+                .count()
+        };
+        assert_eq!(count(&["shared_toolchain_", "rust_version"]), 1, "{ids:?}");
+        assert_eq!(count(&["claude_cli"]), 0, "{ids:?}");
+        assert_eq!(
+            count(&["shared_lock_", "stale_lock_workspace"]),
+            1,
+            "{ids:?}"
+        );
+        assert_eq!(count(&["shared_disk_", "disk_health"]), 1, "{ids:?}");
+        let layout_version_lines = report
+            .checks
+            .iter()
+            .filter(|c| c.message.contains("storage layout"))
+            .count();
+        assert_eq!(layout_version_lines, 1, "{ids:?}");
+        let mut unique = ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len(), "a check id repeats: {ids:?}");
+    }
+
     #[tokio::test]
     async fn doctor_includes_environment_checks() {
         let temp = tempdir().unwrap();
@@ -4615,77 +4316,18 @@ mod tests {
 
         let check_ids: Vec<&str> = report.checks.iter().map(|c| c.id.as_str()).collect();
         assert!(
-            check_ids.contains(&"claude_cli"),
-            "missing claude_cli check"
-        );
-        assert!(
             check_ids.contains(&"provider_api_keys"),
             "missing provider_api_keys check"
         );
         assert!(
-            check_ids.contains(&"rust_version"),
-            "missing rust_version check"
+            check_ids
+                .iter()
+                .any(|id| id.starts_with("shared_toolchain_")),
+            "missing the toolchain check: {check_ids:?}"
         );
         assert!(
             check_ids.contains(&"node_version"),
             "missing node_version check"
-        );
-    }
-
-    #[test]
-    fn v2_abstractions_check_passes() {
-        let check = check_v2_abstractions();
-        assert_eq!(check.id, "v2_abstractions");
-        assert_eq!(
-            check.status,
-            DoctorStatus::Ok,
-            "v2 abstractions check should pass: {:?}",
-            check.detail
-        );
-        assert!(
-            check
-                .message
-                .contains("phase 1 protocol abstractions are reachable")
-        );
-    }
-
-    #[test]
-    fn doctor_dead_config_reports_ok_after_context_pressure_removal() {
-        let conductor = roko_core::config::schema::ConductorConfig::default();
-
-        let check = check_dead_conductor_config(&conductor);
-
-        assert_eq!(check.id, "dead_conductor_config");
-        assert_eq!(check.status, DoctorStatus::Ok);
-        assert!(check.fix.is_none());
-    }
-
-    #[tokio::test]
-    async fn doctor_report_includes_v2_abstractions() {
-        let temp = tempdir().unwrap();
-        let report = run_doctor(&test_options(temp.path())).await.unwrap();
-
-        let v2_check = report
-            .checks
-            .iter()
-            .find(|c| c.id == "v2_abstractions")
-            .expect("v2_abstractions check should be present in doctor report");
-        assert_eq!(v2_check.status, DoctorStatus::Ok);
-    }
-
-    #[tokio::test]
-    async fn doctor_human_output_contains_v2_abstractions() {
-        let temp = tempdir().unwrap();
-        let report = run_doctor(&test_options(temp.path())).await.unwrap();
-
-        let rendered = report.render_human();
-        assert!(
-            rendered.contains("v2_abstractions"),
-            "human output should contain 'v2_abstractions', got:\n{rendered}"
-        );
-        assert!(
-            rendered.contains("[ok] v2_abstractions"),
-            "human output should show v2_abstractions as ok, got:\n{rendered}"
         );
     }
 
@@ -5012,22 +4654,12 @@ mod tests {
             .expect("ensure_dirs");
 
         let checks = check_state_layout_audit(temp.path());
-        assert_eq!(checks.len(), 4, "should produce exactly 4 checks");
+        assert_eq!(checks.len(), 3, "should produce exactly 3 checks");
         let orphan_check = checks
             .iter()
             .find(|c| c.id == "state_orphan_files")
             .expect("state_orphan_files check");
         assert_eq!(orphan_check.status, DoctorStatus::Ok);
-
-        let version_check = checks
-            .iter()
-            .find(|c| c.id == "state_layout_version")
-            .expect("state_layout_version check");
-        assert_eq!(
-            version_check.status,
-            DoctorStatus::Ok,
-            "V3 workspace should have Ok version check"
-        );
 
         let legacy_check = checks
             .iter()
@@ -5161,20 +4793,6 @@ mod tests {
 
         let checks = check_state_layout_audit(temp.path());
 
-        let version_check = checks
-            .iter()
-            .find(|c| c.id == "state_layout_version")
-            .expect("state_layout_version check");
-        assert_eq!(
-            version_check.status,
-            DoctorStatus::Warn,
-            "V1 workspace should warn on version check"
-        );
-        assert!(
-            version_check.message.contains("V1"),
-            "version check message should mention V1"
-        );
-
         let legacy_check = checks
             .iter()
             .find(|c| c.id == "state_legacy_files")
@@ -5194,39 +4812,34 @@ mod tests {
         );
     }
 
+    /// An outdated `.roko/VERSION` warns once, through the shared
+    /// `schema_version` check, whether or not legacy files remain.
     #[tokio::test]
-    async fn state_layout_audit_v1_version_warns_even_without_legacy_file() {
+    async fn an_outdated_layout_version_warns_once() {
         let temp = tempdir().unwrap();
         let layout = RokoLayout::for_project(temp.path());
-
-        // V1 workspace without legacy files (already partially migrated).
         for dir in &layout.top_level_dirs() {
             std::fs::create_dir_all(dir).expect("create dir");
         }
         std::fs::write(layout.version_file(), "1").expect("write VERSION");
-        // No signals.jsonl written.
 
-        let checks = check_state_layout_audit(temp.path());
+        let report = run_doctor(&test_options(temp.path())).await.unwrap();
 
-        let version_check = checks
+        let versions: Vec<&DoctorCheck> = report
+            .checks
             .iter()
-            .find(|c| c.id == "state_layout_version")
-            .expect("state_layout_version check");
-        assert_eq!(
-            version_check.status,
-            DoctorStatus::Warn,
-            "V1 version should still warn even without signals.jsonl"
-        );
-
-        let legacy_check = checks
+            .filter(|c| c.message.contains("storage layout"))
+            .collect();
+        assert_eq!(versions.len(), 1, "{versions:?}");
+        assert_eq!(versions[0].id, "shared_schema_version_outdated");
+        assert_eq!(versions[0].status, DoctorStatus::Warn);
+        assert!(versions[0].message.contains("V1"), "{versions:?}");
+        let legacy = report
+            .checks
             .iter()
             .find(|c| c.id == "state_legacy_files")
             .expect("state_legacy_files check");
-        assert_eq!(
-            legacy_check.status,
-            DoctorStatus::Ok,
-            "no legacy files should be Ok when signals.jsonl absent"
-        );
+        assert_eq!(legacy.status, DoctorStatus::Ok);
     }
 
     #[tokio::test]
@@ -5241,8 +4854,8 @@ mod tests {
 
         let check_ids: Vec<&str> = report.checks.iter().map(|c| c.id.as_str()).collect();
         assert!(
-            check_ids.contains(&"state_layout_version"),
-            "report should include state_layout_version; got: {check_ids:?}"
+            check_ids.contains(&"shared_schema_version_current"),
+            "report should include the layout version; got: {check_ids:?}"
         );
         assert!(
             check_ids.contains(&"state_canonical_files"),
@@ -5653,101 +5266,41 @@ mod tests {
         );
     }
 
-    /// No runtime directory → check returns an empty list (not a warning).
-    #[test]
-    fn stale_lock_check_no_runtime_dir_returns_empty() {
-        let dir = tempdir().unwrap();
-        let checks = check_stale_runtime_locks(dir.path());
-        assert!(
-            checks.is_empty(),
-            "no runtime dir should produce no checks, got: {checks:?}"
-        );
-    }
-
-    /// Runtime directory exists but both lock files are absent → no checks.
-    #[test]
-    fn stale_lock_check_empty_runtime_dir_returns_empty() {
-        let dir = tempdir().unwrap();
-        let runtime = dir.path().join(".roko").join("runtime");
-        std::fs::create_dir_all(&runtime).unwrap();
-        let checks = check_stale_runtime_locks(dir.path());
-        assert!(
-            checks.is_empty(),
-            "absent lock files should produce no checks, got: {checks:?}"
-        );
-    }
-
-    /// A lock file that contains only whitespace (released normally) is ignored.
-    #[test]
-    fn stale_lock_check_empty_lock_file_returns_no_check() {
-        let dir = tempdir().unwrap();
-        let runtime = dir.path().join(".roko").join("runtime");
-        std::fs::create_dir_all(&runtime).unwrap();
-        std::fs::write(runtime.join("roko.lock"), "").unwrap();
-        let checks = check_stale_runtime_locks(dir.path());
-        assert!(
-            checks.is_empty(),
-            "empty lock file should produce no check, got: {checks:?}"
-        );
-    }
-
-    /// A lock file holding an unparseable PID produces a Warn.
-    #[test]
-    fn stale_lock_check_corrupted_pid_produces_warn() {
-        let dir = tempdir().unwrap();
-        let runtime = dir.path().join(".roko").join("runtime");
-        std::fs::create_dir_all(&runtime).unwrap();
-        std::fs::write(runtime.join("roko.lock"), "not-a-pid\n").unwrap();
-        let checks = check_stale_runtime_locks(dir.path());
-        assert_eq!(checks.len(), 1);
-        assert_eq!(checks[0].id, "stale_lock_workspace_lock");
-        assert_eq!(checks[0].status, DoctorStatus::Warn);
-        assert!(checks[0].fix.is_some());
-    }
-
-    /// A lock file holding the current process PID is reported as Ok (alive).
-    #[test]
-    fn stale_lock_check_live_pid_reported_as_ok() {
-        let dir = tempdir().unwrap();
-        let runtime = dir.path().join(".roko").join("runtime");
-        std::fs::create_dir_all(&runtime).unwrap();
-        let my_pid = std::process::id();
-        std::fs::write(runtime.join("roko.lock"), format!("{my_pid}\n")).unwrap();
-        let checks = check_stale_runtime_locks(dir.path());
-        // On Unix a live PID produces an Ok check; on non-Unix is_pid_alive
-        // always returns false so the lock will be removed — either result is
-        // valid for this structural test.
-        assert_eq!(checks.len(), 1);
-        assert_eq!(checks[0].id, "stale_lock_workspace_lock");
-        // The check must be Ok or (on non-Unix) Ok after removal.
-        // We just verify the check was emitted with a recognised status.
-        assert!(matches!(
-            checks[0].status,
-            DoctorStatus::Ok | DoctorStatus::Warn
-        ));
-    }
-
-    /// A lock file holding a definitely-dead PID (PID 1 cannot be killed and
-    /// PID values like u32::MAX are never valid) is automatically removed.
+    /// The runner lock line names the plan run that holds the lock, found by
+    /// the lock itself: a PID a crashed run left in the file holds nothing,
+    /// and the file is never removed.
     #[cfg(unix)]
     #[test]
-    fn stale_lock_check_dead_pid_removes_lock_and_reports_ok() {
+    fn runner_lock_check_names_the_holder_and_removes_nothing() {
         let dir = tempdir().unwrap();
-        let runtime = dir.path().join(".roko").join("runtime");
+        assert_eq!(check_runner_lock(dir.path()), None, "no lock file");
+
+        let roko_dir = dir.path().join(".roko");
+        let runtime = roko_dir.join("runtime");
         std::fs::create_dir_all(&runtime).unwrap();
         let lock_path = runtime.join("roko.runner.lock");
         // PID 4294967294 (u32::MAX - 1) cannot exist on any real system.
         std::fs::write(&lock_path, "4294967294\n").unwrap();
-        let checks = check_stale_runtime_locks(dir.path());
-        assert_eq!(checks.len(), 1);
-        assert_eq!(checks[0].id, "stale_lock_runner_lock");
-        // Should have been removed — either Ok (removed) or Warn (couldn't remove).
-        // The lock file should no longer exist if removal succeeded.
-        if checks[0].status == DoctorStatus::Ok {
-            assert!(
-                !lock_path.exists(),
-                "lock file should be gone after dead-PID cleanup"
-            );
-        }
+        assert_eq!(
+            check_runner_lock(dir.path()),
+            None,
+            "a stale PID holds nothing"
+        );
+        assert!(
+            lock_path.exists(),
+            "the stale file is left for the next run"
+        );
+
+        let held = crate::workspace_lock::acquire_runner_lock(&roko_dir).unwrap();
+        let check = check_runner_lock(dir.path()).expect("a held lock is reported");
+        assert_eq!(check.id, "runner_lock");
+        assert_eq!(check.status, DoctorStatus::Ok);
+        assert!(
+            check
+                .message
+                .contains(&format!("PID {}", std::process::id())),
+            "{check:?}"
+        );
+        drop(held);
     }
 }

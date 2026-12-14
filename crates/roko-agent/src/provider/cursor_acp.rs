@@ -1,15 +1,13 @@
 use crate::Agent;
 use crate::cursor_agent::{CursorAgent, DEFAULT_BASE_URL};
 use crate::provider::{
-    AgentCreationError, AgentOptions, ProviderAdapter, ProviderError, TurnCapEnforcement,
-    current_safety_layer,
+    AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement, current_safety_layer,
 };
 use crate::safety::SafetyLayer;
 use roko_core::agent::ProviderKind;
 #[cfg(test)]
 use roko_core::config::DEFAULT_TTFT_TIMEOUT_MS;
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
-use serde_json::Value;
 
 /// Adapter for the Cursor ACP HTTP fallback.
 pub struct CursorAcpAdapter;
@@ -65,14 +63,6 @@ impl ProviderAdapter for CursorAcpAdapter {
         }
 
         Ok(Box::new(agent))
-    }
-
-    fn classify_error(&self, status: u16, body: &Value) -> ProviderError {
-        super::error_classify::classify_http_status(
-            status,
-            body,
-            super::error_classify::RetryAfterSource::BodyRetryAfterCompat,
-        )
     }
 
     /// One request runs Cursor's whole remote agent loop, and the ACP HTTP

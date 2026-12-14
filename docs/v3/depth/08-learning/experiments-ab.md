@@ -9,7 +9,6 @@
 
 **Source:** `crates/roko-learn/src/prompt_experiment.rs` (`ExperimentStore`,
 `PromptVariant`, `VariantStats`, `ExperimentArchive`),
-`crates/roko-learn/src/experiment_receipt.rs`,
 `crates/roko-cli/src/runner/prompt_experiments.rs`
 
 ---
@@ -366,25 +365,7 @@ loops: experiment results become durable defaults.
 
 ## 9. Runner Integration
 
-### 9.1 ExperimentReceipt
-
-The runner's prompt experiment integration uses a receipt protocol to
-ensure exactly-once settlement:
-
-```
-1. Pre-dispatch: ExperimentStore assigns variant, creates reservation
-2. Runner builds prompt with variant content
-3. Agent executes task
-4. Gate pipeline evaluates
-5. Post-dispatch: ExperimentReceipt settles reservation with outcome
-6. ExperimentStore updates VariantStats
-```
-
-The receipt protocol ensures that each task contributes exactly one
-outcome to exactly one experiment, even in the presence of retries,
-concurrent execution, and process restarts.
-
-### 9.2 ACP Integration
+### 9.1 ACP Integration
 
 ACP dispatches also participate in experiments when the ACP session's
 context matches an active experiment's section. However, ACP experiment

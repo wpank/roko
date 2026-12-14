@@ -593,11 +593,35 @@ fn push_location(locations: &mut Vec<ErrorLocation>, path: &str, line: &str, col
     }
 }
 
-/// `raw` relative to the workspace root when inside it, with `.` and `..`
-/// resolved lexically.
+/// `raw` relative to the workspace root when inside it ([`relative_to`]),
+/// with `.` and `..` resolved lexically.
 fn workspace_path(workdir: &Path, raw: &str) -> PathBuf {
     let raw = Path::new(raw.strip_prefix("file://").unwrap_or(raw));
-    lexical(raw.strip_prefix(workdir).unwrap_or(raw))
+    lexical(relative_to(raw, workdir).as_deref().unwrap_or(raw))
+}
+
+/// The absolute `path` relative to the working tree `root`, when it lies
+/// inside it. A tool names a file by its directory as the operating system
+/// resolved it, which is canonical (rustfmt prints `/private/var/...` for
+/// macOS's `/var/...`), so a tree reached through a symlink is a prefix of
+/// what it prints only in its canonical form (bug-c049fb). The two are
+/// compared as given, then with `root` canonical, then both canonical, which
+/// needs `path` to exist. `None` for a path outside `root`, and for a
+/// relative one: that is relative to the directory the tool ran in, which
+/// only the caller knows.
+pub(super) fn relative_to(path: &Path, root: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    if let Ok(relative) = path.strip_prefix(root) {
+        return Some(relative.to_path_buf());
+    }
+    let root = root.canonicalize().ok()?;
+    if let Ok(relative) = path.strip_prefix(&root) {
+        return Some(relative.to_path_buf());
+    }
+    let path = path.canonicalize().ok()?;
+    path.strip_prefix(&root).ok().map(Path::to_path_buf)
 }
 
 fn lexical(path: &Path) -> PathBuf {
@@ -627,10 +651,18 @@ pub(super) fn declares(declared: &str, located: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::time::Instant;
+
+    /// `real/`, and `link`, a symlink to it, in `temp`; the path through the
+    /// link.
+    pub(in crate::graph_task_dispatch) fn linked_dir(temp: &Path) -> PathBuf {
+        std::fs::create_dir(temp.join("real")).expect("a directory");
+        std::os::unix::fs::symlink("real", temp.join("link")).expect("a symlink to it");
+        temp.join("link")
+    }
 
     const WORKDIR: &str = "/repo";
     const PLAN_VIEW_ERROR: &str = "src/components/stage/PlanView.tsx(448,24): error TS2304: \
@@ -764,6 +796,50 @@ mod tests {
         // Siblings in the same plan are named by task id alone.
         assert_eq!(sibling_label("plan", "plan/T12"), "T12");
         assert_eq!(sibling_label("plan", "other/T3"), "other/T3");
+    }
+
+    /// bug-c049fb: a tool names a file by its canonical path, which a working
+    /// directory reached through a symlink is not a prefix of; the error
+    /// still lies in the tree, in the sibling directory that holds it.
+    #[test]
+    fn locates_a_canonical_path_through_a_symlink() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let workdir = linked_dir(temp.path());
+        std::fs::create_dir_all(workdir.join("src/sibling")).expect("a tree");
+        std::fs::write(workdir.join("src/sibling/mod.rs"), "").expect("a file");
+        let canonical = workdir.canonicalize().expect("the canonical workdir");
+        let raw = canonical.join("src/sibling/mod.rs").display().to_string();
+
+        assert_eq!(
+            workspace_path(&workdir, &raw),
+            PathBuf::from("src/sibling/mod.rs")
+        );
+        let own = files(&["src/own/"]);
+        let writers = [writer(1, "plan/T12", &["src/sibling/"])];
+        assert_eq!(
+            blocking_siblings(&[location(&raw, 3, 5)], &workdir, &own, &writers),
+            vec!["plan/T12"]
+        );
+    }
+
+    /// [`relative_to`] finds a path in the tree whichever side names it
+    /// through the symlink; a relative path, or one outside the tree, is not
+    /// in it.
+    #[test]
+    fn relative_to_compares_canonical_paths_through_a_symlink() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let linked = linked_dir(temp.path());
+        std::fs::create_dir(linked.join("src")).expect("a directory");
+        std::fs::write(linked.join("src/lib.rs"), "").expect("a file");
+        std::fs::write(temp.path().join("outside.rs"), "").expect("a file outside");
+        let canonical = linked.canonicalize().expect("the canonical tree");
+        let lib = Some(PathBuf::from("src/lib.rs"));
+
+        assert_eq!(relative_to(&linked.join("src/lib.rs"), &linked), lib);
+        assert_eq!(relative_to(&canonical.join("src/lib.rs"), &linked), lib);
+        assert_eq!(relative_to(&linked.join("src/lib.rs"), &canonical), lib);
+        assert_eq!(relative_to(Path::new("src/lib.rs"), &linked), None);
+        assert_eq!(relative_to(&temp.path().join("outside.rs"), &linked), None);
     }
 
     #[tokio::test]

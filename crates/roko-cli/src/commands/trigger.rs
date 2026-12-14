@@ -18,18 +18,11 @@ use crate::*;
 #[derive(Debug, Subcommand)]
 pub enum TriggerCmd {
     /// List all trigger bindings from `.roko/triggers/`.
-    List {
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
-    },
+    List,
     /// Show details of a named trigger binding.
     Show {
         /// Trigger binding name (file stem in `.roko/triggers/`).
         name: String,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Create a new trigger binding.
     Create {
@@ -41,9 +34,6 @@ pub enum TriggerCmd {
         /// Graph reference to fire when the trigger activates.
         #[arg(long)]
         graph: String,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Manually fire a trigger, publishing a TriggerEvent.
     Fire {
@@ -52,9 +42,6 @@ pub enum TriggerCmd {
         /// JSON payload to include in the trigger event.
         #[arg(long, default_value = "{}")]
         payload: String,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
     /// Show durable firing history with correlated Flow run references.
     History {
@@ -63,45 +50,29 @@ pub enum TriggerCmd {
         /// Maximum number of recent firings to return.
         #[arg(long, default_value_t = 20)]
         limit: usize,
-        /// Working directory (default: cwd / --repo).
-        #[arg(long)]
-        workdir: Option<PathBuf>,
     },
 }
 
 pub(crate) async fn cmd_trigger(cli: &Cli, cmd: TriggerCmd) -> Result<i32> {
     match cmd {
-        TriggerCmd::List { workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        TriggerCmd::List => {
+            let wd = resolve_workdir(cli);
             cmd_list(cli, &wd)
         }
-        TriggerCmd::Show { name, workdir } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        TriggerCmd::Show { name } => {
+            let wd = resolve_workdir(cli);
             cmd_show(cli, &wd, &name)
         }
-        TriggerCmd::Create {
-            name,
-            kind,
-            graph,
-            workdir,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        TriggerCmd::Create { name, kind, graph } => {
+            let wd = resolve_workdir(cli);
             cmd_create(cli, &wd, &name, &kind, &graph)
         }
-        TriggerCmd::Fire {
-            name,
-            payload,
-            workdir,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        TriggerCmd::Fire { name, payload } => {
+            let wd = resolve_workdir(cli);
             cmd_fire(cli, &wd, &name, &payload).await
         }
-        TriggerCmd::History {
-            name,
-            limit,
-            workdir,
-        } => {
-            let wd = workdir.unwrap_or_else(|| resolve_workdir(cli));
+        TriggerCmd::History { name, limit } => {
+            let wd = resolve_workdir(cli);
             cmd_history(cli, &wd, &name, limit)
         }
     }

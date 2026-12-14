@@ -33,10 +33,6 @@ Examples:
     Run {
         /// Path to a graph TOML file.
         path: PathBuf,
-        /// Emit canonical JSON events and a final JSON summary instead of
-        /// human-readable output.
-        #[arg(long)]
-        json: bool,
         /// Suppress human-readable progress output. Errors are still printed.
         #[arg(long, short = 'q')]
         quiet: bool,
@@ -60,26 +56,29 @@ Examples:
     },
 }
 
-/// Dispatch a `roko graph` subcommand.
+/// Dispatch a `roko graph` subcommand in `workdir` (the workspace the global
+/// `--workdir`/`--repo` name), printing JSON with `json`.
 #[allow(dead_code)] // entry point from binary (main.rs); unreachable from lib
-pub async fn cmd_graph(cmd: GraphCmd) -> Result<i32> {
+pub async fn cmd_graph(cmd: GraphCmd, workdir: &Path, json: bool) -> Result<i32> {
     match cmd {
-        GraphCmd::Run { path, json, quiet } => cmd_graph_run(&path, json, quiet).await,
-        GraphCmd::Validate { path } => cmd_graph_validate(&path),
-        GraphCmd::Show { path } => cmd_graph_show(&path),
+        GraphCmd::Run { path, quiet } => cmd_graph_run(&path, workdir, json, quiet).await,
+        GraphCmd::Validate { path } => cmd_graph_validate(&path, workdir),
+        GraphCmd::Show { path } => cmd_graph_show(&path, workdir),
     }
 }
 
-/// Execute a graph: load the TOML, build the runtime profile, validate
-/// capabilities, build the engine with the default registry, run all nodes,
-/// and print the results.
-///
-/// Uses the `AuthoredGraphController` lifecycle (#267) for pre-start
-/// capability validation and the `AuthoredGraphProfile` for capability
-/// scoping. RuntimeServices are constructed via `RuntimeServicesBuilder`
-/// with the `AuthoredGraph` profile.
-async fn cmd_graph_run(path: &Path, json: bool, quiet: bool) -> Result<i32> {
-    use roko_execution::authored_graph::{AuthoredGraphConfig, AuthoredGraphController};
+/// The checks `roko graph run` makes before any node runs: the graph loads,
+/// it starts no agent work without `llm` ([`entry_cell_refusal`]), the
+/// authored-graph preflight passes (each elevated capability a cell needs,
+/// such as a gate cell's `shell`, is declared under `[graph.policy]
+/// capabilities` and is in the command's grant; the cells, the structure and
+/// the budget are valid), and the profile that scopes the run builds.
+/// Returns that profile. A graph with a stub cell passes these checks; the
+/// run's start refuses it ([`execute_graph`]).
+fn graph_run_preflight(path: &Path, json: bool, quiet: bool) -> Result<AuthoredGraphProfile> {
+    use roko_execution::authored_graph::{
+        AuthoredGraphConfig, AuthoredGraphController, ControllerLifecycle,
+    };
 
     // Load the graph to inspect its policy and metadata before building the
     // profile.
@@ -113,7 +112,6 @@ async fn cmd_graph_run(path: &Path, json: bool, quiet: bool) -> Result<i32> {
 
     // Run preflight validation: capability intersection + cell checks + graph
     // structural validation + budget validation.
-    use roko_execution::authored_graph::ControllerLifecycle;
     let preflight_errors = controller.preflight(&config);
     if !preflight_errors.is_empty() {
         let detail = preflight_errors
@@ -151,21 +149,18 @@ async fn cmd_graph_run(path: &Path, json: bool, quiet: bool) -> Result<i32> {
         ));
     }
 
-    // Construct RuntimeServices via the builder with AuthoredGraph profile.
-    // This ensures the graph gets dispatch, prompt, observation, and guards
-    // bundles but does NOT inherit plan-level feedback or extensions.
-    let workdir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let _services = roko_execution::RuntimeServicesBuilder::for_test(
-        roko_execution::RuntimeProfile::AuthoredGraph,
-    )
-    .with_budget_ceiling_usd(config.budget_usd.unwrap_or(0.0))
-    .build(&workdir)
-    .map_err(|e| anyhow!("failed to build runtime services: {e}"))?;
+    Ok(profile)
+}
+
+/// Execute a graph: [`graph_run_preflight`], then every node, on the engine
+/// and cells [`execute_graph`] builds, and print the results.
+async fn cmd_graph_run(path: &Path, workdir: &Path, json: bool, quiet: bool) -> Result<i32> {
+    let profile = graph_run_preflight(path, json, quiet)?;
 
     let telemetry_hub = SharedStateHub::new_in_process();
     let output = execute_graph(
         path,
-        &workdir,
+        workdir,
         &telemetry_hub,
         None,
         Some(profile.effective()),
@@ -352,20 +347,22 @@ fn trigger_input_signal(event: &TriggerEvent) -> Signal {
 /// The cells `roko graph validate` and `roko graph show` resolve a graph's
 /// node types against: the ones [`execute_graph`] registers, the entry cells
 /// among them (9129). Nothing runs here.
-fn inspection_registry() -> CellRegistry {
-    let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    roko_cli::graph_entry_cells::graph_registry(workdir, SharedStateHub::new_in_process())
+fn inspection_registry(workdir: &Path) -> CellRegistry {
+    roko_cli::graph_entry_cells::graph_registry(
+        workdir.to_path_buf(),
+        SharedStateHub::new_in_process(),
+    )
 }
 
 /// Validate a graph definition without executing it.
 ///
 /// This command is side-effect free: it loads and validates only.
 /// No runtime services are started.
-fn cmd_graph_validate(path: &Path) -> Result<i32> {
+fn cmd_graph_validate(path: &Path, workdir: &Path) -> Result<i32> {
     let graph = loader::load_from_file(path)
         .map_err(|e| anyhow!("failed to load graph '{}': {}", path.display(), e))?;
 
-    let registry = inspection_registry();
+    let registry = inspection_registry(workdir);
     let engine = GraphEngine::new(graph, registry);
     let issues = engine.validate();
 
@@ -385,10 +382,10 @@ fn cmd_graph_validate(path: &Path) -> Result<i32> {
 ///
 /// This command is side-effect free: it loads and displays only.
 /// No runtime services are started.
-fn cmd_graph_show(path: &Path) -> Result<i32> {
+fn cmd_graph_show(path: &Path, workdir: &Path) -> Result<i32> {
     let graph = loader::load_from_file(path)
         .map_err(|e| anyhow!("failed to load graph '{}': {}", path.display(), e))?;
-    let registry = inspection_registry();
+    let registry = inspection_registry(workdir);
 
     println!("Graph: {}", graph.metadata.name);
     if let Some(desc) = &graph.metadata.description {
@@ -526,7 +523,7 @@ cell_type = "noop"
         .expect("write graph");
 
         // Verify the run succeeds with --json flag
-        let result = cmd_graph_run(&graph_path, true, false).await;
+        let result = cmd_graph_run(&graph_path, directory.path(), true, false).await;
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), EXIT_SUCCESS);
     }
@@ -548,7 +545,7 @@ cell_type = "noop"
         )
         .expect("write graph");
 
-        let result = cmd_graph_run(&graph_path, false, true).await;
+        let result = cmd_graph_run(&graph_path, directory.path(), false, true).await;
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), EXIT_SUCCESS);
     }
@@ -575,7 +572,7 @@ config = { prompt = "summarise the inbox", max_usd = 0.5 }
         )
         .expect("write graph");
 
-        let error = cmd_graph_run(&graph_path, false, true)
+        let error = cmd_graph_run(&graph_path, directory.path(), false, true)
             .await
             .expect_err("agent work needs llm");
         let message = error.to_string();
@@ -586,6 +583,67 @@ config = { prompt = "summarise the inbox", max_usd = 0.5 }
         let graph = loader::load_from_file(&graph_path).expect("load graph");
         let with_llm = CapabilitySet::from([roko_core::Capability::Llm]);
         assert_eq!(entry_cell_refusal(&graph, &with_llm), None);
+    }
+
+    /// bug-55c9fb: every graph in `examples/graphs/` goes through the checks
+    /// `roko graph run` makes before a node runs. The gate graphs, the one the
+    /// command's help shows among them, declare the `shell` their gate cells
+    /// need and pass with no stub cell, so they run. The graphs that start
+    /// agent work are refused for `llm`, which `roko graph run` never grants
+    /// (gap-1a4563). The graphs with stub cells pass these checks and are
+    /// refused when the run starts, as `roko graph validate` reports.
+    #[test]
+    fn example_gate_graphs_pass_graph_run_preflight() {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/graphs");
+        let workdir = tempfile::tempdir().expect("tempdir");
+        let expected = [
+            ("single-gate.toml", "runs"),
+            ("linear-gates.toml", "runs"),
+            ("parallel-gates.toml", "runs"),
+            ("task-execution.toml", "needs llm"),
+            ("trigger-agent-task.toml", "needs llm"),
+            ("cognitive-loop.toml", "has stub cells"),
+            ("conditional-branch.toml", "has stub cells"),
+            ("observed-cost.toml", "has stub cells"),
+            ("score-compose.toml", "has stub cells"),
+        ];
+        let mut files: Vec<String> = std::fs::read_dir(&examples)
+            .expect("examples/graphs")
+            .map(|entry| entry.expect("dir entry").file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".toml"))
+            .collect();
+        files.sort();
+        let mut listed: Vec<&str> = expected.iter().map(|(name, _)| *name).collect();
+        listed.sort_unstable();
+        assert_eq!(files, listed, "each example graph has its outcome here");
+
+        for (name, outcome) in expected {
+            let path = examples.join(name);
+            let preflight = graph_run_preflight(&path, false, true);
+            let graph = loader::load_from_file(&path).expect("load graph");
+            let stub_issues: Vec<String> =
+                GraphEngine::new(graph, inspection_registry(workdir.path()))
+                    .validate()
+                    .into_iter()
+                    .filter(|issue| issue.contains("stub cell"))
+                    .collect();
+            match outcome {
+                "runs" => {
+                    let profile = preflight.unwrap_or_else(|error| panic!("{name}: {error:#}"));
+                    assert!(profile.permits(roko_core::Capability::Shell), "{name}");
+                    assert!(stub_issues.is_empty(), "{name}: {stub_issues:?}");
+                }
+                "needs llm" => {
+                    let refusal = preflight.expect_err(name).to_string();
+                    assert!(refusal.contains("`llm`"), "{name}: {refusal}");
+                }
+                _ => {
+                    preflight.unwrap_or_else(|error| panic!("{name}: {error:#}"));
+                    assert!(!stub_issues.is_empty(), "{name}");
+                }
+            }
+        }
     }
 
     #[test]

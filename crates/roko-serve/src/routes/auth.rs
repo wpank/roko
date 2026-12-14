@@ -806,37 +806,8 @@ fn load_relay_registry(workdir: &Path) -> anyhow::Result<Vec<RelayToken>> {
         path = %path.display(),
         "invalidating legacy unlinked relay tokens during T06 migration"
     );
-    atomic_replace_json_sync(&path, &Vec::<RelayToken>::new())?;
+    roko_fs::atomic_write_json(&path, &Vec::<RelayToken>::new())?;
     Ok(Vec::new())
-}
-
-fn atomic_replace_json_sync<T: Serialize + ?Sized>(path: &Path, value: &T) -> anyhow::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("registry path has no parent"))?;
-    std::fs::create_dir_all(parent)?;
-    let temp = parent.join(format!(
-        ".{}.{}.tmp",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("relay-tokens"),
-        Uuid::new_v4()
-    ));
-    let result = (|| -> anyhow::Result<()> {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temp)?;
-        file.write_all(&serde_json::to_vec_pretty(value)?)?;
-        file.sync_all()?;
-        std::fs::rename(&temp, path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result
 }
 
 fn is_capability_subset(child: &[AgentCapability], parent: &[AgentCapability]) -> bool {

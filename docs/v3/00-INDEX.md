@@ -4,7 +4,8 @@
 > **Date**: 2026-09-15
 > **Scope**: Complete protocol specification for the Roko agent toolkit -- a Rust system
 > where agents build themselves. Defines the vocabulary, composition rules, behavioral
-> contracts, and implementation state for 39 workspace members (~1M LOC, 10,300+ tests).
+> contracts, and implementation state of the workspace's crates (`cargo metadata --no-deps`
+> lists the members).
 > **Implementation status** (corrected 2026-09-29 at `7c556bc0a`): WIRED -- The
 > plan-execute-verify-persist loop works end-to-end. Its largest recorded use is Roko's
 > portal build: 16 plans and 173 tasks, 168 of them gate-verified, run under a supervising
@@ -168,12 +169,12 @@ another Graph (DOCS-ONLY at `7c556bc0a`).
 | **DAG topology** | Cells are nodes, typed edges carry Signals between them |
 | **Parallel execution** | A ready queue starts each Cell once its own dependencies settle, bounded by `max_concurrent_nodes` |
 | **Hot Graphs** | Stay resident and re-fire per tick (agent pipelines) |
-| **Snapshot/resume** | Schema-v2 cost state, graph-fingerprinted Activity resume, restart-durable checkpoints |
+| **Snapshot/resume** | The plan's spend in the checkpoint manifest (schema v5), graph-fingerprinted Activity resume, restart-durable checkpoints |
 | **Cost enforcement** | Atomic USD budget reservations, paid-failure-aware cost tracking |
 
 The Graph engine is the **sole execution engine** since PR #260 (made default) and #276
-(retired `WorkflowEngine`). Runner-v2 is retained as `--engine legacy` for one release
-cycle.
+(retired `WorkflowEngine`). Runner-v2 was deleted on 2026-09-06 (`6b5da8616`), and
+the `--engine` flag on 2026-12-09 (`fa909619c`).
 
 **Rust location**: `crates/roko-graph/` -- DAG cells, topology, cost state,
 `ProductionPlanTopology`
@@ -193,8 +194,8 @@ production caller, and the only production Cell that predicts is `AssessCell` (s
 See section 4 below for the full protocol table.
 
 **Rust location**: `crates/roko-core/src/cell.rs` -- the `ProtocolId` enum;
-`crates/roko-core/src/traits.rs` -- all 9 protocol trait definitions plus `ColdStore`,
-`Bus`, and `Substrate` (Store alias)
+`crates/roko-core/src/traits.rs` -- the eight kernel traits: the six protocol traits
+(`Store`, `Score`, `Verify`, `Compose`, `React`, `Connect`) plus `ColdStore` and `Bus`
 
 **Primary doc**: [02-CELL.md](02-CELL.md)
 
@@ -203,19 +204,22 @@ See section 4 below for the full protocol table.
 ## 4. Nine Protocols
 
 The `ProtocolId` enum in `crates/roko-core/src/cell.rs` defines exactly 9 protocol
-conformances. Each has a corresponding Rust trait in `crates/roko-core/src/traits.rs`.
+conformances. Six have a kernel trait in `crates/roko-core/src/traits.rs`. `Route`,
+`Observe` and `Trigger` are labels a cell declares to say what it does: their kernel
+traits were deleted on 2026-12-10 (`55ad820cd`), since nothing outside tests and toy
+routers implemented them.
 
 | ProtocolId | Trait | Verb | What It Does | Key Property |
 |---|---|---|---|---|
 | `Store` | `Store` | put / get / query / query_similar / prune | Persist and retrieve Signals | Content-addressed, demurrage-decayed, HDC-queryable |
 | `Score` | `Score` | rate along 5 dimensions | Evaluate Signal quality | Calibrated via Beta-Binomial tracker; Cell supertrait |
 | `Verify` | `Verify` | check -> Verdict | Validate correctness, safety, quality | Conjunctive hard + Pareto soft (Goodhart-resistant) |
-| `Route` | `Route` | select among candidates | Choose Cell/model/path for task | EFE (Friston): epistemic + pragmatic - cost |
+| `Route` | (label only) | select among candidates | Choose Cell/model/path for task | EFE (Friston): epistemic + pragmatic - cost |
 | `Compose` | `Compose` | assemble under budget -> Signal | Combine context for LLM calls | VCG auction with section effect tracking |
 | `React` | `React` | watch Pulses -> emit Signals/Pulses | Real-time event response | Operates on ephemeral Bus stream |
-| `Observe` | `Observe` | read-only -> observation Signals | Monitor without mutation | Lens pattern for telemetry |
+| `Observe` | (label only) | read-only -> observation Signals | Monitor without mutation | Lens pattern for telemetry |
 | `Connect` | `Connect` | connect / health / disconnect | External system I/O | Lifecycle-managed with health checks |
-| `Trigger` | `Trigger` | arm / disarm | Declarative event ingress | Debounce, filter, conditional |
+| `Trigger` | (label only) | arm / disarm | Declarative event ingress | Debounce, filter, conditional |
 
 ### Additional kernel traits (not ProtocolId variants, but part of the trait stack)
 
@@ -223,11 +227,11 @@ conformances. Each has a corresponding Rust trait in `crates/roko-core/src/trait
 |---|---|---|
 | `ColdStore` | Archival store for aged-out signals | Compressed JSONL archives; `archive` / `thaw` / `purge_before` |
 | `Bus` | Publish/subscribe transport for Pulses | Sequence-numbered, ring-buffered; associated `Receiver` type |
-| `Substrate` | Legacy alias for `Store` | Auto-implemented blanket impl: `impl<T: Store + ?Sized> Substrate for T {}` |
 
-The CLAUDE.md describes 12 kernel traits total: the 9 ProtocolId traits + ColdStore + Bus +
-Substrate. In practice, `Substrate` is a transparent alias and `ColdStore` / `Bus` are
-infrastructure traits that complement the 9 Cell protocols.
+The kernel has 8 traits, each with production implementations: the six protocol traits
+above plus `ColdStore` and `Bus`, which are infrastructure traits that complement the Cell
+protocols. `Route`, `Observe`, `Trigger` and `Substrate` (a blanket alias of `Store`) were
+deleted on 2026-12-10 (`55ad820cd`).
 
 ### Protocol composition
 
@@ -339,10 +343,9 @@ high-certainty situations route to fast T0/T1, high-uncertainty to deep T2.
 
 ### Implementation note
 
-The `select_compose_verify_persist` helper in `roko-core` covers only the non-ACT /
-non-BROADCAST signal-selection subset of this workflow. The full 8-stage loop is
-orchestrated by the Graph engine (for plans) and by `roko-cli`'s runner (for interactive
-execution). `roko run` writes a one-task plan and runs it on the Graph engine.
+No generic helper runs this workflow over the kernel traits. The Graph engine runs
+it for plans, calling the subsystems through their concrete types, and `roko run` writes
+a one-task plan and runs it on the Graph engine.
 
 ---
 
@@ -401,7 +404,7 @@ These crates define the type system and core abstractions. Everything else depen
 |---|---|---|---|
 | `roko-primitives` | `crates/roko-primitives/` | HDC vectors, tier routing | Stable |
 | `roko-runtime` | `crates/roko-runtime/` | ProcessSupervisor, event bus, cancellation, workflow contract | Stable; the cognitive clock is parked (`cognitive-clock`) |
-| `roko-core` | `crates/roko-core/` | Signal + 12 traits, types, config, tools, errors | Kernel, stable |
+| `roko-core` | `crates/roko-core/` | Signal + 8 kernel traits, types, config, tools, errors | Kernel, stable |
 
 ### Protocol implementation layer
 
@@ -411,7 +414,6 @@ Concrete implementations of the 9 protocol traits.
 |---|---|---|---|
 | `roko-std` | `crates/roko-std/` | 35 default tool definitions (16 executable local + 19 GitHub MCP); 52 with typed optional-chain placeholders | Stable |
 | `roko-gate` | `crates/roko-gate/` | 19 gates, 7-rung pipeline, adaptive thresholds | Partial: plan runs use `ShellGate` for authored verify commands; the rung pipeline runs only in tests; the SPC ensemble is parked (`spc`) |
-| `roko-eval` | `crates/roko-eval/` | Unified evaluation framework: EvidenceCollector, Criterion, Profile traits | Wired |
 | `roko-fs` | `crates/roko-fs/` | FileSubstrate (JSONL), GC, layout | Stable |
 | `roko-compose` | `crates/roko-compose/` | Prompt assembly, 11 role templates, 9-layer SystemPromptBuilder, enrichment | Wired; the cross-cut functors are parked (`cross-cut-functors`) |
 
@@ -432,7 +434,7 @@ Plan execution, graph engine, and runtime service composition.
 | Crate | Path | What | Status |
 |---|---|---|---|
 | `roko-graph` | `crates/roko-graph/` | Sole execution engine: DAG cells, topology, cost state, parallel ready queue, immune Graph | Wired |
-| `roko-execution` | `crates/roko-execution/` | RuntimeServices builder (7 profiles), diagnostic service, execution control, feedback settlement | Wired |
+| `roko-execution` | `crates/roko-execution/` | Diagnostic service (`roko doctor`, preflight) and the authored-graph controller (`roko graph run`) | Wired |
 | `roko-conductor` | `crates/roko-conductor/` | 12 watchers, circuit breaker, diagnosis | Built, not wired: nothing evaluates it on plan runs |
 
 ### Cognition layer
@@ -508,14 +510,14 @@ Dependencies flow strictly downward through the layers:
                     +---------+-------+
                               |
                     +---------v-------+
-                    |    roko-core     |  <-- kernel: Signal, Cell, 12 traits
+                    |    roko-core     |  <-- kernel: Signal, Cell, 8 traits
                     +---------+-------+
                               |
           +-------------------+-------------------+
           |                   |                   |
 +---------v----+   +----------v-----+   +---------v------+
 |   roko-std   |   |    roko-fs     |   |   roko-gate    |
-|  roko-compose|   |   roko-eval    |   |  roko-plugin   |
+|  roko-compose|   |                |   |  roko-plugin   |
 +---------+----+   +----------+-----+   +---------+------+
           |                   |                   |
           +-------------------+-------------------+
@@ -556,7 +558,6 @@ graph TD
         fs[roko-fs]
         gate[roko-gate]
         compose[roko-compose]
-        eval[roko-eval]
         plugin[roko-plugin]
     end
 
@@ -586,7 +587,6 @@ graph TD
     core --> fs
     core --> gate
     core --> compose
-    core --> eval
     core --> plugin
 
     std --> agent
@@ -802,7 +802,7 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 | Agent groups (E28 8/8) | **Complete** | Membership, permissions, coordination, knowledge flows, privacy filtering |
 | Triggers (E31 8/8) | **Complete** | 7 sources, IANA/DST cron, EVM ABI/finality/reorg, CA-verified mTLS |
 | Tools/plugins (E32 8/8) | **Partial** | Signed deps, strict admission, verified relay/install. Corrected 2026-09-29: WASM hooks are validated at install but never run; their runtime was removed with Runner-v2 (19-TOOLS-PLUGINS) |
-| Named surfaces (E37 9/9) | **Complete** | Workbench/Inbox/Canvas/Minimap/Autonomy projections, StateHub routes |
+| Named surfaces (E37 9/9) | **Removed from serve** | The Workbench/Inbox/Canvas/Minimap/Autonomy projections and their routes had no client and were deleted on 2026-12-09 (SERVE-11); the core types and the TUI mapping remain |
 | Marketplace contracts (E38 9/9) | **Complete (contract/stub)** | Artifact/package/publish/economics tested; durable storage remains |
 | Payments (E36 8/8) | **Complete** | x402 batching, MPP sessions, reputation pricing, cost persistence |
 | Config evolution (E42 8/8) | **Complete** | Priority/provenance, 7 invariants, migrations, profiles, transactional reload |
@@ -812,7 +812,7 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 | Registries/identity | **Local tranche complete** | Transferable identity, TraceRank, gossip, passport/knowledge routes |
 | Arenas/evals (E40 + R03) | **Scoped complete** | Arena registry, attempt submission, settlement, leaderboard/prize/reputation |
 | Meta-agent lineage (R04) | **Scoped complete** | Owner-scoped lifecycle, non-widening authority, 5-head evidence |
-| Engine convergence | **Done** | Graph sole engine (#260/#276); Runner-v2 retained as --engine legacy |
+| Engine convergence | **Done** | Graph sole engine (#260/#276); Runner-v2 deleted 2026-09-06 (`6b5da8616`) |
 
 > **Correction (2026-09-29, at `7c556bc0a`).** The 48 epics were accepted as programme
 > manifests; accepting them did not mean running this workflow. The frozen status table lists
@@ -848,7 +848,7 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 | **[01](01-SIGNAL.md)** | Signal and Pulse | Two mediums: durable Signal and ephemeral Pulse. Bus and Store. Demurrage. HDC. Kind system. Graduation/Projection. Taint and provenance. | WIRED |
 | **[02](02-CELL.md)** | Cell and Protocols | Universal computation unit. 9 protocol traits. TypeSchema. Capabilities. Predict-publish-correct. Protocol composition. Cost estimation. | WIRED |
 | **[03](03-GRAPH.md)** | Graph | Universal composition. Typed DAG. TOML definition. Hot Graphs. Workflow/Activity split. Snapshot/resume. Merge queue. Edge validation. | WIRED |
-| **[04](04-EXECUTION.md)** | Execution Engine | Plan-to-Graph conversion. RuntimeServices (7 profiles). Flow lifecycle. Checkpoint/resume. Engine convergence (#260/#276). | WIRED |
+| **[04](04-EXECUTION.md)** | Execution Engine | Plan-to-Graph conversion. Where each surface assembles its services. Flow lifecycle. Checkpoint/resume. Engine convergence (#260/#276). | WIRED |
 
 ### Cognition -- agent intelligence
 
@@ -1048,15 +1048,15 @@ Analysis, Roadmap.
 |---|---|---|
 | `Signal` struct | Signal (durable) | `type Engram = Signal` is the backward-compat alias. Signal is preferred everywhere. |
 | `Envelope<E>` / `EventBus` | Pulse / Bus | Promoted from implementation detail to kernel primitive. |
-| `Store` trait (+ `Substrate` alias) | Store protocol | + `query_similar` for HDC. `Substrate` is auto-blanket-impl'd for all `Store`. |
+| `Store` trait | Store protocol | + `query_similar` for HDC. |
 | `Score` trait | Score protocol | + calibration via Beta-Binomial tracker. |
 | `Verify` trait | Verify protocol | + pre/post/stream, continuous reward, evidence typing, conjunctive/Pareto. |
-| `Route` trait | Route protocol | + EFE, regime conditioning. |
+| `ProtocolId::Route` (a label; no kernel trait) | Route protocol | + EFE, regime conditioning. |
 | `Compose` trait | Compose protocol | + VCG, section effects, Datum-polymorphic input. |
 | `React` trait | React protocol | **Note**: operates on Pulses via `decide_with_pulses`. |
-| `Observe` trait | Observe protocol | Lens pattern. |
+| `ProtocolId::Observe` (a label; no kernel trait) | Observe protocol | Lens pattern. |
 | `Connect` trait | Connect protocol | Lifecycle-managed. |
-| `Trigger` trait | Trigger protocol | Declarative event ingress. |
+| `ProtocolId::Trigger` (a label; no kernel trait) | Trigger protocol | Declarative event ingress. |
 | `ColdStore` trait | Cold archival | Compressed JSONL archives. |
 | `Bus` trait | Bus fabric | Sequence-numbered pub/sub with associated `Receiver` type. |
 

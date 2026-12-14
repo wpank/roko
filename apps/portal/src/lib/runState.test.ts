@@ -7,7 +7,6 @@ import {
   fromSnapshot,
   MAX_TRANSCRIPT_ENTRIES,
   MAX_ERRORS,
-  MAX_USAGE_SAMPLES,
   type RunState,
   type TaskRun,
   type PlanRun,
@@ -489,33 +488,21 @@ describe('gate events', () => {
 // ── efficiency_event ──────────────────────────────────────────────────────────
 
 describe('efficiency_event', () => {
-  it('adds input_tokens to task, agent, totals and usage', () => {
+  it('adds input_tokens to the task and its agent', () => {
     let s = startTask('p1', 't1');
     s = applyEvent(s, { type: 'agent_spawned', agent_id: 'a1', plan_id: 'p1', task_id: 't1', role: 'impl' }, 1000);
     s = applyEvent(s, { type: 'efficiency_event', plan_id: 'p1', task_id: 't1', metric: 'input_tokens', value: 42 }, 2000);
     expect(s.tasks[taskKey('p1', 't1')]!.inputTokens).toBe(42);
     expect(s.agents['a1']!.inputTokens).toBe(42);
-    expect(s.totals.inputTokens).toBe(42);
-    expect(s.usage).toHaveLength(1);
-    expect(s.usage[0]).toEqual({ atMs: 2000, tokens: 42 });
   });
 
-  it('adds cost_usd to task, agent, plan, totals but not usage', () => {
+  it('adds cost_usd to the task, its agent and its plan', () => {
     let s = startTask('p1', 't1');
     s = applyEvent(s, { type: 'agent_spawned', agent_id: 'a1', plan_id: 'p1', task_id: 't1', role: 'impl' }, 1000);
     s = applyEvent(s, { type: 'efficiency_event', plan_id: 'p1', task_id: 't1', metric: 'cost_usd', value: 0.5 }, 2000);
     expect(s.tasks[taskKey('p1', 't1')]!.costUsd).toBeCloseTo(0.5);
+    expect(s.agents['a1']!.costUsd).toBeCloseTo(0.5);
     expect(s.plans['p1']!.costUsd).toBeCloseTo(0.5);
-    expect(s.totals.costUsd).toBeCloseTo(0.5);
-    expect(s.usage).toHaveLength(0); // cost does not go to usage ring
-  });
-
-  it('usage ring is capped at MAX_USAGE_SAMPLES', () => {
-    let s = startTask('p1', 't1');
-    for (let i = 0; i < MAX_USAGE_SAMPLES + 5; i++) {
-      s = applyEvent(s, { type: 'efficiency_event', plan_id: 'p1', task_id: 't1', metric: 'input_tokens', value: 1 }, 1000 + i);
-    }
-    expect(s.usage).toHaveLength(MAX_USAGE_SAMPLES);
   });
 
   it('ignores unknown metric names', () => {
@@ -523,16 +510,6 @@ describe('efficiency_event', () => {
     const before = JSON.stringify(s);
     s = applyEvent(s, { type: 'efficiency_event', plan_id: 'p1', task_id: 't1', metric: 'latency_ms', value: 100 }, 2000);
     expect(JSON.stringify(s)).toBe(before);
-  });
-});
-
-// ── critical_path_eta_updated ─────────────────────────────────────────────────
-
-describe('critical_path_eta_updated', () => {
-  it('sets etaMinutes on the given plan', () => {
-    let s = startPlan('p1');
-    s = applyEvent(s, { type: 'critical_path_eta_updated', plan_id: 'p1', eta_minutes: 12 }, 1000);
-    expect(s.plans['p1']!.etaMinutes).toBe(12);
   });
 });
 
@@ -584,7 +561,6 @@ describe('two plans running concurrently', () => {
 
     expect(s.plans['pa']!.costUsd).toBeCloseTo(0.1);
     expect(s.plans['pb']!.costUsd).toBeCloseTo(0.2);
-    expect(s.totals.costUsd).toBeCloseTo(0.3);
 
     // Each plan completes independently
     s = applyEvent(s, { type: 'plan_completed', plan_id: 'pa', success: true }, 9000);
@@ -648,50 +624,49 @@ describe('fromSnapshot', () => {
       },
       run_duration_ms: 8000,
       run_outcome: 'succeeded',
-      critical_path_eta_minutes: 3,
     };
   }
 
   it('maps plan phases correctly (active→running, completed→completed)', () => {
-    const s = fromSnapshot(makeSnapshot(), 9000);
+    const s = fromSnapshot(makeSnapshot());
     expect(s.plans['p1']!.phase).toBe('running');
     expect(s.plans['p2']!.phase).toBe('completed');
   });
 
   it('sets planSet from snapshot.plan_set', () => {
-    const s = fromSnapshot(makeSnapshot(), 9000);
+    const s = fromSnapshot(makeSnapshot());
     expect(s.planSet).toMatchObject({ planIds: ['p1', 'p2'], tasksTotal: 3, loadedAtMs: 500 });
   });
 
   it('maps tasks: null outcome → active, "passed" → passed', () => {
-    const s = fromSnapshot(makeSnapshot(), 9000);
+    const s = fromSnapshot(makeSnapshot());
     expect(s.tasks[taskKey('p1', 't1')]!.status).toBe('active');
     expect(s.tasks[taskKey('p1', 't2')]!.status).toBe('passed');
   });
 
   it('links agent to task', () => {
-    const s = fromSnapshot(makeSnapshot(), 9000);
+    const s = fromSnapshot(makeSnapshot());
     expect(s.tasks[taskKey('p1', 't1')]!.agentId).toBe('a1');
   });
 
   it('maps agent spawned_at_ms 0 to null', () => {
     const snap = makeSnapshot();
     snap.agents['a1']!.spawned_at_ms = 0;
-    const s = fromSnapshot(snap, 9000);
+    const s = fromSnapshot(snap);
     expect(s.agents['a1']!.spawnedAtMs).toBeNull();
   });
 
   it('keeps a pass over pre-existing failures apart from a clean pass', () => {
     const snap = makeSnapshot();
     snap.tasks['p1/t2']!.outcome = 'passed_with_preexisting_failures';
-    const s = fromSnapshot(snap, 9000);
+    const s = fromSnapshot(snap);
     expect(s.tasks[taskKey('p1', 't2')]!.status).toBe('passed_with_preexisting_failures');
   });
 
   it('keeps an interrupted task apart from a failed one', () => {
     const snap = makeSnapshot();
     snap.tasks['p1/t2']!.outcome = 'interrupted';
-    const s = fromSnapshot(snap, 9000);
+    const s = fromSnapshot(snap);
     expect(s.tasks[taskKey('p1', 't2')]!.status).toBe('interrupted');
   });
 
@@ -706,7 +681,7 @@ describe('fromSnapshot', () => {
       blocked_by: 't1',
       blocked_reason: "blocked by failed task 't1'",
     };
-    const s = fromSnapshot(snap, 9000);
+    const s = fromSnapshot(snap);
     expect(s.tasks[taskKey('p1', 't3')]).toMatchObject({
       status: 'skipped',
       blockedBy: 't1',
@@ -716,7 +691,7 @@ describe('fromSnapshot', () => {
   });
 
   it('populates checks from gates with output from task_gate_outputs', () => {
-    const s = fromSnapshot(makeSnapshot(), 9000);
+    const s = fromSnapshot(makeSnapshot());
     const task = s.tasks[taskKey('p1', 't2')]!;
     expect(task.checks).toHaveLength(1);
     expect(task.checks[0]!.status).toBe('passed');
@@ -724,48 +699,21 @@ describe('fromSnapshot', () => {
   });
 
   it('builds transcripts from task_outputs', () => {
-    const s = fromSnapshot(makeSnapshot(), 9000);
+    const s = fromSnapshot(makeSnapshot());
     const t = s.transcripts[taskKey('p1', 't1')];
     expect(t).toBeDefined();
     expect(t!.entries).toHaveLength(1);
   });
 
   it('maps errors from snapshot', () => {
-    const s = fromSnapshot(makeSnapshot(), 9000);
+    const s = fromSnapshot(makeSnapshot());
     expect(s.errors).toEqual([{ message: 'oops', atMs: 300 }]);
   });
 
-  it('maps totals from stats', () => {
-    const s = fromSnapshot(makeSnapshot(), 9000);
-    expect(s.totals.costUsd).toBe(0.05);
-    expect(s.totals.inputTokens).toBe(100);
-    expect(s.totals.outputTokens).toBe(50);
-  });
-
   it('sets run.startedAtMs from plan_set.loaded_at_ms and durationMs from run_duration_ms', () => {
-    const s = fromSnapshot(makeSnapshot(), 9000);
+    const s = fromSnapshot(makeSnapshot());
     expect(s.run.startedAtMs).toBe(500);
     expect(s.run.durationMs).toBe(8000);
     expect(s.run.outcome).toBe('succeeded');
-  });
-
-  it('sets etaMinutes on the single running plan', () => {
-    const s = fromSnapshot(makeSnapshot(), 9000);
-    expect(s.plans['p1']!.etaMinutes).toBe(3);
-    expect(s.plans['p2']!.etaMinutes).toBeNull();
-  });
-
-  it('usage starts empty', () => {
-    const s = fromSnapshot(makeSnapshot(), 9000);
-    expect(s.usage).toHaveLength(0);
-  });
-
-  it('does not assign eta when multiple plans are running', () => {
-    const snap = makeSnapshot();
-    // Make p2 also active/running
-    snap.plans['p2']!.active = true;
-    const s = fromSnapshot(snap, 9000);
-    expect(s.plans['p1']!.etaMinutes).toBeNull();
-    expect(s.plans['p2']!.etaMinutes).toBeNull();
   });
 });

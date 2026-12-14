@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
 """Check bounded local Markdown paths and GitHub-style heading anchors.
 
-The default scope is the maintained operator/developer documentation corpus. The
-checker deliberately does not make network requests: external URLs, site-root
-URLs, and non-file URI schemes are outside this gate.
+The default scope is the maintained operator/developer documentation corpus:
+the entry points (README, CLAUDE.md, CONTRIBUTING.md, docs/README.md,
+docs/ARCHITECTURE.md, docker/README.md), docs/v3 (the canonical docs tree),
+docs/v2 (superseded, but still linked from README), the crate and workspace
+READMEs, and examples/. The archived trees under docs/archive/ are out of
+scope: their links leaving the tree were written for its old place. An input is
+a file, a directory (every Markdown file below it) or a glob such as
+`crates/*/README.md`, so a crate added later is covered without editing this
+list. Directory scans skip node_modules, which a local `npm ci` in docs/v3
+creates. The checker deliberately does not make network requests: external
+URLs, site-root URLs, and non-file URI schemes are outside this gate.
 """
 
 from __future__ import annotations
@@ -19,13 +27,31 @@ from urllib.parse import unquote, urlsplit
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_INPUTS = ("README.md", "CLAUDE.md", "docker/README.md", "docs/v2")
+DEFAULT_INPUTS = (
+    "README.md",
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    "docker/README.md",
+    "docs/README.md",
+    "docs/ARCHITECTURE.md",
+    "docs/v2",
+    "docs/v3",
+    "crates/*/README.md",
+    "apps/*/README.md",
+    "chain/README.md",
+    "tests/README.md",
+    "demo/speed-test/README.md",
+    "examples",
+)
 MAX_REPORTED_FINDINGS = 256
+_GLOB_CHARACTERS = frozenset("*?[")
+# Directories a scan never enters: package installs hold third-party Markdown.
+SKIPPED_DIRECTORY_NAMES = frozenset({"node_modules"})
 
 
 @dataclasses.dataclass(frozen=True)
 class Limits:
-    max_files: int = 512
+    max_files: int = 1024
     max_file_bytes: int = 4 * 1024 * 1024
     max_total_bytes: int = 32 * 1024 * 1024
     max_links: int = 50_000
@@ -93,13 +119,30 @@ def discover_files(
     for raw_input in inputs:
         candidate = (root / raw_input).resolve()
         display = raw_input
-        if not _inside_root(candidate, root):
+        if _GLOB_CHARACTERS.intersection(raw_input):
+            if Path(raw_input).is_absolute():
+                findings.append(Finding(display, 0, "input escapes repository root"))
+                continue
+            # Each match is checked against the root below, like a scanned file.
+            matches = sorted(path for path in root.glob(raw_input) if path.is_file())
+            if not matches:
+                findings.append(Finding(display, 0, "input matches no files"))
+                continue
+            candidates = iter(matches)
+        elif not _inside_root(candidate, root):
             findings.append(Finding(display, 0, "input escapes repository root"))
             continue
-        if not candidate.exists():
+        elif not candidate.exists():
             findings.append(Finding(display, 0, "input does not exist"))
             continue
-        candidates = candidate.rglob("*.md") if candidate.is_dir() else (candidate,)
+        elif candidate.is_dir():
+            candidates = (
+                path
+                for path in candidate.rglob("*.md")
+                if not SKIPPED_DIRECTORY_NAMES.intersection(path.relative_to(candidate).parts)
+            )
+        else:
+            candidates = (candidate,)
         for path in candidates:
             resolved = path.resolve()
             if not _inside_root(resolved, root):

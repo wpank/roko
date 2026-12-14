@@ -195,7 +195,7 @@ graph TB
 
     subgraph Execution ["Execution Layer"]
         GRAPH["roko-graph<br/><i>Sole execution engine:<br/>DAG cells, parallel waves,<br/>cost enforcement, checkpoints</i>"]
-        EXEC["roko-execution<br/><i>RuntimeServices builder:<br/>shared service facade</i>"]
+        EXEC["roko-execution<br/><i>diagnostics,<br/>authored-graph controller</i>"]
         RUNTIME["roko-runtime<br/><i>ProcessSupervisor,<br/>event bus, cancellation</i>"]
     end
 
@@ -214,7 +214,7 @@ graph TB
     end
 
     subgraph Kernel ["Core Kernel"]
-        CORE["roko-core<br/><i>Signal type, 12 kernel traits,<br/>config, tools, errors</i>"]
+        CORE["roko-core<br/><i>Signal type, 8 kernel traits,<br/>config, tools, errors</i>"]
         PRIMS["roko-primitives<br/><i>HDC vectors, PAD affect,<br/>tier routing</i>"]
         FS["roko-fs<br/><i>JSONL substrate,<br/>GC, file layout</i>"]
         STD["roko-std<br/><i>Default trait impls,<br/>tool registry</i>"]
@@ -264,7 +264,8 @@ Three user-facing entry points sit at the top. Everything below is internal.
 - **roko-core** defines the vocabulary (types and trait contracts) but performs no I/O.
   Every other crate depends on it.
 - **roko-graph** is the sole execution engine. It runs task DAGs as parallel waves of
-  cells. The older Runner-v2 is retained as `--engine legacy` for one deprecation cycle.
+  cells. The older Runner-v2 was deleted on 2026-09-06 (`6b5da8616`), and
+  the `--engine` flag on 2026-12-09 (`fa909619c`).
 - **roko-cli**, **roko-serve**, and **roko-acp** are the three entry points. They wire
   the internal crates together and expose them to users via CLI, HTTP, and editor
   protocol respectively.
@@ -362,22 +363,24 @@ pub trait Cell: Send + Sync + 'static {
 }
 ```
 
-The kernel defines 12 protocol traits that Cells can implement:
+The kernel defines 8 traits (`crates/roko-core/src/traits.rs`), each with production
+implementations:
 
-| Protocol | What it does |
+| Trait | What it does |
 |----------|-------------|
 | **Store** | Persist and retrieve Signals (memory, disk, chain) |
 | **ColdStore** | Archive aged-out Signals to cold storage |
 | **Score** | Rate a Signal along dimensions (relevance, recency, reputation) |
 | **Verify** | Check a Signal against ground truth (compile, test, lint) |
-| **Route** | Pick one candidate from many (bandit, cascade, static) |
 | **Compose** | Combine Signals into a token-budgeted prompt |
 | **React** | Watch signal streams and emit interventions |
 | **Bus** | Publish/subscribe for ephemeral Pulses |
-| **Observe** | Import data from external sources |
 | **Connect** | Manage network connections |
-| **Trigger** | Arm/disarm scheduled or event-driven actions |
-| **Substrate** | Low-level storage backend contract |
+
+`Route`, `Observe` and `Trigger` are `ProtocolId` labels a cell declares, with no kernel
+trait: those traits and the `Substrate` alias of `Store` were deleted on 2026-12-10
+(`55ad820cd`), since nothing outside tests and toy routers implemented them. Model routing is
+`CascadeRouter` in `roko-learn`.
 
 Every capability in the system -- agent spawning, gate verification, prompt assembly,
 model routing, knowledge retrieval, affect modulation -- is an implementation of one of
@@ -576,7 +579,6 @@ graph TD
         mcpstdio["roko-mcp-stdio"]
         plugin["roko-plugin"]
         gateway["roko-gateway"]
-        eval["roko-eval"]
     end
 
     subgraph T6 ["Tier 6: Code Intelligence"]
@@ -647,7 +649,7 @@ These crates are always used. They define the vocabulary and foundational abstra
 
 | Crate | What it does | Key types |
 |-------|-------------|-----------|
-| **roko-core** | Signal type, 12 kernel trait contracts, config schema, tool system, errors. The kernel -- defines the vocabulary for the entire system. | `Signal` (primary), `Engram` (compat alias), `ContentHash`, `Kind`, `Score`, `Context` |
+| **roko-core** | Signal type, 8 kernel trait contracts, config schema, tool system, errors. The kernel -- defines the vocabulary for the entire system. | `Signal` (primary), `Engram` (compat alias), `ContentHash`, `Kind`, `Score`, `Context` |
 | **roko-primitives** | Pre-core math: 10,240-bit hyperdimensional vectors, PAD affect vectors, tier routing. | `HdcVector`, `PadVector`, `InferenceTier` |
 | **roko-fs** | Append-only JSONL substrate on disk. Garbage collection, file layout, workspace structure. | `FileSubstrate`, `RokoLayout` |
 | **roko-std** | Default trait implementations: no-op scorers, memory substrate, static tool registry, role tool profiles. | `SumScorer`, `StaticToolRegistry`, `MemorySubstrate` |
@@ -659,7 +661,7 @@ The machinery that runs task DAGs.
 | Crate | What it does | Key types |
 |-------|-------------|-----------|
 | **roko-graph** | **Sole execution engine** since #260/#276. DAG of cells, ready-queue execution, conditional routing, cost enforcement, immune decision graph, durable checkpoints. | `GraphEngine`, `ProductionPlanTopology` |
-| **roko-execution** | Shared runtime services builder. Gives CLI, serve, and ACP a common layer for safety, budget, routing, and feedback. | `RuntimeServices` |
+| **roko-execution** | The diagnostic service behind `roko doctor` and preflight, and the authored-graph controller behind `roko graph run`. Plan runs, serve and ACP each assemble their own services. | `AuthoredGraphController` |
 | **roko-runtime** | Process supervisor, typed event bus, cancellation tokens, workflow contract types (preserved from retired WorkflowEngine). | `ProcessSupervisor`, `EventBus`, `PipelineStateV2` |
 
 ### Tier 3: Agent and Composition
@@ -717,7 +719,6 @@ Tool ecosystem and inference pipeline.
 | **roko-mcp-stdio** | Shared JSON-RPC 2.0 transport for all MCP servers. | Wired |
 | **roko-plugin** | Plugin SDK: signed dependency graphs, WASM hooks, strict admission, kernel confinement. | Wired (E32 8/8) |
 | **roko-gateway** | Nine-stage inference gateway: routing/fallback, caching, tool controls, cost accounting, key rotation, backpressure. | Wired (E26 12/12) |
-| **roko-eval** | Evaluation framework: evidence collector, criterion, profile traits. | Wired |
 
 ### Tier 8: Chain and Economy
 
@@ -837,8 +838,8 @@ it enables.
 ### Graph engine as sole executor
 
 **Decision**: All execution runs through a single DAG-based Graph engine. The older
-WorkflowEngine and Runner-v2 were retired (Runner-v2 kept as `--engine legacy` for one
-deprecation cycle).
+WorkflowEngine was retired (#276) and Runner-v2 deleted on 2026-09-06 (`6b5da8616`), and
+the `--engine` flag on 2026-12-09 (`fa909619c`).
 
 **Why**: Multiple execution engines meant multiple code paths for the same operation,
 with different bug profiles, different checkpoint formats, and different feature sets.
@@ -969,43 +970,49 @@ Read this document first. Then:
 1. Run the verification commands in Section 10 to confirm your setup works.
 2. Try the one-shot command: `roko run "add a TODO comment to main.rs"` in a test
    project.
-3. Open `crates/roko-core/src/engram.rs` to see the Signal struct.
-4. Open `crates/roko-core/src/traits.rs` to see the 12 kernel traits.
-5. Follow one execution path: start at `crates/roko-cli/src/runner/event_loop.rs`
-   and trace how a task moves through dispatch, gating, and persistence.
+3. Open `crates/roko-core/src/signal.rs` to see the Signal struct.
+4. Open `crates/roko-core/src/traits.rs` to see the 8 kernel traits.
+5. Follow one execution path: start at `run_graph_plan` in
+   `crates/roko-cli/src/graph_execution/plan_runner.rs` and trace how a task moves
+   through dispatch (`graph_task_dispatch.rs`), its checks and persistence.
+   [docs/ARCHITECTURE.md](../ARCHITECTURE.md) walks the same path file by file.
 
 ### If you want to add a feature
 
-1. Check `.roko/GAPS.md` first -- the feature may already be partially built.
+1. Check the work graph first (`work/items/`, `python3 tools/work.py`) -- the feature
+   may already be partially built or tracked. `.roko/GAPS.md` is frozen.
 2. Search the codebase: `grep -rn 'StructName' crates/ --include='*.rs' | grep -v target/`
-3. Identify which of the 12 protocol traits your feature maps to.
+3. Identify which of the 9 protocols your feature maps to.
 4. Wire existing code before writing new code. The most common pattern in this
    codebase is "built but never connected."
 
 ### If you want to understand a specific subsystem
 
-The v2 docs contain detailed subsystem guides:
+Each subsystem has a chapter in this tree ([00-INDEX](00-INDEX.md) lists them), with a
+`depth/` folder:
 
-- [CLI Reference](../v2/CLI-REFERENCE.md) -- all 85+ commands with flags and examples
-- [Gate Pipeline](../v2/ARCHITECTURE-GUIDE.md#12-gate-pipeline-architecture) -- 19 gates, 7 rungs, adaptive thresholds
-- [Learning Architecture](../v2/ARCHITECTURE-GUIDE.md#14-learning-architecture) -- episodes, routing, experiments
-- [Knowledge Store](../v2/ARCHITECTURE-GUIDE.md#15-knowledge-store-architecture) -- entries, tiers, distillation
-- [Safety Architecture](../v2/ARCHITECTURE-GUIDE.md#22-safety-architecture) -- trust origin, immune graph, capabilities
-- [GitHub Integration](../v2/GITHUB-INTEGRATION.md) -- PRs, CI, webhooks
-- [Fast Development](../v2/29-FAST-DEVELOPMENT.md) -- the FAST self-development lane
+- [CLI](28-CLI.md) -- every command with flags and examples
+- [Gates](07-GATES.md) -- the gates, the rung ladder, adaptive thresholds
+- [Learning](08-LEARNING.md) -- episodes, routing, experiments
+- [Memory](09-MEMORY.md) -- knowledge entries, tiers, distillation
+- [Safety](12-SAFETY.md) -- trust origin, immune graph, capabilities
+
+Two guides have no chapter here yet and stay in the superseded `docs/v2`:
+[GitHub Integration](../v2/GITHUB-INTEGRATION.md) (PRs, CI, webhooks) and
+[Fast Development](../v2/29-FAST-DEVELOPMENT.md) (the FAST self-development lane).
 
 ### Key files to read
 
 | What | Path |
 |------|------|
 | Signal struct definition | `crates/roko-core/src/signal.rs` (primary); `crates/roko-core/src/engram.rs` (re-export) |
-| 12 kernel traits | `crates/roko-core/src/traits.rs` |
+| 8 kernel traits | `crates/roko-core/src/traits.rs` |
 | Config schema | `crates/roko-core/src/config/schema.rs` |
-| Runner event loop (plan execution) | `crates/roko-cli/src/runner/event_loop.rs` |
+| Graph plan execution | `crates/roko-cli/src/graph_execution/plan_runner.rs` (`run_graph_plan`) |
 | Agent dispatcher | `crates/roko-agent/src/dispatcher/mod.rs` |
 | Safety layer | `crates/roko-agent/src/safety/` |
 | 9-layer prompt builder | `crates/roko-compose/src/system_prompt_builder.rs` |
-| Role templates | `crates/roko-compose/src/templates/` |
+| Role identities | `crates/roko-compose/src/role_identity.rs` |
 | Graph engine | `crates/roko-graph/src/` |
 | Gate pipeline | `crates/roko-gate/src/` |
 | Cascade model router | `crates/roko-learn/src/` |

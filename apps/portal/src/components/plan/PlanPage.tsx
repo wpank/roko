@@ -20,7 +20,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { WirePlanDiff, WirePlanSummary } from '@/api/contracts';
 import {
   queryKeys,
-  useGateRungs,
   usePlanCap,
   usePlanDetail,
   useRunFacts,
@@ -47,12 +46,12 @@ import { digestOutput } from '@/lib/checks';
 import { detailStamp, runFactsStamp, runFinishing, waitReason } from '@/lib/planSet';
 import { planProblems } from '@/lib/planProblems';
 import { failureReason } from '@/lib/reason';
-import { AWAITING_APPROVAL, becauseOf, buildCard, checkWord } from '@/lib/runCard';
+import { AWAITING_APPROVAL, becauseOf, buildCard, checkWord, planCheckVerdict } from '@/lib/runCard';
 import type { Card, NowLine } from '@/lib/runCard';
 import type { RunState } from '@/lib/runState';
 import { taskKey } from '@/lib/runState';
 import { useNow } from '@/lib/useNow';
-import { clock, count, duration, money } from '@/lib/words';
+import { clock, count, duration, money, tokens } from '@/lib/words';
 import { confirmDiscard, useDashboardStore } from '@/stores/dashboard';
 
 export interface PlanPageProps {
@@ -78,7 +77,12 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
   const queryClient = useQueryClient();
   const run = useDashboardStore((s) => s.run);
   const { data: tasksData } = usePlanTasks(plan.id);
-  const { data: rungs } = useGateRungs();
+  // The workspace rungs each task runs come with its tasks, as every other check does (§4.8); a plan that opts out
+  // of them runs none (gap-c1726f).
+  const rungs = useMemo(
+    () => (tasksData?.workspace_rungs === false ? [] : (tasksData?.workspace_rung_names ?? [])),
+    [tasksData],
+  );
   const { data: capUsd } = usePlanCap(plan.id);
   const { data: validation } = useValidation(plan.id);
   const problems = validationCounts(validation);
@@ -101,15 +105,14 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
         plan,
         tasks: tasksData?.tasks ?? [],
         run,
-        // A plan that opts out of the workspace's rungs runs none (gap-c1726f).
-        rungs: tasksData?.workspace_rungs === false ? [] : (rungs ?? []),
+        rungs,
         planChecks: tasksData?.plan_checks?.length ?? 0,
         capUsd: runFacts?.capUsd ?? capUsd ?? null,
         runStartedMs: runFacts?.startedAtMs ?? null,
         nowMs,
         problems: problemLines,
       }),
-    [plan, tasksData, run, rungs, runFacts, capUsd, nowMs, problemLines],
+    [plan, tasksData, rungs, run, runFacts, capUsd, nowMs, problemLines],
   );
   const cantRun = card.state === 'cant-run';
   const primary = usePrimaryAction(plan.id, { onError: onRequestError });
@@ -265,7 +268,7 @@ export function PlanPage({ plan, selectedTaskId, onSelectTask, onRequestError }:
               pad={selectedPad}
               row={selectedRow}
               run={run}
-              rungs={rungs ?? []}
+              rungs={rungs}
               held={heldIds.includes(selectedRow.id)}
               onClose={() => onSelectTask(null)}
             />
@@ -431,9 +434,9 @@ function sentence(card: Card, run: RunState, planId: string, errors: number, roo
     case 'running':
       return 'Finishing: checking the plan’s work and delivering it.';
     case 'passed': {
-      const check = run.plans[planId]?.planCheck;
+      const check = planCheckVerdict(run.plans[planId]?.planChecks);
       const tasks = total === 1 ? 'The task passed its checks' : `All ${count(total, 'task')} passed their checks`;
-      return `${tasks}${check?.passed ? ', and so did the plan’s own check' : ''}.`;
+      return `${tasks}${check === 'passed' ? ', and so did the plan’s own check' : ''}.`;
     }
     case 'not-checked': {
       const unchecked = card.rows.filter((r) => r.status === 'unverified').length;
@@ -499,8 +502,7 @@ function PlanFacts({ card, run, planId }: { card: Card; run: RunState; planId: s
       spent: row.costUsd ? money(row.costUsd) : '—',
     };
   });
-  const check = run.plans[planId]?.planCheck;
-  const kilo = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}k`);
+  const check = planCheckVerdict(run.plans[planId]?.planChecks);
   return (
     <>
       <table className="pt-table">
@@ -529,14 +531,14 @@ function PlanFacts({ card, run, planId }: { card: Card; run: RunState; planId: s
         {check && (
           <>
             <dt>plan check</dt>
-            <dd>{check.passed ? 'passed' : 'failed'}</dd>
+            <dd>{check}</dd>
           </>
         )}
         {tokensIn + tokensOut > 0 && (
           <>
             <dt>tokens</dt>
             <dd>
-              {kilo(tokensIn)} in, {kilo(tokensOut)} out
+              {tokens(tokensIn)} in, {tokens(tokensOut)} out
             </dd>
           </>
         )}

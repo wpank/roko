@@ -1,4 +1,6 @@
-//! Test support for bug-3c4600 (roko-cli has the same helper).
+//! Test support for bug-3c4600. roko-cli's tests compile this same file (`#[path]` in its
+//! `lib.rs`), so one probe holds both crates' check paths to the same rules; it names no path
+//! of either crate.
 //!
 //! Run one check path in a child test process whose environment holds the
 //! person's credentials, and check what the path's command saw: no
@@ -122,8 +124,9 @@ pub fn dump_env_command(out: &Path) -> String {
 /// Assert that the environment the check of `path` wrote to `out` holds no
 /// GitHub token and no key roko loaded, points `gh` at an empty directory,
 /// keeps [`PASSED`], builds in none of the shared cargo build dirs
-/// [`run_child`] set, has no cargo-llvm-cov as its rustc wrapper, and that
-/// the check ran with the run's job cap at its niceness or nicer.
+/// [`run_child`] set, has no rustc wrapper (cargo-llvm-cov's, or one roko
+/// set itself), and that the check ran with the run's job cap at its
+/// niceness or nicer.
 pub fn assert_check_env(out: &Path, path: &str) {
     let dump = std::fs::read_to_string(out)
         .unwrap_or_else(|error| panic!("{path}: the check wrote no environment: {error}"));
@@ -148,14 +151,13 @@ pub fn assert_check_env(out: &Path, path: &str) {
     );
     // Without its marker, which no check inherits, cargo-llvm-cov takes a
     // nested cargo's rustc call for a `cargo llvm-cov` command and refuses it
-    // (bug-62b77a). A wrapper roko sets itself, as a rung does with sccache
-    // where it is installed, is not that one.
-    let coverage =
-        std::env::var("RUSTC_WRAPPER").expect("the stand-in cargo-llvm-cov run_child set");
-    assert_ne!(
+    // (bug-62b77a). The stand-in is the only wrapper `run_child` gives the
+    // child, and roko sets none of its own (`child_env::cargo_child_env`), so
+    // the check has none, whether sccache is on `PATH` or not.
+    assert_eq!(
         env.get("RUSTC_WRAPPER").copied(),
-        Some(coverage.as_str()),
-        "{path}: cargo-llvm-cov's rustc wrapper reached the check"
+        None,
+        "{path}: a rustc wrapper reached the check (cargo-llvm-cov's, or one roko set)"
     );
     let login = std::env::var(CHILD).expect("the child's login directory");
     let gh_config = env

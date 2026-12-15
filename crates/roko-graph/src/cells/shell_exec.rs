@@ -16,14 +16,22 @@
 //! - `env`, names of roko's environment variables the command inherits
 //!   beyond the gate allow-list (`roko_core::child_env`).
 //!
-//! `shell.exec` passes its input signals on, as the gate cells do, so a
-//! pre-check does not cut a trigger's payload off from the nodes after it
-//! (9129), and adds a `ProcessExit` signal with the exit code, the tails of
-//! stdout and stderr with secrets scrubbed, and the duration; a non-zero
-//! exit is the node's error. `verify.command` outputs a `GateVerdict` signal
-//! instead, which passes on exit 0 and fails otherwise: a failed check is not
-//! an error, which only a command that cannot run is. Both refuse to start in
-//! a context whose capabilities lack shell execution.
+//! `shell.exec` passes its input signals on, so a pre-check does not cut a
+//! trigger's payload off from the nodes after it (9129), and adds a
+//! `ProcessExit` signal with the exit code, the tails of stdout and stderr
+//! with secrets scrubbed, and the duration; a non-zero exit is the node's
+//! error. `verify.command` outputs a `GateVerdict` signal instead, which
+//! passes on exit 0 and fails otherwise: a failed check is not an error,
+//! which only a command that cannot run is. Both refuse to start in a
+//! context whose capabilities lack shell execution.
+//!
+//! The cargo gate kinds, `gate.compile`, `gate.test` and `gate.clippy`
+//! ([`CARGO_GATES`]), are `shell.exec` cells whose `command` defaults to the
+//! kind's cargo command over the whole workspace and whose `timeout_secs`
+//! defaults to the longest a node may name: a node's own `command`,
+//! `timeout_secs`, `cwd` and `env` win. They read nothing from `[gates]`: a
+//! plan task's checks are its verify steps and the workspace's
+//! `[[gates.rungs]]`, which roko-cli runs (find-961425).
 
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -43,6 +51,17 @@ const MAX_TIMEOUT_SECS: u64 = 3600;
 
 /// The most of stdout and of stderr an output keeps, in bytes, from the end.
 const TAIL_BYTES: usize = 4 * 1024;
+
+/// The cargo gate kinds and the command each runs unless its node names one
+/// ([module docs](self)).
+pub const CARGO_GATES: [(&str, &str); 3] = [
+    ("gate.compile", "cargo check --workspace"),
+    ("gate.test", "cargo test --workspace"),
+    (
+        "gate.clippy",
+        "cargo clippy --workspace --no-deps -- -D warnings",
+    ),
+];
 
 /// The variable naming the JSON file of a node's input signals for its
 /// command. It also marks the command as one roko started, and
@@ -136,9 +155,30 @@ pub fn verify_cell(node: toml::Value) -> Box<dyn Cell> {
     Box::new(ShellExecCell::new(ShellExecMode::Verify, &node))
 }
 
-/// A `shell.exec` or `verify.command` cell ([module docs](self)).
+/// Register the [`CARGO_GATES`] in `registry`, their commands run in
+/// `workdir` or, without one, in the process's working directory.
+pub fn register_cargo_gates(
+    registry: &mut crate::registry::CellRegistry,
+    workdir: Option<PathBuf>,
+) {
+    for (cell_type, command) in CARGO_GATES {
+        let workdir = workdir.clone();
+        registry.register(cell_type, move |node| {
+            let cell = ShellExecCell::cargo_gate(cell_type, command, &node);
+            Box::new(match &workdir {
+                Some(workdir) => cell.with_workdir(workdir.clone()),
+                None => cell,
+            })
+        });
+    }
+}
+
+/// A `shell.exec` or `verify.command` cell, or a cargo gate ([module
+/// docs](self)).
 pub struct ShellExecCell {
     mode: ShellExecMode,
+    /// Its type in a graph file.
+    cell_type: &'static str,
     config: std::result::Result<ShellExecConfig, String>,
     workdir: Option<PathBuf>,
 }
@@ -150,8 +190,31 @@ impl ShellExecCell {
     pub fn new(mode: ShellExecMode, node: &toml::Value) -> Self {
         Self {
             mode,
+            cell_type: match mode {
+                ShellExecMode::Exec => "shell.exec",
+                ShellExecMode::Verify => "verify.command",
+            },
             config: ShellExecConfig::parse(node),
             workdir: None,
+        }
+    }
+
+    /// The cargo gate `cell_type` (one of [`CARGO_GATES`]) for a node whose
+    /// config is `node`: a `shell.exec` cell whose `command` defaults to
+    /// `default_command` and whose `timeout_secs` defaults to the longest a
+    /// node may name.
+    #[must_use]
+    pub fn cargo_gate(cell_type: &'static str, default_command: &str, node: &toml::Value) -> Self {
+        let mut config = node.as_table().cloned().unwrap_or_default();
+        config
+            .entry("command")
+            .or_insert_with(|| toml::Value::String(default_command.to_string()));
+        config.entry("timeout_secs").or_insert_with(|| {
+            toml::Value::Integer(i64::try_from(MAX_TIMEOUT_SECS).unwrap_or(i64::MAX))
+        });
+        Self {
+            cell_type,
+            ..Self::new(ShellExecMode::Exec, &toml::Value::Table(config))
         }
     }
 
@@ -164,10 +227,7 @@ impl ShellExecCell {
 
     /// The cell's type in a graph file.
     const fn cell_type(&self) -> &'static str {
-        match self.mode {
-            ShellExecMode::Exec => "shell.exec",
-            ShellExecMode::Verify => "verify.command",
-        }
+        self.cell_type
     }
 }
 
@@ -444,5 +504,57 @@ mod tests {
         let confined = CellContext::new().with_capabilities(read_only);
         let refused = check.execute(Vec::new(), &confined).await;
         assert!(refused.is_err(), "{refused:?}");
+    }
+
+    /// find-961425: a cargo gate kind is a `shell.exec` cell in the
+    /// workspace: it runs its default cargo command unless its node names a
+    /// command, under the longest timeout a node may name unless the node
+    /// names one, and fails its node on a non-zero exit.
+    #[tokio::test]
+    async fn cargo_gates_run_their_command_in_the_workspace() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let ctx = CellContext::new();
+        let gate = |config: &str| {
+            let node: toml::Value = toml::from_str(config).expect("node config");
+            ShellExecCell::cargo_gate("gate.compile", "echo default > ran.txt", &node)
+                .with_workdir(temp.path().to_path_buf())
+        };
+
+        let default = gate("");
+        let config = default.config.as_ref().expect("a valid config");
+        assert_eq!(config.timeout, Duration::from_secs(MAX_TIMEOUT_SECS));
+        assert_eq!(default.cell_id(), "gate.compile");
+        let output = default.execute(Vec::new(), &ctx).await.expect("it runs");
+        assert_eq!(output[0].kind, Kind::ProcessExit);
+        let ran = std::fs::read_to_string(temp.path().join("ran.txt")).expect("ran");
+        assert_eq!(ran.trim(), "default");
+
+        let named = gate("command = 'echo node > ran.txt'\ntimeout_secs = 5");
+        assert_eq!(
+            named.config.as_ref().expect("a valid config").timeout,
+            Duration::from_secs(5)
+        );
+        named.execute(Vec::new(), &ctx).await.expect("it runs");
+        let ran = std::fs::read_to_string(temp.path().join("ran.txt")).expect("ran");
+        assert_eq!(ran.trim(), "node");
+
+        let error = gate("command = 'exit 101'")
+            .execute(Vec::new(), &ctx)
+            .await
+            .expect_err("a failed check fails its node");
+        assert!(
+            error.to_string().contains("gate.compile") && error.to_string().contains("101"),
+            "{error}"
+        );
+
+        let mut registry = crate::registry::CellRegistry::new();
+        register_cargo_gates(&mut registry, Some(temp.path().to_path_buf()));
+        for (cell_type, command) in CARGO_GATES {
+            let cell = registry
+                .create(cell_type, toml::Value::Table(toml::Table::new()))
+                .expect("a cargo gate");
+            assert_eq!(cell.cell_id(), cell_type);
+            assert!(command.starts_with("cargo "), "{command}");
+        }
     }
 }

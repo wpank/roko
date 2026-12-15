@@ -2,13 +2,15 @@
 id = "gap-4f5adb"
 kind = "gap"
 title = "Harness refusals reach the Graph engine as text in provider-shaped errors, so a rung-allowance stop waits a provider backoff before its retry"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli/graph_task_dispatch"]
 created = 2026-12-11
-updated = 2026-12-11
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "904173a2b"
 source = "find-b8bbec step 4 (refactor round 2026-12-09, RH2 policy)"
 discovered_from = "find-b8bbec"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/ladder.rs::refused_for_no_rung", "crates/roko-cli/src/graph_task_dispatch/try_allowance.rs::TryBound", "crates/roko-graph/src/cells/task_executor.rs"]
@@ -16,6 +18,15 @@ links = { depends_on = [], blocks = [], related = ["find-b8bbec", "find-277ced"]
 
 [[verify]]
 command = "grep -rqw 'fn a_rung_allowance_stop_retries_without_a_provider_backoff' crates/roko-graph/src && cargo test -p roko-graph --lib a_rung_allowance_stop_retries_without_a_provider_backoff"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T14:05:31Z"
+commit = "904173a2b"
+by = "commit trailer"
+executor = "unknown"
+forced = false
+evidence = "904173a2b on work/r2-engine: roko-core's RokoError gains Harness { stop: HarnessStop, message } (NoRung, not retryable; RungAllowance, retryable), ErrorKind::Harness, never transient. TryBound::error and GraphTaskDispatcher::unroutable build it; refused_for_no_rung matches the type and returns the refusal's message, which settles as all_rungs_skipped with its own words. roko-graph's wait_before gives a harness stop no backoff and the task cell retries it only when its stop says another attempt can pass. Red first: a_rung_allowance_stop_retries_without_a_provider_backoff failed with the stop as the harness made it before (Agent rung_allowance text: wait_before 1 s, 0 due) and passes typed; the verify passes (rcargo test -p roko-graph --lib a_rung_allowance_stop_retries_without_a_provider_backoff). roko-core lib 1975, roko-graph lib 496 and roko-cli's ladder, try_allowance, attempt, watchdog and supervision tests pass."
 +++
 
 ## Problem

@@ -3220,9 +3220,10 @@ async fn emit_telemetry_to(
 /// Build the default cell registry with standard gate and utility cells.
 ///
 /// Registered cell types:
-/// - `gate.compile` -- `CompileGate` (cargo check)
-/// - `gate.test` -- `TestGate` (cargo test)
-/// - `gate.clippy` -- `ClippyGate` (cargo clippy)
+/// - `gate.compile`, `gate.test`, `gate.clippy` -- `shell.exec` cells that
+///   run `cargo check`, `cargo test` and `cargo clippy` over the workspace
+///   unless their node names a `command` ([`crate::cells::shell_exec`])
+/// - `shell.exec`, `verify.command` -- operator-authored shell commands
 /// - `security.verify.*` -- independently hosted corrigibility Verify Cells
 /// - `security.immune.*` -- ordered runtime immune-pipeline Cells
 /// - `noop` -- `NoopCell` (passes input through unchanged, useful for testing)
@@ -3233,37 +3234,13 @@ pub fn default_registry() -> CellRegistry {
     crate::cells::register_corrigibility_cells(&mut registry);
     crate::cells::register_immune_cells(&mut registry);
 
-    registry.register("gate.compile", |_config| {
-        Box::new(ShellCell::new(
-            "gate.compile",
-            "CompileGate",
-            "cargo",
-            &["check", "--workspace"],
-        ))
-    });
-
-    registry.register("gate.test", |_config| {
-        Box::new(ShellCell::new(
-            "gate.test",
-            "TestGate",
-            "cargo",
-            &["test", "--workspace"],
-        ))
-    });
-
-    registry.register("gate.clippy", |_config| {
-        Box::new(ShellCell::new(
-            "gate.clippy",
-            "ClippyGate",
-            "cargo",
-            &["clippy", "--workspace", "--no-deps", "--", "-D", "warnings"],
-        ))
-    });
-
     // Operator-authored shell commands (9126): `shell.exec` fails its node on
     // a non-zero exit, and `verify.command` outputs a pass or fail verdict.
+    // The cargo gate kinds are `shell.exec` cells with a default command
+    // (find-961425).
     registry.register("shell.exec", crate::cells::shell_exec::exec_cell);
     registry.register("verify.command", crate::cells::shell_exec::verify_cell);
+    crate::cells::shell_exec::register_cargo_gates(&mut registry, None);
 
     // All typed registrations below use CellDescriptor for side-effect-free
     // edge validation (backlog #271).
@@ -3535,107 +3512,6 @@ impl Cell for NoopCell {
         _ctx: &CellContext,
     ) -> roko_core::error::Result<Vec<roko_core::Signal>> {
         Ok(input)
-    }
-}
-
-/// A cell that runs a shell command. Used for gate implementations (compile, test, clippy).
-/// Succeeds if the command exits with status 0, fails otherwise.
-struct ShellCell {
-    id: &'static str,
-    name: &'static str,
-    program: &'static str,
-    args: &'static [&'static str],
-}
-
-impl ShellCell {
-    const fn new(
-        id: &'static str,
-        name: &'static str,
-        program: &'static str,
-        args: &'static [&'static str],
-    ) -> Self {
-        Self {
-            id,
-            name,
-            program,
-            args,
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl Cell for ShellCell {
-    fn cell_id(&self) -> &str {
-        self.id
-    }
-    fn cell_name(&self) -> &str {
-        self.name
-    }
-    fn cell_version(&self) -> crate::cell::CellVersion {
-        (0, 1, 0)
-    }
-    fn protocols(&self) -> Vec<roko_core::ProtocolId> {
-        vec![roko_core::ProtocolId::Verify]
-    }
-    fn estimated_cost(&self) -> Option<f64> {
-        None
-    }
-    fn estimated_duration(&self) -> Option<Duration> {
-        Some(Duration::from_mins(1))
-    }
-    async fn execute(
-        &self,
-        input: Vec<roko_core::Signal>,
-        ctx: &CellContext,
-    ) -> roko_core::error::Result<Vec<roko_core::Signal>> {
-        if let Some(capabilities) = &ctx.capabilities {
-            for required in [
-                roko_core::Capability::Execute,
-                roko_core::Capability::FileSystem,
-            ] {
-                if !capabilities.contains(required) {
-                    return Err(roko_core::error::RokoError::invalid(format!(
-                        "cell '{}' requires capability {required}",
-                        self.id
-                    )));
-                }
-            }
-        }
-        let output = tokio::process::Command::new(self.program)
-            .args(self.args)
-            .output()
-            .await
-            .map_err(|e| roko_core::error::RokoError::Verify {
-                gate: self.name.to_string(),
-                message: format!("failed to spawn '{}': {}", self.program, e),
-            })?;
-
-        if output.status.success() {
-            Ok(input)
-        } else {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let detail = if stderr.is_empty() {
-                stdout.to_string()
-            } else {
-                stderr.to_string()
-            };
-            // Truncate to avoid massive error messages
-            let detail = if detail.len() > 2000 {
-                format!("{}...(truncated)", &detail[..2000])
-            } else {
-                detail
-            };
-            Err(roko_core::error::RokoError::Verify {
-                gate: self.name.to_string(),
-                message: format!(
-                    "{} exited with code {}: {}",
-                    self.program,
-                    output.status.code().unwrap_or(-1),
-                    detail
-                ),
-            })
-        }
     }
 }
 

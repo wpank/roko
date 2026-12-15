@@ -2473,9 +2473,10 @@ async fn rest_pause_holds_the_run_without_cancelling() {
         .expect("resume the run");
     assert_eq!(resumed.status(), axum::http::StatusCode::OK);
     assert!(!cancel.is_cancelled(), "resume cancelled the run");
-    pause_plan(State(Arc::clone(&state)), Path("held-plan".into()))
+    let paused_again = pause_plan(State(Arc::clone(&state)), Path("held-plan".into()))
         .await
         .expect("pause the run again");
+    assert_eq!(paused_again.0["paused"], true);
     assert_eq!(controls(), ["pause", "resume", "pause"]);
     assert!(
         calls

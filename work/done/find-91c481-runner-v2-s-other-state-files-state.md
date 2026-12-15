@@ -2,15 +2,16 @@
 id = "find-91c481"
 kind = "finding"
 title = "Runner-v2's other state files (state/events.json, task-trackers.json, orchestrator.json, run-state.json) are still named or read though nothing writes them"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "M"
 subsystem = ["roko-cli/tui"]
 created = 2026-12-11
-updated = 2026-12-11
-last_verified = 2026-12-11
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "9ac0084c0"
 source = "refactor round 2026-12-09, worker RH3 (readers), 2026-12-11"
 discovered_from = "find-0d4b9c"
 anchors = ["crates/roko-core/src/dashboard_snapshot.rs::DashboardSnapshot::load_from_workdir", "crates/roko-cli/src/tui/dashboard.rs", "crates/roko-core/src/layout.rs", "crates/roko-cli/src/runner/persist.rs", "crates/roko-cli/src/doctor.rs"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["find-0d4b9c"], supersedes = 
 
 [[verify]]
 command = "! grep -rqE 'task-trackers\\.json|orchestrator\\.json|state\\.join\\(\"events\\.json\"\\)|fn event_log_snapshot|fn orchestrator_snapshot|fn run_state_path' crates/ --include=*.rs && ! grep -qE 'state-snapshot\\.json|executor\\.json' crates/roko-cli/src/doctor.rs"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T15:00:49Z"
+commit = "9ac0084c0"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-15T12:25:26Z"
+forced = false
+evidence = "9ac0084c0: deleted the TUI's task-trackers.json reader (plan counts and task status come from tasks.toml and live state, as whenever no tracker existed), RokoLayout's orchestrator_snapshot, run_state_path and event_log_snapshot with PersistPaths' three fields, roko doctor's state-snapshot.json, executor.json and events.json entries, and commands/attempts.rs (no caller). The item's verify passes; roko-cli lib 3649 and bin 447 tests passed, doctor and tui tests among them. events.json's three remaining readers (roko show history, the TUI cursor, DashboardSnapshot::load_from_workdir) change roko show's output and are filed as find-b6729a; index.rs keeps its test that an older binary's run-state.json changes nothing."
 +++
 
 ## Problem

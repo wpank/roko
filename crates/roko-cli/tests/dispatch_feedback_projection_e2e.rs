@@ -17,12 +17,11 @@
 //! Every artifact is verified on disk so this is a real wiring proof,
 //! not a unit-test mock.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use roko_cli::dispatch::{
-    AgentOutcome, DispatchContext, Dispatcher, ModelChoiceSource, PromptAssembler,
+    AgentOutcome, DispatchContext, Dispatcher, ModelChoiceSource, ModelRouter, PromptAssembler,
     RunnerDispatchPlan, WarmPool,
 };
 use roko_cli::projection::{CliProgressPrinter, DashboardProjection};
@@ -124,10 +123,9 @@ async fn dispatch_feeds_feedback_facade_and_projection() {
 
     // ── 1. Dispatch ────────────────────────────────────────────────────
     let dispatcher = Dispatcher::new(
-        None,
+        ModelRouter::new(None),
         PromptAssembler::minimal(),
         WarmPool::new(2),
-        HashSet::new(),
     );
     let task = task();
     let dctx = ctx(workdir.path().to_path_buf());
@@ -241,10 +239,9 @@ async fn dispatch_feeds_feedback_facade_and_projection() {
 async fn force_backend_routes_through_override_path_and_records_observation() {
     let workdir = tempdir().expect("tempdir");
     let dispatcher = Dispatcher::new(
-        None,
+        ModelRouter::new(None),
         PromptAssembler::minimal(),
         WarmPool::new(0),
-        HashSet::new(),
     );
     let task = task();
     let mut dctx = ctx(workdir.path().to_path_buf());
@@ -263,10 +260,9 @@ async fn retry_attempt_includes_gate_feedback_in_assembled_prompt() {
 
     let workdir = tempdir().expect("tempdir");
     let dispatcher = Dispatcher::new(
-        None,
+        ModelRouter::new(None),
         PromptAssembler::minimal(),
         WarmPool::new(0),
-        HashSet::new(),
     );
     let task = task();
     let mut dctx = ctx(workdir.path().to_path_buf());

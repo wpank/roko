@@ -114,11 +114,12 @@ fn source_label(source: ModelChoiceSource) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, HashSet};
+    use std::collections::BTreeMap;
 
     use roko_learn::loop_audit::canary::{CanaryTarget, CanaryWriter, trace};
 
     use super::*;
+    use crate::dispatch::ModelRouter;
     use crate::dispatch::prompt_builder::PromptAssembler;
     use crate::dispatch::warm_pool::WarmPool;
     use crate::loop_canary::{KnowledgeCanary, canary_category};
@@ -129,10 +130,9 @@ mod tests {
     /// A dispatcher with the production prompt sources and no router.
     fn dispatcher() -> Dispatcher {
         Dispatcher::new(
-            None,
+            ModelRouter::new(None),
             PromptAssembler::new(),
             WarmPool::new(0),
-            HashSet::new(),
         )
     }
 

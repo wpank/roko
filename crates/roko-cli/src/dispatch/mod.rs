@@ -39,13 +39,11 @@ pub mod provider;
 pub mod rung_probe;
 pub mod warm_pool;
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use roko_core::agent::ModelSpec;
 use roko_learn::cascade_router::CascadeRouter;
 use roko_learn::model_router::RoutingContext;
-use roko_learn::provider_health::ProviderHealthRegistry;
 use roko_learn::routing_log::RoutingDecisionLog;
 
 pub use factory::SharedAgentFactory;
@@ -213,134 +211,32 @@ pub struct DispatchContext {
 /// factory's [`ProviderDispatcher`] makes the call.
 #[derive(Debug)]
 pub struct Dispatcher {
+    /// Read and replaced in place by the factory that built it.
     router: ModelRouter,
     prompt_assembler: PromptAssembler,
     warm_pool: WarmPool,
 }
 
 impl Dispatcher {
-    /// Construct a new dispatcher.
-    ///
-    /// `configured_models` is the set of model slugs that have a configured,
-    /// credential-ready provider in the current workspace.  When non-empty,
-    /// cascade router results are filtered: a model whose slug is not in
-    /// this set is replaced with the default fallback.
+    /// A dispatcher that routes with `router`, configured by its caller
+    /// (`SharedAgentFactory::new` sets it up from the workspace's config).
     pub fn new(
-        cascade: Option<Arc<CascadeRouter>>,
+        router: ModelRouter,
         prompt_assembler: PromptAssembler,
         warm_pool: WarmPool,
-        configured_models: HashSet<String>,
     ) -> Self {
         Self {
-            router: ModelRouter::new(cascade).with_configured_models(configured_models),
+            router,
             prompt_assembler,
             warm_pool,
         }
     }
 
-    /// Attach a provider health registry and model-to-provider mapping so
-    /// the inner [`ModelRouter`] can exclude unhealthy providers during
-    /// cascade routing.
-    #[must_use]
-    pub fn with_provider_health(
-        mut self,
-        health: Arc<ProviderHealthRegistry>,
-        model_providers: HashMap<String, String>,
-    ) -> Self {
-        self.router = self.router.with_provider_health(health, model_providers);
-        self
-    }
-
-    /// Route by `health` from now on ([`ModelRouter::replace_provider_health`]).
-    pub fn replace_provider_health(&mut self, health: Arc<ProviderHealthRegistry>) {
-        self.router.replace_provider_health(health);
-    }
-
-    /// The provider health registry routing reads, if any.
-    #[must_use]
-    pub fn provider_health(&self) -> Option<&Arc<ProviderHealthRegistry>> {
-        self.router.provider_health()
-    }
-
-    /// Exclude models whose provider ID is in `providers`.
-    ///
-    /// Populated from `[routing] disabled_providers` in `roko.toml`.
-    #[must_use]
-    pub fn with_disabled_providers(mut self, providers: HashSet<String>) -> Self {
-        self.router = self.router.with_disabled_providers(providers);
-        self
-    }
-
-    /// Register model slugs that lack tool-use support.
-    ///
-    /// When a task requires tool use (implementation, scaffolding, etc.),
-    /// cascade router results whose slug is in this set are rejected and
-    /// replaced with the default fallback.
-    #[must_use]
-    pub fn with_tool_capability_filter(mut self, models_without_tools: HashSet<String>) -> Self {
-        self.router = self
-            .router
-            .with_tool_capability_filter(models_without_tools);
-        self
-    }
-
-    /// Explore with probability `epsilon` on each route the cascade router
-    /// decides ([`ModelRouter::with_explore_epsilon`]).
-    #[must_use]
-    pub fn with_explore_epsilon(mut self, epsilon: f64) -> Self {
-        self.router = self.router.with_explore_epsilon(epsilon);
-        self
-    }
-
-    /// Let a ladder rung with two or more models that can run draw among
-    /// them at that ε ([`ModelRouter::with_rung_exploration`], gap-51d2ca).
-    #[must_use]
-    pub fn with_rung_exploration(mut self, on: bool) -> Self {
-        self.router = self.router.with_rung_exploration(on);
-        self
-    }
-
-    /// Fall back to `slug` when nothing else decides a route
-    /// ([`ModelRouter::with_default_slug`]): a workspace's `[agent]
-    /// default_model` (backlog 3107).
-    #[must_use]
-    pub fn with_default_slug(mut self, slug: impl Into<String>) -> Self {
-        self.router = self.router.with_default_slug(slug);
-        self
-    }
-
-    /// Start tasks without an override or hint on their `[routing.ladder]`
-    /// rung ([`ModelRouter::with_routing_ladder`]).
-    #[must_use]
-    pub fn with_routing_ladder(mut self, ladder: RoutingLadder) -> Self {
-        self.router = self.router.with_routing_ladder(ladder);
-        self
-    }
-
-    /// The routing ladder the inner [`ModelRouter`] uses, if any.
+    /// The routing ladder the router uses, if any, which Graph dispatch reads
+    /// for a task's rungs.
     #[must_use]
     pub fn routing_ladder(&self) -> Option<&RoutingLadder> {
         self.router.routing_ladder()
-    }
-
-    /// Route by `ladder` from now on, or by the router when it is `None`
-    /// ([`ModelRouter::replace_routing_ladder`]).
-    pub fn replace_routing_ladder(&mut self, ladder: Option<RoutingLadder>) {
-        self.router.replace_routing_ladder(ladder);
-    }
-
-    /// Weigh the durable knowledge `store` into the cascade router's pick
-    /// ([`ModelRouter::with_knowledge_store`]).
-    #[must_use]
-    pub fn with_knowledge_store(mut self, store: roko_neuro::KnowledgeStore) -> Self {
-        self.router = self.router.with_knowledge_store(store);
-        self
-    }
-
-    /// The knowledge store the inner [`ModelRouter`] weighs, if any.
-    #[must_use]
-    pub fn knowledge_store(&self) -> Option<&roko_neuro::KnowledgeStore> {
-        self.router.knowledge_store()
     }
 
     /// Read-only access to the prompt assembler -- exposed for bidder
@@ -357,8 +253,7 @@ impl Dispatcher {
         &self.warm_pool
     }
 
-    /// Clone the cascade router `Arc` for use when reconstructing the
-    /// dispatcher with an updated prompt assembler.
+    /// The cascade router the router consults, if any.
     #[must_use]
     pub fn cascade_router_arc(&self) -> Option<Arc<CascadeRouter>> {
         self.router.cascade_arc()
@@ -534,10 +429,9 @@ mod tests {
     #[test]
     fn dispatcher_plan_routes_and_assembles() {
         let dispatcher = Dispatcher::new(
-            None,
+            ModelRouter::new(None),
             PromptAssembler::minimal(),
             WarmPool::new(0),
-            HashSet::new(),
         );
         let task = make_task("t-1");
         let ctx = make_ctx();
@@ -549,10 +443,9 @@ mod tests {
     #[test]
     fn force_backend_overrides_router() {
         let dispatcher = Dispatcher::new(
-            None,
+            ModelRouter::new(None),
             PromptAssembler::minimal(),
             WarmPool::new(0),
-            HashSet::new(),
         );
         let task = make_task("t-2");
         let ctx = DispatchContext {

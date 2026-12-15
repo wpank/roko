@@ -27,7 +27,6 @@
 //!   pass on a copy of the router, so P7 can credit the loop without moving
 //!   its learned state (bug-9d23ed).
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -40,11 +39,11 @@ use roko_learn::model_call_feedback::observe_model_call_on_router;
 use roko_learn::playbook::{Playbook, PlaybookStore};
 use roko_neuro::{KnowledgeEntry, KnowledgeKind, KnowledgeStore, ReinforcementSignal};
 
-use crate::dispatch::Dispatcher;
 use crate::dispatch::dry_run_planner::DispatchPlanner;
 use crate::dispatch::prompt_builder::{PromptAssembler, cached_reader_ids, loaded_knowledge};
 use crate::dispatch::prompt_cache::PromptCache;
 use crate::dispatch::warm_pool::WarmPool;
+use crate::dispatch::{Dispatcher, ModelRouter};
 use crate::task_parser::TaskDef;
 
 /// The knowledge canary entry's `source`.
@@ -383,10 +382,9 @@ impl DryCanaryRunner {
             target,
         };
         let dispatcher = Dispatcher::new(
-            router,
+            ModelRouter::new(router),
             PromptAssembler::new(),
             WarmPool::new(0),
-            HashSet::new(),
         );
         let mut planner = DispatchPlanner::new(&dispatcher, &self.workdir);
         let layout = RokoLayout::for_project(&self.workdir);
@@ -636,10 +634,9 @@ mod tests {
         let mut writer = RouteCanary::new(Arc::clone(&router));
         let model = writer.canary_model();
         let dispatcher = Dispatcher::new(
-            Some(Arc::clone(&router)),
+            ModelRouter::new(Some(Arc::clone(&router))),
             PromptAssembler::new(),
             WarmPool::new(0),
-            HashSet::new(),
         );
         let mut planner = DispatchPlanner::new(&dispatcher, dir.path());
         let category = canary_category(NONCE);

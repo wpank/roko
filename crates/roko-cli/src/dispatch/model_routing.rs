@@ -2905,6 +2905,7 @@ mod tests {
             .with_health_registry(Arc::clone(&health));
         let routed = factory
             .dispatcher()
+            .router
             .provider_health()
             .expect("the router reads provider health");
         assert!(Arc::ptr_eq(routed, &health));

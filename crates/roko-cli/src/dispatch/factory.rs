@@ -29,7 +29,7 @@ use super::provider::{
 
 use super::plugin_mcp::CliPluginMcpBridge;
 
-use super::{Dispatcher, PromptAssembler, PromptCache, RoutingLadder, WarmPool};
+use super::{Dispatcher, ModelRouter, PromptAssembler, PromptCache, RoutingLadder, WarmPool};
 
 /// The error patterns a task's prompt carries (backlog 4210): the rendered
 /// block, and the keys of the patterns in it, which the attempt's exposure
@@ -197,12 +197,10 @@ impl SharedAgentFactory {
             .collect();
         let model_providers = crate::config_helpers::routing_model_provider_map(&config);
         let warm_pool_size = config.runner.warm_pool_size;
-        let dispatcher = Dispatcher::new(
-            cascade_router,
-            prompt_assembler,
-            WarmPool::new(warm_pool_size),
-            configured_models.clone(),
-        );
+        // Cascade router results are kept to `configured_models`: a model
+        // with no credential-ready provider here falls back to the default.
+        let router =
+            ModelRouter::new(cascade_router).with_configured_models(configured_models.clone());
         let resolver = ProviderDispatchResolver::new(Arc::clone(&config));
 
         // Build one shared rate limiter from the provider limits declared in roko.toml.
@@ -218,23 +216,22 @@ impl SharedAgentFactory {
         // factory's use in path-free unit tests.
         let health_registry = Arc::new(ProviderHealthRegistry::new());
 
-        // Wire health into the dispatcher's ModelRouter so cascade routing
-        // excludes Open-circuit providers and demotes HalfOpen ones.
-        let dispatcher =
-            dispatcher.with_provider_health(Arc::clone(&health_registry), model_providers);
+        // Wire health into the ModelRouter so cascade routing excludes
+        // Open-circuit providers and demotes HalfOpen ones.
+        let router = router.with_provider_health(Arc::clone(&health_registry), model_providers);
 
         // Wire statically disabled providers from [routing] config so the
         // cascade router never selects models from excluded providers.
         let disabled_providers: HashSet<String> =
             config.routing.disabled_providers.iter().cloned().collect();
-        let dispatcher = if disabled_providers.is_empty() {
-            dispatcher
+        let router = if disabled_providers.is_empty() {
+            router
         } else {
             tracing::info!(
                 disabled = ?config.routing.disabled_providers,
                 "routing: statically disabled providers"
             );
-            dispatcher.with_disabled_providers(disabled_providers)
+            router.with_disabled_providers(disabled_providers)
         };
 
         // Wire tool-capability filtering so search-only models (e.g. Perplexity
@@ -245,22 +242,22 @@ impl SharedAgentFactory {
             .filter(|slug| !tool_capable.contains(*slug))
             .cloned()
             .collect();
-        let dispatcher = if models_without_tools.is_empty() {
-            dispatcher
+        let router = if models_without_tools.is_empty() {
+            router
         } else {
             tracing::info!(
                 models = ?models_without_tools,
                 "routing: models without tool support will be skipped for tool-requiring tasks"
             );
-            dispatcher.with_tool_capability_filter(models_without_tools)
+            router.with_tool_capability_filter(models_without_tools)
         };
 
         // `[routing.ladder]`: a task's role and tier pick its start rung
         // unless `--model` or its `model_hint` pins one. Rungs this workspace
         // cannot dispatch are skipped and logged here, once per factory.
-        let dispatcher = match RoutingLadder::from_config(&config) {
-            Some(ladder) => dispatcher.with_routing_ladder(ladder),
-            None => dispatcher,
+        let router = match RoutingLadder::from_config(&config) {
+            Some(ladder) => router.with_routing_ladder(ladder),
+            None => router,
         };
         // `[routing] explore_epsilon`: routes the cascade router decides
         // explore the eligible models (S02.P1-3). Maximize mode
@@ -273,18 +270,19 @@ impl SharedAgentFactory {
         // A rung that names alternates draws among its models that can run at
         // the same ε, so the router learns from plan runs (gap-51d2ca); a run
         // with learning frozen learns nothing from a draw and makes none.
-        let dispatcher = dispatcher
+        let router = router
             .with_explore_epsilon(epsilon)
             .with_rung_exploration(!config.learning.frozen);
         // `[agent] default_model`, a `[models.*]` key or a slug resolved as
         // failover resolves it, is what the router falls back to when nothing
         // else decides a route (backlog 3107); `MODEL_FOCUSED` without one.
         let default_model = config.agent.default_model.trim();
-        let dispatcher = if default_model.is_empty() {
-            dispatcher
+        let router = if default_model.is_empty() {
+            router
         } else {
-            dispatcher.with_default_slug(resolver.resolve(default_model).model_slug)
+            router.with_default_slug(resolver.resolve(default_model).model_slug)
         };
+        let dispatcher = Dispatcher::new(router, prompt_assembler, WarmPool::new(warm_pool_size));
 
         Self {
             config,
@@ -390,7 +388,7 @@ impl SharedAgentFactory {
                 );
                 self.lost_ladder = Some(ladder);
             }
-            self.dispatcher.replace_routing_ladder(kept);
+            self.dispatcher.router.replace_routing_ladder(kept);
         }
         self
     }
@@ -403,6 +401,7 @@ impl SharedAgentFactory {
     pub fn keep_tool_loop_rungs(mut self) -> Self {
         if let Some(ladder) = self.dispatcher.routing_ladder().cloned() {
             self.dispatcher
+                .router
                 .replace_routing_ladder(ladder.in_own_tool_loop(&self.config));
         }
         self
@@ -418,6 +417,7 @@ impl SharedAgentFactory {
     #[must_use]
     pub fn with_health_registry(mut self, registry: Arc<ProviderHealthRegistry>) -> Self {
         self.dispatcher
+            .router
             .replace_provider_health(Arc::clone(&registry));
         self.health_registry = registry;
         self
@@ -490,7 +490,7 @@ impl SharedAgentFactory {
     #[must_use]
     pub fn with_knowledge_routing(mut self, workdir: &Path) -> Self {
         let store = roko_neuro::KnowledgeStore::for_workdir(workdir);
-        self.dispatcher = self.dispatcher.with_knowledge_store(store);
+        self.dispatcher.router = self.dispatcher.router.with_knowledge_store(store);
         self
     }
 

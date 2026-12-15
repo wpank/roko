@@ -324,8 +324,10 @@ builds the expensive parts once per run and hands them to every dispatch: provid
 5. The configured default.
 
 Every choice records why it was made, so the learners can tell an operator's intent from their own picks. The planner
-uses `[authoring] planner_model` unless the request names a model. Chat picks its model with
-`model_selection::resolve_effective_model` (`crates/roko-cli/src/model_selection.rs`).
+uses `[authoring] planner_model` unless the request names a model. Every command outside a plan run (chat, the
+one-task `roko run`, `roko research` and the agent calls that write plans) picks its model with
+`model_selection::resolve_effective_model` (`crates/roko-cli/src/model_selection.rs`): `--model`, then the role's
+`[agent.roles.<role>] model`, then `[agent] default_model`.
 
 **Prompt assembly.** `PromptAssembler::assemble` (`dispatch/prompt_builder.rs`) builds a `RoleSystemPromptSpec`
 (`crates/roko-compose/src/role_prompts.rs`). The spec drives roko-compose's `SystemPromptBuilder`

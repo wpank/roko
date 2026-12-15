@@ -1323,7 +1323,6 @@ pub(crate) async fn cmd_provider_test(
             Some(cli_model.to_string()),
             None,
             role.clone(),
-            None,
             &config,
             None,
         )
@@ -1359,7 +1358,6 @@ pub(crate) async fn cmd_provider_test(
             None,
             None,
             role.clone(),
-            None,
             &config,
             None,
         )
@@ -1759,7 +1757,6 @@ pub(crate) fn cmd_model_route(
         cli_model.map(str::to_string),
         Some(requested_model.to_string()),
         Some(role.to_string()),
-        None,
         &config,
         None,
     );

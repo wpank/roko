@@ -185,11 +185,13 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
     roko_cli::research::ensure_dirs(&workdir)?;
     let config = roko_core::config::loader::load_config_unified(&workdir)
         .with_context(|| format!("load config from {}", workdir.display()))?;
-    // The global flags win over the config: --model (else `[agent]
-    // default_model`), --resume, --role (a research agent is a researcher
-    // unless it says otherwise), --effort.
-    let model = roko_cli::agent_exec::exec_model(cli.model.as_deref(), &config);
-    let model_ref = Some(model.as_str());
+    // The global flags win over the config: --model, --resume, --role (a
+    // research agent is a researcher unless it says otherwise), --effort.
+    // Without --model, an agent runs on its role's `[agent.roles.<role>]
+    // model`, else `[agent] default_model`: the precedence every command
+    // outside a plan run shares, which the agent call applies
+    // (`agent_exec::exec_model`).
+    let model_ref = cli.model.as_deref();
     let resume_session = cli.resume.as_deref();
     let agent_command = config
         .agent
@@ -417,7 +419,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
             record_research_episode(
                 &workdir,
                 &agent_command,
-                model_ref,
+                Some(call.model.as_str()),
                 "research-enhance-plan",
                 &task_id,
                 &task_prompt,
@@ -488,7 +490,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
             record_research_episode(
                 &workdir,
                 &agent_command,
-                model_ref,
+                Some(call.model.as_str()),
                 "research-enhance-tasks",
                 &task_id,
                 &task_prompt,
@@ -570,7 +572,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
             record_research_episode(
                 &workdir,
                 &agent_command,
-                model_ref,
+                Some(call.model.as_str()),
                 "research-analyze",
                 "research:analyze:execution",
                 &task_prompt,
@@ -1359,7 +1361,7 @@ async fn run_agent_fallback(
     record_research_episode(
         workdir,
         agent_command,
-        model_ref,
+        Some(call.model.as_str()),
         "research-topic-claude",
         &task_id,
         &task_prompt,

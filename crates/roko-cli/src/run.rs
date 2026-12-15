@@ -235,7 +235,6 @@ pub(crate) fn resolve_workflow_model_selection(
         overrides.model.clone(),
         None,
         role,
-        None,
         &model_config,
         overrides.provider.clone(),
     )

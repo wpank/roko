@@ -1,10 +1,17 @@
-//! Agent execution helper for direct CLI flows such as research and plan generation.
+//! One direct agent call, outside a plan run: what `roko research`, plan
+//! writing (`roko plan generate`, `roko run --plan`, the serve runtime's
+//! generate) and plan revision run their agents through ([`run_agent`]).
 //!
-//! Used by `roko research`, `roko plan generate` and `roko run --plan` to invoke
-//! an agent that can read/write files while preserving provider-aware routing,
-//! safety scoping and resume threading, through one entry point
-//! ([`run_agent`]). The caller persists the call's episode
-//! ([`persist_capture_episode`]).
+//! The call's model is the one every command outside a plan run resolves
+//! ([`exec_model`], `model_selection::resolve_effective_model`): the caller's
+//! pick (a `--model` flag, or the planner model plan writing resolved), else
+//! the role's `[agent.roles.<role>] model`, else `[agent] default_model`.
+//! Graph tasks route by the ladder instead (`dispatch::model_routing`). The
+//! agent is built under the role's safety layer (`agent_spawn`), its calls
+//! are held to the caller's spend limit, and its usage is priced as a plan
+//! run's is. A call records only its spend, when the caller passes one: the
+//! caller persists the call's episode (`persist_capture_episode`), and a
+//! capture trains nothing (find-e6f156).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -210,35 +217,39 @@ pub async fn run_agent(
     Ok(call)
 }
 
-/// The model a direct agent run uses: `requested`, else the loaded config's
-/// `[agent] default_model` (user, project and `ROKO_CONFIG` layers merged).
-/// It is never read off roko.toml's lines, where the first `model = ` can
-/// belong to any table, such as `[agent.data_llm]`'s data-screen model.
-#[must_use]
-pub fn exec_model(requested: Option<&str>, config: &RokoConfig) -> String {
-    requested.map_or_else(|| config.agent.default_model.clone(), str::to_string)
+/// The model a direct agent run of `role` uses, by the precedence every
+/// command outside a plan run shares
+/// ([`crate::model_selection::resolve_effective_model`]): `requested`, else
+/// `role`'s `[agent.roles.<role>] model`, else `[agent] default_model` when
+/// its provider can run it, in the loaded `config` (user, project and
+/// `ROKO_CONFIG` layers merged). It is never read off roko.toml's lines, where
+/// the first `model = ` can belong to any table, such as `[agent.data_llm]`'s
+/// data-screen model (RUN-04). `Err` when the pick has no configured provider.
+fn exec_model(
+    requested: Option<&str>,
+    role: Option<&str>,
+    config: &RokoConfig,
+) -> Result<String, crate::model_selection::Error> {
+    crate::model_selection::resolve_effective_model(
+        requested.map(str::to_string),
+        None,
+        role.map(str::to_string),
+        config,
+        None,
+    )
+    .map(|selection| selection.effective_model_key)
 }
 
 async fn run_agent_capture(opts: AgentExecOpts<'_>) -> Result<AgentCapture> {
     let started = Instant::now();
     let routing_config = roko_core::config::loader::load_config_unified(opts.workdir)
         .with_context(|| format!("load routing config from {}", opts.workdir.display()))?;
-    let routing_enabled = !routing_config.providers.is_empty() || !routing_config.models.is_empty();
-
-    // Fail fast if the agent command is still the test-only default.
-    // `"cat"` just echoes the prompt back, producing garbage output.
-    if !routing_enabled {
-        let cmd = routing_config.agent.command.as_deref().unwrap_or_default();
-        if cmd == "cat" || cmd.is_empty() {
-            anyhow::bail!(
-                "agent command is {:?} (the test-only default). \
-                 Set `command = \"claude\"` (or another agent CLI) in roko.toml under [agent], \
-                 or re-run `roko init` to generate a working config.",
-                if cmd.is_empty() { "cat" } else { cmd }
-            );
-        }
-    }
-    let model = exec_model(opts.model, &routing_config);
+    let model = exec_model(opts.model, opts.role, &routing_config).with_context(|| {
+        format!(
+            "choose the model of a direct agent run as {}",
+            opts.role.unwrap_or("an agent")
+        )
+    })?;
     let resolved = resolve_model(&routing_config, &model);
     let snapshot = crate::dispatch_v2::pricing_snapshot(&routing_config.pricing, opts.workdir);
     // bug-187c5c: the run's model calls keep to what its operation may still
@@ -647,14 +658,23 @@ mod tests {
     use tempfile::TempDir;
 
     /// A workspace whose roko.toml names `[agent] default_model = "model-a"`
-    /// and, in a later table, the data-screen model `model-b`.
+    /// and, in a later table, the data-screen model `model-b`; with
+    /// `providers`, a provider that can run `model-a` and the researcher
+    /// role's `model-r`, whose override `[agent.roles.researcher]` names it.
     fn workspace_with_data_screen_model(providers: bool) -> TempDir {
         let tmp = TempDir::new().expect("tempdir");
+        // A provider command that exists, so the provider can run.
+        let command = std::env::current_exe().expect("test binary path");
         let routing = if providers {
-            "[providers.anthropic]\nkind = \"anthropic_api\"\n\n\
-             [models.model-a]\nprovider = \"anthropic\"\nslug = \"model-a\"\n\n"
+            format!(
+                "[providers.local]\nkind = \"claude_cli\"\ncommand = {command:?}\n\n\
+                 [models.model-a]\nprovider = \"local\"\nslug = \"model-a\"\n\n\
+                 [models.model-r]\nprovider = \"local\"\nslug = \"model-r\"\n\n\
+                 [agent.roles.researcher]\nmodel = \"model-r\"\n\n",
+                command = command.display().to_string()
+            )
         } else {
-            ""
+            String::new()
         };
         std::fs::write(
             tmp.path().join("roko.toml"),
@@ -668,7 +688,7 @@ mod tests {
     }
 
     /// RUN-04: a direct agent run that names no model runs on the loaded
-    /// config's `[agent] default_model`, not on whichever `model = ` line
+    /// config's `[agent] default_model`, never on whichever `model = ` line
     /// comes first in roko.toml (here the data-screen model).
     #[test]
     fn exec_model_without_a_request_is_the_agent_default_model() {
@@ -676,13 +696,41 @@ mod tests {
             let tmp = workspace_with_data_screen_model(providers);
             let config =
                 roko_core::config::loader::load_config_unified(tmp.path()).expect("load roko.toml");
-            assert_eq!(
-                exec_model(None, &config),
-                "model-a",
+            assert_ne!(
+                exec_model(None, None, &config).ok().as_deref(),
+                Some("model-b"),
                 "providers configured: {providers}"
             );
-            assert_eq!(exec_model(Some("model-c"), &config), "model-c");
         }
+        let tmp = workspace_with_data_screen_model(true);
+        let config =
+            roko_core::config::loader::load_config_unified(tmp.path()).expect("load roko.toml");
+        assert_eq!(exec_model(None, None, &config).as_deref(), Ok("model-a"));
+    }
+
+    /// find-afeb1b: a direct agent run picks its model as every command
+    /// outside a plan run does: the request, else the role's
+    /// `[agent.roles.<role>] model`, else `[agent] default_model`. A
+    /// researcher's override wins over the default; a `--model` wins over both.
+    #[test]
+    fn exec_model_follows_flag_then_role_then_default() {
+        let tmp = workspace_with_data_screen_model(true);
+        let config =
+            roko_core::config::loader::load_config_unified(tmp.path()).expect("load roko.toml");
+
+        assert_eq!(
+            exec_model(None, Some("researcher"), &config).as_deref(),
+            Ok("model-r")
+        );
+        assert_eq!(
+            exec_model(Some("model-a"), Some("researcher"), &config).as_deref(),
+            Ok("model-a")
+        );
+        assert_eq!(
+            exec_model(None, Some("strategist"), &config).as_deref(),
+            Ok("model-a"),
+            "a role with no override runs on the default"
+        );
     }
 
     #[tokio::test]

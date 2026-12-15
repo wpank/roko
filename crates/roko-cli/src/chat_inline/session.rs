@@ -252,7 +252,6 @@ fn resolve_model_selection_for_workdir(
         Some(requested.to_string()),
         None,
         role,
-        None,
         &model_config,
         None,
     )
@@ -374,15 +373,9 @@ pub(crate) fn build_unified_inline_agent_session(
         let role = config.prompt.role.trim();
         (!role.is_empty()).then(|| role.to_string())
     };
-    let selection = crate::model_selection::resolve_effective_model(
-        None,
-        None,
-        role,
-        None,
-        &model_config,
-        None,
-    )
-    .map_err(|source| ChatInlineDispatchError::ModelSelection { source })?;
+    let selection =
+        crate::model_selection::resolve_effective_model(None, None, role, &model_config, None)
+            .map_err(|source| ChatInlineDispatchError::ModelSelection { source })?;
     let agent_session = ChatAgentSession::new(&config, workdir, selection)
         .map_err(|source| ChatInlineDispatchError::ChatSessionInit { source })?;
 

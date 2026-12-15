@@ -304,7 +304,7 @@ fn build_oneshot_session(
         model_config.agent.default_model = model;
     }
 
-    let selection = resolve_effective_model(None, None, None, None, &model_config, None)
+    let selection = resolve_effective_model(None, None, None, &model_config, None)
         .context("resolve oneshot model selection")?;
     ChatAgentSession::new(config, workdir, selection)
 }

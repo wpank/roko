@@ -5,7 +5,9 @@
 //! # Pipeline (per call)
 //!
 //! 1. **Validate identity and args**, then resolve the canonical [`ToolDef`].
-//! 2. **Authorize** through profile/task filters and role capabilities (§36.46).
+//! 2. **Authorize** by the role's tool policy ([`crate::safety::EffectiveToolPolicy`]):
+//!    the names its contract and task deny or allow, and the capabilities the tool
+//!    needs (§36.46).
 //! 3. **Run safety hooks and policy**, then check durable immune controls.
 //! 4. **Resolve and execute** the handler under timeout/cancellation, catching panics.
 //! 5. **Bound, recursively scrub, recover, and re-bound** every result shape.
@@ -41,7 +43,7 @@ use roko_core::extension::CamelTaintLevel;
 use roko_core::tool::{
     ToolCall, ToolContext, ToolDef, ToolError, ToolHandler, ToolRegistry, ToolResult, ToolSource,
 };
-use roko_core::{Body, Kind, Provenance, Signal, ToolPermissions};
+use roko_core::{Body, Kind, Provenance, Signal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -720,44 +722,11 @@ impl ToolDispatcher {
             (timeout, "context")
         };
         let timeout_ms = duration_to_ms(timeout);
-        // 3. Apply task-level tool filters before capability checks.
-        if let Some(reason) = tool_filter_block_reason(
-            &call.name,
-            ctx.allowed_tools.as_deref(),
-            ctx.denied_tools.as_deref(),
-        ) {
-            let err = ToolError::PermissionDenied(reason.clone());
-            self.emit_audit(
-                ctx,
-                call,
-                "tool_filter",
-                "denied",
-                &json!({
-                    "tool": call.name,
-                    "allowed_tool_count": ctx.allowed_tools.as_ref().map_or(0, Vec::len),
-                    "denied_tool_count": ctx.denied_tools.as_ref().map_or(0, Vec::len),
-                    "error": self.sanitize_audit_label(&err.to_string()),
-                    "error_kind": tool_error_kind(&err),
-                }),
-            );
-            return ToolResult::err(err);
-        }
-        // 4. Authorize against the role's capabilities. The `satisfied_by`
-        //    method wants `ToolPermissions` (what the role grants); we
-        //    build one from `ctx.capabilities` (a `ToolPermission` — same
-        //    flags, different type).
-        let role_perms = ToolPermissions {
-            read: ctx.capabilities.read,
-            write: ctx.capabilities.write,
-            exec: ctx.capabilities.exec,
-            git: ctx.capabilities.git,
-            network: ctx.capabilities.network,
-        };
-        if !def.permission.satisfied_by(&role_perms) {
-            let err = ToolError::PermissionDenied(format!(
-                "{} requires {:?}, role grants {:?}",
-                call.name, def.permission, role_perms
-            ));
+        // 3. The role's tool policy, the one answer to whether this role may
+        //    run this tool: the names its contract and its task deny or
+        //    allow, and the capabilities the tool needs (gap-5a09e2).
+        let granted = format!("{:?}", ctx.capabilities);
+        if let Err(err) = self.safety.tool_policy(ctx).check(def) {
             self.emit_audit(
                 ctx,
                 call,
@@ -765,7 +734,7 @@ impl ToolDispatcher {
                 "denied",
                 &json!({
                     "required": format!("{:?}", def.permission),
-                    "granted": format!("{:?}", role_perms),
+                    "granted": granted,
                     "error": self.sanitize_audit_label(&err.to_string()),
                     "error_kind": tool_error_kind(&err),
                 }),
@@ -779,7 +748,7 @@ impl ToolDispatcher {
             "granted",
             &json!({
                 "required": format!("{:?}", def.permission),
-                "granted": format!("{:?}", role_perms),
+                "granted": granted,
             }),
         );
         // 3b. Extension hooks may transform parameters, but cannot replace the
@@ -1477,30 +1446,6 @@ fn duration_to_ms(duration: Duration) -> u64 {
     } else {
         millis as u64
     }
-}
-
-fn tool_filter_block_reason(
-    tool_name: &str,
-    allowed_tools: Option<&[String]>,
-    denied_tools: Option<&[String]>,
-) -> Option<String> {
-    if let Some(denied_tools) = denied_tools
-        && denied_tools.iter().any(|name| name == tool_name)
-    {
-        return Some(format!(
-            "tool '{tool_name}' is blocked because it is listed in denied_tools"
-        ));
-    }
-
-    if let Some(allowed_tools) = allowed_tools
-        && !allowed_tools.iter().any(|name| name == tool_name)
-    {
-        return Some(format!(
-            "tool '{tool_name}' is blocked because it is not listed in allowed_tools"
-        ));
-    }
-
-    None
 }
 
 fn bounded_utf8_prefix(value: &str, max_bytes: usize) -> String {
@@ -3205,15 +3150,18 @@ mod tests {
             _ => serde_json::json!({}),
         };
 
-        // The tools each role may run, in the registry's order.
+        // The tools each role may run, in the registry's order. An MCP or
+        // plugin tool runs only with the capabilities the role's profile
+        // grants (gap-5a09e2): a role that may not edit files may not
+        // edit them through `mcp.write` or `plugin.edit` either.
         let expected: [(&str, &str); 10] = [
             (
                 "architect",
-                "read_file glob grep ls todo_write task exit_plan_mode mcp.read mcp.write plugin.note plugin.read plugin.edit plugin.run plugin.git",
+                "read_file glob grep ls todo_write task exit_plan_mode mcp.read plugin.note plugin.read",
             ),
             (
                 "auditor",
-                "read_file glob grep bash ls todo_write task exit_plan_mode run_tests mcp.read mcp.write plugin.note plugin.read plugin.edit plugin.run plugin.git",
+                "read_file glob grep bash ls todo_write task exit_plan_mode run_tests mcp.read plugin.note plugin.read plugin.run",
             ),
             (
                 "auto-fixer",
@@ -3225,23 +3173,23 @@ mod tests {
             ),
             (
                 "quick-reviewer",
-                "read_file glob grep bash ls todo_write task exit_plan_mode run_tests mcp.read mcp.write plugin.note plugin.read plugin.edit plugin.run plugin.git",
+                "read_file glob grep bash ls todo_write task exit_plan_mode run_tests mcp.read plugin.note plugin.read plugin.run",
             ),
             (
                 "researcher",
-                "read_file glob grep ls web_fetch web_search todo_write task exit_plan_mode run_tests mcp.read mcp.write mcp.fetch mcp.post plugin.note plugin.read plugin.edit plugin.run plugin.git",
+                "read_file glob grep ls web_fetch web_search todo_write task exit_plan_mode run_tests mcp.read mcp.fetch plugin.note plugin.read",
             ),
             (
                 "reviewer",
-                "read_file glob grep bash ls todo_write task exit_plan_mode run_tests mcp.read mcp.write plugin.note plugin.read plugin.edit plugin.run plugin.git",
+                "read_file glob grep bash ls todo_write task exit_plan_mode run_tests mcp.read plugin.note plugin.read plugin.run",
             ),
             (
                 "scribe",
-                "read_file write_file edit_file multi_edit glob grep ls notebook_edit todo_write task exit_plan_mode apply_patch mcp.read mcp.write plugin.note plugin.read plugin.edit plugin.run plugin.git",
+                "read_file write_file edit_file multi_edit glob grep ls notebook_edit todo_write task exit_plan_mode apply_patch mcp.read mcp.write plugin.note plugin.read plugin.edit",
             ),
             (
                 "strategist",
-                "read_file glob grep ls todo_write task exit_plan_mode mcp.read mcp.write plugin.note plugin.read plugin.edit plugin.run plugin.git",
+                "read_file glob grep ls todo_write task exit_plan_mode mcp.read plugin.note plugin.read",
             ),
             ("unknown-role", ""),
         ];

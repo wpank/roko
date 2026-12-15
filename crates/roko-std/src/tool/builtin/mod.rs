@@ -99,26 +99,33 @@ pub static ROKO_BUILTIN_TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
     tools
 });
 
+/// The names of roko-std's own sixteen tools, in [`ROKO_BUILTIN_TOOLS`] order.
+///
+/// These are the tools roko-std runs itself. The role profiles
+/// ([`crate::roles`]) are written in these names; roko-agent's tool policy
+/// holds any other tool to the capabilities a role grants.
+pub const STD_TOOL_NAMES: [&str; 16] = [
+    read_file::NAME,
+    write_file::NAME,
+    edit_file::NAME,
+    multi_edit::NAME,
+    glob::NAME,
+    grep::NAME,
+    bash::NAME,
+    ls::NAME,
+    web_fetch::NAME,
+    web_search::NAME,
+    notebook_edit::NAME,
+    todo_write::NAME,
+    task_agent::NAME,
+    exit_plan_mode::NAME,
+    apply_patch::NAME,
+    run_tests::NAME,
+];
+
 /// Canonical names of all built-in tools, in [`ROKO_BUILTIN_TOOLS`] order.
 pub static BUILTIN_TOOL_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-    let mut names = vec![
-        read_file::NAME,
-        write_file::NAME,
-        edit_file::NAME,
-        multi_edit::NAME,
-        glob::NAME,
-        grep::NAME,
-        bash::NAME,
-        ls::NAME,
-        web_fetch::NAME,
-        web_search::NAME,
-        notebook_edit::NAME,
-        todo_write::NAME,
-        task_agent::NAME,
-        exit_plan_mode::NAME,
-        apply_patch::NAME,
-        run_tests::NAME,
-    ];
+    let mut names = STD_TOOL_NAMES.to_vec();
     #[cfg(feature = "chain")]
     names.extend_from_slice(&roko_chain::tools::CHAIN_TOOL_NAMES);
     names.extend_from_slice(&github::GITHUB_TOOL_NAMES);

@@ -43,8 +43,6 @@ pub struct SafetyLayer {
     pub contract: AgentContract,
     pub warrant: Option<AgentWarrant>,
     pub temporal_monitor: Option<Arc<Mutex<TemporalMonitor>>>,
-    pub tool_permission_policy: ToolPermissionPolicy,
-    pub tool_permission_list: Vec<String>,
     pub sandbox_level: SandboxLevel,
     // ... internal fields
 }
@@ -325,7 +323,7 @@ the monitor records a `Violation`.
 |--------|---------|
 | `allowlist` | AllowlistGuard for tool access control |
 | `authz` | Authorization decisions, confirmation channels, escalation targets |
-| `capabilities` | AgentWarrant, Capability, ToolPermissionPolicy, plugin tier checks |
+| `capabilities` | Capability, plugin tier checks |
 | `data_llm` | DataLlmRouter for sanitizing inputs to data-processing tools |
 | `hallucination` | HallucinationDetector for detecting fabricated tool outputs |
 | `hooks` | SafetyHook trait, CorrigibilityHook, TaintLevelHook, TaintedString |

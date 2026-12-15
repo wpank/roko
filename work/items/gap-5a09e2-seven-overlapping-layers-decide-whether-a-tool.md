@@ -82,3 +82,18 @@ The verify passes: the table test exists and one function computes the effective
 
 High-traffic path: every in-process provider's tool loop goes through it. RB1 owns the dispatcher in the 2026-12-09
 round; coordinate.
+
+2026-12-15 (R2-1): done for roko's own tool loops. `EffectiveToolPolicy` (`safety/tool_policy.rs`) is computed per
+call and asked once, in the dispatcher (the def-less provider pre-checks get its name rules); a tool outside
+roko-std's sixteen needs the role's grant, which follows from the profile's name rules (a capability is granted when
+the role may run every roko-std tool that needs it), unless a list names the tool. Role restrictions are written
+once: the YAMLs name no tools and `load_for_role` adds the profile's. Deleted: layer 1 (`ToolPermissionPolicy`, the
+permission list), the dispatcher's own steps 3 and 4 and the contract's name checks (now the policy), the dead
+`unwrap_or_else`. Capability-based denial applies to tools outside the profiles only, as the round's brief asked
+(fail closed for MCP and plugin tools); roko-std's own tools keep their name-based decisions, so whether to deny
+those by capability too (a researcher's `run_tests`, a strategist's `task`) stays Will's question
+(`effective_tool_policy_table` shows both).
+Left, in gap-6cbbe6: the Claude CLI's MCP tools (its hook knows neither the role nor the annotations) and
+`AgentRole::tool_permissions`, a second per-role capability table. Layer 7 (the sandbox level's bits) stays: it
+restricts the environment, not the role. roko-cli's `task_parser.rs` and `graph_task_dispatch/routing_context.rs`
+keep the dead `unwrap_or_else` after a `RestrictedFallback` load; `AgentContract::load_or_restricted` replaces it.

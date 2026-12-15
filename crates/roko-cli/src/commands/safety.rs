@@ -467,7 +467,8 @@ mod tests {
 
     use clap::Parser;
     use roko_agent::dispatcher::{HandlerResolver, ToolDispatcher};
-    use roko_agent::{ReleasedControl, ReleasedToolControl, SafetyLayer, ToolPermissionPolicy};
+    use roko_agent::safety::contract::AgentContract;
+    use roko_agent::{ReleasedControl, ReleasedToolControl, SafetyLayer};
     use roko_core::tool::{
         ToolCall, ToolCategory, ToolContext, ToolDef, ToolError, ToolHandler, ToolPermission,
         ToolRegistry, ToolResult, ToolResultContent, VecToolRegistry,
@@ -574,8 +575,7 @@ mod tests {
             ToolPermission::read_only(),
         );
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![def]));
-        let safety_layer = SafetyLayer::with_defaults()
-            .with_tool_permission_policy(ToolPermissionPolicy::DenyExplicit, Vec::new());
+        let safety_layer = SafetyLayer::with_defaults().with_contract(AgentContract::default());
         let dispatcher = ToolDispatcher::new(registry, resolver).with_safety(safety_layer);
         let context = ToolContext::testing(workspace.path());
         let call = |id: &str| ToolCall::new(id, "lookup", serde_json::json!({}));
@@ -789,8 +789,7 @@ mod tests {
             ToolPermission::executes(),
         );
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![def]));
-        let safety_layer = SafetyLayer::with_defaults()
-            .with_tool_permission_policy(ToolPermissionPolicy::DenyExplicit, Vec::new());
+        let safety_layer = SafetyLayer::with_defaults().with_contract(AgentContract::default());
         let dispatcher = ToolDispatcher::new(registry, resolver).with_safety(safety_layer);
         let context = ToolContext::testing(workspace.path());
         let bash = |id: &str, command: &str| {
@@ -872,8 +871,7 @@ mod tests {
         let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![
             roko_std::tool::builtin::bash::tool_def(),
         ]));
-        let safety_layer = SafetyLayer::with_defaults()
-            .with_tool_permission_policy(ToolPermissionPolicy::DenyExplicit, Vec::new());
+        let safety_layer = SafetyLayer::with_defaults().with_contract(AgentContract::default());
         let dispatcher = ToolDispatcher::new(registry, resolver).with_safety(safety_layer);
         let context =
             ToolContext::testing(workspace.path()).with_correlation(CorrelationEnvelope {

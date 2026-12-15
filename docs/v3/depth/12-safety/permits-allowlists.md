@@ -18,9 +18,16 @@ The Roko tool permission system operates at three levels that compose conjunctiv
 A tool call succeeds only if the role grants the required permissions AND the tool is
 not on the task's deny list AND (if an allow list exists) the tool is on the allow list.
 
+One type puts the three together for each call: `EffectiveToolPolicy`
+(`crates/roko-agent/src/safety/tool_policy.rs`), which the dispatcher asks once, before
+any hook or handler. A tool that is not one of roko-std's sixteen (an MCP server's, a
+plugin's) needs what the role's own profile grants as well as what the tool loop grants,
+unless an allow list names it: a role grants a capability when it may run every roko-std
+tool that needs it.
+
 ---
 
-## 2. ToolPermissionPolicy
+## 2. ToolPermission
 
 The `ToolPermission` struct declares what a tool requires:
 

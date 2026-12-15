@@ -868,21 +868,33 @@ Every capability-related event is logged as a Signal on the Bus:
 
 ## 8. Permits and Allowlists
 
-### 8.1 Tool Permission Policy
+### 8.1 The Tool Policy
 
-The `ToolPermissionPolicy` governs the default for unconfigured tools:
+Whether a role's agent may run a tool is decided in one place,
+`EffectiveToolPolicy` (`roko-agent/src/safety/tool_policy.rs`). The dispatcher
+computes it for each call and asks it before any hook or handler runs. It
+refuses a tool when:
 
-```rust
-pub enum ToolPermissionPolicy {
-    AllowExplicit,  // Fail-closed: only listed tools are permitted (default)
-    DenyExplicit,   // Fail-open: all tools permitted unless listed
-}
-```
+1. the role's contract (`ForbiddenTools`, which roko-std's role profile
+   supplies when the contract loads) or the task (`denied_tools`) denies its
+   name;
+2. a list that narrows the role's tools does not name it: the contract's
+   `allowed_tools`, the task's `allowed_tools`, or the role's
+   `[agent.roles.<role>] tools` globs;
+3. it needs a capability that is not granted. The tool loop's capabilities
+   apply to every tool (they give the network to the researcher alone). A tool
+   that is not one of roko-std's sixteen, such as an MCP server's or a
+   plugin's, also needs the role's own grant, unless a list in 2 names it. The
+   role grants a capability when it may run every roko-std tool that needs it,
+   so a researcher, which may not edit files, may not call an MCP server's
+   `write_file` either.
 
-Under `AllowExplicit` (the default):
-- An empty tool list denies everything.
-- The wildcard `"*"` permits all tools.
-- Unknown roles that have no matching YAML bundle cannot access any tools.
+A role roko ships no contract for gets the restricted contract, whose empty
+`allowed_tools` refuses every tool; `SafetyLayer::with_defaults()`, which names
+no role, does the same. A role's restrictions are written once, in roko-std's
+`RoleToolProfile`s: the bundled contract YAMLs hold invariants, budgets,
+governance and recovery. The test `effective_tool_policy_table` pins which
+tools each bundled role may run.
 
 ### 8.2 Role Contracts
 
@@ -1565,7 +1577,7 @@ sequenceDiagram
     Note over Pre: PathPolicy -- deny outside worktree
     Note over Pre: SandboxPolicy -- enforce level
     Note over Pre: RateLimiter -- deny if exceeded
-    Note over Pre: ToolPermissionPolicy -- allowlist
+    Note over Pre: EffectiveToolPolicy -- the role's tools
     Note over Pre: AgentContract -- invariants
     Note over Pre: TemporalMonitor -- LTL props
     Note over Pre: CorrigibilityHook -- 5 heads
@@ -1593,7 +1605,7 @@ SafetyLayer::check_pre_execution()
   +--> PathPolicy::check()          -- deny paths outside worktree
   +--> SandboxPolicy::check_call()  -- enforce sandbox level restrictions
   +--> RateLimiter::check()         -- deny if rate limit exceeded
-  +--> ToolPermissionPolicy::check() -- deny if tool not in allowlist
+  +--> EffectiveToolPolicy::check()  -- deny a tool the role may not run
   +--> AgentContract::check()       -- deny if contract invariant violated
   +--> TemporalMonitor::evaluate()  -- deny if LTL property violated
   +--> CorrigibilityHook            -- deny if corrigibility head vetoes

@@ -7,6 +7,8 @@
 //!
 //! # Families (wave 1)
 //!
+//! - [`tool_policy`] — whether a role may run a tool at all: one policy per
+//!   call, which the dispatcher asks before any other check
 //! - [`path`] (§36.46) — worktree-relative canonicalization & escape prevention
 //! - shell commands (§36.47, §36.49) — roko's one shell-command policy, below
 //! - [`network`] (§36.48) — outbound-destination allowlist for network tools
@@ -60,6 +62,7 @@ pub mod result_filter;
 pub mod sandbox;
 pub mod scrub;
 pub mod taint_propagation;
+pub mod tool_policy;
 pub mod witness;
 
 use std::collections::HashMap;
@@ -67,7 +70,6 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
 
-use regex::Regex;
 use roko_core::config::schema::{RokoConfig, RoleOverride};
 use roko_core::corrigibility::ActionContext;
 use roko_core::extension::CamelTaintLevel;
@@ -79,12 +81,11 @@ use self::network::NetworkPolicy;
 use self::path::PathPolicy;
 use self::rate_limit::{RateLimitKey, RateLimiter};
 use self::scrub::ScrubPolicy;
+use self::tool_policy::ToolNames;
 
 use self::capabilities::exec_capability_from_command;
 pub use authz::{AuthorizationEvidence, AuthorizationSource};
-pub use capabilities::{
-    Capability, PluginTier, ToolPermissionPolicy, check_plugin_tier, check_tool_permission,
-};
+pub use capabilities::{Capability, PluginTier, check_plugin_tier};
 pub use data_llm::{
     DataLlmAuditEntry, DataLlmBoundary, DataLlmDecision, DataLlmRouter, DataLlmWithheld,
     SanitizeResult, sanitize_input,
@@ -107,6 +108,7 @@ pub use recursive::{
 pub use result_filter::ResultFilter;
 pub use sandbox::{SandboxLevel, SandboxPolicy};
 pub use taint_propagation::{PropagationAudit, TaintReason, TaintTracker};
+pub use tool_policy::EffectiveToolPolicy;
 pub use witness::{IntegrityViolation, VertexKind, WitnessDag, WitnessLogger, WitnessVertex};
 
 // ─── Orchestrator-level safety violation types (AGT-01) ────────────────────
@@ -345,74 +347,34 @@ pub struct SafetyLayer {
     pub role: String,
     /// Declarative contract enforced for this role.
     pub contract: AgentContract,
-    /// Role-local tool whitelists loaded from config.
-    role_tools: HashMap<String, ToolWhitelist>,
+    /// Role-local tool globs loaded from config (`[agent.roles.<role>]
+    /// tools`), which the tool policy holds the role to.
+    role_tools: HashMap<String, ToolNames>,
     /// Role overrides keyed by both section name and any explicit role alias.
     role_overrides: HashMap<String, RoleOverride>,
-    /// Tool permission policy governing the default for unconfigured tools.
-    ///
-    /// When set to [`AllowExplicit`](ToolPermissionPolicy::AllowExplicit)
-    /// (the default), only tools listed in `tool_permission_list` are
-    /// permitted — everything else is denied (fail-closed).
-    ///
-    /// When set to [`DenyExplicit`](ToolPermissionPolicy::DenyExplicit),
-    /// all tools are permitted unless they appear in `tool_permission_list`.
-    pub tool_permission_policy: ToolPermissionPolicy,
-    /// The list of tool names evaluated against `tool_permission_policy`.
-    ///
-    /// Under `AllowExplicit` this is the set of allowed tools (empty = deny
-    /// all). Under `DenyExplicit` this is the set of denied tools (empty =
-    /// allow all). The wildcard `"*"` is recognised under `AllowExplicit`
-    /// to permit every tool.
-    pub tool_permission_list: Vec<String>,
     /// Sandbox enforcement level applied at tool, subprocess, and agent
     /// dispatch boundaries.
     pub sandbox_level: SandboxLevel,
 }
 
-#[derive(Debug, Clone, Default)]
-struct ToolWhitelist(Vec<Regex>);
-
-impl ToolWhitelist {
-    fn from_patterns(patterns: &[String]) -> Self {
-        let patterns = patterns
-            .iter()
-            .map(|pattern| glob_to_regex(pattern))
-            .collect();
-        Self(patterns)
-    }
-
-    fn matches(&self, tool: &str) -> bool {
-        self.0.iter().any(|pattern| pattern.is_match(tool))
-    }
-}
-
 impl SafetyLayer {
     /// Construct with all default policies enabled.
+    ///
+    /// No role is set, so the contract is the restricted one, which allows
+    /// no tool: a dispatcher whose caller never named a role runs nothing
+    /// until [`Self::with_role`] or [`Self::with_contract`] says what the
+    /// role may run.
     #[must_use]
     pub fn with_defaults() -> Self {
-        // Use a hardened default contract rather than a permissive one.
-        // The `default` role has no bundled YAML, so without this the
-        // contract would have zero restrictions.  We apply the same
-        // invariants/governance as `AgentContract::restricted` but leave
-        // `allowed_tools = None` so the TOML role-tools whitelist (or lack
-        // thereof) remains the binding tool-access constraint.
-        let contract = AgentContract::hardened_default("default");
         Self {
             network_policy: NetworkPolicy::default(),
             path_policy: PathPolicy::default(),
             scrub_policy: ScrubPolicy::default(),
             rate_limiter: Some(Arc::new(RateLimiter::with_defaults())),
             role: "default".into(),
-            contract,
+            contract: AgentContract::restricted("default"),
             role_tools: HashMap::new(),
             role_overrides: HashMap::new(),
-            // Fail-closed: deny all tools by default. Callers must explicitly
-            // grant tools via `with_role()`, `with_contract()`, or
-            // `with_tool_permission_list()`. This ensures unknown roles that
-            // have no matching YAML bundle cannot access any tools.
-            tool_permission_policy: ToolPermissionPolicy::AllowExplicit,
-            tool_permission_list: vec![],
             sandbox_level: SandboxLevel::Restrict,
         }
     }
@@ -445,8 +407,6 @@ impl SafetyLayer {
             contract: AgentContract::permissive("test"),
             role_tools: HashMap::new(),
             role_overrides: HashMap::new(),
-            tool_permission_policy: ToolPermissionPolicy::AllowExplicit,
-            tool_permission_list: vec!["*".to_string()],
             sandbox_level: SandboxLevel::None,
         }
     }
@@ -461,67 +421,32 @@ impl SafetyLayer {
         layer
     }
 
-    /// Override the role label used in rate-limit keys.
-    ///
-    /// Setting a known role grants wildcard tool-permission-list access
-    /// so the contract's own `allowed_tools` becomes the binding
-    /// per-tool constraint (the fail-closed default denies everything
-    /// until a role is explicitly applied).
+    /// Hold the layer to `role`: its bundled contract (the restricted one
+    /// for a role roko has none for) and the role's `[agent.roles]` config.
+    /// The role also labels the rate-limit keys.
     #[must_use]
     pub fn with_role(mut self, role: impl Into<String>) -> Self {
         let role = role.into();
         self.contract = self.contract_for_role(&role);
         self.role = role;
-        // A known role lifts the outer tool-permission gate; the
-        // contract's allowed_tools field is the binding constraint.
-        self.tool_permission_list = vec!["*".to_string()];
         self
     }
 
-    /// Override the contract attached to the safety layer.
-    ///
-    /// Setting an explicit contract grants wildcard tool-permission-list
-    /// access so the contract's own `allowed_tools` becomes the binding
-    /// per-tool constraint.
+    /// Hold the layer to `contract`, and to its role's `[agent.roles]` tool
+    /// globs.
     #[must_use]
     pub fn with_contract(mut self, contract: AgentContract) -> Self {
         self.role = contract.role.clone();
         self.contract = contract;
-        // An explicit contract lifts the outer tool-permission gate.
-        self.tool_permission_list = vec!["*".to_string()];
         self
     }
 
-    /// Set the tool permission policy and corresponding tool list.
-    ///
-    /// Under [`AllowExplicit`](ToolPermissionPolicy::AllowExplicit),
-    /// `tools` is the set of tools that are permitted (fail-closed: any
-    /// tool not in the list is denied). Under
-    /// [`DenyExplicit`](ToolPermissionPolicy::DenyExplicit), `tools` is
-    /// the set of tools that are denied (fail-open: everything else is
-    /// allowed).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use roko_agent::safety::{SafetyLayer, ToolPermissionPolicy};
-    ///
-    /// // Only allow read_file and grep — everything else is denied.
-    /// let layer = SafetyLayer::with_defaults()
-    ///     .with_tool_permission_policy(
-    ///         ToolPermissionPolicy::AllowExplicit,
-    ///         vec!["read_file".into(), "grep".into()],
-    ///     );
-    /// ```
+    /// The tool policy of a call made in `ctx` under this layer: the
+    /// contract, the role's `[agent.roles]` tool globs, and `ctx`'s task
+    /// lists and capabilities ([`EffectiveToolPolicy`]).
     #[must_use]
-    pub fn with_tool_permission_policy(
-        mut self,
-        policy: ToolPermissionPolicy,
-        tools: Vec<String>,
-    ) -> Self {
-        self.tool_permission_policy = policy;
-        self.tool_permission_list = tools;
-        self
+    pub fn tool_policy(&self, ctx: &ToolContext) -> EffectiveToolPolicy {
+        EffectiveToolPolicy::new(&self.contract, self.role_tools.get(&self.role), ctx)
     }
 
     /// Override the sandbox level for this safety layer.
@@ -537,36 +462,27 @@ impl SafetyLayer {
         self.sandbox_level.effective_policy()
     }
 
-    /// Run all pre-execution safety checks for `call` + `ctx`.
+    /// Run the pre-execution safety checks for `call` + `ctx` without the
+    /// tool's definition.
+    ///
+    /// A provider pre-checks the calls a response holds this way. The role's
+    /// tool policy applies its name rules here
+    /// ([`EffectiveToolPolicy::check_name`]); the dispatcher, which has the
+    /// definition, applies the whole policy instead.
     ///
     /// Returns `Ok(())` if all policies pass; the first failure
     /// short-circuits and is returned as an `Err`.
     pub fn check_pre_execution(&self, call: &ToolCall, ctx: &ToolContext) -> Result<(), ToolError> {
-        let name = call.name.as_str();
-
         self.sandbox_policy()
             .check_call(call, ctx, &self.path_policy)?;
+        self.tool_policy(ctx).check_name(&call.name)?;
+        self.check_admitted_call(call, ctx)
+    }
 
-        if let Some(whitelist) = self.role_tools.get(&self.role)
-            && !whitelist.matches(name)
-        {
-            return Err(ToolError::PermissionDenied(format!(
-                "tool `{}` is not allowed for role `{}`",
-                call.name, self.role
-            )));
-        }
-
-        // 0. Tool permission policy (fail-closed gate).
-        if !check_tool_permission(
-            name,
-            &self.tool_permission_policy,
-            &self.tool_permission_list,
-        ) {
-            return Err(ToolError::PermissionDenied(format!(
-                "tool `{}` is not permitted under {:?} policy",
-                call.name, self.tool_permission_policy
-            )));
-        }
+    /// The checks of `call`'s arguments and of the contract's invariants and
+    /// governance, after the tool policy has admitted the tool.
+    fn check_admitted_call(&self, call: &ToolCall, ctx: &ToolContext) -> Result<(), ToolError> {
+        let name = call.name.as_str();
 
         // 1. Rate limit (applies to all tools).
         if let Some(ref limiter) = self.rate_limiter {
@@ -614,11 +530,14 @@ impl SafetyLayer {
         Ok(())
     }
 
-    /// Run pre-execution checks with the authoritative tool definition.
+    /// Run the pre-execution checks that follow the tool policy, with the
+    /// authoritative tool definition.
     ///
-    /// This supplements name-based compatibility checks with the declared
-    /// permission bits of MCP, plugin, and other dynamic tools.
-    pub fn check_pre_execution_with_def(
+    /// They are the sandbox, corrigibility, the taint ceiling of a tool that
+    /// writes, runs, uses git or the network, and
+    /// [`Self::check_admitted_call`]. The dispatcher calls it after the
+    /// role's tool policy ([`Self::tool_policy`]) has admitted the tool.
+    pub(crate) fn check_pre_execution_with_def(
         &self,
         def: &roko_core::tool::ToolDef,
         call: &ToolCall,
@@ -642,7 +561,9 @@ impl SafetyLayer {
                 .check_taint_level(ctx.taint_level())
                 .map_err(|violation| violation.into_tool_error())?;
         }
-        self.check_pre_execution(call, ctx)
+        self.sandbox_policy()
+            .check_call(call, ctx, &self.path_policy)?;
+        self.check_admitted_call(call, ctx)
     }
 
     /// Run the subset of safety checks that can be applied to a raw subprocess
@@ -931,23 +852,11 @@ impl SafetyLayer {
         //
         // Exception: when the role has TOML-configured tools in
         // `self.role_tools`, the restricted fallback clears its
-        // `allowed_tools` so the TOML role-tools whitelist (checked
-        // earlier in `check_pre_execution`) is the binding constraint.
-        // This prevents the contract deny-all from overriding explicit
-        // operator configuration.
-        let mut contract = AgentContract::load_for_role_with_mode(
-            role,
-            contract::ContractLoadMode::RestrictedFallback,
-        )
-        .unwrap_or_else(|err| {
-            // RestrictedFallback only returns Err for InvalidRole.
-            tracing::error!(
-                %role,
-                %err,
-                "contract load returned unexpected error; using restricted fallback"
-            );
-            AgentContract::restricted(role)
-        });
+        // `allowed_tools` so the TOML role-tools globs (which the tool
+        // policy holds the role to) are the binding constraint. This
+        // prevents the contract deny-all from overriding explicit operator
+        // configuration.
+        let mut contract = AgentContract::load_or_restricted(role);
 
         // When the restricted fallback produced a deny-all allowlist but
         // the operator explicitly configured an **explicit tools whitelist**
@@ -992,15 +901,15 @@ impl SafetyLayer {
     }
 }
 
-fn build_role_tools(roles: &HashMap<String, RoleOverride>) -> HashMap<String, ToolWhitelist> {
+fn build_role_tools(roles: &HashMap<String, RoleOverride>) -> HashMap<String, ToolNames> {
     let mut role_tools = HashMap::new();
     for (role, override_cfg) in roles {
         let Some(tools) = override_cfg.tools.as_ref() else {
             continue;
         };
-        let whitelist = ToolWhitelist::from_patterns(tools);
+        let globs = ToolNames::from_patterns(tools.as_slice());
         for key in role_override_keys(role, override_cfg) {
-            role_tools.insert(key, whitelist.clone());
+            role_tools.insert(key, globs.clone());
         }
     }
     role_tools
@@ -1025,22 +934,6 @@ fn role_override_keys(section_name: &str, override_cfg: &RoleOverride) -> Vec<St
         keys.push(resolved.to_string());
     }
     keys
-}
-
-fn glob_to_regex(pattern: &str) -> Regex {
-    let mut regex = String::from("^");
-    for ch in pattern.chars() {
-        match ch {
-            '*' => regex.push_str(".*"),
-            '.' | '+' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' | '\\' => {
-                regex.push('\\');
-                regex.push(ch);
-            }
-            _ => regex.push(ch),
-        }
-    }
-    regex.push('$');
-    Regex::new(&regex).expect("generated whitelist regex should compile")
 }
 
 fn shell_command_arg<'a>(program: &str, args: &'a [String]) -> Option<&'a str> {
@@ -1205,17 +1098,9 @@ mod tests {
     }
 
     #[test]
-    fn with_defaults_has_empty_tool_permission_list() {
+    fn with_defaults_holds_the_restricted_contract() {
         let layer = SafetyLayer::with_defaults();
-        assert!(
-            layer.tool_permission_list.is_empty(),
-            "with_defaults() should deny all tools (empty list), got: {:?}",
-            layer.tool_permission_list
-        );
-        assert_eq!(
-            layer.tool_permission_policy,
-            ToolPermissionPolicy::AllowExplicit
-        );
+        assert_eq!(layer.contract.allowed_tools.as_deref(), Some(&[][..]));
     }
 
     #[test]
@@ -1224,8 +1109,8 @@ mod tests {
         let ctx = test_ctx();
         // Use a tool name that is unknown to the sandbox (no filesystem
         // path in its arguments) so the sandbox check passes and the
-        // AllowExplicit policy with an empty list is the gate that
-        // actually rejects the call.
+        // restricted contract's empty allowlist is the gate that actually
+        // rejects the call.
         let call = ToolCall::new(
             "test-id",
             "custom_tool",
@@ -1243,13 +1128,20 @@ mod tests {
     #[test]
     fn with_role_grants_tool_access() {
         let layer = SafetyLayer::with_defaults().with_role("implementer");
-        assert_eq!(layer.tool_permission_list, vec!["*".to_string()]);
+        let policy = layer.tool_policy(&test_ctx());
+        assert!(policy.check_name("read_file").is_ok());
+        assert!(policy.check_name("web_fetch").is_err());
     }
 
     #[test]
     fn with_contract_grants_tool_access() {
         let layer = SafetyLayer::with_defaults().with_contract(AgentContract::permissive("test"));
-        assert_eq!(layer.tool_permission_list, vec!["*".to_string()]);
+        assert!(
+            layer
+                .tool_policy(&test_ctx())
+                .check_name("custom_tool")
+                .is_ok()
+        );
     }
 
     #[test]

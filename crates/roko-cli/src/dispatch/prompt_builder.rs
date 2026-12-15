@@ -1,13 +1,38 @@
-//! Prompt assembly — turn a task + context into an [`AssembledPrompt`].
+//! Prompt assembly for plan tasks: a task and its run's context become an
+//! [`AssembledPrompt`] ([`PromptAssembler::assemble`], for each Graph attempt,
+//! through `Dispatcher::plan`).
 //!
-//! ## Composition (architectural note)
+//! ## What roko-compose does, and what this layer adds
 //!
-//! Prompt construction is a **Compose** verb in the Roko model. This
-//! module owns the runner-facing seam and delegates the heavy lifting to
-//! [`roko_compose::SystemPromptBuilder`] (the 9-layer canonical builder)
-//! via [`RoleSystemPromptSpec`].
-//! Anything provider-specific (token counting, allowlist syntax) belongs
-//! below this layer.
+//! The prompt itself is roko-compose's, and nothing of it is copied here:
+//! [`RoleSystemPromptSpec`] lays out the role's sections and
+//! [`roko_compose::SystemPromptBuilder`] renders them (the 9-layer canonical
+//! builder); `budget_for` gives a role's context budget, `estimate_tokens`
+//! counts, `dynamic_placement` moves sections to the edges a model attends
+//! to, `role_prompts::is_droppable_section` says which sections a cut may
+//! drop, and [`PromptComposer`] fits the sections to the token budget.
+//!
+//! This layer adds what only a plan run knows:
+//! - the runner context: the files in scope, acceptance criteria, verify
+//!   commands, the failing gate's feedback on a retry, dependency outputs, the
+//!   workspace map, `tasks.toml`, the plan brief and source documents, the
+//!   other plans running in the checkout and its prebuilt build trees, each
+//!   held to its role's context limits;
+//! - the knowledge, episode and playbook sources, read from the run's
+//!   [`super::prompt_cache::PromptCache`] snapshot, which go in as one
+//!   section, the task context's domain notes;
+//! - the `[prompt] composition_strategy` and `[sections] pinned` settings, and
+//!   the section bandit (S02 L9), which leaves droppable sections out at
+//!   logged odds;
+//! - prompt experiments' section variants, and the loops the attempt's arm
+//!   set withholds;
+//! - diagnostics: what was included or dropped, the ids learners credit, and
+//!   each retrieved item's exposure.
+//!
+//! Anything provider-specific (token counting for a model, allowlist syntax)
+//! belongs below this layer, in roko-agent. Model choice is not here either:
+//! `ModelRouter` (`model_routing`) routes Graph tasks and `model_selection`
+//! every other command.
 //!
 //! ## What's structured
 //!

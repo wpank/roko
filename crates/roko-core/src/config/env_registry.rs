@@ -999,10 +999,11 @@ fn server_deploy() -> Vec<EnvVarSpec> {
         EnvVarSpec {
             name: "PORT",
             owner: "Server / deploy",
-            purpose: "HTTP server listen port",
+            purpose: "roko serve's listen port (ServerConfig::listen_port); roko serve --detach \
+                      starts its serve with --port and without PORT",
             value_type: ValueType::Uint,
             default: "6677",
-            precedence: "CLI --port > env > config serve.port > 6677",
+            precedence: "CLI --port > env > config server.port > 6677",
             scope: Scope::Server,
             sensitivity: Sensitivity::Public,
             stability: Stability::Stable,

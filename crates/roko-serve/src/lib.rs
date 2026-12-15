@@ -333,26 +333,6 @@ impl ServerBuildConfig {
             .unwrap_or(&self.roko_config.server.bind)
     }
 
-    /// Resolve the effective port from CLI override or config.
-    pub fn effective_port(&self) -> u16 {
-        self.port.unwrap_or_else(|| {
-            // Prefer [serve].port when [server].port is still the default.
-            if self.roko_config.server.port == 6677 {
-                self.roko_config
-                    .serve
-                    .port
-                    .unwrap_or(self.roko_config.server.port)
-            } else {
-                self.roko_config.server.port
-            }
-        })
-    }
-
-    /// Resolve the effective address string (`bind:port`).
-    pub fn effective_addr(&self) -> String {
-        format!("{}:{}", self.effective_bind(), self.effective_port())
-    }
-
     /// Persist the resolved listener bind into the configuration shared with
     /// request handlers. CLI overrides must be visible to authorization checks;
     /// retaining the file value here can otherwise misclassify a public listener
@@ -377,23 +357,20 @@ impl ServerBuildConfig {
 /// `serve.acknowledge_public_risk` / `serve.auth.enabled` checks in
 /// [`validate_bind_safety`]).
 ///
-/// `PORT` stands in for the configured port only: an explicit `--port`
-/// beats it (gap-fb1594).
+/// The port is roko-core's one rule ([`ServerConfig::listen_port`]):
+/// `--port`, then `PORT`, then `[server].port` (gap-fb1594, bug-76085e).
+///
+/// [`ServerConfig::listen_port`]: roko_core::config::ServerConfig::listen_port
 pub(crate) fn resolve_bind_with_port_env(
-    config_bind: &str,
+    server: &roko_core::config::ServerConfig,
     cli_bind_override: Option<&str>,
-    config_port: u16,
     cli_port_override: Option<u16>,
     port_env: Option<&str>,
 ) -> Result<(String, u16)> {
-    let resolved_port = match (cli_port_override, port_env) {
-        (Some(port), _) => port,
-        (None, Some(value)) => value
-            .parse::<u16>()
-            .with_context(|| format!("PORT env var must be a valid u16 (got {value:?})"))?,
-        (None, None) => config_port,
-    };
-    let resolved_bind = cli_bind_override.unwrap_or(config_bind).to_string();
+    let resolved_port = server
+        .listen_port(cli_port_override, port_env)
+        .map_err(anyhow::Error::msg)?;
+    let resolved_bind = cli_bind_override.unwrap_or(&server.bind).to_string();
     Ok((resolved_bind, resolved_port))
 }
 
@@ -403,7 +380,6 @@ pub(crate) fn resolve_bind_with_port_env(
 /// constructed application state together so the same server implementation
 /// can be reused by the CLI and future embedders.
 pub struct ServerBuilder {
-    addr: String,
     config: ServerBuildConfig,
     state: Option<Arc<AppState>>,
 }
@@ -412,9 +388,7 @@ impl ServerBuilder {
     /// Start a new server builder from the resolved runtime config.
     #[must_use]
     pub fn new(config: ServerBuildConfig) -> Self {
-        let addr = config.effective_addr();
         Self {
-            addr,
             config,
             state: None,
         }
@@ -453,25 +427,20 @@ impl ServerBuilder {
         // port and keep the bind from config (default `127.0.0.1`). Setting
         // `[server].bind = "0.0.0.0"` in `roko.toml` is the explicit opt-in.
         // An explicit `--port` beats it (gap-fb1594).
-        let port_env = std::env::var("PORT")
-            .ok()
-            .filter(|_| self.config.port.is_none());
-        let addr = if let Some(value) = port_env.as_deref() {
-            let (bind, port) = resolve_bind_with_port_env(
-                &effective_bind,
-                self.config.bind.as_deref(),
-                self.config.roko_config.server.port,
-                self.config.port,
-                Some(value),
-            )?;
+        let port_env = std::env::var("PORT").ok();
+        let (bind, port) = resolve_bind_with_port_env(
+            &self.config.roko_config.server,
+            Some(&effective_bind),
+            self.config.port,
+            port_env.as_deref(),
+        )?;
+        if self.config.port.is_none() && port_env.is_some() {
             info!(
                 "PORT env var detected ({port}); binding to {bind}:{port} \
                  (set `[server].bind = \"0.0.0.0\"` for a public bind)"
             );
-            format!("{bind}:{port}")
-        } else {
-            self.addr.clone()
-        };
+        }
+        let addr = format!("{bind}:{port}");
 
         let workdir = self.config.workdir.clone();
         let runtime = Arc::clone(&self.config.runtime);
@@ -4876,6 +4845,14 @@ mod tests {
         assert_eq!(started.elapsed(), grace);
     }
 
+    /// The `[server]` table with `bind` and the default port, 6677.
+    fn server_bound_to(bind: &str) -> roko_core::config::ServerConfig {
+        roko_core::config::ServerConfig {
+            bind: bind.to_string(),
+            ..roko_core::config::ServerConfig::default()
+        }
+    }
+
     /// T3-25: a `PORT` env override must replace **only** the port, leaving
     /// the configured bind (default `127.0.0.1`) intact. Cloud platforms set
     /// `PORT` to choose a port; they do not (and should not) imply a public
@@ -4883,10 +4860,9 @@ mod tests {
     #[test]
     fn port_env_override_keeps_loopback_bind_by_default() {
         let (bind, port) = resolve_bind_with_port_env(
-            "127.0.0.1", // server.bind default
-            None,        // no CLI --bind
-            6677,        // server.port default
-            None,        // no CLI --port
+            &server_bound_to("127.0.0.1"), // the [server] defaults
+            None,                          // no CLI --bind
+            None,                          // no CLI --port
             Some("8080"),
         )
         .expect("resolve");
@@ -4899,7 +4875,8 @@ mod tests {
     #[test]
     fn port_env_override_respects_explicit_public_bind() {
         let (bind, port) =
-            resolve_bind_with_port_env("0.0.0.0", None, 6677, None, Some("8080")).expect("resolve");
+            resolve_bind_with_port_env(&server_bound_to("0.0.0.0"), None, None, Some("8080"))
+                .expect("resolve");
         assert_eq!(bind, "0.0.0.0");
         assert_eq!(port, 8080);
     }
@@ -4910,12 +4887,13 @@ mod tests {
     /// `--port` beats it (gap-fb1594).
     #[test]
     fn port_env_override_respects_cli_bind_override() {
+        let loopback = server_bound_to("127.0.0.1");
         let (bind, port) =
-            resolve_bind_with_port_env("127.0.0.1", Some("10.0.0.5"), 6677, Some(7777), Some("80"))
+            resolve_bind_with_port_env(&loopback, Some("10.0.0.5"), Some(7777), Some("80"))
                 .expect("resolve");
         assert_eq!(bind, "10.0.0.5");
         assert_eq!(port, 7777);
-        let (_, port) = resolve_bind_with_port_env("127.0.0.1", None, 6677, None, Some("80"))
+        let (_, port) = resolve_bind_with_port_env(&loopback, None, None, Some("80"))
             .expect("resolve without --port");
         assert_eq!(port, 80);
     }
@@ -4924,14 +4902,14 @@ mod tests {
     /// fall through to config defaults).
     #[test]
     fn no_port_env_falls_back_to_cli_or_config() {
-        let (bind, port) = resolve_bind_with_port_env("127.0.0.1", None, 6677, None, None)
-            .expect("resolve fallback");
+        let loopback = server_bound_to("127.0.0.1");
+        let (bind, port) =
+            resolve_bind_with_port_env(&loopback, None, None, None).expect("resolve fallback");
         assert_eq!(bind, "127.0.0.1");
         assert_eq!(port, 6677);
 
-        let (bind, port) =
-            resolve_bind_with_port_env("127.0.0.1", Some("0.0.0.0"), 6677, Some(9999), None)
-                .expect("resolve overrides");
+        let (bind, port) = resolve_bind_with_port_env(&loopback, Some("0.0.0.0"), Some(9999), None)
+            .expect("resolve overrides");
         assert_eq!(bind, "0.0.0.0");
         assert_eq!(port, 9999);
     }
@@ -5004,8 +4982,13 @@ mod tests {
 
     #[test]
     fn invalid_port_env_returns_error() {
-        let err = resolve_bind_with_port_env("127.0.0.1", None, 6677, None, Some("not-a-port"))
-            .expect_err("non-numeric PORT must fail");
+        let err = resolve_bind_with_port_env(
+            &server_bound_to("127.0.0.1"),
+            None,
+            None,
+            Some("not-a-port"),
+        )
+        .expect_err("non-numeric PORT must fail");
         let msg = err.to_string();
         assert!(
             msg.contains("PORT env var must be a valid u16"),

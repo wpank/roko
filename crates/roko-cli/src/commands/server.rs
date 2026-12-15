@@ -232,9 +232,14 @@ pub(crate) async fn cmd_serve(cli: &Cli, flags: ServeFlags) -> Result<i32> {
         roko_config.serve.terminal_enabled = true;
     }
 
-    // Capture bind/port before roko_config is moved into ServerBuildConfig.
+    // Capture bind/port before roko_config is moved into ServerBuildConfig:
+    // the portal line falls back to them when serve.json cannot be read. The
+    // port is the one the server binds (`ServerConfig::listen_port`).
     let serve_bind = roko_config.server.bind.clone();
-    let serve_port = roko_config.server.port;
+    let serve_port = roko_config
+        .server
+        .listen_port(port, std::env::var("PORT").ok().as_deref())
+        .unwrap_or(roko_config.server.port);
     // Mint an ephemeral launch token when auth is enabled, the bind is
     // loopback-only, and no API key is pre-configured.  The token is delivered
     // via URL fragment — it never reaches a server log.

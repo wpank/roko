@@ -264,14 +264,6 @@ fn non_empty_env_value(value: &str) -> Option<String> {
     }
 }
 
-fn effective_config_port(config: &RokoConfig) -> u16 {
-    if config.server.port == roko_core::defaults::DEFAULT_SERVE_PORT {
-        config.serve.port.unwrap_or(config.server.port)
-    } else {
-        config.server.port
-    }
-}
-
 fn serve_url_from_bind_and_port(bind: &str, port: u16) -> String {
     let bind = bind.trim();
     let host = match bind {
@@ -790,9 +782,12 @@ impl SessionManager {
         Ok((sess_gen, rx))
     }
 
+    /// The server URL a session sees until the listener is bound: the
+    /// configured `[server]` bind and port, which
+    /// [`Self::configure_server_env_from_addr`] replaces with the bound
+    /// address.
     pub(crate) fn configure_server_env_from_config(&self, config: &RokoConfig) {
-        let serve_url =
-            serve_url_from_bind_and_port(&config.server.bind, effective_config_port(config));
+        let serve_url = serve_url_from_bind_and_port(&config.server.bind, config.server.port);
         self.configure_server_env(serve_url);
     }
 

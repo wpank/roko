@@ -1678,6 +1678,11 @@ const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
         "server.workspace_gc_interval_secs was removed with the ephemeral workspace \
          routes it collected (/api/workspaces, gap-814eb8)",
     ),
+    (
+        "serve.port",
+        "serve.port was removed because [server].port sets the same port and roko serve \
+         counted only one of them (bug-76085e); set the port in [server].port",
+    ),
 ];
 
 /// Why the dotted `key` was removed, when [`REMOVED_CONFIG_KEYS`] lists it
@@ -2015,7 +2020,6 @@ fn build_schema_tree() -> toml::Value {
     // appear in the serialized schema tree and are not stripped.
     config.github.owner = Some(String::new());
     config.github.repo = Some(String::new());
-    config.serve.port = Some(0);
     config.project.default_domain = Some(crate::task::TaskDomain::Code);
     config.subscriptions.push(SubscriptionConfig::default());
 
@@ -4716,9 +4720,6 @@ env_passthrough = ["CARGO_*"]
 [github]
 owner = "nunchi"
 repo = "roko"
-
-[serve]
-port = 7788
 "#,
         )
         .expect("write roko.toml");
@@ -4745,7 +4746,6 @@ port = 7788
             ("architectural".to_string(), "claude-opus-4-6".to_string()),
         ]);
         assert_eq!(agent.tier_models, tiers);
-        assert_eq!(config.serve.port, Some(7788));
 
         // The keys that already had one.
         assert_eq!(agent.command.as_deref(), Some("claude"));
@@ -5077,6 +5077,29 @@ workspace_gc_interval_secs = 300
             removed_config_key_reason("agent.roles.reviewer.model"),
             None
         );
+    }
+
+    /// bug-76085e: `[server].port` is the one key for roko serve's port. A
+    /// roko.toml that still sets `[serve].port` loads, is told that key is
+    /// gone, and the port is `[server].port`'s whatever either one holds.
+    #[test]
+    fn serve_port_is_removed_and_server_port_sets_the_port() {
+        for (server_port, serve_port) in [(7001, 7002), (6677, 7002), (7001, 6677)] {
+            let text = format!("[server]\nport = {server_port}\n\n[serve]\nport = {serve_port}\n");
+            let config = RokoConfig::from_toml(&text).expect("a config setting serve.port loads");
+            assert_eq!(config.server.port, server_port, "{text}");
+            assert_eq!(config.server.listen_port(None, None), Ok(server_port));
+
+            let value: toml::Value = text.parse().expect("parse");
+            let removed: Vec<String> = validate_known_config_paths(&value)
+                .into_iter()
+                .filter(|diagnostic| diagnostic.message.contains("[server].port"))
+                .map(|diagnostic| diagnostic.key)
+                .collect();
+            assert_eq!(removed, ["serve.port"], "{text}");
+        }
+        let reason = removed_config_key_reason("serve.port").expect("serve.port is removed");
+        assert!(reason.contains("[server].port"), "{reason}");
     }
 
     /// gap-e9660f: agents can read roko.toml, so a grep of the project would

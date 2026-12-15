@@ -15,6 +15,9 @@ source = "the refactor round's audits (tmp/refactor-2026-12-09/audit/), re-check
 discovered_from = "agent:team-lead (refactor round 2026-12-09)"
 anchors = ["crates/roko-cli/src/serve_lifecycle.rs", "crates/roko-core/src/config/serve.rs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qw 'fn listen_port_takes_the_flag_then_port_then_the_config' crates/roko-core/src/config/serve.rs && grep -qw 'fn serve_port_is_removed_and_server_port_sets_the_port' crates/roko-core/src/config/loader.rs && ! grep -rq 'DEFAULT_SERVE_PORT {' crates/roko-cli/src/serve_lifecycle.rs crates/roko-serve/src/terminal.rs && cargo test -p roko-core --lib -- listen_port_takes_the_flag_then_port_then_the_config serve_port_is_removed_and_server_port_sets_the_port"
 +++
 
 ## Problem

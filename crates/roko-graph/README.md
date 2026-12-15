@@ -97,5 +97,5 @@ cargo test -p roko-graph --test crash_resume_equivalence
   (decision 9126).
 - A failed event delivery is reported, not only logged (bug-4ba581), and a cancellation reaches cells that are
   already running (bug-ceb581).
-- The engine calls only `TaskDispatcher::dispatch`. The trait's `dispatch_request`, `dispatch_stream` and
-  `reconcile_attempt` defaults are never called; only roko-cli's agent-slot wrapper forwards them (find-152ab6).
+- `TaskDispatcher` has one method, `dispatch`, which the task cell calls once per attempt; the cell owns the
+  retries and their backoff (`RetryBackoff`).

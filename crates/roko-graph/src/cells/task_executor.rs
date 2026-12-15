@@ -384,6 +384,10 @@ impl TaskAttempt {
 }
 
 /// Runtime seam for executing a converted plan task.
+///
+/// [`TaskExecutorCell`] calls its one method once per attempt. Retries are
+/// the cell's ([`RetryBackoff`]); everything else about an attempt (routing,
+/// prompt, provider, checks, records) is the host's.
 #[async_trait::async_trait]
 pub trait TaskDispatcher: Send + Sync {
     /// Dispatch one task through the host's real agent runtime.
@@ -393,74 +397,12 @@ pub trait TaskDispatcher: Send + Sync {
         input: Vec<Signal>,
         ctx: &CellContext,
     ) -> Result<Vec<Signal>>;
-
-    /// Dispatch one task using the typed request contract (#247).
-    ///
-    /// Default implementation delegates to [`dispatch`](Self::dispatch) for
-    /// backward compatibility. Host implementations should override this.
-    async fn dispatch_request(
-        &self,
-        request: &TaskDispatchRequest,
-        ctx: &CellContext,
-    ) -> Result<TaskDispatchOutcome> {
-        let output = self
-            .dispatch(&request.spec, request.input.clone(), ctx)
-            .await?;
-        Ok(TaskDispatchOutcome {
-            attempt_id: request.attempt_id.clone(),
-            outcome: TaskDispatchOutcomeKind::Succeeded,
-            provider_id: request.provider.clone().unwrap_or_default(),
-            model: request.model.clone().unwrap_or_default(),
-            input_tokens: None,
-            output_tokens: None,
-            cost_usd: None,
-            changed_files: Vec::new(),
-            wall_duration: Duration::ZERO,
-            output,
-        })
-    }
-
-    /// Dispatch with streaming events (#247).
-    ///
-    /// Default implementation calls [`dispatch_request`](Self::dispatch_request)
-    /// and sends no intermediate events. The terminal outcome is returned
-    /// directly.
-    async fn dispatch_stream(
-        &self,
-        request: &TaskDispatchRequest,
-        ctx: &CellContext,
-        _event_tx: tokio::sync::mpsc::Sender<GraphTaskEvent>,
-    ) -> Result<TaskDispatchOutcome> {
-        self.dispatch_request(request, ctx).await
-    }
-
-    /// Reconcile a previously started attempt after crash/restart (#247).
-    ///
-    /// Default implementation returns `AllocateNew` so that an interrupted
-    /// task is safely retried on resume. The checkpoint only records completed
-    /// activities; if an activity is not in the checkpoint it was interrupted
-    /// mid-execution and should be re-executed. Host implementations that
-    /// have durable start evidence (e.g. a ledger that records attempt start
-    /// before the provider call) may override this to return `FailAmbiguous`
-    /// when the evidence indicates the provider may have already been invoked.
-    async fn reconcile_attempt(
-        &self,
-        attempt_id: &str,
-        _request_fingerprint: &str,
-    ) -> AttemptReconciliation {
-        AttemptReconciliation::AllocateNew {
-            attempt_id: format!("{attempt_id}-retry"),
-        }
-    }
 }
 
-// ─── Dispatch events and outcomes ──────────────────────────────────────────
+// ─── Attempt events ─────────────────────────────────────────────────────────
 
-/// Event forwarded from a provider invocation during streaming dispatch.
-///
-/// Text and progress events may coalesce across channel sends. Tool
-/// boundaries, usage, attempt receipts, and terminal outcomes are reliable
-/// and must not be dropped.
+/// An event of a running task attempt, which a host's supervision reads
+/// (roko-cli feeds them to its conductor's watchers).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[allow(missing_docs)]
@@ -477,9 +419,7 @@ pub enum GraphTaskEvent {
         output_tokens: u64,
         cost_usd: Option<f64>,
     },
-    /// Task execution progress indicator (may coalesce).
-    ///
-    /// `message` is truncated to 4096 bytes at the nearest valid UTF-8 boundary.
+    /// Task execution progress indicator.
     Progress {
         message: String,
         completed: Option<u32>,
@@ -506,105 +446,6 @@ pub enum TaskDispatchOutcomeKind {
     Cancelled,
     /// The dispatch exceeded its deadline.
     TimedOut,
-}
-
-/// Concrete outcome of a single streaming task dispatch.
-#[derive(Debug, Clone)]
-pub struct TaskDispatchOutcome {
-    /// Unique attempt identity for receipt recording.
-    pub attempt_id: String,
-    /// Terminal outcome classification.
-    pub outcome: TaskDispatchOutcomeKind,
-    /// Provider identifier that handled the attempt.
-    pub provider_id: String,
-    /// Model slug the provider actually used.
-    pub model: String,
-    /// Input tokens from actual provider usage. `None` when the provider
-    /// did not report usage.
-    pub input_tokens: Option<u64>,
-    /// Output tokens from actual provider usage.
-    pub output_tokens: Option<u64>,
-    /// Actual cost in USD from the provider. `None` when the provider did
-    /// not report cost; never a configured-model estimate.
-    pub cost_usd: Option<f64>,
-    /// Files changed relative to the lease base, when available.
-    pub changed_files: Vec<String>,
-    /// Wall-clock duration of the attempt.
-    pub wall_duration: Duration,
-    /// The output signals from the provider, if the attempt succeeded.
-    pub output: Vec<Signal>,
-}
-
-/// Result of reconciling a previously started attempt on resume.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AttemptReconciliation {
-    /// Terminal evidence exists for a completed attempt. The host should
-    /// reuse this committed result without re-invoking the provider.
-    ReuseCommitted {
-        /// The committed attempt identity.
-        attempt_id: String,
-    },
-    /// No evidence that the previous attempt started. A new attempt ID
-    /// was allocated and the host should proceed with a fresh dispatch.
-    AllocateNew {
-        /// Freshly allocated attempt identity.
-        attempt_id: String,
-    },
-    /// The previous attempt started but cannot be conclusively reconciled.
-    /// The host must not retry the provider call.
-    FailAmbiguous {
-        /// The ambiguous attempt identity.
-        attempt_id: String,
-        /// Diagnostic reason for the ambiguity.
-        reason: String,
-    },
-}
-
-// ─── Typed dispatch request (#247) ──────────────────────────────────────────
-
-/// Maximum byte length for a `Progress` message before truncation.
-pub const PROGRESS_MESSAGE_MAX_BYTES: usize = 4096;
-
-/// Provider-neutral request for a single task dispatch.
-///
-/// Contains everything the host needs to route, execute, and record one
-/// provider attempt. The `TaskExecutorCell` constructs this before calling
-/// `dispatch_request`.
-#[derive(Debug, Clone)]
-pub struct TaskDispatchRequest {
-    /// Plan-scoped task identifier (node ID).
-    pub task_id: String,
-    /// Unique attempt identity (ULID). Generated before dispatch and
-    /// recorded against reconciliation state.
-    pub attempt_id: String,
-    /// Owning plan identifier.
-    pub plan_id: String,
-    /// Run identifier (from `CellContext.run_id`).
-    pub run_id: Option<String>,
-    /// Node identifier within the graph.
-    pub node_id: Option<String>,
-    /// Resolved agent role (e.g. "implementer", "reviewer").
-    pub role: String,
-    /// Resolved effort/complexity tier (e.g. "mechanical", "focused").
-    pub effort: String,
-    /// Resolved provider identifier (from cascade routing).
-    pub provider: Option<String>,
-    /// Resolved model slug (from cascade routing or hint).
-    pub model: Option<String>,
-    /// Input signals from upstream cells.
-    pub input: Vec<Signal>,
-    /// Working directory for the dispatch (lease path).
-    pub workdir: PathBuf,
-    /// Effective capability intersection for this task.
-    pub capabilities: Vec<roko_core::Capability>,
-    /// Unix millisecond deadline for this dispatch.
-    pub deadline_ms: Option<i64>,
-    /// Budget ceiling in micro-USD for this attempt.
-    pub budget_micro_usd: Option<u64>,
-    /// Tool policy override (serialized JSON).
-    pub tool_policy: Option<serde_json::Value>,
-    /// Full task execution spec (backward compat).
-    pub spec: TaskExecutionSpec,
 }
 
 // ─── Truncation helper ──────────────────────────────────────────────────────
@@ -1391,80 +1232,6 @@ task_def_json = "{}"
             output[0].body.as_text().expect("text"),
             "task-output:dry-run:Implement the feature"
         );
-    }
-
-    // ── #247 typed dispatch request contract ────────────────────────────
-
-    fn test_request() -> TaskDispatchRequest {
-        TaskDispatchRequest {
-            task_id: "T1".to_string(),
-            attempt_id: "01JARH5QVXP4T3K9WNFG8M2D".to_string(),
-            plan_id: "plan-a".to_string(),
-            run_id: Some("run-1".to_string()),
-            node_id: Some("node-1".to_string()),
-            role: "implementer".to_string(),
-            effort: "focused".to_string(),
-            provider: Some("anthropic".to_string()),
-            model: Some("claude-4".to_string()),
-            input: vec![
-                Signal::builder(Kind::AgentOutput)
-                    .body(Body::text("upstream"))
-                    .build(),
-            ],
-            workdir: PathBuf::from("/tmp/work"),
-            capabilities: Vec::new(),
-            deadline_ms: Some(1_000_000),
-            budget_micro_usd: Some(500_000),
-            tool_policy: None,
-            spec: TaskExecutionSpec::from_config(&config()),
-        }
-    }
-
-    #[tokio::test]
-    async fn dispatch_request_default_delegates_to_dispatch() {
-        let dispatcher = Arc::new(CapturingDispatcher::default());
-        let request = test_request();
-        let outcome = dispatcher
-            .dispatch_request(&request, &CellContext::new())
-            .await
-            .expect("dispatch_request");
-
-        assert_eq!(outcome.attempt_id, request.attempt_id);
-        assert_eq!(outcome.outcome, TaskDispatchOutcomeKind::Succeeded);
-        assert!(!outcome.output.is_empty());
-    }
-
-    #[tokio::test]
-    async fn dispatch_stream_default_returns_outcome_without_events() {
-        let dispatcher = Arc::new(CapturingDispatcher::default());
-        let request = test_request();
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<GraphTaskEvent>(16);
-
-        let outcome = dispatcher
-            .dispatch_stream(&request, &CellContext::new(), tx)
-            .await
-            .expect("dispatch_stream");
-
-        assert_eq!(outcome.outcome, TaskDispatchOutcomeKind::Succeeded);
-        // Default impl sends no events.
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn reconcile_attempt_default_returns_allocate_new() {
-        let dispatcher = Arc::new(CapturingDispatcher::default());
-        let result = dispatcher
-            .reconcile_attempt("attempt-1", "fingerprint-1")
-            .await;
-        match result {
-            AttemptReconciliation::AllocateNew { attempt_id } => {
-                assert!(
-                    attempt_id.contains("attempt-1"),
-                    "new attempt ID must reference the original: {attempt_id}"
-                );
-            }
-            other => panic!("expected AllocateNew for unimplemented reconcile, got {other:?}"),
-        }
     }
 
     // ── Progress variant uses completed/total ───────────────────────────

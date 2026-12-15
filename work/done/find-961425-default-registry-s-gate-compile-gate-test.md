@@ -2,14 +2,16 @@
 id = "find-961425"
 kind = "finding"
 title = "default_registry's `gate.compile`/`gate.test`/`gate.clippy` are hard-coded `cargo ... --workspace` ShellCells, a third copy of the compile/test/lint rungs that ignores `[gates]`, the compile lock and timeouts, and is documented as `CompileGate`/`TestGate`/`ClippyGate`"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "truth"
 size = "S"
 subsystem = ["roko-graph/cells"]
 created = 2026-12-10
-updated = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "627d636cc"
 source = "audit engine ENG-03 (refactor round 2026-12-09)"
 discovered_from = "tmp/refactor-2026-12-09/audit/engine.md"
 anchors = ["crates/roko-graph/src/engine.rs::default_registry"]
@@ -18,6 +20,18 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -q '\"check\", \"--workspace\"' crates/roko-graph/src/engine.rs && cargo build -p roko-graph"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T14:05:45Z"
+commit = "627d636cc"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-15T12:25:46Z"
+forced = false
+evidence = "627d636cc on work/r2-engine: gate.compile, gate.test and gate.clippy are ShellExecCell::cargo_gate cells (shell_exec.rs CARGO_GATES, register_cargo_gates): shell.exec with the kind's cargo command and an hour as the defaults a node's own command and timeout_secs replace, run in the workspace by roko-cli's graph_registry, under the gate env allow-list, failing the node on a non-zero exit as before; ShellCell is deleted and the doc says what runs (no [gates] read). cargo_gates_run_their_command_in_the_workspace pins it. The verify passes (no hard-coded check --workspace in engine.rs; roko-graph builds); rcargo test -p roko-graph lib 496 and the example-graph suites, -p roko-execution 55, roko-cli graph_entry_cells and commands::graph tests pass."
 +++
 
 ## Problem

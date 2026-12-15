@@ -43,6 +43,7 @@
 //! ```
 
 pub mod budget;
+pub mod builtin_cells;
 pub mod cell;
 pub mod cells;
 pub mod condition;
@@ -67,11 +68,12 @@ pub mod types;
 pub mod workspace;
 
 // Re-export primary types at crate root for convenience.
+pub use builtin_cells::default_registry;
 pub use cell::{Cell, CellContext, CellResources, CellVersion};
 pub use engine::{
     DispatchStop, FlowHandle, FlowStatus, GRAPH_SNAPSHOT_SCHEMA_VERSION, GraphEngine, GraphOutput,
     GraphSnapshot, GraphSnapshotV2, NodeResult, NodeStatus, NodeTiming, SerializableNodeStatus,
-    SerializableSignal, ValidatedGraph, default_registry, reconcile_running_status,
+    SerializableSignal, ValidatedGraph, reconcile_running_status,
 };
 pub use registry::{CellDescriptor, CellFactory, CellRegistry};
 pub use types::{

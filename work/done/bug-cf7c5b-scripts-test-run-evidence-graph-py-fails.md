@@ -2,15 +2,15 @@
 id = "bug-cf7c5b"
 kind = "bug"
 title = "scripts/test_run_evidence_graph.py fails 2 of 9 against a fresh roko: the collector calls a passing run's bundle invalid (exit 125) in a workspace with an old run's events, and the helper model's retry diagnosis reaches events.jsonl"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "S"
 subsystem = ["roko-cli/evidence"]
 created = 2026-12-09
-updated = 2026-12-09
-last_verified = 2026-12-09
-last_verified_rev = "f042f6fac"
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "6a903d02f"
 source = "refactor round 2026-12-09, worker NB1 (found while adding the Python tools CI job)"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/repo.md#REPO-13"
 anchors = ["scripts/test_run_evidence_graph.py", "scripts/run_evidence.py", "crates/roko-cli/src/graph_task_dispatch/retry_feedback.rs"]
@@ -18,6 +18,18 @@ links = { depends_on = [], blocks = [], related = ["gap-48a705"], supersedes = [
 
 [[verify]]
 command = "cargo build -p roko-cli && ROKO_BIN=target/debug/roko python3 -m unittest scripts/test_run_evidence_graph.py"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T14:02:58Z"
+commit = "6a903d02f"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-15T12:26:07Z"
+forced = false
+evidence = "The suite passes, 11 tests, against a roko built from the branch (rcargo build -p roko-cli, then the verify python part as written under env -i with a scratch HOME and TMPDIR). At main it failed 3 of 9, not 2: (1) resumed and fresh bundles were invalid because validate_events_jsonl counted the run ids in the run trend buckets (efficiency_trend_updated, gap-de0e96); the collector counts each line under its own run (line_run_ids), 1fd79a6bc. (2) A v5 checkpoint has no costs.json (find-b6a2af); the collector reads the spend from the committed generation (graph_plan_spend) and the test checks that, 1fd79a6bc. (3) The helper model retry diagnosis reached the --log-file; logged_event digests retry_feedback diagnosis and errors and the knowledge_written lesson, 6a903d02f. The verify passed a relative ROKO_BIN that the tests resolved inside each workspace; the suite makes it absolute, 002d898bf. Red first: the suite on main, two new collector units against main collector, and the new event_log unit test without the fix."
 +++
 
 ## Problem

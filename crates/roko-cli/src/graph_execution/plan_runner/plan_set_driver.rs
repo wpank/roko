@@ -247,7 +247,7 @@ pub(super) async fn drive(
     let run_context = PlanRunContext {
         workdir,
         provenance_sinks: &provenance_sinks,
-        resume_plan: resume_plan.as_deref(),
+        resume_plan,
         plan_count,
         fresh: checkpoint.fresh(),
         force_resume: checkpoint.force_resume(),
@@ -277,7 +277,7 @@ pub(super) async fn drive(
         learning: &roko_config.learning,
         caller_run_id: Some(run_id),
         failure_issues: failure_issues.as_ref(),
-        spec_gate: spec_gate,
+        spec_gate,
     };
     let mut scheduler = crate::graph_execution::plan_set::PlanSetScheduler::new(
         plan_order,

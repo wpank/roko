@@ -416,7 +416,9 @@ pub(super) fn rung_report(
 /// running try's calls so far, and on a resume what earlier processes of the
 /// run spent), summed. It is [`DashboardSnapshot::run_spent_usd`] for the
 /// run's own plans, so a hub that serve shares with other runs counts this
-/// one alone.
+/// one alone. The sum is rounded to the micro-dollar, the unit the run's
+/// budget and checkpoint keep money in: a call's cost reaches the hub through
+/// an `f32`, and $0.001 must not read as $0.0010000000474974513.
 ///
 /// [`PlanDisplayState::spent_usd`]: roko_core::dashboard_snapshot::PlanDisplayState::spent_usd
 /// [`DashboardSnapshot::run_spent_usd`]: roko_core::dashboard_snapshot::DashboardSnapshot::run_spent_usd
@@ -424,11 +426,12 @@ pub(crate) fn run_spent_usd<'a>(
     snapshot: &roko_core::dashboard_snapshot::DashboardSnapshot,
     plan_ids: impl IntoIterator<Item = &'a str>,
 ) -> f64 {
-    plan_ids
+    let spent: f64 = plan_ids
         .into_iter()
         .filter_map(|plan_id| snapshot.plans.get(plan_id))
         .map(roko_core::dashboard_snapshot::PlanDisplayState::spent_usd)
-        .sum()
+        .sum();
+    (spent * 1_000_000.0).round() / 1_000_000.0
 }
 
 /// Why a stopped run stopped, as the run's summary says it (gap-2c87f0).

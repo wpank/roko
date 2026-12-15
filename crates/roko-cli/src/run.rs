@@ -1822,9 +1822,12 @@ printf '%s\n' '{"type":"result","session_id":"run","model":"claude-sonnet-4-6","
         refused.await.expect("the refused call was booked");
 
         assert!(report.success);
-        let spent = hub.current_snapshot().plans[&run_id].spent_usd();
+        let snapshot = hub.current_snapshot();
+        let spent = snapshot.plans[&run_id].spent_usd();
         assert!((spent - 0.35).abs() < 1e-9, "the hub counts both: {spent}");
-        assert_eq!(report.cost, Some(spent));
+        let one_definition =
+            crate::graph_execution::run_close::run_spent_usd(&snapshot, [run_id.as_str()]);
+        assert_eq!(report.cost, Some(one_definition));
     }
 
     /// gap-29fe0a: `roko run --no-holdout` reaches the run. With it, every

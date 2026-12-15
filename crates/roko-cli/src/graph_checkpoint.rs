@@ -72,6 +72,16 @@ use crate::task_parser::{TaskDef, TasksFile};
 /// Current host checkpoint schema version. V2 and v3 manifests resume as
 /// generation 0, and v4 with its ledger's raised ceiling (see the module
 /// docs); other versions fail closed.
+mod view;
+
+pub use view::{
+    CheckpointView, RecordedBatchDelivery, RecordedCheckpointRun, canonical_checkpoint_plans,
+    canonical_checkpoint_status, canonical_checkpoint_status_now, canonical_plan_dir,
+    canonical_stop_cause, canonical_task_outcomes, delivery_check_log, recorded_batch_delivery,
+    recorded_batch_run, recorded_checkpoint_runs, recorded_plan_check_failure,
+    recorded_run_batch_branch,
+};
+
 const CHECKPOINT_SCHEMA_VERSION: u32 = 5;
 
 /// Schema version of a manifest from before generations, once a v2 manifest
@@ -2536,7 +2546,7 @@ fn resolve_checkpoint_paths(
     plan_id: &str,
     plan_count: usize,
 ) -> Result<GraphCheckpointPaths> {
-    let canonical_graph_root = workdir.join(".roko/state/graph");
+    let canonical_graph_root = view::canonical_root(workdir);
     let requested = requested_path.map(|path| {
         if path.is_absolute() {
             path.to_path_buf()
@@ -2569,12 +2579,9 @@ fn resolve_checkpoint_paths(
         });
     }
 
-    let plan_dir = base.join(safe_plan_component(plan_id));
-    Ok(GraphCheckpointPaths {
-        manifest: plan_dir.join("checkpoint.json"),
-        activities: plan_dir.join("activities.jsonl"),
-        costs: plan_dir.join("costs.json"),
-    })
+    Ok(GraphCheckpointPaths::in_dir(
+        &base.join(safe_plan_component(plan_id)),
+    ))
 }
 
 /// Read a checkpoint manifest, migrating a v2 manifest to v3 in memory.
@@ -3104,308 +3111,6 @@ fn write_manifest_atomic(path: &Path, manifest: &GraphCheckpointManifest) -> Res
         .with_context(|| format!("commit Graph checkpoint {}", path.display()))
 }
 
-/// The batch recorded in plan `plan_id`'s checkpoint under
-/// [`BATCH_EXTENSION`] (spec-f830c4), if any: its run, when the record names
-/// it, and its branch. The branch no longer names the run (gap-b67fdd).
-#[must_use]
-pub fn recorded_batch_run(workdir: &Path, plan_id: &str) -> Option<(Option<String>, String)> {
-    let manifest = workdir
-        .join(".roko/state/graph")
-        .join(safe_plan_component(plan_id))
-        .join("checkpoint.json");
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
-    let record = &manifest["extensions"][BATCH_EXTENSION]["value"];
-    let branch = record["branch"].as_str()?.to_string();
-    Some((record["run_id"].as_str().map(ToOwned::to_owned), branch))
-}
-
-/// Run `run_id`'s batch branch, as the checkpoint of one of its plans in
-/// `workdir` recorded it (gap-b67fdd: the name no longer says the run), or
-/// `None` when none names the run.
-#[must_use]
-pub fn recorded_run_batch_branch(workdir: &Path, run_id: &str) -> Option<String> {
-    let entries = std::fs::read_dir(workdir.join(".roko/state/graph")).ok()?;
-    entries.flatten().find_map(|entry| {
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(entry.path().join("checkpoint.json")).ok()?)
-                .ok()?;
-        let record = &manifest["extensions"][BATCH_EXTENSION]["value"];
-        if record["run_id"].as_str() != Some(run_id) {
-            return None;
-        }
-        record["branch"].as_str().map(ToOwned::to_owned)
-    })
-}
-
-/// A plan's delivery into its run's batch branch, as its checkpoint recorded
-/// it (see [`recorded_batch_delivery`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecordedBatchDelivery {
-    /// The run's batch branch: `roko/work/<slug>`, or `roko/batch/<run-id>`
-    /// before gap-b67fdd.
-    pub branch: String,
-    /// The batch commit that delivered the plan's work.
-    pub merge_commit: String,
-    /// The whole-plan checks its delivery ran (backlog 3111).
-    pub checks: Vec<DeliveryCheck>,
-    /// The log holding everything those checks wrote, when it was written.
-    pub check_log: Option<String>,
-    /// What those checks started from, such as a cold check, when the
-    /// receipt says (bug-2f70cd).
-    pub build_trees: Option<DeliveryBuildTrees>,
-    /// Whether it delivered only the verified tasks of a plan that did not
-    /// finish (bug-74164c).
-    pub partial: bool,
-}
-
-/// Where plan `plan_id`'s work went: the batch branch and commit its
-/// checkpoint recorded under [`BATCH_EXTENSION`] when the plan was delivered
-/// (gap-4ec59f). `None` when it was not.
-#[must_use]
-pub fn recorded_batch_delivery(workdir: &Path, plan_id: &str) -> Option<RecordedBatchDelivery> {
-    let manifest = workdir
-        .join(".roko/state/graph")
-        .join(safe_plan_component(plan_id))
-        .join("checkpoint.json");
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
-    let batch = &manifest["extensions"][BATCH_EXTENSION]["value"];
-    if batch["state"].as_str() != Some("delivered") {
-        return None;
-    }
-    let receipt = &manifest["extensions"][DELIVERY_EXTENSION]["value"]["receipt"];
-    let checks = &receipt["extensions"][DELIVERY_CHECKS_EXTENSION];
-    Some(RecordedBatchDelivery {
-        branch: batch["branch"].as_str()?.to_string(),
-        merge_commit: batch["merge_commit"].as_str()?.to_string(),
-        checks: serde_json::from_value(checks.clone()).unwrap_or_default(),
-        check_log: receipt["regression_evidence_ref"]
-            .as_str()
-            .map(str::to_string),
-        build_trees: serde_json::from_value(
-            receipt["extensions"][DELIVERY_BUILD_TREES_EXTENSION].clone(),
-        )
-        .ok(),
-        partial: batch["partial"].as_bool().unwrap_or(false),
-    })
-}
-
-/// Where a delivery of plan `plan_id` writes the full output of its
-/// whole-plan check: `delivery-check.log` beside the plan's checkpoint
-/// (backlog 3111).
-#[must_use]
-pub fn delivery_check_log(workdir: &Path, plan_id: &str) -> PathBuf {
-    workdir
-        .join(".roko/state/graph")
-        .join(safe_plan_component(plan_id))
-        .join("delivery-check.log")
-}
-
-/// Why plan `plan_id`'s whole-plan check failed, as its checkpoint recorded
-/// it: the failed `[meta] verify` step in the shared working tree, or the
-/// failed delivery into the run's batch branch, whose regression check runs
-/// those steps. `None` when it passed or never ran.
-#[must_use]
-pub fn recorded_plan_check_failure(workdir: &Path, plan_id: &str) -> Option<String> {
-    /// The parts of a plan's delivery record ([`BATCH_EXTENSION`]) a failed
-    /// check is told from.
-    #[derive(Deserialize)]
-    struct DeliveryOutcome {
-        state: Option<String>,
-        branch: Option<String>,
-        error: Option<String>,
-    }
-
-    let extensions = canonical_extensions(workdir, plan_id)?;
-    let verify: Option<PlanVerifyRecord> = extension_value(&extensions, PLAN_VERIFY_EXTENSION);
-    if let Some(failure) = verify.and_then(|record| record.failure) {
-        return Some(format!("`{}` failed: {}", failure.command, failure.output));
-    }
-    let batch: DeliveryOutcome = extension_value(&extensions, BATCH_EXTENSION)?;
-    match batch.state.as_deref() {
-        Some("delivered") | None => None,
-        Some(state) => Some(format!(
-            "delivery into {} ended {state}: {}",
-            batch.branch.as_deref().unwrap_or("the batch branch"),
-            batch.error.as_deref().unwrap_or("no reason recorded")
-        )),
-    }
-}
-
-/// Last status recorded in `plan_id`'s canonical checkpoint under
-/// `.roko/state/graph/`, or `None` when it has no readable checkpoint.
-#[must_use]
-pub fn canonical_checkpoint_status(workdir: &Path, plan_id: &str) -> Option<GraphCheckpointStatus> {
-    #[derive(Deserialize)]
-    struct StatusOnly {
-        status: GraphCheckpointStatus,
-    }
-
-    let manifest = workdir
-        .join(".roko/state/graph")
-        .join(safe_plan_component(plan_id))
-        .join("checkpoint.json");
-    let bytes = std::fs::read(manifest).ok()?;
-    serde_json::from_slice::<StatusOnly>(&bytes)
-        .ok()
-        .map(|manifest| manifest.status)
-}
-
-/// The status `plan_id`'s canonical checkpoint records, as it stands now: a
-/// `running` checkpoint whose run has stopped, because its process died,
-/// reads [`GraphCheckpointStatus::Interrupted`], as `roko serve` and `roko
-/// plan list` say it (bug-693bb3, bug-df0e79). `None` when it has no
-/// readable checkpoint.
-#[must_use]
-pub fn canonical_checkpoint_status_now(
-    workdir: &Path,
-    plan_id: &str,
-) -> Option<GraphCheckpointStatus> {
-    #[derive(Deserialize)]
-    struct StatusAndRun {
-        status: GraphCheckpointStatus,
-        #[serde(default)]
-        run_id: String,
-    }
-
-    let manifest = workdir
-        .join(".roko/state/graph")
-        .join(safe_plan_component(plan_id))
-        .join("checkpoint.json");
-    let recorded: StatusAndRun = serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
-    Some(match recorded.status {
-        GraphCheckpointStatus::Running
-            if running_checkpoint_has_stopped(workdir, &recorded.run_id) =>
-        {
-            GraphCheckpointStatus::Interrupted
-        }
-        status => status,
-    })
-}
-
-/// Task outcomes recorded by the last run in `plan_id`'s canonical
-/// checkpoint under `.roko/state/graph/`, or `None` when there are none.
-#[must_use]
-pub fn canonical_task_outcomes(workdir: &Path, plan_id: &str) -> Option<TaskOutcomeSummary> {
-    extension_value(
-        &canonical_extensions(workdir, plan_id)?,
-        TASK_OUTCOME_EXTENSION,
-    )
-}
-
-/// The extensions `plan_id`'s canonical checkpoint under `.roko/state/graph/`
-/// records, or `None` when it has no readable manifest.
-fn canonical_extensions(
-    workdir: &Path,
-    plan_id: &str,
-) -> Option<BTreeMap<String, CheckpointExtension>> {
-    #[derive(Deserialize)]
-    struct ExtensionsOnly {
-        #[serde(default)]
-        extensions: BTreeMap<String, CheckpointExtension>,
-    }
-
-    let manifest = workdir
-        .join(".roko/state/graph")
-        .join(safe_plan_component(plan_id))
-        .join("checkpoint.json");
-    let bytes = std::fs::read(manifest).ok()?;
-    serde_json::from_slice::<ExtensionsOnly>(&bytes)
-        .ok()
-        .map(|manifest| manifest.extensions)
-}
-
-/// The value of extension `key` in `extensions`, as `T`; `None` when it is
-/// absent or does not read as `T`.
-fn extension_value<T: serde::de::DeserializeOwned>(
-    extensions: &BTreeMap<String, CheckpointExtension>,
-    key: &str,
-) -> Option<T> {
-    serde_json::from_value(extensions.get(key)?.value.clone()).ok()
-}
-
-/// Every canonical checkpoint under `.roko/state/graph/`: the plan id its
-/// manifest records, with the manifest's path. Unreadable manifests are left
-/// out. `roko backlog audit` finds checkpoints whose plan is gone with this.
-#[must_use]
-pub fn canonical_checkpoint_plans(workdir: &Path) -> Vec<(String, PathBuf)> {
-    #[derive(Deserialize)]
-    struct PlanIdOnly {
-        plan_id: String,
-    }
-
-    let Ok(entries) = std::fs::read_dir(workdir.join(".roko/state/graph")) else {
-        return Vec::new();
-    };
-    let mut plans: Vec<(String, PathBuf)> = entries
-        .flatten()
-        .map(|entry| entry.path().join("checkpoint.json"))
-        .filter_map(|manifest| {
-            let bytes = std::fs::read(&manifest).ok()?;
-            let plan = serde_json::from_slice::<PlanIdOnly>(&bytes).ok()?;
-            Some((plan.plan_id, manifest))
-        })
-        .collect();
-    plans.sort();
-    plans
-}
-
-/// The run one checkpoint manifest under `.roko/state/graph/` names, as
-/// [`recorded_checkpoint_runs`] reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecordedCheckpointRun {
-    /// The plan's directory under `.roko/state/graph/`.
-    pub plan_dir: String,
-    /// The run the manifest names.
-    pub run_id: String,
-    /// The status the manifest records.
-    pub status: GraphCheckpointStatus,
-    /// Whether this is the plan's current checkpoint rather than one a later
-    /// run archived when it replaced it.
-    pub current: bool,
-}
-
-/// The run of every checkpoint manifest under `.roko/state/graph/`: each
-/// plan's current one, and the ones archived when a later run replaced them.
-/// Unreadable manifests are left out. `roko doctor disk --fix` finds with
-/// this which plan an attempt checkout's run belonged to (gap-f67a72).
-#[must_use]
-pub fn recorded_checkpoint_runs(workdir: &Path) -> Vec<RecordedCheckpointRun> {
-    #[derive(Deserialize)]
-    struct RunOnly {
-        run_id: String,
-        status: GraphCheckpointStatus,
-    }
-
-    let mut runs = Vec::new();
-    let plans = std::fs::read_dir(workdir.join(".roko/state/graph"));
-    for plan in plans.into_iter().flatten().flatten() {
-        let plan_dir = plan.file_name().to_string_lossy().into_owned();
-        let manifests = std::fs::read_dir(plan.path());
-        for manifest in manifests.into_iter().flatten().flatten() {
-            let name = manifest.file_name().to_string_lossy().into_owned();
-            let current = name == "checkpoint.json";
-            if !current && !name.starts_with("checkpoint.json.bak.") {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(manifest.path()) else {
-                continue;
-            };
-            let Ok(recorded) = serde_json::from_slice::<RunOnly>(&bytes) else {
-                continue;
-            };
-            runs.push(RecordedCheckpointRun {
-                plan_dir: plan_dir.clone(),
-                run_id: recorded.run_id,
-                status: recorded.status,
-                current,
-            });
-        }
-    }
-    runs
-}
-
 // ---------------------------------------------------------------------------
 // Inspection
 // ---------------------------------------------------------------------------
@@ -3661,22 +3366,6 @@ fn set_stop_cause(manifest: &mut GraphCheckpointManifest, by: Option<&str>) -> R
         }
     }
     Ok(())
-}
-
-/// What stopped the last run recorded in `plan_id`'s canonical checkpoint
-/// under `.roko/state/graph/`, as [`STOP_EXTENSION`] holds it; `None` when
-/// nothing did or the checkpoint cannot be read.
-#[must_use]
-pub fn canonical_stop_cause(workdir: &Path, plan_id: &str) -> Option<String> {
-    let manifest = workdir
-        .join(".roko/state/graph")
-        .join(safe_plan_component(plan_id))
-        .join("checkpoint.json");
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
-    manifest["extensions"][STOP_EXTENSION]["value"]["by"]
-        .as_str()
-        .map(ToOwned::to_owned)
 }
 
 /// Start `plan`'s canonical checkpoint the way a default `plan run` does.

@@ -134,8 +134,8 @@ actual execution:
 
 In Roko:
 
-- Steps 1-2: `ToolDispatcher` (schema) and `SafetyLayer` (BashPolicy, GitPolicy,
-  NetworkPolicy, PathPolicy).
+- Steps 1-2: `ToolDispatcher` (schema) and `SafetyLayer` (the shell-command policy,
+  `check_shell_command`; NetworkPolicy, PathPolicy).
 - Steps 3-4: orchestrator task context and budget tracking.
 
 ---
@@ -226,9 +226,9 @@ The combined defense is stronger than any individual layer.
 | Component | Location |
 |---|---|
 | SystemPromptBuilder | `crates/roko-compose/src/system_prompt_builder.rs` |
-| RoleSystemPromptSpec | `crates/roko-compose/src/templates/` |
+| RoleSystemPromptSpec | `crates/roko-compose/src/role_prompts.rs` |
 | SafetyLayer | `crates/roko-agent/src/safety/mod.rs` |
-| BashPolicy | `crates/roko-agent/src/safety/bash.rs` |
+| Shell-command policy (`check_shell_command`) | `crates/roko-std/src/tool/builtin/sandbox.rs`, `sandbox/shell.rs` |
 | ScrubPolicy | `crates/roko-agent/src/safety/scrub.rs` |
 | ToolDispatcher validation | `crates/roko-agent/src/dispatcher/validate.rs` |
 | Quality judge | `crates/roko-learn/src/quality_judge.rs` |

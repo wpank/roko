@@ -1,6 +1,6 @@
 # 05-18 -- Safety Layer
 
-> **Implementation status (2026-09):** Complete (E34 8/8 strict). Six
+> **Implementation status (2026-09):** Complete (E34 8/8 strict). The
 > core policy families, AgentContract enforcement, trust-origin IFC,
 > five-layer immune Graph, five-head corrigibility, sandbox policy,
 > temporal monitoring, taint propagation, and mandatory audited hooks
@@ -26,66 +26,52 @@ before every tool execution.
 
 ---
 
-## SafetyLayer Structure
+## What a SafetyLayer Holds
 
-```rust
-// crates/roko-agent/src/safety/mod.rs
-
-pub struct SafetyLayer {
-    pub bash_policy: BashPolicy,
-    pub git_policy: GitPolicy,
-    pub network_policy: NetworkPolicy,
-    pub path_policy: PathPolicy,
-    pub scrub_policy: ScrubPolicy,
-    pub rate_limiter: Option<Arc<RateLimiter>>,
-    pub safety_budget: Option<Arc<Mutex<SafetyBudgetTracker>>>,
-    pub role: String,
-    pub contract: AgentContract,
-    pub warrant: Option<AgentWarrant>,
-    pub temporal_monitor: Option<Arc<Mutex<TemporalMonitor>>>,
-    pub tool_permission_policy: ToolPermissionPolicy,
-    pub tool_permission_list: Vec<String>,
-    pub sandbox_level: SandboxLevel,
-    // ... internal fields
-}
-```
+A `SafetyLayer` is built for one role (`SafetyLayer::from_config`, then
+`with_role` and `with_contract`; `with_defaults` grants no tools). It holds
+the network, path and scrub policies, a rate limiter shared across calls,
+the role's name and contract (`AgentContract`), the role-local tool
+whitelists and role overrides from config, the tool permission policy and
+list, and the sandbox level. The struct's doc comments in
+`crates/roko-agent/src/safety/mod.rs` describe each field.
 
 ---
 
-## Six Core Policy Families
+## Core Policy Families
 
-### 1. BashPolicy (`safety/bash.rs`)
+### 1. The shell-command policy (`check_shell_command`, roko-std)
 
-Controls which shell commands the `bash` tool is allowed to execute.
+An agent's shell command gets one verdict whichever provider runs the
+agent. The rules are written once, in roko-std's `check_shell_command`
+(`crates/roko-std/src/tool/builtin/sandbox.rs`); the `sandbox/shell.rs`
+module beside it walks a command's words the way the shell runs them and
+documents every rule. The layer applies it to the `command` argument of
+`bash` and `run_tests`, and `check_exec_command` applies it to a raw
+subprocess launch.
 
-- **Denylist** -- regex patterns for commands that are always blocked
-  (e.g., `rm -rf /`, `chmod 777`, direct API key export).
-- **Allowlist** -- optional regex patterns for explicitly permitted
-  commands.
-- **Default posture** -- when no allowlist is configured, commands not
-  matching the denylist are permitted.
+It refuses deletes of whole trees, git commands that discard work, move
+branches or publish (`checkout`, `switch`, `restore`, `push`,
+`reset --hard`, `stash`, `clean`, branch renames and forced deletes),
+privilege escalation, a shell running what `curl` or `wget` fetched,
+commands on disks and the whole filesystem (`mkfs`, `dd` on a device, a
+recursive `chmod 777`), `roko safety release`, reads of provider key files,
+secret-holding configs and the audit vault, and command lines too long or
+too deeply nested to check. A quoted mention of a refused command is not
+refused: the policy judges the words that run.
 
-```rust
-pub struct BashPolicy {
-    deny_patterns: Vec<Regex>,
-    allow_patterns: Option<Vec<Regex>>,
-}
-```
+The same function runs on every other path an agent's command takes:
+roko-std's `bash` tool handler, ACP's `bash` tool, the Codex stream broker
+(after the command has started), and the Claude CLI's PreToolUse hook,
+which runs `roko hook pre-tool-use`
+(`crates/roko-agent/src/claude_cli_agent/hook.rs`).
+`crates/roko-agent/src/safety/shell_policy_cases.txt` is the table of
+commands every path is tested on. The policy has no switches: a role or a
+contract narrows which tools an agent may call, not what a command may do.
+[12-SAFETY section 17.3](../../12-SAFETY.md#173-the-shell-command-policy)
+has the full description.
 
-The tool names matched: `bash`, `run_tests`.
-
-### 2. GitPolicy (`safety/git.rs`)
-
-Branch protection rules preventing agents from modifying protected
-branches:
-
-- **Protected branches** -- configurable list of branch patterns
-  (default: `main`, `master`, `release/*`).
-- **Allowed operations** -- read-only operations are always permitted.
-- **Force push blocking** -- force pushes to any branch are denied by
-  default.
-
-### 3. NetworkPolicy (`safety/network.rs`)
+### 2. NetworkPolicy (`safety/network.rs`)
 
 Outbound destination allowlist for network-capable tools:
 
@@ -95,7 +81,7 @@ Outbound destination allowlist for network-capable tools:
 - **Tool scope** -- applied to `web_fetch`, `web_search`, and any
   tool with `ToolConcurrency::Serial` that makes network calls.
 
-### 4. PathPolicy (`safety/path.rs`)
+### 3. PathPolicy (`safety/path.rs`)
 
 Worktree-relative path canonicalization and escape prevention:
 
@@ -109,7 +95,7 @@ Worktree-relative path canonicalization and escape prevention:
 The tool names matched: `read_file`, `write_file`, `edit_file`,
 `multi_edit`, `apply_patch`, `notebook_edit`, `ls`, `glob`, `grep`.
 
-### 5. ScrubPolicy (`safety/scrub.rs`)
+### 4. ScrubPolicy (`safety/scrub.rs`)
 
 Secret scrubbing from tool outputs before they enter conversation
 history:
@@ -120,7 +106,7 @@ history:
 - **Applied post-execution** -- scrubbing happens in the dispatcher's
   BOUND step (Step 5), after the handler has returned results.
 
-### 6. Rate Limiter (`safety/rate_limit.rs`)
+### 5. Rate Limiter (`safety/rate_limit.rs`)
 
 Per-tool and per-role rate limits:
 
@@ -390,8 +376,9 @@ subsequent calls in that dimension are denied with
 | File | Purpose |
 |------|---------|
 | `crates/roko-agent/src/safety/mod.rs` | SafetyLayer, SafetyViolation, ViolationType |
-| `crates/roko-agent/src/safety/bash.rs` | BashPolicy |
-| `crates/roko-agent/src/safety/git.rs` | GitPolicy |
+| `crates/roko-std/src/tool/builtin/sandbox.rs` | `check_shell_command`, the shell-command policy |
+| `crates/roko-std/src/tool/builtin/sandbox/shell.rs` | How a command line is walked; the rules |
+| `crates/roko-agent/src/safety/shell_policy_cases.txt` | The commands every path is tested on |
 | `crates/roko-agent/src/safety/network.rs` | NetworkPolicy |
 | `crates/roko-agent/src/safety/path.rs` | PathPolicy |
 | `crates/roko-agent/src/safety/scrub.rs` | ScrubPolicy |
@@ -407,7 +394,7 @@ subsequent calls in that dimension are denied with
 
 ## Citations
 
-1. `crates/roko-agent/src/safety/mod.rs` -- SafetyLayer, six policy
+1. `crates/roko-agent/src/safety/mod.rs` -- SafetyLayer, its policy
    families, violation types.
 2. `crates/roko-agent/src/safety/contract.rs` -- AgentContract,
    hardened defaults.

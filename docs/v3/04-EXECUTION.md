@@ -9,8 +9,8 @@
 > parts of the design are not on this path. Plans get no worktree of their own: since
 > 2026-10-01 (gap-4ec59f) each task attempt runs in its own worktree by default, and
 > finished plans are delivered into the run's batch branch, never the operator's checkout
-> (section 10). The merge queue has no production caller (section 11). The 19-gate
-> rung pipeline runs only in tests ([07-GATES](07-GATES.md)).
+> (section 10). The merge queue has no production caller (section 11). The 7-rung
+> gate ladder runs only under `--rich-topology` and audit re-runs ([07-GATES](07-GATES.md)).
 
 > The plan-execute-verify-persist pipeline. A plan directory becomes a Graph of
 > Cells, the Graph engine runs each task as soon as its dependencies finish, each
@@ -59,7 +59,7 @@ says where each surface assembles the services it runs with.
 | `roko-graph` | `crates/roko-graph/` | Graph engine, topology, convert, cells, snapshot, replay |
 | `roko-execution` | `crates/roko-execution/` | Diagnostic service (`roko doctor`, preflight), authored graph controller |
 | `roko-cli` | `crates/roko-cli/` | Plan discovery, plan loader, CLI commands, TUI |
-| `roko-gate` | `crates/roko-gate/` | 19 gates and a 7-rung pipeline (plan runs use only `ShellGate`, for verify commands), adaptive thresholds |
+| `roko-gate` | `crates/roko-gate/` | Gates and a 7-rung pipeline (plan runs use `ShellGate`, for verify commands and `[[gates.rungs]]`), adaptive thresholds |
 | `roko-runtime` | `crates/roko-runtime/` | ProcessSupervisor, event bus, cancellation |
 
 ---

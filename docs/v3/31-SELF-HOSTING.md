@@ -8,7 +8,7 @@
 > self-improvement can and cannot achieve.
 
 **Depends on**: [04-EXECUTION](04-EXECUTION.md) (Graph engine, plan pipeline, worktrees),
-[05-AGENT](05-AGENT.md) (provider dispatch, tool loop), [07-GATES](07-GATES.md) (19-gate
+[05-AGENT](05-AGENT.md) (provider dispatch, tool loop), [07-GATES](07-GATES.md) (gate
 pipeline, adaptive thresholds), [08-LEARNING](08-LEARNING.md) (8 feedback loops,
 playbook rules, cascade router), [09-MEMORY](09-MEMORY.md) (durable knowledge store),
 [10-DREAMS](10-DREAMS.md) (offline consolidation), [12-SAFETY](12-SAFETY.md) (capability
@@ -289,7 +289,7 @@ design choice, not a limitation -- the `RecursiveSafetyMonitor` enforces it.
 Roko's operational class is **bounded self-refinement**: the system improves its
 own performance within fixed structural boundaries. The boundaries are:
 
-1. **Gate immutability** -- the 19-gate pipeline cannot be disabled or weakened
+1. **Gate immutability** -- the gate pipeline cannot be disabled or weakened
    below the threshold floor by the learning system.
 2. **Constitutional constraints** -- safety-critical crates (`roko-gate`,
    `roko-agent/safety`) are excluded from self-modification.
@@ -599,7 +599,7 @@ an archive of past solutions.
 | DGM Concept | Roko Analogue | Status |
 |---|---|---|
 | Archive of solutions | Episode log + skill library + playbook store | Wired |
-| Empirical evaluation | Per-task verify commands (the 19-gate pipeline runs only in tests) + 4 key metrics | Partial |
+| Empirical evaluation | Per-task verify commands (the 7-rung gate ladder runs only under `--rich-topology` and audit re-runs) + 4 key metrics | Partial |
 | Population of candidates | Prompt experiment variants | Wired |
 | Selection pressure | Bandit algorithms (UCB1, Thompson) | Wired |
 | Self-referential proof | Not attempted | By design |

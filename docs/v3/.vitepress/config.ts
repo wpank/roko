@@ -237,7 +237,7 @@ const depth06 = [
 const depth07 = [
   ['gate-trait', 'Gate Trait'],
   ['gate-pipeline', 'Gate Pipeline'],
-  ['gate-implementations-19', '19 Gate Implementations'],
+  ['gate-implementations', 'Gate Implementations'],
   ['7-rung-selector', '7-Rung Selector'],
   ['gate-dispatch-wiring', 'Gate Dispatch Wiring'],
   ['adaptive-thresholds-ema', 'Adaptive Thresholds (EMA)'],

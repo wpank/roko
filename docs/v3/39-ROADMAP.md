@@ -76,7 +76,7 @@ The PEEK paper reports 93-145 fewer iterations and 1.7-5.8x lower cost than ACE.
 
 ### 1.4 AgentPRM Continuous Gate Progress Signals
 
-**Problem.** The 19 gates produce binary pass/fail verdicts. This makes it impossible to
+**Problem.** The gates produce binary pass/fail verdicts. This makes it impossible to
 distinguish "almost passed" from "completely failed", limiting the quality of replan
 decisions.
 

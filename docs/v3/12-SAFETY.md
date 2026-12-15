@@ -1836,7 +1836,7 @@ cargo clippy --workspace --no-deps -- -D warnings
 ## Cross-References
 
 - [03-GRAPH.md](03-GRAPH.md) -- Graph execution, Cells, topology
-- [07-GATES.md](07-GATES.md) -- 19 gates, 7-rung pipeline, adaptive thresholds
+- [07-GATES.md](07-GATES.md) -- gates, 7-rung pipeline, adaptive thresholds
 - [08-LEARNING.md](08-LEARNING.md) -- Playbook store, cascade routing, experiments
 - [09-MEMORY.md](09-MEMORY.md) -- Neuro store, knowledge tiers, decay
 - [10-DREAMS.md](10-DREAMS.md) -- Consolidation cycle, delta probes

@@ -1703,7 +1703,7 @@ invoke_agent {roko-agent}                          [CLIENT span]
 - [01-SIGNAL.md](01-SIGNAL.md) -- Signal and Pulse: the universal datum
 - [05-AGENT.md](05-AGENT.md) -- Agent dispatch and provider architecture
 - [06-COMPOSITION.md](06-COMPOSITION.md) -- Context engineering and the COMPOSE step
-- [07-GATES.md](07-GATES.md) -- The VERIFY step: 19 gates, 7-rung pipeline
+- [07-GATES.md](07-GATES.md) -- The VERIFY step: gates, 7-rung pipeline
 - [08-LEARNING.md](08-LEARNING.md) -- CascadeRouter, episodes, playbooks, experiments
 - [09-MEMORY.md](09-MEMORY.md) -- Neuro knowledge store and tier progression
 - [10-DREAMS.md](10-DREAMS.md) -- Delta consolidation: dream engine specification

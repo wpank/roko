@@ -42,7 +42,7 @@ external Rust projects might depend on.
 | `roko-core` | `roko-core` | Library: Signal + 8 kernel traits, config |
 | `roko-std` | `roko-std` | Library: default trait implementations |
 | `roko-agent` | `roko-agent` | Library: 12 LLM provider kinds, MCP client |
-| `roko-gate` | `roko-gate` | Library: 19 gates, 7-rung pipeline |
+| `roko-gate` | `roko-gate` | Library: gates, 7-rung pipeline |
 | `roko-compose` | `roko-compose` | Library: prompt assembly, 11 role templates |
 | `roko-primitives` | `roko-primitives` | Library: HDC vectors, Hamming similarity |
 

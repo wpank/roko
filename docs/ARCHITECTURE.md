@@ -109,7 +109,7 @@ In words:
 |---|---|
 | What `roko run` does with an input | `crates/roko-cli/src/commands/run_cmd.rs` (module doc has the route table) |
 | How a plan is written | `crates/roko-cli/src/plan_generate/pipeline.rs` |
-| How a plan run is driven | `crates/roko-cli/src/graph_execution/plan_runner.rs` (`run_graph_plan_body`, `run_one_plan`) |
+| How a plan run is driven | `crates/roko-cli/src/graph_execution/plan_runner.rs` (`run_graph_plan_body` and its phase modules in `plan_runner/`, `run_one_plan`) |
 | How the engine schedules cells | `crates/roko-graph/src/engine.rs`, `crates/roko-graph/src/cells/task_executor.rs` |
 | What one try does | `crates/roko-cli/src/graph_task_dispatch.rs` (`impl TaskDispatcher for GraphTaskDispatcher`) |
 | How a task is checked | `crates/roko-cli/src/graph_task_dispatch/verification.rs` |
@@ -194,20 +194,21 @@ branch and the run's records. A single plan's fresh checkpoint takes the same id
 never carry two unrelated ids (bug-c872f6, bug-ccc7c4). A resumed checkpoint keeps the run it recorded, and each plan
 of a multi-plan set gets a run of its own.
 
-**The run body.** `run_graph_plan_body` does these steps in order:
+**The run body.** `run_graph_plan_body` runs a host's parameters (`GraphPlanRunParams`, `run_params.rs`: one set of
+defaults, `GraphPlanRunParams::new`) through four phases, each a module of `plan_runner` that says what it owns:
 
-1. Load the plans: `runner::plan_loader::load_plans` takes one plan directory, or every plan below a plans directory
-   except `archive/`.
-2. Pin planner-written acceptance tests outside any worktree (`task_accept::pin_plans`).
-3. Resolve config, and arm the time limit or the FAST deadline (`fast_lane.rs`).
-4. Check free disk space (`disk_admission.rs`).
-5. Start the run view.
-6. Probe the model ladder's rungs (`dispatch/rung_probe.rs`).
-7. Run the plan-load spec gate.
-8. Build the agent factory and the learning sinks.
-9. Schedule the plan set (`plan_set.rs`). `depends_on_plan` orders the plans, and plans whose file footprints overlap
-   never run at the same time.
-10. Drive the plans, and close out: batch promotion, the guarded learning commit, run metrics, the summary.
+1. The setup (`plan_runner/run_setup.rs`). Load the plans: `runner::plan_loader::load_plans` takes one plan directory,
+   or every plan below a plans directory except `archive/`. Pin planner-written acceptance tests outside any worktree
+   (`task_accept::pin_plans`). Read FAST mode once (`fast_lane.rs`), resolve config, and arm the run's time limit,
+   `[timeouts] plan_total_secs` or a FAST run's deadline (`time_limit.rs`). Check free disk space
+   (`disk_admission.rs`). Start the run view. Probe the model ladder's rungs (`dispatch/rung_probe.rs`). Run the
+   plan-load spec gate, which can end the run before any dispatch.
+2. The services (`plan_runner/run_services.rs`): the agent factory, the learning sinks, the batch branch and
+   worktrees, the conductor and the task dispatcher, built once for every plan of the run.
+3. The plan-set driver (`plan_runner/plan_set_driver.rs`) schedules the plan set (`plan_set.rs`): `depends_on_plan`
+   orders the plans, and plans whose file footprints overlap never run at the same time. It routes the operator's
+   commands to the running plans.
+4. The close (`run_close::close_run`): batch promotion, the guarded learning commit, run metrics, the summary.
 
 **Each plan becomes a graph** (`run_one_plan`). By default `graph_checkpoint::convert_plan` calls
 `roko_graph::convert::plan_to_graph`. That makes one `task-executor` node per task, one edge per `depends_on`, and
@@ -663,16 +664,19 @@ recycled PID, so roko never signals the wrong process (`identity.rs`).
 - The first signal cancels the graph and sends SIGTERM to in-flight agents. Running checkpoints are finalized as
   `interrupted`. Agents that ignored SIGTERM are killed once the graph has ended.
 - A second signal, or `FORCED_EXIT_GRACE` after the first, forces the exit from a plain thread, so a wedged async
-  runtime cannot hang it. The forced exit sends SIGKILL to every descendant and marks running checkpoints
-  `interrupted` (bug-4641e3).
+  runtime cannot hang it. The forced exit sends SIGKILL to every descendant and marks the checkpoints the process
+  has open `interrupted` through their commit points (bug-4641e3, `mark_open_checkpoints_interrupted` in
+  `graph_checkpoint.rs`). A stop the run's time limit asks for gets the same grace (find-493ee1).
 - Exit codes come from `PlanRunInterrupt::exit_code`: 130, 143 or 129.
 
 Library callers such as serve keep their own signal handling. They stop a run through its interrupt handle
 (`GraphPlanRunParams::interrupt`), or through a cancellation token for a prompt run (`PromptRun::cancel` in `run.rs`).
 
 **Control.** These all become `ExecutionCommand`s (`crates/roko-cli/src/execution_control.rs`): TUI keys,
-`roko plan pause`, `resume`, `cancel`, `retry` and `budget raise`, `roko inject`, and serve's pause and resume.
-`route_execution_commands` (`plan_runner.rs`) applies them to the running plans. A command it cannot carry out is
+`roko plan pause`, `resume`, `cancel`, `retry` and `budget raise`, `roko inject`, and serve's pause and resume. All
+but the TUI's reach the run through its control socket (`crates/roko-cli/src/inject/transport.rs`), which answers
+each with the run's acknowledgement; serve sends its pause and resume the same way, through
+`CliRuntime::send_run_control`. `route_execution_commands` (`plan_runner.rs`) applies them to the running plans. A command it cannot carry out is
 rejected with its reason, never acknowledged and then dropped. Pause is a flag that every task's `CellContext`
 carries. While it is set, no plan and no attempt starts, a retry included, and running attempts finish
 (`operator_pause.rs`, decision 1206).

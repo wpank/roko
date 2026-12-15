@@ -15,6 +15,9 @@ source = "the refactor round's audits (tmp/refactor-2026-12-09/audit/), re-check
 discovered_from = "agent:team-lead (refactor round 2026-12-09)"
 anchors = ["crates/roko-core/src/config/fingerprint.rs::is_secret_key"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qw 'fn changing_max_output_tokens_changes_the_fingerprint' crates/roko-core/src/config/fingerprint.rs && grep -qw 'fn changing_a_password_leaves_the_fingerprint' crates/roko-core/src/config/fingerprint.rs && ! grep -qw 'fn is_secret_key' crates/roko-core/src/config/fingerprint.rs && cargo test -p roko-core --lib config::fingerprint::tests"
 +++
 
 ## Problem

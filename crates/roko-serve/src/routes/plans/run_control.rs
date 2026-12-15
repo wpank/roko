@@ -3,7 +3,7 @@
 
 use super::*;
 
-use crate::runtime::{CheckpointRun, RunOrigin};
+use crate::runtime::{CheckpointRun, RunControl, RunOrigin};
 use crate::state::{
     OperationStatus, PLAN_RUN_QUEUE_CAPACITY, PlanRunSpec, PlanRunStatus, PlanSetSpec,
     QueuedPlanRun, QueuedRun, RunHandle, RunState,
@@ -1195,14 +1195,6 @@ pub(super) async fn plan_status(
 
 // ── Pause / Resume ───────────────────────────────────────────────────
 
-/// How long `pause_plan` and `resume_plan` wait for the run to take the
-/// command they send it. The plan-set driver reads its control file every
-/// 100 ms.
-const RUN_CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// How often they look whether it has.
-const RUN_CONTROL_POLL: std::time::Duration = std::time::Duration::from_millis(50);
-
 /// The id of the active run of plan (or run key) `id`: 404 when there is
 /// none, 409 when it already finished.
 async fn running_run(state: &AppState, id: &str) -> Result<String, ApiError> {
@@ -1218,45 +1210,35 @@ async fn running_run(state: &AppState, id: &str) -> Result<String, ApiError> {
     Ok(handle.id.clone())
 }
 
-/// Send `action` (`pause` or `resume`) to the plan-set driver of the run in
-/// `workdir` through its control file, `.roko/state/control.json`, as `roko
-/// plan pause` and `roko plan resume` do, and wait for the run to take it.
+/// Send `command` to the plan-set driver of the run in `state`'s workspace
+/// through the run's control socket, as `roko plan pause` and `roko plan
+/// resume` do, and return once the run has taken it (find-9e63e0). Each
+/// command gets the run's own answer, so a pause and a resume sent one after
+/// the other are applied in order, and none is lost.
 ///
 /// # Errors
 ///
-/// 500 when the command cannot be written; 409 when the run did not take it
-/// in time, in which case it is withdrawn.
-async fn send_run_control(workdir: &std::path::Path, action: &str) -> Result<(), ApiError> {
-    let state_dir = roko_fs::RokoLayout::for_project(workdir).state_dir();
-    let path = state_dir.join("control.json");
-    let failed = |error: std::io::Error| {
-        ApiError::internal(format!("cannot send the {action} to the run: {error}"))
-    };
-    tokio::fs::create_dir_all(&state_dir)
+/// 409 when no run in the workspace listens, or the run refused the command
+/// or did not answer in time; 500 when it could not be sent.
+async fn send_run_control(state: &AppState, command: RunControl) -> Result<(), ApiError> {
+    let label = command.label();
+    match state
+        .runtime
+        .send_run_control(&state.workdir, command)
         .await
-        .map_err(failed)?;
-    // Written whole, so the run never reads half a command.
-    let staged_name = format!("control.json.{}.tmp", uuid::Uuid::new_v4().simple());
-    let staged = state_dir.join(staged_name);
-    let command = json!({ "command": action }).to_string();
-    tokio::fs::write(&staged, command).await.map_err(failed)?;
-    tokio::fs::rename(&staged, &path).await.map_err(failed)?;
-
-    let started = tokio::time::Instant::now();
-    while tokio::fs::try_exists(&path).await.unwrap_or(false) {
-        if started.elapsed() >= RUN_CONTROL_TIMEOUT {
-            // Withdrawn, unless the run took it meanwhile.
-            return match tokio::fs::remove_file(&path).await {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                _ => Err(ApiError::conflict(format!(
-                    "the plan run did not take the {action} within {}s",
-                    RUN_CONTROL_TIMEOUT.as_secs()
-                ))),
-            };
-        }
-        tokio::time::sleep(RUN_CONTROL_POLL).await;
+    {
+        Ok(Some(reply)) if reply.accepted => Ok(()),
+        Ok(Some(reply)) => Err(ApiError::conflict(format!(
+            "the plan run refused the {label}: {}",
+            reply.message
+        ))),
+        Ok(None) => Err(ApiError::conflict(format!(
+            "no plan run in this workspace listens for the {label}"
+        ))),
+        Err(error) => Err(ApiError::internal(format!(
+            "cannot send the {label} to the run: {error:#}"
+        ))),
     }
-    Ok(())
 }
 
 /// `POST /api/plans/:id/pause` — hold a running plan run (decision 1206).
@@ -1273,7 +1255,7 @@ pub(super) async fn pause_plan(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let run_id = running_run(&state, &id).await?;
-    send_run_control(&state.workdir, "pause").await?;
+    send_run_control(&state, RunControl::Pause).await?;
     Ok(Json(json!({ "paused": true, "run_id": run_id })))
 }
 
@@ -1293,7 +1275,7 @@ pub(super) async fn resume_plan(
     Path(id): Path<String>,
 ) -> Result<axum::response::Response, ApiError> {
     if let Ok(run_id) = running_run(&state, &id).await {
-        send_run_control(&state.workdir, "resume").await?;
+        send_run_control(&state, RunControl::Resume).await?;
         let body = json!({ "resumed": true, "resume": true, "run_id": run_id });
         return Ok(Json(body).into_response());
     }
@@ -1458,4 +1440,43 @@ fn cancel_queued_run(
     // The run never started, so nothing else will say it ended.
     publish_plan_run_completed(&state.event_bus, &spec.run_id, RunState::Cancelled);
     Ok(crate::routes::cancel::stopped_now(&spec.run_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::NoOpRuntime;
+
+    /// find-9e63e0: a pause no run takes is a 409 naming why: no run in the
+    /// workspace listens for it.
+    #[tokio::test]
+    async fn a_pause_no_run_takes_is_refused() {
+        use crate::state::PlanHandle;
+        use roko_runtime::cancel::CancelToken;
+
+        let (_dir, state) = super::super::tests::test_state_with_runtime(Arc::new(NoOpRuntime));
+        let handle = tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        state.active_plans.write().await.insert(
+            "held-plan".to_string(),
+            PlanHandle {
+                id: "run-1".to_string(),
+                plan_dir: state.workdir.join("plans").join("held-plan"),
+                members: vec!["held-plan".to_string()],
+                status: crate::state::PlanRunStatus::running(),
+                handle,
+                cancel: CancelToken::new(),
+                max_usd: None,
+                started_at: chrono::Utc::now(),
+            },
+        );
+
+        let error = pause_plan(State(Arc::clone(&state)), Path("held-plan".into()))
+            .await
+            .expect_err("no run listens");
+
+        assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
+        assert!(error.message.contains("listens"), "{}", error.message);
+    }
 }

@@ -96,6 +96,28 @@ impl RokoCliRuntime {
 
 #[async_trait]
 impl CliRuntime for RokoCliRuntime {
+    /// Send `command` to the plan run in `workdir` through its control
+    /// socket, for the whole run, as `roko plan pause` and `roko plan resume`
+    /// without `--plan-id` do (find-9e63e0).
+    async fn send_run_control(
+        &self,
+        workdir: &Path,
+        command: roko_serve::runtime::RunControl,
+    ) -> anyhow::Result<Option<roko_serve::runtime::RunControlReply>> {
+        let request = crate::inject::InjectWireRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            session: String::new(),
+            kind: command.label().to_string(),
+            payload: String::new(),
+        };
+        Ok(crate::inject::deliver(workdir, &request)
+            .await
+            .map(|reply| roko_serve::runtime::RunControlReply {
+                accepted: reply.outcome == crate::inject::InjectOutcome::Accepted,
+                message: reply.message,
+            }))
+    }
+
     /// Dispatch a single prompt via the v2 `ModelCallService` path.
     ///
     /// This is the converged entry point for HTTP/serve one-shot dispatch.

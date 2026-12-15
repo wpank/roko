@@ -64,7 +64,7 @@ fn diagnostic_key(signal: &Signal) -> Option<String> {
 
 impl roko_core::Cell for CompileFailRepeatWatcher {
     fn cell_id(&self) -> &str {
-        "LCompile-LFail-LRepeat-LWatcher"
+        WATCHER_NAME
     }
     fn cell_name(&self) -> &str {
         "CompileFailRepeatWatcher"

@@ -10,7 +10,7 @@
 > host ticks every 5 s (`SUPERVISION_INTERVAL`; `GraphTaskDispatcher::with_conductor` and
 > `spawn_conductor_ticker` in `crates/roko-cli/src/graph_task_dispatch/supervision.rs`,
 > started by the Graph plan runner).
-> Each tick runs `Conductor::evaluate_full`, with the 13 watchers `Conductor::from_config`
+> Each tick runs `Conductor::evaluate_full`, with the six watchers `Conductor::from_config`
 > builds, the plan circuit breaker and the pattern detector, over each running attempt's own
 > signals (its start, and the messages and tool calls of its live output), and acts on the
 > decision:
@@ -22,10 +22,10 @@
 > - `Nudge` and `ForceAdvance` are not carried out (gap-ebd656, held by decision 9236).
 >
 > When an attempt's own signals call for nothing, the Conductor evaluates them again with the
-> task's verify runs (gate verdicts and compile diagnostics, which `compile-fail-repeat` and
-> `test-failure-budget` compare across attempts). What it calls for then is advice only: it is
-> published as an advisory diagnosis and cancels nothing. Every intervention is published as a
-> dashboard diagnosis.
+> task's verify runs (gate verdicts and compile diagnostics, which `iteration-loop`,
+> `compile-fail-repeat` and `test-failure-budget` compare across attempts). What it calls for
+> then is advice only: it is published as an advisory diagnosis and cancels nothing. Every
+> intervention is published as a dashboard diagnosis.
 >
 > `[conductor] supervise = false` (default `true`, 1210) turns the Conductor off, and the
 > stall watchdog (`crates/roko-cli/src/graph_task_dispatch/watchdog.rs`) keeps running: a
@@ -38,15 +38,22 @@
 > Yerkes-Dodson pressure framework and self-healing policy, and the `ConductorBandit` learned
 > policy in `roko-learn` (`WorstSeverityPolicy` decides). The `[conductor]` keys `max_agents`,
 > `max_parallel_plans` and `plan_failure_policy` apply as well: the Graph plan runner reads
-> them directly. The design sections below speak of twelve watchers; the thirteenth,
-> `retrieval-precision`, came later.
+> them directly.
+>
+> Of the six watchers, `ghost-turn` reads an attempt's live output and `iteration-loop`,
+> `test-failure-budget` and `compile-fail-repeat` read the task's verify runs; `cost-overrun`
+> and `worktree-count` read metrics that no evaluation sees on a Graph run (find-a2f66a). Seven
+> more watchers, whose signals no Graph run produces, were removed: review-loop, disk-pressure,
+> retrieval-precision, spec-drift, time-overrun, context-window-pressure and stuck-pattern
+> (find-06bbc6). Their `[conductor.watchers.*]` keys still parse, and `plan run` and
+> `roko config doctor` report them as inert.
 
 ### Implementation sources
 
 | Surface | Authority | Shipped boundary |
 |---------|-----------|-----------------|
 | Conductor struct | `crates/roko-conductor/src/conductor.rs` | `Conductor`, `evaluate()`, `RoutingBias` |
-| 13 watchers | `crates/roko-conductor/src/watchers/` | All 13 watcher modules, each a `React` impl (counted at `e55d4c20f`) |
+| 6 watchers | `crates/roko-conductor/src/watchers/` | The six watcher modules, each a `React` impl (find-06bbc6 removed seven) |
 | Plan-run supervision | `crates/roko-cli/src/graph_task_dispatch/supervision.rs` | `GraphConductor`, `SUPERVISION_INTERVAL`, `spawn_conductor_ticker`; off with `[conductor] supervise = false` |
 | Stall watchdog | `crates/roko-cli/src/graph_task_dispatch/watchdog.rs` | `StallThresholds` (`silence_timeout_secs`, `task_stall_secs`); runs with or without the Conductor |
 | Circuit breaker | `crates/roko-conductor/src/circuit_breaker.rs` | `CircuitBreaker`, `HoltForecaster`, `ProactiveTripSignal` |
@@ -103,10 +110,9 @@ gets spawned. That is L4 (Orchestration).
 **It is not a gate.** Gates produce binary verdicts on artifacts. The Conductor
 produces graduated interventions on processes.
 
-**It is not a timeout manager.** Timeouts are one of twelve watcher categories.
-The Conductor's scope includes loop detection, cost monitoring, context pressure
-tracking, spec drift measurement, test regression detection, disk pressure
-monitoring, worktree proliferation detection, and review cycle analysis.
+**It is not a timeout manager.** The stall watchdog handles an attempt that stops making
+progress. The Conductor's scope is ghost turns, tasks whose checks keep failing, repeated
+compile errors, test regressions, cost overruns and worktree proliferation.
 
 **It does not nudge.** A nudge is "please fix yourself" -- which does not work on
 confused agents. The Conductor has exactly three actions: Continue (everything is
@@ -121,7 +127,7 @@ nudges (Hard Guarantee 6 from the production failure catalog).
 1. Circuit breaker check
    +-- If plan is tripped -> return Fail immediately
 
-2. Run all 12 watchers against the signal stream
+2. Run all 6 watchers against the signal stream
    +-- Each watcher returns Vec<Signal> (empty = healthy)
    +-- Collect all non-empty results as WatcherOutputs
 
@@ -148,38 +154,43 @@ orchestrator's event loop. This is negligible compared to agent turn times
 | Component | Typical latency |
 |-----------|----------------|
 | Circuit breaker check | < 1 us (DashMap lookup) |
-| All 12 watchers | < 1 ms (stream scan, no I/O) |
+| All 6 watchers | < 1 ms (stream scan, no I/O) |
 | Intervention policy | < 1 us (max comparison) |
 | Signal emission | < 10 us (signal construction) |
 | **Total** | **< 2 ms** |
 
 ---
 
-## 2. The Twelve Watchers
+## 2. The Watchers
 
-Twelve independent detectors, each focused on one failure mode, each
+Six independent detectors, each focused on one failure mode, each
 implementing the `React` trait, each testable in isolation.
 
 ### Watcher catalog
 
+The conductor runs them in this order (`default_watchers`, general before specific; see
+"Intervention policy").
+
 | # | Watcher | Module | Constant | Severity | What it detects |
 |---|---------|--------|----------|----------|----------------|
 | 1 | Ghost Turn | `ghost_turn.rs` | `MAX_GHOST_TURNS = 3` | Warning | Agent turns with zero meaningful output |
-| 2 | Compile Fail Repeat | `compile_fail_repeat.rs` | `MAX_COMPILE_FAIL_REPEAT = 3` | Warning | Same compile error repeating across consecutive gate verdicts |
-| 3 | Cost Overrun | `cost_overrun.rs` | `DEFAULT_BUDGET_USD = 10.0` | Warning | Plan cost exceeding allocated budget |
-| 4 | Iteration Loop | `iteration_loop.rs` | `MAX_ITERATION_LOOP = 3` | **Critical** | Repeated gate-fail retry cycles without convergence |
-| 5 | Review Loop | `review_loop.rs` | `MAX_REVIEW_CYCLES = 3` | Warning | Repeated review rejects without progress |
-| 6 | Spec Drift | `spec_drift.rs` | `MAX_SPEC_DRIFT_RATIO = 0.25` | Warning | File edits outside declared task scope |
-| 7 | Stuck Pattern | `stuck_pattern.rs` | `MAX_STUCK_REPEATS = 4` | Warning | Identical agent actions across consecutive turns |
-| 8 | Test Failure Budget | `test_failure_budget.rs` | `MIN_FAILURE_INCREASE = 1` | Warning | Test failure count increasing beyond baseline |
-| 9 | Time Overrun | `time_overrun.rs` | `ALERT_THRESHOLD = 0.80` | Warning | Task approaching timeout threshold (80%) |
-| 10 | Context Window Pressure | `context_window_pressure.rs` | `MAX_CONTEXT_USAGE_RATIO = 0.80` | Warning | Token usage exceeding context window limits |
-| 11 | Disk Pressure | `disk_pressure.rs` | (configurable) | Warning | Available disk space below safe thresholds |
-| 12 | Worktree Count | `worktree_count.rs` | (configurable) | Warning | Excessive worktree proliferation consuming disk |
+| 2 | Iteration Loop | `iteration_loop.rs` | `MAX_ITERATION_LOOP = 3` | Warning | A task's verify runs failing again and again, with no pass between |
+| 3 | Test Failure Budget | `test_failure_budget.rs` | `MIN_FAILURE_INCREASE = 1` | Warning | Test failure count increasing beyond baseline |
+| 4 | Compile Fail Repeat | `compile_fail_repeat.rs` | `MAX_COMPILE_FAIL_REPEAT = 3` | Warning | Same compile error repeating across consecutive gate verdicts |
+| 5 | Cost Overrun | `cost_overrun.rs` | `DEFAULT_BUDGET_USD = 10.0` | Warning | Plan cost exceeding allocated budget |
+| 6 | Worktree Count | `worktree_count.rs` | (configurable) | Warning | Excessive worktree proliferation consuming disk |
 
-Only the **Iteration Loop** watcher defaults to Critical severity. Every other
-watcher produces Warning, giving the plan one chance to recover through restart
-before being failed.
+Every watcher produces Warning, giving the attempt one chance to recover
+through a restart. Iteration Loop was Critical while it read Runner-v2's
+`GateFailed` plan phases; on the Graph path it counts failed verify runs, and
+at Critical it would have masked the cause the specific watchers name for the
+same runs (find-06bbc6).
+
+Removed watchers (find-06bbc6), whose signal no Graph run produces:
+review-loop (a review phase), disk-pressure (disk admission in
+`graph_execution/disk_admission.rs` owns disk pressure), retrieval-precision,
+spec-drift, time-overrun, context-window-pressure (token usage) and
+stuck-pattern (identical actions; the stall watchdog covers a stuck attempt).
 
 ### Watcher independence
 
@@ -187,67 +198,50 @@ Each watcher is independent:
 
 - **No shared state**: Watchers do not read each other's output or maintain
   shared counters.
-- **No ordering dependency**: Watchers can execute in any order. Parallel
-  execution would produce identical results.
-- **No cross-watcher interaction**: If both ghost-turn and stuck-pattern fire
-  simultaneously, the intervention policy resolves the conflict (worst severity
-  wins).
+- **No ordering dependency in what they find**: Watchers can execute in any
+  order. Only the intervention policy reads the order, to break ties.
+- **No cross-watcher interaction**: If both iteration-loop and
+  compile-fail-repeat fire on the same verify runs, the intervention policy
+  resolves the conflict (worst severity wins; of equal severities, the later,
+  more specific watcher).
 
 ### Watcher families
 
-Watchers group into three families based on what they measure:
+The pattern detector (`pattern_detector.rs`) groups the watchers that a Graph
+run can feed together into two families, and two watchers of one family firing
+in the same evaluation make a compound pattern:
 
-**Resource family**: cost-overrun, context-window-pressure, time-overrun,
-disk-pressure, worktree-count. These track consumption of finite budgets (money,
-tokens, wall-clock time, disk space). When two resource watchers fire together,
-the root cause is usually a single runaway process burning all budgets
-simultaneously.
+**Quality family**: compile-fail-repeat, test-failure-budget
+(`quality_degradation`). The task's checks fail, and fail worse.
 
-**Behavioral family**: ghost-turn, stuck-pattern, compile-fail-repeat,
-iteration-loop. These detect degenerate agent behavior. Two behavioral watchers
-firing together confirms the agent is stuck.
-
-**Coordination family**: review-loop, spec-drift, test-failure-budget. These
-detect multi-agent coordination breakdowns. Two coordination watchers firing
-together indicates a systemic scoping or communication problem.
+**Progress family**: ghost-turn, iteration-loop (`progress_stall`). The agent
+says nothing useful and the task's checks keep failing.
 
 ```mermaid
 mindmap
-  root((12 Watchers))
-    **Resource family**
-      cost_overrun
-        Budget USD
-      context_window_pressure
-        Token usage 80%
-      time_overrun
-        Phase timeout 80%
-      disk_pressure
-        Free space
-      worktree_count
-        Worktree proliferation
-    **Behavioral family**
-      ghost_turn
-        Empty output x3
-      stuck_pattern
-        Identical actions x4
+  root((6 Watchers))
+    **Quality family**
       compile_fail_repeat
         Same error x3
-      iteration_loop
-        Gate-fail cycle x3 CRITICAL
-    **Coordination family**
-      review_loop
-        Review rejects x3
-      spec_drift
-        Out-of-scope edits 25%
       test_failure_budget
         Failure count increase
+    **Progress family**
+      ghost_turn
+        Empty output x3
+      iteration_loop
+        Failed verify runs x3
+    **No family**
+      cost_overrun
+        Budget USD
+      worktree_count
+        Worktree proliferation
 ```
 
 **Cross-family correlation**: If watchers from different families fire
-simultaneously, the situation is more severe. A behavioral failure (stuck-pattern)
-combined with a resource failure (cost-overrun) means the agent is both stuck AND
-burning budget doing it. Cross-family correlation should escalate severity by one
-level.
+simultaneously, the situation is more severe. A progress failure (ghost-turn)
+combined with a quality failure (compile-fail-repeat) means the agent is both
+stuck AND failing its checks. Cross-family correlation should escalate severity
+by one level; the pattern detector does not do that yet.
 
 ### Signal flow
 
@@ -668,7 +662,7 @@ gap between what agents are doing and what they should be doing.
 ```mermaid
 graph LR
     O["Observe<br/><i>Signal stream:<br/>agent turns, gate results,<br/>costs, timing</i>"]
-    R["Orient<br/><i>12 watchers transform<br/>raw signals into<br/>typed assessments</i>"]
+    R["Orient<br/><i>6 watchers transform<br/>raw signals into<br/>typed assessments</i>"]
     D["Decide<br/><i>Intervention policy +<br/>circuit breaker resolve<br/>to single decision</i>"]
     A["Act<br/><i>Orchestrator executes:<br/>Continue / Restart / Fail</i>"]
 
@@ -774,7 +768,7 @@ timescales:
 |  |  +--------------------------------------------------+ |  |
 |  |  |  Gamma Loop (Tactical)                           | |  |
 |  |  |  Period: per-turn (seconds)                      | |  |
-|  |  |  Orient: all 12 watchers                         | |  |
+|  |  |  Orient: all 6 watchers                          | |  |
 |  |  |  Decide: intervention policy                     | |  |
 |  |  +--------------------------------------------------+ |  |
 |  +-------------------------------------------------------+  |
@@ -1369,7 +1363,7 @@ trait and communicate through the signal stream -- no special hierarchy protocol
 | Level | VSM System | Scope | Actions |
 |-------|-----------|-------|---------|
 | L1 (Turn) | System 2 | Per-agent-turn | Prompt loop, cost spike detection |
-| L2 (Task) | System 3 | Per-task | 12 watchers + circuit breaker |
+| L2 (Task) | System 3 | Per-task | 6 watchers + circuit breaker |
 | L3 (Plan) | System 3* | Per-plan | Resource reallocation, priority |
 | L4 (Fleet) | System 4 | Cross-plan | Router policy updates, global budgets |
 
@@ -1415,9 +1409,10 @@ agent capability gaps:
 > attributable to coordination defects rather than to base-model capability."
 > -- Nechepurenko & Shuvalov, arXiv:2605.03310 (2026), abstract; its §1 credits the figure to Cemri et al. (2025)
 
-The Conductor addresses this directly. Its twelve watchers detect coordination
-failures (review loops, spec drift, merge conflicts) alongside individual
-failures (ghost turns, compile loops). The circuit breaker prevents cascading
+The Conductor addresses part of this. Its watchers detect individual failures
+(ghost turns, compile loops, tasks whose checks keep failing); the watchers for
+coordination failures (review loops, spec drift) were removed because no Graph
+run produces their signals (find-06bbc6). The circuit breaker prevents cascading
 coordination failures. The multi-level federation architecture ensures
 coordination monitoring at every granularity (turn, task, plan, fleet).
 
@@ -1431,13 +1426,13 @@ coordination monitoring at every granularity (turn, task, plan, fleet).
 # Conductor crate compiles and tests pass
 cargo test -p roko-conductor
 
-# Watcher count matches (13 watchers at e55d4c20f)
+# Watcher count matches (six watchers since find-06bbc6)
 grep -c "pub mod" crates/roko-conductor/src/watchers/mod.rs
-# Expected: 13
+# Expected: 6
 
 # All watcher modules exist
 ls crates/roko-conductor/src/watchers/*.rs | wc -l
-# Expected: 14 (13 watchers + mod.rs)
+# Expected: 7 (6 watchers + mod.rs)
 
 # Core re-exports are present
 grep "ConductorDecision\|CognitiveSignal\|ConductorEvaluation" \
@@ -1471,7 +1466,7 @@ disk_pressure.rs            time_overrun.rs        worktree_count.rs
 
 - **Ashby, W.R.** (1956). *An Introduction to Cybernetics*. Chapman & Hall. --
   Law of Requisite Variety: "Only variety can absorb variety." The Conductor's
-  regulatory variety (12 watchers, 6 stuck heuristics, 20 error categories, 3
+  regulatory variety (6 watchers, 6 stuck heuristics, 20 error categories, 3
   severity levels, 8 cognitive signals) must match or exceed the variety of the
   agent ensemble's failure modes.
 

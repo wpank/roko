@@ -61,7 +61,7 @@ fn latest_metric(stream: &[Signal], name: &str) -> Option<f64> {
 
 impl roko_core::Cell for CostOverrunWatcher {
     fn cell_id(&self) -> &str {
-        "LCost-LOverrun-LWatcher"
+        WATCHER_NAME
     }
     fn cell_name(&self) -> &str {
         "CostOverrunWatcher"

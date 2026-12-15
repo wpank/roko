@@ -4,31 +4,30 @@
 //! Watchers are **pure functions**: they examine `&[Signal]` and emit
 //! intervention signals. They have no side effects and hold no mutable
 //! state beyond their configuration thresholds.
+//!
+//! On a Graph run (roko-cli's `graph_task_dispatch/supervision.rs`),
+//! `ghost-turn` reads an attempt's live output, and `iteration-loop`,
+//! `test-failure-budget` and `compile-fail-repeat` read a task's settled
+//! verify runs. `cost-overrun` (`plan_cost` and `plan_budget` metrics) and
+//! `worktree-count` (the `worktree_count` metric) read signals that no Graph
+//! run brings to an evaluation (find-a2f66a). Seven watchers whose signal no
+//! Graph run produces (review-loop, disk-pressure, retrieval-precision,
+//! spec-drift, time-overrun, context-window-pressure, stuck-pattern) were
+//! removed (find-06bbc6); their `[conductor.watchers.*]` keys still parse and
+//! do nothing.
+//!
+//! [`React`]: roko_core::React
 
 pub mod compile_fail_repeat;
-pub mod context_window_pressure;
 pub mod cost_overrun;
-pub mod disk_pressure;
 pub mod ghost_turn;
 pub mod iteration_loop;
-pub mod retrieval_precision;
-pub mod review_loop;
-pub mod spec_drift;
-pub mod stuck_pattern;
 pub mod test_failure_budget;
-pub mod time_overrun;
 pub mod worktree_count;
 
 pub use compile_fail_repeat::CompileFailRepeatWatcher;
-pub use context_window_pressure::ContextWindowPressureWatcher;
 pub use cost_overrun::CostOverrunWatcher;
-pub use disk_pressure::DiskPressureWatcher;
 pub use ghost_turn::GhostTurnWatcher;
 pub use iteration_loop::IterationLoopWatcher;
-pub use retrieval_precision::RetrievalPrecisionWatcher;
-pub use review_loop::ReviewLoopWatcher;
-pub use spec_drift::SpecDriftWatcher;
-pub use stuck_pattern::StuckPatternWatcher;
 pub use test_failure_budget::TestFailureBudgetWatcher;
-pub use time_overrun::TimeOverrunWatcher;
 pub use worktree_count::WorktreeCountWatcher;

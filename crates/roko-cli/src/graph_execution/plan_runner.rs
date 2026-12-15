@@ -39,7 +39,7 @@ use super::run_params::RunOutput;
 use crate::execution_control::{
     CommandAckReceiver, CommandAckStatus, ExecutionCommandKind, ExecutionCommandSender, ack_for,
 };
-use crate::exit_codes::{EXIT_FAILURE, EXIT_SUCCESS};
+use crate::exit_codes::EXIT_SUCCESS;
 use crate::graph_checkpoint::{GraphCheckpointStatus, TaskOutcomeSummary};
 
 mod plan_set_driver;
@@ -4711,6 +4711,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
+    use crate::exit_codes::EXIT_FAILURE;
     use crate::graph_execution::run_params::{BudgetMode, RunSwitches, WorktreeMode};
 
     fn test_plan(id: &str, title: &str, task_count: usize) -> crate::runner::plan_loader::Plan {

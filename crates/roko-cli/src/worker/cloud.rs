@@ -655,39 +655,15 @@ pub async fn run_code_implementer_cloud(
         let isolated = resolve_worktree_per_task(None, &workspace);
         let run_id = new_batch_run_id();
         let params = crate::graph_execution::GraphPlanRunParams {
-            plans_dir: plan_dir.clone(),
-            workdir: workspace.clone(),
-            quiet: false,
-            json: false,
-            resume_plan: None,
-            fresh: false,
-            force_resume: false,
-            max_retries: None,
-            max_tasks: 0,
-            budget_override: None,
-            no_budget: false,
-            cli_model_override: None,
-            dangerously_skip_permissions: false,
-            log_file: None,
-            worktree_per_task: isolated,
-            worktree_per_task_explicit: false,
-            rich_topology: false,
-            promote: None,
-            no_tui: true,
+            worktrees: if isolated {
+                crate::graph_execution::WorktreeMode::PerTask {
+                    asked_by_flag: false,
+                }
+            } else {
+                crate::graph_execution::WorktreeMode::Shared
+            },
             state_hub: Some(state_hub),
-            interrupt: None,
-            max_parallel_plans: None,
-            fail_fast: false,
-            only_plans: None,
-            live_agent_output: crate::graph_task_dispatch::LiveAgentOutput::ToolSteps,
-            force_disk_check: false,
-            effort: None,
-            no_cascade: false,
-            frozen_learning: false,
-            no_holdout: false,
-            no_audit: false,
-            metrics: None,
-            outbound_floor: None,
+            ..crate::graph_execution::GraphPlanRunParams::new(plan_dir.clone(), workspace.clone())
         };
         let exit_code = run_graph_plan_in_run(params, Some(run_id.clone())).await?;
         let success = exit_code == crate::exit_codes::EXIT_SUCCESS;

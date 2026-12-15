@@ -1142,33 +1142,22 @@ fn run_plan_on_local_runtime(
         // plan, its checkpoint by it (bug-4f833d).
         let exit_code = crate::graph_execution::plan_runner::run_graph_plan_in_run(
             crate::graph_execution::GraphPlanRunParams {
-                plans_dir: execution_root,
-                workdir: workdir.clone(),
-                // Suppress interactive output: this runs inside an HTTP handler.
-                quiet: true,
-                json: false,
-                resume_plan: None,
-                fresh,
-                force_resume,
-                max_retries: None,
-                // 0 → use each plan's meta.max_parallel default.
-                max_tasks: 0,
+                // Suppress interactive output (and so any TUI): this runs
+                // inside an HTTP handler.
+                output: crate::graph_execution::RunOutput::quiet(),
+                checkpoint: crate::graph_execution::CheckpointMode::from_flags(fresh, force_resume),
                 // A chat host's spending cap is the run's ceiling (9116).
-                budget_override,
-                no_budget: false,
-                cli_model_override: None,
+                budget: budget_override.map_or(
+                    crate::graph_execution::BudgetMode::Config,
+                    crate::graph_execution::BudgetMode::Ceiling,
+                ),
                 dangerously_skip_permissions,
-                log_file: None,
                 // The server's `[runner] worktree_per_task`, where the workdir
                 // can isolate tasks (gap-4ec59f).
-                worktree_per_task: roko_config.runner.worktree_per_task
-                    && crate::graph_execution::batch::worktree_isolation_blocker(&workdir)
-                        .is_none(),
-                worktree_per_task_explicit: false,
-                rich_topology: false,
-                promote: None,
-                // Never launch an interactive TUI from an HTTP handler.
-                no_tui: true,
+                worktrees: crate::graph_execution::WorktreeMode::configured(
+                    roko_config.runner.worktree_per_task,
+                    &workdir,
+                ),
                 // Publish into the server's hub so API/SSE clients see the run.
                 state_hub: Some(state_hub),
                 // Bridge from the CancelToken: interrupt_handle.request() fires when
@@ -1176,19 +1165,13 @@ fn run_plan_on_local_runtime(
                 interrupt: Some(interrupt_handle),
                 // Per-run override for max parallel plans; None defers to config.
                 max_parallel_plans,
-                fail_fast: false,
                 only_plans,
                 live_agent_output,
-                force_disk_check: false,
-                effort: None,
-                no_cascade: false,
-                frozen_learning: false,
-                no_holdout: false,
-                no_audit: false,
                 metrics,
                 // A chat host's run stages outbound effects whatever its
                 // plans say (decision 9107, gap-1a4563).
                 outbound_floor,
+                ..crate::graph_execution::GraphPlanRunParams::new(execution_root, workdir.clone())
             },
             run_id,
         )

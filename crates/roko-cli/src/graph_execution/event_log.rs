@@ -152,7 +152,7 @@ pub(crate) fn run_recorded(
     run_id: Option<String>,
 ) -> Pin<Box<dyn Future<Output = anyhow::Result<i32>> + Send>> {
     Box::pin(async move {
-        let Some(path) = params.log_file.take() else {
+        let Some(path) = params.output.log_file.take() else {
             return run_graph_plan_in_run(params, run_id).await;
         };
         let path = params.workdir.join(path);

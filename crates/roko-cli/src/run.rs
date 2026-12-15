@@ -502,10 +502,12 @@ pub struct PromptRun<'a> {
 /// override is not a plan task role, and when the Graph engine cannot start
 /// the run.
 pub async fn run_prompt(run: PromptRun<'_>) -> Result<WorkflowRunReport> {
-    use crate::graph_execution::GraphPlanRunParams;
     use crate::graph_execution::plan_runner::{
         PlanRunInterrupt, PlanRunInterruptHandle, install_plan_run_signal_handlers,
         run_graph_plan_in_run,
+    };
+    use crate::graph_execution::{
+        BudgetMode, GraphPlanRunParams, RunOutput, RunSwitches, WorktreeMode,
     };
     use crate::graph_task_dispatch::baseline_verify::{BaseCheck, prompt_base_checks};
 
@@ -647,47 +649,31 @@ pub async fn run_prompt(run: PromptRun<'_>) -> Result<WorkflowRunReport> {
     // land in `run_dir` beside the plan (bug-ccc7c4).
     let exit_code = run_graph_plan_in_run(
         GraphPlanRunParams {
-            plans_dir: run_dir.clone(),
-            workdir: run.workdir.to_path_buf(),
-            quiet: run.quiet,
-            json: false,
-            resume_plan: None,
-            fresh: false,
-            force_resume: false,
+            output: RunOutput {
+                quiet: run.quiet,
+                ..RunOutput::default()
+            },
             max_retries: run.max_retries,
-            max_tasks: 0,
-            budget_override: run.max_usd,
-            no_budget: false,
+            budget: run.max_usd.map_or(BudgetMode::Config, BudgetMode::Ceiling),
             cli_model_override,
-            dangerously_skip_permissions: false,
-            log_file: None,
             // `[runner] worktree_per_task`, resolved as `roko plan run`
             // resolves it with no flag (backlog 3112).
-            worktree_per_task: crate::graph_execution::batch::resolve_worktree_per_task(
-                None,
-                run.workdir,
-            ),
-            worktree_per_task_explicit: false,
-            rich_topology: false,
-            promote: None,
-            no_tui: true,
+            worktrees: WorktreeMode::resolve(None, run.workdir),
             state_hub: Some(hub.clone()),
             interrupt: Some(interrupt),
-            max_parallel_plans: None,
-            fail_fast: false,
-            only_plans: None,
             live_agent_output: run.live_agent_output,
-            force_disk_check: false,
             effort: run.overrides.effort.clone(),
             no_cascade: run.overrides.cascade_enabled == Some(false),
-            // `[learning] frozen` freezes a `roko run`.
-            frozen_learning: false,
-            no_holdout: run.no_holdout,
-            no_audit: run.no_audit,
-            metrics: None,
+            // `[learning] frozen` freezes a `roko run`; there is no switch.
+            switches: RunSwitches {
+                no_holdout: run.no_holdout,
+                no_audit: run.no_audit,
+                ..RunSwitches::default()
+            },
             // A chat host's run holds outbound effects whatever its plan says
             // (gap-1a4563).
             outbound_floor: crate::graph_execution::outbound_floor(&run.origin),
+            ..GraphPlanRunParams::new(run_dir.clone(), run.workdir)
         },
         Some(run_id.clone()),
     )

@@ -545,8 +545,10 @@ fn run_plan(
         roko_agent::process::enter_spawn_scope(roko_agent::process::new_spawn_scope());
     // Tasks get worktrees as serve's runs do: as configured, where the
     // workspace can isolate them.
-    let worktree_per_task = roko_config.runner.worktree_per_task
-        && crate::graph_execution::batch::worktree_isolation_blocker(&workdir).is_none();
+    let worktrees = crate::graph_execution::WorktreeMode::configured(
+        roko_config.runner.worktree_per_task,
+        &workdir,
+    );
     let skip_permissions = roko_config.runner.dangerously_skip_permissions;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -561,39 +563,17 @@ fn run_plan(
         });
         crate::graph_execution::plan_runner::run_graph_plan_in_run(
             crate::graph_execution::GraphPlanRunParams {
-                plans_dir: plan_dir,
-                workdir,
-                quiet: true,
-                json: false,
-                resume_plan: None,
-                fresh: !config.resume,
-                force_resume: config.resume,
-                max_retries: None,
-                max_tasks: 0,
-                budget_override: Some(config.max_usd),
-                no_budget: false,
-                cli_model_override: None,
+                output: crate::graph_execution::RunOutput::quiet(),
+                checkpoint: crate::graph_execution::CheckpointMode::from_flags(
+                    !config.resume,
+                    config.resume,
+                ),
+                budget: crate::graph_execution::BudgetMode::Ceiling(config.max_usd),
                 dangerously_skip_permissions: skip_permissions,
-                log_file: None,
-                worktree_per_task,
-                worktree_per_task_explicit: false,
-                rich_topology: false,
-                promote: None,
-                no_tui: true,
+                worktrees,
                 state_hub: Some(hub),
                 interrupt: Some(interrupt),
-                max_parallel_plans: None,
-                fail_fast: false,
-                only_plans: None,
-                live_agent_output: crate::graph_task_dispatch::LiveAgentOutput::ToolSteps,
-                force_disk_check: false,
-                effort: None,
-                no_cascade: false,
-                frozen_learning: false,
-                no_holdout: false,
-                no_audit: false,
-                metrics: None,
-                outbound_floor: None,
+                ..crate::graph_execution::GraphPlanRunParams::new(plan_dir, workdir)
             },
             Some(run_id),
         )

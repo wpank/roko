@@ -148,6 +148,13 @@ pub enum PlanRunInterrupt {
 }
 
 impl PlanRunInterrupt {
+    /// Whether the run's own time limit asked for the stop: `[timeouts]
+    /// plan_total_secs`, or a FAST run's deadline ([`super::time_limit`]).
+    #[must_use]
+    pub const fn is_time_limit(self) -> bool {
+        matches!(self, Self::Deadline | Self::TimeLimit)
+    }
+
     /// Every stop cause, e.g. to tell a stopped run's exit status apart.
     pub const ALL: [Self; 8] = [
         Self::Interrupt,
@@ -327,7 +334,9 @@ impl Drop for PlanRunSignalGuard {
 /// terminal, and the run returns [`PlanRunInterrupt::exit_code`]. A second
 /// signal, or [`FORCED_EXIT_GRACE`] after the first, forces the process out
 /// with the same non-zero status, so shutdown can never hang; the forced
-/// exit marks the running plans' checkpoints `interrupted` first.
+/// exit marks the running plans' checkpoints `interrupted` first. A stop the
+/// run's time limit asks for ([`super::time_limit`]) gets the same grace
+/// (find-493ee1).
 ///
 /// Only the CLI installs this; library callers such as `roko serve` keep
 /// their own signal handling.
@@ -349,11 +358,21 @@ pub fn install_plan_run_signal_handlers(
     let claim = crate::cli_signals::claim_termination_signals();
     CLI_OWNS_HANGUP_SIGNAL.store(sighup.is_some(), Ordering::SeqCst);
     let listener = tokio::spawn(async move {
+        // Whether the run has asked to stop yet, and so has its backstop if
+        // it gets one.
+        let mut stopping = false;
         loop {
             let received = tokio::select! {
                 Some(()) = sigint.recv() => PlanRunInterrupt::Interrupt,
                 Some(()) = sigterm.recv() => PlanRunInterrupt::Terminate,
                 Some(()) = next_signal(sighup.as_mut()) => PlanRunInterrupt::Hangup,
+                stop = interrupt.stopped(), if !stopping => {
+                    stopping = true;
+                    if stop.is_time_limit() {
+                        spawn_forced_exit_deadline(stop);
+                    }
+                    continue;
+                }
                 else => return,
             };
             if interrupt.request(received) {
@@ -362,6 +381,7 @@ pub fn install_plan_run_signal_handlers(
                     "stopping plan run: cancelling in-flight work and finalizing checkpoints; \
                      signal again to force exit"
                 );
+                stopping = true;
                 spawn_forced_exit_deadline(received);
             } else {
                 force_exit(
@@ -1214,8 +1234,6 @@ async fn run_graph_plan_body(
         outbound_floor,
     } = params;
     let interrupt = interrupt.unwrap_or_default();
-    // FAST lane (`./dev.sh fast`): stop the run when its deadline elapses.
-    let fast_deadline = super::fast_lane::arm_plan_deadline(&interrupt);
 
     let plans_dir: &Path = &plans_dir;
     let workdir: &Path = &workdir;
@@ -1279,12 +1297,14 @@ async fn run_graph_plan_body(
     // alone, before the manifest, the feedback facade and the dispatcher are
     // built, so every reader sees one value.
     apply_run_switches(&mut roko_config, frozen_learning, no_holdout, no_audit);
-    // `[timeouts] plan_total_secs` bounds the run's wall-clock time
-    // (bug-bfb75a); a FAST run keeps its own, shorter deadline.
-    let _time_limit = fast_deadline
-        .is_none()
-        .then(|| super::time_limit::arm(&interrupt, &roko_config, run_start.elapsed()))
-        .flatten();
+    // The run's wall-clock time limit: `[timeouts] plan_total_secs`
+    // (bug-bfb75a), or a FAST run's own, shorter deadline (gap-9efe8e).
+    let _time_limit = super::time_limit::arm(
+        &interrupt,
+        &roko_config,
+        super::fast_lane::plan_deadline_from_env(),
+        run_start.elapsed(),
+    );
     // Every check the run starts builds with a job cap at a lower priority
     // (bug-b3849c): `[gates] cargo_jobs` and `[gates] nice`.
     let gate_limits = roko_config.gates.gate_limits();
@@ -9158,6 +9178,72 @@ exec sleep 60
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(interrupt.requested(), Some(PlanRunInterrupt::Hangup));
+    }
+
+    /// Set by [`a_hung_stop_at_the_time_limit_is_forced_out`] for its child
+    /// test process.
+    #[cfg(unix)]
+    const HUNG_STOP_CHILD: &str = "ROKO_PLAN_RUN_HUNG_STOP_CHILD";
+
+    /// find-493ee1: a CLI run that its time limit stops, but whose stop then
+    /// hangs, is forced out [`FORCED_EXIT_GRACE`] later with the time limit's
+    /// exit status, as a run a signal stopped is; it used to outlive its
+    /// limit for as long as the stop hung. The run is a child test process,
+    /// since a forced exit ends its process.
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_stop_at_the_time_limit_is_forced_out() {
+        let started = Instant::now();
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "graph_execution::plan_runner::tests::hung_stop_plan_run_child",
+                "--nocapture",
+            ])
+            .env(HUNG_STOP_CHILD, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("run the child test");
+        // The limit (1 s), the grace, and room for a slow machine.
+        let patience = FORCED_EXIT_GRACE + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("wait for the child") {
+                break Some(status);
+            }
+            if started.elapsed() > patience {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let status = status.unwrap_or_else(|| {
+            panic!("the run outlived its time limit by more than {patience:?}")
+        });
+        assert_eq!(
+            status.code(),
+            Some(PlanRunInterrupt::TimeLimit.exit_code()),
+            "{status}"
+        );
+    }
+
+    /// The child of [`a_hung_stop_at_the_time_limit_is_forced_out`]: a CLI
+    /// run, its signal handlers installed, whose time limit of 1 s elapses
+    /// while its stop hangs. Outside that test it does nothing.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hung_stop_plan_run_child() {
+        if std::env::var_os(HUNG_STOP_CHILD).is_none() {
+            return;
+        }
+        let interrupt = PlanRunInterruptHandle::default();
+        let _signals = install_plan_run_signal_handlers(interrupt.clone()).expect("handlers");
+        let config = roko_core::config::RokoConfig::from_toml("[timeouts]\nplan_total_secs = 1\n")
+            .expect("roko.toml");
+        let _limit = super::super::time_limit::arm(&interrupt, &config, None, Duration::ZERO);
+        // Nothing looks at the stop request: the stop hangs.
+        tokio::time::sleep(Duration::from_secs(120)).await;
     }
 
     #[test]

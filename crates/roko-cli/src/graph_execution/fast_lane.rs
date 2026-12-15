@@ -1,13 +1,13 @@
 //! FAST lane (`./dev.sh fast`) bounds for Graph plan runs.
 //!
 //! With `ROKO_FAST_MODE` truthy, a run gets `ROKO_FAST_PLAN_DEADLINE_SECS`
-//! (default 300) of wall-clock time. `dev.sh` sets that deadline to its own
-//! hard deadline minus settlement headroom, so the run stops cleanly before
-//! the evidence wrapper kills it. At the deadline the run stops through its
-//! [`PlanRunInterruptHandle`]: the running graph is cancelled, its checkpoint
-//! is finalized as `interrupted`, and the run exits 143, as on SIGTERM. Its
-//! summary and `--log-file` name the stop [`PlanRunInterrupt::Deadline`]
-//! (`deadline`), not SIGTERM (gap-9efe8e).
+//! (default 300) of wall-clock time ([`plan_deadline_from_env`]). `dev.sh`
+//! sets that deadline to its own hard deadline minus settlement headroom, so
+//! the run stops cleanly before the evidence wrapper kills it. The deadline
+//! is the run's time limit ([`super::time_limit`]): the running graph is
+//! cancelled, its checkpoint is finalized as `interrupted`, and the run exits
+//! 143, as on SIGTERM. Its summary and `--log-file` name the stop `deadline`,
+//! not SIGTERM (gap-9efe8e).
 //!
 //! Each task attempt is bounded as well ([`FastAttemptBounds`], gap-4a6dcb):
 //! at most `ROKO_FAST_MAX_AGENT_TURNS` turns (default 6) and 90 s, so it can
@@ -19,7 +19,6 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::plan_runner::{PlanRunInterrupt, PlanRunInterruptHandle};
 use crate::dispatch::AgentDispatchRequest;
 use crate::runner::cargo_command::{cargo_command_with_profile, cargo_profile_available};
 
@@ -99,45 +98,18 @@ fn fast_max_turns(configured: Option<&str>) -> u32 {
         .unwrap_or(DEFAULT_FAST_MAX_TURNS)
 }
 
-/// Stops its run when the FAST deadline elapses; dropping it disarms.
-#[derive(Debug)]
-pub struct FastPlanDeadline {
-    timer: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for FastPlanDeadline {
-    fn drop(&mut self) {
-        self.timer.abort();
-    }
-}
-
-/// Arm the FAST run deadline for `interrupt`; `None` outside FAST mode.
-pub fn arm_plan_deadline(interrupt: &PlanRunInterruptHandle) -> Option<FastPlanDeadline> {
-    if !env_flag_enabled("ROKO_FAST_MODE") {
-        return None;
-    }
-    let deadline = plan_deadline(
-        std::env::var("ROKO_FAST_PLAN_DEADLINE_SECS")
-            .ok()
-            .as_deref(),
-    );
-    Some(arm_deadline(interrupt, deadline))
-}
-
-/// Stop `interrupt`'s run as [`PlanRunInterrupt::Deadline`] once `deadline`
-/// has elapsed.
-fn arm_deadline(interrupt: &PlanRunInterruptHandle, deadline: Duration) -> FastPlanDeadline {
-    let interrupt = interrupt.clone();
-    let timer = tokio::spawn(async move {
-        tokio::time::sleep(deadline).await;
-        if interrupt.request(PlanRunInterrupt::Deadline) {
-            tracing::warn!(
-                deadline_secs = deadline.as_secs(),
-                "FAST run deadline elapsed; stopping the plan run"
-            );
-        }
-    });
-    FastPlanDeadline { timer }
+/// The FAST run deadline, `ROKO_FAST_PLAN_DEADLINE_SECS` (default 300 s);
+/// `None` outside FAST mode. It is the run's time limit
+/// ([`super::time_limit::arm`]).
+#[must_use]
+pub fn plan_deadline_from_env() -> Option<Duration> {
+    env_flag_enabled("ROKO_FAST_MODE").then(|| {
+        plan_deadline(
+            std::env::var("ROKO_FAST_PLAN_DEADLINE_SECS")
+                .ok()
+                .as_deref(),
+        )
+    })
 }
 
 fn plan_deadline(configured: Option<&str>) -> Duration {
@@ -206,20 +178,5 @@ mod tests {
             ..fast
         };
         assert_eq!(without_profile.verify_command("cargo test -p demo"), None);
-    }
-
-    /// gap-9efe8e: an elapsed deadline stops its run as a deadline, which
-    /// the summary and `--log-file` can tell apart from SIGTERM.
-    #[tokio::test]
-    async fn an_elapsed_deadline_stops_the_run_as_a_deadline() {
-        let interrupt = PlanRunInterruptHandle::default();
-        let _deadline = arm_deadline(&interrupt, Duration::from_millis(10));
-        for _ in 0..200 {
-            if interrupt.requested().is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(interrupt.requested(), Some(PlanRunInterrupt::Deadline));
     }
 }

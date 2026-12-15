@@ -2037,10 +2037,6 @@ fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
         ("signals.jsonl", layout.signals_path()),
         ("events.jsonl", layout.events_jsonl_path()),
         ("learn/gate-thresholds.json", layout.gate_thresholds_path()),
-        (
-            "state/state-snapshot.json",
-            layout.state_dir().join("state-snapshot.json"),
-        ),
     ];
 
     let mut present: Vec<&str> = Vec::new();
@@ -2100,11 +2096,6 @@ fn check_state_layout_audit(workdir: &Path) -> Vec<DoctorCheck> {
             "memory/episodes.jsonl",
             layout.memory_dir().join("episodes.jsonl"),
         ),
-        (
-            "state/executor.json",
-            layout.state_dir().join("executor.json"),
-        ),
-        ("state/events.json", layout.state_dir().join("events.json")),
     ];
 
     let mut legacy_found: Vec<&str> = Vec::new();

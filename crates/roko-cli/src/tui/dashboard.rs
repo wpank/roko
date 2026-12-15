@@ -4,14 +4,13 @@
 //! best-effort learning snapshot on top so the health and trends pages
 //! can render real stats when the memory JSONL files are present.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
 use chrono::{Duration, Utc};
-use serde::Deserialize;
 use serde_json::Value;
 
 #[cfg(test)]
@@ -955,10 +954,9 @@ fn parse_event_entry(value: &Value) -> Option<EventLogEntry> {
 
 /// The plans under `plans/` (found recursively, as `roko plan list` finds
 /// them, so plans inside plan sets count), their task counts from
-/// `tasks.toml` and the task trackers, and the status of their Graph
-/// checkpoints (`tasks.toml` never records a Graph run's progress).
+/// `tasks.toml`, and the status of their Graph checkpoints (`tasks.toml`
+/// never records a Graph run's progress).
 fn load_plan_summaries(root: &Path) -> Vec<PlanSummary> {
-    let trackers = load_task_trackers(root);
     let plan_dirs = crate::plan::plan_dirs_by_id(root);
 
     let mut summaries = Vec::new();
@@ -975,19 +973,10 @@ fn load_plan_summaries(root: &Path) -> Vec<PlanSummary> {
                 title = tasks_file.meta.plan.clone();
             }
             task_count = tasks_file.tasks.len();
-
-            let tracker = trackers.get(id);
-            let completed: HashSet<String> = tracker
-                .map(|tracker| tracker.completed.iter().cloned().collect())
-                .unwrap_or_default();
-            let failed: HashSet<String> = tracker
-                .map(|tracker| tracker.failed.iter().cloned().collect())
-                .unwrap_or_default();
-
             for task in &tasks_file.tasks {
-                if completed.contains(&task.id) || is_task_done_status(&task.status) {
+                if is_task_done_status(&task.status) {
                     tasks_done += 1;
-                } else if failed.contains(&task.id) || is_task_failed_status(&task.status) {
+                } else if is_task_failed_status(&task.status) {
                     tasks_failed += 1;
                 }
             }
@@ -1035,7 +1024,6 @@ fn build_plan_task_snapshots(
     active_tasks: &[TaskSummary],
     episodes: &[Episode],
 ) -> HashMap<String, PlanTaskListSnapshot> {
-    let trackers = load_task_trackers(root);
     let plan_dirs = crate::plan::plan_dirs_by_id(root);
     let active_by_key: HashMap<(String, String), &TaskSummary> = active_tasks
         .iter()
@@ -1092,17 +1080,10 @@ fn build_plan_task_snapshots(
             );
         }
 
-        let tracker = trackers.get(&plan.id);
-        let completed: HashSet<String> = tracker
-            .map(|tracker| tracker.completed.iter().cloned().collect())
-            .unwrap_or_default();
-        let failed: HashSet<String> = tracker
-            .map(|tracker| tracker.failed.iter().cloned().collect())
-            .unwrap_or_default();
         let current_task_id = current_task_by_plan
             .get(plan.id.as_str())
             .map(|task_id| (*task_id).to_string())
-            .or_else(|| current_task_id(&tasks_file, tracker, &completed, &failed));
+            .or_else(|| tasks_file.tasks.first().map(|task| task.id.clone()));
 
         snapshot.tasks = tasks_file
             .tasks
@@ -1113,11 +1094,7 @@ fn build_plan_task_snapshots(
                 let active_task = active_by_key
                     .get(&(plan.id.clone(), task.id.clone()))
                     .copied();
-                let status = if completed.contains(&task.id) {
-                    String::from("done")
-                } else if failed.contains(&task.id) {
-                    String::from("failed")
-                } else if let Some(active_task) = active_task {
+                let status = if let Some(active_task) = active_task {
                     active_task.status.clone()
                 } else if is_task_done_status(&task.status) {
                     String::from("done")
@@ -1126,14 +1103,7 @@ fn build_plan_task_snapshots(
                 } else if plan_succeeded {
                     String::from("done")
                 } else {
-                    task_phase_label(
-                        task,
-                        &snapshot.phase,
-                        current_task_id.as_deref(),
-                        tracker,
-                        &completed,
-                        &failed,
-                    )
+                    task_phase_label(task, &snapshot.phase, current_task_id.as_deref())
                 };
 
                 let acceptance_text = if task.acceptance.is_empty() {
@@ -1358,85 +1328,7 @@ fn load_gate_results(signal_gate_results: &[GateResultSummary]) -> Vec<GateResul
     gate_results
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct TaskTrackerSnapshot {
-    plan_id: String,
-    #[serde(default)]
-    completed: Vec<String>,
-    #[serde(default)]
-    failed: Vec<String>,
-    #[serde(default)]
-    current_group_index: usize,
-}
-
-fn load_task_trackers(root: &Path) -> HashMap<String, TaskTrackerSnapshot> {
-    let path = root.join(".roko").join("state").join("task-trackers.json");
-    let Some(value) = read_json_value(&path) else {
-        return HashMap::new();
-    };
-    let Some(entries) = value.as_array() else {
-        return HashMap::new();
-    };
-
-    let mut trackers = HashMap::new();
-    for entry in entries {
-        let Ok(record) = serde_json::from_value::<TaskTrackerSnapshot>(entry.clone()) else {
-            continue;
-        };
-        if !record.plan_id.trim().is_empty() {
-            trackers.insert(record.plan_id.clone(), record);
-        }
-    }
-    trackers
-}
-
-fn current_task_id(
-    tasks_file: &TasksFile,
-    tracker: Option<&TaskTrackerSnapshot>,
-    completed: &HashSet<String>,
-    failed: &HashSet<String>,
-) -> Option<String> {
-    let groups = tasks_file.parallel_groups();
-    if let Some(tracker) = tracker {
-        if let Some(group) = groups
-            .get(
-                tracker
-                    .current_group_index
-                    .min(groups.len().saturating_sub(1)),
-            )
-            .or_else(|| groups.last())
-        {
-            if let Some(task) = group
-                .iter()
-                .find(|task| !completed.contains(&task.id) && !failed.contains(&task.id))
-            {
-                return Some(task.id.clone());
-            }
-        }
-    }
-
-    tasks_file
-        .tasks
-        .iter()
-        .find(|task| !completed.contains(&task.id) && !failed.contains(&task.id))
-        .map(|task| task.id.clone())
-}
-
-fn task_phase_label(
-    task: &TaskDef,
-    plan_phase: &str,
-    current_task_id: Option<&str>,
-    tracker: Option<&TaskTrackerSnapshot>,
-    completed: &HashSet<String>,
-    failed: &HashSet<String>,
-) -> String {
-    let _ = tracker;
-    if completed.contains(&task.id) {
-        return String::from("Done");
-    }
-    if failed.contains(&task.id) {
-        return String::from("Failed");
-    }
+fn task_phase_label(task: &TaskDef, plan_phase: &str, current_task_id: Option<&str>) -> String {
     if current_task_id == Some(task.id.as_str()) {
         return match plan_phase.to_ascii_lowercase().as_str() {
             "implementing" => String::from("Implementing"),

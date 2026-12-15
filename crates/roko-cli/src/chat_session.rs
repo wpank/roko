@@ -2143,19 +2143,17 @@ mod tests {
             .collect()
     }
 
-    /// `roko chat`'s streaming turn and the CLI dispatcher that runs plan
-    /// tasks carry the same isolation as every `ClaudeCliAgent` run.
+    /// `roko chat`'s streaming turn carries the same isolation as every
+    /// `ClaudeCliAgent` run.
     #[test]
     fn claude_spawns_carry_the_isolation_flags() {
-        use crate::dispatch_v2::{CliDispatchProvider, CliDispatchRequest, CliProviderConfig};
-
         let tmp = tempfile::tempdir().expect("tempdir");
         let workdir = tmp.path().to_path_buf();
         let mcp_config = workdir.join("mcp.json");
         let isolation = ClaudeIsolation::new(&workdir).args();
 
         let mut session = streaming_test_session(workdir.clone());
-        session.mcp_config = Some(mcp_config.clone());
+        session.mcp_config = Some(mcp_config);
         let chat = build_streaming_command(&session, Path::new("claude"));
         let chat_args: Vec<String> = chat
             .as_std()
@@ -2173,56 +2171,24 @@ mod tests {
             })
             .collect();
 
-        let request = CliDispatchRequest {
-            prompt: "implement it".to_string(),
-            system_prompt: String::new(),
-            model: "claude-sonnet-4-6".to_string(),
-            workdir: workdir.clone(),
-            max_turns: 10,
-            effort: None,
-            dangerously_skip_permissions: true,
-            mcp_config: Some(mcp_config),
-            resume_session: None,
-            env: vec![(
-                "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD".to_string(),
-                "0".to_string(),
-            )],
-            agent_id: "p/claude-isolation".to_string(),
-            allowed_tools: None,
-            disallowed_tools: Vec::new(),
-            plugin_mcp: None,
-        };
-        let dispatch = CliProviderConfig::claude("claude_cli", "claude")
-            .build_invocation(&request)
-            .expect("claude invocation");
-
-        for (spawn, args, env) in [
-            ("chat", &chat_args, &chat_env),
-            ("dispatch", &dispatch.args, &dispatch.env),
-        ] {
-            let start = args
-                .iter()
-                .position(|arg| arg == "--add-dir")
-                .unwrap_or_else(|| panic!("{spawn}: no isolation flags in {args:?}"));
-            assert_eq!(
-                args.get(start..start + isolation.len()),
-                Some(&isolation[..]),
-                "{spawn}"
-            );
-            let strict = args
-                .iter()
-                .filter(|arg| *arg == "--strict-mcp-config")
-                .count();
-            assert_eq!(strict, 1, "{spawn}: with an MCP config too");
-            let auto_memory = env_values(env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY");
-            assert_eq!(auto_memory, ["1"], "{spawn}");
-        }
+        let start = chat_args
+            .iter()
+            .position(|arg| arg == "--add-dir")
+            .unwrap_or_else(|| panic!("no isolation flags in {chat_args:?}"));
+        assert_eq!(
+            chat_args.get(start..start + isolation.len()),
+            Some(&isolation[..])
+        );
+        let strict = chat_args
+            .iter()
+            .filter(|arg| *arg == "--strict-mcp-config")
+            .count();
+        assert_eq!(strict, 1, "with an MCP config too");
+        let auto_memory = env_values(&chat_env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY");
+        assert_eq!(auto_memory, ["1"]);
         let workdir_claude_md = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD";
         assert_eq!(env_values(&chat_env, workdir_claude_md), ["1"]);
-        // A variable the request sets itself wins over the isolation's.
-        assert_eq!(env_values(&dispatch.env, workdir_claude_md), ["0"]);
-        // gap-31e8a7: the chat's Claude runs marked as an agent's process
-        // (the dispatcher's spawn marks its own, `runner::agent_stream`).
+        // gap-31e8a7: the chat's Claude runs marked as an agent's process.
         assert_eq!(
             env_values(&chat_env, roko_core::child_env::AGENT_ID_ENV),
             [CHAT_AGENT_ID]

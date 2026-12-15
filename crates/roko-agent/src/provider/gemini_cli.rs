@@ -4,9 +4,10 @@
 //! Unlike the Gemini API backends, this uses Google OAuth authentication rather
 //! than an API key — users authenticate via `gemini /auth` beforehand.
 //!
-//! The adapter falls through to [`ExecAgent`](crate::ExecAgent) for legacy
-//! one-shot callers. Runner-v2 uses Gemini's headless stream-JSON protocol and
-//! authenticated per-task MCP configuration through its CLI dispatch adapter.
+//! The adapter runs the CLI as an [`ExecAgent`](crate::ExecAgent): `gemini -m
+//! <slug> -p`, the system prompt ahead of the prompt on stdin, and a turn cap
+//! in a system settings file of the run's own. It applies no tool allowlist,
+//! denylist or MCP binding of roko's (gap-499894).
 //!
 //! # Configuration
 //!

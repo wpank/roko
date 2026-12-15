@@ -2202,14 +2202,12 @@ async fn run_graph_plan_body(
             })
         })
         .collect::<Vec<_>>();
-    let total_cost_usd = plans
-        .iter()
-        .map(|plan| {
-            graph_task_dispatcher
-                .plan_budget_snapshot(&plan.id)
-                .spent_usd
-        })
-        .sum::<f64>();
+    // SPENT (design system §4.8): what the run's plans spent as its hub
+    // counts it, the figure every surface reads (find-43f45b).
+    let total_cost_usd = super::run_close::run_spent_usd(
+        &state_hub.current_snapshot(),
+        plans.iter().map(|plan| plan.id.as_str()),
+    );
 
     if let Some(extension_chain) = graph_run_config.extension_chain.as_ref() {
         let mut chain = extension_chain.lock().await;

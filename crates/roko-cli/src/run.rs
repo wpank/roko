@@ -711,7 +711,13 @@ pub async fn run_prompt(run: PromptRun<'_>) -> Result<WorkflowRunReport> {
         input_tokens: episodes.iter().map(|e| e.usage.input_tokens).sum(),
         output_tokens: episodes.iter().map(|e| e.usage.output_tokens).sum(),
         cache_read_tokens: episodes.iter().map(|e| e.usage.cache_read_tokens).sum(),
-        cost: Some(episodes.iter().map(|e| e.usage.cost_usd).sum()),
+        // SPENT (design system §4.8), as every surface reads it: the run's
+        // plan as its hub counted it, calls refused before failover and side
+        // calls included, which no episode holds (find-43f45b).
+        cost: Some(crate::graph_execution::run_close::run_spent_usd(
+            &snapshot,
+            [run_id.as_str()],
+        )),
         duration_secs: duration.as_secs_f64(),
         gates: gate_outcomes(&snapshot, &run_id),
         events: Vec::new(),
@@ -1729,6 +1735,96 @@ printf '%s\n' '{"type":"result","session_id":"run","model":"claude-sonnet-4-6","
             let in_root = tmp.path().join(".roko/episodes.jsonl").exists();
             assert_eq!(in_root, !frozen, "frozen = {frozen}");
         }
+    }
+
+    /// find-43f45b: `roko run`'s report reads SPENT as every other surface
+    /// does (design system §4.8): its plan's spend as the run's hub counts it,
+    /// which takes in the calls a provider refused before failover, booked as
+    /// side calls of the running try (bug-8bcd98). The report summed the
+    /// run's episodes, which hold each try's answered calls alone, so it read
+    /// less than the run spent.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn roko_run_reports_the_spend_its_hub_counts() {
+        use roko_core::DashboardEvent;
+        use roko_core::dashboard_snapshot::{FAILOVER_REFUSED_SIDE_CALL, side_call_usd_metric};
+
+        let tmp = fake_agent_workspace(
+            r#"
+[[gates.rungs]]
+name = "check"
+command = "test -f README.md"
+"#,
+        );
+        // The agent takes a moment, so the refused call lands while its try
+        // runs.
+        std::fs::write(
+            tmp.path().join("fake-provider.sh"),
+            r#"#!/bin/sh
+set -eu
+cat >/dev/null
+sleep 1
+printf '%s\n' '{"type":"content_block_delta","delta":{"text":"done"}}'
+printf '%s\n' '{"type":"result","session_id":"run","model":"claude-sonnet-4-6","total_cost_usd":0.25,"num_turns":1,"usage":{"input_tokens":12,"output_tokens":3},"is_error":false}'
+"#,
+        )
+        .expect("provider script");
+        let hub = crate::state_hub::shared_state_hub();
+        let run_id = "run-refused-spend".to_string();
+        // A call the routed model's provider refused once it had cost $0.10,
+        // as the dispatcher books one: a side call of the running try.
+        let refused = {
+            let hub = hub.clone();
+            let mut events = hub.subscribe_events();
+            let plan_id = run_id.clone();
+            tokio::spawn(async move {
+                while let Ok(envelope) = events.recv().await {
+                    if let DashboardEvent::TaskStarted {
+                        plan_id: started,
+                        task_id,
+                        ..
+                    } = &envelope.payload
+                        && *started == plan_id
+                    {
+                        hub.sender().publish(DashboardEvent::EfficiencyEvent {
+                            plan_id: plan_id.clone(),
+                            task_id: task_id.clone(),
+                            attempt: Some(1),
+                            metric: side_call_usd_metric(FAILOVER_REFUSED_SIDE_CALL),
+                            value: 0.1,
+                        });
+                        return;
+                    }
+                }
+            })
+        };
+
+        let report = run_prompt(PromptRun {
+            prompt: "Say done",
+            workdir: tmp.path(),
+            tier: "focused",
+            overrides: &CliOverrides::default(),
+            max_retries: Some(0),
+            quiet: true,
+            state_hub: Some(hub.clone()),
+            run_id: Some(run_id.clone()),
+            cancel: None,
+            domain: None,
+            max_usd: None,
+            origin: RunOrigin::Cli,
+            no_holdout: false,
+            no_audit: false,
+            live_agent_output: crate::graph_task_dispatch::LiveAgentOutput::ToolSteps,
+            title: None,
+        })
+        .await
+        .expect("roko run completes");
+        refused.await.expect("the refused call was booked");
+
+        assert!(report.success);
+        let spent = hub.current_snapshot().plans[&run_id].spent_usd();
+        assert!((spent - 0.35).abs() < 1e-9, "the hub counts both: {spent}");
+        assert_eq!(report.cost, Some(spent));
     }
 
     /// gap-29fe0a: `roko run --no-holdout` reaches the run. With it, every

@@ -18,6 +18,11 @@
 //!   and the cost trend a host shows (gap-de0e96).
 //! - [`rung_report`]: how each rung of the ladder did (gap-3217a0).
 //! - [`RunReport`]: the run's `--json` document or its summary (gap-2c87f0).
+//!
+//! What the run spent is [`run_spent_usd`] wherever the close reports it (the
+//! summary, `--json` and the run-metrics row), as for `roko run`'s report:
+//! SPENT by the one rule of design system §4.8, the figure the TUI, the
+//! portal and serve's run summary read off the same hub (find-43f45b).
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -402,6 +407,27 @@ pub(super) fn rung_report(
         &records,
         &graph_layout.learn_dir().join("costs.jsonl"),
     )
+}
+
+/// SPENT (design system §4.8) of the run of `plan_ids`, as `snapshot`, the
+/// run's hub, counts it: each plan's [`PlanDisplayState::spent_usd`] (its
+/// settled tries and side calls, a refused call or a helper's included, each
+/// running try's calls so far, and on a resume what earlier processes of the
+/// run spent), summed. It is [`DashboardSnapshot::run_spent_usd`] for the
+/// run's own plans, so a hub that serve shares with other runs counts this
+/// one alone.
+///
+/// [`PlanDisplayState::spent_usd`]: roko_core::dashboard_snapshot::PlanDisplayState::spent_usd
+/// [`DashboardSnapshot::run_spent_usd`]: roko_core::dashboard_snapshot::DashboardSnapshot::run_spent_usd
+pub(crate) fn run_spent_usd<'a>(
+    snapshot: &roko_core::dashboard_snapshot::DashboardSnapshot,
+    plan_ids: impl IntoIterator<Item = &'a str>,
+) -> f64 {
+    plan_ids
+        .into_iter()
+        .filter_map(|plan_id| snapshot.plans.get(plan_id))
+        .map(roko_core::dashboard_snapshot::PlanDisplayState::spent_usd)
+        .sum()
 }
 
 /// Why a stopped run stopped, as the run's summary says it (gap-2c87f0).

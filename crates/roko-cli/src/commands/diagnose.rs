@@ -556,7 +556,11 @@ fn checkpointed_plans_hint(workdir: &Path) -> String {
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.path().join("checkpoint.json").is_file())
+        .filter(|entry| {
+            crate::graph_checkpoint::GraphCheckpointPaths::in_dir(&entry.path())
+                .manifest
+                .is_file()
+        })
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
     if plans.is_empty() {

@@ -2,7 +2,9 @@
 //!
 //! Used by `roko research`, `roko plan generate` and `roko run --plan` to invoke
 //! an agent that can read/write files while preserving provider-aware routing,
-//! safety scoping, resume threading, and learning-episode persistence.
+//! safety scoping and resume threading, through one entry point
+//! ([`run_agent`]). The caller persists the call's episode
+//! ([`persist_capture_episode`]).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -167,14 +169,6 @@ fn micro_usd_to_usd(micro_usd: u64) -> f64 {
     micro_usd as f64 / 1e6
 }
 
-/// Episode metadata for agent execution paths that should persist learning data.
-pub struct AgentExecEpisode<'a> {
-    /// Logical task kind used for episode routing and summaries.
-    pub task_kind: &'a str,
-    /// Stable task identifier for the episode record.
-    pub task_id: &'a str,
-}
-
 /// What one direct agent run returned, with the usage the provider reported.
 #[derive(Debug, Clone)]
 pub struct AgentCapture {
@@ -201,78 +195,19 @@ pub struct AgentCapture {
     pub duration_ms: u64,
 }
 
-/// Run the configured direct agent path and return just the exit code.
-///
-/// Convenience wrapper around [`run_agent_capture`] for callers that
-/// don't need the agent's text output.
-pub async fn run_agent(opts: AgentExecOpts<'_>) -> Result<i32> {
-    run_agent_capture(opts).await.map(|(code, _)| code)
-}
-
-/// Run the configured direct agent path, echo the output, and persist an episode.
-pub async fn run_agent_logged(
+/// Run one direct agent call for `opts` and return what it produced and cost.
+/// With `spend`, the call's cost is recorded there as it returns: the
+/// capture episode a caller persists carries no usage, so a caller that
+/// accounts for the call's spend later passes `None` (bug-86ff56).
+pub async fn run_agent(
     opts: AgentExecOpts<'_>,
-    episode: AgentExecEpisode<'_>,
-) -> Result<i32> {
-    run_agent_capture_logged(opts, episode)
-        .await
-        .map(|(code, _)| code)
-}
-
-/// Run the configured direct agent path and return `(exit_code, output_text)`.
-pub async fn run_agent_capture(opts: AgentExecOpts<'_>) -> Result<(i32, String)> {
-    run_agent_capture_impl(opts, true, None)
-        .await
-        .map(|capture| (capture.exit_code, capture.output))
-}
-
-/// Run the configured direct agent path, echo the output, and persist an episode.
-pub async fn run_agent_capture_logged(
-    opts: AgentExecOpts<'_>,
-    episode: AgentExecEpisode<'_>,
-) -> Result<(i32, String)> {
-    run_agent_capture_impl(opts, true, Some(episode))
-        .await
-        .map(|capture| (capture.exit_code, capture.output))
-}
-
-/// Like [`run_agent_logged`], but also record what the call cost through
-/// `spend`. The episode it persists carries no usage, so this is where the
-/// call's spend is recorded.
-pub async fn run_agent_logged_with_spend(
-    opts: AgentExecOpts<'_>,
-    episode: AgentExecEpisode<'_>,
-    spend: &crate::plan_authoring::AuthoringSpend,
-) -> Result<i32> {
-    let call = run_agent_capture_impl(opts, true, Some(episode)).await?;
-    spend.record(&call).await;
-    Ok(call.exit_code)
-}
-
-/// Run the configured direct agent path and return `(exit_code, output_text)`
-/// without echoing the agent's rendered output to stdout.
-pub async fn run_agent_capture_silent(opts: AgentExecOpts<'_>) -> Result<(i32, String)> {
-    run_agent_capture_silent_with_usage(opts)
-        .await
-        .map(|capture| (capture.exit_code, capture.output))
-}
-
-/// Like [`run_agent_capture_silent`], but also return the usage the provider
-/// reported, so the caller can account for what the run cost.
-pub async fn run_agent_capture_silent_with_usage(opts: AgentExecOpts<'_>) -> Result<AgentCapture> {
-    run_agent_capture_impl(opts, false, None).await
-}
-
-/// Like [`run_agent_capture_silent`], but also record what the call cost
-/// through `spend`. The capture episode its caller persists carries no usage,
-/// so this is where the call's spend is recorded (bug-86ff56).
-pub async fn run_agent_capture_silent_recorded(
-    opts: AgentExecOpts<'_>,
-    spend: &crate::plan_authoring::AuthoringSpend,
-) -> Result<(i32, String)> {
-    let call = run_agent_capture_silent_with_usage(opts).await?;
-    spend.record(&call).await;
-    Ok((call.exit_code, call.output))
+    spend: Option<&crate::plan_authoring::AuthoringSpend>,
+) -> Result<AgentCapture> {
+    let call = run_agent_capture(opts).await?;
+    if let Some(spend) = spend {
+        spend.record(&call).await;
+    }
+    Ok(call)
 }
 
 /// The model a direct agent run uses: `requested`, else the loaded config's
@@ -284,13 +219,7 @@ pub fn exec_model(requested: Option<&str>, config: &RokoConfig) -> String {
     requested.map_or_else(|| config.agent.default_model.clone(), str::to_string)
 }
 
-async fn run_agent_capture_impl(
-    opts: AgentExecOpts<'_>,
-    echo_output: bool,
-    episode: Option<AgentExecEpisode<'_>>,
-) -> Result<AgentCapture> {
-    // The call's episode starts here (bug-41e2de).
-    let started_at = Utc::now();
+async fn run_agent_capture(opts: AgentExecOpts<'_>) -> Result<AgentCapture> {
     let started = Instant::now();
     let routing_config = roko_core::config::loader::load_config_unified(opts.workdir)
         .with_context(|| format!("load routing config from {}", opts.workdir.display()))?;
@@ -436,28 +365,9 @@ async fn run_agent_capture_impl(
             "agent_exec: agent returned empty output text"
         );
     }
-    if echo_output && !rendered.is_empty() {
-        print!("{rendered}");
-    }
 
     let exit_code = i32::from(!result.success);
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    if let Some(episode) = episode {
-        persist_capture_episode(
-            opts.workdir,
-            resolved.provider_kind.label(),
-            Some(&resolved.slug),
-            episode.task_kind,
-            episode.task_id,
-            opts.prompt,
-            &rendered,
-            exit_code == 0,
-            started_at,
-            duration_ms,
-            opts.resume_session,
-        )
-        .await?;
-    }
 
     let mut usage = result.usage;
     crate::dispatch_v2::fill_usage_cost_from_pricing(
@@ -1436,16 +1346,15 @@ mode = "off"
         );
     }
 
-    /// bug-ac5432: `roko plan generate --from-backlog` runs its agent through
-    /// `run_agent_logged_with_spend`, which records the reported cost against
-    /// the plan, where it used to leave only a $0 row.
+    /// bug-ac5432: an agent call given the plan's spend records the reported
+    /// cost against the plan, where it used to leave only a $0 row.
     #[tokio::test]
     async fn plan_generate_records_the_agent_spend() {
         let workspace = fake_planner_workspace();
         let spend =
             crate::plan_authoring::AuthoringSpend::generation(workspace.path(), "demo", None);
 
-        let exit_code = run_agent_logged_with_spend(
+        let call = run_agent(
             AgentExecOpts {
                 prompt: "Plan the demo.",
                 workdir: workspace.path(),
@@ -1459,16 +1368,12 @@ mode = "off"
                 max_turns: None,
                 spend_limit: None,
             },
-            AgentExecEpisode {
-                task_kind: "plan-generate",
-                task_id: "plan:generate:backlog:7",
-            },
-            &spend,
+            Some(&spend),
         )
         .await
         .expect("run agent");
 
-        assert_eq!(exit_code, 0);
+        assert_eq!(call.exit_code, 0);
         let rows = agent_cost_rows(workspace.path());
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0]["cost_usd"], CALL_COST_USD);
@@ -1488,7 +1393,7 @@ mode = "off"
         let workspace = fake_planner_serving("claude-sonnet-5");
         let spend = AuthoringSpend::generation(workspace.path(), "demo", None);
 
-        let exit_code = run_agent_logged_with_spend(
+        let call = run_agent(
             AgentExecOpts {
                 prompt: "Plan the demo.",
                 workdir: workspace.path(),
@@ -1502,16 +1407,12 @@ mode = "off"
                 max_turns: None,
                 spend_limit: None,
             },
-            AgentExecEpisode {
-                task_kind: "plan-generate",
-                task_id: "plan:generate:demo",
-            },
-            &spend,
+            Some(&spend),
         )
         .await
         .expect("run agent");
 
-        assert_eq!(exit_code, 0);
+        assert_eq!(call.exit_code, 0);
         let snapshot = PriceSnapshot::builtin().expect("built-in price snapshot");
         let tokens = TokenCounts {
             input: 1200,
@@ -1546,7 +1447,7 @@ mode = "off"
         let task_id = "research:topic:graph-engines";
         let spend = AuthoringSpend::operation(workspace.path(), task_id, "researcher");
 
-        let (exit_code, _) = run_agent_capture_silent_recorded(
+        let call = run_agent(
             AgentExecOpts {
                 prompt: "Research graph engines.",
                 workdir: workspace.path(),
@@ -1560,12 +1461,12 @@ mode = "off"
                 max_turns: None,
                 spend_limit: None,
             },
-            &spend,
+            Some(&spend),
         )
         .await
         .expect("run agent");
 
-        assert_eq!(exit_code, 0);
+        assert_eq!(call.exit_code, 0);
         let rows = agent_cost_rows(workspace.path());
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0]["cost_usd"], CALL_COST_USD);

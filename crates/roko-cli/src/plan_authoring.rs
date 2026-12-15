@@ -26,7 +26,7 @@ use roko_core::config::schema::ModelProfile;
 use roko_learn::costs_db::CostRecord;
 use roko_learn::efficiency::AgentEfficiencyEvent;
 
-use crate::agent_exec::{AgentCapture, AgentExecOpts, run_agent_capture_silent_with_usage};
+use crate::agent_exec::{AgentCapture, AgentExecOpts, run_agent};
 use crate::model_selection::resolve_planner_model;
 use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
 use crate::plan_validate::{Severity, validate_plan_text};
@@ -654,28 +654,30 @@ pub async fn revise_plan_source(
     let system_prompt = crate::plan_generate::build_generator_system_prompt(workdir);
     let spend = AuthoringSpend::revision(workdir, plan_id, live);
 
-    let run_agent = |prompt: String| {
+    let ask_planner = |prompt: String| {
         let env_vars = resolved.config.agent.env.clone();
         let model = planner_model.clone();
         let effort = resolved.config.agent.effort.clone();
         let system = system_prompt.clone();
         let spend = &spend;
         async move {
-            let call = run_agent_capture_silent_with_usage(AgentExecOpts {
-                prompt: &prompt,
-                workdir,
-                model: Some(model.as_str()),
-                effort: Some(effort.as_str()),
-                system_prompt: Some(&system),
-                resume_session: None,
-                env_vars: &env_vars,
-                role: Some("strategist"),
-                allowed_tools: Some("Read,Grep,Glob"),
-                max_turns: Some(crate::plan_generate::PLANNER_MAX_TURNS),
-                spend_limit: None,
-            })
+            let call = run_agent(
+                AgentExecOpts {
+                    prompt: &prompt,
+                    workdir,
+                    model: Some(model.as_str()),
+                    effort: Some(effort.as_str()),
+                    system_prompt: Some(&system),
+                    resume_session: None,
+                    env_vars: &env_vars,
+                    role: Some("strategist"),
+                    allowed_tools: Some("Read,Grep,Glob"),
+                    max_turns: Some(crate::plan_generate::PLANNER_MAX_TURNS),
+                    spend_limit: None,
+                },
+                Some(spend),
+            )
             .await?;
-            spend.record(&call).await;
             Ok::<_, anyhow::Error>(call.output)
         }
     };
@@ -689,7 +691,7 @@ pub async fn revise_plan_source(
     // First attempt.
     let first_prompt =
         build_revision_prompt(plan_id, &current_toml, feedback, last_failure.as_deref());
-    let output = run_agent(first_prompt).await?;
+    let output = ask_planner(first_prompt).await?;
 
     let mut outcome = apply_revision_output(workdir, plan_id, tasks_path, &output, models)?;
 
@@ -716,7 +718,7 @@ pub async fn revise_plan_source(
             &retry_feedback,
             last_failure.as_deref(),
         );
-        let output = run_agent(retry_prompt).await?;
+        let output = ask_planner(retry_prompt).await?;
         outcome = apply_revision_output(workdir, plan_id, tasks_path, &output, models)?;
     }
     Ok(outcome)

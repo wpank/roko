@@ -167,7 +167,7 @@ fn tail_lines_bounded(path: &Path, max_lines: usize) -> Result<(String, usize, u
 
 #[allow(clippy::too_many_lines)]
 pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
-    use roko_cli::agent_exec::{AgentExecOpts, run_agent_capture_silent_recorded};
+    use roko_cli::agent_exec::{AgentExecOpts, run_agent};
     use roko_cli::plan_authoring::AuthoringSpend;
     use roko_cli::research::{ResearchMode, build_research_prompt};
 
@@ -393,7 +393,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
             let started = Instant::now();
             let task_id = format!("research:enhance-plan:{plan}");
             let spend = AuthoringSpend::operation(&workdir, &task_id, resolved_role);
-            let (exit_code, output) = run_agent_capture_silent_recorded(
+            let call = run_agent(
                 AgentExecOpts {
                     prompt: &task_prompt,
                     workdir: &workdir,
@@ -407,9 +407,10 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                     max_turns: None,
                     spend_limit: None,
                 },
-                &spend,
+                Some(&spend),
             )
             .await?;
+            let (exit_code, output) = (call.exit_code, call.output);
             if !output.is_empty() {
                 print!("{output}");
             }
@@ -463,7 +464,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
             let started = Instant::now();
             let task_id = format!("research:enhance-tasks:{plan}");
             let spend = AuthoringSpend::operation(&workdir, &task_id, resolved_role);
-            let (exit_code, output) = run_agent_capture_silent_recorded(
+            let call = run_agent(
                 AgentExecOpts {
                     prompt: &task_prompt,
                     workdir: &workdir,
@@ -477,9 +478,10 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                     max_turns: None,
                     spend_limit: None,
                 },
-                &spend,
+                Some(&spend),
             )
             .await?;
+            let (exit_code, output) = (call.exit_code, call.output);
             if !output.is_empty() {
                 print!("{output}");
             }
@@ -544,7 +546,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
             let started = Instant::now();
             let spend =
                 AuthoringSpend::operation(&workdir, "research:analyze:execution", resolved_role);
-            let (exit_code, output) = run_agent_capture_silent_recorded(
+            let call = run_agent(
                 AgentExecOpts {
                     prompt: &task_prompt,
                     workdir: &workdir,
@@ -558,9 +560,10 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                     max_turns: None,
                     spend_limit: None,
                 },
-                &spend,
+                Some(&spend),
             )
             .await?;
+            let (exit_code, output) = (call.exit_code, call.output);
             if !output.is_empty() {
                 print!("{output}");
             }
@@ -1317,7 +1320,7 @@ async fn run_agent_fallback(
     agent_command: &str,
     role: &str,
 ) -> Result<i32> {
-    use roko_cli::agent_exec::{AgentExecOpts, run_agent_capture_silent_recorded};
+    use roko_cli::agent_exec::{AgentExecOpts, run_agent};
     use roko_cli::plan_authoring::AuthoringSpend;
     use roko_cli::research::{ResearchMode, build_research_prompt};
 
@@ -1332,7 +1335,7 @@ async fn run_agent_fallback(
     let started = Instant::now();
     let task_id = format!("research:topic:{slug}");
     let spend = AuthoringSpend::operation(workdir, &task_id, role);
-    let (exit_code, output) = run_agent_capture_silent_recorded(
+    let call = run_agent(
         AgentExecOpts {
             prompt: &task_prompt,
             workdir,
@@ -1346,9 +1349,10 @@ async fn run_agent_fallback(
             max_turns: None,
             spend_limit: None,
         },
-        &spend,
+        Some(&spend),
     )
     .await?;
+    let (exit_code, output) = (call.exit_code, call.output);
     if !output.is_empty() {
         print!("{output}");
     }

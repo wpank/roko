@@ -23,8 +23,7 @@ use std::time::{Duration, Instant};
 
 use crate::agent_exec::{
     AgentCrashClass, AgentExecOpts, SpendLimit, classify_agent_crash,
-    persist_capture_episode_distilled_by, run_agent_capture_silent_with_usage,
-    timed_out_after_secs,
+    persist_capture_episode_distilled_by, run_agent, timed_out_after_secs,
 };
 use crate::model_selection::{resolve_chat_host_planner_model, resolve_planner_model};
 use crate::plan_authoring::AuthoringSpend;
@@ -1839,10 +1838,13 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
         report("planning", (1, 1), None, planner_model.as_str());
         let limit = call_limit();
         let call = clock
-            .planner(run_agent_capture_silent_with_usage(AgentExecOpts {
-                spend_limit: limit.as_ref(),
-                ..planner_call
-            }))
+            .planner(run_agent(
+                AgentExecOpts {
+                    spend_limit: limit.as_ref(),
+                    ..planner_call
+                },
+                None,
+            ))
             .await?;
         spend.record(&call).await;
         report_spend();
@@ -1971,10 +1973,13 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
                 let retry = clock
                     .planner(async {
                         tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
-                        run_agent_capture_silent_with_usage(AgentExecOpts {
-                            spend_limit: limit.as_ref(),
-                            ..planner_call
-                        })
+                        run_agent(
+                            AgentExecOpts {
+                                spend_limit: limit.as_ref(),
+                                ..planner_call
+                            },
+                            None,
+                        )
                         .await
                     })
                     .await?;
@@ -2606,12 +2611,15 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
                 );
                 let limit = call_limit();
                 let retry_result = clock
-                    .planner(run_agent_capture_silent_with_usage(AgentExecOpts {
-                        prompt: &retry_prompt,
-                        model: retry_model,
-                        spend_limit: limit.as_ref(),
-                        ..planner_call
-                    }))
+                    .planner(run_agent(
+                        AgentExecOpts {
+                            prompt: &retry_prompt,
+                            model: retry_model,
+                            spend_limit: limit.as_ref(),
+                            ..planner_call
+                        },
+                        None,
+                    ))
                     .await;
                 if let Ok(retry) = &retry_result {
                     spend.record(retry).await;
@@ -2700,11 +2708,14 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
                 let prompt = hidden_output_regeneration_prompt(&task_prompt, candidate, &hidden);
                 let limit = call_limit();
                 let retry = clock
-                    .planner(run_agent_capture_silent_with_usage(AgentExecOpts {
-                        prompt: &prompt,
-                        spend_limit: limit.as_ref(),
-                        ..planner_call
-                    }))
+                    .planner(run_agent(
+                        AgentExecOpts {
+                            prompt: &prompt,
+                            spend_limit: limit.as_ref(),
+                            ..planner_call
+                        },
+                        None,
+                    ))
                     .await;
                 if let Ok(retry) = &retry {
                     spend.record(retry).await;
@@ -2776,11 +2787,14 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
             );
             let limit = call_limit();
             let retry = clock
-                .planner(run_agent_capture_silent_with_usage(AgentExecOpts {
-                    prompt: &prompt,
-                    spend_limit: limit.as_ref(),
-                    ..planner_call
-                }))
+                .planner(run_agent(
+                    AgentExecOpts {
+                        prompt: &prompt,
+                        spend_limit: limit.as_ref(),
+                        ..planner_call
+                    },
+                    None,
+                ))
                 .await;
             if let Ok(retry) = &retry {
                 spend.record(retry).await;
@@ -2865,11 +2879,14 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
                 let prompt = spec_regeneration_prompt(&task_prompt, &kept.0, &kept.1);
                 let limit = call_limit();
                 let retry = clock
-                    .planner(run_agent_capture_silent_with_usage(AgentExecOpts {
-                        prompt: &prompt,
-                        spend_limit: limit.as_ref(),
-                        ..planner_call
-                    }))
+                    .planner(run_agent(
+                        AgentExecOpts {
+                            prompt: &prompt,
+                            spend_limit: limit.as_ref(),
+                            ..planner_call
+                        },
+                        None,
+                    ))
                     .await;
                 if let Ok(retry) = &retry {
                     spend.record(retry).await;

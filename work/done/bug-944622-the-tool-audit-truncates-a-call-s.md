@@ -2,15 +2,16 @@
 id = "bug-944622"
 kind = "bug"
 title = "The tool audit truncates a call's arguments and output before scrubbing them, so a secret straddling the 4,096-byte cut leaves its prefix in .roko/tool_audit.jsonl"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
 subsystem = ["roko-fs/tool_audit"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "632326802"
 source = "refactor round 2026-12-09 RD1 (found while writing gap-930a59's canary)"
 discovered_from = "agent:refactor-2026-12-09 RD1 (core)"
 anchors = ["crates/roko-fs/src/tool_audit.rs::ScrubAuditAdapter"]
@@ -19,6 +20,18 @@ links = { depends_on = [], blocks = [], related = ["gap-930a59", "bug-ae5d22"], 
 
 [[verify]]
 command = "grep -rqw 'fn truncation_never_keeps_part_of_a_secret' crates/roko-fs/src/tool_audit.rs && cargo test -p roko-fs --lib tool_audit::tests::truncation_never_keeps_part_of_a_secret"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T14:08:44Z"
+commit = "632326802"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-15T12:25:14Z"
+forced = false
+evidence = "ScrubAuditAdapter scrubs the whole serialized arguments or result text, then cuts it to MAX_ARGUMENTS_BYTES at a char boundary before any redaction marker the cut would split (scrub_and_bound, crates/roko-fs/src/tool_audit.rs). Red first: truncation_never_keeps_part_of_a_secret (a configured secret straddling byte 4,096 in a call's arguments and its result) failed on the old order and passes; rcargo test -p roko-fs --lib tool_audit: 20 passed."
 +++
 
 ## Problem

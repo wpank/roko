@@ -2,15 +2,16 @@
 id = "find-34e176"
 kind = "finding"
 title = "model_selection.rs has no module doc and prompt_builder.rs does not say what it adds to roko-compose; readers look for prompt duplication where the duplication is in model choice"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/dispatch"]
 created = 2026-12-09
-updated = 2026-12-09
-last_verified = 2026-12-09
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "fac8bc58b"
 source = "audit cli-runner RUN-14 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC2 (runner)"
 anchors = ["crates/roko-cli/src/model_selection.rs", "crates/roko-cli/src/dispatch/prompt_builder.rs"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "head -1 crates/roko-cli/src/model_selection.rs | grep -q '^//!' && grep -q 'roko-compose' crates/roko-cli/src/dispatch/prompt_builder.rs"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T14:07:17Z"
+commit = "fac8bc58b"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-15T12:25:36Z"
+forced = false
+evidence = "model_selection.rs opens with a module doc (precedence, which commands use it, why Graph tasks use ModelRouter; commit 21bf6b325) and prompt_builder.rs says what roko-compose provides and what this layer adds (fac8bc58b). The verify passes."
 +++
 
 ## Problem

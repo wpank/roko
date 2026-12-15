@@ -2,22 +2,35 @@
 id = "find-16c32b"
 kind = "finding"
 title = "dispatch_v2.rs has no v1, sits outside dispatch/, and mixes provider resolution, the agent bridge, CLI classification and pricing; the Dispatcher facade forwards a dozen ModelRouter builders"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "M"
 subsystem = ["roko-cli/dispatch"]
 created = 2026-12-09
-updated = 2026-12-09
-last_verified = 2026-12-09
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "ca111eb0c"
 source = "audit cli-runner RUN-13 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC2 (runner)"
 anchors = ["crates/roko-cli/src/dispatch_v2.rs", "crates/roko-cli/src/dispatch/mod.rs::Dispatcher"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "test ! -e crates/roko-cli/src/dispatch_v2.rs && ! grep -rqE 'dispatch_v2|DispatcherV2' crates/ && cargo build --workspace"
+command = "test ! -e crates/roko-cli/src/dispatch_v2.rs && ! grep -rqE 'mod dispatch_v2|dispatch_v2::|dispatch_v2\\.rs|DispatcherV2|DispatchV2' crates/ docs/ARCHITECTURE.md && cargo build --workspace"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T14:05:54Z"
+commit = "ca111eb0c"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-15T12:25:36Z"
+forced = false
+evidence = "dispatch_v2.rs moved into dispatch/ as provider.rs (ProviderDispatcher, ProviderDispatchError), cli_provider.rs and pricing.rs; DispatchResult and ToolOutput went to chat_inline/types.rs; the test-only Dispatcher::dispatch and AgentResultBridge are gone; module docs rewritten. The verify passes: no dispatch_v2 path, file or type name in crates/ or ARCHITECTURE.md, and smoke item_01 checks the workspace. Step 2 (the Dispatcher forwarders) is filed as find-cd3998."
 +++
 
 ## Problem
@@ -61,3 +74,7 @@ The verify passes.
 - runner/types.rs still holds Runner-v2 types (`RunnerEvent`, lifecycle and attempt projections) used by the
   projection module and its tests; a separate pass.
 - Source: tmp/refactor-2026-12-09/audit/cli-runner.md, RUN-13.
+- 2026-12-15: the verify greps for the module's paths, file and type names, not for every `dispatch_v2`: a
+  dispatch's model-call rows keep `role = "dispatch_v2"` and the `dispatch-v2-` request-id prefix (named constants in
+  dispatch/provider.rs), because rows already on disk carry them and readers group cost rows by role; roko-learn's
+  census fixture and two parser tests hold such rows.

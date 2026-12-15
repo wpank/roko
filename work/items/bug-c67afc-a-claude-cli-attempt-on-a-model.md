@@ -13,7 +13,7 @@ updated = 2026-10-27
 last_verified = 2026-10-27
 last_verified_rev = "15335e2f9"
 source = "status-quo-2026-10-15#finding-23"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/attempt.rs::price_at_snapshot", "crates/roko-cli/src/dispatch_v2.rs::usage_is_priced", "crates/roko-cli/src/graph_task_dispatch/helper_calls.rs", "crates/roko-cli/src/graph_task_dispatch/feedback.rs", "crates/roko-learn/src/costs_log.rs::is_unpriced"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/attempt.rs::price_at_snapshot", "crates/roko-cli/src/dispatch/pricing.rs::usage_is_priced", "crates/roko-cli/src/graph_task_dispatch/helper_calls.rs", "crates/roko-cli/src/graph_task_dispatch/feedback.rs", "crates/roko-learn/src/costs_log.rs::is_unpriced"]
 lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["gap-ceffb3", "dec-55532d", "gap-f548c1", "gap-9e3134", "gap-546e8a", "q-3cae98"], supersedes = [], duplicate_of = "" }
 

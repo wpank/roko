@@ -2,22 +2,35 @@
 id = "find-30598f"
 kind = "finding"
 title = "dispatch_v2's CLI invocation builder (build_invocation, CliDispatchRequest, CliInvocation, about 650 lines) is test-only since agent_stream.rs went: its tests check invocations nothing runs"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "M"
 subsystem = ["roko-cli/dispatch"]
 created = 2026-12-09
-updated = 2026-12-09
-last_verified = 2026-12-09
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "78d6a68f5"
 source = "found doing RUN-11 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC2 (runner)"
 anchors = ["crates/roko-cli/src/dispatch_v2.rs::CliDispatchProvider", "crates/roko-cli/src/dispatch_v2.rs::CliInvocation"]
 links = { depends_on = [], blocks = [], related = ["find-4cc978"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! grep -rq 'fn build_invocation' crates/roko-cli/src && cargo test -p roko-cli --lib dispatch_v2::tests"
+command = "! grep -rqE 'fn build_invocation|struct CliInvocation|struct CliDispatchRequest' crates/ && cargo test -p roko-cli --lib -- dispatch_v2::tests dispatch::provider::tests chat_session::tests::claude_spawns_carry_the_isolation_flags"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T13:27:01Z"
+commit = "78d6a68f5"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-15T12:25:36Z"
+forced = false
+evidence = "The CLI invocation builder (CliDispatchProvider, build_invocation, CliDispatchRequest, CliInvocation, the shared-target grant, the Gemini settings) and its tests are deleted; each builder test was checked against roko-agent's live adapter tests first, and what has no live counterpart was filed (gap-499894, find-f855ec). chat_session's isolation test checks roko chat's own spawn."
 +++
 
 ## Problem
@@ -65,3 +78,5 @@ The verify passes: no `build_invocation` left, and the live adapters' tests cove
 
 - Found while doing RUN-11 (refactor round 2026-12-09); its `CliInvocation::new` takes its cargo variables from
   `child_env::cargo_child_env` since RUN-07.
+- 2026-12-15: the verify also names the tests' module after find-16c32b moves dispatch_v2.rs into
+  dispatch/provider.rs, so it keeps running them there.

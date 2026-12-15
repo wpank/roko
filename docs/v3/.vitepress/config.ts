@@ -416,6 +416,7 @@ const depth19 = [
   ['builtin-tools', 'Built-in Tools'],
   ['mcp-architecture', 'MCP Architecture'],
   ['mcp-github', 'MCP GitHub'],
+  ['github-integration', 'GitHub Integration'],
   ['plugin-sdk', 'Plugin SDK'],
   ['plugin-loading-and-admission', 'Plugin Loading and Admission'],
   ['wasm-hooks-23', '23 WASM Hooks'],
@@ -539,6 +540,8 @@ const depth31 = [
   ['04-autocatalytic-compounding', 'Autocatalytic Compounding'],
   ['05-dgm-and-adas', 'DGM and ADAS'],
   ['06-dogfood-evidence', 'Dogfood Evidence'],
+  ['07-fast-development', 'FAST Development'],
+  ['08-evidence-bundles', 'Run Evidence Bundles'],
 ]
 
 const depth32 = [

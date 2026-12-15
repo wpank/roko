@@ -5,7 +5,7 @@
 //! Prompt construction is a **Compose** verb in the Roko model. This
 //! module owns the runner-facing seam and delegates the heavy lifting to
 //! [`roko_compose::SystemPromptBuilder`] (the 9-layer canonical builder)
-//! via [`RoleSystemPromptSpec`] / [`crate::prompting::build_role_system_prompt`].
+//! via [`RoleSystemPromptSpec`].
 //! Anything provider-specific (token counting, allowlist syntax) belongs
 //! below this layer.
 //!
@@ -2078,13 +2078,15 @@ impl PromptAssembler {
 
     /// Assemble the prompt for `task` in the given context.
     ///
-    /// Delegates system-prompt construction to the canonical
-    /// [`RoleSystemPromptSpec`] / [`build_role_system_prompt`] path (the
-    /// 9-layer [`roko_compose::SystemPromptBuilder`]). Runner-specific context
-    /// (files in scope, acceptance criteria, verify commands, gate feedback,
+    /// Delegates system-prompt construction to roko-compose's
+    /// [`RoleSystemPromptSpec`] (the 9-layer
+    /// [`roko_compose::SystemPromptBuilder`]). Runner-specific context (files
+    /// in scope, acceptance criteria, verify commands, gate feedback,
     /// dependency outputs, workspace map, etc.) is mapped into
-    /// [`TaskContext::with_context`]. Knowledge and playbook sections collected
-    /// from the registered sources flow through [`PromptBuildOptions`].
+    /// [`TaskContext::with_context`]. The knowledge, episode and playbook
+    /// sections the registered sources collect go in as the task context's
+    /// domain notes, one section that the token budget and the section bandit
+    /// may leave out.
     pub fn assemble(
         &self,
         task: &TaskDef,

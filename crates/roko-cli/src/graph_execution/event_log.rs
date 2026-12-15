@@ -50,7 +50,7 @@ use tokio::sync::oneshot;
 
 use super::plan_runner::{
     GraphPlanRunParams, PlanRunInterrupt, PlanRunInterruptHandle, compute_plan_run_set,
-    run_graph_plan, run_graph_plan_observed,
+    run_graph_plan_in_run, run_graph_plan_observed,
 };
 use crate::exit_codes::EXIT_SUCCESS;
 use crate::runner::tui_bridge::STREAM_RECORD_PREFIX;
@@ -142,15 +142,18 @@ impl<S> Drop for EventTap<S> {
 // ── JSONL run log ────────────────────────────────────────────────────────
 
 /// Run `params` with its `--log-file` recorder attached (see the module
-/// docs). The inner run gets the recorder's hub and no `log_file`.
+/// docs), as the run `run_id` when its caller names it (bug-fa4d25). The
+/// inner run gets the recorder's hub and no `log_file`.
 ///
-/// [`run_graph_plan`] hands every run with a `log_file` to this function.
+/// [`run_graph_plan_in_run`] hands every run with a `log_file` to this
+/// function.
 pub(crate) fn run_recorded(
     mut params: GraphPlanRunParams,
+    run_id: Option<String>,
 ) -> Pin<Box<dyn Future<Output = anyhow::Result<i32>> + Send>> {
     Box::pin(async move {
         let Some(path) = params.log_file.take() else {
-            return run_graph_plan(params).await;
+            return run_graph_plan_in_run(params, run_id).await;
         };
         let path = params.workdir.join(path);
         let hub = params
@@ -163,19 +166,19 @@ pub(crate) fn run_recorded(
             .get_or_insert_with(PlanRunInterruptHandle::default)
             .clone();
         // The log, `status.json` and the workspace event log name the run
-        // alike.
-        let run_id = graph_run_id(None);
+        // alike: as its caller named it, else by a new id.
+        let observed_run_id = graph_run_id(run_id.as_deref());
         let plans = RunPlanSet::of_run(&params);
         let log = RunEventLog::open_for_run(
             &path,
             &hub,
             params.resume_plan.is_some(),
-            run_id.clone(),
+            observed_run_id.clone(),
             &plans,
         )
         .with_context(|| format!("open --log-file {}", path.display()))?
         .with_interrupt(interrupt);
-        let result = run_graph_plan_observed(params, None, run_id).await;
+        let result = run_graph_plan_observed(params, run_id, observed_run_id).await;
         if let Err(error) = log.finish(&result).await {
             tracing::warn!(
                 path = %path.display(),

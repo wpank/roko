@@ -993,9 +993,10 @@ pub async fn run_graph_plan(params: GraphPlanRunParams) -> anyhow::Result<i32> {
 /// [`run_graph_plan`] for a caller whose run already has an id: a single
 /// plan's fresh checkpoint takes `run_id`, so the run's attempt records and
 /// manifest land in the caller's own `.roko/runs/<run_id>/` (`roko run`,
-/// bug-ccc7c4). A resumed checkpoint keeps its recorded run, a set of several
-/// plans mints one run per plan, and a `--log-file` run mints its own. A run
-/// no caller names takes the id its events go under ([`run_graph_plan_observed`]).
+/// bug-ccc7c4), with a `--log-file` too (bug-fa4d25). A resumed checkpoint
+/// keeps its recorded run, and a set of several plans mints one run per plan.
+/// A run no caller names takes the id its events go under
+/// ([`run_graph_plan_observed`]).
 pub async fn run_graph_plan_in_run(
     params: GraphPlanRunParams,
     run_id: Option<String>,
@@ -1003,7 +1004,7 @@ pub async fn run_graph_plan_in_run(
     // `--log-file`: delegates entirely to `event_log::run_recorded`, which is
     // responsible for publishing its own terminal events.
     if params.log_file.is_some() {
-        return super::event_log::run_recorded(params).await;
+        return super::event_log::run_recorded(params, run_id).await;
     }
     let observed_run_id = super::event_log::graph_run_id(run_id.as_deref());
     run_graph_plan_observed(params, run_id, observed_run_id).await
@@ -1011,8 +1012,9 @@ pub async fn run_graph_plan_in_run(
 
 /// [`run_graph_plan_in_run`] without a `log_file`, whose `status.json` and
 /// workspace event log name the run `observed_run_id`. A run no caller named
-/// (`run_id` is `None`: the terminal's `roko plan run`, and a `--log-file`
-/// run) takes that id for its records, its batch and its knowledge batch too:
+/// (`run_id` is `None`: the terminal's `roko plan run`, with or without a
+/// `--log-file`) takes that id for its records, its batch and its knowledge
+/// batch too:
 /// a single plan's fresh checkpoint used to mint a `graph-<plan>-<uuid>` of
 /// its own, so the run's attempt records and its events, which serve's
 /// summary reads, had two unrelated ids (bug-c872f6). `--json` reports the
@@ -10652,6 +10654,36 @@ printf '%s\n' '{"type":"result","session_id":"sess-batch","model":"claude-sonnet
         let batch = &checkpoint["extensions"]["roko.batch@1"]["value"];
         assert_eq!(batch["run_id"], run_id.as_str(), "{batch}");
         assert_eq!(batch["branch"], "roko/work/01-alpha", "{batch}");
+    }
+
+    /// bug-fa4d25: a run its caller names keeps that name with a
+    /// `--log-file` too: its attempt records land in the caller's
+    /// `.roko/runs/<id>/`, and every line of its log carries the id. The log
+    /// used to mint an id of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_logged_run_keeps_its_callers_run_id() {
+        let dir = repo_with_file_plans(&["alpha"], None);
+        let repo = dir.path();
+        let params = GraphPlanRunParams {
+            log_file: Some(PathBuf::from("run-log.jsonl")),
+            ..worktree_run_params(repo)
+        };
+
+        let exit_code = run_graph_plan_in_run(params, Some("run-logged".into()))
+            .await
+            .expect("run the plan");
+
+        assert_eq!(exit_code, EXIT_SUCCESS);
+        assert!(
+            repo.join(".roko/runs/run-logged/manifest.json").is_file(),
+            "the run's records are under the caller's id"
+        );
+        let log = std::fs::read_to_string(repo.join("run-log.jsonl")).expect("the run's log");
+        assert!(log.lines().count() >= 2, "{log}");
+        for line in log.lines() {
+            let record: serde_json::Value = serde_json::from_str(line).expect("a JSON line");
+            assert_eq!(record["run_id"], "run-logged", "{record}");
+        }
     }
 
     /// bug-8bc0c6: a run of two plans writes its run-metrics row under the

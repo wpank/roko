@@ -2,14 +2,16 @@
 id = "bug-f533ae"
 kind = "bug"
 title = "sibling of bug-c049fb: `sibling_settle::workspace_path` strips the workdir prefix without canonicalizing, so absolute error paths (rustc/tsc print canonical `/private/var/...`) never match a sibling's files"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "truth"
 size = "S"
 subsystem = ["roko-cli/graph_task_dispatch"]
 created = 2026-12-10
-updated = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "4f5506a9e"
 source = "audit engine ENG-07 (refactor round 2026-12-09)"
 discovered_from = "tmp/refactor-2026-12-09/audit/engine.md"
 anchors = ["crates/roko-cli/src/graph_task_dispatch/sibling_settle.rs::workspace_path"]
@@ -18,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["bug-c049fb"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn locates_a_canonical_path_through_a_symlink' crates/roko-cli/src/graph_task_dispatch/sibling_settle.rs && cargo test -p roko-cli --lib graph_task_dispatch::sibling_settle"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T15:11:07Z"
+commit = "8b2988e12"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-15T12:25:46Z"
+forced = false
+evidence = "Already fixed by 8b2988e12 (bug-c049fb, 2026-12-09): sibling_settle::workspace_path reads a printed path through relative_to, which compares it as given, then with the root canonical, then both canonical, so an absolute error path printed in canonical form under a symlinked working tree is found in the tree. locates_a_canonical_path_through_a_symlink pins it (red first at e440a3d02). Checked 2026-12-15 on work/r2-engine: rcargo test -p roko-cli --lib graph_task_dispatch::sibling_settle passes (21 tests, in the run after 4f5506a9e moved relative_to to roko_gate::tool_output, which sibling_settle and rust_checks now share); the verify now names that test."
 +++
 
 ## Problem

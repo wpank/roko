@@ -2,7 +2,7 @@
 id = "find-60e0c6"
 kind = "finding"
 title = "The entry docs and crate READMEs name a deleted Python guard, a roko chat command, a deleted route-permission manifest and a frontend build step Cargo no longer runs"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-15
 updated = 2026-12-15
 last_verified = 2026-12-15
+last_verified_rev = "84dcafe0a"
 source = "refactor round 2 (R2-N1 docs) consistency pass"
 anchors = ["CONTRIBUTING.md", "docs/ARCHITECTURE.md", "crates/roko-agent/README.md", "crates/roko-std/README.md"]
 lane = "docs"
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-90a7b3", "bug-47539e"], 
 
 [[verify]]
 command = "! grep -qE 'claude_cli_guard|ROUTE_PERMISSION_MANIFEST|route_permissions[.]rs|SKIP_FRONTEND_BUILD|ROKO_BUILD_FRONTEND' CONTRIBUTING.md docs/ARCHITECTURE.md docs/README.md crates/roko-agent/README.md crates/roko-std/README.md && ! grep -q 'roko chat' docs/ARCHITECTURE.md crates/roko-acp/README.md crates/roko-agent/README.md crates/roko-compose/README.md && python3 tools/docs_integrity/check_markdown_links.py"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T13:36:26Z"
+commit = "84dcafe0a"
+by = "commit trailer"
+executor = "unknown"
+forced = false
+evidence = "84dcafe0a: roko-agent and roko-std READMEs name roko hook pre-tool-use and the hook tests instead of claude_cli_guard.py; CONTRIBUTING.md's serve-route step names ROUTE_GUARDS in routes/route_guard.rs and the two snapshots, and its embedded-UI section says no Cargo build runs npm; ARCHITECTURE.md and three crate READMEs call the chat plain roko instead of a roko chat command. Found by resolving backticked paths, type names and roko commands in the entry docs and crate READMEs against the tree. The verify, check_markdown_links.py and the Docs Lint steps pass"
 +++
 
 ## Problem

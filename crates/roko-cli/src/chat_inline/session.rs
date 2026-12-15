@@ -4,9 +4,9 @@ use std::io::Write as _;
 use std::time::Instant;
 
 use super::types::{ChatInlineDispatchError, ChatSession, SessionSnapshot};
+use super::types::{DispatchResult, ToolOutput};
 use crate::auth_detect::AuthMethod;
 use crate::chat_session::ChatAgentSession;
-use crate::dispatch_v2::{DispatchResult, ToolOutput};
 
 use roko_learn::cost_table::CostTable;
 

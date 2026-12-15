@@ -1810,10 +1810,10 @@ impl RoutingLadder {
     /// `None` when no rung is left, which leaves routing to the router.
     #[must_use]
     pub fn in_own_tool_loop(mut self, config: &Arc<RokoConfig>) -> Option<Self> {
-        let resolver = crate::dispatch_v2::ProviderDispatchResolver::new(Arc::clone(config));
+        let resolver = crate::dispatch::ProviderDispatchResolver::new(Arc::clone(config));
         self.runnable.retain(|rung_model, model| {
             let target = resolver.resolve(model);
-            if !crate::dispatch_v2::runs_own_tools(&target) {
+            if !crate::dispatch::provider::runs_own_tools(&target) {
                 return true;
             }
             tracing::info!(

@@ -485,15 +485,15 @@ pub async fn record_run_spend(
 ) {
     let mut usage = result.usage;
     let profile = roko_core::agent::resolve_model(config, model).profile;
-    let snapshot = crate::dispatch_v2::pricing_snapshot(&config.pricing, workdir);
-    crate::dispatch_v2::fill_usage_cost_from_pricing(
+    let snapshot = crate::dispatch::pricing::pricing_snapshot(&config.pricing, workdir);
+    crate::dispatch::pricing::fill_usage_cost_from_pricing(
         &mut usage,
         snapshot.as_deref(),
         profile.as_ref(),
         model,
     );
     let (api_equiv_usd, price_snapshot_id) =
-        crate::dispatch_v2::api_equiv(result, snapshot.as_deref(), model).unzip();
+        crate::dispatch::pricing::api_equiv(result, snapshot.as_deref(), model).unzip();
     let call = AgentCapture {
         exit_code: i32::from(!result.success),
         output: String::new(),

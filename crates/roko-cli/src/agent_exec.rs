@@ -142,7 +142,7 @@ impl SpendLimit {
 }
 
 /// A run's [`SpendLimit`] as the tool loop of its model sees it: each call
-/// priced as the run's spend is ([`crate::dispatch_v2::fill_usage_cost_from_pricing`]).
+/// priced as the run's spend is ([`crate::dispatch::pricing::fill_usage_cost_from_pricing`]).
 #[derive(Debug)]
 struct PricedLimit {
     limit: Arc<SpendLimit>,
@@ -158,7 +158,7 @@ impl roko_agent::tool_loop::TurnBudget for PricedLimit {
 
     fn record_turn(&self, usage: &Usage) {
         let mut usage = *usage;
-        crate::dispatch_v2::fill_usage_cost_from_pricing(
+        crate::dispatch::pricing::fill_usage_cost_from_pricing(
             &mut usage,
             self.snapshot.as_deref(),
             self.profile.as_ref(),
@@ -187,7 +187,7 @@ pub struct AgentCapture {
     /// when the provider reported tokens but no dollar amount.
     pub usage: Usage,
     /// The run's tokens at API rates, at the price snapshot
-    /// `price_snapshot_id` names (`dispatch_v2::api_equiv`, gap-d10a97): what
+    /// `price_snapshot_id` names (`dispatch::pricing::api_equiv`, gap-d10a97): what
     /// the call is worth even when a subscription paid for it. `None` when
     /// the snapshot does not price the model.
     pub api_equiv_usd: Option<f64>,
@@ -251,7 +251,8 @@ async fn run_agent_capture(opts: AgentExecOpts<'_>) -> Result<AgentCapture> {
         )
     })?;
     let resolved = resolve_model(&routing_config, &model);
-    let snapshot = crate::dispatch_v2::pricing_snapshot(&routing_config.pricing, opts.workdir);
+    let snapshot =
+        crate::dispatch::pricing::pricing_snapshot(&routing_config.pricing, opts.workdir);
     // bug-187c5c: the run's model calls keep to what its operation may still
     // spend, priced as its spend is below.
     let turn_budget = opts.spend_limit.map(|limit| {
@@ -381,14 +382,14 @@ async fn run_agent_capture(opts: AgentExecOpts<'_>) -> Result<AgentCapture> {
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     let mut usage = result.usage;
-    crate::dispatch_v2::fill_usage_cost_from_pricing(
+    crate::dispatch::pricing::fill_usage_cost_from_pricing(
         &mut usage,
         snapshot.as_deref(),
         resolved.profile.as_ref(),
         &resolved.slug,
     );
     let (api_equiv_usd, price_snapshot_id) =
-        crate::dispatch_v2::api_equiv(&result, snapshot.as_deref(), &resolved.slug).unzip();
+        crate::dispatch::pricing::api_equiv(&result, snapshot.as_deref(), &resolved.slug).unzip();
     Ok(AgentCapture {
         exit_code,
         output: rendered,

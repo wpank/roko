@@ -33,7 +33,7 @@ use super::call_failure::{CallFailure, FailedCall};
 use super::failover::FailoverChain;
 use super::watchdog::{AttemptInterrupted, AttemptProgress};
 use super::*;
-use crate::dispatch_v2::CallAllowance;
+use crate::dispatch::CallAllowance;
 
 /// The failure class of a try its rung's spend allowance or time bound
 /// stopped, which its failure reason and its error lead with.
@@ -439,7 +439,7 @@ impl GraphTaskDispatcher {
         &self,
         plan_id: &str,
         task_id: &str,
-        dispatch: &crate::dispatch_v2::AgentResultDispatch,
+        dispatch: &crate::dispatch::AgentResultDispatch,
         failed: &FailedCall,
         allowance: Option<&TryAllowance>,
         rung: Option<&RungAllowance>,
@@ -487,7 +487,7 @@ impl GraphTaskDispatcher {
         progress: &AttemptProgress,
         wall_ms: u64,
     ) -> Option<(
-        (crate::dispatch_v2::AgentResultDispatch, FailoverChain),
+        (crate::dispatch::AgentResultDispatch, FailoverChain),
         TryBound,
     )> {
         let bound = ended_by?

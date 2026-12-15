@@ -12,8 +12,8 @@ key and gets back a `Box<dyn Agent>` that is configured, scoped to a role's safe
 It sits in layer 2 (`[package.metadata.roko] layer = 2`) and depends on roko-core, roko-fs, roko-graph (the immune
 screens run as a roko-graph pipeline) and roko-std (the built-in tool handlers). Its dependents are roko-cli,
 roko-serve, roko-acp, roko-agent-server, roko-gateway, roko-gate, roko-learn, roko-neuro, roko-dreams and
-roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `AgentDispatcherV2`
-(`crates/roko-cli/src/dispatch_v2.rs`) builds each try's agent here.
+roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `ProviderDispatcher`
+(`crates/roko-cli/src/dispatch/provider.rs`) builds each try's agent here.
 
 ## Main types and functions
 

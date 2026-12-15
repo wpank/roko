@@ -25,7 +25,7 @@ use roko_core::disturbance::{
 };
 
 use super::*;
-use crate::dispatch_v2::CallAllowance;
+use crate::dispatch::CallAllowance;
 use crate::graph_checkpoint::CommittedHold;
 
 const MICRO_USD_PER_USD: f64 = 1_000_000.0;
@@ -1232,9 +1232,7 @@ impl CallAllowance for AttemptAllowance {
 /// Claude CLI does at the `--max-budget-usd` its attempt gave it
 /// (gap-e14344): its run ended `budget_exhausted`, in its own words. `None`
 /// for any other end.
-pub(super) fn own_budget_stop(
-    dispatch: &crate::dispatch_v2::AgentResultDispatch,
-) -> Option<String> {
+pub(super) fn own_budget_stop(dispatch: &crate::dispatch::AgentResultDispatch) -> Option<String> {
     let output = &dispatch.result.output;
     (output.tag("stop_reason") == Some("budget_exhausted")).then(|| {
         output
@@ -1677,11 +1675,11 @@ impl GraphTaskDispatcher {
     /// Claude CLI, which reports what each of its runs cost.
     pub(super) fn unpriced_under_cap(
         &self,
-        target: &crate::dispatch_v2::ProviderDispatchSpec,
+        target: &crate::dispatch::ProviderDispatchSpec,
     ) -> bool {
         target.provider_kind != roko_core::agent::ProviderKind::ClaudeCli
             && self.holds_a_cap()
-            && !crate::dispatch_v2::model_has_price(
+            && !crate::dispatch::pricing::model_has_price(
                 self.pricing_snapshot().as_deref(),
                 target.model_profile.as_ref(),
                 &target.model_slug,
@@ -1727,7 +1725,7 @@ impl GraphTaskDispatcher {
         &self,
         plan_id: &str,
         task_id: &str,
-        dispatch: &crate::dispatch_v2::AgentResultDispatch,
+        dispatch: &crate::dispatch::AgentResultDispatch,
     ) {
         let priced = self.dispatch_priced(dispatch);
         self.record_task_spend(plan_id, task_id, &dispatch.result.usage, priced);

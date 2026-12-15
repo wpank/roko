@@ -1578,7 +1578,7 @@ pub(crate) async fn dispatch_bench_prompt(
     use roko_learn::provider_failover::Failover;
     use roko_learn::provider_health::{ErrorClass, ProviderHealthRegistry};
 
-    // Build a RokoConfig from CLI config (same pattern as dispatch_v2.rs).
+    // Build a RokoConfig from CLI config.
     let mut model_config = RokoConfig::default();
     model_config.providers.extend(config.providers.clone());
     model_config.models.extend(config.models.clone());

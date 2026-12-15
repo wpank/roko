@@ -8,9 +8,9 @@ use serde_json::json;
 
 use super::decompose::{SubTask, decompose_message, merge_results};
 use super::session::{clone_chat_agent_session, turn_result_to_dispatch_result};
+use super::types::DispatchResult;
 use super::types::{ChatInlineDispatchError, ChatSession, DispatchMode};
 use crate::chat::extract_clean_text;
-use crate::dispatch_v2::DispatchResult;
 
 use roko_learn::cost_table::CostTable;
 

@@ -12,7 +12,7 @@ use roko_learn::section_effect::{SectionBandit, SectionDecision};
 use super::tui_forward::append_jsonl_line_async;
 use super::verification::verify_step_label;
 use super::*;
-use crate::dispatch_v2::ToolCallRecord;
+use crate::dispatch::ToolCallRecord;
 
 /// Learning/feedback subsystem context for the Graph engine.
 ///
@@ -228,7 +228,7 @@ impl GraphTaskDispatcher {
         spec: &TaskExecutionSpec,
         task: &TaskDef,
         settled: &SettledAttempt,
-        dispatch: &crate::dispatch_v2::AgentResultDispatch,
+        dispatch: &crate::dispatch::AgentResultDispatch,
         wall_duration: std::time::Duration,
         dispatch_plan: &crate::dispatch::RunnerDispatchPlan,
         routing_context: Option<roko_learn::model_router::RoutingContext>,
@@ -449,7 +449,7 @@ impl GraphTaskDispatcher {
                 .map_or(0, |tools| tools.len() as u32);
             // Without pricing for the model the saving is unknown, and the
             // row records none; a price list never undercuts the reported cost.
-            let eff_cost_without_cache = crate::dispatch_v2::usage_cost_without_cache(
+            let eff_cost_without_cache = crate::dispatch::pricing::usage_cost_without_cache(
                 &dispatch.result.usage,
                 self.pricing_snapshot().as_deref(),
                 dispatch.target.model_profile.as_ref(),
@@ -582,7 +582,7 @@ impl GraphTaskDispatcher {
                 // `costs.jsonl` show it apart (gap-288e38).
                 cost_source: settled.verdict.cost.source,
                 // An unknown cost reads as unknown, not as $0 (backlog 2109).
-                priced: Some(crate::dispatch_v2::usage_is_priced(
+                priced: Some(crate::dispatch::pricing::usage_is_priced(
                     &dispatch.result.usage,
                     self.pricing_snapshot().as_deref(),
                     dispatch.target.model_profile.as_ref(),
@@ -764,7 +764,7 @@ impl GraphTaskDispatcher {
     async fn record_cli_turn_provenance(
         &self,
         settled: &SettledAttempt,
-        dispatch: &crate::dispatch_v2::AgentResultDispatch,
+        dispatch: &crate::dispatch::AgentResultDispatch,
     ) {
         use roko_core::agent::ProviderKind;
 
@@ -933,8 +933,8 @@ fn reported_reasoning_tokens(
 /// own. A call no record settled keeps an unknown outcome.
 fn efficiency_tool_calls(
     events: &[roko_agent::AgentRuntimeEvent],
-    live: &[crate::dispatch_v2::ToolCallRecord],
-    audited: &[crate::dispatch_v2::ToolCallRecord],
+    live: &[crate::dispatch::ToolCallRecord],
+    audited: &[crate::dispatch::ToolCallRecord],
 ) -> Vec<roko_learn::efficiency::ToolCallMeta> {
     let mut calls: Vec<roko_learn::efficiency::ToolCallMeta> = Vec::new();
     // The call id of each entry of `calls`; empty for a call without one.
@@ -994,7 +994,7 @@ fn unobserved_tool_call(name: &str) -> roko_learn::efficiency::ToolCallMeta {
 fn settle_tool_calls(
     calls: &mut Vec<roko_learn::efficiency::ToolCallMeta>,
     ids: &mut Vec<String>,
-    records: &[crate::dispatch_v2::ToolCallRecord],
+    records: &[crate::dispatch::ToolCallRecord],
 ) {
     let mut settled = vec![false; calls.len()];
     for record in records {
@@ -1030,7 +1030,7 @@ fn settle_tool_calls(
 fn cli_turn_outcome(
     sink: &dyn SafetyProvenanceSink,
     settled: &SettledAttempt,
-    dispatch: &crate::dispatch_v2::AgentResultDispatch,
+    dispatch: &crate::dispatch::AgentResultDispatch,
     calls: &[ToolCallRecord],
 ) -> ProvenanceOutcome {
     let identity = &settled.verdict.identity;
@@ -1441,7 +1441,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-v1","model":"claude-sonnet-4-
     /// an unknown outcome.
     #[test]
     fn efficiency_tool_calls_record_outcome_from_the_tool_audit() {
-        use crate::dispatch_v2::ToolCallRecord;
+        use crate::dispatch::ToolCallRecord;
         use roko_agent::AgentRuntimeEvent as Event;
 
         let call = |id: &str, name: &str| Event::ToolCall {
@@ -1485,7 +1485,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-v1","model":"claude-sonnet-4-
     /// second, and its outcome wins; a call it left open keeps the live one.
     #[test]
     fn efficiency_tool_calls_record_outcome_from_the_live_output() {
-        use crate::dispatch_v2::ToolCallRecord;
+        use crate::dispatch::ToolCallRecord;
 
         let record = |id: &str, name: &str, succeeded: Option<bool>| ToolCallRecord {
             id: id.to_string(),
@@ -1817,7 +1817,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id
     /// model make the uncached cost higher than the cost.
     #[test]
     fn graph_efficiency_event_populates_usage_fields() {
-        use crate::dispatch_v2::usage_cost_without_cache;
+        use crate::dispatch::pricing::usage_cost_without_cache;
         use roko_agent::AgentRuntimeEvent as Event;
         use roko_core::config::schema::ModelProfile;
 

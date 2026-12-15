@@ -1,42 +1,41 @@
-//! Dispatch — the runner's single entry point for agent invocation.
+//! Dispatch: how a Graph task's try becomes one agent call.
 //!
-//! ## Architectural role
+//! A try goes through two halves:
 //!
-//! In the unified Roko model the runner is a [`Compose → Route → Act`] loop
-//! over `Signal`s. The dispatch module owns the **Route → Act** seam:
+//! - **Plan** ([`Dispatcher::plan`]): route the task to a model
+//!   ([`model_routing::ModelRouter`]: an override, the task's hint, its
+//!   `[routing.ladder]` rung, the cascade router, then the default) and
+//!   assemble its prompt ([`prompt_builder::PromptAssembler`], on
+//!   roko-compose). The result, a [`RunnerDispatchPlan`], records why the
+//!   route was picked.
+//! - **Call** ([`provider::ProviderDispatcher`]): resolve the model to its
+//!   provider and runtime, refuse a contract the provider cannot enforce,
+//!   build the agent through roko-agent's provider factory and run it, then
+//!   price its usage ([`pricing`]) and record what the call says about its
+//!   provider. [`cli_provider`] classifies CLI providers; roko-agent builds
+//!   and runs every agent, so no provider-specific code lives here.
 //!
-//! - **Route**: pick a `ModelSpec` for the task by consulting
-//!   [`CascadeRouter`] + any task / config overrides
-//!   ([`model_routing`]).
-//! - **Compose**: assemble a fully structured prompt
-//!   ([`PromptAssembler`] in [`prompt_builder`]).
-//! - **Act**: launch the resolved provider through
-//!   [`AgentDispatcherV2`] / `roko-agent` and return a normalized
-//!   [`AgentOutcome`] ([`outcome`]).
+//! [`factory::SharedAgentFactory`] holds both halves for a plan run: one
+//! [`Dispatcher`] (router, prompt assembler, warm pool) and one provider
+//! dispatcher with the run's semaphores, rate limiter, health registry and
+//! tool audit. Graph task dispatch (`graph_task_dispatch`) plans each try and
+//! makes its call through the factory, with failover around the call; the
+//! settled attempt's verdict, not the call, is what learners read
+//! (`runtime_feedback`).
 //!
-//! This file is intentionally small: it composes the four submodules into
-//! a [`Dispatcher`] facade that the runner can call, and a
-//! [`DispatchContext`] value object that carries all the per-call inputs.
-//!
-//! Importantly, no provider-specific logic lives here. Every
-//! provider concern (CLI args, stream parsing, http transport) is owned by
-//! [`roko_agent::provider`]. The dispatcher only sees a `ModelSpec` and a
-//! prompt; the act-step calls into provider code through the shared
-//! [`AgentDispatcherV2`] resolver.
-//!
-//! ## Test seam
-//!
-//! [`Dispatcher::dispatch`] is async-trait based on a thin
-//! [`AgentResultBridge`] that hides the provider for testing. Production
-//! callers wire in [`AgentDispatcherV2`]; tests can plug in a stub bridge.
+//! Commands outside a plan run pick their model in `model_selection` and run
+//! their agent through `agent_exec`.
 
+pub mod cli_provider;
 pub mod dry_run_planner;
 pub mod factory;
 pub mod model_routing;
 pub mod outcome;
 mod plugin_mcp;
+pub mod pricing;
 pub mod prompt_builder;
 pub mod prompt_cache;
+pub mod provider;
 pub mod rung_probe;
 pub mod warm_pool;
 
@@ -62,8 +61,12 @@ pub use prompt_builder::{
 pub use prompt_cache::PromptCache;
 pub use warm_pool::{WarmPool, WarmPoolStats};
 
-pub use crate::dispatch_v2::AgentDispatchRequest;
 use crate::task_parser::TaskDef;
+pub use provider::{
+    AgentDispatchRequest, AgentResultDispatch, CallAllowance, ProviderDispatchError,
+    ProviderDispatchResolver, ProviderDispatchSpec, ProviderDispatcher, ProviderRuntime,
+    ToolCallRecord,
+};
 
 /// Run `plan` as the fault-flag decision of `ctx`'s attempt (bug-9d23ed):
 /// the route and the prompt read each loop's flag as that one decision,
@@ -205,17 +208,9 @@ pub struct DispatchContext {
 
 // ─── Dispatcher facade ─────────────────────────────────────────────────
 
-/// Single-entry agent dispatch facade.
-///
-/// Owns:
-/// - a model router (cascade-aware),
-/// - a prompt assembler (queries playbooks + neuro store),
-/// - a warm pool for fast role transitions.
-///
-/// The dispatcher does *not* own the agent runtime itself —
-/// [`Dispatcher::dispatch`] receives an [`AgentResultBridge`] and calls
-/// through to it. Production wiring constructs the bridge from
-/// [`AgentDispatcherV2`]; tests use a stub.
+/// The planning half of a dispatch: a model router, a prompt assembler and a
+/// warm pool. It decides a try's model and prompt ([`Self::plan`]); the
+/// factory's [`ProviderDispatcher`] makes the call.
 #[derive(Debug)]
 pub struct Dispatcher {
     router: ModelRouter,
@@ -369,10 +364,8 @@ impl Dispatcher {
         self.router.cascade_arc()
     }
 
-    /// Resolve the model + prompt for `task` without dispatching.
-    ///
-    /// Used by tests, dry-run flows, and the prompt cache to materialize
-    /// the dispatch decision without paying for an agent run.
+    /// Route `task` and assemble its prompt for the try `ctx` describes: the
+    /// plan whose call Graph dispatch then makes. Nothing is called here.
     pub fn plan(
         &self,
         task: &TaskDef,
@@ -412,25 +405,6 @@ impl Dispatcher {
         let count = self.trust_exclusion_count()?;
         Some(count.saturating_sub(excluded.unwrap_or(count)))
     }
-
-    /// Dispatch `task` through the supplied bridge and normalize the
-    /// outcome.
-    ///
-    /// The bridge isolates provider state so this method stays pure
-    /// orchestration: route + compose + act + normalize.
-    pub async fn dispatch<B: AgentResultBridge>(
-        &self,
-        task: &TaskDef,
-        ctx: &DispatchContext,
-        bridge: &B,
-    ) -> Result<AgentOutcome, RunnerDispatchError> {
-        let plan = self.plan(task, ctx)?;
-        let result = bridge
-            .run_agent(&plan, ctx)
-            .await
-            .map_err(|err| RunnerDispatchError::SpawnFailed(err.to_string()))?;
-        Ok(result)
-    }
 }
 
 /// Materialized runner dispatch plan — what `Dispatcher::plan` resolves to.
@@ -456,22 +430,6 @@ pub struct RunnerDispatchPlan {
     /// apart from its route row (gap-595e28); `None` without a cascade
     /// router.
     pub trust_exclusions: Option<u64>,
-}
-
-// ─── Provider bridge trait (async-trait friendly) ──────────────────────
-
-/// Minimal async trait implemented by provider runtimes.
-///
-/// Production: a thin shim around `AgentDispatcherV2::run_agent_result_bridge`.
-/// Tests: a stub returning canned outcomes.
-#[async_trait::async_trait]
-pub trait AgentResultBridge: Send + Sync {
-    /// Run the agent for `plan` and return a normalized outcome.
-    async fn run_agent(
-        &self,
-        plan: &RunnerDispatchPlan,
-        ctx: &DispatchContext,
-    ) -> Result<AgentOutcome, anyhow::Error>;
 }
 
 // ─── Tests ─────────────────────────────────────────────────────────────
@@ -544,31 +502,6 @@ mod tests {
         }
     }
 
-    struct StubBridge;
-
-    #[async_trait::async_trait]
-    impl AgentResultBridge for StubBridge {
-        async fn run_agent(
-            &self,
-            plan: &RunnerDispatchPlan,
-            ctx: &DispatchContext,
-        ) -> Result<AgentOutcome, anyhow::Error> {
-            Ok(AgentOutcome {
-                task_id: "t".into(),
-                plan_id: ctx.plan_id.clone(),
-                model: plan.model.slug.clone(),
-                provider: format!("{:?}", plan.model.backend).to_lowercase(),
-                output: "ok".into(),
-                tokens_in: 10,
-                tokens_out: 20,
-                cost_usd: 0.001,
-                duration_ms: 42,
-                exit_code: Some(0),
-                is_error: false,
-            })
-        }
-    }
-
     /// backlog 3107: with `[agent] default_model` set (a `[models.*]` key,
     /// resolved as failover resolves it) and no ladder, a task with no hint
     /// and no routing context routes to that model, as the default.
@@ -598,8 +531,8 @@ mod tests {
         assert_eq!(plan.source, ModelChoiceSource::Default);
     }
 
-    #[tokio::test]
-    async fn dispatcher_plan_and_dispatch_round_trip() {
+    #[test]
+    fn dispatcher_plan_routes_and_assembles() {
         let dispatcher = Dispatcher::new(
             None,
             PromptAssembler::minimal(),
@@ -611,17 +544,10 @@ mod tests {
         let plan = dispatcher.plan(&task, &ctx).expect("plan");
         assert_eq!(plan.model.slug, "claude-sonnet-4-6");
         assert!(!plan.prompt.system_prompt.is_empty());
-
-        let outcome = dispatcher
-            .dispatch(&task, &ctx, &StubBridge)
-            .await
-            .expect("dispatch");
-        assert_eq!(outcome.model, "claude-sonnet-4-6");
-        assert_eq!(outcome.tokens_in, 10);
     }
 
-    #[tokio::test]
-    async fn force_backend_overrides_router() {
+    #[test]
+    fn force_backend_overrides_router() {
         let dispatcher = Dispatcher::new(
             None,
             PromptAssembler::minimal(),

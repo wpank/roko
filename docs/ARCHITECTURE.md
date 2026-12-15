@@ -346,7 +346,7 @@ in the prompt's diagnostics. `SystemPromptBuilder::build` normalizes its output 
 stays byte-stable for provider prompt caching. The role's identity, the prompt's first layer, comes from
 `crates/roko-compose/src/role_identity.rs` (`role_identity_for`).
 
-**Act.** `AgentDispatcherV2` (`crates/roko-cli/src/dispatch_v2.rs`) builds the agent with roko-agent's one
+**Act.** `ProviderDispatcher` (`crates/roko-cli/src/dispatch/provider.rs`) builds the agent with roko-agent's one
 constructor, `create_agent_for_model` (`crates/roko-agent/src/provider/mod.rs`). That function:
 
 - resolves the model key to a provider profile from config;

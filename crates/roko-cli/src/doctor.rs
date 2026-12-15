@@ -1080,7 +1080,7 @@ fn check_routing_ladder(workdir: &Path, config_override: Option<&Path>) -> Optio
 
 /// The models a task can be routed to that roko has no price for: every
 /// `[models.*]` entry, each ladder rung's model and the default model, priced
-/// as a run prices a call (`dispatch_v2::model_has_price`: the run's price
+/// as a run prices a call (`dispatch::pricing::model_has_price`: the run's price
 /// snapshot, the entry's rates, or the built-in table). A budget cap cannot
 /// count a call on one, so a run under a cap (a plan under `[budget]
 /// max_plan_usd`, or a chat host's run under its `max_usd`) never calls it:
@@ -1113,7 +1113,7 @@ fn check_model_prices(workdir: &Path, config_override: Option<&Path>) -> Option<
     for name in &names {
         let resolved = roko_core::agent::resolve_model(&config, name);
         if resolved.profile.is_some()
-            && !crate::dispatch_v2::model_has_price(
+            && !crate::dispatch::pricing::model_has_price(
                 snapshot.as_ref(),
                 resolved.profile.as_ref(),
                 &resolved.slug,

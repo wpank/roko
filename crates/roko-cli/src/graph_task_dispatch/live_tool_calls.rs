@@ -21,7 +21,7 @@ use roko_agent::tool_loop::StreamEventKind;
 use roko_core::dashboard_snapshot::{ATTEMPT_PHASE_TOOLS, ToolTime};
 
 use super::*;
-use crate::dispatch_v2::ToolCallRecord;
+use crate::dispatch::ToolCallRecord;
 
 /// How long [`LiveToolCalls::finish`] waits for the tap to drain before it
 /// reads what the tap recorded so far. The tap ends as soon as the dispatch

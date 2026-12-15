@@ -1,13 +1,27 @@
-//! Provider-neutral dispatch primitives for the plan runner.
+//! The provider side of a dispatch: which runtime runs a model, and the one
+//! agent call each dispatch through the shared agent factory makes (every
+//! Graph task attempt and helper call, the audit's hidden-suite author,
+//! `roko plan prepare --full`'s documents).
 //!
-//! [`ProviderDispatchResolver`] resolves a model into a concrete runtime (a
-//! CLI provider, a provider-backed agent, or an unsupported provider), and
-//! [`AgentDispatcherV2::run_agent_result_bridge_with_tools_and_cli_mcp`] runs
-//! one agent call through `roko-agent`'s provider factory, which every Graph
-//! task attempt goes through (`dispatch::factory`). There is no other agent
-//! path here: CLI providers too are run by `roko-agent`'s adapters. The
-//! module also prices a call's usage (`pricing_snapshot`, `api_equiv`) for
-//! the callers that account for spend.
+//! [`ProviderDispatchResolver`] resolves a model key into a
+//! [`ProviderDispatchSpec`]: the model's slug, its provider, and the runtime
+//! that runs it ([`ProviderRuntime`]): a CLI provider ([`super::cli_provider`]),
+//! an agent roko-agent builds for an API, ACP or agent-runtime provider, or a
+//! reason it cannot run. A key nothing configures is unsupported rather than
+//! guessed from its name (bug-5cff57).
+//!
+//! [`ProviderDispatcher::run_agent_result_bridge_with_tools_and_cli_mcp`] makes
+//! the call: it refuses a contract the provider cannot enforce
+//! ([`validate_contract_support`]), builds the agent through roko-agent's
+//! provider factory (`create_agent_for_model`; CLI providers included, there is
+//! no other agent path), runs it, prices its usage ([`super::pricing`]), and
+//! records what the call says about its provider: one provider-health record,
+//! and the call's model-call row, which never teaches the cascade router
+//! (bug-07bc75). The attempt's verdict, not the call, is what learners read.
+//!
+//! The shared dispatcher is built once per run by
+//! [`super::factory::SharedAgentFactory`], which holds the run's provider
+//! semaphores, rate limiter, health registry, tool audit and cancel token.
 
 use std::error::Error;
 use std::fmt;
@@ -17,260 +31,31 @@ use std::time::Instant;
 
 use roko_agent::AgentRuntimeEvent;
 use roko_agent::model_call_service::ProviderOutcomeRecorder;
-use roko_agent::process::ResourceLimits;
 use roko_agent::provider::{AgentOptions, LocalToolMcpServer, ProviderSemaphores};
 use roko_agent::rate_limit::ProviderRateLimiter;
 use roko_agent::safety::contract::AgentContract;
 use roko_agent::{AgentResult, create_agent_for_model};
 use roko_core::agent::{ProviderKind, resolve_model, try_resolve_model};
 use roko_core::config::schema::{ModelProfile, ProviderConfig, RokoConfig};
-use roko_core::pricing_snapshot::{PriceSnapshot, PricingConfig, TokenCounts};
+use roko_core::pricing_snapshot::PriceSnapshot;
 use roko_core::tool::OutboundPolicy;
 use roko_core::{Body, Context, Kind, Signal};
 use roko_learn::model_call_feedback::{ModelCallFeedback, ModelCallFeedbackRecorder};
 use roko_learn::provider_health::ProviderHealthRegistry;
 use serde::{Deserialize, Serialize};
 
-/// A single tool execution output captured from a dispatch response.
-#[derive(Debug, Clone)]
-pub struct ToolOutput {
-    /// Tool name (e.g. "Read", "Bash", "Edit"), if available.
-    pub tool_name: Option<String>,
-    /// The tool's output content (file contents, bash stdout, etc.).
-    pub content: String,
-}
+use super::cli_provider::{CliPluginMcpConfig, CliProviderConfig};
+use super::pricing::{CallPricing, fill_cost_from_profile, price_target_usage, pricing_snapshot};
 
-/// Result of dispatching a prompt to an LLM backend.
-#[derive(Debug, Clone)]
-pub struct DispatchResult {
-    /// The model's text response.
-    pub text: String,
-    /// Which model answered.
-    pub model: String,
-    /// Approximate input tokens.
-    pub input_tokens: u64,
-    /// Approximate output tokens.
-    pub output_tokens: u64,
-    /// Tool execution outputs captured from the agent's tool calls.
-    pub tool_outputs: Vec<ToolOutput>,
-    /// Session ID for conversation resume, when provided by the backend.
-    pub session_id: Option<String>,
-}
-
-/// Wire protocol emitted by a supported CLI provider.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CliProtocol {
-    /// Anthropic Claude CLI `--output-format stream-json`.
-    ClaudeStreamJson,
-    /// OpenAI Codex CLI `codex exec --json`.
-    CodexExecJson,
-    /// Google Gemini CLI `--output-format stream-json`.
-    GeminiStreamJson,
-}
-
-impl CliProtocol {
-    /// Provider kind used by config/model resolution.
-    pub const fn provider_kind(self) -> ProviderKind {
-        match self {
-            Self::ClaudeStreamJson => ProviderKind::ClaudeCli,
-            Self::CodexExecJson => ProviderKind::CodexCli,
-            Self::GeminiStreamJson => ProviderKind::GeminiCli,
-        }
-    }
-}
-
-/// Human-readable CLI provider metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CliProviderDescriptor {
-    /// Provider registry id, for example `claude_cli`.
-    pub provider_id: String,
-    /// Config protocol family.
-    pub provider_kind: ProviderKind,
-    /// CLI wire protocol.
-    pub protocol: CliProtocol,
-}
-
-impl CliProviderDescriptor {
-    fn new(provider_id: impl Into<String>, protocol: CliProtocol) -> Self {
-        Self {
-            provider_id: provider_id.into(),
-            provider_kind: protocol.provider_kind(),
-            protocol,
-        }
-    }
-}
-
-/// Configured CLI provider plus its executable and static args.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CliProviderConfig {
-    /// Static provider metadata.
-    pub descriptor: CliProviderDescriptor,
-    /// Program to execute.
-    pub command: PathBuf,
-    /// Provider-level extra args from `roko.toml`.
-    pub provider_args: Vec<String>,
-    /// OS resource limits applied to each CLI subprocess.
-    pub resource_limits: Option<ResourceLimits>,
-}
-
-/// Per-agent authority for the loopback MCP server that exposes in-process
-/// declarative-plugin handlers to an opaque CLI provider.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CliPluginMcpConfig {
-    /// Stable MCP server name used in provider tool namespaces.
-    pub server_name: String,
-    /// Loopback Streamable HTTP endpoint.
-    pub url: String,
-    /// HMAC-signed task authority. Never serialize it into persisted dispatch
-    /// plans or print it through `Debug`.
-    #[serde(default, skip_serializing)]
-    pub bearer_token: String,
-    /// Raw MCP tool names permitted by the effective task contract.
-    pub tool_names: Vec<String>,
-}
-
-impl std::fmt::Debug for CliPluginMcpConfig {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("CliPluginMcpConfig")
-            .field("server_name", &self.server_name)
-            .field("url", &self.url)
-            .field("bearer_token", &"[REDACTED]")
-            .field("tool_names", &self.tool_names)
-            .finish()
-    }
-}
-
-impl CliProviderConfig {
-    /// Build a Claude CLI provider.
-    pub fn claude(provider_id: impl Into<String>, command: impl Into<PathBuf>) -> Self {
-        Self {
-            descriptor: CliProviderDescriptor::new(provider_id, CliProtocol::ClaudeStreamJson),
-            command: command.into(),
-            provider_args: Vec::new(),
-            resource_limits: None,
-        }
-    }
-
-    /// Build a Codex CLI provider. Codex runs only through roko-agent's
-    /// `CodexCliAdapter`, whose operation broker stops a denied operation
-    /// (gap-baab0a).
-    pub fn codex(provider_id: impl Into<String>, command: impl Into<PathBuf>) -> Self {
-        Self {
-            descriptor: CliProviderDescriptor::new(provider_id, CliProtocol::CodexExecJson),
-            command: command.into(),
-            provider_args: Vec::new(),
-            resource_limits: None,
-        }
-    }
-
-    /// Build a Gemini CLI provider.
-    pub fn gemini(provider_id: impl Into<String>, command: impl Into<PathBuf>) -> Self {
-        Self {
-            descriptor: CliProviderDescriptor::new(provider_id, CliProtocol::GeminiStreamJson),
-            command: command.into(),
-            provider_args: Vec::new(),
-            resource_limits: None,
-        }
-    }
-
-    /// Resolve a CLI provider from an explicit provider registry entry.
-    ///
-    /// API-backed providers are not errors here because they are handled by the
-    /// `AgentResultBridge` runtime, not a subprocess-json runtime.
-    pub fn from_provider_config(
-        provider_id: impl Into<String>,
-        provider: &ProviderConfig,
-    ) -> Result<Self, DispatchV2Error> {
-        let provider_id = provider_id.into();
-        match provider.kind {
-            ProviderKind::ClaudeCli => {
-                let command = required_command(&provider_id, provider)?;
-                let mut config = Self::claude(provider_id, command);
-                config.provider_args = provider.args.clone().unwrap_or_default();
-                config.resource_limits = configured_cli_resource_limits(provider)?;
-                Ok(config)
-            }
-            ProviderKind::CodexCli => {
-                let command = provider
-                    .command
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|command| !command.is_empty())
-                    .unwrap_or("codex");
-                let mut config = Self::codex(provider_id, command);
-                config.provider_args = provider.args.clone().unwrap_or_default();
-                config.resource_limits = configured_cli_resource_limits(provider)?;
-                Ok(config)
-            }
-            ProviderKind::OpenAiCompat => {
-                let command = required_command(&provider_id, provider)?;
-                // Legacy backward compat: an OpenAiCompat provider whose
-                // command is a codex binary is dispatched as codex protocol.
-                if executable_name(&command).contains("codex") {
-                    let mut config = Self::codex(provider_id, command);
-                    config.provider_args = provider.args.clone().unwrap_or_default();
-                    config.resource_limits = configured_cli_resource_limits(provider)?;
-                    Ok(config)
-                } else {
-                    Err(DispatchV2Error::UnsupportedCommand {
-                        provider_id,
-                        command: command.display().to_string(),
-                    })
-                }
-            }
-            ProviderKind::GeminiCli => {
-                let command = provider
-                    .command
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|command| !command.is_empty())
-                    .unwrap_or("gemini");
-                let mut config = Self::gemini(provider_id, command);
-                config.provider_args = provider.args.clone().unwrap_or_default();
-                config.resource_limits = configured_cli_resource_limits(provider)?;
-                Ok(config)
-            }
-            // API-backed and ACP providers are dispatched via AgentResultBridge,
-            // not as CLI subprocesses.
-            kind @ (ProviderKind::AnthropicApi
-            | ProviderKind::CursorAcp
-            | ProviderKind::CursorCli
-            | ProviderKind::PerplexityApi
-            | ProviderKind::GeminiApi
-            | ProviderKind::CerebrasApi
-            | ProviderKind::Hermes
-            | ProviderKind::OpenClaw) => {
-                Err(DispatchV2Error::UnsupportedCliProvider { provider_id, kind })
-            }
-        }
-    }
-}
-
-fn configured_cli_resource_limits(
-    provider: &ProviderConfig,
-) -> Result<Option<ResourceLimits>, DispatchV2Error> {
-    let limits = ResourceLimits::from_provider_config(provider);
-    if let Some(limits) = &limits {
-        limits.validate_for_current_platform().map_err(|error| {
-            DispatchV2Error::ResourceLimitEnforcement {
-                provider_id: provider.kind.label().to_string(),
-                message: error.to_string(),
-            }
-        })?;
-    }
-    Ok(limits)
-}
-
-/// Runtime the runner should use for a resolved provider/model pair.
+/// What kind of runtime a resolved provider is, which failover and the
+/// contract checks read. roko-agent builds and runs the agent of every kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderRuntime {
-    /// Spawn a subprocess and decode provider JSON lines.
+    /// A CLI agent (Claude, Codex, Gemini), which runs its own tools.
     Cli(CliProviderConfig),
-    /// Construct a `roko-agent::Agent` and bridge its `AgentResult` into
-    /// normalized events. This is the API-provider path.
+    /// An API, ACP or agent-runtime provider whose `roko-agent::Agent`
+    /// result the dispatcher reads.
     AgentResultBridge {
         /// Provider family bridged through `Agent::run`.
         provider_kind: ProviderKind,
@@ -283,14 +68,6 @@ impl ProviderRuntime {
     /// Whether this resolved target can be dispatched by this layer.
     pub fn is_supported(&self) -> bool {
         !matches!(self, Self::Unsupported(_))
-    }
-
-    /// Return the CLI runtime when this is a subprocess-json provider.
-    pub fn as_cli(&self) -> Option<&CliProviderConfig> {
-        match self {
-            Self::Cli(provider) => Some(provider),
-            Self::AgentResultBridge { .. } | Self::Unsupported(_) => None,
-        }
     }
 }
 
@@ -446,7 +223,7 @@ impl ProviderDispatchResolver {
 
 /// Provider-neutral agent construction facade.
 #[derive(Clone)]
-pub struct AgentDispatcherV2 {
+pub struct ProviderDispatcher {
     config: Arc<RokoConfig>,
     resolver: ProviderDispatchResolver,
     semaphores: Arc<ProviderSemaphores>,
@@ -480,9 +257,9 @@ pub struct AgentDispatcherV2 {
     provenance: Option<crate::safety_provenance::ProvenanceSinks>,
 }
 
-impl std::fmt::Debug for AgentDispatcherV2 {
+impl std::fmt::Debug for ProviderDispatcher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AgentDispatcherV2")
+        f.debug_struct("ProviderDispatcher")
             .field("config", &self.config)
             .field("resolver", &self.resolver)
             .field("semaphores", &self.semaphores)
@@ -495,7 +272,7 @@ impl std::fmt::Debug for AgentDispatcherV2 {
     }
 }
 
-impl AgentDispatcherV2 {
+impl ProviderDispatcher {
     /// Create a dispatcher from effective `roko.toml` config.
     pub fn new(config: Arc<RokoConfig>) -> Self {
         let providers = config.effective_providers();
@@ -619,11 +396,11 @@ impl AgentDispatcherV2 {
         local_tool_runtime: Option<Arc<roko_agent::provider::LocalToolRuntime>>,
         local_tool_mcp: Option<CliPluginMcpConfig>,
         local_tool_mcp_bridge_ready: bool,
-    ) -> Result<AgentResultDispatch, DispatchV2Error> {
+    ) -> Result<AgentResultDispatch, ProviderDispatchError> {
         request.validate()?;
         let target = self.resolve(&request.model_key);
         if let ProviderRuntime::Unsupported(unsupported) = &target.runtime {
-            return Err(DispatchV2Error::UnsupportedResolvedProvider {
+            return Err(ProviderDispatchError::UnsupportedResolvedProvider {
                 provider_id: target.provider_id.clone(),
                 detail: unsupported.detail.clone(),
             });
@@ -652,7 +429,7 @@ impl AgentDispatcherV2 {
         }
         let agent =
             create_agent_for_model(&self.config, &request.model_key, options).map_err(|err| {
-                DispatchV2Error::AgentCreation {
+                ProviderDispatchError::AgentCreation {
                     model_key: request.model_key.clone(),
                     message: err.to_string(),
                 }
@@ -890,13 +667,13 @@ fn target_supports_per_call_local_mcp(target: &ProviderDispatchSpec) -> bool {
 pub(crate) fn validate_contract_support(
     request: &AgentDispatchRequest,
     target: &ProviderDispatchSpec,
-) -> Result<(), DispatchV2Error> {
+) -> Result<(), ProviderDispatchError> {
     let outbound = request
         .agent_contract
         .as_ref()
         .map_or(OutboundPolicy::Allow, AgentContract::outbound_policy);
     if outbound != OutboundPolicy::Allow && runs_own_tools(target) {
-        return Err(DispatchV2Error::OutboundPolicyUnsupported {
+        return Err(ProviderDispatchError::OutboundPolicyUnsupported {
             provider_id: target.provider_id.clone(),
             kind: target.provider_kind,
             policy: outbound,
@@ -907,7 +684,7 @@ pub(crate) fn validate_contract_support(
         .as_ref()
         .is_some_and(|contract| contract.allowed_tools.is_some());
     if allowlist && target.provider_kind == ProviderKind::CodexCli {
-        return Err(DispatchV2Error::ContractUnsupported {
+        return Err(ProviderDispatchError::ContractUnsupported {
             provider_id: target.provider_id.clone(),
             kind: target.provider_kind,
         });
@@ -932,7 +709,7 @@ pub(crate) fn validate_contract_support(
         return Ok(());
     }
 
-    Err(DispatchV2Error::ContractUnsupported {
+    Err(ProviderDispatchError::ContractUnsupported {
         provider_id: target.provider_id.clone(),
         kind: target.provider_kind,
     })
@@ -1016,6 +793,13 @@ impl ProviderHealthOutcome {
     }
 }
 
+/// The `role` of a dispatch's model-call rows (`.roko/learn/efficiency.jsonl`
+/// and the cost log) and the prefix of their `request_id`. They keep the
+/// names the rows have always carried: rows already on disk carry them, and
+/// readers group cost rows by role.
+const FEEDBACK_ROLE: &str = "dispatch_v2";
+const FEEDBACK_REQUEST_PREFIX: &str = "dispatch-v2-";
+
 /// Record one bridge call's model-call feedback: its efficiency row and,
 /// unless `health_recorded` says the dispatcher's own registry holds it, the
 /// provider's health. Either way a call leaves one provider-health record,
@@ -1059,12 +843,12 @@ async fn record_agent_dispatch_feedback(
     if let Err(error) = recorder
         .record(ModelCallFeedback {
             run_id: None,
-            request_id: Some(format!("dispatch-v2-{}", request.agent_id)),
+            request_id: Some(format!("{FEEDBACK_REQUEST_PREFIX}{}", request.agent_id)),
             prompt_section_ids: Vec::new(),
             knowledge_ids: request.knowledge_ids.clone(),
             model: target.model_slug.clone(),
             provider: target.provider_id.clone(),
-            role: "dispatch_v2".to_string(),
+            role: FEEDBACK_ROLE.to_string(),
             input_tokens: u64::from(result.usage.input_tokens),
             output_tokens: u64::from(result.usage.output_tokens),
             cost_usd: f64::from(result.usage.cost_usd),
@@ -1085,7 +869,7 @@ async fn record_agent_dispatch_feedback(
             model = %target.model_slug,
             agent_id = %request.agent_id,
             error = %error,
-            "failed to record dispatch-v2 feedback"
+            "failed to record the dispatch's model-call feedback"
         );
     }
 }
@@ -1122,9 +906,10 @@ pub struct AgentDispatchRequest {
     pub tools: Option<String>,
     /// Fully resolved role contract for this dispatch.
     ///
-    /// Runner-v2 folds task allow/deny restrictions into this contract before
-    /// entering the bridge so the provider adapter receives one authoritative
-    /// policy. `None` is reserved for non-runner callers with no role contract.
+    /// Graph dispatch folds the task's allow/deny restrictions into this
+    /// contract before the call, so the provider adapter receives one
+    /// authoritative policy. `None` is reserved for callers with no role
+    /// contract.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_contract: Option<AgentContract>,
     /// Whether provider built-in prompts should be disabled.
@@ -1172,7 +957,7 @@ pub struct AgentDispatchRequest {
 
 /// What an attempt may still spend on its model calls, as its dispatch
 /// request carries it (bug-4fabd0). The agent's tool loop asks it before each
-/// model call; [`AgentDispatcherV2`] prices each call at the rates of the
+/// model call; [`ProviderDispatcher`] prices each call at the rates of the
 /// model that served it, as the attempt's settlement does, and reports it.
 pub trait CallAllowance: Send + Sync + fmt::Debug {
     /// Why the next model call must not start, when it must not.
@@ -1220,7 +1005,7 @@ fn spend_limit_usd(request: &AgentDispatchRequest) -> Option<f64> {
 }
 
 /// An attempt's [`CallAllowance`] as the tool loop of one model sees it:
-/// each call priced as [`fill_usage_cost_from_pricing`] prices it.
+/// each call priced as [`super::pricing::fill_usage_cost_from_pricing`] prices it.
 #[derive(Debug)]
 struct PricedCalls {
     allowance: Arc<dyn CallAllowance>,
@@ -1248,18 +1033,18 @@ impl roko_agent::tool_loop::TurnBudget for PricedCalls {
 }
 
 impl AgentDispatchRequest {
-    fn validate(&self) -> Result<(), DispatchV2Error> {
+    fn validate(&self) -> Result<(), ProviderDispatchError> {
         if roko_agent::immune_boundary::validate_provider_agent_id(&self.agent_id).is_err() {
-            return Err(DispatchV2Error::InvalidAgentId);
+            return Err(ProviderDispatchError::InvalidAgentId);
         }
         if self.prompt.trim().is_empty() {
-            return Err(DispatchV2Error::EmptyPrompt);
+            return Err(ProviderDispatchError::EmptyPrompt);
         }
         if self.model_key.trim().is_empty() {
-            return Err(DispatchV2Error::EmptyModel);
+            return Err(ProviderDispatchError::EmptyModel);
         }
         if !self.workdir.exists() {
-            return Err(DispatchV2Error::WorkdirMissing {
+            return Err(ProviderDispatchError::WorkdirMissing {
                 path: self.workdir.clone(),
             });
         }
@@ -1399,203 +1184,8 @@ fn audited_tool_calls(lines: &str, attempt_key: &str) -> Vec<ToolCallRecord> {
     calls
 }
 
-/// Provider-neutral events emitted by dispatch v2.
+/// The provider-neutral events a dispatch's result projects to.
 pub type DispatchEvent = AgentRuntimeEvent;
-
-/// The dated price snapshot that calls in `workspace_root` are priced from
-/// (backlog 2114): the one decision 2113 picks, `[pricing] snapshot` else the
-/// newest in `config/prices/` else the copy built into the binary. Loaded
-/// once per process and workspace. `None`, with a warning, when it cannot be
-/// read: calls are then priced from roko.toml and the built-in rates.
-pub(crate) fn pricing_snapshot(
-    pricing: &PricingConfig,
-    workspace_root: &Path,
-) -> Option<Arc<PriceSnapshot>> {
-    PriceSnapshot::shared(pricing, workspace_root)
-}
-
-/// Which rates priced a call's usage (backlog 2114).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CallPricing {
-    /// The provider reported the cost: no rate applied.
-    Reported,
-    /// The model's row in the dated price snapshot the caller passed, whose
-    /// id the cost records carry.
-    Snapshot,
-    /// The model's profile in roko.toml.
-    Profile,
-    /// roko's built-in registry rates.
-    Registry,
-    /// No rate: the cost stays unknown.
-    Unpriced,
-}
-
-/// `usage` in a price snapshot's token classes. Cache writes count at the
-/// 5-minute TTL, the API default; reasoning is inside the output.
-pub(crate) fn usage_token_counts(usage: &roko_core::Usage) -> TokenCounts {
-    TokenCounts {
-        input: u64::from(usage.input_tokens),
-        cache_read: u64::from(usage.cache_read_tokens),
-        cache_write_5m: u64::from(usage.cache_create_tokens),
-        cache_write_1h: 0,
-        output: u64::from(usage.output_tokens),
-        reasoning: u64::from(usage.reasoning_tokens),
-    }
-}
-
-/// [`price_target_usage`] for a dispatch result and its target.
-fn fill_cost_from_profile(
-    result: &mut AgentResult,
-    target: &ProviderDispatchSpec,
-    snapshot: Option<&PriceSnapshot>,
-) {
-    price_target_usage(&mut result.usage, target, snapshot);
-}
-
-/// Price `usage` of a call to `target` ([`fill_usage_cost_from_pricing`]),
-/// the dated `snapshot` first (decision 2113). An agent roko's own tool loop
-/// runs reports tokens and no dollar amount, so the cost it carries is the
-/// loop's estimate from the model's profile: the snapshot's row prices it
-/// instead when there is one (find-c3da60). The profile is priced as the
-/// target's provider bills it ([`ModelProfile::with_provider_cache_rate`]).
-pub(crate) fn price_target_usage(
-    usage: &mut roko_core::Usage,
-    target: &ProviderDispatchSpec,
-    snapshot: Option<&PriceSnapshot>,
-) -> CallPricing {
-    if !runs_own_tools(target)
-        && snapshot.is_some_and(|snapshot| snapshot.row(&target.model_slug).is_some())
-    {
-        usage.cost_usd = 0.0;
-    }
-    let profile = target
-        .model_profile
-        .clone()
-        .map(|profile| match &target.provider_config {
-            Some(provider) => profile.with_provider_cache_rate(provider),
-            None => profile,
-        });
-    fill_usage_cost_from_pricing(usage, snapshot, profile.as_ref(), &target.model_slug)
-}
-
-/// Back-fill `usage.cost_usd` when the provider did not report a dollar
-/// amount (backlog 2114): at the dated price `snapshot`'s row for
-/// `model_slug` first, else the model profile's per-million prices, else the
-/// shared registry rates for known slugs (glm-5.1, kimi-k2.5, sonar, gpt-5.x,
-/// codex, …), so token-bearing usage is not silently recorded as $0.00. A
-/// model none of them prices stays at 0.0, which `Usage::has_known_cost`
-/// reports as unknown rather than free. Returns which rates priced the call.
-pub(crate) fn fill_usage_cost_from_pricing(
-    usage: &mut roko_core::Usage,
-    snapshot: Option<&PriceSnapshot>,
-    profile: Option<&ModelProfile>,
-    model_slug: &str,
-) -> CallPricing {
-    if usage.cost_usd.abs() > f32::EPSILON {
-        return CallPricing::Reported;
-    }
-    if let Some(snapshot) = snapshot
-        && let Some(priced) = snapshot.price(model_slug, &usage_token_counts(usage))
-    {
-        usage.cost_usd = priced.api_equiv_usd as f32;
-        return CallPricing::Snapshot;
-    }
-    let profile = profile.filter(|profile| {
-        profile.cost_input_per_m.is_some() && profile.cost_output_per_m.is_some()
-    });
-    if let Some(profile) = profile {
-        usage.fill_cost_from_pricing(
-            profile.cost_input_per_m,
-            profile.cost_output_per_m,
-            profile.cost_cache_read_per_m,
-            profile.cost_cache_write_per_m,
-        );
-        if usage.cost_usd.abs() > f32::EPSILON {
-            return CallPricing::Profile;
-        }
-    }
-    if let Some(pricing) = roko_core::config::model_registry::builtin_pricing(model_slug) {
-        usage.fill_cost_from_pricing(
-            Some(pricing.input_per_m),
-            Some(pricing.output_per_m),
-            Some(pricing.cache_read_per_m),
-            Some(pricing.cache_write_per_m),
-        );
-        return CallPricing::Registry;
-    }
-    // A profile priced at 0/0 is free, and still a rate (backlog 2109).
-    if profile.is_some() {
-        CallPricing::Profile
-    } else {
-        CallPricing::Unpriced
-    }
-}
-
-/// Whether roko has a rate for `model_slug`, as
-/// [`fill_usage_cost_from_pricing`] applies one: the price snapshot's row,
-/// the profile's per-million prices, or the model's built-in pricing. A rate
-/// of 0 is free, and still a rate (backlog 2109).
-pub(crate) use roko_core::config::model_registry::model_has_price;
-
-/// Whether a call's `usage` is priced, for its cost row (backlog 2109): its
-/// cost is known, or roko has a rate for the model, which prices even a
-/// free call. An unpriced call's `cost_usd` of 0 is unknown, not free.
-pub(crate) fn usage_is_priced(
-    usage: &roko_core::Usage,
-    snapshot: Option<&PriceSnapshot>,
-    profile: Option<&ModelProfile>,
-    model_slug: &str,
-) -> bool {
-    usage.has_known_cost() || model_has_price(snapshot, profile, model_slug)
-}
-
-/// What the call of `result` to `model_slug` costs at API rates, with the id of the price
-/// snapshot that priced it (S01 §4.4, gap-546e8a), as an attempt's verdict prices its own: the
-/// agent's figure when it priced its tokens at the run's `snapshot` itself (a CLI agent,
-/// backlog 6105), else its usage at the snapshot's row for `model_slug`. `None` when neither
-/// prices the call, or the run has no snapshot. Graph helper calls and plan authoring's calls
-/// (gap-d10a97) price their cost rows with it.
-pub(crate) fn api_equiv(
-    result: &AgentResult,
-    snapshot: Option<&PriceSnapshot>,
-    model_slug: &str,
-) -> Option<(f64, String)> {
-    let snapshot = snapshot?;
-    let agent_priced = result
-        .usage_obs
-        .as_ref()
-        .filter(|observation| observation.price_snapshot_id.as_deref() == Some(snapshot.id()));
-    let usd = match agent_priced {
-        Some(observation) => observation.api_equiv_usd?,
-        None => {
-            let tokens = usage_token_counts(&result.usage);
-            snapshot.price(model_slug, &tokens)?.api_equiv_usd
-        }
-    };
-    Some((usd, snapshot.id().to_string()))
-}
-
-/// What `usage` would have cost with no prompt caching, priced like
-/// [`fill_usage_cost_from_pricing`]: the price snapshot's input and output
-/// rates, else the profile's, else the model's built-in pricing. `None` when
-/// none prices the model (gap-7a8474).
-pub(crate) fn usage_cost_without_cache(
-    usage: &roko_core::Usage,
-    snapshot: Option<&PriceSnapshot>,
-    profile: Option<&ModelProfile>,
-    model_slug: &str,
-) -> Option<f64> {
-    if let Some(row) = snapshot.and_then(|snapshot| snapshot.row(model_slug)) {
-        return Some(usage.cost_without_cache(row.input, row.output));
-    }
-    if let Some((input, output)) =
-        profile.and_then(|profile| profile.cost_input_per_m.zip(profile.cost_output_per_m))
-    {
-        return Some(usage.cost_without_cache(input, output));
-    }
-    let pricing = roko_core::config::model_registry::builtin_pricing(model_slug)?;
-    Some(usage.cost_without_cache(pricing.input_per_m, pricing.output_per_m))
-}
 
 /// The tool policy `request`'s contract asked for and what `target`'s
 /// provider enforced, for the attempt's record (gap-baab0a). Codex runs its
@@ -1717,7 +1307,7 @@ fn classify_runtime(
 
     match CliProviderConfig::from_provider_config(provider_id.to_string(), provider) {
         Ok(cli) => return ProviderRuntime::Cli(cli),
-        Err(DispatchV2Error::MissingCommand { .. }) => {
+        Err(ProviderDispatchError::MissingCommand { .. }) => {
             if matches!(
                 provider_kind,
                 ProviderKind::ClaudeCli | ProviderKind::CodexCli | ProviderKind::CursorAcp
@@ -1728,7 +1318,7 @@ fn classify_runtime(
                 });
             }
         }
-        Err(DispatchV2Error::UnsupportedCommand { command, .. }) => {
+        Err(ProviderDispatchError::UnsupportedCommand { command, .. }) => {
             if provider.base_url.is_none() && provider.api_key_env.is_none() {
                 return ProviderRuntime::Unsupported(UnsupportedProvider {
                     reason: UnsupportedProviderReason::UnsupportedCommand,
@@ -1738,7 +1328,7 @@ fn classify_runtime(
                 });
             }
         }
-        Err(DispatchV2Error::UnsupportedCliProvider { .. }) => {}
+        Err(ProviderDispatchError::UnsupportedCliProvider { .. }) => {}
         Err(_) => {}
     }
 
@@ -1762,32 +1352,9 @@ fn classify_runtime(
     }
 }
 
-fn required_command(
-    provider_id: &str,
-    provider: &ProviderConfig,
-) -> Result<PathBuf, DispatchV2Error> {
-    provider
-        .command
-        .as_deref()
-        .map(str::trim)
-        .filter(|command| !command.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| DispatchV2Error::MissingCommand {
-            provider_id: provider_id.to_string(),
-            kind: provider.kind,
-        })
-}
-
-fn executable_name(path: &Path) -> String {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-}
-
-/// Dispatch v2 error type.
+/// Why a dispatch could not run.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DispatchV2Error {
+pub enum ProviderDispatchError {
     EmptyPrompt,
     EmptyModel,
     InvalidAgentId,
@@ -1829,7 +1396,7 @@ pub enum DispatchV2Error {
     },
 }
 
-impl fmt::Display for DispatchV2Error {
+impl fmt::Display for ProviderDispatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyPrompt => f.write_str("cannot dispatch an empty prompt"),
@@ -1886,11 +1453,12 @@ impl fmt::Display for DispatchV2Error {
     }
 }
 
-impl Error for DispatchV2Error {}
+impl Error for ProviderDispatchError {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dispatch::cli_provider::{CliProtocol, CliProviderDescriptor};
     use roko_core::defaults::{
         DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS, DEFAULT_TTFT_TIMEOUT_MS,
     };
@@ -1945,7 +1513,7 @@ mod tests {
                 hand_off: None,
             };
             let error = request.validate().expect_err("invalid identity must fail");
-            assert_eq!(error, DispatchV2Error::InvalidAgentId);
+            assert_eq!(error, ProviderDispatchError::InvalidAgentId);
             let visible = error.to_string();
             assert!(!visible.contains("request-secret"));
             if !agent_id.is_empty() {
@@ -2085,7 +1653,7 @@ mod tests {
         assert!(
             matches!(
                 refused,
-                Err(DispatchV2Error::ContractUnsupported {
+                Err(ProviderDispatchError::ContractUnsupported {
                     kind: ProviderKind::CodexCli,
                     ..
                 })
@@ -2137,7 +1705,7 @@ mod tests {
                 assert!(
                     matches!(
                         refused,
-                        Err(DispatchV2Error::OutboundPolicyUnsupported { policy: p, .. })
+                        Err(ProviderDispatchError::OutboundPolicyUnsupported { policy: p, .. })
                             if p == policy
                     ),
                     "{kind:?}: {refused:?}"
@@ -2379,7 +1947,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
         let health_path = tmp.path().join(".roko/learn/provider-health.json");
         let registry = Arc::new(ProviderHealthRegistry::new());
         let dispatcher =
-            AgentDispatcherV2::new(Arc::new(config)).with_health_registry(registry.clone());
+            ProviderDispatcher::new(Arc::new(config)).with_health_registry(registry.clone());
 
         let dispatch = dispatcher
             .run_agent_result_bridge_with_tools_and_cli_mcp(request, None, None, None, false)
@@ -2440,7 +2008,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
         let mut request = fake_claude_request(&worktree, 10_000);
         request.immune_root = Some(tmp.path().to_path_buf());
 
-        let dispatch = AgentDispatcherV2::new(Arc::new(fake_claude_config(&script)))
+        let dispatch = ProviderDispatcher::new(Arc::new(fake_claude_config(&script)))
             .run_agent_result_bridge_with_tools_and_cli_mcp(request, None, None, None, false)
             .await
             .expect("dispatch");
@@ -2534,7 +2102,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
         let sinks = ProvenanceSinks::default();
         let sink = GraphProvenanceSink::open(workspace.path()).expect("provenance sink");
         let registration = sinks.register("run-7", Arc::new(sink));
-        let dispatcher = AgentDispatcherV2::new(Arc::new(RokoConfig::default()))
+        let dispatcher = ProviderDispatcher::new(Arc::new(RokoConfig::default()))
             .with_provenance_sinks(sinks.clone());
         let mut request = fake_claude_request(workspace.path(), 1_000);
         request.attempt_key = Some("run-7:plan:task-1:1".to_string());
@@ -2587,7 +2155,7 @@ exit 1
             let tmp = tempdir().expect("tempdir");
             let script = write_fake_claude_script(&tmp, body);
             let registry = Arc::new(ProviderHealthRegistry::new());
-            let dispatcher = AgentDispatcherV2::new(Arc::new(fake_claude_config(&script)))
+            let dispatcher = ProviderDispatcher::new(Arc::new(fake_claude_config(&script)))
                 .with_health_registry(registry.clone());
             for _ in 0..3 {
                 let dispatch = dispatcher
@@ -2646,8 +2214,8 @@ exit 1
             .expect("isolate the agent");
 
         let with_registry =
-            AgentDispatcherV2::new(Arc::clone(&config)).with_health_registry(registry.clone());
-        let without_registry = AgentDispatcherV2::new(config);
+            ProviderDispatcher::new(Arc::clone(&config)).with_health_registry(registry.clone());
+        let without_registry = ProviderDispatcher::new(config);
         for dispatcher in [with_registry, without_registry] {
             let dispatch = dispatcher
                 .run_agent_result_bridge_with_tools_and_cli_mcp(
@@ -2698,7 +2266,7 @@ exit 1
 
         let registry = Arc::new(ProviderHealthRegistry::new());
         let dispatcher =
-            AgentDispatcherV2::new(Arc::clone(&config)).with_health_registry(registry.clone());
+            ProviderDispatcher::new(Arc::clone(&config)).with_health_registry(registry.clone());
         let dispatch = dispatcher
             .run_agent_result_bridge_with_tools_and_cli_mcp(
                 fake_claude_request(tmp.path(), 10_000),
@@ -2718,7 +2286,7 @@ exit 1
             "the feedback recorder must not record the attempt a second time"
         );
 
-        let dispatch = AgentDispatcherV2::new(config)
+        let dispatch = ProviderDispatcher::new(config)
             .run_agent_result_bridge_with_tools_and_cli_mcp(
                 fake_claude_request(tmp.path(), 10_000),
                 None,
@@ -2965,323 +2533,5 @@ exit 1
                 succeeded: Some(false),
             }]
         );
-    }
-
-    fn cost_test_target(model_slug: &str, profile: Option<ModelProfile>) -> ProviderDispatchSpec {
-        ProviderDispatchSpec {
-            model_key: model_slug.to_string(),
-            model_slug: model_slug.to_string(),
-            provider_id: "test".to_string(),
-            provider_kind: ProviderKind::OpenAiCompat,
-            model_profile: profile,
-            provider_config: None,
-            runtime: ProviderRuntime::AgentResultBridge {
-                provider_kind: ProviderKind::OpenAiCompat,
-            },
-        }
-    }
-
-    #[test]
-    fn fill_cost_falls_back_to_registry_pricing_for_known_slug() {
-        // No profile at all (or a profile without cost fields): known slugs
-        // still get priced from the shared registry instead of staying $0.
-        let target = cost_test_target("glm-5.1", None);
-        let mut result = AgentResult::ok(
-            Signal::builder(Kind::AgentOutput)
-                .body(Body::text("done"))
-                .build(),
-        );
-        result.usage.input_tokens = 1_000_000;
-        result.usage.output_tokens = 1_000_000;
-
-        fill_cost_from_profile(&mut result, &target, None);
-
-        // glm-5.1 registry rates: $1.40/M input + $4.40/M output.
-        assert!(
-            (f64::from(result.usage.cost_usd) - 5.80).abs() < 1e-6,
-            "registry-priced cost, got {}",
-            result.usage.cost_usd
-        );
-        assert!(result.usage.has_known_cost());
-    }
-
-    #[test]
-    fn fill_cost_leaves_unknown_slug_zero_and_marked_unknown() {
-        let target = cost_test_target("totally-unknown-llm-9000", None);
-        let mut result = AgentResult::ok(
-            Signal::builder(Kind::AgentOutput)
-                .body(Body::text("done"))
-                .build(),
-        );
-        result.usage.input_tokens = 1_000;
-
-        fill_cost_from_profile(&mut result, &target, None);
-
-        // Unknown model: cost stays 0.0 and reports as unknown, not free.
-        assert!(result.usage.cost_usd.abs() <= f32::EPSILON);
-        assert!(!result.usage.has_known_cost());
-    }
-
-    #[test]
-    fn fill_cost_profile_pricing_wins_over_registry() {
-        let profile = ModelProfile {
-            provider: "zai".to_string(),
-            slug: "glm-5.1".to_string(),
-            cost_input_per_m: Some(9.0),
-            cost_output_per_m: Some(9.0),
-            ..ModelProfile::default()
-        };
-        let target = cost_test_target("glm-5.1", Some(profile));
-        let mut result = AgentResult::ok(
-            Signal::builder(Kind::AgentOutput)
-                .body(Body::text("done"))
-                .build(),
-        );
-        result.usage.input_tokens = 1_000_000;
-        result.usage.output_tokens = 1_000_000;
-
-        fill_cost_from_profile(&mut result, &target, None);
-
-        // Configured profile rates ($9/$9) beat the registry ($1.40/$4.40).
-        assert!(
-            (f64::from(result.usage.cost_usd) - 18.0).abs() < 1e-6,
-            "profile-priced cost, got {}",
-            result.usage.cost_usd
-        );
-    }
-
-    /// find-c3da60: a Cerebras model priced in roko.toml without a cache-read
-    /// rate pays its input rate for cache reads, which Cerebras bills in full,
-    /// not a tenth of it; a call of an agent roko's own tool loop runs is
-    /// priced at the dated snapshot's row, not at the cost the loop estimated
-    /// from the model's profile (decision 2113); and a CLI agent's own cost
-    /// stands.
-    #[test]
-    fn cerebras_cache_reads_cost_the_input_rate() {
-        let snapshot = PriceSnapshot::from_toml(
-            include_str!("../../../config/prices/2026-09-28.toml"),
-            "config/prices/2026-09-28.toml",
-        )
-        .expect("the 2026-09-28 snapshot");
-        let cerebras = ProviderConfig {
-            kind: ProviderKind::OpenAiCompat,
-            base_url: Some("https://api.cerebras.ai/v1".to_string()),
-            ..ProviderConfig::default()
-        };
-        let target = |slug: &str| {
-            let profile = ModelProfile {
-                provider: "cerebras".to_string(),
-                slug: slug.to_string(),
-                cost_input_per_m: Some(0.65),
-                cost_output_per_m: Some(1.0),
-                ..ModelProfile::default()
-            };
-            ProviderDispatchSpec {
-                provider_config: Some(cerebras.clone()),
-                ..cost_test_target(slug, Some(profile))
-            }
-        };
-        let cached = || roko_core::Usage {
-            cache_read_tokens: 1_000_000,
-            ..roko_core::Usage::zero()
-        };
-
-        let mut usage = cached();
-        let pricing = price_target_usage(&mut usage, &target("llama-4-scout"), Some(&snapshot));
-        assert_eq!(pricing, CallPricing::Profile);
-        let cost = f64::from(usage.cost_usd);
-        assert!((cost - 0.65).abs() < 1e-6, "{cost}");
-
-        // What the loop priced at the profile's rates gives way to the row.
-        let mut usage = cached();
-        usage.cost_usd = 0.065;
-        let pricing = price_target_usage(&mut usage, &target("gpt-oss-120b"), Some(&snapshot));
-        assert_eq!(pricing, CallPricing::Snapshot);
-        let cost = f64::from(usage.cost_usd);
-        assert!((cost - 0.35).abs() < 1e-6, "{cost}");
-
-        let mut cli = target("gpt-oss-120b");
-        cli.runtime = ProviderRuntime::AgentResultBridge {
-            provider_kind: ProviderKind::ClaudeCli,
-        };
-        let mut usage = cached();
-        usage.cost_usd = 0.5;
-        let pricing = price_target_usage(&mut usage, &cli, Some(&snapshot));
-        assert_eq!(pricing, CallPricing::Reported);
-        assert!((f64::from(usage.cost_usd) - 0.5).abs() < 1e-6);
-    }
-
-    /// backlog 2114: a call to a model the dated price snapshot lists is
-    /// priced at the snapshot's rates, even when roko.toml prices it
-    /// otherwise; a model the snapshot lacks falls back to its profile.
-    #[test]
-    fn plan_run_prices_from_the_dated_snapshot() {
-        // Named, not the built-in copy, which a newer snapshot replaces.
-        let snapshot = PriceSnapshot::from_toml(
-            include_str!("../../../config/prices/2026-09-28.toml"),
-            "config/prices/2026-09-28.toml",
-        )
-        .expect("the 2026-09-28 snapshot");
-        let profile = |slug: &str| ModelProfile {
-            provider: "cerebras".to_string(),
-            slug: slug.to_string(),
-            cost_input_per_m: Some(0.5),
-            cost_output_per_m: Some(1.5),
-            ..ModelProfile::default()
-        };
-        let million = |usage: &mut roko_core::Usage| {
-            usage.input_tokens = 1_000_000;
-            usage.output_tokens = 1_000_000;
-        };
-
-        let mut usage = roko_core::Usage::zero();
-        million(&mut usage);
-        let gpt_oss = profile("gpt-oss-120b");
-        let pricing = fill_usage_cost_from_pricing(
-            &mut usage,
-            Some(&snapshot),
-            Some(&gpt_oss),
-            "gpt-oss-120b",
-        );
-        assert_eq!(pricing, CallPricing::Snapshot);
-        assert_eq!(snapshot.id(), "prices-2026-09-28");
-        // 0.35 in + 0.75 out, not the profile's 0.5 + 1.5.
-        let cost = f64::from(usage.cost_usd);
-        assert!((cost - 1.10).abs() < 1e-6, "{cost}");
-        assert!(model_has_price(Some(&snapshot), None, "gpt-oss-120b"));
-        let uncached =
-            usage_cost_without_cache(&usage, Some(&snapshot), Some(&gpt_oss), "gpt-oss-120b");
-        assert!(uncached.is_some_and(|uncached| (uncached - 1.10).abs() < 1e-9));
-
-        let mut usage = roko_core::Usage::zero();
-        million(&mut usage);
-        let unlisted = profile("qwen-3.8-27b");
-        let pricing = fill_usage_cost_from_pricing(
-            &mut usage,
-            Some(&snapshot),
-            Some(&unlisted),
-            "qwen-3.8-27b",
-        );
-        assert_eq!(
-            pricing,
-            CallPricing::Profile,
-            "no snapshot row, so no snapshot id"
-        );
-        assert!(snapshot.row("qwen-3.8-27b").is_none());
-        let cost = f64::from(usage.cost_usd);
-        assert!((cost - 2.0).abs() < 1e-6, "{cost}");
-
-        let mut reported = roko_core::Usage::zero();
-        million(&mut reported);
-        reported.cost_usd = 0.25;
-        let pricing =
-            fill_usage_cost_from_pricing(&mut reported, Some(&snapshot), None, "gpt-oss-120b");
-        assert_eq!(pricing, CallPricing::Reported, "a reported cost stands");
-        assert!((f64::from(reported.cost_usd) - 0.25).abs() < 1e-6);
-    }
-
-    /// bug-1c0a66: the rates `/api/models` serves (`effective_rates`) price a
-    /// call, cache reads included, at what dispatch charges for it: from a
-    /// snapshot row, from a profile with a cache-read rate and without one,
-    /// from a profile that charges nothing, with a built-in price and
-    /// without one, and from built-in pricing.
-    #[test]
-    fn effective_rates_price_calls_as_dispatch_does() {
-        let snapshot = PriceSnapshot::from_toml(
-            include_str!("../../../config/prices/2026-09-28.toml"),
-            "config/prices/2026-09-28.toml",
-        )
-        .expect("the 2026-09-28 snapshot");
-        let profile =
-            |slug: &str, prices: Option<(f64, f64)>, cache_read: Option<f64>| ModelProfile {
-                provider: "openai".to_string(),
-                slug: slug.to_string(),
-                cost_input_per_m: prices.map(|(input, _)| input),
-                cost_output_per_m: prices.map(|(_, output)| output),
-                cost_cache_read_per_m: cache_read,
-                ..ModelProfile::default()
-            };
-        let cases = [
-            (
-                Some(&snapshot),
-                profile("glm-4.7", Some((9.0, 9.0)), None),
-                "snapshot",
-            ),
-            (
-                None,
-                profile("my-own-model", Some((1.0, 2.0)), None),
-                "profile",
-            ),
-            (
-                None,
-                profile("my-own-model", Some((1.0, 2.0)), Some(0.5)),
-                "profile",
-            ),
-            (
-                None,
-                profile("claude-sonnet-4-6", Some((0.0, 0.0)), None),
-                "builtin",
-            ),
-            (
-                None,
-                profile("my-local-model", Some((0.0, 0.0)), None),
-                "profile",
-            ),
-            (None, profile("claude-sonnet-4-6", None, None), "builtin"),
-        ];
-        for (snapshot, profile, source) in cases {
-            let rates = roko_core::config::model_registry::effective_rates(
-                snapshot,
-                Some(&profile),
-                &profile.slug,
-            )
-            .expect("rates");
-            assert_eq!(rates.source.as_str(), source, "{}", profile.slug);
-            let mut usage = roko_core::Usage::zero();
-            usage.input_tokens = 20_000;
-            usage.output_tokens = 4_000;
-            usage.cache_read_tokens = 300_000;
-            fill_usage_cost_from_pricing(&mut usage, snapshot, Some(&profile), &profile.slug);
-            let served = [
-                (20_000.0, rates.input_per_m),
-                (4_000.0, rates.output_per_m),
-                (300_000.0, rates.cache_read_per_m),
-            ]
-            .iter()
-            .map(|(tokens, rate)| tokens * rate)
-            .sum::<f64>()
-                / 1_000_000.0;
-            let charged = f64::from(usage.cost_usd);
-            assert!(
-                (charged - served).abs() < 1e-6,
-                "{}: dispatch charged {charged}, the rates say {served}",
-                profile.slug
-            );
-        }
-    }
-
-    /// backlog 2114 (decision 2113): calls are priced from the newest
-    /// snapshot in the workspace's `config/prices/`, else the built-in copy,
-    /// loaded once per workspace.
-    #[test]
-    fn pricing_snapshot_is_the_workspaces_newest_loaded_once() {
-        let empty = tempfile::tempdir().expect("tempdir");
-        let pricing = PricingConfig::default();
-        let builtin = pricing_snapshot(&pricing, empty.path()).expect("the built-in copy");
-        assert_eq!(
-            builtin.id(),
-            roko_core::pricing_snapshot::BUILTIN_SNAPSHOT_ID
-        );
-
-        let workspace = tempfile::tempdir().expect("tempdir");
-        let prices = workspace.path().join("config/prices");
-        std::fs::create_dir_all(&prices).expect("prices dir");
-        let newer = include_str!("../../../config/prices/2026-09-28.toml")
-            .replace("id = \"prices-2026-09-28\"", "id = \"prices-2026-10-01\"");
-        std::fs::write(prices.join("2026-10-01.toml"), newer).expect("write the snapshot");
-        let first = pricing_snapshot(&pricing, workspace.path()).expect("the newest snapshot");
-        assert_eq!(first.id(), "prices-2026-10-01");
-        let again = pricing_snapshot(&pricing, workspace.path()).expect("the newest snapshot");
-        assert!(Arc::ptr_eq(&first, &again), "loaded once");
     }
 }

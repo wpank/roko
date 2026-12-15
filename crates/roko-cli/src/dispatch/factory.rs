@@ -21,10 +21,10 @@ use roko_learn::provider_health::ProviderHealthRegistry;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::dispatch_v2::CliPluginMcpConfig;
-use crate::dispatch_v2::{
-    AgentDispatchRequest, AgentDispatcherV2, AgentResultDispatch, DispatchV2Error,
-    ProviderDispatchResolver,
+use super::cli_provider::CliPluginMcpConfig;
+use super::provider::{
+    AgentDispatchRequest, AgentResultDispatch, ProviderDispatchError, ProviderDispatchResolver,
+    ProviderDispatcher,
 };
 
 use super::plugin_mcp::CliPluginMcpBridge;
@@ -75,7 +75,7 @@ pub struct SharedAgentFactory {
     rate_limiter: Arc<ProviderRateLimiter>,
     /// Runtime-scoped provider health registry shared across routing and outcome recording.
     ///
-    /// The same `Arc` is used by `AgentDispatcherV2` for bridge calls and by
+    /// The same `Arc` is used by `ProviderDispatcher` for bridge calls and by
     /// the runner terminal path for CLI calls. Provider outcomes are recorded
     /// directly at those call sites; the learning event subscriber deliberately
     /// does not mirror them through the event bus.
@@ -575,7 +575,7 @@ impl SharedAgentFactory {
     pub async fn run_shared_agent_bridge(
         &self,
         request: AgentDispatchRequest,
-    ) -> Result<AgentResultDispatch, DispatchV2Error> {
+    ) -> Result<AgentResultDispatch, ProviderDispatchError> {
         self.run_shared_agent_bridge_with_config(request, Arc::clone(&self.config))
             .await
     }
@@ -588,7 +588,7 @@ impl SharedAgentFactory {
         &self,
         request: AgentDispatchRequest,
         config: Arc<RokoConfig>,
-    ) -> Result<AgentResultDispatch, DispatchV2Error> {
+    ) -> Result<AgentResultDispatch, ProviderDispatchError> {
         let local_tool_mcp = request.agent_contract.as_ref().and_then(|contract| {
             self.cli_plugin_mcp_config(
                 &request.workdir,
@@ -598,7 +598,7 @@ impl SharedAgentFactory {
         });
         let local_tool_mcp_bridge_ready =
             self.cli_plugin_mcp_bridge.is_some() && request.agent_contract.is_some();
-        let mut dispatcher = AgentDispatcherV2::with_shared(config, Arc::clone(&self.semaphores))
+        let mut dispatcher = ProviderDispatcher::with_shared(config, Arc::clone(&self.semaphores))
             .with_rate_limiter(Arc::clone(&self.rate_limiter))
             .with_health_registry(Arc::clone(&self.health_registry));
         if let Some(audit) = &self.tool_audit {
@@ -653,7 +653,7 @@ impl SharedAgentFactory {
         let provenance = self.provenance.clone();
 
         tokio::spawn(async move {
-            let mut dispatcher = AgentDispatcherV2::with_shared(config, semaphores)
+            let mut dispatcher = ProviderDispatcher::with_shared(config, semaphores)
                 .with_rate_limiter(rate_limiter)
                 .with_health_registry(health_registry);
             if let Some(token) = cancel_token {
@@ -734,7 +734,7 @@ impl SharedAgentFactory {
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
 
         let mut handle = tokio::spawn(async move {
-            let mut dispatcher = AgentDispatcherV2::with_shared(config, semaphores)
+            let mut dispatcher = ProviderDispatcher::with_shared(config, semaphores)
                 .with_rate_limiter(rate_limiter)
                 .with_health_registry(health_registry);
             if let Some(token) = cancel_token {

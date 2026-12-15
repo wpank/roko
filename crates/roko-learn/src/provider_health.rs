@@ -2912,7 +2912,7 @@ mod tests {
     // ─── Shared rate limit pooling (Arc identity) — E48-T05 ──────────────────
     //
     // Tests verifying that routing (CascadeRouter health filter) and outcome
-    // recording (AgentDispatcherV2) share the *same* Arc<ProviderHealthRegistry>
+    // recording (ProviderDispatcher) share the *same* Arc<ProviderHealthRegistry>
     // so outcomes recorded by dispatch are immediately visible to the next
     // routing decision.
     //

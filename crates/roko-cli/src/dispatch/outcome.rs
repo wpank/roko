@@ -1,21 +1,15 @@
-//! Outcome + error types for [`Dispatcher::dispatch`].
+//! The normalized outcome of an agent call ([`AgentOutcome`]), which the
+//! feedback writers ([`runtime_feedback`]) read without branching on
+//! provider, and why planning a dispatch failed ([`RunnerDispatchError`]).
 //!
-//! Both types are *normalized*: every backend produces an
-//! [`AgentOutcome`] with the same shape, so feedback writers
-//! ([`runtime_feedback`]) can persist episodes / efficiency events
-//! without branching on provider.
-//!
-//! [`Dispatcher::dispatch`]: super::Dispatcher::dispatch
 //! [`runtime_feedback`]: crate::runtime_feedback
 
 use thiserror::Error;
 
 /// Normalized result from a single agent dispatch.
 ///
-/// Every backend (Claude CLI, Anthropic API, Codex, Cursor, OpenAI-compat,
-/// Ollama, Gemini, Perplexity) lands here through
-/// `AgentDispatcherV2::run_agent_result_bridge` — the runner never sees
-/// provider-specific shapes.
+/// Graph dispatch builds it from a call's result
+/// (`graph_task_dispatch::feedback`), for every provider alike.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentOutcome {
     /// Task id this dispatch was for.

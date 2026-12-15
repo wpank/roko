@@ -163,7 +163,6 @@ pub mod daemon;
 pub mod demo_cmd;
 pub mod demo_seed;
 pub mod dispatch;
-pub mod dispatch_v2;
 pub mod doctor;
 pub mod effects_apply;
 pub mod event_sources;

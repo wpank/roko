@@ -842,8 +842,8 @@ impl GraphTaskDispatcher {
     /// lapsed quarantine does not change, since a balance comes back only
     /// when someone pays.
     fn helper_healthy(&self, key: &str) -> bool {
-        let target = crate::dispatch_v2::ProviderDispatchResolver::new(Arc::clone(&self.config))
-            .resolve(key);
+        let target =
+            crate::dispatch::ProviderDispatchResolver::new(Arc::clone(&self.config)).resolve(key);
         let health = &self.factory.health_registry;
         health.is_available(&target.provider_id)
             && !health.last_seen_unpaid(&target.provider_id)
@@ -876,7 +876,7 @@ impl GraphTaskDispatcher {
     /// A helper agent wired to `model_key`, as [`Self::cheap_agent`] builds
     /// one. The judge rung asks one from another model family (9123).
     fn helper_agent(&self, model_key: String) -> HelperAgent {
-        let target = crate::dispatch_v2::ProviderDispatchResolver::new(Arc::clone(&self.config))
+        let target = crate::dispatch::ProviderDispatchResolver::new(Arc::clone(&self.config))
             .resolve(&model_key);
         let agent = CheapFactoryAgent {
             factory: Arc::clone(&self.factory),
@@ -952,7 +952,7 @@ impl GraphTaskDispatcher {
         &self,
         spec: &TaskExecutionSpec,
         task: &TaskDef,
-        dispatch: &crate::dispatch_v2::AgentResultDispatch,
+        dispatch: &crate::dispatch::AgentResultDispatch,
     ) -> blocked::BlockedTry {
         let output = dispatch.result.output.body.as_text().unwrap_or_default();
         let key = TaskRunKey::of(spec, task);

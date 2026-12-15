@@ -27,7 +27,9 @@ from unittest import mock
 REPO = pathlib.Path(__file__).resolve().parents[1]
 COLLECTOR = REPO / "scripts" / "run_evidence.py"
 FAKE_CLAUDE = REPO / "plans" / "portal-programme" / "_harness" / "fake-claude"
-ROKO_BIN = pathlib.Path(os.environ.get("ROKO_BIN") or REPO / "target" / "debug" / "roko")
+# Absolute, because each run starts in its own workspace: a relative ROKO_BIN
+# (`ROKO_BIN=target/debug/roko`) names a path from where the suite was started.
+ROKO_BIN = pathlib.Path(os.environ.get("ROKO_BIN") or REPO / "target" / "debug" / "roko").absolute()
 AGENT_TEXT = "Wrote the requested artifacts."
 
 _spec = importlib.util.spec_from_file_location("run_evidence", COLLECTOR)

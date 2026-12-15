@@ -4,7 +4,7 @@
 //! from the binary-side `cmd_plan_run_engine` so that `serve_runtime` and
 //! other library callers can invoke it without depending on the binary crate.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -295,11 +295,6 @@ const ROW_WRITES_TIMEOUT: Duration = Duration::from_secs(1);
 /// SIGHUP was ignored when the run started, as under `nohup`.
 static CLI_OWNS_HANGUP_SIGNAL: AtomicBool = AtomicBool::new(false);
 
-/// Checkpoint manifests of the plans this process is running, which a forced
-/// exit marks `interrupted` (bug-4641e3).
-static RUNNING_PLAN_CHECKPOINTS: std::sync::Mutex<BTreeSet<PathBuf>> =
-    std::sync::Mutex::new(BTreeSet::new());
-
 /// Original stderr while it is redirected to the runner log for the TUI.
 static REDIRECTED_STDERR_ORIGINAL: AtomicI32 = AtomicI32::new(-1);
 
@@ -441,9 +436,10 @@ fn force_exit(interrupt: PlanRunInterrupt, reason: &str) -> ! {
         roko_agent::process::collect_descendants(std::process::id()),
         libc::SIGKILL,
     );
-    let running: Vec<PathBuf> = running_plan_checkpoints().iter().cloned().collect();
-    let by = interrupt.label();
-    let interrupted = mark_checkpoints_interrupted(running, by, FORCED_EXIT_CHECKPOINT_TIMEOUT);
+    let interrupted = crate::graph_checkpoint::mark_open_checkpoints_interrupted(
+        interrupt.label(),
+        FORCED_EXIT_CHECKPOINT_TIMEOUT,
+    );
     tracing::error!(
         signal = interrupt.label(),
         reason,
@@ -458,75 +454,6 @@ fn force_exit(interrupt: PlanRunInterrupt, reason: &str) -> ! {
         interrupt.label()
     );
     std::process::exit(interrupt.exit_code());
-}
-
-/// The checkpoint manifests in [`RUNNING_PLAN_CHECKPOINTS`].
-fn running_plan_checkpoints() -> std::sync::MutexGuard<'static, BTreeSet<PathBuf>> {
-    RUNNING_PLAN_CHECKPOINTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Lists a running plan's checkpoint for a forced exit until it drops, after
-/// the plan has written its own terminal status.
-struct RunningPlanCheckpoint(PathBuf);
-
-impl RunningPlanCheckpoint {
-    fn register(manifest: &Path) -> Self {
-        running_plan_checkpoints().insert(manifest.to_path_buf());
-        Self(manifest.to_path_buf())
-    }
-}
-
-impl Drop for RunningPlanCheckpoint {
-    fn drop(&mut self) {
-        running_plan_checkpoints().remove(&self.0);
-    }
-}
-
-/// Mark each checkpoint in `manifests` that still reads `running` as
-/// `interrupted` by the stop request `by`, on a thread of its own so a stuck
-/// disk cannot hold a forced exit past `timeout`. Returns how many were
-/// marked in time.
-fn mark_checkpoints_interrupted(
-    manifests: Vec<PathBuf>,
-    by: &'static str,
-    timeout: Duration,
-) -> usize {
-    use crate::graph_checkpoint::mark_running_checkpoint_interrupted;
-
-    if manifests.is_empty() {
-        return 0;
-    }
-    let (marked_tx, marked_rx) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new()
-        .name("roko-plan-run-exit-checkpoints".to_string())
-        .spawn(move || {
-            for manifest in manifests {
-                match mark_running_checkpoint_interrupted(&manifest, by) {
-                    Ok(marked) => {
-                        let _ = marked_tx.send(marked);
-                    }
-                    Err(error) => tracing::warn!(
-                        manifest = %manifest.display(),
-                        error = %format!("{error:#}"),
-                        "could not mark a running plan's checkpoint interrupted"
-                    ),
-                }
-            }
-        });
-    if let Err(error) = spawned {
-        tracing::warn!(%error, "could not mark the running plans' checkpoints interrupted");
-        return 0;
-    }
-    let deadline = Instant::now() + timeout;
-    std::iter::from_fn(|| {
-        marked_rx
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .ok()
-    })
-    .filter(|marked| *marked)
-    .count()
 }
 
 /// This run's agent processes that are still descendants of this process,
@@ -4010,8 +3937,7 @@ async fn run_one_plan(
             });
     }
     // Until the plan writes its terminal status, a forced exit marks its
-    // checkpoint `interrupted` (bug-4641e3).
-    let _running = RunningPlanCheckpoint::register(&checkpoint.paths().manifest);
+    // open checkpoint `interrupted` (bug-4641e3).
     let run_id = checkpoint.run_id().to_string();
     // The run's tool calls leave durable safety provenance, and a resumed
     // run's taint lineage comes back before any task runs (gap-ff95f5).
@@ -9048,11 +8974,13 @@ exec sleep 60
 
     /// bug-4641e3: a forced exit marks the checkpoints of the plans still
     /// running `interrupted` and leaves finalized ones alone; a plan's
-    /// checkpoint is listed for it only while the plan runs.
+    /// checkpoint is open, and so marked, only while the plan holds it
+    /// (find-03223a: the commit points are the one list).
     #[test]
     fn a_forced_exit_marks_running_checkpoints_interrupted() {
         use crate::graph_checkpoint::{
-            canonical_checkpoint_status, canonical_stop_cause, start_plan_checkpoint,
+            canonical_checkpoint_status, canonical_stop_cause,
+            mark_open_checkpoints_interrupted_where, start_plan_checkpoint,
         };
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -9063,17 +8991,21 @@ exec sleep 60
         finished
             .finish_with_status(GraphCheckpointStatus::Succeeded)
             .expect("finish");
-        let manifest = running.paths().manifest.clone();
-        {
-            let _running = RunningPlanCheckpoint::register(&manifest);
-            assert!(running_plan_checkpoints().contains(&manifest));
-        }
-        assert!(!running_plan_checkpoints().contains(&manifest));
+        // A checkpoint no plan holds any more is not open.
+        drop(
+            start_plan_checkpoint(dir.path(), &test_plan("dropped", "Dropped", 1))
+                .expect("dropped checkpoint"),
+        );
+        // Other tests of this process hold checkpoints of their own.
+        let ours = |manifest: &Path| manifest.starts_with(dir.path());
 
-        let manifests = vec![manifest, finished.paths().manifest.clone()];
         assert_eq!(
-            mark_checkpoints_interrupted(manifests, "SIGTERM", Duration::from_secs(5)),
+            mark_open_checkpoints_interrupted_where("SIGTERM", Duration::from_secs(5), ours),
             1
+        );
+        assert_eq!(
+            canonical_checkpoint_status(dir.path(), "dropped"),
+            Some(GraphCheckpointStatus::Running)
         );
         assert_eq!(
             canonical_checkpoint_status(dir.path(), "running"),
@@ -9088,8 +9020,9 @@ exec sleep 60
             Some(GraphCheckpointStatus::Succeeded)
         );
         assert_eq!(canonical_stop_cause(dir.path(), "finished"), None);
+        drop(running);
         assert_eq!(
-            mark_checkpoints_interrupted(Vec::new(), "SIGTERM", Duration::ZERO),
+            mark_open_checkpoints_interrupted_where("SIGTERM", Duration::ZERO, ours),
             0
         );
     }

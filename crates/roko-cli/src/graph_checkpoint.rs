@@ -36,7 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use roko_fs::RokoLayout;
@@ -1324,10 +1324,11 @@ struct CommitState {
     activity_hash: blake3::Hasher,
 }
 
-/// The commit points of this process's open checkpoints, by manifest path,
-/// so that a forced exit marks a running checkpoint interrupted through its
-/// commit point, and a commit that lands later keeps that status (see
-/// [`mark_running_checkpoint_interrupted`]).
+/// The commit points of this process's open checkpoints, by manifest path:
+/// the plans it is running. A forced exit marks each that still reads
+/// `running` interrupted through its commit point, so a commit that lands
+/// later keeps that status ([`mark_open_checkpoints_interrupted`]). It is
+/// the process's one list of its running plans' checkpoints.
 static OPEN_COMMITS: std::sync::Mutex<BTreeMap<PathBuf, Weak<CheckpointCommits>>> =
     std::sync::Mutex::new(BTreeMap::new());
 
@@ -3587,27 +3588,63 @@ fn latest_archive_ms(paths: &GraphCheckpointPaths) -> Option<u128> {
         .max()
 }
 
-/// Mark the checkpoint whose manifest is `manifest` `interrupted` by the stop
-/// request `by` if it still reads `running`, as a plan run forced out before
-/// it could write its own terminal status does on its way out (bug-4641e3),
-/// so the checkpoint does not look alive afterwards. A checkpoint its run
-/// already finalized keeps its status. Returns whether it was marked.
-pub fn mark_running_checkpoint_interrupted(manifest: &Path, by: &str) -> Result<bool> {
-    // A checkpoint this process has open is marked through its commit point,
-    // so a commit that lands later keeps the status (gap-dc1d16).
-    let open = open_commits().get(manifest).and_then(Weak::upgrade);
-    if let Some(commits) = open {
-        return commits.mark_interrupted(by);
+/// Mark each checkpoint this process has open (the plans it is running)
+/// `interrupted` by the stop request `by` if it still reads `running`, as a
+/// plan run forced out before it could write its own terminal status does on
+/// its way out (bug-4641e3), so the checkpoints do not look alive afterwards.
+/// Each is marked through its commit point, so a commit that lands later
+/// keeps the status (gap-dc1d16); a checkpoint its run already finalized
+/// keeps its own. The marks are written on a thread of their own, so a stuck
+/// disk cannot hold a forced exit past `timeout`. Returns how many were
+/// marked in time.
+pub fn mark_open_checkpoints_interrupted(by: &'static str, timeout: Duration) -> usize {
+    mark_open_checkpoints_interrupted_where(by, timeout, |_| true)
+}
+
+/// [`mark_open_checkpoints_interrupted`] for the open checkpoints whose
+/// manifest path `marks` takes.
+pub(crate) fn mark_open_checkpoints_interrupted_where(
+    by: &'static str,
+    timeout: Duration,
+    marks: impl Fn(&Path) -> bool,
+) -> usize {
+    let open: Vec<Arc<CheckpointCommits>> = open_commits()
+        .iter()
+        .filter(|(manifest, _)| marks(manifest))
+        .filter_map(|(_, commits)| commits.upgrade())
+        .collect();
+    if open.is_empty() {
+        return 0;
     }
-    let mut recorded = read_manifest(manifest)?;
-    if recorded.status != GraphCheckpointStatus::Running {
-        return Ok(false);
+    let (marked_tx, marked_rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("roko-plan-run-exit-checkpoints".to_string())
+        .spawn(move || {
+            for commits in open {
+                match commits.mark_interrupted(by) {
+                    Ok(marked) => {
+                        let _ = marked_tx.send(marked);
+                    }
+                    Err(error) => tracing::warn!(
+                        manifest = %commits.path.display(),
+                        error = %format!("{error:#}"),
+                        "could not mark a running plan's checkpoint interrupted"
+                    ),
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not mark the running plans' checkpoints interrupted");
+        return 0;
     }
-    recorded.status = GraphCheckpointStatus::Interrupted;
-    set_stop_cause(&mut recorded, Some(by))?;
-    recorded.updated_at_ms = unix_ms();
-    write_manifest_atomic(manifest, &recorded)?;
-    Ok(true)
+    let deadline = Instant::now() + timeout;
+    std::iter::from_fn(|| {
+        marked_rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok()
+    })
+    .filter(|marked| *marked)
+    .count()
 }
 
 /// Set `manifest`'s [`STOP_EXTENSION`] to `by`, or remove it.
@@ -5446,6 +5483,15 @@ depends_on = ["T1"]
         assert_eq!(resumed.status(), GraphCheckpointStatus::Running);
     }
 
+    /// Mark the open checkpoint `manifest` interrupted by `by`, as a forced
+    /// exit marks every open checkpoint; whether it was marked.
+    fn mark_interrupted(manifest: &Path, by: &'static str) -> bool {
+        let marked = mark_open_checkpoints_interrupted_where(by, Duration::from_secs(5), |open| {
+            open == manifest
+        });
+        marked == 1
+    }
+
     /// bug-4641e3: a forced exit marks a checkpoint that still reads
     /// `running` as `interrupted`, and leaves one its run finalized alone.
     #[test]
@@ -5458,7 +5504,7 @@ depends_on = ["T1"]
         let manifest = checkpoint.paths().manifest.clone();
         let by = "SIGHUP";
 
-        assert!(mark_running_checkpoint_interrupted(&manifest, by).expect("mark"));
+        assert!(mark_interrupted(&manifest, by));
         assert_eq!(
             canonical_checkpoint_status(dir.path(), "p"),
             Some(GraphCheckpointStatus::Interrupted)
@@ -5467,12 +5513,12 @@ depends_on = ["T1"]
             canonical_stop_cause(dir.path(), "p").as_deref(),
             Some("SIGHUP")
         );
-        assert!(!mark_running_checkpoint_interrupted(&manifest, by).expect("mark again"));
+        assert!(!mark_interrupted(&manifest, by), "marked again");
 
         checkpoint
             .finish_with_status(GraphCheckpointStatus::Failed)
             .expect("finish");
-        assert!(!mark_running_checkpoint_interrupted(&manifest, by).expect("mark finished"));
+        assert!(!mark_interrupted(&manifest, by), "marked when finished");
         assert_eq!(
             canonical_checkpoint_status(dir.path(), "p"),
             Some(GraphCheckpointStatus::Failed)
@@ -6246,7 +6292,7 @@ depends_on = ["T1"]
             prepare_graph_checkpoint(dir.path(), None, "p", 1, &graph, false, false)
                 .expect("fresh checkpoint");
         let manifest = checkpoint.paths().manifest.clone();
-        assert!(mark_running_checkpoint_interrupted(&manifest, "SIGHUP").expect("mark"));
+        assert!(mark_interrupted(&manifest, "SIGHUP"));
         checkpoint
             .take_recorder()
             .record("p", "task-1", 0, Vec::new())

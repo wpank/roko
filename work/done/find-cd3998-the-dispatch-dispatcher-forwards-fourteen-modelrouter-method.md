@@ -2,14 +2,16 @@
 id = "find-cd3998"
 kind = "finding"
 title = "The dispatch Dispatcher forwards fourteen ModelRouter methods one for one; the factory configures the router through them"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/dispatch"]
 created = 2026-12-15
 updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "237536f7f"
 source = "refactor round 2026-12-15, R2-3 dispatch: step 2 of find-16c32b's plan, left for after find-f7160c"
 discovered_from = "find-16c32b"
 anchors = ["crates/roko-cli/src/dispatch/mod.rs::Dispatcher", "crates/roko-cli/src/dispatch/factory.rs::SharedAgentFactory"]
@@ -17,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["find-16c32b", "find-f7160c"]
 
 [[verify]]
 command = "! grep -qE 'pub fn (with_provider_health|with_disabled_providers|with_tool_capability_filter|with_explore_epsilon|with_rung_exploration|with_default_slug|with_routing_ladder|with_knowledge_store)\\b' crates/roko-cli/src/dispatch/mod.rs && cargo test -p roko-cli --lib dispatch::"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T14:50:14Z"
+commit = "237536f7f"
+by = "commit trailer"
+executor = "unknown"
+forced = false
+evidence = "Dispatcher::new takes a ModelRouter that SharedAgentFactory::new builds with the router's own builders; twelve forwarders are gone (two had no caller). The two read accessors Graph dispatch and the plan runner use (routing_ladder, cascade_router_arc) stay, so no caller outside dispatch/ changed and find-f7160c's plan-runner move is not touched. rcargo check -p roko-cli --tests (and with --features fault-injection) is clean; dispatch, graph_task_dispatch and loop_canary unit tests (867) and the dispatch_feedback_projection_e2e and smoke tests pass; clippy -D warnings is clean."
 +++
 
 ## Problem

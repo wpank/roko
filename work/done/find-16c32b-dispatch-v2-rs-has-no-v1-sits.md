@@ -30,7 +30,7 @@ via = "work-batch"
 size = "M"
 claimed_at = "2026-12-15T12:25:36Z"
 forced = false
-evidence = "dispatch_v2.rs moved into dispatch/ as provider.rs (ProviderDispatcher, ProviderDispatchError), cli_provider.rs and pricing.rs; DispatchResult and ToolOutput went to chat_inline/types.rs; the test-only Dispatcher::dispatch and AgentResultBridge are gone; module docs rewritten. The verify passes: no dispatch_v2 path, file or type name in crates/ or ARCHITECTURE.md, and smoke item_01 checks the workspace. Step 2 (the Dispatcher forwarders) is filed as find-cd3998."
+evidence = "dispatch_v2.rs moved into dispatch/ as provider.rs (ProviderDispatcher, ProviderDispatchError), cli_provider.rs and pricing.rs; DispatchResult and ToolOutput went to chat_inline/types.rs; the test-only Dispatcher::dispatch and AgentResultBridge are gone; module docs rewritten. The verify passes: no dispatch_v2 path, file or type name in crates/ or ARCHITECTURE.md, and smoke item_01 checks the workspace. Step 2 (the Dispatcher forwarders) was filed as find-cd3998 and done in 237536f7f."
 +++
 
 ## Problem

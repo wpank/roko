@@ -29,6 +29,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use roko_core::dashboard_snapshot::{DiagnosisSeverity, DiagnosisSummary};
+use roko_core::error::HarnessStop;
 use roko_core::task::TaskTier;
 use roko_learn::routing_log::RoutingDecisionLog;
 use roko_learn::self_model::cascade::StepAction;
@@ -45,13 +46,21 @@ use crate::dispatch::{RoutingLadder, RunnerDispatchPlan};
 use crate::runtime_feedback::homeostasis::HarnessDecision;
 
 /// What the refusal of a task the ladder routes says when every rung failed
-/// its probe ([`GraphTaskDispatcher::unroutable`]), by which its try settles
-/// as `all_rungs_skipped` (gap-b856d3).
+/// its probe ([`GraphTaskDispatcher::unroutable`]).
 pub(super) const NO_RUNG_CAN_RUN: &str = "no rung of the routing ladder can run";
 
-/// Whether `error` is [`GraphTaskDispatcher::unroutable`]'s refusal.
-pub(super) fn refused_for_no_rung(error: &RokoError) -> bool {
-    matches!(error, RokoError::Rejected(message) if message.contains(NO_RUNG_CAN_RUN))
+/// The message of [`GraphTaskDispatcher::unroutable`]'s refusal, when
+/// `error` is that refusal: the harness's typed [`HarnessStop::NoRung`]
+/// stop (gap-4f5adb), by which its try settles as `all_rungs_skipped`
+/// (gap-b856d3).
+pub(super) fn refused_for_no_rung(error: &RokoError) -> Option<&str> {
+    match error {
+        RokoError::Harness {
+            stop: HarnessStop::NoRung,
+            message,
+        } => Some(message),
+        _ => None,
+    }
 }
 
 /// Agent-blamed failures on one rung before the task climbs to the next.
@@ -203,17 +212,20 @@ impl GraphTaskDispatcher {
             .iter()
             .map(SkippedRung::named)
             .collect();
-        Some(RokoError::Rejected(format!(
-            "task `{}` was not run: {NO_RUNG_CAN_RUN}, as every rung's model failed its tool-use \
-             probe at plan start: {}. roko does not send a task the ladder routes to a model \
-             outside it: fix those providers, or pin a model (`--model`, or the task's \
-             `model_hint`), then resume the plan. A rung refused on its provider's billing is \
-             probed again when the next run starts, so recharge and resume; any other probe \
-             verdict stands for a day, and `roko learn probes clear <model>` (or `--all`) has \
-             the next run probe it again",
-            task.id,
-            rungs.join("; ")
-        )))
+        Some(RokoError::harness(
+            HarnessStop::NoRung,
+            format!(
+                "task `{}` was not run: {NO_RUNG_CAN_RUN}, as every rung's model failed its \
+                 tool-use probe at plan start: {}. roko does not send a task the ladder routes \
+                 to a model outside it: fix those providers, or pin a model (`--model`, or the \
+                 task's `model_hint`), then resume the plan. A rung refused on its provider's \
+                 billing is probed again when the next run starts, so recharge and resume; any \
+                 other probe verdict stands for a day, and `roko learn probes clear <model>` (or \
+                 `--all`) has the next run probe it again",
+                task.id,
+                rungs.join("; ")
+            ),
+        ))
     }
 
     /// The bounds M1's `decision` puts on `task`'s rungs: the rungs its θ
@@ -1355,7 +1367,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-l","model":"claude-sonnet-4-6
             .dispatch(&make_spec(&task), Vec::new(), &ctx)
             .await
             .expect_err("no rung can run the task");
-        assert!(matches!(error, RokoError::Rejected(_)), "{error}");
+        assert!(refused_for_no_rung(&error).is_some(), "{error}");
         let message = error.to_string();
         for named in [
             "no rung of the routing ladder can run".to_string(),
@@ -1377,7 +1389,7 @@ printf '%s\n' '{"type":"result","session_id":"sess-l","model":"claude-sonnet-4-6
             .dispatch(&make_spec(&pinned), Vec::new(), &ctx)
             .await
             .expect_err("its verify step fails");
-        assert!(!matches!(error, RokoError::Rejected(_)), "{error}");
+        assert!(refused_for_no_rung(&error).is_none(), "{error}");
         assert_eq!(called_models(&temp), [TOP], "the pinned model ran it");
 
         dispatcher.close_run_attempts(RUN);

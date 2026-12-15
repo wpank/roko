@@ -499,16 +499,17 @@ impl RetryBackoff {
 
     /// How long to wait before retry `retry` (1 for the first) of a task
     /// whose last attempt failed with `error`. An error that is not the
-    /// provider's, such as a turn cap or a failed verify step, retries at
-    /// once. A provider error (`Agent`, `RateLimited` or a retryable
-    /// `Gateway`) waits within the retry's window, and at least the
-    /// retry-after it carries ([`RokoError::retry_after`]), up to
-    /// [`Self::retry_after_cap`].
+    /// provider's, such as a turn cap, a failed verify step or the harness's
+    /// own stop ([`RokoError::Harness`], gap-4f5adb), retries at once. A
+    /// provider error (`Agent`, `RateLimited` or a retryable `Gateway`)
+    /// waits within the retry's window, and at least the retry-after it
+    /// carries ([`RokoError::retry_after`]), up to [`Self::retry_after_cap`].
     #[must_use]
     pub fn wait_before(&self, retry: u32, error: &RokoError) -> Duration {
         let provider_error = match error {
             RokoError::Agent { .. } | RokoError::RateLimited(_) => true,
             RokoError::Gateway { retryable, .. } => *retryable,
+            RokoError::Harness { .. } => false,
             _ => false,
         };
         if !provider_error {
@@ -544,6 +545,26 @@ fn full_jitter(window: Duration) -> Duration {
     // retries without a `rand` dependency.
     let random = std::collections::hash_map::RandomState::new().hash_one(window_ms);
     Duration::from_millis(random % window_ms.saturating_add(1))
+}
+
+/// Whether another attempt can get past the error the last one failed with.
+/// A non-retryable gateway error (e.g. every candidate provider is out of
+/// usage) fails identically on an immediate retry, and so do a gate's
+/// rejection (e.g. a plan branch that refused the attempt's work) and the
+/// harness's refusal of a task no rung can run
+/// ([`HarnessStop::NoRung`](roko_core::error::HarnessStop::NoRung)), so
+/// they surface at once. A cancellation means the run is stopping, which a
+/// retry would only delay.
+fn another_attempt_can_pass(error: &RokoError) -> bool {
+    match error {
+        RokoError::Gateway {
+            retryable: false, ..
+        }
+        | RokoError::Rejected(_)
+        | RokoError::Cancelled(_) => false,
+        RokoError::Harness { stop, .. } => stop.retryable(),
+        _ => true,
+    }
 }
 
 /// Wait `delay` in short steps, ending early once `ctx`'s run is cancelled.
@@ -691,25 +712,12 @@ impl Cell for TaskExecutorCell {
                     }
                     match dispatcher.dispatch(&self.spec, input.clone(), ctx).await {
                         Ok(output) => return Ok(output),
-                        // A non-retryable gateway error (e.g. every candidate
-                        // provider is out of usage) fails identically on an
-                        // immediate retry, and so does a gate's rejection
-                        // (e.g. a plan branch that refused the attempt's
-                        // work), so surface them at once. A cancellation
-                        // means the run is stopping, which a retry would
-                        // only delay, and so does a run cancelled while the
-                        // attempt ran (bug-ceb581).
+                        // A run cancelled while the attempt ran starts no
+                        // other (bug-ceb581).
                         Err(error)
                             if retry < self.spec.current_max_retries(ctx)
                                 && !ctx.is_cancelled()
-                                && !matches!(
-                                    error,
-                                    roko_core::error::RokoError::Gateway {
-                                        retryable: false,
-                                        ..
-                                    } | roko_core::error::RokoError::Rejected(_)
-                                        | roko_core::error::RokoError::Cancelled(_)
-                                ) =>
+                                && another_attempt_can_pass(&error) =>
                         {
                             retry = retry.saturating_add(1);
                             // A provider error waits before its retry, which a
@@ -747,6 +755,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
     use parking_lot::Mutex;
+    use roko_core::error::HarnessStop;
 
     use super::*;
 
@@ -1083,6 +1092,50 @@ task_def_json = "{}"
         assert_eq!(
             error.to_string(),
             "gateway error (provider_denied): not logged in"
+        );
+        assert_eq!(dispatcher.started.lock().len(), 1);
+    }
+
+    /// gap-4f5adb: a try that used up its rung's allowance is the agent's
+    /// failure on its rung, which no provider made, so its retry waits no
+    /// provider backoff; a task no rung can run is not retried at all.
+    #[tokio::test(start_paused = true)]
+    async fn a_rung_allowance_stop_retries_without_a_provider_backoff() {
+        let no_jitter = RetryBackoff {
+            jitter: false,
+            ..RetryBackoff::DEFAULT
+        };
+        let spent = RokoError::harness(
+            HarnessStop::RungAllowance,
+            "the try spent its rung's $0.50 allowance",
+        );
+        assert_eq!(no_jitter.wait_before(1, &spent), Duration::ZERO);
+        let dispatcher = ScriptedFailuresDispatcher::new(vec![spent]);
+        TaskExecutorCell::live(config_with_retries(5), dispatcher.clone())
+            .with_retry_backoff(no_jitter)
+            .execute(Vec::new(), &CellContext::new())
+            .await
+            .expect("the retry succeeds");
+        assert_eq!(dispatcher.gaps(), [Duration::ZERO]);
+
+        let refused = RokoError::harness(
+            HarnessStop::NoRung,
+            "task `T1` was not run: no rung of the routing ladder can run",
+        );
+        let dispatcher = ScriptedFailuresDispatcher::new(vec![refused]);
+        let error = TaskExecutorCell::live(config_with_retries(5), dispatcher.clone())
+            .execute(Vec::new(), &CellContext::new())
+            .await
+            .expect_err("the refusal fails the task");
+        assert!(
+            matches!(
+                error,
+                RokoError::Harness {
+                    stop: HarnessStop::NoRung,
+                    ..
+                }
+            ),
+            "{error}"
         );
         assert_eq!(dispatcher.started.lock().len(), 1);
     }

@@ -2,15 +2,16 @@
 id = "find-06bbc6"
 kind = "finding"
 title = "Seven conductor watchers (review-loop, disk-pressure, retrieval-precision, spec-drift, time-overrun, context-window-pressure, stuck-pattern) read signals nothing on the Graph path produces, so they can never fire"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "truth"
 size = "M"
 subsystem = ["roko-conductor/watchers"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "612e0eaf0"
 source = "audit engine ENG-10 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD4 (engine)"
 anchors = ["crates/roko-conductor/src/conductor.rs::configured_watchers_with_resources", "crates/roko-conductor/src/watchers/mod.rs", "crates/roko-conductor/src/pattern_detector.rs"]
@@ -19,6 +20,18 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rqwE 'ReviewLoopWatcher|DiskPressureWatcher|RetrievalPrecisionWatcher|SpecDriftWatcher|TimeOverrunWatcher|ContextWindowPressureWatcher|StuckPatternWatcher' crates/roko-conductor/src && cargo test -p roko-conductor --lib conductor::tests::watcher_count"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T14:05:15Z"
+commit = "612e0eaf0"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-15T12:25:46Z"
+forced = false
+evidence = "612e0eaf0 on work/r2-engine: the seven watchers no Graph run can feed (review-loop, disk-pressure, retrieval-precision, spec-drift, time-overrun, context-window-pressure, stuck-pattern) are deleted with their tests, re-exports, configured entries, from_config_with_resources and their names in the cognitive signals, routing bias, bandit mapping and pattern detector (resource family and the two patterns that named them gone); iteration-loop reads a task's failed verify runs (GateVerdict) at warning, listed before the specific watchers so the worst-severity policy's last-of-equals rule keeps their advice (iteration_loop_does_not_mask_a_repeated_compile_error; roko-cli's conductor_watchers_receive_graph_gate_verdicts green). The removed keys still parse, are marked inert in roko-core's schema docs and reported by plan run and roko config doctor (removed_watcher_keys_are_reported_inert); the TUI panel lists the six. The verify passes: none of the seven types is in roko-conductor/src and conductor::tests::watcher_count passes. Found and filed: find-a2f66a (cost-overrun and worktree-count cannot fire either)."
 +++
 
 ## Problem

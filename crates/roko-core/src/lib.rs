@@ -274,7 +274,7 @@ pub use dispatch_plan::{
     TransportAuth, TransportPlan,
 };
 pub use duration::{DurationParseError, parse_duration, parse_duration_ms};
-pub use error::{Result, RokoError};
+pub use error::{HarnessStop, Result, RokoError};
 pub use feed::{
     FeedAccess, FeedInfo, FeedKind, FeedPricingConfig, FeedRegistry, FeedRuntimeStatus,
     PaymentProtocol, PricingTier, SessionPricing,

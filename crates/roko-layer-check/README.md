@@ -37,7 +37,7 @@ The layers run from 0 (`roko-primitives`) through 1 (`roko-core`, `roko-runtime`
     `RuntimeEventEnvelope` with `serde_json`;
   - `Command::new("claude")` or `Command::new("codex")` under `crates/` other than a `--version` probe: agents are
     built through roko-agent (`ModelCallService`), not spawned directly;
-  - `passed: true` beside stub, no-op or "always" wording in `crates/roko-gate/src/gate_service.rs`;
+  - `passed: true` beside stub, no-op or "always" wording in roko-gate's sources (`crates/roko-gate/src/`);
   - `agent_id: String::new()` or `model: String::new()` placeholders in roko-runtime's sources.
 - A module that `crates/roko-cli/src/lib.rs` and `crates/roko-serve/src/lib.rs` both include with `#[path]` is
   reported as a warning, which does not fail the check.
@@ -46,8 +46,8 @@ The layers run from 0 (`roko-primitives`) through 1 (`roko-core`, `roko-runtime`
 
 - Only normal dependencies count; dev- and build-dependencies add no runtime coupling.
 - A member with no `layer` is skipped at both ends of an edge. The check fails if no crate declares a layer.
-- The scans read the four files named above by path. Renaming or deleting one makes the check fail with a read
-  error, so move its rule along with it.
+- The scans read the three files named above by path. Renaming or deleting one makes the check fail with a read
+  error, so move its rule along with it. The gate and roko-runtime scans walk their crate's `src/`.
 - The crate-wide scans skip this crate's own directory (`OWN_CRATE_DIR`): its needles and test fixtures spell out
   every pattern.
 - Keep the dependency list short: the CI job builds this crate with no Rust cache on every pull request.

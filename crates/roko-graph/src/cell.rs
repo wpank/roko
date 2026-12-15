@@ -24,7 +24,8 @@ pub struct CellResources {
     /// Shared gate evaluator for cells that need to run verification.
     ///
     /// Populated by the engine from the host-supplied gate service.
-    /// `GatePipelineCell` accesses this as `ctx.resources.gates`.
+    /// The rich topology's `plan.gate` ([`PlanGateCell`](crate::cells::PlanGateCell))
+    /// reads it as `ctx.resources.gates`.
     pub gates: Option<Arc<dyn SharedGateEvaluator>>,
     /// Workspace provider for cells that settle an attempt's checkout: the
     /// rich topology's `plan.gate` accepts or keeps the worktree the task's

@@ -62,8 +62,6 @@
 //!
 //! - roko-acp runs [`CompileGate`], then [`TestGate`], then [`ClippyGate`]
 //!   itself after an editor session's turn (`roko-acp/src/runner.rs`).
-//! - roko-serve's `ServiceFactory` builds a [`GateService`] as its bundle's
-//!   `GateRunner`; nothing calls that runner yet.
 //! - roko-serve's bench route runs a [`ShellGate`].
 //!
 //! ## 4. Kept only for tests
@@ -72,8 +70,6 @@
 //!   Runner-v2 loop's rung executor, pins behaviour [`ProductionGateService`]
 //!   does not have yet (gap-c42c8e). It uses [`VerdictPublisher`], [`DiffGate`]
 //!   and the rung-dispatch helpers.
-//! - [`graph_cell::GatePipelineCell`] wraps [`ProductionGateRunner`] as a Graph
-//!   cell; production uses roko-graph's `PlanGateCell` instead.
 //!
 //! Parked behind features: `spc` (the `spc`, `hotelling` and `pelt` modules)
 //! and `chaos`.
@@ -129,10 +125,7 @@ pub mod fact_check;
 pub mod feedback;
 pub mod gate_env;
 pub mod gate_pipeline;
-pub mod gate_service;
 pub mod generated_test_gate;
-/// Graph-compatible Cell wrapper for the production gate pipeline (#250).
-pub mod graph_cell;
 /// Multi-gate joint anomaly detection via Hotelling's T-squared (GATE-08).
 #[cfg(feature = "spc")]
 pub mod hotelling;
@@ -207,7 +200,6 @@ pub use gate_env::{
     check_env_error, inherit_gate_env, inherit_gate_env_from, inherit_gate_env_std,
 };
 pub use gate_pipeline::{ComposedGatePipeline, GateComposition, GatePipeline};
-pub use gate_service::GateService;
 #[cfg(feature = "spc")]
 pub use hotelling::{HotellingDetector, JointAnomalyResult};
 pub use payload::{BuildSystem, GatePayload, TestSelector};
@@ -237,7 +229,6 @@ pub use test_gate::{TestGate, parse_test_counts};
 pub use verdict_publisher::VerdictPublisher;
 
 // ─── Production pipeline types (#250 / #275) ────────────────────────────────
-pub use graph_cell::{GatePipelineCell, GatePipelineCellInput, GraphEventProgressSink};
 pub use production_request::{GateTaskContextSpec, ProductionGateRequest, VerifyStepSpec};
 pub use production_service::{
     GatePipelineProgress, NoopProgressSink, ProductionGateRunner, ProductionGateService,

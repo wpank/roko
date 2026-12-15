@@ -23,10 +23,8 @@ Different callers use different parts of the crate:
    integration. Only `roko plan run --rich-topology` (off by default) and the deep audit's re-runs reach it. A
    default run never does.
 3. **Other runners.** roko-acp runs `CompileGate`, `TestGate` and `ClippyGate` after an editor turn
-   (`crates/roko-acp/src/runner.rs`), and roko-serve's bench route runs a `ShellGate`. roko-serve's `ServiceFactory`
-   builds a `GateService`, but nothing calls it.
-4. **Kept for tests only.** roko-cli's `run_gate_once` (`crates/roko-cli/src/runner/gate_dispatch.rs`) and
-   `graph_cell::GatePipelineCell`.
+   (`crates/roko-acp/src/runner.rs`), and roko-serve's bench route runs a `ShellGate`.
+4. **Kept for tests only.** roko-cli's `run_gate_once` (`crates/roko-cli/src/runner/gate_dispatch.rs`).
 
 The crate doc in `src/lib.rs` has the full map, rung by rung.
 
@@ -72,8 +70,8 @@ let verdict = gate.verify(&input, &Context::now()).await;
   coverage wrapper. A check whose environment cannot be set up does not run.
 - A gate that cannot do its job never reports a pass. A gate that times out returns a failing verdict with a timeout
   reason. A ladder gate that lacks the inputs it needs returns a skip labelled `stub/not wired` (not passed), or a
-  failure when its oracle is required. The layer checker (`crates/roko-layer-check/`) fails on a gate in
-  `src/gate_service.rs` that returns `passed: true` next to stub or no-op wording.
+  failure when its oracle is required. The layer checker (`crates/roko-layer-check/`) fails on a `passed: true` next to
+  stub or no-op wording anywhere in `src/`.
 - Files:
   - The audit ledger: a SHA-256 hash chain in the audit vault
     (`<vault>/<workspace_id>/ledger/audit-YYYYMMDD.jsonl`; the vault is `$ROKO_AUDIT_HOME`, else `~/.roko/audit`,

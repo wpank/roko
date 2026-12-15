@@ -16,8 +16,9 @@
 > (`GraphTaskDispatcher::settle_task_verification` in
 > `crates/roko-cli/src/graph_task_dispatch.rs`); a task with no `verify` steps settles as
 > `Unverified`. `run_gate_once` (`crates/roko-cli/src/runner/gate_dispatch.rs`) is reached
-> only from tests, through `spawn_gate`, and nothing outside `roko-gate` constructs
-> `GatePipelineCell`. Graph runs do update each rung's pass-rate EMA after every task, and
+> only from tests, through `spawn_gate`. The rich topology's `plan.gate` nodes
+> (`roko plan run --rich-topology`) are roko-graph's `PlanGateCell`. Graph runs do update
+> each rung's pass-rate EMA after every task, and
 > the EMA sets the retry budget of tasks that don't author `max_retries`
 > (`crates/roko-cli/src/graph_task_dispatch/retry_budget.rs`). Process reward models,
 > continuous progress scoring, and the full evaluation lifecycle remain target design.
@@ -42,7 +43,7 @@
 | Process rewards | `crates/roko-gate/src/process_reward.rs` | `ProcessRewardModel`, `StepVerdict`, `TurnSnapshot` |
 | Verdict publisher | `crates/roko-gate/src/verdict_publisher.rs` | `VerdictPublisher` |
 | Production service | `crates/roko-gate/src/production_service.rs` | `ProductionGateService`, `ProductionGateRunner` |
-| Graph cell | `crates/roko-gate/src/graph_cell.rs` | `GatePipelineCell` (#250) |
+| Graph cell | `crates/roko-graph/src/cells/plan_gate.rs` | `PlanGateCell`, the rich topology's `plan.gate`, served by roko-cli's `RunnerProductionGateAdapter` |
 | Runner gate dispatch | `crates/roko-cli/src/runner/gate_dispatch.rs` | `GateTaskContext`, rung inputs, verify-step wiring |
 
 ---
@@ -709,9 +710,10 @@ Sub-modules:
 - `gate_adapter` -- `RunnerProductionGateAdapter` and artifact store
 
 The production gate service (`ProductionGateService`) provides the trait
-interface that the Runner-v2 event loop used and that the Graph engine's
-`GatePipelineCell` (#250) calls. Nothing outside `roko-gate` constructs
-`GatePipelineCell`, so plan runs never reach it.
+interface (`ProductionGateRunner`) that the Runner-v2 event loop used. On the
+Graph path roko-cli's `RunnerProductionGateAdapter` runs it as the
+`SharedGateEvaluator` that roko-graph's `PlanGateCell`, the rich topology's
+`plan.gate` node, calls; a default run never reaches it.
 
 ---
 

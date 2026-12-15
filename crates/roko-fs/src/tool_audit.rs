@@ -379,13 +379,15 @@ fn bounded_correlation(correlation: &CorrelationEnvelope) -> CorrelationEnvelope
 /// redaction marker it would split, so a record never ends in half a
 /// `[REDACTED:…]` tag.
 fn scrub_and_bound(scrubber: &LogScrubber, text: &str) -> String {
+    const MARKER: &str = "[REDACTED";
     let scrubbed = scrubber.scrub(text);
     let mut kept = truncate_str(&scrubbed, MAX_ARGUMENTS_BYTES);
     if kept.len() < scrubbed.len()
-        && let Some(marker) = kept.rfind("[REDACTED")
-        && !kept[marker..].contains(']')
+        && let Some(open) = kept.rfind('[')
+        && !kept[open..].contains(']')
+        && (kept[open..].starts_with(MARKER) || MARKER.starts_with(&kept[open..]))
     {
-        kept = &kept[..marker];
+        kept = &kept[..open];
     }
     kept.to_string()
 }
@@ -898,6 +900,26 @@ mod tests {
                 kept.len()
             );
             assert!(!kept.contains("[REDACTED"), "{field} ends in half a marker");
+        }
+    }
+
+    /// Wherever the cut falls inside the marker that replaced a secret, the
+    /// record keeps none of the marker.
+    #[test]
+    fn the_cut_never_keeps_part_of_a_redaction_marker() {
+        const SECRET: &str = "canary-secret-0123456789abcdef";
+        let scrubber = LogScrubber::empty();
+        scrubber
+            .add_literal_value(SECRET, "CANARY")
+            .expect("literal secret");
+        // `[REDACTED:CANARY]` is 17 bytes: cut after each of its first 16.
+        for kept_of_marker in 1..17 {
+            let padding = "x".repeat(MAX_ARGUMENTS_BYTES - kept_of_marker);
+            let bounded = scrub_and_bound(&scrubber, &format!("{padding}{SECRET} tail"));
+            assert_eq!(
+                bounded, padding,
+                "{kept_of_marker} bytes of the marker kept"
+            );
         }
     }
 

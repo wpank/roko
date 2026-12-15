@@ -131,6 +131,21 @@ checks in one go. It uses `cargo-nextest` when that is installed, and nextest sk
 If you change a tool in `tools/`, run its tests. `python3 -m unittest discover -s tools -p 'test_*.py'` runs every
 suite, as CI's Repository checks job does, and `python3 tools/test_work.py` runs one.
 
+**Fuzz targets.** `fuzz/` holds cargo-fuzz targets that feed arbitrary bytes to roko's parsers (signal and
+episode JSONL, `roko.toml`, gate requests, test and verify-chain output) and fail on a panic. The crate is a
+workspace of its own, so no `--workspace` command and no CI job builds it. Running the targets needs nightly and
+[cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (`cargo install cargo-fuzz`). From the repository root:
+
+```bash
+cargo +nightly fuzz list     # the targets
+cargo +nightly fuzz build    # build them all
+cargo +nightly fuzz run fuzz_config_toml_parse "$(mktemp -d)" fuzz/corpus/fuzz_config_toml_parse -- -max_total_time=60
+```
+
+The first directory after the target collects the inputs the run finds, which keeps them out of the seeds in
+`fuzz/corpus/`. A crashing input is saved under `fuzz/artifacts/<target>/`, and
+`cargo +nightly fuzz run <target> <that file>` runs it again.
+
 ### Run the suite the way CI does
 
 CI's machine has no `~/.roko`, no provider keys and no model CLIs, and your test run should see the same. Run
@@ -179,7 +194,7 @@ Each part has a reason:
 | `config/` | The model price snapshot (`config/prices/`) |
 | `docker/`, `deploy/`, `Dockerfile`, `fly.toml`, `railway.toml` | Container and deployment configuration |
 | `contracts/` | Solidity contracts for the parked chain features |
-| `fuzz/` | cargo-fuzz targets, which CI doesn't build |
+| `fuzz/` | cargo-fuzz targets for roko's parsers, a workspace of their own that CI doesn't build (see [Checks](#checks)) |
 | `dev.sh` | The developer toolkit: `./dev.sh check`, `./dev.sh fast plans/<dir>` (see CLAUDE.md, "Opt-in FAST self-development") and `./dev.sh help` for the rest |
 
 ### Crate layers

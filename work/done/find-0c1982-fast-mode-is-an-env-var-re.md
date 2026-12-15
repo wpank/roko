@@ -2,20 +2,33 @@
 id = "find-0c1982"
 kind = "finding"
 title = "FAST mode is an env var re-read in about eight places through four copies of one parser, with two turn-limit defaults"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "M"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "432310ce7"
 source = "tmp/refactor-2026-12-09/audit/cli-exec.md#EXEC-06"
 anchors = ["crates/roko-cli/src/graph_execution/fast_lane.rs::FastAttemptBounds", "crates/roko-cli/src/plan_policy.rs", "crates/roko-cli/src/runner/gate_dispatch.rs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "test $(grep -rl 'ROKO_FAST_MODE' crates/roko-cli/src | wc -l) -le 1 && cargo test -p roko-cli --lib fast_lane"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T13:44:38Z"
+commit = "432310ce7"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-15T12:25:26Z"
+forced = false
+evidence = "432310ce7: fast_lane.rs is the one reader of FAST's environment (FastMode::from_env for a run, fast_mode_on outside one, env_flag the crate's one switch parser); the run resolves FastMode once and carries it to its time limit, rung probes and dispatcher. grep -rl ROKO_FAST_MODE crates/roko-cli/src lists fast_lane.rs alone; the fast_lane, time_limit and gate_dispatch tests pass (roko-cli lib suite: 3651 passed)."
 +++
 
 ## Problem

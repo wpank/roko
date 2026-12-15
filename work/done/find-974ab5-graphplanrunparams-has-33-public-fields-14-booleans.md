@@ -2,20 +2,33 @@
 id = "find-974ab5"
 kind = "finding"
 title = "GraphPlanRunParams has 33 public fields (14 booleans) and no constructor; six hosts and ~28 tests spell every one, and their defaults drift"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "M"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "8b598ac99"
 source = "tmp/refactor-2026-12-09/audit/cli-exec.md#EXEC-12"
 anchors = ["crates/roko-cli/src/graph_execution/plan_runner.rs::GraphPlanRunParams", "crates/roko-cli/src/serve_runtime.rs"]
 links = { depends_on = [], blocks = [], related = ["find-bbc874"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "test $(grep -ro 'worktree_per_task_explicit: false' crates/roko-cli/src | wc -l) -le 2 && cargo test -p roko-cli --lib graph_execution::"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T13:45:29Z"
+commit = "8b598ac99"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-15T12:25:26Z"
+forced = false
+evidence = "8b598ac99: GraphPlanRunParams is in graph_execution/run_params.rs with new(plans_dir, workdir) holding every default; the flag pairs are CheckpointMode, BudgetMode and WorktreeMode (serve and the trigger cells resolve isolation through WorktreeMode::configured), RunOutput and RunSwitches group the rest; hosts and tests name only what they change. grep -ro for worktree_per_task_explicit: false finds 0; the run_params tests and the roko-cli lib suite pass (3651 passed)."
 +++
 
 ## Problem

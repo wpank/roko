@@ -2,20 +2,33 @@
 id = "find-493ee1"
 kind = "finding"
 title = "The FAST deadline and [timeouts] plan_total_secs are the same timer written twice, and neither arms the forced-exit backstop"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "e993e6abe"
 source = "tmp/refactor-2026-12-09/audit/cli-exec.md#EXEC-07"
 anchors = ["crates/roko-cli/src/graph_execution/fast_lane.rs::FastPlanDeadline", "crates/roko-cli/src/graph_execution/time_limit.rs::RunTimeLimit"]
 links = { depends_on = [], blocks = [], related = ["find-0c1982"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rq 'FastPlanDeadline' crates/ && cargo test -p roko-cli --lib time_limit"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T13:13:56Z"
+commit = "e993e6abe"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-15T12:25:26Z"
+forced = false
+evidence = "e993e6abe: one timer, time_limit::arm (the FAST deadline or [timeouts] plan_total_secs); FastPlanDeadline and its arm functions are deleted; the CLI signal listener arms the forced-exit grace for a time-limit stop. Red first: a_hung_stop_at_the_time_limit_is_forced_out failed in the baseline (the child outlived its limit) and passes; the time_limit tests pass (roko-cli lib suite: 3651 passed)."
 +++
 
 ## Problem

@@ -2,20 +2,33 @@
 id = "find-03223a"
 kind = "finding"
 title = "Two process-global registries of the same open checkpoints: RUNNING_PLAN_CHECKPOINTS and OPEN_COMMITS"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "bd815ad11"
 source = "tmp/refactor-2026-12-09/audit/cli-exec.md#EXEC-15"
 anchors = ["crates/roko-cli/src/graph_execution/plan_runner.rs::RunningPlanCheckpoint", "crates/roko-cli/src/graph_checkpoint.rs::mark_running_checkpoint_interrupted"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rq 'RUNNING_PLAN_CHECKPOINTS' crates/ && grep -rqw 'fn a_forced_exit_marks_running_checkpoints_interrupted' crates/roko-cli/src/ && cargo test -p roko-cli --lib a_forced_exit_marks_running_checkpoints_interrupted"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T13:45:02Z"
+commit = "bd815ad11"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-15T12:25:26Z"
+forced = false
+evidence = "bd815ad11: RUNNING_PLAN_CHECKPOINTS and RunningPlanCheckpoint are deleted; force_exit calls graph_checkpoint::mark_open_checkpoints_interrupted, which walks OPEN_COMMITS. a_forced_exit_marks_running_checkpoints_interrupted (rewritten) and the bug-4641e3 and gap-dc1d16 tests pass (roko-cli lib suite: 3651 passed)."
 +++
 
 ## Problem

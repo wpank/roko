@@ -1024,7 +1024,8 @@ mod tests {
         let compiled = ran_step("compile", "verify[0:compile]", true, "Finished `dev`");
 
         // A compiler error: the failed step is the gate, with its rung and
-        // class, and its first compiler error the diagnostic.
+        // class, and its first compiler error the diagnostic, located by the
+        // `-->` line under it as a JSON diagnostic is by its span.
         let compile_error = ran_step(
             "compile",
             "verify[0:compile]",
@@ -1046,7 +1047,10 @@ mod tests {
         assert!(verdict["failure_kind"].is_string(), "{verdict}");
         assert!(verdict["test_count"].is_null(), "no test ran: {verdict}");
         assert_eq!(run[1].kind, Kind::CompileDiagnostic);
-        assert_eq!(signal_body(&run[1])["message"], "E0308: mismatched types");
+        assert_eq!(
+            signal_body(&run[1])["message"],
+            "E0308: mismatched types [src/lib.rs]"
+        );
 
         // Failing tests: counted, and cargo's `test failed` line is no
         // compiler error.

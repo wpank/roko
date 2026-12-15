@@ -29,7 +29,8 @@
 //!   through [`BenchmarkRegressionGate::judge_output`](benchmark_gate::BenchmarkRegressionGate::judge_output),
 //!   and an advisory judge step through [`llm_judge_gate`];
 //! - analysis for the retry feedback and the verdict record:
-//!   [`classify_step_failure`] and [`compile_errors`], [`parse_test_counts`],
+//!   [`classify_step_failure`] and [`compile_errors`], [`tool_output`]'s
+//!   readers ([`parse_test_counts`] among them),
 //!   [`analyze_diff`], [`attempt_diff`]'s gaming screens, [`spec_quality`],
 //!   [`error_patterns`], [`process_reward`] (which ends a try whose steps
 //!   keep failing early) and [`adaptive_threshold`];
@@ -159,6 +160,7 @@ pub mod spc;
 pub mod spec_quality;
 pub mod symbol_gate;
 pub mod test_gate;
+pub mod tool_output;
 pub mod verdict_publisher;
 pub mod verify_chain_gate;
 pub mod verify_shell;
@@ -185,8 +187,8 @@ pub use compile::CompileGate;
 pub use compile_errors::{
     CompileError, CompileErrorSummary, ErrorCategory, FailureClass, GateFailureAction,
     GateFailureClassification, GateFailureKind, GateFailureRecord, GateRetryPolicy,
-    classify_error_code, classify_gate_failure, classify_step_failure, parse_cargo_json,
-    parse_plain_stderr, render_failure_classification, structured_gate_failure, verdict_timed_out,
+    classify_error_code, classify_gate_failure, classify_step_failure,
+    render_failure_classification, structured_gate_failure, verdict_timed_out,
 };
 pub use diff_gate::{DiffAnalysis, DiffGate, DiffPayload, analyze_diff};
 pub use error::GateError;
@@ -225,7 +227,8 @@ pub use spc::{
     BocpdDetector, ChangePoint, ControlStatus, CusumDetector, CusumShift, EwmaControlChart,
     SpcAlert, SpcDetector,
 };
-pub use test_gate::{TestGate, parse_test_counts};
+pub use test_gate::TestGate;
+pub use tool_output::test_counts::parse_test_counts;
 pub use verdict_publisher::VerdictPublisher;
 
 // ─── Production pipeline types (#250 / #275) ────────────────────────────────

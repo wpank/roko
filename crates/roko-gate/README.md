@@ -41,9 +41,15 @@ The crate doc in `src/lib.rs` has the full map, rung by rung.
 - Rungs of other kinds: `schema_gate`, `evidence_judge` with `AgentJudgeOracle` (`src/agent_judge.rs`),
   `check_citations` (`src/citation_gate.rs`), `BenchmarkRegressionGate` (`src/benchmark_gate.rs`) and
   `llm_judge_gate`.
-- Failure analysis: `classify_step_failure` and `parse_cargo_json` (`src/compile_errors.rs`), `parse_test_counts`
-  (`src/test_gate.rs`), `analyze_diff` (`src/diff_gate.rs`), `attempt_diff` (the screens for weakened tests and
-  edited checks), `spec_quality`, `error_patterns`, `process_reward` and `adaptive_threshold`.
+- Failure analysis: `classify_step_failure` (`src/compile_errors.rs`), `analyze_diff` (`src/diff_gate.rs`),
+  `attempt_diff` (the screens for weakened tests and edited checks), `spec_quality`, `error_patterns`,
+  `process_reward` and `adaptive_threshold`.
+- Reading tool output, once for every caller (`src/tool_output.rs`, find-03b24a): libtest's summaries and failed
+  tests (`libtest`), any runner's test counts (`test_counts`, `parse_test_counts` at the crate root), unittest's
+  and pytest's summaries (`python`), rustc's diagnostics from JSON or text (`rustc::diagnostics`), rustfmt's diff
+  headers (`rustfmt`), where a tool reported an error (`locations`) and `relative_to` for paths printed through a
+  symlink. roko-cli's verify steps, sibling blame and Rust checks, and roko-acp's gate classifier read through
+  them.
 - The ladder: `ProductionGateRunner` and `ProductionGateService` (`src/production_service.rs`),
   `run_canonical_rung` and `GatePipelineBuilder` (`src/rung_dispatch.rs`), `select_rungs` by `PlanComplexity`
   (`src/rung_selector.rs`) and `GatePipeline` (`src/gate_pipeline.rs`).

@@ -17,7 +17,7 @@ lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["bug-c049fb"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -q 'canonicalize' crates/roko-cli/src/graph_task_dispatch/sibling_settle.rs && cargo test -p roko-cli --lib graph_task_dispatch::sibling_settle"
+command = "grep -qw 'fn locates_a_canonical_path_through_a_symlink' crates/roko-cli/src/graph_task_dispatch/sibling_settle.rs && cargo test -p roko-cli --lib graph_task_dispatch::sibling_settle"
 +++
 
 ## Problem
@@ -34,7 +34,11 @@ crates/roko-cli/src/graph_task_dispatch/sibling_settle.rs:596-601 (called at :49
 
 ## Current state
 
-Not started: the 2026-12-09 refactor round's engine worker (RD4) did not reach it.
+Fixed by 8b2988e12 (bug-c049fb's commit, 2026-12-09): `workspace_path` reads a path through `relative_to`, which
+compares it as given, then with the root canonical, then both canonical; `locates_a_canonical_path_through_a_symlink`
+(red first at e440a3d02) pins it. find-03b24a later moved `relative_to` to roko-gate's `tool_output`, which
+sibling_settle and rust_checks both call. The verify reads that test, not the word `canonicalize`, which after the
+move only the test itself contains (checked 2026-12-15, R2-4).
 
 ## Plan
 

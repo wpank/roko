@@ -22,7 +22,6 @@ use std::time::{Duration, Instant};
 
 use roko_learn::telemetry::VerifyStepVerdict;
 
-use super::sibling_settle::relative_to;
 use super::verify_depth::{Checked, RustScope, rust_scope, tail};
 use super::*;
 
@@ -261,7 +260,7 @@ fn judged(
 /// not change are (their formatting is older than the attempt), and no
 /// verdict when it named no file (no `rustfmt`, or one that could not parse).
 fn fmt_judged(command: &str, output: &str, changed: &[String], workdir: &Path) -> Checked {
-    let unformatted = fmt_diff_paths(output, workdir);
+    let unformatted = roko_gate::tool_output::rustfmt::diff_paths(output, workdir);
     if unformatted.is_empty() {
         return Checked::Skipped(format!(
             "`{command}` failed without naming a file:\n{}",
@@ -282,31 +281,6 @@ fn fmt_judged(command: &str, output: &str, changed: &[String], workdir: &Path) -
         theirs.join(", "),
         tail(output)
     ))
-}
-
-/// The files a `cargo fmt --check` `output` shows a diff of, relative to
-/// `workdir` when inside it: its `Diff in <path>:<line>:` and older `Diff in
-/// <path> at line <n>:` headers. rustfmt names each file by its canonical
-/// path, so the headers are read with [`relative_to`].
-fn fmt_diff_paths(output: &str, workdir: &Path) -> BTreeSet<String> {
-    output
-        .lines()
-        .filter_map(|line| line.trim_start().strip_prefix("Diff in "))
-        .map(|rest| {
-            let rest = rest.trim_end().trim_end_matches(':');
-            let path = match rest.split_once(" at line ") {
-                Some((path, _)) => path,
-                None => rest
-                    .rsplit_once(':')
-                    .filter(|(_, line)| line.chars().all(|c| c.is_ascii_digit()))
-                    .map_or(rest, |(path, _)| path),
-            };
-            relative_to(Path::new(path), workdir).map_or_else(
-                || path.to_string(),
-                |relative| relative.to_string_lossy().into_owned(),
-            )
-        })
-        .collect()
 }
 
 /// The verdict row of `check` as it settled; `took` is how long it ran,
@@ -402,7 +376,7 @@ mod tests {
         let output = "Diff in /work/tree/crates/beta/src/lib.rs:32:\n     }\n-\n }\n\
                       Diff in /work/tree/crates/beta/src/old.rs at line 4:\n";
         assert_eq!(
-            fmt_diff_paths(output, root),
+            roko_gate::tool_output::rustfmt::diff_paths(output, root),
             BTreeSet::from([
                 "crates/beta/src/lib.rs".to_string(),
                 "crates/beta/src/old.rs".to_string()
@@ -455,7 +429,7 @@ mod tests {
             canonical.join("crates/beta/src/lib.rs").display()
         );
         assert_eq!(
-            fmt_diff_paths(&output, &workdir),
+            roko_gate::tool_output::rustfmt::diff_paths(&output, &workdir),
             BTreeSet::from(["crates/beta/src/lib.rs".to_string()])
         );
         let command = "cargo fmt --check -p beta";

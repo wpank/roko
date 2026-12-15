@@ -20,7 +20,7 @@
 //! | [`fast_lane`] | FAST mode (`./dev.sh fast`), read from the environment once: deadline and attempt bounds |
 //! | [`loop_audit`] | The loop auditor's tick at each run's close: ledger rows, StateHub events |
 //! | [`plan_handback`] | Hands a failed whole-plan check back to the tasks whose files it names |
-//! | [`plan_runner`] | Runs a selected plan set through the Graph engine |
+//! | [`plan_runner`] | Runs a selected plan set through the Graph engine: its entry points, its body's phases (setup, services, plan-set driver) and each plan's run |
 //! | [`plan_set`] | Plan-set order, footprints, and which plans may run at once |
 //! | [`plan_verify`] | The whole-plan gate: `[meta] verify` on a plan's integrated result, and the step runner its two places share |
 //! | [`run_close`] | A run's close: its batch branch, saved learning, metrics row, rung report, `--json` and summary |

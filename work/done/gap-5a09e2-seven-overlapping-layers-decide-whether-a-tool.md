@@ -2,20 +2,33 @@
 id = "gap-5a09e2"
 kind = "gap"
 title = "Seven overlapping layers decide whether a tool may run; known roles get an exact-name denylist that misses MCP and plugin tools with the same power"
-status = "open"
+status = "done"
 triage = "verified"
-last_verified = 2026-12-09
+last_verified = 2026-12-15
+last_verified_rev = "f5ef05b24"
 severity = "p2"
 size = "L"
 subsystem = ["roko-agent/safety"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-15
 source = "tmp/refactor-2026-12-09/audit/agent-safety.md#SAFE-10"
 anchors = ["crates/roko-agent/src/safety/mod.rs::SafetyLayer", "crates/roko-agent/src/dispatcher/mod.rs::ToolDispatcher", "crates/roko-std/src/roles.rs::RoleToolProfile"]
 links = { depends_on = [], blocks = [], related = ["bug-bd4039", "gap-da31f2", "q-d5b61d"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -rqw 'fn effective_tool_policy_table' crates/roko-agent/src && grep -rqw 'struct EffectiveToolPolicy' crates/roko-agent/src && cargo test -p roko-agent --lib effective_tool_policy_table"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T14:52:13Z"
+commit = "f5ef05b24"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "L"
+claimed_at = "2026-12-15T12:25:14Z"
+forced = false
+evidence = "EffectiveToolPolicy (crates/roko-agent/src/safety/tool_policy.rs) is computed per call and asked once, in ToolDispatcher::dispatch: names from the contract, task lists and role globs, then capabilities; a tool outside roko-std's sixteen needs the grant the role's profile implies unless a list names it. Role restrictions are written once (YAMLs name no tools; load_for_role adds roko-std's profile). Deleted ToolPermissionPolicy, the permission list, hardened_default, the dispatcher's filter/capability steps and the contract's own name checks. effective_tool_policy_table pinned today's decisions (4cc183133) and now shows the MCP/plugin cells that close; rcargo test -p roko-agent (lib 2,060 passed), -p roko-acp, roko-cli safety tests and touched lib tests pass; clippy clean. Left: gap-6cbbe6."
 +++
 
 ## Problem

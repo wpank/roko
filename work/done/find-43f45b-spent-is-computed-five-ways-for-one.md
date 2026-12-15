@@ -2,17 +2,33 @@
 id = "find-43f45b"
 kind = "finding"
 title = "SPENT is computed five ways for one run; roko run's report sums episodes, which miss abandoned attempts and refused dispatches"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "M"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "91a83c9de"
 source = "tmp/refactor-2026-12-09/audit/cli-exec.md#EXEC-13"
 anchors = ["crates/roko-cli/src/run.rs::run_prompt", "crates/roko-cli/src/graph_execution/run_view.rs", "crates/roko-cli/src/graph_execution/run_close.rs::RunReport"]
 links = { depends_on = [], blocks = [], related = ["find-765147", "bug-80c642", "gap-2cd0ec"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qw 'fn run_spent_usd' crates/roko-cli/src/graph_execution/run_close.rs && grep -rqw 'fn roko_run_reports_the_spend_its_hub_counts' crates/roko-cli/src/ && cargo test -p roko-cli --lib roko_run_reports_the_spend_its_hub_counts"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T14:03:07Z"
+commit = "91a83c9de"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-15T12:25:26Z"
+forced = false
+evidence = "91a83c9de: roko run's report, the run summary, --json's total_cost_usd and the run-metrics row read run_close::run_spent_usd, the hub's PlanDisplayState spent_usd over the run's own plans (design system 4.8, as the TUI, portal and serve read it); the episode sum is gone. Red first: roko_run_reports_the_spend_its_hub_counts (a 0.25 USD try plus a 0.10 USD refused call booked as a side call) reported Some(0.25) against the hub's 0.35 before the fix and passes since; roko-cli lib suite 3649 passed. The live footer keeps its running figure and is dropped at the end; plan_budgets in --json keep the budget's own fields."
 +++
 
 ## Problem

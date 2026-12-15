@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use roko_core::config::RokoConfig;
 
+use super::fast_lane::FastMode;
 use super::plan_runner::{PlanRunInterrupt, PlanRunInterruptHandle};
 use crate::runner::types::effective_plan_timeout_secs;
 
@@ -35,17 +36,17 @@ impl Drop for RunTimeLimit {
 }
 
 /// Arm the time limit of `interrupt`'s run, which has been going for
-/// `elapsed`: `fast_deadline` in a FAST run, else `config`'s `[timeouts]
+/// `elapsed`: the deadline of a `fast` run, else `config`'s `[timeouts]
 /// plan_total_secs`; `None` when that is `0`.
 #[must_use]
 pub fn arm(
     interrupt: &PlanRunInterruptHandle,
     config: &RokoConfig,
-    fast_deadline: Option<Duration>,
+    fast: Option<&FastMode>,
     elapsed: Duration,
 ) -> Option<RunTimeLimit> {
-    let (limit, reason) = match fast_deadline {
-        Some(deadline) => (deadline, PlanRunInterrupt::Deadline),
+    let (limit, reason) = match fast {
+        Some(fast) => (fast.deadline, PlanRunInterrupt::Deadline),
         None => {
             let secs = effective_plan_timeout_secs(config);
             if secs == 0 {
@@ -121,7 +122,15 @@ mod tests {
 
         let config = |toml: &str| RokoConfig::from_toml(toml).expect("roko.toml");
         let off = config("[timeouts]\nplan_total_secs = 0\n");
-        assert!(arm(&PlanRunInterruptHandle::default(), &off, None, Duration::ZERO).is_none());
+        assert!(
+            arm(
+                &PlanRunInterruptHandle::default(),
+                &off,
+                None,
+                Duration::ZERO
+            )
+            .is_none()
+        );
         let hour = config("[timeouts]\nplan_total_secs = 3600\n");
         let armed = PlanRunInterruptHandle::default();
         assert!(arm(&armed, &hour, None, Duration::ZERO).is_some());
@@ -134,13 +143,15 @@ mod tests {
     #[tokio::test]
     async fn an_elapsed_fast_deadline_stops_the_run_as_a_deadline() {
         let off = RokoConfig::from_toml("[timeouts]\nplan_total_secs = 0\n").expect("roko.toml");
+        let fast = FastMode {
+            deadline: Duration::from_millis(10),
+            attempts: super::super::fast_lane::FastAttemptBounds {
+                max_turns: 6,
+                cargo_profile: None,
+            },
+        };
         let interrupt = PlanRunInterruptHandle::default();
-        let _deadline = arm(
-            &interrupt,
-            &off,
-            Some(Duration::from_millis(10)),
-            Duration::ZERO,
-        );
+        let _deadline = arm(&interrupt, &off, Some(&fast), Duration::ZERO);
         assert_eq!(stop_of(&interrupt).await, Some(PlanRunInterrupt::Deadline));
     }
 }

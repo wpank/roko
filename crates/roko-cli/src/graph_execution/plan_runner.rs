@@ -1238,6 +1238,9 @@ async fn run_graph_plan_body(
     let plans_dir: &Path = &plans_dir;
     let workdir: &Path = &workdir;
     let resume_plan: Option<PathBuf> = resume_plan;
+    // FAST mode (`./dev.sh fast`), read once: the run's deadline, its rung
+    // probes and its dispatcher's attempt bounds all see this one value.
+    let fast = super::fast_lane::FastMode::from_env(workdir);
     // Each task's plan gate judges the worktree its attempt ran in, never the
     // shared working tree (bug-50caf2), so the rich topology needs them.
     if rich_topology && !worktree_per_task {
@@ -1299,12 +1302,8 @@ async fn run_graph_plan_body(
     apply_run_switches(&mut roko_config, frozen_learning, no_holdout, no_audit);
     // The run's wall-clock time limit: `[timeouts] plan_total_secs`
     // (bug-bfb75a), or a FAST run's own, shorter deadline (gap-9efe8e).
-    let _time_limit = super::time_limit::arm(
-        &interrupt,
-        &roko_config,
-        super::fast_lane::plan_deadline_from_env(),
-        run_start.elapsed(),
-    );
+    let _time_limit =
+        super::time_limit::arm(&interrupt, &roko_config, fast.as_ref(), run_start.elapsed());
     // Every check the run starts builds with a job cap at a lower priority
     // (bug-b3849c): `[gates] cargo_jobs` and `[gates] nice`.
     let gate_limits = roko_config.gates.gate_limits();
@@ -1365,7 +1364,7 @@ async fn run_graph_plan_body(
         &roko_config,
         workdir,
         &plans,
-        no_budget,
+        no_budget || fast.is_some(),
         cli_model_override.as_deref(),
         run_started_ms,
     )
@@ -1533,9 +1532,7 @@ async fn run_graph_plan_body(
     // Decision 1119 (3-A): give each API rung of the model ladder one
     // tool-use call at most once a day, and skip a rung that cannot do agent
     // work (backlog 1121). FAST and `--no-budget` runs never probe.
-    let probe_rungs = roko_config.routing.ladder.probe
-        && !no_budget
-        && super::fast_lane::FastAttemptBounds::from_env(workdir).is_none();
+    let probe_rungs = roko_config.routing.ladder.probe && !no_budget && fast.is_none();
     // The rungs the probes skip: each plan's `rung_skipped` events name them
     // once the plan set is announced, and the run's readout lists them at its
     // end (gap-20301d).
@@ -1723,7 +1720,7 @@ async fn run_graph_plan_body(
     .with_cli_model_override(cli_model_override)
     .with_dangerously_skip_permissions(dangerously_skip_permissions)
     // FAST lane (`./dev.sh fast`): bound each attempt (gap-4a6dcb).
-    .with_fast_bounds(super::fast_lane::FastAttemptBounds::from_env(workdir))
+    .with_fast_bounds(fast.as_ref().map(|fast| fast.attempts.clone()))
     .with_feedback(graph_feedback)
     .with_reflex_store(reflex_store)
     .with_tui_bridge(dispatcher_tui_bridge)
@@ -4705,13 +4702,11 @@ async fn unrunnable_ladder(
     config: &roko_core::config::schema::RokoConfig,
     workdir: &Path,
     plans: &[crate::runner::plan_loader::Plan],
-    no_budget: bool,
+    probes_off: bool,
     cli_model_override: Option<&str>,
     run_started_ms: i64,
 ) -> Option<String> {
-    let probes = config.routing.ladder.probe
-        && !no_budget
-        && super::fast_lane::FastAttemptBounds::from_env(workdir).is_none();
+    let probes = config.routing.ladder.probe && !probes_off;
     if !probes || cli_model_override.is_some() {
         return None;
     }

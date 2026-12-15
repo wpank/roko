@@ -578,7 +578,12 @@ pub async fn run_prompt(run: PromptRun<'_>) -> Result<WorkflowRunReport> {
     // fails there is judged by the failures the change adds, and the agent
     // is told which tests already fail.
     let base_checks = tokio::select! {
-        checks = prompt_base_checks(run.workdir, &verify, &model_config.gates) => checks,
+        checks = prompt_base_checks(
+            run.workdir,
+            &verify,
+            &model_config.gates,
+            crate::graph_execution::fast_lane::fast_mode_on(),
+        ) => checks,
         _ = interrupt.stopped() => Vec::new(),
     };
     if !run.quiet {

@@ -17,7 +17,9 @@
 //! [`ScrubAuditAdapter`] wraps a `ToolAuditLog` and a `LogScrubber`,
 //! sanitizing tool arguments and result content before persistence.
 //! Raw `ToolCall.arguments` are never written — only bounded, scrubbed
-//! representations land on disk.
+//! representations land on disk. The whole text is scrubbed before it is
+//! cut to its bound: a secret cut first would no longer match the scrubber's
+//! literal and would leave its prefix in clear (bug-944622).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -31,8 +33,8 @@ use roko_core::tool::{CorrelationEnvelope, ToolCall, ToolResult};
 /// The default audit-log path relative to the worktree.
 pub const DEFAULT_AUDIT_PATH: &str = ".roko/tool_audit.jsonl";
 
-/// Maximum byte length for serialized tool arguments in audit records.
-/// Arguments exceeding this are truncated with a `[truncated]` marker.
+/// Maximum byte length of a record's scrubbed arguments or result content;
+/// longer text is cut ([`scrub_and_bound`]).
 const MAX_ARGUMENTS_BYTES: usize = 4096;
 
 /// Maximum byte length of each correlation id in an audit record.
@@ -266,12 +268,10 @@ impl ToolAuditLog {
 /// Adapter that sanitizes tool call arguments and result content before
 /// writing to a [`ToolAuditLog`].
 ///
-/// Raw `ToolCall.arguments` JSON is never persisted. Instead, the adapter:
-/// 1. Serializes the arguments to a string
-/// 2. Truncates to [`MAX_ARGUMENTS_BYTES`]
-/// 3. Runs the string through a [`LogScrubber`] to redact secrets
-///
-/// Similarly, result content is scrubbed before persistence.
+/// Raw `ToolCall.arguments` JSON is never persisted. Instead, the adapter
+/// serializes the arguments to a string, runs it through a [`LogScrubber`]
+/// to redact secrets and cuts what is left to [`MAX_ARGUMENTS_BYTES`]
+/// ([`scrub_and_bound`]). Result content goes through the same steps.
 #[derive(Debug)]
 pub struct ScrubAuditAdapter {
     log: Arc<ToolAuditLog>,
@@ -304,8 +304,7 @@ impl ScrubAuditAdapter {
     ) -> std::io::Result<()> {
         let ts_ms = chrono::Utc::now().timestamp_millis();
         let arguments_raw = serde_json::to_string(&call.arguments).unwrap_or_default();
-        let arguments_bounded = truncate_str(&arguments_raw, MAX_ARGUMENTS_BYTES);
-        let arguments_scrubbed = self.scrubber.scrub(arguments_bounded);
+        let arguments_scrubbed = scrub_and_bound(&self.scrubber, &arguments_raw);
 
         let line = AuditLine::Admit {
             ts_ms,
@@ -334,8 +333,7 @@ impl ScrubAuditAdapter {
             ToolResult::Ok { .. } => (true, result.text_content()),
             ToolResult::Err(e) => (false, format!("{e}")),
         };
-        let content_bounded = truncate_str(&raw_content, MAX_ARGUMENTS_BYTES);
-        let content_scrubbed = self.scrubber.scrub(content_bounded);
+        let content_scrubbed = scrub_and_bound(&self.scrubber, &raw_content);
 
         let line = AuditLine::Result {
             ts_ms,
@@ -370,8 +368,29 @@ fn bounded_correlation(correlation: &CorrelationEnvelope) -> CorrelationEnvelope
     }
 }
 
-/// Truncate a string to at most `max_bytes` UTF-8 bytes, appending
-/// `[truncated]` if it was shortened.
+/// `text` with its secrets redacted by `scrubber`, cut to at most
+/// [`MAX_ARGUMENTS_BYTES`].
+///
+/// The whole text is scrubbed first: the scrubber matches a known secret by
+/// its whole value, so a secret straddling the cut would no longer match
+/// once cut and its kept prefix would be written in clear. A prefix of the
+/// scrubbed text holds nothing the scrubbed text does not, so cutting it
+/// afterwards exposes nothing; the cut still backs up to the start of a
+/// redaction marker it would split, so a record never ends in half a
+/// `[REDACTED:…]` tag.
+fn scrub_and_bound(scrubber: &LogScrubber, text: &str) -> String {
+    let scrubbed = scrubber.scrub(text);
+    let mut kept = truncate_str(&scrubbed, MAX_ARGUMENTS_BYTES);
+    if kept.len() < scrubbed.len()
+        && let Some(marker) = kept.rfind("[REDACTED")
+        && !kept[marker..].contains(']')
+    {
+        kept = &kept[..marker];
+    }
+    kept.to_string()
+}
+
+/// `s` cut to at most `max_bytes` UTF-8 bytes, at a char boundary.
 fn truncate_str(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
@@ -826,6 +845,60 @@ mod tests {
             "arguments must be truncated: got {} bytes",
             args.len()
         );
+    }
+
+    /// bug-944622: a configured secret that straddles the
+    /// [`MAX_ARGUMENTS_BYTES`] cut leaves none of itself in the line, in a
+    /// call's arguments or in its result, and the cut never splits the
+    /// redaction marker that replaced it.
+    #[tokio::test]
+    async fn truncation_never_keeps_part_of_a_secret() {
+        const SECRET: &str = "canary-secret-0123456789abcdef";
+        let dir = TempDir::new().expect("tempdir");
+        let log = Arc::new(ToolAuditLog::open(dir.path()).await.expect("open"));
+        let scrubber = Arc::new(LogScrubber::empty());
+        scrubber
+            .add_literal_value(SECRET, "CANARY")
+            .expect("literal secret");
+        let adapter = ScrubAuditAdapter::new(log.clone(), scrubber);
+
+        // The serialized arguments are `{"content":"<padding><secret>"}`:
+        // the secret starts ten bytes before the cut and ends after it.
+        let prefix = r#"{"content":""#.len();
+        let padding = "x".repeat(MAX_ARGUMENTS_BYTES - 10 - prefix);
+        let text = format!("{padding}{SECRET} and more text after it");
+        let call = ToolCall::at(
+            "straddle",
+            "write_file",
+            serde_json::json!({ "content": text }),
+            1_700_000_000_000,
+        );
+        let result = ToolResult::text(format!("{}{SECRET} trailing", "y".repeat(4_086)));
+        adapter
+            .record_admit(&call, &CorrelationEnvelope::empty())
+            .await
+            .expect("admit");
+        adapter
+            .record_result(&call, &result, &CorrelationEnvelope::empty())
+            .await
+            .expect("result");
+
+        let lines = read_lines(log.path()).await;
+        assert_eq!(lines.len(), 2);
+        for (line, field) in lines.iter().zip(["arguments_scrubbed", "content_scrubbed"]) {
+            assert!(
+                !line.contains(&SECRET[..8]),
+                "{field} keeps part of the secret"
+            );
+            let json: serde_json::Value = serde_json::from_str(line).expect("parse JSON");
+            let kept = json[field].as_str().expect("scrubbed text");
+            assert!(
+                kept.len() <= MAX_ARGUMENTS_BYTES,
+                "{field}: {} bytes",
+                kept.len()
+            );
+            assert!(!kept.contains("[REDACTED"), "{field} ends in half a marker");
+        }
     }
 
     // ── 16 ────────────────────────────────────────────────────────────────

@@ -3131,7 +3131,7 @@ fn graph_unsupported_flags(
 
 /// Execute plans via the Graph Engine path.
 ///
-/// Loads plans using the Runner v2 plan_loader, converts each to a Graph
+/// Loads the plans under `plans_dir` (`runner::plan_loader`), converts each to a Graph
 /// via `roko_graph::convert::plan_to_graph` (default) or
 /// `roko_graph::topology::ProductionPlanTopology` (when `rich_topology` is
 /// true), and runs them through the GraphEngine with the default cell registry.

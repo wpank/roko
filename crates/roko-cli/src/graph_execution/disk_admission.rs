@@ -24,7 +24,7 @@ use roko_core::{Body, Kind, Signal};
 use crate::runner::conductor_adapter::ConductorRing;
 
 /// Space an attempt's worktree is expected to grow by, in MB: a checkout and
-/// its build artifacts. Runner-v2 reserved the same.
+/// its build artifacts.
 pub const WORKTREE_GROWTH_ESTIMATE_MB: u64 = 3 * 1024;
 
 /// How often an admission that waits for headroom measures the free space

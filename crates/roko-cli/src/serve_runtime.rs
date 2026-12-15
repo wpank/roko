@@ -1473,7 +1473,7 @@ fn prepare_plan_execution_root(workdir: &Path, plan_target: &Path) -> anyhow::Re
         })?;
         if !parent.join("tasks.toml").is_file() {
             anyhow::bail!(
-                "runner v2 requires a tasks.toml plan directory; file target is not inside one: {}",
+                "a plan run needs a tasks.toml plan directory; the file target is not inside one: {}",
                 absolute_target.display()
             );
         }

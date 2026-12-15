@@ -2115,8 +2115,7 @@ impl PreparedGraphCheckpoint {
 ///
 /// `requested_path` behaves as a checkpoint directory unless it has a `.json`
 /// extension.  A file path is only unambiguous for a single-plan invocation.
-/// The CLI's historical bare `--resume-plan` default is mapped to the canonical
-/// Graph checkpoint root instead of overwriting Runner v2's executor snapshot.
+/// `None` is the canonical Graph checkpoint root, `.roko/state/graph/`.
 pub fn prepare_graph_checkpoint(
     workdir: &Path,
     requested_path: Option<&Path>,

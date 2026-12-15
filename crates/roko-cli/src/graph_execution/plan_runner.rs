@@ -828,8 +828,8 @@ pub const fn outbound_floor(
 
 /// Execute plans via the Graph Engine path.
 ///
-/// Loads plans using the Runner v2 plan_loader, converts each to a Graph
-/// via `roko_graph::convert::plan_to_graph` (default) or
+/// Loads the plans under `plans_dir` (`runner::plan_loader`), converts each
+/// to a Graph via `roko_graph::convert::plan_to_graph` (default) or
 /// `roko_graph::topology::ProductionPlanTopology` (when `rich_topology` is
 /// true), and runs them through the GraphEngine with the default cell registry.
 pub async fn run_graph_plan(params: GraphPlanRunParams) -> anyhow::Result<i32> {
@@ -1114,9 +1114,9 @@ async fn run_graph_plan_body(
     let plan_order = super::plan_set::plan_set_order(workdir, plans_dir, &plans)?;
     let plan_execution_order = plan_order.order.clone();
 
-    // Build the same provider/config/extension foundation used by runner-v2.
-    // Graph tasks are Activities, but they must still share rate limits,
-    // health state, prompt context, MCP/plugin handlers, and safety contracts.
+    // The run's provider, config and extension foundation: every task of
+    // every plan shares its rate limits, health state, prompt context,
+    // MCP/plugin handlers and safety contracts.
     let mut roko_config = roko_core::config::loader::load_config_validated(workdir)
         .map_err(|error| anyhow!("load Graph runtime config: {error}"))?
         .into_config();
@@ -1284,7 +1284,7 @@ async fn run_graph_plan_body(
         return Ok(RunExit::from(1));
     }
 
-    // Merge CLI flag with config (same logic as runner-v2).
+    // `--dangerously-skip-permissions`, or `[runner]`'s setting of the same name.
     let dangerously_skip_permissions =
         dangerously_skip_permissions || roko_config.runner.dangerously_skip_permissions;
 
@@ -1759,9 +1759,8 @@ async fn run_graph_plan_body(
 
     // ── Spawn interactive TUI thread ─────────────────────────────────
     //
-    // Replicates the runner-v2 approval TUI pattern: spawn the App on a
-    // dedicated OS thread so it owns the terminal while the async engine
-    // drives execution on the current task.
+    // The App runs on a dedicated OS thread, so it owns the terminal while
+    // the async engine drives execution on the current task.
     let mut tui_session: Option<TuiSession> = None;
     if launch_tui {
         // Redirect stderr to a log file so tracing output does not
@@ -2382,10 +2381,9 @@ pub fn apply_run_switches(
 /// saves `cascade_router` through; `error_patterns` is the dispatch
 /// factory's error-pattern store, which prompts read.
 ///
-/// It builds the same feedback infrastructure that Runner-v2 used, so Graph
-/// engine runs produce episodes, efficiency events, playbook outcomes,
-/// routing observations, experiment settlements, and daimon feedback; their
-/// verified passes also write playbooks (gap-89f985).
+/// Graph engine runs produce episodes, efficiency events, playbook outcomes,
+/// routing observations, experiment settlements, and daimon feedback through
+/// it; their verified passes also write playbooks (gap-89f985).
 /// [`run_graph_plan`] wires its dispatcher with it, and the learning wiring
 /// census (`tests/learning_wiring_census.rs`, S01 §4.8) inspects the same
 /// object graph through `GraphTaskDispatcher::wiring_report`.
@@ -2414,7 +2412,7 @@ pub fn build_graph_feedback_context(
     // ── P0-04: CodingOracle ─────────────────────────────────────────────
     //
     // Persists across the plan run, accumulating build/test observations
-    // for predictive gate feedback. Mirrors Runner-v2's CodingOracle.
+    // for predictive gate feedback.
     let coding_oracle = std::sync::Arc::new(roko_learn::oracles::coding::CodingOracle::new());
     // M3 (S04): the self-model, loaded when `[self_model] mode` is not off,
     // shadow by default (decision 2 of 2026-10-15, superseding decision
@@ -3663,7 +3661,7 @@ async fn run_one_plan(
         );
     }
 
-    // Convert Runner v2 tasks into PlanTaskInfo for the converter, with the
+    // Convert the plan's tasks into PlanTaskInfo for the converter, with the
     // mapping the resume preview uses (gap-be7368). Each task's retry budget
     // is `--max-retries`, else what it authors, else set by the adaptive gate
     // thresholds.

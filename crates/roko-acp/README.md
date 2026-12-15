@@ -122,8 +122,8 @@ cargo test -p roko-acp --test provider_failover
 
 - A workflow template runs this crate's pipeline directly. The graph controller it once fell back to was never
   driven (gap-38a529).
-- Plan tasks, `roko chat` and editor sessions build their system prompts with one constructor, so a pinned file
-  keeps the working directory and session line in the prompt (find-abe4be, `8b113e7fe`).
+- Plan tasks, roko's chat (plain `roko`) and editor sessions build their system prompts with one constructor, so a
+  pinned file keeps the working directory and session line in the prompt (find-abe4be, `8b113e7fe`).
 - The crate does not depend on roko-serve, which it never used, so a serve change does not rebuild it
   (find-bd233f, `253671b1b`).
 - A prompt fails over like a Graph task (gap-28ceb9).

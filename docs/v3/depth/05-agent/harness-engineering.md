@@ -129,8 +129,8 @@ decisions. Record what worked, what failed, and why.
 - Efficiency events per-turn to `.roko/learn/efficiency.jsonl`
 - CascadeRouter persistence to `.roko/learn/cascade-router.json`
 - Adaptive gate thresholds (EMA per rung) to `.roko/learn/gate-thresholds.json`
-- Gate failure replan: `build_gate_failure_plan_revision` feeds gate results
-  back into agent dispatch
+- Retry feedback: a failed check's output, classified (`classify_step_failure`),
+  goes into the next try's prompt (`graph_task_dispatch/verification.rs`)
 - Playbook store: top when/then matches queried at dispatch time and injected
   into system prompts
 

@@ -81,7 +81,7 @@ never handles two failure paths; there is only one: the verdict.
 - A gate with malformed input returns `Verdict::fail("signal body is not a GatePayload: ...")`
 - A gate whose test suite has 3 failures returns `Verdict::fail("test foo::bar ... FAILED; ...")`
 
-All four are verdicts. The pipeline, ratchet, adaptive thresholds, and feedback
+All four are verdicts. The pipeline, adaptive thresholds, and feedback
 systems never pattern-match on `Result::Err`.
 
 ### 1.2 The Verdict Type
@@ -1214,20 +1214,21 @@ cargo run -p roko-cli -- plan run plans/<dir>
 
 ## Depth files
 
-| # | File | Scope |
-|---|------|-------|
-| 01 | `depth/07-gates/01-gate-trait.md` | Verify protocol, Verdict type, contract invariants |
-| 02 | `depth/07-gates/02-gate-implementations.md` | The gates: structure, construction, error summarization |
-| 03 | `depth/07-gates/03-rung-pipeline.md` | 7-rung selector, complexity mapping, escalation, capabilities |
-| 04 | `depth/07-gates/04-gate-pipeline.md` | GatePipeline, ComposedGatePipeline, short-circuit behavior |
-| 05 | `depth/07-gates/05-artifact-store.md` | BLAKE3 content-addressed store, deduplication, forensic chain |
-| 06 | `depth/07-gates/06-ratcheting.md` | GateRatchet, monotonic progress, thrashing prevention |
-| 07 | `depth/07-gates/07-adaptive-thresholds.md` | EMA, retry budget, skip advisory, SPC extensions |
-| 08 | `depth/07-gates/08-process-reward-models.md` | Promise/Progress, self-supervised PRM, reward shaping |
-| 09 | `depth/07-gates/09-agent-feedback.md` | Feedback filter, severity classification, token economy |
-| 10 | `depth/07-gates/10-evaluation-lifecycle.md` | 14 loops, 5 speed tiers, composition |
-| 11 | `depth/07-gates/11-autonomous-eval-generation.md` | Test generation pipeline, red-green validation |
-| 12 | `depth/07-gates/12-evoskills.md` | Self-evolving skill library, adversarial verification |
-| 13 | `depth/07-gates/13-forensic-replay.md` | Causal chain, content-addressed audit, regulatory compliance |
-| 14 | `depth/07-gates/14-verdicts-as-signals.md` | Verdict-to-Signal transformation, downstream consumers |
-| 15 | `depth/07-gates/15-continuous-progress-scores.md` | TD+GAE estimation, partial-success replanning, AgentPRM |
+| File | Scope |
+|------|-------|
+| [Gate Trait](depth/07-gates/gate-trait.md) | Verify protocol, Verdict type, contract invariants |
+| [Gate Implementations](depth/07-gates/gate-implementations.md) | The gates: structure, construction, error summarization |
+| [7-Rung Selector](depth/07-gates/7-rung-selector.md) | 7-rung selector, complexity mapping, escalation, capabilities |
+| [Gate Dispatch Wiring](depth/07-gates/gate-dispatch-wiring.md) | Which caller runs which gates |
+| [Gate Pipeline](depth/07-gates/gate-pipeline.md) | GatePipeline, ComposedGatePipeline and its composition modes, short-circuit behavior |
+| [Artifact Store](depth/07-gates/artifact-store.md) | BLAKE3 content-addressed store, deduplication |
+| [Adaptive Thresholds](depth/07-gates/adaptive-thresholds-ema.md) | EMA, retry budget, skip advisory, SPC extensions |
+| [Process Reward Models](depth/07-gates/process-reward-models.md) | Promise/Progress, self-supervised PRM, reward shaping |
+| [Agent Feedback from Gates](depth/07-gates/agent-feedback-from-gates.md) | Feedback filter, severity classification, token economy |
+| [Evaluation Lifecycle](depth/07-gates/evaluation-lifecycle.md) | 14 loops, 5 speed tiers, composition |
+| [Autonomous Eval Generation](depth/07-gates/autonomous-eval-generation.md) | The generated-test and property-test rungs, and the test generation design |
+| [EvoSkills](depth/07-gates/evoskills.md) | Self-evolving skill library, adversarial verification |
+| [Verdicts as Signals](depth/07-gates/verdicts-as-signals.md) | Verdict-to-Signal transformation, downstream consumers |
+
+The ratchet (section 7) and forensic replay (section 14) are designs roko does not implement,
+so they have no depth page.

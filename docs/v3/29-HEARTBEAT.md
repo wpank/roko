@@ -376,7 +376,7 @@ tier gate decision:
 3. **COMPOSE** _(T1/T2 only)_: Assemble context via VCG auction (T2) or fixed-template
    (T1). Token budget: ~4,000 (T1) or ~32,000 (T2).
 4. **ACT** _(T1/T2 only)_: Call the LLM through CascadeRouter model selection.
-5. **VERIFY** _(if acted)_: Gate pipeline with ratcheting and adaptive thresholds.
+5. **VERIFY** _(if acted)_: Gate pipeline with adaptive thresholds.
 6. **PERSIST + BROADCAST**: Store Signal with lineage. Publish Pulse.
 7. **REACT**: Episode log, Daimon PAD update, Router feedback, prediction calibration.
 

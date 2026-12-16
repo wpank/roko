@@ -166,7 +166,6 @@ BLAKE3 content addressing is consistent across the codebase:
 | `ArtifactStore` | Gate output bytes | BLAKE3 |
 | `Signal` (Engram) | Signal content | BLAKE3 |
 | `FileSubstrate` | Signal bodies (JSONL) | BLAKE3 |
-| `ForensicReplayBuilder` | Causal chain elements | BLAKE3 |
 | Worktree fingerprinting | Deterministic gate inputs | BLAKE3 |
 
 Any artifact or signal can be cross-referenced by hash. A verdict's detail
@@ -175,13 +174,13 @@ compute it from the store or from the verdict's detail field.
 
 ---
 
-## 8. Runner Gate Adapter
+## 8. Filesystem-Backed Generated Test Artifacts
 
-The `RunnerProductionGateAdapter` in `gate_adapter.rs` integrates the
-artifact store with the runner event loop. The `FsGeneratedArtifactStore`
-provides filesystem-backed storage for generated test artifacts and
-evidence bundles, complementing the in-memory `ArtifactStore` for
-production use.
+`FsGeneratedArtifactStore` (`crates/roko-cli/src/runner/gate_adapter.rs`)
+keeps generated test artifacts on disk under `.roko/`, for the ladder's
+generated-test rung. Only `run_gate_once`, which roko-cli keeps for its tests
+(gap-c42c8e), builds one; `ProductionGateService` gets no generated tests, so
+on the ladder that rung reports a `stub/not wired` skip.
 
 ---
 
@@ -224,7 +223,8 @@ efficient reference counting.
 
 ## 10. Relationship to Forensic AI
 
-The artifact store is a building block for forensic causal replay. To
+roko has no forensic causal replay ([07-GATES.md section 14](../../07-GATES.md#14-forensic-ai-and-causal-replay)
+is the design). The artifact store would be one of its building blocks. To
 replay an agent's verification history:
 
 1. Retrieve the signal by hash from the Substrate.

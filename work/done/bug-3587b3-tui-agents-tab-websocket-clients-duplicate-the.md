@@ -2,15 +2,16 @@
 id = "bug-3587b3"
 kind = "bug"
 title = "TUI Agents-tab websocket clients duplicate the hub's agent output, dial a hard-coded serve port, and never connect under plan run --tui"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-cli/tui"]
 created = 2026-12-09
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "2163a2d2c"
 source = "audit cli-tui TUI-09 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD3 (tui)"
 anchors = ["crates/roko-cli/src/tui/app/channels.rs::App::sync_agent_stream_clients", "crates/roko-cli/src/tui/ws_client.rs::AgentStreamClient"]
@@ -19,6 +20,18 @@ links = { depends_on = [], blocks = [], related = ["gap-aabeff"], supersedes = [
 
 [[verify]]
 command = "! grep -rq 'agent_stream_clients' crates/roko-cli/src && cargo test -p roko-cli --lib tui::app"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T20:04:43Z"
+commit = "2163a2d2c"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T18:24:19Z"
+forced = false
+evidence = "2163a2d2c deletes the Agents-tab websocket path (tui/ws_client.rs, the App's agent_stream_* fields and resolvers, sync/drain/clear_agent_stream_clients, TuiState::ingest_stream_chunk, mark_agent_stream_*, push_agent_output_record), the uncalled inline/agent_events.rs, roko-cli's tokio-tungstenite and the deprecated ROKO_SERVER_URL; the topology fetch asks the workspace's own serve (serve_lifecycle::running_workspace_serve). Red first: agents_tab_records_hub_output_once with a stand-in serve found three records for one line before; after, one line adds one record; topology_fetch_asks_the_workspaces_own_serve passes. rcargo test -p roko-cli --no-fail-fast: lib 3625 passed, bin 423, every integration binary, 0 failed; clippy -D warnings clean. The hub's own first-line duplicate is bug-e462e5."
 +++
 
 ## Problem

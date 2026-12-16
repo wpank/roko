@@ -2,15 +2,16 @@
 id = "bug-868081"
 kind = "bug"
 title = "The TUI writes its own log into the .roko/ directory it watches, with no path filter, so every log line wakes its refresh path"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
 subsystem = ["roko-cli/tui"]
 created = 2026-12-09
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "ea37e6906"
 source = "audit cli-tui TUI-04 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD3 (tui)"
 anchors = ["crates/roko-cli/src/tui/app/mod.rs::tui_log_path", "crates/roko-cli/src/tui/fs_watch.rs::watch_roko_dir"]
@@ -19,6 +20,18 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -rqw 'fn refresh_handler_ignores_the_tui_log' crates/roko-cli/src/tui && cargo test -p roko-cli --lib refresh_handler_ignores_the_tui_log"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T20:04:16Z"
+commit = "ea37e6906"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:19Z"
+forced = false
+evidence = "ea37e6906: fs_watch's notify handler and poll fallback wake the dashboard only for what it consumes (ConsumedPaths: events.jsonl, the state/plans/gates trees, files directly in learn/, matched under the watched and canonical .roko/), and the TUI logs to .roko/logs/tui.log (RokoLayout::tui_log). Red first: refresh_handler_ignores_the_tui_log and poll_fallback_ignores_the_tui_log failed before (a tui.log write sent Coalesced) and pass after. rcargo test -p roko-cli --no-fail-fast: 0 failed; clippy -D warnings clean."
 +++
 
 ## Problem

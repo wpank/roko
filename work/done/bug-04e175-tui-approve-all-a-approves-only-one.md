@@ -2,15 +2,16 @@
 id = "bug-04e175"
 kind = "bug"
 title = "TUI approve-all (A) approves only one request, and every TUI approval also goes to a SurfaceEvent broadcast nobody subscribes to"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
 subsystem = ["roko-cli/tui"]
 created = 2026-12-09
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "a5605be8a"
 source = "audit cli-tui TUI-08 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD3 (tui)"
 anchors = ["crates/roko-cli/src/tui/app/actions/approval.rs::App::dispatch_approval", "crates/roko-cli/src/tui/app/mod.rs::App::subscribe_surface_events"]
@@ -19,6 +20,18 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rq 'surface_event_tx' crates/roko-cli/src/tui && grep -rqw 'fn approve_all_decides_every_held_task' crates/roko-cli/src/tui && cargo test -p roko-cli --lib approve_all_decides_every_held_task"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T20:04:30Z"
+commit = "a5605be8a"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:19Z"
+forced = false
+evidence = "a5605be8a deletes the SurfaceEvent broadcast (surface_event_tx, subscribe_surface_events, emit_surface_event, PendingApproval::run_id); A decides every held task the last snapshot shows waiting (App::held_tasks), each through the review log path (the attached run's Approve command, or record_review with no run attached, as roko plan review and MCP confirm_answer do), and a decided task is not offered again. Red first: approve_all_decides_every_held_task failed before (only p1/T1 approved) and passes after, with approve_all_records_each_decision_without_a_run. rcargo test -p roko-cli --no-fail-fast: 0 failed; clippy -D warnings clean. Filed find-994459 (the agent approval-request channel has no sender)."
 +++
 
 ## Problem

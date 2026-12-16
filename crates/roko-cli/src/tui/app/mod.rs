@@ -11,7 +11,7 @@ mod modals;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{self, Stdout, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -196,12 +196,11 @@ pub struct App {
     git_bg_generation: u64,
     /// Highest generation that has been applied to the TUI state.
     git_applied_generation: u64,
-    /// P1-40: Broadcast sender for SurfaceEvent commands produced by TUI actions.
-    ///
-    /// TUI actions (approve, reject, pause, cancel, etc.) emit SurfaceEvent
-    /// objects through this channel so external consumers (serve, runner) can
-    /// translate them into execution effects.
-    surface_event_tx: tokio::sync::broadcast::Sender<roko_core::runtime_event::SurfaceEvent>,
+    /// The tasks a Graph run holds for review that the last snapshot shows
+    /// waiting, as `<plan>/<task>`, each with whether this TUI already sent
+    /// its decision. A decided task is not offered again while it waits for
+    /// the run to take the decision.
+    held_tasks: BTreeMap<String, bool>,
 }
 
 /// Bundle of git data collected by the watcher-driven git refresh path.
@@ -1139,7 +1138,7 @@ impl App {
             git_bg_rx: None,
             git_bg_generation: 0,
             git_applied_generation: 0,
-            surface_event_tx: tokio::sync::broadcast::channel(64).0,
+            held_tasks: BTreeMap::new(),
         };
         app.fx_config = EffectsConfig::load_from_root(&app.workdir);
         // The verdicts aggregator opens when `main_loop` starts.
@@ -1365,23 +1364,6 @@ impl App {
     /// Install a live process supervisor used for per-agent process metrics.
     pub fn set_process_supervisor(&mut self, supervisor: Arc<ProcessSupervisor>) {
         self.process_supervisor = Some(supervisor);
-    }
-
-    /// Subscribe to the SurfaceEvent broadcast channel (P1-40).
-    ///
-    /// Returns a receiver that yields every `SurfaceEvent` produced by TUI
-    /// actions (approve, reject, pause, cancel, etc.).
-    pub fn subscribe_surface_events(
-        &self,
-    ) -> tokio::sync::broadcast::Receiver<roko_core::runtime_event::SurfaceEvent> {
-        self.surface_event_tx.subscribe()
-    }
-
-    /// Emit a `SurfaceEvent` from a TUI action (P1-40).
-    ///
-    /// Best-effort: drops the event silently if no receivers are subscribed.
-    fn emit_surface_event(&self, event: roko_core::runtime_event::SurfaceEvent) {
-        let _ = self.surface_event_tx.send(event);
     }
 
     fn enter_terminal(&self) -> Result<TuiTerminal> {

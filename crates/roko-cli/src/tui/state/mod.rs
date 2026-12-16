@@ -61,9 +61,7 @@ pub struct PendingApproval {
     pub description: String,
     /// The raw command or tool call.
     pub command: String,
-    /// Optional graph execution run ID (P1-40: SurfaceEvent command path).
-    pub run_id: Option<String>,
-    /// Optional approval identifier (P1-40: SurfaceEvent command path).
+    /// For a held task, `<plan>/<task>`: what the decision names.
     pub approval_id: Option<String>,
     /// Whether this offers a task a Graph run holds for review, whose
     /// `approval_id` is `<plan>/<task>`: an Approve or Reject command on the
@@ -85,9 +83,9 @@ impl PendingApproval {
                 "Task {task_id} of plan {plan_id} passed its gates and waits for a review.\n\
                  Its diff is in the portal's review pane and in\n\
                  .roko/state/review-holds/{plan_id}/{task_id}.json.\n\
-                 y approves it and n rejects it, as roko plan review {plan_id} {task_id} does."
+                 y approves it and n rejects it, as roko plan review {plan_id} {task_id} does;\n\
+                 A approves every task that waits."
             ),
-            run_id: None,
             approval_id: Some(id),
             held_task: true,
         }

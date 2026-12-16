@@ -189,18 +189,25 @@ impl App {
     /// Offer a task that `snapshot` shows awaiting approval, one a Graph run
     /// holds for review, as the pending approval named `<plan>/<task>`, and
     /// open the approval prompt when no other prompt is open. The offer, and
-    /// its prompt, go once that task no longer waits. An agent's own approval
-    /// request is never replaced.
+    /// its prompt, go once that task no longer waits. A task this TUI already
+    /// decided is not offered while it waits for the run to take the
+    /// decision. An agent's own approval request is never replaced.
     pub(super) fn offer_held_task(&mut self, snapshot: &roko_core::DashboardSnapshot) {
         use crate::graph_task_dispatch::AWAITING_APPROVAL_PHASE;
 
-        let mut waiting: Vec<(&str, &str)> = snapshot
+        // A decision is kept only while its task still waits: a task that
+        // waits again later (its next attempt) is offered afresh.
+        let decided = std::mem::take(&mut self.held_tasks);
+        self.held_tasks = snapshot
             .tasks
             .values()
             .filter(|task| task.phase == AWAITING_APPROVAL_PHASE)
-            .map(|task| (task.plan_id.as_str(), task.task_id.as_str()))
+            .map(|task| {
+                let approval_id = format!("{}/{}", task.plan_id, task.task_id);
+                let was_decided = decided.get(&approval_id).copied().unwrap_or(false);
+                (approval_id, was_decided)
+            })
             .collect();
-        waiting.sort_unstable();
         let offered = self
             .tui_state
             .pending_approval
@@ -208,9 +215,7 @@ impl App {
             .filter(|pending| pending.held_task)
             .and_then(|pending| pending.approval_id.clone());
         if let Some(offered) = offered
-            && !waiting
-                .iter()
-                .any(|(plan_id, task_id)| offered == format!("{plan_id}/{task_id}"))
+            && !self.held_tasks.contains_key(&offered)
         {
             self.tui_state.pending_approval = None;
             if matches!(
@@ -223,7 +228,12 @@ impl App {
         if self.tui_state.pending_approval.is_some() {
             return;
         }
-        let Some((plan_id, task_id)) = waiting.first().copied() else {
+        let Some((plan_id, task_id)) = self
+            .held_tasks
+            .iter()
+            .find(|(_, decided)| !**decided)
+            .and_then(|(approval_id, _)| approval_id.rsplit_once('/'))
+        else {
             return;
         };
         let offer = PendingApproval::for_held_task(plan_id, task_id);
@@ -250,6 +260,19 @@ impl App {
         for ack in ack_rx.drain() {
             use crate::execution_control::{CommandAckStatus, ExecutionCommandKind};
             let pending_kind = self.pending_exec_commands.remove(&ack.command_id);
+            // A decision the run did not take leaves its task to decide again.
+            if let Some(
+                ExecutionCommandKind::Approve { approval_id }
+                | ExecutionCommandKind::RejectApproval { approval_id, .. },
+            ) = &pending_kind
+                && matches!(
+                    ack.status,
+                    CommandAckStatus::Rejected | CommandAckStatus::Failed
+                )
+                && let Some(decided) = self.held_tasks.get_mut(approval_id)
+            {
+                *decided = false;
+            }
             match ack.status {
                 CommandAckStatus::Accepted => {
                     let msg = ack.message.unwrap_or_else(|| "command accepted".into());

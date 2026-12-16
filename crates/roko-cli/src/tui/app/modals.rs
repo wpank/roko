@@ -52,7 +52,6 @@ impl App {
             agent_id: role.clone(),
             description: approval_id,
             command: command.clone(),
-            run_id: None,
             approval_id: None,
             held_task: false,
         });

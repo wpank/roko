@@ -2,15 +2,16 @@
 id = "gap-31d286"
 kind = "gap"
 title = "docs/v3 still describes the safety machinery find-2acc74 deleted: AgentWarrant, the safety budget, the temporal monitor, AllowlistGuard and SpendingLimiter"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["docs"]
 created = 2026-12-15
-updated = 2026-12-15
-last_verified = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "55320c105"
 source = "refactor round 2 (R2-N1 docs) while closing gap-904c78"
 discovered_from = "gap-904c78"
 anchors = ["docs/v3/12-SAFETY.md", "docs/v3/depth/05-agent/safety-layer.md", "docs/v3/depth/12-safety/adaptive-risk.md", "docs/v3/depth/12-safety/temporal-logic.md"]
@@ -19,6 +20,17 @@ links = { depends_on = ["gap-5a09e2"], blocks = [], related = ["find-2acc74", "g
 
 [[verify]]
 command = "! grep -rqE 'AgentWarrant|SafetyBudgetTracker|TemporalMonitor|AllowlistGuard|SpendingLimiter|OperationalConfidenceTracker|safety/(risk|temporal|allowlist|spending)[.]rs' docs/v3 && python3 tools/docs_integrity/check_markdown_links.py"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T15:32:36Z"
+commit = "55320c105"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:16:16Z"
+forced = false
+evidence = "docs/v3 describes the safety layer as it is (55320c105): 12-SAFETY.md sections 3, 8.2, 12 and 14 cover check_plugin_tier, the real AgentContract and restricted contract, the per-turn caps and plan budget, and say no temporal logic runs; safety-layer.md and permits-allowlists.md match the code and the one tool policy; adaptive-risk.md and the 17-/18- copies are deleted, capability-tokens.md and temporal-logic.md are marked design only. The verify grep finds nothing and check_markdown_links.py passes; Docs Lint stale-phrase and citation steps pass."
 +++
 
 ## Problem

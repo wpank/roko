@@ -2,14 +2,16 @@
 id = "bug-6a3ff4"
 kind = "bug"
 title = "roko chat's /changes writes the person's .git/index: its git diff --name-status HEAD refreshes stat data under index.lock (bug-2b0db2's class)"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/chat"]
 created = 2026-12-11
-updated = 2026-12-11
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "8568fa4ee"
 source = "refactor round 2026-12-09, RH2 policy, while fixing bug-2b0db2"
 discovered_from = "bug-2b0db2"
 anchors = ["crates/roko-cli/src/chat_inline/commands.rs"]
@@ -17,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["bug-2b0db2", "bug-c206ec"], 
 
 [[verify]]
 command = "grep -rqw 'fn chat_changes_writes_nothing' crates/roko-cli/src/chat_inline && cargo test -p roko-cli --lib chat_changes_writes_nothing"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:02:54Z"
+commit = "8568fa4ee"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:09Z"
+forced = false
+evidence = "8568fa4ee: /changes runs git -c diff.autoRefreshIndex=false diff --numstat HEAD (content-based, never refreshes the index) and lists each changed file with its line counts; chat_changes_writes_nothing and chat_git_reads_write_nothing (now covering /changes) failed before (index rewritten) and pass after; chat_inline lib tests 92 passed"
 +++
 
 ## Problem

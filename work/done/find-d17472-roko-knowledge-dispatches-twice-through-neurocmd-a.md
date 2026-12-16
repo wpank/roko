@@ -17,6 +17,9 @@ discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/knowledge.rs::NeuroCmd", "crates/roko-cli/src/commands/knowledge.rs::cmd_neuro"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
+[[verify]]
+command = "! grep -rq 'NeuroCmd' crates/roko-cli/src && grep -rqw 'fn knowledge_gc_dry_run_removes_nothing' crates/roko-cli/src/ && cargo test -p roko-cli --bin roko commands::knowledge"
+
 [closed]
 at = 2026-12-16
 at_ts = "2026-12-16T16:22:30Z"

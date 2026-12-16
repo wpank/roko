@@ -17,6 +17,9 @@ discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/show.rs", "crates/roko-cli/src/commands/dashboard.rs", "crates/roko-cli/src/term_style.rs::truncate"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
+[[verify]]
+command = "! grep -rqE 'fn (format_percent|format_cost|format_currency|format_duration_ms)[(]' crates/roko-cli/src/commands && cargo test -p roko-cli --lib percents_counts_and_milliseconds_read_one_way"
+
 [closed]
 at = 2026-12-16
 at_ts = "2026-12-16T16:22:39Z"

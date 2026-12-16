@@ -17,6 +17,9 @@ discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/main.rs::Cli", "crates/roko-cli/src/commands/plan.rs::PlanCmd"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
+[[verify]]
+command = "grep -rqw 'fn command_groups_cover_the_visible_commands' crates/roko-cli/src/ && cargo test -p roko-cli --bin roko command_groups_cover_the_visible_commands"
+
 [closed]
 at = 2026-12-16
 at_ts = "2026-12-16T16:22:40Z"

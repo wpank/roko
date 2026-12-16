@@ -17,6 +17,9 @@ discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/plan.rs::cmd_plan_run_engine"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
+[[verify]]
+command = "grep -q 'pub(crate) struct PlanRunArgs' crates/roko-cli/src/commands/plan.rs && ! grep -q 'too_many_arguments' crates/roko-cli/src/commands/plan.rs && cargo test -p roko-cli --bin roko cli_parses_plan_resume_flag"
+
 [closed]
 at = 2026-12-16
 at_ts = "2026-12-16T15:41:46Z"

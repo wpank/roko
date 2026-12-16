@@ -17,6 +17,9 @@ discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/main.rs::Cli", "crates/roko-cli/src/commands/plan.rs::graph_unsupported_flags"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
+[[verify]]
+command = "grep -rqw 'fn agent_flags_parse_only_where_they_apply' crates/roko-cli/src/ && cargo test -p roko-cli --bin roko agent_flags_parse_only_where_they_apply"
+
 [closed]
 at = 2026-12-16
 at_ts = "2026-12-16T15:39:28Z"
@@ -27,7 +30,7 @@ via = "work-batch"
 size = "M"
 claimed_at = "2026-12-16T15:15:20Z"
 forced = false
-evidence = "a7cbe0c44 (test fixed in 7f39f3e2e): --role and --effort (AgentArgs, env ROKO_ROLE/ROKO_EFFORT) live on run and research, --resume on research, --role on config providers test and models route; --headless (roko daemon start) is gone; graph_unsupported_flags lost its two arms. main_tests agent_flags_parse_only_where_they_apply: plan run --effort is an UnknownArgument error, run --effort high parses; bin suite 422 passed."
+evidence = "a7cbe0c44 (tests fixed in 7f39f3e2e; a flag given before its subcommand is named in the error since adf8d43ab): --role and --effort (AgentArgs, env ROKO_ROLE/ROKO_EFFORT) live on run and research, --resume on research, --role on config providers test and models route; --headless (roko daemon start) is gone; graph_unsupported_flags lost its two arms. main_tests agent_flags_parse_only_where_they_apply: plan run --effort is an UnknownArgument error, run --effort high parses; bin suite 422 passed."
 +++
 
 ## Problem

@@ -17,6 +17,9 @@ discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/surface_inventory.rs::full_inventory"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
+[[verify]]
+command = "! test -e crates/roko-cli/src/surface_inventory.rs && ! grep -q 'surfaces' crates/roko-cli/src/commands/status.rs"
+
 [closed]
 at = 2026-12-16
 at_ts = "2026-12-16T16:22:40Z"

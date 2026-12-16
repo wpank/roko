@@ -17,6 +17,9 @@ discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/plan.rs::PlanCmd", "crates/roko-cli/src/graph_checkpoint.rs"]
 links = { depends_on = [], blocks = [], related = ["bug-f12b2d"], supersedes = [], duplicate_of = "" }
 
+[[verify]]
+command = "grep -rqw 'fn plan_run_takes_only_the_flags_it_implements' crates/roko-cli/src/ && ! grep -q 'state-snapshot.json' crates/roko-cli/src/main.rs crates/roko-cli/src/commands/plan.rs && cargo test -p roko-cli --bin roko plan_run_takes_only_the_flags_it_implements"
+
 [closed]
 at = 2026-12-16
 at_ts = "2026-12-16T15:41:46Z"

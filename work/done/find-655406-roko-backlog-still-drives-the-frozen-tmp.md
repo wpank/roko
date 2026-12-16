@@ -17,6 +17,9 @@ discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/backlog.rs", "crates/roko-cli/src/commands/plan.rs::PlanCmd"]
 links = { depends_on = [], blocks = [], related = ["gap-082a14"], supersedes = [], duplicate_of = "" }
 
+[[verify]]
+command = "! grep -rqE 'tmp/backlog|DEFAULT_BACKLOG_DIR' crates/roko-cli/src && grep -qw 'fn cmd_plan_audit' crates/roko-cli/src/commands/plan_audit.rs && cargo test -p roko-cli --bin roko plan_audit"
+
 [closed]
 at = 2026-12-16
 at_ts = "2026-12-16T16:22:41Z"

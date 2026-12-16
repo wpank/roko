@@ -570,9 +570,12 @@ impl AgentDispatcher for TemplateAgentDispatcher {
         let allowed_tools = build_allowed_tools_csv(&template);
         // Use repo-specific workdir when available (4B.04).
         let effective_workdir = self.repo_workdir.as_deref().unwrap_or(&self.workdir);
+        // Held until the agent's run is over: a config written for this
+        // template is removed when it drops.
         let mcp_config = resolve_template_mcp_config(
             self.base_mcp_config.as_ref(),
             effective_workdir,
+            &self.workdir.join(".roko"),
             &template,
         )?;
         let agent = build_agent(
@@ -580,12 +583,13 @@ impl AgentDispatcher for TemplateAgentDispatcher {
             &template,
             &system_prompt,
             &allowed_tools,
-            mcp_config.as_ref(),
+            mcp_config.as_ref().map(TemplateMcpConfig::path),
             effective_workdir,
             effective_workdir,
         )?;
         let ctx = dispatch_context(&template, &signal);
         let mut result = agent.run(&signal, &ctx).await;
+        drop(mcp_config);
         if let Some((variant_id, _, _)) = experiment_variant {
             result
                 .output
@@ -2399,13 +2403,45 @@ fn parse_agent_role(role_name: &str) -> Option<AgentRole> {
         .find(|role| role.label().eq_ignore_ascii_case(role_name))
 }
 
+/// The MCP config a template dispatch hands its agent: the workspace's own,
+/// or one written for the template's servers alone. A written one lives in
+/// serve's `.roko/runtime/template-mcp/`, readable by its user only (an MCP
+/// server's entry can carry its credentials), and is removed when this drops,
+/// once the agent's run is over.
+#[derive(Debug)]
+struct TemplateMcpConfig {
+    path: PathBuf,
+    written: bool,
+}
+
+impl TemplateMcpConfig {
+    fn path(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+impl Drop for TemplateMcpConfig {
+    fn drop(&mut self) {
+        if self.written
+            && let Err(error) = fs::remove_file(&self.path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!(path = %self.path.display(), %error, "failed to remove a template's MCP config");
+        }
+    }
+}
+
+/// The MCP config for a dispatch of `template` in `workdir`: the configured
+/// or discovered one, or, for a template that names its MCP servers, one
+/// with only those servers, written under `roko_dir`.
 fn resolve_template_mcp_config(
     base_mcp_config: Option<&PathBuf>,
     workdir: &Path,
+    roko_dir: &Path,
     template: &AgentTemplate,
-) -> Result<Option<PathBuf>> {
+) -> Result<Option<TemplateMcpConfig>> {
     if template.mcp_servers.is_empty() {
-        return Ok(base_mcp_config.cloned().or_else(|| {
+        let path = base_mcp_config.cloned().or_else(|| {
             workspace_mcp_config(workdir).and_then(|result| match result {
                 Ok((path, _)) => Some(path),
                 Err(err) => {
@@ -2413,6 +2449,10 @@ fn resolve_template_mcp_config(
                     None
                 }
             })
+        });
+        return Ok(path.map(|path| TemplateMcpConfig {
+            path,
+            written: false,
         }));
     }
 
@@ -2461,15 +2501,18 @@ fn resolve_template_mcp_config(
     }
 
     let generated = McpConfig { servers };
-    let dir = std::env::temp_dir().join("roko-template-mcp");
-    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    let path = dir.join(format!("{}-{}.mcp.json", template.name, Uuid::new_v4()));
-    std::fs::write(
-        &path,
-        serde_json::to_string_pretty(&generated).context("serialize template MCP config")?,
-    )
-    .with_context(|| format!("write {}", path.display()))?;
-    Ok(Some(path))
+    let dir = roko_dir.join("runtime").join("template-mcp");
+    roko_core::roko_dir::create_dir_all(&dir)
+        .with_context(|| format!("create {}", dir.display()))?;
+    let path = dir.join(format!("{}.mcp.json", Uuid::new_v4()));
+    let rendered =
+        serde_json::to_string_pretty(&generated).context("serialize template MCP config")?;
+    roko_core::io::atomic_write_owner_only(&path, rendered.as_bytes())
+        .with_context(|| format!("write {}", path.display()))?;
+    Ok(Some(TemplateMcpConfig {
+        path,
+        written: true,
+    }))
 }
 
 fn dispatch_context(template: &AgentTemplate, signal: &Signal) -> RokoContext {
@@ -3302,12 +3345,40 @@ filter = { path = "src/*.rs" }
             provider: None,
         };
 
-        let generated = resolve_template_mcp_config(None, tmp.path(), &template).expect("resolve");
-        let generated = generated.expect("generated path");
-        let rendered = std::fs::read_to_string(&generated).expect("read generated config");
+        let roko_dir = tmp.path().join(".roko");
+        let generated = resolve_template_mcp_config(None, tmp.path(), &roko_dir, &template)
+            .expect("resolve")
+            .expect("generated config");
+        assert!(
+            generated
+                .path()
+                .starts_with(roko_dir.join("runtime/template-mcp"))
+        );
+        let rendered = std::fs::read_to_string(generated.path()).expect("read generated config");
         let parsed: McpConfig = serde_json::from_str(&rendered).expect("parse generated config");
         assert_eq!(parsed.servers.len(), 1);
         assert_eq!(parsed.servers[0].name, "filesystem");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(generated.path())
+                .expect("generated config")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "only its user reads it");
+        }
+
+        // The written config is removed once the dispatch drops it; the
+        // workspace's own is never removed.
+        let path = generated.path().clone();
+        drop(generated);
+        assert!(!path.exists());
+        let own = TemplateMcpConfig {
+            path: mcp_path.clone(),
+            written: false,
+        };
+        drop(own);
+        assert!(mcp_path.exists());
     }
 
     #[test]

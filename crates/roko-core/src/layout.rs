@@ -363,6 +363,15 @@ impl RokoLayout {
         self.root.join("runner-stderr.log")
     }
 
+    /// `.roko/logs/tui.log` — the interactive dashboard's own log (`roko
+    /// dashboard`, `roko plan run --tui`), which only it writes. It sits in
+    /// `logs/`, outside what the dashboard's `.roko/` watcher follows, so a
+    /// line the dashboard logs never wakes the dashboard (bug-868081).
+    #[must_use]
+    pub fn tui_log(&self) -> PathBuf {
+        self.root.join("logs").join("tui.log")
+    }
+
     /// `.roko/learn/efficiency.jsonl` — per-turn efficiency events.
     #[must_use]
     pub fn efficiency_path(&self) -> PathBuf {

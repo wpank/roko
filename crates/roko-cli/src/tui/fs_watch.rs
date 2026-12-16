@@ -1,3 +1,15 @@
+//! The standalone dashboard's `.roko/` watcher: one coalesced nudge when
+//! something the dashboard shows changed on disk, on which it follows the
+//! event log into its hub (`tui/app/channels.rs`) and redraws.
+//!
+//! It wakes only for what the dashboard consumes: the event log
+//! (`.roko/events.jsonl`), the `state/`, `plans/` and `gates/` trees, and the
+//! files directly in `learn/`. Every other write under `.roko/` is ignored,
+//! the dashboard's own log (`.roko/logs/tui.log`) and roko's process log
+//! included, so a line the dashboard logs while it refreshes cannot wake it
+//! again (bug-868081). The notify watcher and its 1 s poll fallback apply the
+//! same rule ([`ConsumedPaths`]).
+
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -19,6 +31,8 @@ use notify_debouncer_full::{
 const DEBOUNCE_WINDOW: Duration = Duration::from_millis(200);
 const FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const CHANNEL_BOUND: usize = 4;
+/// The one root-level file the dashboard consumes: the event log it follows.
+const EVENT_LOG: &str = "events.jsonl";
 const RECURSIVE_WATCH_DIRS: &[&str] = &["state", "plans", "gates"];
 const SHALLOW_WATCH_DIRS: &[&str] = &["learn"];
 const EXCLUDED_TREE_NAMES: &[&str] =
@@ -64,15 +78,75 @@ impl Drop for PollerHandle {
     }
 }
 
+/// The paths under one `.roko/` directory whose changes wake the dashboard.
+struct ConsumedPaths {
+    /// The `.roko/` directory as given, and its canonical form when that
+    /// differs: notify reports canonical paths on macOS (`/private/var/…` for
+    /// `/var/…`), the path as watched elsewhere.
+    roots: Vec<PathBuf>,
+}
+
+impl ConsumedPaths {
+    fn new(roko_dir: &Path) -> Self {
+        let mut roots = vec![roko_dir.to_path_buf()];
+        if let Ok(canonical) = fs::canonicalize(roko_dir)
+            && canonical != roko_dir
+        {
+            roots.push(canonical);
+        }
+        Self { roots }
+    }
+
+    /// Whether the dashboard consumes what is at `path`: the event log, a
+    /// path in the `state/`, `plans/` or `gates/` tree, or an entry directly
+    /// in `learn/`, outside the excluded trees.
+    fn contains(&self, path: &Path) -> bool {
+        self.roots
+            .iter()
+            .filter_map(|root| path.strip_prefix(root).ok())
+            .any(|relative| {
+                let names: Vec<_> = relative.iter().collect();
+                let Some(&first) = names.first() else {
+                    return false;
+                };
+                if names
+                    .iter()
+                    .any(|name| EXCLUDED_TREE_NAMES.iter().any(|excluded| name == excluded))
+                {
+                    return false;
+                }
+                if names.len() == 1 && first == EVENT_LOG {
+                    return true;
+                }
+                RECURSIVE_WATCH_DIRS.iter().any(|dir| first == *dir)
+                    || (SHALLOW_WATCH_DIRS.iter().any(|dir| first == *dir) && names.len() <= 2)
+            })
+    }
+}
+
 struct RefreshHandler {
     tx: SyncSender<FsRefresh>,
+    consumed: ConsumedPaths,
+}
+
+impl RefreshHandler {
+    fn new(tx: SyncSender<FsRefresh>, roko_dir: &Path) -> Self {
+        Self {
+            tx,
+            consumed: ConsumedPaths::new(roko_dir),
+        }
+    }
 }
 
 impl DebounceEventHandler for RefreshHandler {
     fn handle_event(&mut self, event: DebounceEventResult) {
         match event {
             Ok(events) => {
-                if !events.is_empty() {
+                let consumed = events
+                    .iter()
+                    .flat_map(|event| &event.paths)
+                    .any(|path| self.consumed.contains(path));
+                if consumed {
                     let _ = self.tx.try_send(FsRefresh::Coalesced);
                 }
             }
@@ -111,11 +185,12 @@ impl FsWatchHandle {
     }
 }
 
-/// Watch `.roko/` recursively and coalesce bursts into one refresh event.
+/// Watch what the dashboard consumes under `.roko/` and coalesce bursts into
+/// one refresh event.
 pub fn watch_roko_dir(workdir: &Path) -> Result<FsWatchHandle> {
     let roko_dir = prepare_roko_dir(workdir)?;
     let (tx, rx) = mpsc::sync_channel(CHANNEL_BOUND);
-    let handler = RefreshHandler { tx };
+    let handler = RefreshHandler::new(tx, &roko_dir);
 
     let mut debouncer: NotifyDebouncer = new_debouncer_opt(
         DEBOUNCE_WINDOW,
@@ -125,9 +200,9 @@ pub fn watch_roko_dir(workdir: &Path) -> Result<FsWatchHandle> {
         notify::Config::default(),
     )
     .context("failed to create debounced filesystem watcher")?;
-    // Root-level lifecycle files are enough for connected/disk snapshots.
-    // Explicitly avoid recursively subscribing to attempt worktrees and build
-    // outputs, which can contain tens of thousands of high-churn files.
+    // The root non-recursively, for the event log, and the consumed trees
+    // below it. Attempt worktrees and build outputs, which can hold tens of
+    // thousands of high-churn files, are never subscribed to.
     debouncer
         .watcher()
         .watch(&roko_dir, RecursiveMode::NonRecursive)
@@ -246,13 +321,24 @@ fn prepare_roko_dir(workdir: &Path) -> Result<PathBuf> {
     Ok(roko_dir)
 }
 
-fn roko_dir_fingerprint(path: &Path) -> u64 {
+/// A fingerprint of what the dashboard consumes under `roko_dir`, as
+/// [`ConsumedPaths`] says: the event log, the `state/`, `plans/` and `gates/`
+/// trees, and the entries directly in `learn/`.
+fn roko_dir_fingerprint(roko_dir: &Path) -> u64 {
     let mut hasher = DefaultHasher::new();
-    hash_path(path, &mut hasher);
+    hash_path(&roko_dir.join(EVENT_LOG), &mut hasher, 0);
+    for dir in RECURSIVE_WATCH_DIRS {
+        hash_path(&roko_dir.join(dir), &mut hasher, usize::MAX);
+    }
+    for dir in SHALLOW_WATCH_DIRS {
+        hash_path(&roko_dir.join(dir), &mut hasher, 1);
+    }
     hasher.finish()
 }
 
-fn hash_path(path: &Path, hasher: &mut DefaultHasher) {
+/// Hash `path`'s size and mtime and, for a directory, its entries' down to
+/// `depth` levels below it, outside the excluded trees.
+fn hash_path(path: &Path, hasher: &mut DefaultHasher, depth: usize) {
     path.hash(hasher);
 
     let Ok(metadata) = fs::metadata(path) else {
@@ -269,7 +355,7 @@ fn hash_path(path: &Path, hasher: &mut DefaultHasher) {
         .map(|duration| duration.as_nanos())
         .hash(hasher);
 
-    if !metadata.is_dir() {
+    if !metadata.is_dir() || depth == 0 {
         return;
     }
 
@@ -290,7 +376,7 @@ fn hash_path(path: &Path, hasher: &mut DefaultHasher) {
         {
             continue;
         }
-        hash_path(&child, hasher);
+        hash_path(&child, hasher, depth - 1);
     }
 }
 
@@ -298,16 +384,64 @@ fn hash_path(path: &Path, hasher: &mut DefaultHasher) {
 mod tests {
     use super::*;
 
+    /// A debounced batch holding one modification of `path`.
+    fn modified(path: PathBuf) -> DebounceEventResult {
+        let event = notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
+            .add_path(path);
+        Ok(vec![notify_debouncer_full::DebouncedEvent::new(
+            event,
+            std::time::Instant::now(),
+        )])
+    }
+
+    /// bug-868081: a line the dashboard logs does not wake the dashboard; an
+    /// event the run appends to the log it follows does, and so does a change
+    /// in what else it consumes.
     #[test]
-    fn watch_roko_dir_emits_refresh_within_500ms() {
+    fn refresh_handler_ignores_the_tui_log() {
+        let roko_dir = PathBuf::from("/workspace/.roko");
+        let (tx, rx) = mpsc::sync_channel(CHANNEL_BOUND);
+        let mut handler = RefreshHandler::new(tx, &roko_dir);
+
+        for ignored in [
+            "tui.log",
+            "logs/tui.log",
+            "roko.log.2026-12-16",
+            "signals.jsonl",
+            "learn/archive/old.jsonl",
+            "state/worktrees/attempt/file.rs",
+        ] {
+            handler.handle_event(modified(roko_dir.join(ignored)));
+            assert_eq!(rx.try_recv(), Err(TryRecvError::Empty), "{ignored}");
+        }
+        for consumed in [
+            "events.jsonl",
+            "state/graph/p1/checkpoint.json",
+            "plans/p1/tasks.toml",
+            "gates/T1.log",
+            "learn/efficiency.jsonl",
+        ] {
+            handler.handle_event(modified(roko_dir.join(consumed)));
+            assert_eq!(rx.try_recv(), Ok(FsRefresh::Coalesced), "{consumed}");
+        }
+    }
+
+    /// bug-868081: the poll fallback, too, wakes within 500 ms for the event
+    /// log and not for a log line.
+    #[test]
+    fn poll_fallback_ignores_the_tui_log() {
         let tempdir = tempfile::tempdir().unwrap();
         let handle = spawn_poll_fallback_with_interval(
             tempdir.path().to_path_buf(),
             Duration::from_millis(50),
         );
-        let target = tempdir.path().join(".roko").join("watch-trigger.json");
-        std::fs::write(&target, br#"{"ok":true}"#).unwrap();
+        let roko_dir = tempdir.path().join(".roko");
 
+        std::fs::write(roko_dir.join("tui.log"), "a log line\n").unwrap();
+        let refresh = handle.rx.recv_timeout(Duration::from_millis(300));
+        assert!(refresh.is_err(), "the TUI's log woke it: {refresh:?}");
+
+        std::fs::write(roko_dir.join("events.jsonl"), "{}\n").unwrap();
         let refresh = handle.rx.recv_timeout(Duration::from_millis(500));
         assert_eq!(refresh.unwrap(), FsRefresh::Coalesced);
     }

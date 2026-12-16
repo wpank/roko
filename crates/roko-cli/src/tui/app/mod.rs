@@ -606,16 +606,18 @@ extern "C" fn terminal_signal_handler(signal: libc::c_int) {
     }
 }
 
+/// The TUI's own log, `.roko/logs/tui.log`: outside what the dashboard's
+/// `.roko/` watcher follows, so a line it logs never wakes it (bug-868081).
 fn tui_log_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("tui.log")
+    roko_fs::RokoLayout::for_project(workdir).tui_log()
 }
 
 fn tui_log_dispatch(workdir: &Path) -> Result<tracing::Dispatch> {
-    let roko_dir = workdir.join(".roko");
-    roko_core::roko_dir::create_dir_all(&roko_dir)
-        .with_context(|| format!("create TUI log directory {}", roko_dir.display()))?;
-
     let log_path = tui_log_path(workdir);
+    let log_dir = log_path.parent().unwrap_or(workdir);
+    roko_core::roko_dir::create_dir_all(log_dir)
+        .with_context(|| format!("create TUI log directory {}", log_dir.display()))?;
+
     let log_file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

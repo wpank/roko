@@ -2594,6 +2594,8 @@ All runtime data lives under `.roko/` in the workspace root.
 |   +-- affect.json         # Daimon affect state
 +-- acp.log                 # ACP server log
 +-- serve-tui.log           # TUI mode tracing log
++-- logs/
+|   +-- tui.log             # The dashboard's own log (roko dashboard, plan run --tui)
 +-- queue.toml              # Queue manifest (roko plan queue)
 +-- screenshots/            # Event-driven screenshots (roko plan run --screenshots)
 ```

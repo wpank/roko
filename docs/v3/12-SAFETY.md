@@ -61,8 +61,9 @@ The concrete defensive stack, from lowest to highest:
 3. **Plugin sandbox tiers** -- declarative tools, native extensions, and WASM extensions each
    get a different trust envelope (see Section 8).
 4. **Policy and gate checks** -- pre-call, post-call, taint-aware blocking, and review
-   checkpoints. The `SafetyLayer` chains `BashPolicy`, `GitPolicy`, `NetworkPolicy`,
-   `PathPolicy`, `ScrubPolicy`, and `RateLimiter`.
+   checkpoints. The `SafetyLayer` applies roko's one shell-command policy
+   (`check_shell_command`, Section 17.3), `NetworkPolicy`, `PathPolicy`, `ScrubPolicy` and the
+   `RateLimiter`.
 5. **Audit trail and attestation** -- durable evidence of authorization, taint, verdicts,
    and outcome persisted via `WitnessLogger` and the custody chain.
 6. **Threat monitoring** -- the five-layer immune pipeline Graph, incident response,
@@ -82,8 +83,7 @@ block-beta
         L5c["Content-Addressed Evidence"]
     end
     block:L4["Layer 4: Policy & Gate Checks"]:1
-        L4a["BashPolicy"]
-        L4b["GitPolicy"]
+        L4a["Shell policy"]
         L4c["NetworkPolicy"]
         L4d["PathPolicy"]
         L4e["ScrubPolicy"]
@@ -422,8 +422,8 @@ Within the five-head evaluation, deference to the operator therefore comes first
 ordering covers only the actions that pass through roko's safety layer; what an agent does
 outside it is checked by narrower, per-provider guards or not at all. Today (2026-10-03):
 
-- **Codex** runs its own shell. Its stream broker checks each command against roko's key-file
-  and git guards, but only once the command has started, so it stops the run and keeps a key
+- **Codex** runs its own shell. Its stream broker applies roko's shell policy (Section 17.3) to
+  each command, but only once the command has started, so it stops the run and keeps a key
   file's contents from the model without undoing a command that already ran (1215).
 - **Cursor and Gemini CLI agents** run their own tools with no roko command guard. They run
   only in per-task worktrees, where a destructive git command cannot reach the operator's
@@ -431,8 +431,9 @@ outside it is checked by narrower, per-provider guards or not at all. Today (202
 - **No OS sandbox** confines any agent process (gap-8f8544, held); Codex keeps its own
   sandbox unless the sandbox level is `none` or `observe` (1213).
 
-roko's own `bash` tool and the Claude CLI hook deny `git stash`, `git clean`, `git checkout`,
-`git switch`, `git restore` and `git push` (1201).
+roko's own `bash` tool, ACP's `bash` tool and the Claude CLI hook (`roko hook pre-tool-use`)
+apply the same policy before a command runs; among the rest it denies `git stash`, `git clean`,
+`git checkout`, `git switch`, `git restore` and `git push` (1201, Section 17.3).
 
 ### 4.1 Lexicographic Evaluation
 
@@ -868,21 +869,33 @@ Every capability-related event is logged as a Signal on the Bus:
 
 ## 8. Permits and Allowlists
 
-### 8.1 Tool Permission Policy
+### 8.1 The Tool Policy
 
-The `ToolPermissionPolicy` governs the default for unconfigured tools:
+Whether a role's agent may run a tool is decided in one place,
+`EffectiveToolPolicy` (`roko-agent/src/safety/tool_policy.rs`). The dispatcher
+computes it for each call and asks it before any hook or handler runs. It
+refuses a tool when:
 
-```rust
-pub enum ToolPermissionPolicy {
-    AllowExplicit,  // Fail-closed: only listed tools are permitted (default)
-    DenyExplicit,   // Fail-open: all tools permitted unless listed
-}
-```
+1. the role's contract (`ForbiddenTools`, which roko-std's role profile
+   supplies when the contract loads) or the task (`denied_tools`) denies its
+   name;
+2. a list that narrows the role's tools does not name it: the contract's
+   `allowed_tools`, the task's `allowed_tools`, or the role's
+   `[agent.roles.<role>] tools` globs;
+3. it needs a capability that is not granted. The tool loop's capabilities
+   apply to every tool (they give the network to the researcher alone). A tool
+   that is not one of roko-std's sixteen, such as an MCP server's or a
+   plugin's, also needs the role's own grant, unless a list in 2 names it. The
+   role grants a capability when it may run every roko-std tool that needs it,
+   so a researcher, which may not edit files, may not call an MCP server's
+   `write_file` either.
 
-Under `AllowExplicit` (the default):
-- An empty tool list denies everything.
-- The wildcard `"*"` permits all tools.
-- Unknown roles that have no matching YAML bundle cannot access any tools.
+A role roko ships no contract for gets the restricted contract, whose empty
+`allowed_tools` refuses every tool; `SafetyLayer::with_defaults()`, which names
+no role, does the same. A role's restrictions are written once, in roko-std's
+`RoleToolProfile`s: the bundled contract YAMLs hold invariants, budgets,
+governance and recovery. The test `effective_tool_policy_table` pins which
+tools each bundled role may run.
 
 ### 8.2 Role Contracts
 
@@ -1547,64 +1560,92 @@ Exceeded rate limits produce `ToolError::RateLimited` and are recorded in the au
 
 ### 17.2 Tool Isolation
 
-Each tool invocation passes through the full `SafetyLayer` chain:
+Every tool call an in-process tool loop makes goes through `ToolDispatcher::dispatch`
+(`crates/roko-agent/src/dispatcher/mod.rs`). It runs the role's `SafetyLayer`
+(`SafetyLayer::check_pre_execution_with_def`, `crates/roko-agent/src/safety/mod.rs`) and the
+production hooks before the handler, and bounds and screens the result after it.
+[docs/ARCHITECTURE.md](../ARCHITECTURE.md#31-safety-and-why-it-fails-closed) section 3.1 lists
+the checks in the order the code runs them.
 
 ```mermaid
 sequenceDiagram
     participant Agent
-    participant Pre as SafetyLayer<br/>Pre-Checks
+    participant Pre as SafetyLayer<br/>and hooks
     participant Tool as Tool<br/>Execution
-    participant Post as SafetyLayer<br/>Post-Checks
+    participant Post as Result<br/>filter
     participant Screen as Immune<br/>Pipeline
 
     Agent->>Pre: tool_call(name, params)
 
-    Note over Pre: BashPolicy -- deny dangerous commands
-    Note over Pre: GitPolicy -- deny force-push
-    Note over Pre: NetworkPolicy -- enforce HTTPS
-    Note over Pre: PathPolicy -- deny outside worktree
-    Note over Pre: SandboxPolicy -- enforce level
-    Note over Pre: RateLimiter -- deny if exceeded
-    Note over Pre: ToolPermissionPolicy -- allowlist
-    Note over Pre: AgentContract -- invariants
-    Note over Pre: TemporalMonitor -- LTL props
-    Note over Pre: CorrigibilityHook -- 5 heads
-    Note over Pre: TaintLevelHook -- taint ceiling
+    Note over Pre: Sandbox level, the tool's declared permissions
+    Note over Pre: The role's tools (EffectiveToolPolicy)
+    Note over Pre: Rate limits
+    Note over Pre: Shell policy (check_shell_command)
+    Note over Pre: Network destinations, file paths
+    Note over Pre: The role's contract
+    Note over Pre: Known-tool sanity, taint ceiling, corrigibility
 
     alt Any pre-check fails
         Pre-->>Agent: REJECTED (short-circuit)
     else All pre-checks pass
         Pre->>Tool: execute()
         Tool->>Post: raw result
-        Note over Post: ScrubPolicy -- redact secrets
-        Note over Post: ResultFilter -- size/content
-        Post->>Screen: screened result
+        Note over Post: Bound the size, redact secrets
+        Post->>Screen: filtered result
         Note over Screen: Five-stage immune<br/>decision Graph
         Screen->>Agent: safe result
     end
 ```
 
-```
-SafetyLayer::check_pre_execution()
-  |
-  +--> BashPolicy::check()          -- deny dangerous shell commands
-  +--> GitPolicy::check()           -- deny force-push, protected branches
-  +--> NetworkPolicy::check()       -- deny private networks, enforce HTTPS
-  +--> PathPolicy::check()          -- deny paths outside worktree
-  +--> SandboxPolicy::check_call()  -- enforce sandbox level restrictions
-  +--> RateLimiter::check()         -- deny if rate limit exceeded
-  +--> ToolPermissionPolicy::check() -- deny if tool not in allowlist
-  +--> AgentContract::check()       -- deny if contract invariant violated
-  +--> TemporalMonitor::evaluate()  -- deny if LTL property violated
-  +--> CorrigibilityHook            -- deny if corrigibility head vetoes
-  +--> TaintLevelHook               -- deny if taint exceeds ceiling
-  |
-  [post-execution]
-  +--> ScrubPolicy::scrub_output()  -- redact secrets in output
-  +--> ResultFilter::filter()       -- apply size and content checks
-```
+The first failure short-circuits: the later checks and the handler do not run, and the call
+returns that refusal as its error.
 
-The first failure in the chain short-circuits; all subsequent checks are skipped.
+### 17.3 The Shell-Command Policy
+
+An agent's shell command gets one verdict whichever provider runs the agent. The rules are
+written once, in roko-std: `check_shell_command` in
+`crates/roko-std/src/tool/builtin/sandbox.rs`, which walks the command's words the way the
+shell runs them (`crates/roko-std/src/tool/builtin/sandbox/shell.rs`, whose module doc lists
+every rule). It refuses:
+
+- **deletes of whole trees**: a recursive `rm`, `find -delete`, and `rm`, `unlink` or `shred`
+  run on a list the check cannot see (what `find -exec`, `xargs` or a `$(find …)` hands them);
+- **git commands that discard work, move branches or publish**: `checkout`, `switch`,
+  `restore`, `push`, `reset --hard`, `stash` (but `stash list` and `stash show`), `clean`
+  (but a dry run), branch renames and forced deletes, and a delete of `main` or `master`.
+  roko delivers an agent's work itself. A git subcommand that is not one of git's own is
+  refused too, since an alias can run anything;
+- **privilege escalation**: `sudo`, `doas`, `su`, `runuser`, `pkexec`;
+- **code from the network run by a shell**: `curl … | sh` and the like;
+- **disks and the whole filesystem**: `mkfs`, `dd` on a device, a redirection onto a disk
+  device, a recursive `chmod 777` of an absolute path, the fork bomb;
+- **`roko safety release`**, which lifts an immune control: only a person does that, after
+  reviewing it (find-d05b5e);
+- **secrets**: a provider key file, a roko config file that holds a secret, or the audit
+  vault, whether the command names one or a recursive search or a listed read reaches it;
+- **what the check cannot follow**: a command longer than `MAX_COMMAND_CHARS` characters,
+  command lines nested too deep, and an expansion that yields too many words.
+
+Every command in a chain is checked, and so are the commands that wrappers (`timeout`, `env`,
+`xargs`), shells (`sh -c`), `eval`, substitutions, `find -exec` and `ssh` run, and
+here-document bodies. The policy judges the words that run, so a quoted mention
+(`git commit -m "drop sudo"`) is not refused.
+
+Every path an agent's command takes applies it:
+
+| Path | Where |
+|---|---|
+| In-process tool loops | `SafetyLayer::check_pre_execution` (`crates/roko-agent/src/safety/mod.rs`), and roko-std's `bash` tool again in its handler (`crates/roko-std/src/tool/builtin/bash.rs`) |
+| Editors over ACP | ACP's `bash` tool, before anything is spawned (`crates/roko-acp/src/builtin_tools.rs`) |
+| Codex CLI agents | The Codex stream broker (`crates/roko-agent/src/exec.rs`), which sees a command only once it has started, so it stops the run but cannot undo the command |
+| Claude CLI agents | The PreToolUse hook roko writes into `--settings`: it runs `roko hook pre-tool-use` on every Bash call (`crates/roko-agent/src/claude_cli_agent/hook.rs`) and blocks the call unless the policy allows it |
+
+`crates/roko-agent/src/safety/shell_policy_cases.txt` is the table of commands every path is
+tested on, and `crates/roko-std/src/tool/builtin/sandbox/secret_read_cases.txt` the reads of
+secrets. The policy has no switches: a role or a contract narrows which tools an agent may
+call, not what a shell command may do. It is best effort, not a sandbox: a script file, a
+variable or an encoded command can still hide what it runs, and roko has no OS sandbox
+(gap-8f8544).
 
 ---
 
@@ -1647,14 +1688,18 @@ points back to the finding.
 
 ### 19.1 Mandatory Hook Chain
 
-The production hook chain is mandatory and cannot be bypassed:
+Every production `ToolDispatcher` holds a `ProductionSafetyChain`
+(`crates/roko-agent/src/dispatcher/production_safety_chain.rs`), which cannot be built without a
+resolved `SafetyLayer`; its module doc gives each stage's single owner:
 
 ```rust
-// Production hook chain (evaluated in order)
+// Production safety chain (evaluated in order)
+SafetyLayer pre-checks  // Sandbox, role and task tool lists, tool tier, rate,
+                        // shell policy, network, path, contract
+HallucinationDetector   // Reject an unknown tool or malformed parameters
 TaintLevelHook          // Reject if input taint exceeds role ceiling
 CorrigibilityHook       // Reject if any corrigibility head vetoes
-SafetyLayer pre-checks  // Path, bash, git, network, rate, contract
-SandboxPolicy           // Sandbox level enforcement
+// the handler runs, then ResultFilter bounds and scrubs its output
 ```
 
 ### 19.2 Audited Taint/Corrigibility Chain
@@ -1803,7 +1848,7 @@ cargo clippy --workspace --no-deps -- -D warnings
 ## Cross-References
 
 - [03-GRAPH.md](03-GRAPH.md) -- Graph execution, Cells, topology
-- [07-GATES.md](07-GATES.md) -- 19 gates, 7-rung pipeline, adaptive thresholds
+- [07-GATES.md](07-GATES.md) -- gates, 7-rung pipeline, adaptive thresholds
 - [08-LEARNING.md](08-LEARNING.md) -- Playbook store, cascade routing, experiments
 - [09-MEMORY.md](09-MEMORY.md) -- Neuro store, knowledge tiers, decay
 - [10-DREAMS.md](10-DREAMS.md) -- Consolidation cycle, delta probes

@@ -204,7 +204,9 @@ Each module (`crates/roko-std/src/tool/builtin/<name>.rs`) exports:
 ### 3.2 The 19 GitHub MCP Tools
 
 Defined in `crates/roko-std/src/tool/builtin/github.rs`. All carry
-`ToolSource::Mcp { server: "roko-mcp-github" }` and `ToolCategory::Mcp`.
+`ToolSource::Mcp { server: "roko-mcp-github" }` and `ToolCategory::Mcp`. How roko uses GitHub as a whole
+(credentials, `[github]`, what plan runs do, MCP setup, webhooks):
+[depth/19-tools/github-integration.md](depth/19-tools/github-integration.md).
 
 **Read-only (9 tools):**
 

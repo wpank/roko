@@ -179,9 +179,8 @@ pub use roko_core::{
 };
 pub use runtime_events::{AgentEventStream, AgentRuntimeEvent};
 pub use safety::{
-    Capability, DataSink, HookDecision, SafetyAuditRecord, SafetyHook, SafetyLayer,
-    SafetyViolation, TaintLabel, TaintedString, ToolPermissionPolicy, ViolationSeverity,
-    ViolationType, check_tool_permission,
+    Capability, DataSink, EffectiveToolPolicy, HookDecision, SafetyAuditRecord, SafetyHook,
+    SafetyLayer, SafetyViolation, TaintLabel, TaintedString, ViolationSeverity, ViolationType,
 };
 pub use token_estimator::{
     ContextWindowStatus, check_context_window, context_window_for_slug, estimate_prompt_tokens,

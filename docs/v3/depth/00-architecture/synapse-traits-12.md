@@ -202,9 +202,9 @@ pub trait Verify: Cell + Send + Sync {
 }
 ```
 
-**Implementors**: 19 gates in `roko-gate` organized in a 7-rung pipeline. Examples:
-`CompileGate`, `TestGate`, `ClippyGate`, `DiffGate`, `FormatGate`, `SchemaGate`,
-`LlmJudgeGate`.
+**Implementors**: the gates in `roko-gate`, with a 7-rung pipeline. Examples:
+`ShellGate` (every plan task's verify steps), `CompileGate`, `TestGate`, `ClippyGate`,
+`DiffGate`, `LlmJudgeGate`.
 
 **Key invariant**: A Verdict is always a durable audit artifact. Even when a gate verifies
 a live Pulse window, the result persists as a GateVerdict Signal.

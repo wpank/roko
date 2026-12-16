@@ -2,20 +2,33 @@
 id = "gap-5a09e2"
 kind = "gap"
 title = "Seven overlapping layers decide whether a tool may run; known roles get an exact-name denylist that misses MCP and plugin tools with the same power"
-status = "open"
+status = "done"
 triage = "verified"
-last_verified = 2026-12-09
+last_verified = 2026-12-15
+last_verified_rev = "f5ef05b24"
 severity = "p2"
 size = "L"
 subsystem = ["roko-agent/safety"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-15
 source = "tmp/refactor-2026-12-09/audit/agent-safety.md#SAFE-10"
 anchors = ["crates/roko-agent/src/safety/mod.rs::SafetyLayer", "crates/roko-agent/src/dispatcher/mod.rs::ToolDispatcher", "crates/roko-std/src/roles.rs::RoleToolProfile"]
 links = { depends_on = [], blocks = [], related = ["bug-bd4039", "gap-da31f2", "q-d5b61d"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -rqw 'fn effective_tool_policy_table' crates/roko-agent/src && grep -rqw 'struct EffectiveToolPolicy' crates/roko-agent/src && cargo test -p roko-agent --lib effective_tool_policy_table"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T14:52:13Z"
+commit = "f5ef05b24"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "L"
+claimed_at = "2026-12-15T12:25:14Z"
+forced = false
+evidence = "EffectiveToolPolicy (crates/roko-agent/src/safety/tool_policy.rs) is computed per call and asked once, in ToolDispatcher::dispatch: names from the contract, task lists and role globs, then capabilities; a tool outside roko-std's sixteen needs the grant the role's profile implies unless a list names it. Role restrictions are written once (YAMLs name no tools; load_for_role adds roko-std's profile). Deleted ToolPermissionPolicy, the permission list, hardened_default, the dispatcher's filter/capability steps and the contract's own name checks. effective_tool_policy_table pinned today's decisions (4cc183133) and now shows the MCP/plugin cells that close; rcargo test -p roko-agent (lib 2,060 passed), -p roko-acp, roko-cli safety tests and touched lib tests pass; clippy clean. Left: gap-6cbbe6."
 +++
 
 ## Problem
@@ -82,3 +95,18 @@ The verify passes: the table test exists and one function computes the effective
 
 High-traffic path: every in-process provider's tool loop goes through it. RB1 owns the dispatcher in the 2026-12-09
 round; coordinate.
+
+2026-12-15 (R2-1): done for roko's own tool loops. `EffectiveToolPolicy` (`safety/tool_policy.rs`) is computed per
+call and asked once, in the dispatcher (the def-less provider pre-checks get its name rules); a tool outside
+roko-std's sixteen needs the role's grant, which follows from the profile's name rules (a capability is granted when
+the role may run every roko-std tool that needs it), unless a list names the tool. Role restrictions are written
+once: the YAMLs name no tools and `load_for_role` adds the profile's. Deleted: layer 1 (`ToolPermissionPolicy`, the
+permission list), the dispatcher's own steps 3 and 4 and the contract's name checks (now the policy), the dead
+`unwrap_or_else`. Capability-based denial applies to tools outside the profiles only, as the round's brief asked
+(fail closed for MCP and plugin tools); roko-std's own tools keep their name-based decisions, so whether to deny
+those by capability too (a researcher's `run_tests`, a strategist's `task`) stays Will's question
+(`effective_tool_policy_table` shows both).
+Left, in gap-6cbbe6: the Claude CLI's MCP tools (its hook knows neither the role nor the annotations) and
+`AgentRole::tool_permissions`, a second per-role capability table. Layer 7 (the sandbox level's bits) stays: it
+restricts the environment, not the role. roko-cli's `task_parser.rs` and `graph_task_dispatch/routing_context.rs`
+keep the dead `unwrap_or_else` after a `RestrictedFallback` load; `AgentContract::load_or_restricted` replaces it.

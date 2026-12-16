@@ -176,16 +176,25 @@ The current composite chain:
 
 ```
 SafetyLayer::check_pre_execution()
-  --> BashPolicy     (deny dangerous shell commands)
-  --> GitPolicy      (deny force-push, protected branches)
-  --> NetworkPolicy  (deny private networks, enforce HTTPS)
-  --> PathPolicy     (deny paths outside worktree)
-  --> RateLimiter    (deny if rate limit exceeded)
-  --> SandboxPolicy  (enforce level-appropriate restrictions)
+  --> SandboxPolicy        (enforce level-appropriate restrictions)
+  --> RateLimiter          (deny if rate limit exceeded)
+  --> check_shell_command  (roko's one shell-command policy: recursive deletes,
+                            git commands that discard work or publish, sudo,
+                            curl | sh, disks, reads of secrets)
+  --> NetworkPolicy        (deny private networks, enforce HTTPS)
+  --> PathPolicy           (deny paths outside worktree)
+  --> AgentContract        (the role's invariants and governance rules)
 
 [post-execution]
   --> ScrubPolicy    (modify: redact secrets in output)
 ```
+
+The shell-command policy lives in roko-std
+(`crates/roko-std/src/tool/builtin/sandbox.rs`) and is the same check every
+other path an agent's command takes applies: roko-std's and ACP's `bash`
+tools, the Codex stream broker and the Claude CLI hook
+(`roko hook pre-tool-use`); see
+[12-SAFETY section 17.3](../../12-SAFETY.md#173-the-shell-command-policy).
 
 ### 5.3 Single enforcement point
 

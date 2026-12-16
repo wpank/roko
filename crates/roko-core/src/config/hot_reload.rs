@@ -586,7 +586,7 @@ mod tests {
         assert!(current.serve.mcp.allow_without_data_llm);
 
         new.agent.default_model = "another-model".to_string();
-        new.serve.port = Some(6799);
+        new.serve.share_ttl_days += 1;
         let sections: Vec<ConfigSection> = config_diff(&old, &new)
             .into_iter()
             .map(|change| change.section)

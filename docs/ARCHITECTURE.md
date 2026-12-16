@@ -547,11 +547,11 @@ load-then-save would lose the other process's update (bug-9c88ac, bug-605a8a).
 - **Not on the plan path:** roko-learn's `LearningRuntime` (`crates/roko-learn/src/runtime_feedback/mod.rs`),
   the capture path's recorder. Capture episodes reach it from `roko research`, `roko plan generate`, agent exec and
   `roko bench`; no check settles a capture, so it records the episode, the records derived from it and its cost, and
-  trains nothing. `roko chat` and ACP prompts record their calls without the router too. Learned state (the cascade
-  router, the prompt experiments, playbooks and the other stores a verified attempt trains) is the Graph path's
-  (find-e6f156); roko-learn's crate doc names each store's writer, and the writers left outside Graph runs (the
-  vision loop and roko serve on the router, ACP prompts and serve on the experiments) are find-c4e0f8. Shared stores
-  are still merged under a lock, since roko serve and a plan run can share a workspace.
+  trains nothing. roko's chat (plain `roko`) and ACP prompts record their calls without the router too. Learned
+  state (the cascade router, the prompt experiments, playbooks and the other stores a verified attempt trains) is the
+  Graph path's (find-e6f156); roko-learn's crate doc names each store's writer, and the writers left outside Graph
+  runs (the vision loop and roko serve on the router, ACP prompts and serve on the experiments) are find-c4e0f8.
+  Shared stores are still merged under a lock, since roko serve and a plan run can share a workspace.
 
 The loop census (`crates/roko-learn/src/loop_audit/census.rs`, with its `loops.toml`) is roko's own description of
 which loops exist and which state files they read. Keep it in step when you add or remove a loop.
@@ -570,15 +570,17 @@ policy is missing or unknown, or a command cannot be checked, the action is refu
   1. argument schema validation;
   2. registry lookup: an unregistered name is an unknown tool and is refused;
   3. the effective timeout;
-  4. the task's `allowed_tools` and `denied_tools`;
-  5. the tool's permission against the role's capabilities (`satisfied_by`);
-  6. extension hooks and production hooks;
-  7. the role's `SafetyLayer` (`check_pre_execution_with_def`): sandbox level, the role's tool list, the permission
-     list, rate limits, the shell policy (below), network, path, budget, contract;
-  8. the durable immune controls (`check_tool_control`);
-  9. the outbound-effect policy;
-  10. the handler itself, under its timeout;
-  11. the result: bounded, scrubbed of secrets, screened by the immune boundary, and recorded in one audit line.
+  4. the role's tool policy (`EffectiveToolPolicy`, `safety/tool_policy.rs`), the one answer to whether this role
+     may run this tool: the names its contract forbids or allows, the task's `allowed_tools` and `denied_tools`,
+     the role's `tools` globs from `roko.toml`, and the capabilities the tool needs. A tool that is not one of
+     roko-std's own, an MCP server's or a plugin's, needs what the role's profile grants;
+  5. extension hooks and production hooks;
+  6. the role's `SafetyLayer` (`check_pre_execution_with_def`): sandbox level, rate limits, the shell policy
+     (below), network, path, budget, the contract's invariants and governance;
+  7. the durable immune controls (`check_tool_control`);
+  8. the outbound-effect policy;
+  9. the handler itself, under its timeout;
+  10. the result: bounded, scrubbed of secrets, screened by the immune boundary, and recorded in one audit line.
 - **CLI agents** run their own tools. roko reaches them in two ways. One is the Claude CLI's PreToolUse hooks,
   written into `--settings` by `claude_cli_agent.rs`: each runs the roko binary that spawned the agent
   (`roko hook pre-tool-use`, `claude_cli_agent/hook.rs`) on every Bash and file-tool call, and blocks the call unless
@@ -596,13 +598,17 @@ before it, a Python hook and a substring denylist each refused what the other le
 
 **What fails closed, concretely:**
 
-- `SafetyLayer::with_defaults` (`crates/roko-agent/src/safety/mod.rs`) denies every tool until a role or a contract
-  grants tools.
+- `SafetyLayer::with_defaults` (`crates/roko-agent/src/safety/mod.rs`) holds the restricted contract, which denies
+  every tool, until a role or a contract grants tools.
 - Role contracts are compiled in: `include_str!` of `safety/contracts/<role>.yaml`, written as the JSON subset of
-  YAML so they parse without a YAML dependency (`safety/contract.rs`). A role with no bundled contract gets
-  `AgentContract::restricted`: no tools, no network, and small token and cost caps
-  (`SafetyLayer::contract_for_role`). The one exception: if `roko.toml` gives that role an explicit `tools` list,
-  that list binds instead.
+  YAML so they parse without a YAML dependency (`safety/contract.rs`). They name no tools: a contract takes the
+  tools its role may not run from roko-std's role profile when it loads (`roko_std::denied_tools_for_role`), the one
+  place a role's restrictions are written. A role with no bundled contract gets `AgentContract::restricted`: no
+  tools, no network, and small token and cost caps (`SafetyLayer::contract_for_role`). The one exception: if
+  `roko.toml` gives that role an explicit `tools` list, that list binds instead.
+- An MCP or plugin tool on a known role runs only with the capabilities the role's profile grants, so a role that
+  may not edit files may not edit them through an MCP server either (`EffectiveToolPolicy`; the table test
+  `effective_tool_policy_table` pins what each role may run).
 - An MCP tool that does not describe itself counts as an outbound effect (`safety/effects.rs`).
 - In the engine and checkpoints: a graph registry without a dispatcher refuses to report work. A checkpoint whose
   committed bytes changed refuses to resume. An unknown checkpoint schema fails closed. A task with verify steps is
@@ -749,8 +755,8 @@ it starts (`crates/roko-serve/src/state.rs`).
 runs its own workflow pipeline (`runner.rs`), whose checks are Cargo's compile, test and clippy gates. It builds its
 own provider health registry and rate limiter (`session.rs`), and has its own tools and learning writes. Its system
 prompt comes from the same constructor as a plan task's, `RoleSystemPromptSpec`, for the editor surface
-(`AcpSession::build_system_prompt`; `roko chat` uses the chat surface): the identity is the editor one for the role
-of the session's mode, and the sections are not capped per role.
+(`AcpSession::build_system_prompt`; roko's chat, plain `roko`, uses the chat surface): the identity is the editor
+one for the role of the session's mode, and the sections are not capped per role.
 
 **Contracts that must stay compatible.** Other programs depend on these:
 

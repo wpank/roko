@@ -749,7 +749,7 @@ every tool call through a 7-step pipeline:
 
 ```
 1. VALIDATE   -- identity + args against JSON schema from registry
-2. AUTHORIZE  -- task tool filters and role capabilities
+2. AUTHORIZE  -- the role's tool policy: names and capabilities
 3. SAFETY     -- hooks, policy, durable immune controls
 4. EXECUTE    -- handler under timeout/cancellation, panic-catching
 5. BOUND      -- recursively scrub, recover, re-bound results
@@ -794,12 +794,17 @@ every tool call through a 7-step pipeline:
 
 ### Tool policy
 
-Which tools a role may call is decided on every call. Step 2 applies the
-task's `allowed_tools` and `denied_tools` and the role's capabilities; step 3
-runs `SafetyLayer::check_pre_execution`, which applies the role's tool
-whitelist from config and its `AgentContract`: the contract's `allowed_tools`
-allowlist and its `ForbiddenTools` rules. There is no separate per-role tool
-menu: one was built but never attached to a dispatcher, and it was removed on
+Which tools a role may call is decided on every call, in one place: step 2
+asks the role's `EffectiveToolPolicy` (`safety/tool_policy.rs`). It puts
+together the names the role's contract forbids (`ForbiddenTools`, from
+roko-std's role profile) or allows (`allowed_tools`), the task's
+`allowed_tools` and `denied_tools`, the role's tool globs from config, and the
+capabilities the tool needs: the tool loop's grant, and for a tool that is not
+one of roko-std's own (an MCP server's, a plugin's) the role's grant too, so
+such a tool fails closed for a role whose profile keeps it from that kind of
+work. Step 3 runs the rest of `SafetyLayer`'s checks on the call's arguments
+and the contract's invariants. There is no separate per-role tool menu: one
+was built but never attached to a dispatcher, and it was removed on
 2026-10-01 (gap-48faa7).
 
 ---
@@ -942,22 +947,19 @@ parameter.
 
 ## 12. Safety Layer Overview
 
-The `SafetyLayer` at `crates/roko-agent/src/safety/mod.rs` composes six policy
-families. Full detail is in [12-SAFETY](12-SAFETY.md).
+The `SafetyLayer` at `crates/roko-agent/src/safety/mod.rs` is the check a role's
+tool calls pass before their handler runs. Full detail is in
+[12-SAFETY](12-SAFETY.md).
 
-```rust
-pub struct SafetyLayer {
-    pub bash_policy: BashPolicy,       // Command allowlist/denylist
-    pub git_policy: GitPolicy,         // Branch protection
-    pub network_policy: NetworkPolicy, // Outbound destination allowlist
-    pub path_policy: PathPolicy,       // Worktree escape prevention
-    pub scrub_policy: ScrubPolicy,     // Secret scrubbing from outputs
-    pub rate_limiter: Option<Arc<RateLimiter>>,
-    pub role: String,
-}
-```
-
-Pre-execution: `check_pre_execution` applies policies based on tool name.
+Pre-execution: `check_pre_execution_with_def` checks the tool's declared
+permissions against the sandbox level, the corrigibility heads and the taint
+ceiling, then `check_pre_execution` applies the role's tool list and permission
+list, rate limits, the shell-command policy to a shell tool's `command`, the
+network policy to a `url` argument, the path policy to a file argument, and the
+role's contract. The shell-command policy is roko-std's `check_shell_command`,
+the one policy every agent path applies, the Claude CLI's hook
+(`roko hook pre-tool-use`) included
+([12-SAFETY section 17.3](12-SAFETY.md#173-the-shell-command-policy)).
 Post-execution: `scrub_output` removes API keys, tokens, and secrets from tool
 output before it enters conversation history.
 

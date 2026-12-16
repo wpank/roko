@@ -76,6 +76,15 @@ jobs:
       - name: Run the golden-path acceptance test
         timeout-minutes: 10
         run: cargo test -p roko-cli --test golden_path_acceptance
+      # The evidence bundle scripts/run_evidence.py collects from a Graph plan
+      # run validates and holds no model output. The suite runs the roko the
+      # canaries built on the fake agent; nothing else builds or runs it
+      # (bug-cf7c5b).
+      - name: Run the evidence-bundle checks
+        timeout-minutes: 10
+        env:
+          ROKO_BIN: target/debug/roko
+        run: python3 -m unittest scripts/test_run_evidence_graph.py
 
   fmt:
     name: Formatting

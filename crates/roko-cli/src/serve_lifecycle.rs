@@ -755,16 +755,13 @@ fn choose_port(workdir: &Path, options: &DetachOptions) -> u16 {
     }
 }
 
-/// Where `workdir`'s serve listens without flags: its `[server] bind`, and its
-/// `[server] port` (or `[serve] port` while that is the default).
+/// Where `workdir`'s serve listens without flags: its `[server] bind` and
+/// `[server] port`. The detached serve gets its port as `--port` and does not
+/// inherit `PORT` ([`detached_env_removals`]), so only the config's port
+/// counts here ([`roko_core::config::ServerConfig::listen_port`]).
 fn configured_listener(workdir: &Path) -> (String, u16) {
     let config = roko_core::config::loader::load_config_unified(workdir).unwrap_or_default();
-    let port = if config.server.port == crate::DEFAULT_SERVE_PORT {
-        config.serve.port.unwrap_or(config.server.port)
-    } else {
-        config.server.port
-    };
-    (config.server.bind, port)
+    (config.server.bind, config.server.port)
 }
 
 /// Whether `port` can be bound on `bind` within `within`, looking every

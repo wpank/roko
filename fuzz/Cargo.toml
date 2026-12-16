@@ -8,11 +8,16 @@ rust-version = "1.91"
 [package.metadata]
 cargo-fuzz = true
 
+# A workspace of its own, as `cargo fuzz init --fuzzing-workspace=true` writes:
+# the targets build with nightly and libFuzzer, which the root workspace's
+# `--workspace` checks must not compile, and without this table cargo takes
+# the root manifest for this package's workspace and refuses to build it.
+[workspace]
+
 [dependencies]
 libfuzzer-sys = "0.4"
 # Targets fuzz parsers across these crates:
 roko-core = { path = "../crates/roko-core" }
-roko-fs = { path = "../crates/roko-fs" }
 roko-gate = { path = "../crates/roko-gate" }
 roko-learn = { path = "../crates/roko-learn" }
 serde_json = "1"

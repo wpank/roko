@@ -554,6 +554,19 @@ mod tests {
         }
     }
 
+    /// `STD_TOOL_NAMES` are exactly the tools roko-std defines as its own
+    /// (`ToolSource::Builtin`), the GitHub catalog's MCP tools apart.
+    #[test]
+    fn std_tool_names_are_the_tools_roko_std_runs_itself() {
+        let own: Vec<&str> = super::super::builtin::ROKO_BUILTIN_TOOLS
+            .iter()
+            .filter(|def| matches!(def.source, roko_core::tool::ToolSource::Builtin))
+            .filter(|def| !def.name.starts_with("chain."))
+            .map(|def| def.name.as_str())
+            .collect();
+        assert_eq!(own, super::super::builtin::STD_TOOL_NAMES);
+    }
+
     #[test]
     fn get_missing_returns_none() {
         let reg = StaticToolRegistry::new();

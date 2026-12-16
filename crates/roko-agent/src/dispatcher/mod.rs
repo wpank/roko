@@ -5,7 +5,9 @@
 //! # Pipeline (per call)
 //!
 //! 1. **Validate identity and args**, then resolve the canonical [`ToolDef`].
-//! 2. **Authorize** through profile/task filters and role capabilities (§36.46).
+//! 2. **Authorize** by the role's tool policy ([`crate::safety::EffectiveToolPolicy`]):
+//!    the names its contract and task deny or allow, and the capabilities the tool
+//!    needs (§36.46).
 //! 3. **Run safety hooks and policy**, then check durable immune controls.
 //! 4. **Resolve and execute** the handler under timeout/cancellation, catching panics.
 //! 5. **Bound, recursively scrub, recover, and re-bound** every result shape.
@@ -41,7 +43,7 @@ use roko_core::extension::CamelTaintLevel;
 use roko_core::tool::{
     ToolCall, ToolContext, ToolDef, ToolError, ToolHandler, ToolRegistry, ToolResult, ToolSource,
 };
-use roko_core::{Body, Kind, Provenance, Signal, ToolPermissions};
+use roko_core::{Body, Kind, Provenance, Signal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -720,44 +722,11 @@ impl ToolDispatcher {
             (timeout, "context")
         };
         let timeout_ms = duration_to_ms(timeout);
-        // 3. Apply task-level tool filters before capability checks.
-        if let Some(reason) = tool_filter_block_reason(
-            &call.name,
-            ctx.allowed_tools.as_deref(),
-            ctx.denied_tools.as_deref(),
-        ) {
-            let err = ToolError::PermissionDenied(reason.clone());
-            self.emit_audit(
-                ctx,
-                call,
-                "tool_filter",
-                "denied",
-                &json!({
-                    "tool": call.name,
-                    "allowed_tool_count": ctx.allowed_tools.as_ref().map_or(0, Vec::len),
-                    "denied_tool_count": ctx.denied_tools.as_ref().map_or(0, Vec::len),
-                    "error": self.sanitize_audit_label(&err.to_string()),
-                    "error_kind": tool_error_kind(&err),
-                }),
-            );
-            return ToolResult::err(err);
-        }
-        // 4. Authorize against the role's capabilities. The `satisfied_by`
-        //    method wants `ToolPermissions` (what the role grants); we
-        //    build one from `ctx.capabilities` (a `ToolPermission` — same
-        //    flags, different type).
-        let role_perms = ToolPermissions {
-            read: ctx.capabilities.read,
-            write: ctx.capabilities.write,
-            exec: ctx.capabilities.exec,
-            git: ctx.capabilities.git,
-            network: ctx.capabilities.network,
-        };
-        if !def.permission.satisfied_by(&role_perms) {
-            let err = ToolError::PermissionDenied(format!(
-                "{} requires {:?}, role grants {:?}",
-                call.name, def.permission, role_perms
-            ));
+        // 3. The role's tool policy, the one answer to whether this role may
+        //    run this tool: the names its contract and its task deny or
+        //    allow, and the capabilities the tool needs (gap-5a09e2).
+        let granted = format!("{:?}", ctx.capabilities);
+        if let Err(err) = self.safety.tool_policy(ctx).check(def) {
             self.emit_audit(
                 ctx,
                 call,
@@ -765,7 +734,7 @@ impl ToolDispatcher {
                 "denied",
                 &json!({
                     "required": format!("{:?}", def.permission),
-                    "granted": format!("{:?}", role_perms),
+                    "granted": granted,
                     "error": self.sanitize_audit_label(&err.to_string()),
                     "error_kind": tool_error_kind(&err),
                 }),
@@ -779,7 +748,7 @@ impl ToolDispatcher {
             "granted",
             &json!({
                 "required": format!("{:?}", def.permission),
-                "granted": format!("{:?}", role_perms),
+                "granted": granted,
             }),
         );
         // 3b. Extension hooks may transform parameters, but cannot replace the
@@ -1477,30 +1446,6 @@ fn duration_to_ms(duration: Duration) -> u64 {
     } else {
         millis as u64
     }
-}
-
-fn tool_filter_block_reason(
-    tool_name: &str,
-    allowed_tools: Option<&[String]>,
-    denied_tools: Option<&[String]>,
-) -> Option<String> {
-    if let Some(denied_tools) = denied_tools
-        && denied_tools.iter().any(|name| name == tool_name)
-    {
-        return Some(format!(
-            "tool '{tool_name}' is blocked because it is listed in denied_tools"
-        ));
-    }
-
-    if let Some(allowed_tools) = allowed_tools
-        && !allowed_tools.iter().any(|name| name == tool_name)
-    {
-        return Some(format!(
-            "tool '{tool_name}' is blocked because it is not listed in allowed_tools"
-        ));
-    }
-
-    None
 }
 
 fn bounded_utf8_prefix(value: &str, max_bytes: usize) -> String {
@@ -3128,6 +3073,166 @@ mod tests {
             }
             other => panic!("expected PermissionDenied, got {other:?}"),
         }
+    }
+
+    /// gap-5a09e2: which tools each bundled role may run, through the whole
+    /// dispatch pipeline as a Graph run's tool loop sets it up: the role's
+    /// contract narrowed by its task's role denials, and the loop's
+    /// capabilities. The tools are roko-std's own and the shapes of MCP and
+    /// plugin tools. Each line names the tools that ran for a role; a change
+    /// here changes what a role may do.
+    #[tokio::test]
+    async fn effective_tool_policy_table() {
+        use crate::safety::contract::{AgentContract, ContractLoadMode};
+        use roko_core::tool::ToolSource;
+
+        /// Counts the calls that reach a handler: the ones the policy let
+        /// through, whatever the result screening makes of a stub's result.
+        struct Ran(Arc<AtomicUsize>);
+        #[async_trait]
+        impl ToolHandler for Ran {
+            fn name(&self) -> &str {
+                "ran"
+            }
+            async fn execute(&self, _call: ToolCall, _ctx: &ToolContext) -> ToolResult {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                ToolResult::text("ran")
+            }
+        }
+
+        fn shaped(name: &str, source: ToolSource, permission: ToolPermission) -> ToolDef {
+            let mut def = tool(name, permission, ToolConcurrency::Serial);
+            def.source = source;
+            def
+        }
+        let mcp = || ToolSource::Mcp {
+            server: "ext".to_string(),
+        };
+        let plugin = || ToolSource::Plugin {
+            name: "ext".to_string(),
+        };
+        let mut defs: Vec<ToolDef> = roko_std::tool::builtin::ROKO_BUILTIN_TOOLS
+            .iter()
+            .filter(|def| matches!(def.source, ToolSource::Builtin))
+            .cloned()
+            .collect();
+        defs.extend([
+            shaped("mcp.read", mcp(), ToolPermission::read_only()),
+            shaped("mcp.write", mcp(), ToolPermission::writes()),
+            shaped("mcp.fetch", mcp(), ToolPermission::networked()),
+            shaped(
+                "mcp.post",
+                mcp(),
+                ToolPermission {
+                    network: true,
+                    ..ToolPermission::writes()
+                },
+            ),
+            shaped("plugin.note", plugin(), ToolPermission::default()),
+            shaped("plugin.read", plugin(), ToolPermission::read_only()),
+            shaped("plugin.edit", plugin(), ToolPermission::writes()),
+            shaped("plugin.run", plugin(), ToolPermission::executes()),
+            shaped("plugin.git", plugin(), ToolPermission::git_ops()),
+        ]);
+        let names: Vec<String> = defs.iter().map(|def| def.name.clone()).collect();
+        let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(defs));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler: Arc<dyn ToolHandler> = Arc::new(Ran(Arc::clone(&runs)));
+        let resolver: Arc<dyn HandlerResolver> =
+            Arc::new(move |_: &str| Some(Arc::clone(&handler)));
+        let arguments = |name: &str| match name {
+            "bash" | "run_tests" => serde_json::json!({ "command": "echo ok" }),
+            "glob" | "grep" => serde_json::json!({ "pattern": "*.rs" }),
+            "web_fetch" => serde_json::json!({ "url": "https://example.com/" }),
+            "web_search" => serde_json::json!({ "query": "rust" }),
+            "read_file" | "write_file" | "edit_file" | "multi_edit" | "apply_patch"
+            | "notebook_edit" | "ls" => serde_json::json!({ "path": "new-file.txt" }),
+            _ => serde_json::json!({}),
+        };
+
+        // The tools each role may run, in the registry's order. An MCP or
+        // plugin tool runs only with the capabilities the role's profile
+        // grants (gap-5a09e2): a role that may not edit files may not
+        // edit them through `mcp.write` or `plugin.edit` either.
+        let expected: [(&str, &str); 10] = [
+            (
+                "architect",
+                "read_file glob grep ls todo_write task exit_plan_mode mcp.read plugin.note plugin.read",
+            ),
+            (
+                "auditor",
+                "read_file glob grep bash ls todo_write task exit_plan_mode run_tests mcp.read plugin.note plugin.read plugin.run",
+            ),
+            (
+                "auto-fixer",
+                "read_file write_file edit_file multi_edit glob grep bash ls notebook_edit todo_write task exit_plan_mode apply_patch run_tests mcp.read mcp.write plugin.note plugin.read plugin.edit plugin.run plugin.git",
+            ),
+            (
+                "implementer",
+                "read_file write_file edit_file multi_edit glob grep bash ls notebook_edit todo_write task exit_plan_mode apply_patch run_tests mcp.read mcp.write plugin.note plugin.read plugin.edit plugin.run plugin.git",
+            ),
+            (
+                "quick-reviewer",
+                "read_file glob grep bash ls todo_write task exit_plan_mode run_tests mcp.read plugin.note plugin.read plugin.run",
+            ),
+            (
+                "researcher",
+                "read_file glob grep ls web_fetch web_search todo_write task exit_plan_mode run_tests mcp.read mcp.fetch plugin.note plugin.read",
+            ),
+            (
+                "reviewer",
+                "read_file glob grep bash ls todo_write task exit_plan_mode run_tests mcp.read plugin.note plugin.read plugin.run",
+            ),
+            (
+                "scribe",
+                "read_file write_file edit_file multi_edit glob grep ls notebook_edit todo_write task exit_plan_mode apply_patch mcp.read mcp.write plugin.note plugin.read plugin.edit",
+            ),
+            (
+                "strategist",
+                "read_file glob grep ls todo_write task exit_plan_mode mcp.read plugin.note plugin.read",
+            ),
+            ("unknown-role", ""),
+        ];
+        let mut table = Vec::new();
+        for (role, _) in expected {
+            let denied: Vec<String> = roko_std::denied_tools_for_role(role)
+                .unwrap_or_default()
+                .iter()
+                .map(|tool| (*tool).to_string())
+                .collect();
+            let contract =
+                AgentContract::load_for_role_with_mode(role, ContractLoadMode::RestrictedFallback)
+                    .expect("a contract or the restricted fallback")
+                    .with_tool_restrictions(None, Some(&denied));
+            let options = crate::provider::AgentOptions {
+                agent_contract: Some(contract.clone()),
+                ..crate::provider::AgentOptions::default()
+            };
+            let capabilities = crate::provider::tool_loop_capabilities(&options);
+            let safety =
+                SafetyLayer::from_config(&roko_core::config::schema::RokoConfig::default())
+                    .with_contract(contract);
+            let dispatcher = ToolDispatcher::new(Arc::clone(&registry), Arc::clone(&resolver))
+                .with_safety(safety);
+            let mut ran = Vec::new();
+            for name in &names {
+                let workspace = tempfile::tempdir().expect("tempdir");
+                let mut ctx = ToolContext::testing(workspace.path());
+                ctx.capabilities = capabilities;
+                let call = ToolCall::new("table", name.as_str(), arguments(name));
+                let before = runs.load(Ordering::SeqCst);
+                dispatcher.dispatch(call, &ctx).await;
+                if runs.load(Ordering::SeqCst) > before {
+                    ran.push(name.as_str());
+                }
+            }
+            table.push(format!("{role}: {}", ran.join(" ")));
+        }
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|(role, tools)| format!("{role}: {tools}"))
+            .collect();
+        assert_eq!(table, expected, "the table now:\n{}", table.join("\n"));
     }
 
     #[tokio::test]

@@ -8,7 +8,7 @@
 > self-improvement can and cannot achieve.
 
 **Depends on**: [04-EXECUTION](04-EXECUTION.md) (Graph engine, plan pipeline, worktrees),
-[05-AGENT](05-AGENT.md) (provider dispatch, tool loop), [07-GATES](07-GATES.md) (19-gate
+[05-AGENT](05-AGENT.md) (provider dispatch, tool loop), [07-GATES](07-GATES.md) (gate
 pipeline, adaptive thresholds), [08-LEARNING](08-LEARNING.md) (8 feedback loops,
 playbook rules, cascade router), [09-MEMORY](09-MEMORY.md) (durable knowledge store),
 [10-DREAMS](10-DREAMS.md) (offline consolidation), [12-SAFETY](12-SAFETY.md) (capability
@@ -166,22 +166,24 @@ FAST operates under a strict bounded contract:
 
 | Constraint | Value | Purpose |
 |---|---|---|
-| Deadline | 300s (configurable via `--deadline`) | Hard wall-clock cap including settlement |
+| Deadline | 300s (configurable via `--deadline`) | Hard wall-clock cap including settlement; the run stops at `ROKO_FAST_PLAN_DEADLINE_SECS` (exit 143, `deadline`) |
+| Each agent call | `ROKO_FAST_MAX_AGENT_TURNS` turns (default 6) and 90 s | Bounds each try |
 | Concurrent tasks | 1 (default; `--max-tasks` override) | Prevents concurrent compiler owners |
 | Retries | 0 (default; `--max-retries` override) | Forces first-attempt success |
-| Gate mode | `ROKO_GATE_MODE=focused` | Task's authored `verify` command only |
+| Verify steps | Exactly one authored `verify` step per task | The runner owns the one check; no `cargo fix` after a failure |
+| Gate mode | `ROKO_GATE_MODE=focused` | Narrows a simple `cargo test` step to the one changed target |
 | Evidence | Structured event stream required | Durable run proof |
 
 FAST tells the provider to hand off after patching, captures a private evidence
 bundle (disk state, event stream, optional screenshots and endpoint probes), and
 rejects execution under severe disk pressure. It is not appropriate for safety,
-auth, persistence, migration, payment, or other high-risk changes.
+auth, persistence, migration, payment, or other high-risk changes. The evidence
+bundle is written to `--bundle-root` (default: `.roko/runs/`).
 
-Each FAST task must define exactly one authored `verify` command in its task
-definition. The evidence bundle is written to `--bundle-root` (default:
-`.roko/runs/`).
+The full contract: [depth/31-self-hosting/07-fast-development.md](depth/31-self-hosting/07-fast-development.md);
+the evidence bundle: [depth/31-self-hosting/08-evidence-bundles.md](depth/31-self-hosting/08-evidence-bundles.md).
 
-**Source:** `dev.sh` function `cmd_fast` (line 126+)
+**Source:** `dev.sh` (`cmd_fast`), `crates/roko-cli/src/graph_execution/fast_lane.rs`
 
 ### 1.4 One Command: `roko run --plan`
 
@@ -289,7 +291,7 @@ design choice, not a limitation -- the `RecursiveSafetyMonitor` enforces it.
 Roko's operational class is **bounded self-refinement**: the system improves its
 own performance within fixed structural boundaries. The boundaries are:
 
-1. **Gate immutability** -- the 19-gate pipeline cannot be disabled or weakened
+1. **Gate immutability** -- the gate pipeline cannot be disabled or weakened
    below the threshold floor by the learning system.
 2. **Constitutional constraints** -- safety-critical crates (`roko-gate`,
    `roko-agent/safety`) are excluded from self-modification.
@@ -599,7 +601,7 @@ an archive of past solutions.
 | DGM Concept | Roko Analogue | Status |
 |---|---|---|
 | Archive of solutions | Episode log + skill library + playbook store | Wired |
-| Empirical evaluation | Per-task verify commands (the 19-gate pipeline runs only in tests) + 4 key metrics | Partial |
+| Empirical evaluation | Per-task verify commands (the 7-rung gate ladder runs only under `--rich-topology` and audit re-runs) + 4 key metrics | Partial |
 | Population of candidates | Prompt experiment variants | Wired |
 | Selection pressure | Bandit algorithms (UCB1, Thompson) | Wired |
 | Self-referential proof | Not attempted | By design |
@@ -831,3 +833,5 @@ cargo run -p roko-cli -- plan validate plans/<dir>
 | 04 | `depth/31-self-hosting/04-autocatalytic-compounding.md` | Kauffman autocatalytic sets, 7 compounding loops, 7 KPIs, strong connectivity test |
 | 05 | `depth/31-self-hosting/05-dgm-and-adas.md` | Darwin Godel Machine, ADAS pathway, AI4AI-Bench, structural adaptation limits |
 | 06 | `depth/31-self-hosting/06-dogfood-evidence.md` | 2026-08-13 dogfood run, 4 blockers, regression fixes, verification status |
+| 07 | `depth/31-self-hosting/07-fast-development.md` | The FAST lane: `./dev.sh fast`, what it bounds in a run, gate breadth, caches, benchmarks |
+| 08 | `depth/31-self-hosting/08-evidence-bundles.md` | Run evidence bundles: capture, probes and hooks, Graph state, validation, layout, privacy |

@@ -4,11 +4,16 @@
 //! `fingerprint = "b3:" + hex(blake3(canon(redact(config))))`, the full
 //! 256-bit digest:
 //!
-//! - [`redact`] replaces the value of every key that is `secrets`, ends with
-//!   `_key` or contains `token` (ASCII case-insensitive) with [`REDACTED`],
-//!   and counts the values it replaced. A number or a boolean cannot be a
-//!   secret, so it stays: `max_tokens` is a limit, and changing it changes the
-//!   hash.
+//! - [`redact`] replaces the value of every key that names a secret with
+//!   [`REDACTED`] and counts the values it replaced. A key names a secret by
+//!   roko's one secret-name rule ([`is_secret_config_key`]): its last word is
+//!   `key`, `token`, `secret`, `password`, `passphrase`, `credentials` or a
+//!   relative (`api_key`, `auth_token`, `client_secret`, `secrets`), or it is
+//!   an environment variable's name that one of those words marks
+//!   (`GITHUB_TOKEN` in an `env` table), or a provider's `extra_headers`. A
+//!   key that only mentions such a word is a setting (`max_output_tokens`,
+//!   `role_token_budgets`, `api_key_env`), and so is a number or a boolean
+//!   under a secret's name: changing it changes the hash.
 //! - [`canonical_json`] is RFC 8785 JSON canonicalization.
 //!
 //! Secrets never reach the hash, so two machines with different keys and the
@@ -24,6 +29,7 @@ use serde::Serialize;
 use serde_json::{Number, Value};
 
 use super::schema::RokoConfig;
+use crate::child_env::is_secret_config_key;
 
 /// What [`redact`] writes in place of a secret value.
 pub const REDACTED: &str = "<redacted>";
@@ -71,24 +77,16 @@ pub fn fingerprint_of<T: Serialize + ?Sized>(
     })
 }
 
-/// Whether `key` names a secret: it is `secrets`, ends with `_key` or
-/// contains `token`, compared ASCII case-insensitively (`GITHUB_TOKEN` in an
-/// environment map is one). `api_key_env` names a variable; it is not one.
-#[must_use]
-pub fn is_secret_key(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    key == "secrets" || key.ends_with("_key") || key.contains("token")
-}
-
 /// Replace every secret value in `value` with [`REDACTED`] and return how
-/// many were replaced. A secret key's value is replaced whole, whatever it
-/// holds, unless it is a number or a boolean.
+/// many were replaced. A secret key's value ([`is_secret_config_key`]) is
+/// replaced whole, whatever it holds, unless it is a number or a boolean.
 pub fn redact(value: &mut Value) -> u32 {
     match value {
         Value::Object(map) => map
             .iter_mut()
             .map(|(key, value)| {
-                if is_secret_key(key) && !matches!(value, Value::Number(_) | Value::Bool(_)) {
+                if is_secret_config_key(key) && !matches!(value, Value::Number(_) | Value::Bool(_))
+                {
                     *value = Value::String(REDACTED.to_string());
                     1
                 } else {
@@ -238,7 +236,7 @@ mod tests {
     fn config_fingerprint_is_order_independent_and_redacts_secrets() {
         let golden: Value = serde_json::from_str(GOLDEN).expect("parse the golden vectors");
         let cases = golden["cases"].as_array().expect("golden cases");
-        assert_eq!(cases.len(), 5);
+        assert_eq!(cases.len(), 6);
         for case in cases {
             let name = case["name"].as_str().unwrap_or_default();
             let mut redacted = case["input"].clone();
@@ -281,6 +279,36 @@ mod tests {
         // The 16-digit ConfigHash is a prefix of the same digest.
         let short = crate::metric::ConfigHash::of(&config).expect("config hash");
         assert_eq!(short.as_str(), &base.hex()[..16]);
+    }
+
+    /// bug-6fe6ff: a token budget is a setting, so a run whose output-token
+    /// caps differ has another fingerprint.
+    #[test]
+    fn changing_max_output_tokens_changes_the_fingerprint() {
+        let capped = |tokens: u64| {
+            let mut config = RokoConfig::default();
+            config
+                .gates
+                .max_output_tokens
+                .insert("reviewer".to_string(), tokens);
+            fingerprint(&config).expect("fingerprint")
+        };
+        assert_ne!(capped(800).hash, capped(900).hash);
+    }
+
+    /// bug-6fe6ff: a password is a secret, so it never reaches the hash.
+    #[test]
+    fn changing_a_password_leaves_the_fingerprint() {
+        let config = |password: &str| {
+            serde_json::json!({
+                "database": { "host": "db.internal", "password": password },
+                "signing": { "passphrase": password, "client_secret": password }
+            })
+        };
+        let first = fingerprint_of(&config("hunter2-first")).expect("fingerprint");
+        let second = fingerprint_of(&config("hunter2-second")).expect("fingerprint");
+        assert_eq!(first, second);
+        assert_eq!(first.redacted_keys, 3);
     }
 
     #[test]

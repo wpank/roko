@@ -2,15 +2,16 @@
 id = "gap-de6f67"
 kind = "gap"
 title = "Three docs/v2 guides (GitHub integration, FAST development, evidence bundles) have no docs/v3 counterpart, so README.md still links the superseded tree"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["docs"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "eaa017ac8"
 source = "found during gap-2339aa (RE6, refactor round 2026-12-09)"
 discovered_from = "gap-2339aa"
 anchors = ["docs/v2/GITHUB-INTEGRATION.md", "docs/v2/29-FAST-DEVELOPMENT.md", "docs/v2/30-EVIDENCE-BUNDLES.md", "README.md"]
@@ -19,6 +20,18 @@ links = { depends_on = [], blocks = [], related = ["gap-2339aa"], supersedes = [
 
 [[verify]]
 command = "! grep -q '](docs/v2/' README.md && python3 tools/docs_integrity/check_markdown_links.py"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T13:15:58Z"
+commit = "eaa017ac8"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-15T12:25:57Z"
+forced = false
+evidence = "eaa017ac8: docs/v3/depth/19-tools/github-integration.md, depth/31-self-hosting/07-fast-development.md and 08-evidence-bundles.md, each written from the code with every command, flag, file and config key re-checked (v2 claims that no longer held were dropped or corrected); they are in the VitePress sidebar; README.md, docs/README.md, 35-ARCHITECTURE.md, 31-SELF-HOSTING.md, 19-TOOLS-PLUGINS.md and 28-CLI.md link them; the three docs/v2 pages are superseded stubs. The verify (README.md links no docs/v2 page; check_markdown_links.py passes), the Docs Lint steps and the sidebar file check pass"
 +++
 
 ## Problem

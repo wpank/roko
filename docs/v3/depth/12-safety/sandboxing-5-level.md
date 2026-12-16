@@ -202,8 +202,11 @@ pub fn check_exec(&self, program: &str) -> Result<(), ToolError> {
 }
 ```
 
-Quarantine blocks all subprocesses. Other levels defer to `BashPolicy` for
-command-level filtering (force-push, protected branches, dangerous patterns).
+Quarantine blocks all subprocesses. Other levels defer to roko's shell-command
+policy (`check_shell_command`, in roko-std) for command-level filtering:
+recursive deletes, git commands that discard work, move branches or push,
+privilege escalation, and reads of secrets
+([12-SAFETY section 17.3](../../12-SAFETY.md#173-the-shell-command-policy)).
 
 ---
 

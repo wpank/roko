@@ -292,7 +292,12 @@ async fn capabilities_reflect_session() {
     let resolver: Arc<dyn HandlerResolver> = Arc::new(AcpBuiltinHandlerResolver {
         handlers: HashMap::new(),
     });
-    let dispatcher = ToolDispatcher::new(registry, resolver);
+    // A contract that names no tool, so the session's capabilities are what
+    // refuse the calls.
+    let dispatcher = ToolDispatcher::new(registry, resolver).with_safety(
+        roko_agent::SafetyLayer::with_defaults()
+            .with_contract(roko_agent::safety::contract::AgentContract::default()),
+    );
     let mut context = ToolContext::testing(tmp.path());
     context.capabilities = capabilities;
 

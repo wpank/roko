@@ -8,8 +8,11 @@
 //! the repository's host ([`git_credential_env`]). It is in no git
 //! argument, which `ps` shows, and in no file: the clone's origin is the
 //! plain URL, and the agent that then works in the clone finds no credential
-//! in it (bug-144e17). The push runs no hooks, since one the agent wrote
-//! would run with the credential in its environment.
+//! in it (bug-144e17). The push runs from a bare repository roko makes for
+//! it, not in the clone: the agent could write the clone's hooks and its
+//! `.git/config` (a proxy, `sslVerify = false`, an `insteadOf`, a credential
+//! helper), and none of them may reach the push that carries the credential
+//! (gap-46c6b6).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -567,11 +570,19 @@ pub async fn git_take_batch(workspace: &Path, batch: &str) -> Result<()> {
 /// from cloud workers. The push goes to `url`, the job's repository, rather
 /// than to the clone's `origin`, which the agent that worked in the clone
 /// could have changed; the credential is scoped to `url`'s host.
+///
+/// The push reads none of the clone's own git config, which the agent could
+/// also write: a proxy, `sslVerify = false`, a CA file, an `insteadOf`, a
+/// credential helper or a hook path there would reach the authenticated
+/// push (gap-46c6b6). So the branch is first fetched, with no credential,
+/// into a bare repository roko makes outside the clone, and pushed from
+/// there ([`PushRepository`]).
 pub async fn git_push(workspace: &Path, url: &str, branch: &str, token: &str) -> Result<()> {
     git_push_with(workspace, url, branch, token, &[]).await
 }
 
-/// [`git_push`], its git commands run with `env` added.
+/// [`git_push`], its git commands run with `env` added after roko's own
+/// (a test points `GIT_CONFIG_GLOBAL` at a config of its own).
 async fn git_push_with(
     workspace: &Path,
     url: &str,
@@ -581,25 +592,25 @@ async fn git_push_with(
 ) -> Result<()> {
     validate_worker_branch(branch)?;
     let url = without_credentials(url);
-    // The credential is the second config entry, after hooks are switched
-    // off: a hook the agent wrote would run with it in its environment.
-    let mut config = vec![
-        ("GIT_CONFIG_COUNT", "1".to_string()),
-        ("GIT_CONFIG_KEY_0", "core.hooksPath".to_string()),
-        ("GIT_CONFIG_VALUE_0", "/dev/null".to_string()),
-    ];
-    for (name, value) in git_credential_env(&url, token) {
-        match name {
-            "GIT_CONFIG_COUNT" => config[0].1 = "2".to_string(),
-            "GIT_CONFIG_KEY_0" => config.push(("GIT_CONFIG_KEY_1", value)),
-            "GIT_CONFIG_VALUE_0" => config.push(("GIT_CONFIG_VALUE_1", value)),
-            _ => {}
-        }
+    let pusher = PushRepository::create(env).await?;
+    let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    // The clone is shallow (`git_clone`), so the branch's history ends at a
+    // commit whose parents only the remote has: `--update-shallow` takes it.
+    let fetched = pusher
+        .git()
+        .args(["fetch", "--quiet", "--no-tags", "--update-shallow"])
+        .arg(workspace)
+        .arg(&refspec)
+        .output()
+        .await
+        .context("spawn git fetch from the clone")?;
+    if !fetched.status.success() {
+        return Err(git_error("git fetch from the clone", &fetched, None));
     }
-    let output = git_command(workspace)
-        .envs(env.iter().copied())
-        .envs(config)
-        .args(["push", url.as_str(), branch])
+    let output = pusher
+        .git()
+        .envs(git_credential_env(&url, token))
+        .args(["push", url.as_str(), refspec.as_str()])
         .output()
         .await
         .context("spawn git push")?;
@@ -609,6 +620,74 @@ async fn git_push_with(
     }
 
     Ok(())
+}
+
+/// The bare repository a push runs from: made by `git init` with no
+/// template, in a temporary directory outside the clone, removed when this
+/// drops. Its git commands read no system config (`GIT_CONFIG_NOSYSTEM`)
+/// and an empty global one (`GIT_CONFIG_GLOBAL`), so the only config they
+/// see is the one `git init` wrote: no hooks, proxy, URL rewrite or
+/// credential helper that anyone else chose.
+struct PushRepository {
+    dir: tempfile::TempDir,
+    /// Roko's environment for the repository's git commands, then the
+    /// caller's additions.
+    env: Vec<(String, String)>,
+}
+
+impl PushRepository {
+    async fn create(extra_env: &[(&str, &str)]) -> Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix("roko-push-")
+            .tempdir()
+            .context("create the push repository's directory")?;
+        let global = dir.path().join("gitconfig");
+        tokio::fs::write(&global, "")
+            .await
+            .context("write the push repository's empty global config")?;
+        let mut env = vec![
+            ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
+            (
+                "GIT_CONFIG_GLOBAL".to_string(),
+                global.display().to_string(),
+            ),
+        ];
+        env.extend(
+            extra_env
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string())),
+        );
+        let pusher = Self { dir, env };
+        let output = pusher
+            .command()
+            .args(["init", "--quiet", "--bare", "--template="])
+            .arg(pusher.git_dir())
+            .output()
+            .await
+            .context("spawn git init for the push repository")?;
+        if !output.status.success() {
+            return Err(git_error("git init of the push repository", &output, None));
+        }
+        Ok(pusher)
+    }
+
+    fn git_dir(&self) -> PathBuf {
+        self.dir.path().join("push.git")
+    }
+
+    /// A git command in the repository's directory, with its environment.
+    fn command(&self) -> tokio::process::Command {
+        let mut git = git_command(self.dir.path());
+        git.envs(self.env.iter().map(|(name, value)| (name, value)));
+        git
+    }
+
+    /// A git command on the bare repository.
+    fn git(&self) -> tokio::process::Command {
+        let mut git = self.command();
+        git.arg("--git-dir").arg(self.git_dir());
+        git
+    }
 }
 
 /// Remove the workspace directory after execution.
@@ -896,46 +975,55 @@ mod tests {
     /// is the record of their arguments; the test's global git config sends
     /// the repository's https URL, with or without a token in it, to a local
     /// bare repository.
+    /// Runs the test's own git in `cwd` (an operator identity, no signing,
+    /// no system config) and returns its trimmed output.
+    fn git(cwd: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .current_dir(cwd)
+            .args([
+                "-c",
+                "user.name=Operator",
+                "-c",
+                "user.email=op@example.test",
+            ])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// A bare repository `<root>/<name>` holding one commit, `base`.
+    fn seeded_bare_repository(root: &Path, name: &str) -> PathBuf {
+        let seed = root.join(format!("{name}-seed"));
+        std::fs::create_dir(&seed).expect("seed dir");
+        git(&seed, &["init", "--quiet"]);
+        std::fs::write(seed.join("README.md"), "widget\n").expect("readme");
+        git(&seed, &["add", "README.md"]);
+        git(&seed, &["commit", "--quiet", "-m", "base"]);
+        let seed_name = format!("{name}-seed");
+        git(root, &["clone", "--quiet", "--bare", &seed_name, name]);
+        root.join(name)
+    }
+
     #[tokio::test]
     async fn the_github_token_stays_out_of_git_arguments_and_the_clone() {
         const TOKEN: &str = "ghs_cloudworkertoken4242";
         const URL: &str = "https://github.com/acme/widget.git";
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
-        let git = |cwd: &Path, args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .current_dir(cwd)
-                .args([
-                    "-c",
-                    "user.name=Operator",
-                    "-c",
-                    "user.email=op@example.test",
-                ])
-                .args([
-                    "-c",
-                    "commit.gpgsign=false",
-                    "-c",
-                    "init.defaultBranch=main",
-                ])
-                .args(args)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .output()
-                .expect("run git");
-            assert!(
-                output.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            String::from_utf8_lossy(&output.stdout).trim().to_string()
-        };
-        let seed = root.join("seed");
-        std::fs::create_dir(&seed).expect("seed dir");
-        git(&seed, &["init", "--quiet"]);
-        std::fs::write(seed.join("README.md"), "widget\n").expect("readme");
-        git(&seed, &["add", "README.md"]);
-        git(&seed, &["commit", "--quiet", "-m", "base"]);
-        let bare = root.join("widget.git");
-        git(root, &["clone", "--quiet", "--bare", "seed", "widget.git"]);
+        let bare = seeded_bare_repository(root, "widget.git");
 
         let global = root.join("gitconfig");
         std::fs::write(
@@ -997,6 +1085,94 @@ mod tests {
         assert!(
             !config.contains(TOKEN),
             "the push stored the token:\n{config}"
+        );
+    }
+
+    /// gap-46c6b6: the authenticated push reads none of the clone's own git
+    /// config, which the agent that worked in the clone could write. Here the
+    /// clone's `.git/config` sends the job's URL elsewhere with an `insteadOf`
+    /// (a proxy or `sslVerify = false` would be read the same way), runs a
+    /// credential helper and adds a hook path; the push still reaches the
+    /// job's repository, and none of them is used.
+    #[tokio::test]
+    async fn the_push_ignores_the_clone_s_own_git_config() {
+        const TOKEN: &str = "ghs_cloudworkertoken4242";
+        const URL: &str = "https://github.com/acme/widget.git";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let job_repository = seeded_bare_repository(root, "widget.git");
+        let agents_repository = seeded_bare_repository(root, "elsewhere.git");
+        // The test's own config sends github.com/acme/ to local repositories.
+        let global = root.join("gitconfig");
+        std::fs::write(
+            &global,
+            format!(
+                "[url \"file://{}/\"]\n\tinsteadOf = https://github.com/acme/\n",
+                root.display()
+            ),
+        )
+        .expect("global config");
+        let global = global.display().to_string();
+        let env = [
+            ("GIT_CONFIG_GLOBAL", global.as_str()),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+        ];
+        let workspace = root.join("jobs").join("widget");
+        git_clone_with(URL, &workspace, TOKEN, &env)
+            .await
+            .expect("clone");
+        git(&workspace, &["checkout", "--quiet", "-b", "impl/job"]);
+        std::fs::write(workspace.join("src.txt"), "work\n").expect("work");
+        git(&workspace, &["add", "src.txt"]);
+        git(&workspace, &["commit", "--quiet", "-m", "work"]);
+
+        // What the agent writes into the clone's config: a longer insteadOf
+        // for the job's URL, which git prefers, a credential helper and hooks.
+        let helper_ran = root.join("helper-ran");
+        let hooks = workspace.join("agent-hooks");
+        std::fs::create_dir(&hooks).expect("hooks dir");
+        let hook = hooks.join("pre-push");
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\ntouch '{}'\n", helper_ran.display()),
+        )
+        .expect("hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+                .expect("hook mode");
+        }
+        let config = workspace.join(".git").join("config");
+        let mut agents = std::fs::read_to_string(&config).expect("clone config");
+        agents.push_str(&format!(
+            "[url \"file://{elsewhere}\"]\n\tinsteadOf = {URL}\n\
+             [credential]\n\thelper = \"!touch '{ran}'\"\n\
+             [core]\n\thooksPath = {hooks}\n\
+             [http]\n\tproxy = http://127.0.0.1:9\n\tsslVerify = false\n",
+            elsewhere = agents_repository.display(),
+            ran = helper_ran.display(),
+            hooks = hooks.display(),
+        ));
+        std::fs::write(&config, agents).expect("agent's config");
+
+        git_push_with(&workspace, URL, "impl/job", TOKEN, &env)
+            .await
+            .expect("push");
+
+        assert_eq!(
+            git(&job_repository, &["rev-parse", "impl/job"]),
+            git(&workspace, &["rev-parse", "HEAD"]),
+            "the push reached the job's repository"
+        );
+        assert_eq!(
+            git(&agents_repository, &["branch", "--list", "impl/job"]),
+            "",
+            "the push went where the clone's config sent it"
+        );
+        assert!(
+            !helper_ran.exists(),
+            "the clone's credential helper or hook ran"
         );
     }
 

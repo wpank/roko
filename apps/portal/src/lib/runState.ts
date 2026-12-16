@@ -487,22 +487,6 @@ export function initialRunState(): RunState {
   };
 }
 
-// ── runCostUsd ─────────────────────────────────────────────────────────────────
-
-/**
- * What the current run has cost (the last run's, once it ends): the cost of
- * the plans in its announced plan set, else of the running plans. Each plan's
- * cost restarts with its run, so this never carries earlier runs' spend.
- */
-export function runCostUsd(state: RunState): number {
-  const running = Object.values(state.plans).filter((p) => p.phase === 'running');
-  const setIds = state.planSet?.planIds ?? [];
-  // A plan running outside the announced set means the set is from an earlier run.
-  const inSet = setIds.length > 0 && running.every((p) => setIds.includes(p.planId));
-  const ids = inSet ? setIds : running.map((p) => p.planId);
-  return ids.reduce((sum, id) => sum + (state.plans[id]?.costUsd ?? 0), 0);
-}
-
 // ── applyEvent ─────────────────────────────────────────────────────────────────
 
 /**

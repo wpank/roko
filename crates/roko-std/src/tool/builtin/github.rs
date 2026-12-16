@@ -290,6 +290,7 @@ pub fn tool_def_review_pr() -> ToolDef {
                 "body": {"type": "string"},
                 "comments": {
                     "type": "array",
+                    "description": "Inline comments, each on a line of a file in the pull request's diff.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -319,7 +320,7 @@ pub fn tool_def_merge_pr() -> ToolDef {
                 "owner": {"type": "string"},
                 "repo": {"type": "string"},
                 "number": {"type": "integer", "minimum": 1},
-                "merge_method": {"type": "string", "enum": ["merge", "squash", "rebase"]},
+                "merge_method": {"type": "string", "enum": ["merge", "squash", "rebase"], "description": "How to merge; merge (a merge commit) when left out."},
                 "commit_title": {"type": "string"}
             },
             "required": ["owner", "repo", "number"],
@@ -338,7 +339,7 @@ pub fn tool_def_list_issues() -> ToolDef {
             "properties": {
                 "owner": {"type": "string"},
                 "repo": {"type": "string"},
-                "state": {"type": "string"},
+                "state": {"type": "string", "enum": ["open", "closed", "all"]},
                 "labels": {
                     "type": "array",
                     "items": {"type": "string"}

@@ -45,6 +45,18 @@ fn api_err(msg: impl Into<String>) -> GitHubError {
     GitHubError(msg.into())
 }
 
+/// An inline comment of a pull request review ([`GitHubClient::review_pr`]):
+/// `body` on line `line` of the file at `path` in the pull request's diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewComment {
+    /// The file's path in the repository.
+    pub path: String,
+    /// The line of the file the comment is on.
+    pub line: u64,
+    /// The comment's text.
+    pub body: String,
+}
+
 // ─── GitHubClient ──────────────────────────────────────────────────────────
 
 /// A blocking GitHub REST API client with built-in rate-limit handling.
@@ -196,7 +208,8 @@ impl GitHubClient {
     }
 
     /// Submit a pull request review.  `event` must be `"APPROVE"`,
-    /// `"REQUEST_CHANGES"`, or `"COMMENT"`.
+    /// `"REQUEST_CHANGES"`, or `"COMMENT"`; `comments` are its inline
+    /// comments, each on a line of a file in the pull request's diff.
     pub fn review_pr(
         &self,
         owner: &str,
@@ -204,12 +217,25 @@ impl GitHubClient {
         number: u64,
         body: &str,
         event: &str,
+        comments: &[ReviewComment],
     ) -> Result<Value> {
         let url = format!(
             "{}/repos/{owner}/{repo}/pulls/{number}/reviews",
             self.api_base
         );
-        let payload = serde_json::json!({ "body": body, "event": event });
+        let mut payload = serde_json::json!({ "body": body, "event": event });
+        if !comments.is_empty() {
+            payload["comments"] = serde_json::json!(
+                comments
+                    .iter()
+                    .map(|comment| serde_json::json!({
+                        "path": comment.path,
+                        "line": comment.line,
+                        "body": comment.body,
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
         self.post_json(&url, &payload, "review pull request")
     }
 
@@ -862,6 +888,91 @@ mod tests {
             )
             .expect("write response");
         })
+    }
+
+    /// A stand-in GitHub that answers one request per response, in order,
+    /// and returns each request's line and JSON body (`Null` when it has
+    /// none).
+    fn serve_requests(
+        listener: TcpListener,
+        responses: Vec<serde_json::Value>,
+    ) -> thread::JoinHandle<Vec<(String, serde_json::Value)>> {
+        thread::spawn(move || {
+            let mut requests = Vec::new();
+            for response in responses {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).expect("request line");
+                let mut content_length = 0usize;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).expect("header");
+                    if header.trim_end().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:")
+                    {
+                        content_length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                std::io::Read::read_exact(&mut reader, &mut body).expect("body");
+                let body = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                requests.push((request_line.trim_end().to_string(), body));
+                let response = response.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.len(),
+                    response
+                )
+                .expect("write response");
+            }
+            requests
+        })
+    }
+
+    /// bug-d8c742: a review's inline comments reach GitHub's create-review
+    /// request, each with its path, line and body; a review without any
+    /// sends no `comments`.
+    #[test]
+    fn review_pr_sends_its_inline_comments() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let review = serde_json::json!({"id": 1, "state": "COMMENTED"});
+        let server = serve_requests(listener, vec![review.clone(), review]);
+
+        let client = test_client(addr);
+        let comment = ReviewComment {
+            path: "src/lib.rs".to_string(),
+            line: 12,
+            body: "This can be None.".to_string(),
+        };
+        client
+            .review_pr("octo", "roko", 7, "Two notes.", "COMMENT", &[comment])
+            .expect("review with a comment");
+        client
+            .review_pr("octo", "roko", 7, "Looks good.", "APPROVE", &[])
+            .expect("review without one");
+
+        let requests = server.join().expect("server thread");
+        assert_eq!(
+            requests[0].0,
+            "POST /repos/octo/roko/pulls/7/reviews HTTP/1.1"
+        );
+        assert_eq!(
+            requests[0].1,
+            serde_json::json!({
+                "body": "Two notes.",
+                "event": "COMMENT",
+                "comments": [{"path": "src/lib.rs", "line": 12, "body": "This can be None."}]
+            })
+        );
+        assert_eq!(
+            requests[1].1,
+            serde_json::json!({"body": "Looks good.", "event": "APPROVE"})
+        );
     }
 
     #[test]

@@ -51,8 +51,8 @@ commit-status API, which reports Actions-only CI as pending.
 |---|---|---|---|
 | `github.create_pr` | Create a pull request | `title`, `body`, `head`, `base` | `draft` (default false) |
 | `github.comment_pr` | Comment on a pull request | `number`, `body` | |
-| `github.review_pr` | Submit a review | `number`, `event` (`APPROVE`, `REQUEST_CHANGES`, `COMMENT`), `body` | |
-| `github.merge_pr` | Merge a pull request (destructive) | `number`, `merge_method` (`merge`, `squash`, `rebase`) | `commit_title` |
+| `github.review_pr` | Submit a review | `number`, `event` (`APPROVE`, `REQUEST_CHANGES`, `COMMENT`), `body` | `comments` (inline comments, each a `path`, `line` and `body`) |
+| `github.merge_pr` | Merge a pull request (destructive) | `number` | `merge_method` (`merge`, `squash`, `rebase`; default `merge`), `commit_title` |
 | `github.create_issue` | Create an issue | `title`, `body` | `labels`, `assignees` |
 | `github.comment_issue` | Comment on an issue | `number`, `body` | |
 | `github.close_issue` | Close an issue (destructive) | `number` | `reason` (`completed`, `not_planned`) |
@@ -62,9 +62,9 @@ commit-status API, which reports Actions-only CI as pending.
 
 The write tools carry `readOnlyHint: false` and `permission.write = true`.
 `merge_pr` and `close_issue` also carry `destructiveHint: true`: they change
-state rather than add to it. `review_pr`'s schema lists inline `comments`, and
-`merge_pr`'s lists `merge_method` as optional, but the server ignores `comments`
-and refuses a merge without a `merge_method` (bug-d8c742).
+state rather than add to it. Each tool's handler takes what its schema lists
+and nothing else: a call with a property the schema does not list is refused
+as invalid params (`tool_schemas_match_handler_arguments`, bug-d8c742).
 
 ### 2.3 Which roles may run them
 
@@ -193,10 +193,11 @@ The catalog's tests in `crates/roko-std/src/tool/builtin/github.rs` verify:
 that they appear in the registry and that `validate_tool_catalog()` does not
 flag them as unhandled. The server's tests in
 `crates/roko-mcp-github/src/main.rs` cover `tools/list` and each tool's hints,
-the requests of several tools (`search_code`, `list_issues`, `create_issue`,
-`create_pr`, `review_pr`, `merge_pr`) against a local stand-in for the GitHub
-API, and the rate-limit waits; `GitHubClient`'s tests in `lib.rs` cover the 429
-retry.
+that each tool's handler takes exactly what its schema lists, the requests of
+several tools (`search_code`, `list_issues`, `create_issue`, `create_pr`,
+`review_pr`, `merge_pr`) against a local stand-in for the GitHub API, and the
+rate-limit waits; `GitHubClient`'s tests in `lib.rs` cover the 429 retry and a
+review's inline comments.
 
 ---
 

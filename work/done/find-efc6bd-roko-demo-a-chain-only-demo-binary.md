@@ -2,15 +2,16 @@
 id = "find-efc6bd"
 kind = "finding"
 title = "roko-demo, a chain-only demo binary, is a default workspace member that compiles alloy \"full\" on every workspace build, and its default --demo-dir no longer exists"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
 subsystem = ["roko-demo"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "8c1382895"
 source = "audit compose-acp COMP-06 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE2 (compose)"
 anchors = ["crates/roko-demo/Cargo.toml", "crates/roko-demo/src/main.rs", "docker/demo.Dockerfile"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["spec-c89168"], supersedes = 
 
 [[verify]]
 command = "grep -q 'demo/demo-old' crates/roko-demo/src/main.rs && cargo tree --workspace -i alloy --depth 0 2>&1 | grep -q 'did not match'"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:37:16Z"
+commit = "8c1382895"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:29Z"
+forced = false
+evidence = "roko-demo --demo-dir defaults to demo/demo-old (crates/roko-demo/src/main.rs); default_demo_dir_holds_the_manifest failed red with no manifest at demo/manifest.toml, then passed under rcargo test --manifest-path chain/Cargo.toml -p roko-demo; roko-demo was already out of the default workspace (find-0a8cdb), so cargo tree --workspace -i alloy matches nothing"
 +++
 
 ## Problem

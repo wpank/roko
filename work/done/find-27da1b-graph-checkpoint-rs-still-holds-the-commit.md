@@ -2,13 +2,15 @@
 id = "find-27da1b"
 kind = "finding"
 title = "graph_checkpoint.rs still holds the commit protocol, cost, resume, set-aside and abandoned-attempt settlement in one 3,800-line module, and AbandonedCostRow re-declares the dispatcher's SettledCostRow"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 size = "M"
 subsystem = ["roko-cli/graph_checkpoint"]
 created = 2026-12-15
-updated = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "1c6d50f1e"
 source = "refactor round 2026-12-15, worker R2-2 (exec), closing find-ecb1d1"
 discovered_from = "find-ecb1d1"
 anchors = ["crates/roko-cli/src/graph_checkpoint.rs", "crates/roko-cli/src/graph_task_dispatch/feedback.rs::SettledCostRow"]
@@ -16,6 +18,18 @@ links = { depends_on = [], blocks = [], related = ["find-ecb1d1"], supersedes = 
 
 [[verify]]
 command = "! grep -q 'struct AbandonedCostRow' crates/roko-cli/src/graph_checkpoint.rs && awk '/^mod tests/{exit} {n++} END{exit !(n<1000)}' crates/roko-cli/src/graph_checkpoint.rs && cargo test -p roko-cli --lib graph_checkpoint"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:41:59Z"
+commit = "1c6d50f1e"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T18:24:29Z"
+forced = false
+evidence = "graph_checkpoint.rs keeps types and paths (about 900 lines); resume, prepared, commit, cost, abandoned, set_aside, inspect and convert are child modules and the tests are graph_checkpoint/tests.rs; AbandonedCostRow replaced by AttemptKeyed around the dispatcher's SettledCostRow; the verify's static part passes and the 70 graph_checkpoint tests pass; step 3 (views onto CheckpointView) left for find-765147's rework"
 +++
 
 ## Problem

@@ -2,15 +2,16 @@
 id = "find-d0ac78"
 kind = "finding"
 title = "Three crates below roko-gate (roko-std's run_tests tool, roko-learn's failure_text, roko-conductor's diagnosis) still read libtest summaries with their own rules, since they cannot depend on roko-gate's tool_output"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "truth"
 size = "S"
 subsystem = ["roko-gate"]
 created = 2026-12-15
-updated = 2026-12-15
-last_verified = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "966eb729a"
 source = "agent:refactor-2026-12-09 round 2 R2-4 (engine), while doing find-03b24a"
 discovered_from = "find-03b24a"
 anchors = ["crates/roko-std/src/tool/builtin/run_tests.rs", "crates/roko-learn/src/failure_text.rs", "crates/roko-conductor/src/diagnosis.rs", "crates/roko-gate/src/tool_output.rs"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["find-03b24a"], supersedes = 
 
 [[verify]]
 command = "grep -rqw 'fn run_tests_reads_summaries_with_the_shared_reader' crates/roko-std/src && cargo test -p roko-std run_tests_reads_summaries_with_the_shared_reader"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:38:40Z"
+commit = "966eb729a"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:29Z"
+forced = false
+evidence = "libtest reader moved to roko_core::libtest (re-exported as roko_gate::tool_output::libtest); roko-std run_tests, roko-learn failure_text and roko-conductor diagnosis read summaries through it; run_tests_reads_summaries_with_the_shared_reader and test_failure_pattern_follows_the_shared_libtest_reader pass; Forge counts filed as bug-cb69cd"
 +++
 
 ## Problem

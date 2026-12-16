@@ -2,13 +2,15 @@
 id = "find-b6729a"
 kind = "finding"
 title = "Three readers still read Runner-v2's .roko/state/events.json, which nothing writes: roko show history, the TUI's DashboardData and DashboardSnapshot::load_from_workdir"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli/tui"]
 created = 2026-12-15
-updated = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "1f80e5c57"
 source = "refactor round 2026-12-15, worker R2-2 (exec), closing find-91c481"
 discovered_from = "find-91c481"
 anchors = ["crates/roko-cli/src/commands/show.rs::render_history", "crates/roko-cli/src/tui/dashboard.rs::load_event_log", "crates/roko-core/src/dashboard_snapshot.rs::DashboardSnapshot::load_from_workdir"]
@@ -16,6 +18,18 @@ links = { depends_on = [], blocks = [], related = ["find-91c481"], supersedes = 
 
 [[verify]]
 command = "! grep -rqE 'join\\(\"events\\.json\"\\)|state/events\\.json' crates/ --include=*.rs"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:39:28Z"
+commit = "1f80e5c57"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:29Z"
+forced = false
+evidence = "the three readers of .roko/state/events.json are deleted (roko show history and work-item history, the TUI DashboardData event log and its cursor, DashboardSnapshot::load_from_workdir's event errors and diagnoses) with their helpers and fixtures; the static verify passes; roko-core and roko-cli lib tests pass"
 +++
 
 ## Problem

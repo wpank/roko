@@ -2,15 +2,16 @@
 id = "find-a2f66a"
 kind = "finding"
 title = "The cost-overrun and worktree-count watchers cannot fire on a Graph run either: no Usage event reaches the conductor ring, and the worktree_count metric carries no attempt tag, so no tick evaluates it"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "truth"
 size = "S"
 subsystem = ["roko-conductor/watchers"]
 created = 2026-12-15
-updated = 2026-12-15
-last_verified = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "70f6313e4"
 source = "agent:refactor-2026-12-09 round 2 R2-4 (engine), while doing find-06bbc6"
 discovered_from = "find-06bbc6"
 anchors = ["crates/roko-conductor/src/watchers/cost_overrun.rs::CostOverrunWatcher", "crates/roko-conductor/src/watchers/worktree_count.rs::WorktreeCountWatcher", "crates/roko-cli/src/graph_task_dispatch/supervision.rs::GraphConductor", "crates/roko-cli/src/graph_execution/disk_admission.rs::DiskAdmission"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["find-06bbc6"], supersedes = 
 
 [[verify]]
 command = "grep -rqw 'fn every_conductor_watcher_can_fire_on_a_graph_run' crates/roko-cli/src && cargo test -p roko-cli --lib every_conductor_watcher_can_fire_on_a_graph_run"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:39:07Z"
+commit = "70f6313e4"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:29Z"
+forced = false
+evidence = "option 1: cost-overrun and worktree-count watchers deleted with their re-exports, Cooldown and prefer_cheaper producers and tests; their config keys parse and are reported inert; Usage maps to no conductor signal and disk admission pushes no metric; every_conductor_watcher_can_fire_on_a_graph_run (runner/conductor_adapter.rs) passes; the unconsumed routing bias filed as find-12ffb6"
 +++
 
 ## Problem

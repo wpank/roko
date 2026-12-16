@@ -2,15 +2,16 @@
 id = "find-43c77f"
 kind = "finding"
 title = "Two .roko/ path catalogs (roko-fs RokoLayout and the deprecated roko_core::Workspace) beside 550 hand-built .join(\".roko\") paths in production code"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
 size = "L"
 subsystem = ["roko-core/workspace"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "8215076a9"
 source = "audit core CORE-08 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RD1 (core)"
 anchors = ["crates/roko-fs/src/layout.rs::RokoLayout", "crates/roko-core/src/workspace.rs::Workspace", "crates/roko-core/src/dashboard_snapshot.rs::load_from_workdir_with_runner_projection", "crates/roko-cli/src/dispatch/prompt_builder.rs::collect_playbooks"]
@@ -19,6 +20,18 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test -e crates/roko-core/src/layout.rs && test ! -e crates/roko-core/src/workspace.rs && grep -rqw 'fn roko_dir_joins_do_not_grow' crates/roko-core/ && cargo test -p roko-core --test layout_ratchet roko_dir_joins_do_not_grow"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:44:45Z"
+commit = "8215076a9"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "L"
+claimed_at = "2026-12-16T18:24:28Z"
+forced = false
+evidence = "the ratchet crates/roko-core/tests/layout_ratchet.rs (roko_dir_joins_do_not_grow) is in place and passes; thirteen crates migrated to RokoLayout accessors (zero hand-built .roko joins), roko-cli 234 to 101 and roko-serve 66 to 39, with an accessor added for each file that had none; the 172 left (roko-cli, roko-serve, roko-acp, roko-learn, roko-compose, in files other workers were changing) are the ALLOWED table and find-77b85c"
 +++
 
 ## Problem

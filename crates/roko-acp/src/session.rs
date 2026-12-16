@@ -2687,7 +2687,10 @@ context_window = 8192
         assert!(session.conversation_history.len() <= MAX_HISTORY_TURNS);
         assert_eq!(session.conversation_history[0].role, TurnRole::User);
         assert_eq!(
-            session.conversation_history.last().map(|turn| &turn.content),
+            session
+                .conversation_history
+                .last()
+                .map(|turn| &turn.content),
             Some(&"answer 49".to_string())
         );
     }

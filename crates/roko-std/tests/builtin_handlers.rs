@@ -615,8 +615,11 @@ async fn grep_matches_a_regex_and_honours_include() {
     std::fs::create_dir(worktree.join("sub")).expect("sub dir");
     std::fs::write(worktree.join("main.rs"), "fn   main() { run(1); }\n").expect("write");
     std::fs::write(worktree.join("notes.txt"), "fn main is in main.rs\n").expect("write");
-    std::fs::write(worktree.join("sub").join("lib.rs"), "pub fn main_loop() {}\n")
-        .expect("write");
+    std::fs::write(
+        worktree.join("sub").join("lib.rs"),
+        "pub fn main_loop() {}\n",
+    )
+    .expect("write");
     let handler = handler_for("grep").expect("grep");
     let ctx = ToolContext::testing(worktree);
     let grep = |args: serde_json::Value| handler.execute(call_with_args("grep", args), &ctx);

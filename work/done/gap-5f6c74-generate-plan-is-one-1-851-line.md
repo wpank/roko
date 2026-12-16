@@ -2,14 +2,15 @@
 id = "gap-5f6c74"
 kind = "gap"
 title = "generate_plan is one 1,851-line async function with a branch per incident; split it into five phases"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "L"
 subsystem = ["roko-cli/plan_generate"]
 created = 2026-12-09
-updated = 2026-12-09
-last_verified = 2026-12-09
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "fa8eb8bb0"
 source = "tmp/refactor-2026-12-09/audit/cli-plan.md#PLAN-06"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/cli-plan.md"
 anchors = ["crates/roko-cli/src/plan_generate/pipeline.rs::generate_plan", "crates/roko-cli/src/plan_generate/pipeline.rs::validate_and_fix_generated_plan"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "test -f crates/roko-cli/src/plan_generate/planner_call.rs && test -f crates/roko-cli/src/plan_generate/candidates.rs && ! awk '/^pub async fn generate_plan/{s=NR} s && /^}$/ && NR>s {exit !(NR-s > 300)}' crates/roko-cli/src/plan_generate/pipeline.rs"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T20:04:04Z"
+commit = "fa8eb8bb0"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "L"
+claimed_at = "2026-12-16T18:23:59Z"
+forced = false
+evidence = "fa8eb8bb0: generate_plan (pipeline.rs) is a 298-line orchestrator over plan_generate/inputs.rs, planner_call.rs (Planner owns spend cap, clock and progress; PlanEpisode), draft_repairs.rs, candidates.rs (no Mutexes) and write.rs; fix_generated_task takes the per-task body out of validate_and_fix_generated_plan, so no plan_generate fn is over 300 lines. The verify passes; cargo test -p roko-cli: 4,400 passed, the one failure (agent_exec source check of pipeline.rs) fixed in the commit and rerun; plan_generate keeps the same 197 tests, all passing."
 +++
 
 ## Problem

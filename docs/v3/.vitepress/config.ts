@@ -350,7 +350,6 @@ const depth12 = [
   ['forensic-ai', 'Forensic AI'],
   ['formal-verification', 'Formal Verification'],
   ['temporal-logic', 'Temporal Logic'],
-  ['adaptive-risk', 'Adaptive Risk'],
   ['mev-protection', 'MEV Protection'],
 ]
 

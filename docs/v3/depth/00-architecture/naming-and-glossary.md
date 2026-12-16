@@ -64,7 +64,8 @@ end. Formerly `Golem`.
 code has `Attestation`, `ChainAttestation`, and sign/verify support.
 
 **Authorization** `[built]` -- The safety layer authorizes actions through
-`SafetyLayer::check_pre_execution()`, `AgentContract`, and `AgentWarrant`.
+the role's tool policy (`EffectiveToolPolicy`), `SafetyLayer::check_pre_execution()`, and
+`AgentContract`.
 
 ## B
 

@@ -190,9 +190,11 @@ normal safety chain before executing.
 
 ---
 
-*Derived from: v1/18-tools/04-safety-hooks.md. Chain-specific safety hooks
-(PolicyCage, AllowlistGuard, SpendingLimiter, RevmSimulator,
-HallucinationDetector) moved to chain domain plugin documentation.
-Capability<T> compile-time tokens are chain-domain-specific. The E34 closure
+*Derived from: v1/18-tools/04-safety-hooks.md. The v1 page's chain-specific
+hooks (PolicyCage, RevmSimulator) and its allowlist guard and spending limiter
+are not part of roko; `HallucinationDetector` is in
+`crates/roko-agent/src/safety/hallucination.rs`. Capability<T> compile-time
+tokens are a design roko does not implement (see
+[Capability Tokens](../12-safety/capability-tokens.md)). The E34 closure
 additions (provider isolation, tool cooldown, evidence checksums, incident
 links) are integrated from the 2026-08-17 acceptance.*

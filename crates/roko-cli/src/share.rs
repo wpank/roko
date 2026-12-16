@@ -38,7 +38,7 @@ fn build_share_scrubber() -> LogScrubber {
     let scrubber = LogScrubber::new();
     // Load global ~/.roko/.env
     if let Some(home) = std::env::var_os("HOME") {
-        let path = std::path::PathBuf::from(home).join(".roko").join(".env");
+        let path = roko_fs::RokoLayout::for_project(std::path::PathBuf::from(home)).env_file_path();
         load_env_file_into_scrubber(&scrubber, &path);
     }
     // Load project-local .roko/.env (relative to cwd at call time)

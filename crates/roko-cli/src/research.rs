@@ -23,7 +23,7 @@ use crate::agent_exec::AgentCapture;
 use crate::plan_authoring::AuthoringSpend;
 
 fn research_dir(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("research")
+    roko_fs::RokoLayout::for_project(&workdir).research_dir()
 }
 
 /// Ensure the research directory exists.

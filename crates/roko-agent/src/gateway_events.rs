@@ -240,7 +240,7 @@ impl AggregateStats {
 }
 
 fn gateway_events_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("learn").join("gateway.jsonl")
+    roko_core::layout::RokoLayout::for_project(workdir).gateway_events_path()
 }
 
 #[cfg(test)]

@@ -4650,7 +4650,7 @@ fn wilson_confidence_interval(stats: &PersistedVariantStats) -> (f64, f64) {
 fn resolve_snapshot_root(start: &Path) -> PathBuf {
     let mut cursor = Some(start);
     while let Some(dir) = cursor {
-        if dir.join(".roko").is_dir() {
+        if crate::layout::RokoLayout::for_project(dir).root().is_dir() {
             return dir.to_path_buf();
         }
         cursor = dir.parent();

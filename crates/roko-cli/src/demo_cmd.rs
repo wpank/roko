@@ -52,7 +52,9 @@ pub fn cmd_demo_setup(workdir: &Path) -> Result<()> {
     }
 
     // Step 2: Check .roko/ exists
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(&workdir)
+        .root()
+        .to_path_buf();
     if roko_dir.exists() {
         plaintext::print_plain(&[styled::continuation(
             &theme,
@@ -158,7 +160,7 @@ pub async fn cmd_demo_warm(workdir: &Path) -> Result<()> {
         }
     }
 
-    let cache_dir = workdir.join(".roko").join("demo-cache");
+    let cache_dir = roko_fs::RokoLayout::for_project(&workdir).demo_cache_dir();
     let count = std::fs::read_dir(&cache_dir)
         .map(|e| e.count())
         .unwrap_or(0);

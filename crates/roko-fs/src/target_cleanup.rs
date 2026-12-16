@@ -461,7 +461,7 @@ fn scan_context_cache(
     policy: &CacheCleanupPolicy,
     report: &mut CacheCleanupReport,
 ) -> std::io::Result<()> {
-    let cache = root.join(".roko/cache/context-pack-cache");
+    let cache = crate::RokoLayout::for_project(root).context_pack_cache_dir();
     let mut entries = Vec::new();
     for path in real_child_entries(&cache).unwrap_or_default() {
         let metadata = std::fs::symlink_metadata(&path)?;
@@ -581,7 +581,8 @@ fn discover_worktree_targets(root: &Path) -> std::io::Result<Vec<WorktreeTarget>
         insert_worktree_target(&mut by_checkout, root.to_path_buf(), None, true);
     }
 
-    for checkout in real_child_dirs(&root.join(".roko/worktrees")).unwrap_or_default() {
+    let worktrees = crate::RokoLayout::for_project(root).worktrees_dir();
+    for checkout in real_child_dirs(&worktrees).unwrap_or_default() {
         if !by_checkout.contains_key(&checkout) {
             insert_worktree_target(&mut by_checkout, checkout, None, false);
         }
@@ -620,7 +621,7 @@ fn allowed_cleanup_roots(root: &Path, roko_dir: Option<&Path>) -> std::io::Resul
 }
 
 fn prepare_roko_dir(root: &Path, create: bool) -> std::io::Result<Option<PathBuf>> {
-    let roko_dir = root.join(".roko");
+    let roko_dir = crate::RokoLayout::for_project(root).root().to_path_buf();
     match std::fs::symlink_metadata(&roko_dir) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             return Err(std::io::Error::other(format!(
@@ -816,7 +817,7 @@ fn try_lock_existing(path: &Path) -> std::io::Result<Option<File>> {
 }
 
 fn workspace_is_active(checkout: &Path) -> bool {
-    let lock = checkout.join(".roko/runtime/roko.lock");
+    let lock = crate::RokoLayout::for_project(checkout).lock_file();
     if !lock.exists() {
         return false;
     }
@@ -881,7 +882,7 @@ fn locks_for_candidate(
             .find(|path| path.join(".git").exists()),
     };
     if let Some(checkout) = checkout {
-        let runtime = checkout.join(".roko/runtime");
+        let runtime = crate::RokoLayout::for_project(checkout).runtime_dir();
         if runtime.is_dir() {
             let Some(lock) = try_lock_existing(&runtime.join("roko.lock"))? else {
                 return Ok(None);

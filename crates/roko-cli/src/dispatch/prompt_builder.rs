@@ -680,9 +680,8 @@ fn walk_src_tree(dir: &Path, prefix: &str, depth: usize) -> String {
 /// Returns an empty string when neither exists, and at most `cap` characters.
 fn load_tasks_toml(workdir: &Path, plan_id: &str, cap: usize) -> String {
     let candidates = [
-        workdir
-            .join(".roko")
-            .join("plans")
+        roko_fs::RokoLayout::for_project(&workdir)
+            .plans_dir()
             .join(plan_id)
             .join("tasks.toml"),
         workdir.join("plans").join(plan_id).join("tasks.toml"),
@@ -710,7 +709,10 @@ fn load_tasks_toml(workdir: &Path, plan_id: &str, cap: usize) -> String {
 fn load_plan_brief(workdir: &Path, plan_id: &str) -> String {
     let file = crate::plan_brief::BRIEF_FILE;
     let candidates = [
-        workdir.join(".roko").join("plans").join(plan_id).join(file),
+        roko_fs::RokoLayout::for_project(&workdir)
+            .plans_dir()
+            .join(plan_id)
+            .join(file),
         workdir.join("plans").join(plan_id).join(file),
     ];
     candidates
@@ -728,7 +730,9 @@ fn skills_section(task: &TaskDef, workdir: &Path) -> String {
     if names.is_empty() {
         return String::new();
     }
-    let path = workdir.join(".roko").join("learn").join("skills.json");
+    let path = roko_fs::RokoLayout::for_project(&workdir)
+        .learn_dir()
+        .join("skills.json");
     let library: Vec<serde_json::Value> = std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -3219,7 +3223,7 @@ fn load_group_context(workdir: &Path, agent_id: &str, task: &TaskDef) -> Vec<Con
 }
 
 fn read_group_context_state(workdir: &Path) -> Option<GroupContextState> {
-    let path = workdir.join(".roko").join("groups").join("state.json");
+    let path = roko_fs::RokoLayout::for_project(&workdir).group_state_path();
     let metadata = match std::fs::metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,

@@ -150,7 +150,9 @@ pub fn install_registry_extension_requirement(
     // Check every already-installed dependency before writing anything. A
     // name can have only one installed version, so mismatches are conflicts.
     for (package, _) in &validated {
-        let target = workdir.join(".roko").join("extensions").join(&package.name);
+        let target = roko_fs::RokoLayout::for_project(&workdir)
+            .extensions_dir()
+            .join(&package.name);
         if !target.exists() {
             continue;
         }
@@ -178,7 +180,9 @@ pub fn install_registry_extension_requirement(
             install_validated_files(workdir, &package.name, &contents.files)?;
         }
     }
-    Ok(workdir.join(".roko").join("extensions").join(name))
+    Ok(roko_fs::RokoLayout::for_project(&workdir)
+        .extensions_dir()
+        .join(name))
 }
 
 fn fetch_registry_resolution(
@@ -231,7 +235,7 @@ fn install_validated_files(
     name: &str,
     files: &BTreeMap<PathBuf, Vec<u8>>,
 ) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
-    let extensions_dir = workdir.join(".roko").join("extensions");
+    let extensions_dir = roko_fs::RokoLayout::for_project(&workdir).extensions_dir();
     std::fs::create_dir_all(&extensions_dir)?;
     let staging = extensions_dir.join(format!(".registry-{name}-{}.tmp", uuid::Uuid::new_v4()));
     std::fs::create_dir(&staging)?;
@@ -328,7 +332,9 @@ fn extension_is_installed(workdir: &Path, name: &str) -> bool {
     if validate_registry_name(name).is_err() {
         return false;
     }
-    let directory = workdir.join(".roko").join("extensions").join(name);
+    let directory = roko_fs::RokoLayout::for_project(&workdir)
+        .extensions_dir()
+        .join(name);
     directory.join("extension.toml").is_file() || directory.join("manifest.toml").is_file()
 }
 

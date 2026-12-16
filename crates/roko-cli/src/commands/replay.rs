@@ -25,9 +25,13 @@ pub(crate) async fn cmd_replay(
         .ok_or_else(|| anyhow!("invalid hash (expected 64 hex chars): {hash}"))?;
 
     // Open the substrate and load all signals into memory for traversal.
-    let substrate = FileSubstrate::open(workdir.join(".roko"))
-        .await
-        .map_err(|e| anyhow!("open substrate: {e}"))?;
+    let substrate = FileSubstrate::open(
+        roko_fs::RokoLayout::for_project(&workdir)
+            .root()
+            .to_path_buf(),
+    )
+    .await
+    .map_err(|e| anyhow!("open substrate: {e}"))?;
 
     // Build the lookup map by querying for the root and traversing.
     // We need the full in-memory index; collect all reachable signals.

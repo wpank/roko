@@ -318,6 +318,299 @@ impl RokoLayout {
         self.root.join("neuro")
     }
 
+    /// `.roko/agents/` — the agents `roko agent create` makes, one directory
+    /// each ([`Self::agent_dir`]), which the other `roko agent` commands read.
+    #[must_use]
+    pub fn agents_dir(&self) -> PathBuf {
+        self.root.join("agents")
+    }
+
+    /// `.roko/agents/<name>/` — agent `name`'s manifest and state.
+    #[must_use]
+    pub fn agent_dir(&self, name: &str) -> PathBuf {
+        self.agents_dir().join(name)
+    }
+
+    /// `.roko/runtime/agents/<name>/` — the logs of running agent `name`,
+    /// which `roko agent start` writes and `roko agent status` reads.
+    #[must_use]
+    pub fn agent_log_dir(&self, name: &str) -> PathBuf {
+        self.runtime_dir().join("agents").join(name)
+    }
+
+    /// `.roko/backups/` — what `roko agent delete` saves before it deletes
+    /// an agent's state, one directory per deletion.
+    #[must_use]
+    pub fn backups_dir(&self) -> PathBuf {
+        self.root.join("backups")
+    }
+
+    /// `.roko/neuro/knowledge.jsonl` — the durable knowledge store
+    /// (roko-neuro's `KnowledgeStore`), which runs grow and retrieval reads.
+    #[must_use]
+    pub fn knowledge_path(&self) -> PathBuf {
+        self.neuro_dir().join("knowledge.jsonl")
+    }
+
+    /// `.roko/neuro/knowledge-confirmations.jsonl` — the confirmations of
+    /// knowledge entries roko-neuro records beside the store.
+    #[must_use]
+    pub fn knowledge_confirmations_path(&self) -> PathBuf {
+        self.neuro_dir().join("knowledge-confirmations.jsonl")
+    }
+
+    /// `.roko/graphs/` — graph definitions a workspace keeps, such as the
+    /// cognitive loop `roko agent serve` starts.
+    #[must_use]
+    pub fn graphs_dir(&self) -> PathBuf {
+        self.root.join("graphs")
+    }
+
+    /// `.roko/state/hot/` — the tick state of hot graphs, one directory per
+    /// agent and graph, which roko-graph's hot runner writes and reads back.
+    #[must_use]
+    pub fn hot_state_dir(&self) -> PathBuf {
+        self.state_dir().join("hot")
+    }
+
+    /// `.roko/learn/costs.jsonl` — one row per settled model call or attempt,
+    /// which plan runs append (roko-learn's `CostsLog`) and `roko status`,
+    /// `roko show costs` and the daily spend ceiling read.
+    #[must_use]
+    pub fn costs_path(&self) -> PathBuf {
+        self.learn_dir().join("costs.jsonl")
+    }
+
+    /// `.roko/learn/judge-calibration.jsonl` — how the audits' judges scored
+    /// known answers, which the B3 audit appends and reads back.
+    #[must_use]
+    pub fn judge_calibration_path(&self) -> PathBuf {
+        self.learn_dir().join("judge-calibration.jsonl")
+    }
+
+    /// `.roko/audit/audits.jsonl` — a workspace's copy of its audit ledger
+    /// rows (the vault keeps the ledger), which the audits append.
+    #[must_use]
+    pub fn audits_mirror_path(&self) -> PathBuf {
+        self.audit_dir().join("audits.jsonl")
+    }
+
+    /// `.roko/daimon/affect.json` — the daimon's affect state, which plan
+    /// runs load and save.
+    #[must_use]
+    pub fn daimon_affect_path(&self) -> PathBuf {
+        self.root.join("daimon").join("affect.json")
+    }
+
+    /// `.roko/groups/state.json` — agent groups and their pheromones (parked,
+    /// `--features groups`), which prompt building reads as group context.
+    #[must_use]
+    pub fn group_state_path(&self) -> PathBuf {
+        self.root.join("groups").join("state.json")
+    }
+
+    /// `.roko/prompt-logs/` — each attempt's prompts when `[runner]
+    /// log_prompts` is on, which a plan run writes for debugging.
+    #[must_use]
+    pub fn prompt_logs_dir(&self) -> PathBuf {
+        self.root.join("prompt-logs")
+    }
+
+    /// `.roko/subscriptions/` — event subscriptions, which `roko config
+    /// subscriptions` writes and the event bridge reads.
+    #[must_use]
+    pub fn subscriptions_dir(&self) -> PathBuf {
+        self.root.join("subscriptions")
+    }
+
+    /// `.roko/plugins/` — plugins installed for one workspace, which the
+    /// extension loader reads beside the workspace's `plugins/`.
+    #[must_use]
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.root.join("plugins")
+    }
+
+    /// `.roko/recipes/` — feed recipes, which `roko recipe` writes and reads.
+    #[must_use]
+    pub fn recipes_dir(&self) -> PathBuf {
+        self.root.join("recipes")
+    }
+
+    /// `.roko/notes/` — `roko note`'s notes, one Markdown file each.
+    #[must_use]
+    pub fn notes_dir(&self) -> PathBuf {
+        self.root.join("notes")
+    }
+
+    /// `.roko/screenshots/` — what `roko screenshot` captures by default.
+    #[must_use]
+    pub fn screenshots_dir(&self) -> PathBuf {
+        self.root.join("screenshots")
+    }
+
+    /// `.roko/state/railway.json` — the Railway project a deploy linked,
+    /// which `roko deploy railway` writes and reads back.
+    #[must_use]
+    pub fn railway_state_path(&self) -> PathBuf {
+        self.state_dir().join("railway.json")
+    }
+
+    /// `.roko/daemon.json` — the running daemon's address and PID, which
+    /// `roko daemon start` writes and `roko status` reads.
+    #[must_use]
+    pub fn daemon_info_path(&self) -> PathBuf {
+        self.root.join("daemon.json")
+    }
+
+    /// `.roko/daemon.sock` — in the user's `~/.roko`, the state hub's IPC
+    /// socket (or the pointer to where it was bound).
+    #[must_use]
+    pub fn daemon_socket_path(&self) -> PathBuf {
+        self.root.join("daemon.sock")
+    }
+
+    /// `.roko/implementation-pr.json` — the pull request a cloud worker's run
+    /// opened, which the worker writes for its caller.
+    #[must_use]
+    pub fn implementation_pr_path(&self) -> PathBuf {
+        self.root.join("implementation-pr.json")
+    }
+
+    /// `.roko/secrets.toml` — a workspace's secrets (`roko config secrets`),
+    /// a key file agents must not read.
+    #[must_use]
+    pub fn secrets_path(&self) -> PathBuf {
+        self.root.join("secrets.toml")
+    }
+
+    /// `.roko/secrets/` — in the user's `~/.roko`, the audit trail of secret
+    /// changes `roko config secrets` keeps.
+    #[must_use]
+    pub fn secrets_audit_dir(&self) -> PathBuf {
+        self.root.join("secrets")
+    }
+
+    /// `.roko/.env` — environment keys roko loads (and its log scrubber
+    /// hides), a key file agents must not read.
+    #[must_use]
+    pub fn env_file_path(&self) -> PathBuf {
+        self.root.join(".env")
+    }
+
+    /// `.roko/credentials.json` — in the user's `~/.roko`, the serve
+    /// credentials `roko login` stores and `roko logout` removes.
+    #[must_use]
+    pub fn credentials_path(&self) -> PathBuf {
+        self.root.join("credentials.json")
+    }
+
+    /// `.roko/accept/` — in the user's `~/.roko`, the acceptance tests the
+    /// task-acceptance check pins and reads back.
+    #[must_use]
+    pub fn accept_dir(&self) -> PathBuf {
+        self.root.join("accept")
+    }
+
+    /// `.roko/runtime/serve.json` — where the project's running `roko serve`
+    /// listens, which serve writes and its clients (`roko serve status`, the
+    /// CLI's serve client, Hermes) read.
+    #[must_use]
+    pub fn serve_endpoint_path(&self) -> PathBuf {
+        self.runtime_dir().join("serve.json")
+    }
+
+    /// `.roko/runtime/serve.token` — the running serve's launch token, which
+    /// serve writes and its local clients present.
+    #[must_use]
+    pub fn serve_token_path(&self) -> PathBuf {
+        self.runtime_dir().join("serve.token")
+    }
+
+    /// `.roko/runtime/serves/` — in the user's `~/.roko`, the registry of
+    /// every project's running serve, which `roko serve status|stop|restart`
+    /// reads.
+    #[must_use]
+    pub fn serves_registry_dir(&self) -> PathBuf {
+        self.runtime_dir().join("serves")
+    }
+
+    /// `.roko/auth-audit.jsonl` — serve's audit log of authentication
+    /// decisions, which serve appends.
+    #[must_use]
+    pub fn auth_audit_path(&self) -> PathBuf {
+        self.root.join("auth-audit.jsonl")
+    }
+
+    /// `.roko/templates/` — agent templates serve's template registry
+    /// writes and reads, beside the workspace's `templates/`.
+    #[must_use]
+    pub fn templates_dir(&self) -> PathBuf {
+        self.root.join("templates")
+    }
+
+    /// `.roko/workspaces/` — the per-session workspaces of serve's terminal,
+    /// one directory each with its `terminal.state`.
+    #[must_use]
+    pub fn workspaces_dir(&self) -> PathBuf {
+        self.root.join("workspaces")
+    }
+
+    /// `.roko/jobs/artifacts/` — what serve's job runner leaves for each
+    /// marketplace job, one directory per job.
+    #[must_use]
+    pub fn job_artifacts_dir(&self) -> PathBuf {
+        self.jobs_dir().join("artifacts")
+    }
+
+    /// `.roko/state/subscription-relay-journal.json` — the relay subscription
+    /// journal (parked, `--features relay`), which serve writes and replays.
+    #[must_use]
+    pub fn subscription_relay_journal_path(&self) -> PathBuf {
+        self.state_dir().join("subscription-relay-journal.json")
+    }
+
+    /// `.roko/dreams/` — dream cycle reports, which roko-dreams' runner
+    /// writes and `roko knowledge dream report`, serve and ACP read.
+    #[must_use]
+    pub fn dreams_dir(&self) -> PathBuf {
+        self.root.join("dreams")
+    }
+
+    /// `.roko/dreams/journal.jsonl` — the dream journal roko-dreams appends,
+    /// which `roko knowledge dream journal` reads.
+    #[must_use]
+    pub fn dream_journal_path(&self) -> PathBuf {
+        self.dreams_dir().join("journal.jsonl")
+    }
+
+    /// `.roko/dreams/archive.jsonl` — the dream archive roko-dreams appends,
+    /// which `roko knowledge dream archive` reads.
+    #[must_use]
+    pub fn dream_archive_path(&self) -> PathBuf {
+        self.dreams_dir().join("archive.jsonl")
+    }
+
+    /// `.roko/mesh/` — the knowledge mesh's peer state (roko-neuro's
+    /// `MeshLayout`), which `roko knowledge sync` writes and reads.
+    #[must_use]
+    pub fn mesh_dir(&self) -> PathBuf {
+        self.root.join("mesh")
+    }
+
+    /// `.roko/neuro/version-vectors.json` — the knowledge sync cursors an
+    /// older roko kept, which roko-neuro's sync migrates into the mesh.
+    #[must_use]
+    pub fn legacy_version_vectors_path(&self) -> PathBuf {
+        self.neuro_dir().join("version-vectors.json")
+    }
+
+    /// `.roko/learn/context-tuning.jsonl` — how affect tuned each context
+    /// budget, which roko-neuro's context assembly appends.
+    #[must_use]
+    pub fn context_tuning_path(&self) -> PathBuf {
+        self.learn_dir().join("context-tuning.jsonl")
+    }
+
     // ── per-entity paths ─────────────────────────────────────────────────
 
     /// `.roko/signals.jsonl` — the canonical signal log.
@@ -567,6 +860,115 @@ impl RokoLayout {
     #[must_use]
     pub fn gate_attempts_dir(&self) -> PathBuf {
         self.runtime_dir().join("gate-attempts")
+    }
+
+    /// `.roko/worktrees/` — the attempt worktrees a plan run's worktree
+    /// manager makes (roko-cli's `orchestrator::worktree`), one checkout per
+    /// attempt, which `roko doctor disk` and `roko cache prune` read.
+    #[must_use]
+    pub fn worktrees_dir(&self) -> PathBuf {
+        self.root.join("worktrees")
+    }
+
+    /// `.roko/state/config-freshness.json` — when each config section last
+    /// changed, which the config hot-reloader writes and `roko doctor`
+    /// reads.
+    #[must_use]
+    pub fn config_freshness_path(&self) -> PathBuf {
+        self.state_dir().join("config-freshness.json")
+    }
+
+    /// `.roko/config.toml` — in the user's `~/.roko`, the global config the
+    /// config loader reads below a project's (`roko config set` writes it
+    /// unless `--project`).
+    #[must_use]
+    pub fn config_toml_path(&self) -> PathBuf {
+        self.root.join("config.toml")
+    }
+
+    /// `.roko/audit/` — in the user's `~/.roko`, the default home of the
+    /// audit vault (`[audit] home` overrides it), which the audits write and
+    /// `roko audit` reads.
+    #[must_use]
+    pub fn audit_dir(&self) -> PathBuf {
+        self.root.join("audit")
+    }
+
+    /// `.roko/state/process-sessions.json` — the durable ledger of the
+    /// process sessions roko-runtime's `ProcessSupervisor` started, which it
+    /// writes and reads back to find sessions a dead process left.
+    #[must_use]
+    pub fn process_sessions_path(&self) -> PathBuf {
+        self.state_dir().join("process-sessions.json")
+    }
+
+    /// `.roko/state/task-checks/` — each attempt's checks, which a plan run's
+    /// dispatch leaves there and the agent's `run_tests` tool runs with
+    /// `build: "checks"` (roko-std's `task_checks`), with a record of each run
+    /// beside them.
+    #[must_use]
+    pub fn task_checks_dir(&self) -> PathBuf {
+        self.state_dir().join("task-checks")
+    }
+
+    /// `.roko/state/identity.json` — the agent identity state roko-chain's
+    /// identity economy writes and reads (parked, `--features chain`).
+    #[must_use]
+    pub fn identity_path(&self) -> PathBuf {
+        self.state_dir().join("identity.json")
+    }
+
+    /// `.roko/bench/` — `roko bench` runs' reports and telemetry, which
+    /// `roko bench` writes and reads.
+    #[must_use]
+    pub fn bench_dir(&self) -> PathBuf {
+        self.root.join("bench")
+    }
+
+    /// `.roko/bench/baselines/` — the benchmark gate's baselines, one
+    /// `<name>.json` per benchmark, which roko-gate's `BenchmarkGate` writes
+    /// and compares a run against.
+    #[must_use]
+    pub fn bench_baselines_dir(&self) -> PathBuf {
+        self.bench_dir().join("baselines")
+    }
+
+    /// `.roko/demo-cache/` — model replies cached by prompt hash, which
+    /// `roko demo warm` fills and roko-agent's `FileCache` serves when the
+    /// demo cache is on.
+    #[must_use]
+    pub fn demo_cache_dir(&self) -> PathBuf {
+        self.root.join("demo-cache")
+    }
+
+    /// `.roko/learn/gateway.jsonl` — the inference gateway's events (routing,
+    /// fallback, cache, cost), which roko-agent's `gateway_events` appends.
+    #[must_use]
+    pub fn gateway_events_path(&self) -> PathBuf {
+        self.learn_dir().join("gateway.jsonl")
+    }
+
+    /// `.roko/learn/error-patterns.json` — the error-pattern store a plan run
+    /// grows from failed checks (roko-learn's `ErrorPatternStore`), which
+    /// prompts, `roko learn patterns` and roko-mcp-code read.
+    #[must_use]
+    pub fn error_patterns_path(&self) -> PathBuf {
+        self.learn_dir().join("error-patterns.json")
+    }
+
+    /// `.roko/arenas/` — roko-chain's arena state (parked, `--features
+    /// chain`), which its arena flywheel writes and reads.
+    #[must_use]
+    pub fn arenas_dir(&self) -> PathBuf {
+        self.root.join("arenas")
+    }
+
+    /// `.roko/index.db` — the code-intelligence index (roko-index's SQLite
+    /// store), which `roko index build` writes and the index's readers and
+    /// roko-mcp-code query.
+    #[must_use]
+    pub fn index_db_path(&self) -> PathBuf {
+        self.root.join("index.db")
     }
 
     // ── I/O helpers ──────────────────────────────────────────────────────

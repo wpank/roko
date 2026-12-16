@@ -40,7 +40,7 @@ impl GraphTaskDispatcher {
 
 /// Where the prompt logs live under a workspace root.
 fn prompt_log_dir(workspace: &Path) -> PathBuf {
-    workspace.join(".roko").join("prompt-logs")
+    roko_fs::RokoLayout::for_project(&workspace).prompt_logs_dir()
 }
 
 /// Write one attempt's prompts, then prune the directory to `retention` files.

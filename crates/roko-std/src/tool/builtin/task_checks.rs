@@ -59,8 +59,8 @@ pub fn task_checks_path(workspace: &Path, attempt_key: &str) -> PathBuf {
             }
         })
         .collect();
-    workspace
-        .join(".roko/state/task-checks")
+    roko_core::layout::RokoLayout::for_project(workspace)
+        .task_checks_dir()
         .join(format!("{name}.json"))
 }
 

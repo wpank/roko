@@ -228,7 +228,7 @@ fn root_path(audit_home: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> 
             Ok(rest) => home.map(|home| home.join(rest)),
             Err(_) => Some(path.to_path_buf()),
         },
-        None => home.map(|home| home.join(".roko").join("audit")),
+        None => home.map(|home| crate::layout::RokoLayout::for_project(home).audit_dir()),
     }
 }
 

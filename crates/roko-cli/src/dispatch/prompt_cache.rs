@@ -165,7 +165,7 @@ fn load_episodes(workdir: &Path) -> Vec<Episode> {
 }
 
 fn load_playbooks(workdir: &Path) -> Vec<Playbook> {
-    let root = workdir.join(".roko").join("learn").join("playbooks");
+    let root = roko_fs::RokoLayout::for_project(&workdir).playbooks_dir();
     let mut playbooks = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&root) {
         for entry in entries.flatten() {

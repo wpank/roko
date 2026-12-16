@@ -266,7 +266,7 @@ impl TemplateRegistry {
     fn template_dirs(&self) -> [PathBuf; 2] {
         [
             self.workdir.join("templates"),
-            self.workdir.join(".roko").join("templates"),
+            roko_fs::RokoLayout::for_project(&self.workdir).templates_dir(),
         ]
     }
 
@@ -381,7 +381,7 @@ impl TemplateRegistry {
     /// the template cannot be serialized to TOML, or the rendered TOML cannot
     /// be written to disk.
     pub fn insert(&mut self, template: AgentTemplate) -> Result<()> {
-        let dir = self.workdir.join(".roko").join("templates");
+        let dir = roko_fs::RokoLayout::for_project(&self.workdir).templates_dir();
         std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
         let path = dir.join(format!("{}.toml", template.name));
         let text = toml::to_string_pretty(&template).context("serialize template")?;
@@ -398,10 +398,8 @@ impl TemplateRegistry {
     /// could not be removed.
     pub fn remove(&mut self, name: &str) -> Result<bool> {
         if self.templates.remove(name).is_some() {
-            let path = self
-                .workdir
-                .join(".roko")
-                .join("templates")
+            let path = roko_fs::RokoLayout::for_project(&self.workdir)
+                .templates_dir()
                 .join(format!("{name}.toml"));
             match std::fs::remove_file(&path) {
                 Ok(()) => {}

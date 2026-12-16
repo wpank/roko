@@ -1339,8 +1339,8 @@ pub const KEY_FILE_NAMES: &[&str] = &[".env", "secrets.toml", "credentials.json"
 pub fn key_file_paths(home: Option<&Path>, workdir: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for dir in home.into_iter().chain([workdir]) {
-        let roko = dir.join(".roko");
-        paths.extend(KEY_FILE_NAMES.iter().map(|name| roko.join(name)));
+        let layout = crate::layout::RokoLayout::for_project(dir);
+        paths.extend(KEY_FILE_NAMES.iter().map(|name| layout.root().join(name)));
     }
     paths
 }

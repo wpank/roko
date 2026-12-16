@@ -314,7 +314,9 @@ pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
 
     // A run owns the runner slot for its whole lifetime, plan generation
     // included. Read-only commands with shared workspace locks coexist.
-    let _lock = roko_cli::workspace_lock::acquire_runner_lock(&workdir.join(".roko"))?;
+    let _lock = roko_cli::workspace_lock::acquire_runner_lock(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    )?;
 
     match route {
         RunRoute::Mechanical | RunRoute::Focused => {
@@ -395,7 +397,9 @@ fn holds_plan(dir: &Path) -> bool {
 fn named_plan_dir(workdir: &Path, word: &str) -> Option<PathBuf> {
     [
         workdir.join("plans").join(word),
-        workdir.join(".roko").join("plans").join(word),
+        roko_fs::RokoLayout::for_project(&workdir)
+            .plans_dir()
+            .join(word),
     ]
     .into_iter()
     .find(|dir| dir.join("tasks.toml").is_file())

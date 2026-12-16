@@ -72,7 +72,7 @@ pub fn collect_session_status(workdir: &Path) -> SessionStatus {
             .as_ref()
             .is_some_and(|info| process_is_alive(info.pid)),
         signal_count: Some(count_non_empty_lines(
-            &workdir.join(".roko").join("engrams.jsonl"),
+            &roko_fs::RokoLayout::for_project(&workdir).engrams_path(),
         )),
         episode_count: Some(episode_count),
         last_episode_passed,
@@ -80,7 +80,7 @@ pub fn collect_session_status(workdir: &Path) -> SessionStatus {
 }
 
 fn read_daemon_info(workdir: &Path) -> Option<DaemonInfo> {
-    let path = workdir.join(".roko").join("daemon.json");
+    let path = roko_fs::RokoLayout::for_project(&workdir).daemon_info_path();
     let text = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
 }

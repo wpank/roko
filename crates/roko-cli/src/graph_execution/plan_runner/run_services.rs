@@ -458,7 +458,7 @@ pub(super) async fn build(
             base_branch: batch
                 .as_ref()
                 .map_or_else(|| "HEAD".to_string(), |batch| batch.branch().to_string()),
-            worktrees_root: workdir.join(".roko").join("worktrees"),
+            worktrees_root: roko_fs::RokoLayout::for_project(&workdir).worktrees_dir(),
             max_live: None,
             idle_ttl: std::time::Duration::from_hours(1),
         });

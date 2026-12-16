@@ -48,7 +48,8 @@ impl CheckpointInspection {
 #[must_use]
 pub fn running_checkpoint_has_stopped(workdir: &Path, run_id: &str) -> bool {
     roko_serve::interrupted_runs::run_has_stopped(workdir, run_id).unwrap_or_else(|| {
-        crate::workspace_lock::runner_lock_holder(&workdir.join(".roko")).is_none()
+        crate::workspace_lock::runner_lock_holder(roko_fs::RokoLayout::for_project(&workdir).root())
+            .is_none()
     })
 }
 

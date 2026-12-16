@@ -457,7 +457,7 @@ fn create_global_env() {
 /// Write [`GLOBAL_ENV_TEMPLATE`] to `home`'s `.roko/.env`, readable only by
 /// its owner, unless the file exists. Returns its path when it was created.
 fn ensure_global_env(home: &Path) -> Result<Option<PathBuf>> {
-    let dir = home.join(".roko");
+    let dir = roko_fs::RokoLayout::for_project(&home).root().to_path_buf();
     let path = dir.join(".env");
     if path.exists() {
         return Ok(None);
@@ -658,7 +658,7 @@ fn prompt_for_api_key_with(
 /// `# name=`, is replaced; every other line stays. Returns the file's path.
 fn store_api_key(home: &Path, name: &str, key: &str) -> Result<PathBuf> {
     ensure_global_env(home)?;
-    let path = home.join(".roko").join(".env");
+    let path = roko_fs::RokoLayout::for_project(&home).env_file_path();
     let text =
         std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     let assignment = format!("{name}=");

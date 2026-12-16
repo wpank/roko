@@ -363,7 +363,7 @@ fn record_experiment_observation(
     success: bool,
     sentiment: f64,
 ) -> Result<()> {
-    let path = workdir.join(".roko/learn/experiments.json");
+    let path = roko_fs::RokoLayout::for_project(workdir).experiments_path();
     let metric_value = sentiment_to_metric_value(sentiment);
     ExperimentStore::transaction(&path, |store| {
         if !store.record_outcome_for_experiment(experiment_name, variant_id, success) {

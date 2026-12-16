@@ -90,7 +90,7 @@ pub struct ServeArgs {
 ///
 /// Resolves to `<workdir>/.roko/runtime/serve.json`.
 pub fn endpoint_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("runtime").join("serve.json")
+    roko_fs::RokoLayout::for_project(workdir).serve_endpoint_path()
 }
 
 /// Atomically write `endpoint` to the workspace endpoint file.
@@ -165,12 +165,7 @@ fn remove_record_if_owned(path: &Path, pid: u32) {
 #[must_use]
 pub fn registry_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
-    Some(
-        PathBuf::from(home)
-            .join(".roko")
-            .join("runtime")
-            .join("serves"),
-    )
+    Some(roko_fs::RokoLayout::for_project(PathBuf::from(home)).serves_registry_dir())
 }
 
 /// The registry key of `workdir`: the first 16 hex digits of the SHA-256 of
@@ -240,7 +235,7 @@ pub fn read_registry(dir: &Path) -> Vec<(PathBuf, Option<ServeEndpoint>)> {
 ///
 /// Resolves to `<workdir>/.roko/runtime/serve.token`, next to `serve.json`.
 pub fn token_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("runtime").join("serve.token")
+    roko_fs::RokoLayout::for_project(workdir).serve_token_path()
 }
 
 /// Write the launch token to `.roko/runtime/serve.token` with mode 0600.

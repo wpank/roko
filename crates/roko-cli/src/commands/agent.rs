@@ -13,7 +13,7 @@ pub(crate) async fn cmd_agent(cli: &Cli, cmd: AgentCmd) -> Result<i32> {
         | AgentCmd::Delete { .. }
         | AgentCmd::Start { .. }
         | AgentCmd::Stop { .. } => Some(roko_cli::workspace_lock::acquire_workspace_lock(
-            &workdir.join(".roko"),
+            roko_fs::RokoLayout::for_project(&workdir).root(),
         )?),
         _ => None,
     };

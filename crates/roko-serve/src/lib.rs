@@ -660,7 +660,9 @@ impl ServerBuilder {
         // under .roko/ so long-running serve sessions do not grow one unbounded file.
         if let Some(rpc_url) = self.config.roko_config.chain.rpc_url.as_deref() {
             let rpc = rpc_url.to_string();
-            let log_dir = self.config.workdir.join(".roko");
+            let log_dir = roko_fs::RokoLayout::for_project(&self.config.workdir)
+                .root()
+                .to_path_buf();
             tokio::spawn(async move {
                 let watcher = std::env::current_exe()
                     .ok()
@@ -1595,7 +1597,7 @@ fn seed_default_registries_inner(state: &AppState) {
 
 /// Scan `.roko/jobs/*.json` and return a vec of `MarketplaceJob`.
 fn scan_marketplace_jobs(workdir: &Path) -> Vec<roko_core::MarketplaceJob> {
-    let dir = workdir.join(".roko").join("jobs");
+    let dir = roko_fs::RokoLayout::for_project(workdir).jobs_dir();
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(_) => return Vec::new(),
@@ -2852,7 +2854,9 @@ fn start_cold_archival_timer(state: Arc<AppState>) -> JoinHandle<()> {
             }
 
             let workdir = &state.workdir;
-            let roko_dir = workdir.join(".roko");
+            let roko_dir = roko_fs::RokoLayout::for_project(workdir)
+                .root()
+                .to_path_buf();
             if !roko_dir.is_dir() {
                 continue;
             }

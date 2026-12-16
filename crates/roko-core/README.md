@@ -34,7 +34,10 @@ spawns: a helper that roko-core itself or roko-runtime needs lives here, not in 
   `removed_config_key_reason` says why a key it drops was removed. `src/config/env_registry.rs` is the variable
   registry `roko config env` prints; `src/config/fingerprint.rs` is the secret-redacted hash a run manifest records.
 - `RokoLayout` (`src/layout.rs`): the catalogue of `.roko/` paths, with the layout version and its migrations.
-  roko-fs re-exports it as `roko_fs::layout`.
+  roko-fs re-exports it as `roko_fs::layout`. `path_component` is the one sanitizer of an id used as a file or
+  directory name, and `graph_plan_dir` names a plan's Graph checkpoint for the CLI and serve alike.
+- `libtest` (`src/libtest.rs`): the one reader of `cargo test`'s summaries, counts and failed tests, used below
+  roko-gate (roko-std's `run_tests`, roko-learn, roko-conductor) and re-exported as `roko_gate::tool_output::libtest`.
 - `atomic_write_bytes` (`src/io.rs`): roko's one atomic file replacement, with its wrappers and the JSONL append
   helpers; roko-fs re-exports them as `roko_fs::atomic`. `create_dir_all` (`src/roko_dir.rs`) creates `.roko`
   private and tightens one that others can write.
@@ -94,6 +97,9 @@ cargo bench -p roko-core
   files. After a deliberate change, rewrite them with `ROKO_UPDATE_PORTAL_WIRE=1` set, then run the portal's
   `apps/portal/src/test/wire.test.ts`.
 - `tests/config_loader_integration.rs`: discovery, the global merge, environment overrides and validation.
+- `tests/layout_ratchet.rs`: counts the `.roko` paths each crate's production code builds by hand
+  (`.join(".roko")`) and fails when a crate has more than its entry in the table allows; lower an entry when a
+  crate migrates to `RokoLayout`.
 - `tests/property_tests.rs`: proptest properties of the kernel types.
 - Unit tests in `src/config/schema.rs` parse example configs from `examples/`; `src/config/fingerprint.rs` checks
   the golden vectors in `src/config/config_fingerprint_golden.json`. The benchmarks are in `benches/`.

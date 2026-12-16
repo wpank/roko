@@ -43,7 +43,7 @@ impl FileCache {
 
     /// Open the default cache at `.roko/demo-cache/` relative to workdir.
     pub fn open_default(workdir: &Path) -> Self {
-        Self::open(workdir.join(".roko").join("demo-cache"))
+        Self::open(roko_core::layout::RokoLayout::for_project(workdir).demo_cache_dir())
     }
 
     /// Whether the `ROKO_DEMO_CACHE` switch is on.

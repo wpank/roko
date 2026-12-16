@@ -19,7 +19,9 @@ pub(crate) async fn cmd_doctor(
     // A running roko serve holds the workspace exclusively for its life: the
     // read-only variants then read beside it without the lock, and say so
     // (bug-1f5406).
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(&workdir)
+        .root()
+        .to_path_buf();
     let mut beside_serve = None;
     let _lock = if matches!(subject, Some(DoctorSubject::Clean)) || fix {
         Some(roko_cli::workspace_lock::acquire_workspace_lock(&roko_dir)?)
@@ -68,7 +70,9 @@ pub(crate) async fn cmd_doctor(
         // `--fix` holds the runner lock too, so no plan run is live while it
         // removes checkouts, and none can start (gap-f67a72).
         let leftovers = if fix {
-            let _runner = roko_cli::workspace_lock::acquire_runner_lock(&workdir.join(".roko"))?;
+            let _runner = roko_cli::workspace_lock::acquire_runner_lock(
+                roko_fs::RokoLayout::for_project(&workdir).root(),
+            )?;
             Some(roko_cli::doctor::fix_leftover_checkouts(&workdir).await)
         } else {
             None

@@ -915,7 +915,9 @@ impl RuntimeProjectionSet {
 
 impl RuntimeFeedbackProjection {
     async fn load(workdir: &Path) -> Result<Self, ApiError> {
-        let roko = workdir.join(".roko");
+        let roko = roko_fs::RokoLayout::for_project(workdir)
+            .root()
+            .to_path_buf();
         let learn = roko.join("learn");
         let efficiency_path = learn.join("efficiency.jsonl");
         let costs_path = learn.join("costs.jsonl");

@@ -399,7 +399,7 @@ impl HeuristicStore {
     /// Construct a heuristic store rooted at a workspace directory.
     #[must_use]
     pub fn for_workdir(workdir: impl AsRef<Path>) -> Self {
-        Self::for_roko_dir(workdir.as_ref().join(".roko"))
+        Self::for_roko_dir(roko_core::layout::RokoLayout::for_project(workdir).root())
     }
 
     /// Path of the heuristic snapshot file.

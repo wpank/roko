@@ -156,7 +156,7 @@ impl B1 {
         };
         let store = HiddenStore::open(audit.vault)?;
         let mut ledger = AuditLedger::open(audit.vault)?
-            .with_mirror(audit.repo.join(".roko/audit/audits.jsonl"));
+            .with_mirror(roko_fs::RokoLayout::for_project(&audit.repo).audits_mirror_path());
         store.rotate(&mut ledger)?;
         let layout = Layout::for_files(&unit.task.files);
         let reusable = store

@@ -1188,7 +1188,7 @@ pub fn resolve_plugin_tool_catalog(
     let plugin_dirs = [
         layout.extensions_dir(),
         workdir.join("plugins"),
-        workdir.join(".roko").join("plugins"),
+        roko_fs::RokoLayout::for_project(&workdir).plugins_dir(),
     ];
     let mut discovered = Vec::new();
 

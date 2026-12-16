@@ -91,7 +91,7 @@ pub(crate) enum JobCmd {
 }
 
 pub(crate) async fn cmd_job(cli: &Cli, cmd: JobCmd) -> Result<i32> {
-    let jobs_dir = |wd: &Path| wd.join(".roko").join("jobs");
+    let jobs_dir = |wd: &Path| roko_fs::RokoLayout::for_project(&wd).jobs_dir();
 
     match cmd {
         JobCmd::List { status } => {

@@ -2943,7 +2943,7 @@ pub fn global_config_path() -> Option<PathBuf> {
         return None;
     }
 
-    let canonical = PathBuf::from(&home).join(".roko").join("config.toml");
+    let canonical = crate::layout::RokoLayout::for_project(&home).config_toml_path();
 
     if canonical.exists() {
         return Some(canonical);

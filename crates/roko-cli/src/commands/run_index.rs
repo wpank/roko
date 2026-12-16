@@ -163,7 +163,9 @@ fn repair_indexes(
     let workdir = workdir
         .canonicalize()
         .with_context(|| format!("canonicalize workspace {}", workdir.display()))?;
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(&workdir)
+        .root()
+        .to_path_buf();
     reject_symlink(&roko_dir, "workspace state directory")?;
     let roko_canonical = roko_dir
         .canonicalize()

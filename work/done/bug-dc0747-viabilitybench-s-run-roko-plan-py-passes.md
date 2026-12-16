@@ -2,7 +2,7 @@
 id = "bug-dc0747"
 kind = "bug"
 title = "viabilitybench's run_roko_plan.py passes --max-parallel to roko plan run, which has no such flag (it is --max-parallel-plans or [meta] max_parallel), so every plan-arm run is a usage error"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,12 +11,25 @@ subsystem = ["benchmarks/viabilitybench"]
 created = 2026-12-16
 updated = 2026-12-16
 last_verified = 2026-12-16
+last_verified_rev = "1aeb78ba5"
 source = "worker R2-5 (refactor round 2, 2026-12-16), found removing --no-tui from the driver for find-8fd6c5"
 anchors = ["benchmarks/viabilitybench/driver/run_roko_plan.py"]
 links = { depends_on = [], blocks = [], related = ["find-8fd6c5"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -q '\"--max-parallel\", str' benchmarks/viabilitybench/driver/run_roko_plan.py"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T18:36:27Z"
+commit = "1aeb78ba5"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:09Z"
+forced = false
+evidence = "1aeb78ba5: run_roko_plan.py passes --max-tasks (the per-plan concurrency cap) instead of the nonexistent --max-parallel; test_plan_run_passes_only_switches_real_roko_has checks every plan-run switch against real roko plan run --help (red with [--max-parallel], green after); test_run_roko_plan.py 4 passed"
 +++
 
 ## Problem

@@ -169,7 +169,7 @@ mod unix {
         InjectedText,
     };
     use crate::state_hub_ipc::{
-        bind_socket, bound_socket_path, mint_hub_token, read_frame, socket_pointer_path,
+        bind_socket, bound_socket_path, mint_hub_token, read_frame, remove_bound_socket,
         tokens_match, write_frame, write_hub_token,
     };
 
@@ -197,18 +197,17 @@ mod unix {
     pub struct InjectServer {
         shutdown: CancellationToken,
         /// Where the socket is bound: its home in the workspace, or the path
-        /// the pointer file names.
+        /// the pointer file beside its home names.
         socket: PathBuf,
-        /// The file naming the socket's path when that is not its home.
-        pointer: PathBuf,
+        /// The socket's home in the workspace, `<pid>.sock`.
+        home: PathBuf,
         token: PathBuf,
     }
 
     impl Drop for InjectServer {
         fn drop(&mut self) {
             self.shutdown.cancel();
-            let _ = std::fs::remove_file(&self.socket);
-            let _ = std::fs::remove_file(&self.pointer);
+            remove_bound_socket(&self.home, &self.socket);
             let _ = std::fs::remove_file(&self.token);
         }
     }
@@ -222,8 +221,8 @@ mod unix {
         let home = dir.join(format!("{pid}.sock"));
         let mut server = InjectServer {
             shutdown: CancellationToken::new(),
-            pointer: socket_pointer_path(&home),
-            socket: home,
+            socket: home.clone(),
+            home,
             token: dir.join(format!("{pid}.token")),
         };
         // What an earlier process with this pid left behind.
@@ -742,7 +741,7 @@ mod unix {
         /// Unix socket allows, the run binds in a short private directory
         /// and names it in `<pid>.sock.path`; `deliver` follows the pointer,
         /// and the request reaches the run. Stopping the run removes the
-        /// socket and the pointer.
+        /// socket, the pointer and the short directory (bug-d5cddf).
         #[tokio::test]
         async fn inject_socket_binds_under_a_long_workspace_path() {
             let root = tempdir().expect("tempdir");
@@ -770,9 +769,11 @@ mod unix {
             drop(server);
             assert!(!bound.exists(), "the socket is removed");
             assert!(
-                !socket_pointer_path(&home).exists(),
+                !crate::state_hub_ipc::socket_pointer_path(&home).exists(),
                 "the pointer is removed"
             );
+            let short_dir = bound.parent().expect("the short directory");
+            assert!(!short_dir.exists(), "{} is removed", short_dir.display());
         }
 
         /// A client that cannot present the run's token gets no answer, and

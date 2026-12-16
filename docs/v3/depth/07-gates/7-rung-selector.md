@@ -119,7 +119,6 @@ Attempt 1: Trivial complexity -> Compile only
 Attempt 2: Simple complexity -> Compile + Lint
   -> Both pass
   -> Record pass at Rung 1
-  -> Ratchet prevents regression below Rung 1
 
 Attempt 3 (if task retry): Simple complexity -> Compile + Lint
   -> Lint fails

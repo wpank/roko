@@ -2,15 +2,16 @@
 id = "gap-752508"
 kind = "gap"
 title = "docs/v3's MCP GitHub and tools pages show config that does not parse ([[agent.mcp_servers]], [agent.mcp_config] config_file), arguments the server ignores, retry jitter the code lacks, and webhook kinds it does not emit"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["docs"]
 created = 2026-12-15
-updated = 2026-12-15
-last_verified = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "89b14658f"
 source = "refactor round 2 (R2-N1 docs) while writing docs/v3 pages for gap-de6f67"
 discovered_from = "gap-de6f67"
 anchors = ["docs/v3/depth/19-tools/mcp-github.md", "docs/v3/19-TOOLS-PLUGINS.md", "docs/v3/depth/19-tools/event-sources.md"]
@@ -19,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["gap-de6f67"], supersedes = [
 
 [[verify]]
 command = "! grep -rqE 'agent[.]mcp_servers|mcp_config\\] *config_file|webhook[.]github[.]' docs/v3 && python3 tools/docs_integrity/check_markdown_links.py"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T15:51:39Z"
+commit = "89b14658f"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:16:16Z"
+forced = false
+evidence = "docs/v3 MCP, GitHub and event-source pages show config that parses (89b14658f): the servers-shaped JSON file [agent] mcp_config names, no server args, each tool argument from roko-mcp-github main.rs, the 429 retry without jitter, roko github status calling GitHubClient directly, <server name>.<tool> namespacing from mcp_to_tool_def, github:* signal kinds and SubscriptionConfig keys, cron and file watch as trigger bindings. The verify grep finds nothing; check_markdown_links.py and the Docs Lint steps pass. Filed bug-d8c742 and gap-e2e181 for what the code and two more pages get wrong."
 +++
 
 ## Problem

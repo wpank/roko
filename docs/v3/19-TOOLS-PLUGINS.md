@@ -765,12 +765,20 @@ if the server lacks the `resources` capability.
 
 ### 10.4 MCP Tool Conversion
 
-MCP tool schemas are converted to Roko `ToolDef` format:
+MCP tool schemas are converted to Roko `ToolDef` format (`mcp_to_tool_def`,
+`crates/roko-agent/src/mcp/to_tool_def.rs`):
 
-- Tools are namespaced by server name: `github.get_pr`, `scripts.pm_sync`
-- MCP `readOnly: true` maps to `ToolPermission::read_only()`
-- MCP `readOnly: false` or absent maps to `ToolPermission::writes()` (conservative default)
-- `idempotent: true` marks the tool as safe to retry on failure
+- A tool is named `<server name>.<tool>`, the server name being the `name` its MCP config
+  entry gives it: a server named `fs` exposes `fs.read_file`, and a server named `github`
+  running `roko-mcp-github` exposes `github.github.get_pr`.
+- Its permission comes from the server's annotations (`readOnlyHint`, `openWorldHint`, and
+  the older `readOnly` and `openWorld` spellings), with the MCP spec's defaults filling what
+  a server leaves out: it may write unless it is read-only, and reaches the network unless it
+  says it is closed-world. It never gets `exec` or `git`: an MCP tool runs in its server's
+  process, not in the agent's shell.
+- `idempotentHint: true` marks the tool as safe to retry on failure.
+- The annotations stay in the tool's `metadata` (`mcp_annotations`), where the
+  outbound-effect policy reads them.
 
 ### 10.5 Dynamic Registry Merge
 
@@ -784,24 +792,41 @@ registry update.
 
 ## 11. MCP Targets
 
-### 11.1 Claude and Codex CLI MCP
+### 11.1 Claude CLI MCP
 
-When dispatching to the Claude CLI or Codex CLI, Roko passes MCP configuration via
-`--mcp-config`. The CLI spawns configured MCP servers alongside the agent session and
-composes live MCP tool definitions into the audited tool loop.
+roko reads MCP servers from a JSON file, not from `roko.toml`. `[agent] mcp_config` names
+the file; without it, a Claude CLI agent uses the workdir's own `.mcp.json`, never a file
+above it or in the home directory. roko passes the file to the Claude CLI as it is
+(`--mcp-config <file>`, with `--strict-mcp-config` so that no other server joins), and the
+CLI runs the servers and their tools in its own loop. roko gives the Codex CLI no MCP
+servers.
 
 Configuration:
 
 ```toml
-[agent.mcp_config]
-config_file = ".roko/mcp-config.json"
-
-[[agent.mcp_servers]]
-name = "github"
-command = "roko-mcp-github"
-args = ["--repo", "nunchi/roko"]
-env = { GITHUB_TOKEN = "${GITHUB_TOKEN}" }
+# roko.toml
+[agent]
+mcp_config = ".roko/mcp.json"
 ```
+
+```json
+{
+  "servers": [
+    {
+      "name": "github",
+      "transport": "stdio",
+      "command": "roko-mcp-github",
+      "args": [],
+      "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" }
+    }
+  ]
+}
+```
+
+The file lists `servers` (Claude Code's own `mcpServers` shape parses as no servers).
+`roko-mcp-github` takes no arguments: each tool call names its repository.
+[GitHub Integration](depth/19-tools/github-integration.md#5-mcp-github-tools-for-agents)
+says where each other consumer looks for the file.
 
 ### 11.2 Cursor and Hermes ACP
 
@@ -894,9 +919,11 @@ All tool calls pass through the safety layer in `roko-agent/src/safety/`:
 
 ### 13.2 AgentContract Tool Policy
 
-Role/task allowlists intersect: a tool must be allowed by both the agent's role and the
-task's policy. Denials win over allows. Unknown roles deny all tools. Unsupported
-policy-bearing dispatches are rejected.
+One policy per call, `EffectiveToolPolicy`, decides whether a role may run a tool: the
+names the role's contract and the task deny or allow, the role's `[agent.roles.<role>]
+tools` globs, and the capabilities the tool needs, which an MCP or plugin tool must also
+get from the role's own profile. Denials win over allows, and an unknown role gets no
+tools ([12-SAFETY section 8.1](12-SAFETY.md#81-the-tool-policy)).
 
 ### 13.3 Provider Isolation and Tool Cooldown
 
@@ -923,25 +950,34 @@ of its primary inputs.
 
 ### 14.1 roko.toml
 
+`[tools]` (`ToolsConfig`, `crates/roko-core/src/config/tools.rs`) takes these keys and no
+others:
+
 ```toml
 [tools]
-profile = "active"                        # Or comma-separated: "trader,vault"
-enable = ["intel_compute_vpin"]           # Per-tool enable overrides
-disable = ["uniswap_submit_uniswapx_order"]  # Per-tool disable overrides
+allow = ["bash", "web_fetch"]     # always available, beside a profile's tools
+deny = ["write_file"]             # never available; wins over allow
 
-[tools.safety]
-max_writes_per_minute = 10
-require_simulation = true
+[tools.profiles.research]
+extra_tools = ["web_search", "web_fetch"]
+excluded_tools = ["write_file", "edit_file"]
+```
+
+roko parses the section and hot-reloads it, but no tool call reads it yet. To narrow what a
+role's agent may run, list its tools in `[agent.roles.<role>] tools` (globs), which the tool
+policy applies:
+
+```toml
+[agent.roles.reviewer]
+tools = ["read_file", "grep", "glob", "run_tests"]
 ```
 
 ### 14.2 Configuration Hierarchy
 
-Precedence (highest first):
-
-1. **CLI flags** -- `--profile trader --disable tool_name`
-2. **Environment variables** -- `TOOL_PROFILE=trader`, `ROKO_TOOL_DISABLE=...`
-3. **Config file** -- `roko.toml` `[tools]` section
-4. **Defaults** -- `active` profile if nothing specified
+roko has no command-line flag or environment variable for tool selection. A role's tools
+come from roko-std's role profile, narrowed by its contract, the task's `allowed_tools` and
+`denied_tools`, and `[agent.roles.<role>] tools`; an MCP server's tools come from the MCP
+config file (section 11.1).
 
 ### 14.3 Tool Profiles
 

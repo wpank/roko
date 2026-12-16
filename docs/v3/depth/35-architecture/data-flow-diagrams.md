@@ -333,6 +333,10 @@ The internal mechanics of Step 4 (ACT), showing the provider selection and tool 
 ## 4. Gate Validation Pipeline
 
 How the 7-rung gate pipeline evaluates agent output. Cheap gates run first.
+This ladder is `ProductionGateService`, which only `roko plan run --rich-topology`
+and the deep audit's re-runs reach. A default plan task is checked by its own
+verify steps and the workspace `[[gates.rungs]]` commands, each run as a `ShellGate`
+(`graph_task_dispatch/verification.rs`; roko-gate's README has the map).
 
 ```
   Agent output (code changes in worktree)
@@ -386,19 +390,19 @@ How the 7-rung gate pipeline evaluates agent output. Cheap gates run first.
   | -> accept      |  | -> collect    |
   | Signal         |  | all verdicts  |
   +------+--------+  | -> feed back  |
-         |           | to replan     |
+         |           | to the retry  |
          v           +------+--------+
   Proceed to                |
   PERSIST step              v
-                      +-----+--------+
-                      | Replan Logic  |  gate_dispatch.rs
-                      |               |  build_gate_failure_plan_revision()
-                      | Include:      |
-                      |  - failed gate|  Which rung failed?
-                      |  - error msg  |  What was the error?
-                      |  - attempt #  |  How many retries so far?
-                      |  - prior diff |  What did the agent change?
-                      +------+--------+
+                      +-----+----------+
+                      | Retry feedback |  graph_task_dispatch/verification.rs
+                      |                |  classify_step_failure()
+                      | Include:       |
+                      |  - failed check|  Which check failed?
+                      |  - error msg   |  What was the error?
+                      |  - attempt #   |  How many retries so far?
+                      |  - prior diff  |  What did the agent change?
+                      +------+---------+
                              |
                              v
                       Feed failure context into
@@ -428,7 +432,7 @@ How the 7-rung gate pipeline evaluates agent output. Cheap gates run first.
   |   roko learn gates                          |
   +--------------------------------------------+
 
-  The 19 gate types (13 rung-dispatched + 6 standalone):
+  The gates:
 
   Rung-dispatched:
     R0: CompileGate
@@ -439,13 +443,11 @@ How the 7-rung gate pipeline evaluates agent output. Cheap gates run first.
     R5: PropertyTestGate, FactCheckGate
     R6: IntegrationGate, LlmJudgeGate
 
-  Standalone (invoked outside the rung pipeline):
+  Outside the ladder:
+    ShellGate         -- a plan task's verify steps and [[gates.rungs]] commands
     DiffGate          -- post-task diff analysis
-    CodeExecutionGate -- sandboxed code execution
-    ShellGate         -- arbitrary shell command verification
-    BenchmarkRegressionGate -- performance benchmarks
-    FormatCheckGate   -- code formatting (cargo fmt)
-    SecurityScanGate  -- security scanning
+    BenchmarkRegressionGate -- performance benchmarks against stored baselines
+    schema, judge and citations rungs -- selected by a work-domain pack
 ```
 
 ---

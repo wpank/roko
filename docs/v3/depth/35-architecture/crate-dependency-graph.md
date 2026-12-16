@@ -161,13 +161,15 @@ roko-compose -> roko-core, roko-primitives, roko-agent, roko-daimon,
     Wide fan-out because it injects playbooks (learn), knowledge (neuro),
     affect guidance (daimon), and dream insights (dreams) into prompts.
 
-roko-gate -> roko-core, roko-agent, roko-std
-    19 gate types in a 7-rung pipeline. Adaptive EMA thresholds. CompileGate,
-    ClippyGate, TestGate, SymbolGate, GeneratedTestGate, PropertyTestGate,
-    IntegrationGate, LlmJudgeGate, DiffGate, FactCheckGate, VerifyChainGate,
-    CodeExecutionGate, ShellGate, BenchmarkRegressionGate, FormatCheckGate,
-    SecurityScanGate, plus gate_pipeline, rung_dispatch, rung_selector.
-    Uses roko-agent for LlmJudgeGate (LLM evaluates code quality).
+roko-gate -> roko-core, roko-agent, roko-learn
+    The gates, a 7-rung ladder, adaptive EMA thresholds, failure analysis and
+    the deep audits. CompileGate, ClippyGate, TestGate, SymbolGate,
+    GeneratedTestGate, PropertyTestGate, IntegrationGate, LlmJudgeGate,
+    DiffGate, FactCheckGate, VerifyChainGate, ShellGate,
+    BenchmarkRegressionGate, plus gate_pipeline, rung_dispatch, rung_selector.
+    A plan task's verify steps run as ShellGates; the ladder serves only the
+    rich topology and audit re-runs. Uses roko-agent for the judges and
+    roko-learn for the self-model's spec records.
 
 roko-conductor -> roko-core, roko-learn
     12 reactive watchers, circuit breaker, diagnosis engine.

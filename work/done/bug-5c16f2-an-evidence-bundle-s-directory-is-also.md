@@ -2,15 +2,16 @@
 id = "bug-5c16f2"
 kind = "bug"
 title = "An evidence bundle's directory is also the run's own record directory, so a FAST run's provenance manifest is never written and its run records land in the bundle"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "tooling"
 size = "S"
 subsystem = ["scripts/run_evidence"]
 created = 2026-12-15
-updated = 2026-12-15
-last_verified = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "7ac2c08ed"
 source = "refactor round 2 (R2-N1 docs) while writing docs/v3 pages for gap-de6f67"
 discovered_from = "gap-de6f67"
 anchors = ["scripts/run_evidence.py", "crates/roko-cli/src/graph_execution/run_manifest.rs"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["bug-cf7c5b", "gap-de6f67"], 
 
 [[verify]]
 command = "grep -q 'def test_fast_run_keeps_its_provenance_manifest' scripts/test_run_evidence_graph.py && ROKO_BIN=target/debug/roko python3 -m unittest -k test_fast_run_keeps_its_provenance_manifest scripts/test_run_evidence_graph.py"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T17:02:55Z"
+commit = "7ac2c08ed"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:16:17Z"
+forced = false
+evidence = "Bundles live in .roko/evidence (7ac2c08ed): RokoLayout::evidence_dir, the collector and dev.sh default to it, roko-serve find_bundle_dir and roko-fs evidence scan look there, so a FAST run keeps its roko.run_manifest/1 and attempts in .roko/runs/<run id> and the bundle holds only the collector files. Red first: test_fast_run_keeps_its_provenance_manifest (dev.sh fast on the fake agent) read the collector manifest (2, None) in the run dir and now passes; the roko-fs and roko-serve tests failed and pass. scripts/test_run_evidence_graph.py passes 14 tests against a fresh roko-cli build; roko cache status on a fixture counts the bundle, not the run records."
 +++
 
 ## Problem

@@ -154,12 +154,11 @@ Each crate's tests verify:
 
 | Module | What to test | Tests |
 |---|---|---|
-| 19 gate implementations | Each gate: valid input, invalid input, timeout, verdict | 200+ |
-| `gate_pipeline.rs` | Short-circuit, full execution, verdict aggregation, rung dispatch | 50+ |
-| `ratchet.rs` | Monotonicity, per-plan isolation, rung 0 edge, full pass sequence | 30+ |
+| Gate implementations | Each gate: valid input, invalid input, timeout, verdict | 200+ |
+| `gate_pipeline.rs` | Short-circuit, full execution, verdict aggregation, composition modes | 50+ |
 | `adaptive_threshold.rs` | EMA update, retry suggestion, skip advisory, persistence | 40+ |
 | Rung oracles (4-6) | build_rung_execution_inputs, enriched inputs | 30+ |
-| Property-based | GateRatchet monotonicity, threshold boundedness | 20+ |
+| Property-based | Threshold boundedness, verdict aggregation | 20+ |
 | Integration | Real `cargo build` against tempdir fixtures | 30+ |
 
 ### 4.5 roko-serve (L4 Application) -- 800+ tests
@@ -200,7 +199,6 @@ Each crate's tests verify:
 
 | Crate | Property | State machine |
 |---|---|---|
-| `roko-gate` | GateRatchet monotonicity | Operations: `record_pass(plan, rung)`. Invariant: `highest_pass` never decreases |
 | `roko-gate` | AdaptiveThresholds EMA bounded | Invariant: `ema_pass_rate in [0, 1]` always |
 | `roko-learn` | Episode log append-only | Invariant: `len()` monotonically increases |
 | `roko-learn` | Bandit arm explores all arms | After N > K*10 selections, every arm selected |

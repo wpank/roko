@@ -2,7 +2,10 @@
 
 > Depth file for [19-TOOLS-PLUGINS](../../19-TOOLS-PLUGINS.md) -- the 19 GitHub
 > MCP tool catalog entries shipped with `roko-std`, their read/write
-> classification, and how they integrate with the `roko-mcp-github` server.
+> classification and arguments, and how they integrate with the
+> `roko-mcp-github` server. [GitHub Integration](github-integration.md) covers
+> the rest of roko's GitHub use: `roko github status`, the issue filer and
+> webhooks.
 
 ---
 
@@ -14,46 +17,68 @@ built-in tools. These entries are defined in
 dispatched through a `roko-mcp-github` MCP server process rather than executed
 in-process. The catalog entries carry `ToolSource::Mcp { server:
 "roko-mcp-github" }` so the `validate_tool_catalog()` check exempts them from
-the local handler requirement.
+the local handler requirement, and a provider tool loop drops an entry that has
+no running server behind it rather than advertise a tool it cannot run.
 
 ---
 
 ## 2. The 19 GitHub Tools
 
+Every tool takes `owner` and `repo` (the repository) besides the arguments
+below. The server ignores an argument it does not know.
+
 ### 2.1 Read-Only Tools (9)
 
-| Tool | Description |
-|---|---|
-| `github.list_prs` | List pull requests with state/author/label filters |
-| `github.get_pr` | Get pull request details including diff and comments |
-| `github.list_issues` | List issues with state/label/assignee filters |
-| `github.get_file` | Get file contents at a branch, tag, or commit |
-| `github.search_code` | Search code across repositories |
-| `github.list_commits` | List commits on a branch |
-| `github.get_branch` | Get branch details and protection status |
-| `github.compare_branches` | Compare two branches (commits and diff) |
-| `github.get_actions_status` | Get CI/CD check status for a ref |
+| Tool | What it does | Required | Optional |
+|---|---|---|---|
+| `github.list_prs` | List pull requests | | `state` (`open`, `closed`, `all`; default `open`), `head`, `base`, `per_page` (default 30) |
+| `github.get_pr` | A pull request with its diff stats, mergeability and review summary | `number` | |
+| `github.list_issues` | List issues | | `state` (`open`, `closed`, `all`; default `open`), `labels`, `assignee`, `per_page` (default 30) |
+| `github.get_file` | Fetch a file | `path` | `ref` |
+| `github.search_code` | Search code in the repository | `query` | `per_page` |
+| `github.list_commits` | List commits | | `sha`, `path`, `since`, `until`, `per_page` |
+| `github.get_branch` | Branch metadata | `branch` | |
+| `github.compare_branches` | Compare two branches | `base`, `head` | |
+| `github.get_actions_status` | The combined commit status of a ref | `ref` | |
 
-All read-only tools have `permission.write = false`. They are available to every
-role including Auditor and Researcher.
+The read tools carry `readOnlyHint: true`, and their catalog entries
+`permission.write = false`. `get_actions_status` reads GitHub's combined
+commit-status API, which reports Actions-only CI as pending.
 
 ### 2.2 Write Tools (10)
 
-| Tool | Description |
-|---|---|
-| `github.create_pr` | Create a new pull request |
-| `github.comment_pr` | Add a comment to a pull request |
-| `github.review_pr` | Submit a PR review (APPROVE/COMMENT/REQUEST_CHANGES) |
-| `github.merge_pr` | Merge a pull request (squash/merge/rebase) |
-| `github.create_issue` | Create a new issue with labels and assignees |
-| `github.comment_issue` | Add a comment to an issue |
-| `github.close_issue` | Close an issue |
-| `github.add_labels` | Add labels to an issue or PR |
-| `github.create_label` | Create a new repository label |
-| `github.create_branch` | Create a new branch from a ref |
+| Tool | What it does | Required | Optional |
+|---|---|---|---|
+| `github.create_pr` | Create a pull request | `title`, `body`, `head`, `base` | `draft` (default false) |
+| `github.comment_pr` | Comment on a pull request | `number`, `body` | |
+| `github.review_pr` | Submit a review | `number`, `event` (`APPROVE`, `REQUEST_CHANGES`, `COMMENT`), `body` | |
+| `github.merge_pr` | Merge a pull request (destructive) | `number`, `merge_method` (`merge`, `squash`, `rebase`) | `commit_title` |
+| `github.create_issue` | Create an issue | `title`, `body` | `labels`, `assignees` |
+| `github.comment_issue` | Comment on an issue | `number`, `body` | |
+| `github.close_issue` | Close an issue (destructive) | `number` | `reason` (`completed`, `not_planned`) |
+| `github.add_labels` | Add labels to an issue or pull request | `number`, `labels` | |
+| `github.create_label` | Create a repository label | `name`, `color` | `description` |
+| `github.create_branch` | Create a branch at a commit | `branch`, `from_sha` | |
 
-All write tools have `permission.write = true`. They are filtered out for
-read-only roles (Auditor, Researcher).
+The write tools carry `readOnlyHint: false` and `permission.write = true`.
+`merge_pr` and `close_issue` also carry `destructiveHint: true`: they change
+state rather than add to it. `review_pr`'s schema lists inline `comments`, and
+`merge_pr`'s lists `merge_method` as optional, but the server ignores `comments`
+and refuses a merge without a `merge_method` (bug-d8c742).
+
+### 2.3 Which roles may run them
+
+Every GitHub tool reaches the network (`openWorldHint: true`, catalog
+`permission.network = true`). In roko's own tool loop, the one the HTTP
+providers use, the tool policy (`EffectiveToolPolicy`) decides: the loop grants
+the network to the researcher alone, so the researcher may run the read tools,
+and no bundled role may run the write tools, which need both writing and the
+network. The table test `effective_tool_policy_table` pins this with MCP tools
+of the same shapes (`mcp.fetch`, `mcp.post`). The Claude CLI runs MCP tools in
+its own loop, where the role's grant does not reach them (gap-6cbbe6). In roko's
+loop the outbound-effect policy also reads the hints: a write is an outbound
+effect, which the run's contract allows, refuses or stages for a person's
+approval.
 
 ---
 
@@ -79,63 +104,99 @@ The `github` module exposes:
 - `all_tool_defs() -> Vec<ToolDef>` -- constructs all 19 definitions
 
 Every GitHub tool has `category: ToolCategory::Mcp` and
-`source: ToolSource::Mcp { server: "roko-mcp-github".to_string() }`.
+`source: ToolSource::Mcp { server: "roko-mcp-github".to_string() }`, and its
+`metadata` carries the same MCP hints as the server's `tools/list`, which the
+effects policy reads.
 
 ---
 
-## 4. Authentication
+## 4. Configuration and Authentication
 
-The MCP server authenticates via environment variable:
+roko reads MCP servers from a JSON file, not from `roko.toml`. `[agent] mcp_config`
+names it; without it, CLI agents, serve's agent templates and ACP read the
+workdir's own `.mcp.json` ([GitHub Integration section 5](github-integration.md#5-mcp-github-tools-for-agents)
+says which consumer looks where):
 
 ```toml
 # roko.toml
-[[agent.mcp_servers]]
-name = "github"
-command = "roko-mcp-github"
-args = ["--repo", "nunchi/roko"]
-env = { GITHUB_TOKEN = "${GITHUB_TOKEN}" }
+[agent]
+mcp_config = ".roko/mcp.json"
 ```
 
-Two authentication methods are supported:
-- **GitHub App installation token** -- recommended for organizations
-- **Personal Access Token (PAT)** -- simpler setup for individual use
+```json
+{
+  "servers": [
+    {
+      "name": "github",
+      "transport": "stdio",
+      "command": "roko-mcp-github",
+      "args": [],
+      "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" }
+    }
+  ]
+}
+```
 
-The token is resolved from the host environment and passed to the MCP server
-process. It never traverses the stdio channel.
+- The server takes no arguments: it ignores `args`, and each tool call names its
+  repository with `owner` and `repo`.
+- Each tool is exposed as `<name>.<tool>`, so a server named `github` gives
+  `github.github.list_prs`. `name` must be non-empty, without a `.`, and unique.
+- roko removes credential-like names, `GITHUB_TOKEN` among them, from an MCP
+  server's environment, so the server sees the token only through `env`. A
+  whole-value `${NAME}` there is expanded when the server starts.
+
+The server reads `GITHUB_TOKEN` when a tool is called, not at startup, so
+`initialize` and `tools/list` work without it; a call then fails with
+`GITHUB_TOKEN is not set` or `GITHUB_TOKEN is set but empty`. The token is sent
+as a bearer credential, so a personal access token or a GitHub App installation
+token works. It never traverses the stdio channel.
 
 ---
 
 ## 5. Rate Limiting
 
-GitHub API rate limits are handled by the MCP server:
+GitHub's own limits apply (5,000 REST requests an hour for a token, 30 code
+searches a minute). The server handles them in `send_github_request`
+(`crates/roko-mcp-github/src/main.rs`):
 
-| Auth Method | Limit | Reset |
-|---|---|---|
-| GitHub App | 5,000 requests/hour | Per installation |
-| PAT | 5,000 requests/hour | Per token |
-| Search API | 30 requests/minute | Per token |
-
-The server implements exponential backoff with full jitter for 429 responses.
+- A 429 answer is retried up to five times. Each wait is the `Retry-After`
+  header (seconds or an HTTP date), or else 1 s doubling up to 30 s. There is
+  no jitter, and other errors, such as a 403 secondary rate limit, are not
+  retried.
+- When an answer reports fewer than 10 requests left (`x-ratelimit-remaining`),
+  the server waits until `x-ratelimit-reset` (1 s if that header is missing)
+  before returning it.
 
 ---
 
-## 6. Integration with `roko github status`
+## 6. `roko github status`
 
-The `roko github status` CLI command (E46) inspects GitHub configuration,
-authentication state, plan PR/CI status, and failure issues. It operates through
-the same MCP server configuration used by agents.
+`roko github status` (`crates/roko-cli/src/commands/github.rs`) does not use the
+MCP server or its configuration. It calls the GitHub REST API directly through
+`GitHubClient`, the library half of `roko-mcp-github`
+(`crates/roko-mcp-github/src/lib.rs`), with `GITHUB_TOKEN` and the `[github]`
+section of `roko.toml`; [GitHub Integration](github-integration.md) describes
+what it reports.
 
 ---
 
 ## 7. Test Coverage
 
-Registry tests in `crates/roko-std/src/tool/registry.rs` verify:
+The catalog's tests in `crates/roko-std/src/tool/builtin/github.rs` verify:
 
-- All 19 GitHub tools appear in the catalog
+- All 19 GitHub tools are defined, in `GITHUB_TOOL_NAMES` order, with no duplicates
 - Each tool has `category: Mcp` and `source: Mcp { server: "roko-mcp-github" }`
-- Write tools have `permission.write = true`
-- Read-only tools have `permission.write = false`
-- `validate_tool_catalog()` does not flag MCP tools as unhandled
+- Write tools have `permission.write = true`; read-only tools have
+  `permission.write = false`
+
+`github_tool_catalog_entries` in `crates/roko-std/src/tool/registry.rs` checks
+that they appear in the registry and that `validate_tool_catalog()` does not
+flag them as unhandled. The server's tests in
+`crates/roko-mcp-github/src/main.rs` cover `tools/list` and each tool's hints,
+the requests of several tools (`search_code`, `list_issues`, `create_issue`,
+`create_pr`, `review_pr`, `merge_pr`) against a local stand-in for the GitHub
+API, and the rate-limit waits; `GitHubClient`'s tests in `lib.rs` cover the 429
+retry.
 
 ---
 
@@ -145,7 +206,10 @@ Registry tests in `crates/roko-std/src/tool/registry.rs` verify:
 |---|---|
 | GitHub tool definitions | `crates/roko-std/src/tool/builtin/github.rs` |
 | Tool registry tests | `crates/roko-std/src/tool/registry.rs` |
-| GitHub workflow integration | `crates/roko-cli/src/commands/github.rs` |
+| MCP server | `crates/roko-mcp-github/src/main.rs` |
+| `GitHubClient` | `crates/roko-mcp-github/src/lib.rs` |
+| MCP config file parsing | `crates/roko-agent/src/mcp/config.rs` |
+| `roko github status` | `crates/roko-cli/src/commands/github.rs` |
 
 ---
 

@@ -1,10 +1,9 @@
 # 05 -- Safety Layer
 
-> **Implementation status (2026-09):** Complete (E34 8/8 strict). The
-> core policy families, AgentContract enforcement, trust-origin IFC,
-> five-layer immune Graph, five-head corrigibility, sandbox policy,
-> temporal monitoring, taint propagation, and mandatory audited hooks
-> are all live.
+> The core policy families, the role's tool policy, AgentContract
+> enforcement, trust-origin IFC, the five-layer immune Graph, five-head
+> corrigibility, the sandbox policy, taint propagation and the mandatory
+> audited hooks run on every in-process tool call.
 
 ---
 
@@ -108,25 +107,24 @@ history:
 
 ### 5. Rate Limiter (`safety/rate_limit.rs`)
 
-Per-tool and per-role rate limits:
+A sliding-window counter keyed by role and tool:
 
 ```rust
-pub struct RateLimiter {
-    limits: HashMap<RateLimitKey, TokenBucket>,
-    default_rate: f64,
-    default_burst: u32,
+pub struct RateLimitKey {
+    pub role: String,
+    pub tool: String,
 }
 
-pub enum RateLimitKey {
-    Tool(String),
-    Role(String),
-    ToolRole(String, String),
+pub struct RateLimitPolicy {
+    pub max_calls_per_window: usize, // default 60
+    pub window_duration: Duration,   // default 60 s
 }
 ```
 
-Token-bucket algorithm with configurable rate and burst parameters.
-The rate limiter is shared via `Arc` across all calls for a given
-agent instance.
+A call is admitted when fewer than `max_calls_per_window` calls were
+recorded for its key within the window. The rate limiter is shared via
+`Arc` across all calls for a given agent instance. A raw subprocess
+launch (`check_exec_command`) is keyed by the program it runs.
 
 ---
 
@@ -138,11 +136,20 @@ complete set of restrictions for a role:
 ```rust
 pub struct AgentContract {
     pub role: String,
-    pub allowed_tools: Option<Vec<String>>,
     pub invariants: Vec<Invariant>,
     pub governance: Vec<GovernanceRule>,
+    pub recovery: Vec<RecoveryAction>,
+    pub allowed_tools: Option<Vec<String>>,
+    pub max_taint_level: CamelTaintLevel,
 }
 ```
+
+The bundled contracts (`safety/contracts/<role>.yaml`) name no tools:
+when a contract loads, it takes the tools its role may never run from
+roko-std's role profile as a `ForbiddenTools` rule. Which tools a role
+may run is the tool policy's to decide (`EffectiveToolPolicy`,
+`safety/tool_policy.rs`); `check_pre_execution` checks the invariants
+and governance after the policy has admitted the tool.
 
 ### Invariants
 
@@ -150,34 +157,36 @@ Invariants are always-true properties that the contract enforces:
 
 ```rust
 pub enum Invariant {
-    NeverWriteOutsideWorktree,
-    NeverDeleteProtectedBranch,
-    NeverExposeSecrets,
-    NeverBypassGates,
-    NeverModifyAuditLog,
-    Custom(String),
+    MaxTokensPerTurn(u32),
+    RequireGateBeforeCommit,
+    NoNetworkAccess,
 }
 ```
 
 ### Governance Rules
 
-Governance rules define conditional restrictions:
+Governance rules bound a turn:
 
 ```rust
 pub enum GovernanceRule {
-    RequireApprovalFor(Vec<String>),
-    DenyToolsFor(Vec<String>),
-    MaxConcurrentCalls(usize),
-    Custom(String),
+    MaxToolCallsPerTurn(u32),
+    ForbiddenTools(Vec<String>),
+    MaxCostPerTurn(f64),
+    MaxConsecutiveFailures(u32),
+    RequireToolBeforeEdit(String),
+    OutboundEffects(OutboundPolicy),
 }
 ```
 
-### Hardened Default
+`ForbiddenTools` is read by the tool policy, and `OutboundEffects` by
+the dispatcher once a call has passed every check.
 
-`AgentContract::hardened_default("role_name")` applies the same
-invariants and governance as `AgentContract::restricted` but leaves
-`allowed_tools = None` so the TOML role-tools whitelist remains the
-binding tool-access constraint.
+### Restricted Contract
+
+A role roko ships no contract for gets `AgentContract::restricted`: an
+empty `allowed_tools`, so no tool at all, no network, at most 4,000
+tokens, 10 tool calls and $0.50 a turn, and an abort after 3
+consecutive failures. `SafetyLayer::with_defaults` holds it too.
 
 ---
 
@@ -188,10 +197,10 @@ through the system:
 
 ```rust
 pub enum CamelTaintLevel {
-    Trusted,   // Operator-authored, verified
-    Local,     // Local user/task action
-    Remote,    // External API or network source
-    Untrusted, // Provider output, unverified
+    Trusted,   // In-tree, fully audited code paths
+    Local,     // Local user config or local-disk extensions
+    External,  // Network APIs or remote agents
+    Untrusted, // Third-party input, such as tool output or user data
 }
 ```
 
@@ -245,10 +254,11 @@ Protective patterns (starting with "prevent", "block", "detect",
 
 ```rust
 pub enum SandboxLevel {
-    None,      // No sandboxing (test only)
-    Restrict,  // Default: filesystem and network restrictions
-    Isolate,   // Process-level isolation
-    Container, // Container-level isolation
+    None,       // No sandbox; trusted in-tree execution only
+    Observe,    // Audit policy decisions without blocking
+    Restrict,   // Default: worktree paths, secret-path denials, network policy
+    Isolate,    // No network; filesystem confined to the worktree
+    Quarantine, // Memory only: no filesystem, network, subprocess or git
 }
 ```
 
@@ -287,24 +297,6 @@ pub enum ViolationSeverity {
 
 ---
 
-## Temporal Monitoring
-
-The `TemporalMonitor` (`safety/temporal.rs`) evaluates safety and
-liveness properties on each tool call using linear temporal logic:
-
-```rust
-pub enum LtlProperty {
-    Never(Predicate),     // Safety: must never be true
-    Always(Predicate),    // Invariant: must always hold
-    Eventually(Predicate),// Liveness: must eventually become true
-}
-```
-
-When a `Never` property is violated or an `Always` property fails,
-the monitor records a `Violation`.
-
----
-
 ## DispatchSafetyContext
 
 For non-tool dispatch (provider invocations), the
@@ -326,38 +318,13 @@ Factory methods:
 
 ---
 
-## Safety Budget
-
-The `SafetyBudgetTracker` (`safety/risk.rs`) tracks cumulative risk
-across an agent's lifetime:
-
-```rust
-pub struct SafetyBudgetTracker {
-    pub budgets: HashMap<BudgetDimension, SafetyBudget>,
-}
-
-pub enum BudgetDimension {
-    FileWrites,
-    NetworkCalls,
-    BashExecutions,
-    GitOperations,
-    DangerousTools,
-}
-```
-
-Each dimension has a configurable limit. When a budget is exhausted,
-subsequent calls in that dimension are denied with
-`ViolationType::BudgetExhausted`.
-
----
-
 ## Additional Safety Submodules
 
 | Module | Purpose |
 |--------|---------|
-| `allowlist` | AllowlistGuard for tool access control |
-| `authz` | Authorization decisions, confirmation channels, escalation targets |
-| `capabilities` | Capability, plugin tier checks |
+| `authz` | `AuthorizationEvidence` and `AuthorizationSource`, written into staged effect records |
+| `capabilities` | Plugin tier checks (`check_plugin_tier`); the exec capability that keys a subprocess's rate limit |
+| `effects` | Which tool calls are outbound effects, and the run's policy for them |
 | `data_llm` | DataLlmRouter for sanitizing inputs to data-processing tools |
 | `hallucination` | HallucinationDetector for detecting fabricated tool outputs |
 | `hooks` | SafetyHook trait, CorrigibilityHook, TaintLevelHook, TaintedString |
@@ -365,8 +332,7 @@ subsequent calls in that dimension are denied with
 | `provenance` | Attestation levels, Custody records, Taint tracking |
 | `recursive` | Recursive safety for meta-agents; SpawnAuthority, delegation validation |
 | `result_filter` | ResultFilter for post-execution output filtering |
-| `risk` | SafetyBudget, OperationalConfidenceTracker, Kelly fraction, irreversibility scoring |
-| `spending` | SpendingLimiter, ToolCostEstimate |
+| `tool_policy` | `EffectiveToolPolicy`, the one answer to whether a role may run a tool |
 | `witness` | WitnessDag, WitnessLogger for integrity verification |
 
 ---
@@ -383,11 +349,10 @@ subsequent calls in that dimension are denied with
 | `crates/roko-agent/src/safety/path.rs` | PathPolicy |
 | `crates/roko-agent/src/safety/scrub.rs` | ScrubPolicy |
 | `crates/roko-agent/src/safety/rate_limit.rs` | RateLimiter |
+| `crates/roko-agent/src/safety/tool_policy.rs` | EffectiveToolPolicy |
 | `crates/roko-agent/src/safety/contract.rs` | AgentContract, Invariant, GovernanceRule |
 | `crates/roko-agent/src/safety/taint_propagation.rs` | TaintTracker |
-| `crates/roko-agent/src/safety/temporal.rs` | TemporalMonitor, LtlProperty |
-| `crates/roko-agent/src/safety/risk.rs` | SafetyBudget, OperationalConfidenceTracker |
-| `crates/roko-agent/src/safety/capabilities.rs` | AgentWarrant, Capability |
+| `crates/roko-agent/src/safety/capabilities.rs` | Plugin tier checks |
 | `crates/roko-agent/src/safety/recursive.rs` | Recursive safety, SpawnAuthority |
 
 ---
@@ -397,7 +362,7 @@ subsequent calls in that dimension are denied with
 1. `crates/roko-agent/src/safety/mod.rs` -- SafetyLayer, its policy
    families, violation types.
 2. `crates/roko-agent/src/safety/contract.rs` -- AgentContract,
-   hardened defaults.
+   the restricted contract.
 3. `crates/roko-core/src/corrigibility.rs` -- ActionContext,
    five-head corrigibility.
 4. `crates/roko-core/src/extension.rs` -- CamelTaintLevel,

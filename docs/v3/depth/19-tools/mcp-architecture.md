@@ -171,12 +171,22 @@ process. Communication via newline-delimited JSON-RPC.
 Single HTTP endpoint for remote tools. ~10-50ms latency. Supports
 `mcp-session-id` header for multi-request sessions.
 
-```toml
-[[agent.mcp_servers]]
-name = "remote-tools"
-transport = "http"
-endpoint = "https://tools.example.com/mcp"
-auth = { type = "bearer", token = "${MCP_AUTH_TOKEN}" }
+roko parses an HTTP server entry in its MCP config file (`[agent] mcp_config`, or
+the workdir's `.mcp.json`) and does not run it yet: roko's own tool loops refuse
+the config (`UnsupportedTransport`, `crates/roko-agent/src/mcp/bridge.rs`), and
+ACP skips the server and reports it as unsupported.
+
+```json
+{
+  "servers": [
+    {
+      "name": "remote-tools",
+      "transport": "http",
+      "endpoint": "https://tools.example.com/mcp",
+      "auth_token": "${MCP_AUTH_TOKEN}"
+    }
+  ]
+}
 ```
 
 ---
@@ -191,12 +201,21 @@ MCP tools are **untrusted by default**:
 | Process isolation | No | Yes |
 | Default permission | Per-tool | Write (conservative) |
 
-Credentials are passed via environment variables, never via stdio:
+Credentials are passed via environment variables, never via stdio. roko
+removes credential-like names from a server's inherited environment, so a server
+sees a token only through its config entry's `env`, where a whole-value
+`${NAME}` is expanded when the server starts:
 
-```toml
-[[agent.mcp_servers]]
-name = "github"
-env = { GITHUB_TOKEN = "${GITHUB_TOKEN}" }
+```json
+{
+  "servers": [
+    {
+      "name": "github",
+      "command": "roko-mcp-github",
+      "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" }
+    }
+  ]
+}
 ```
 
 ---

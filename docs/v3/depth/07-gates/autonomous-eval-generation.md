@@ -2,8 +2,11 @@
 
 > Depth file for [07-GATES.md](../../07-GATES.md) section 12.
 > Source: `crates/roko-gate/src/generated_test_gate.rs`,
-> `crates/roko-gate/src/property_test_gate.rs`,
-> `crates/roko-gate/src/gate_generator.rs`
+> `crates/roko-gate/src/property_test_gate.rs`.
+> Nothing in roko generates tests. `GeneratedTestGate` runs tests a generator
+> role would leave in an artifact store, `PropertyTestGate` runs the worktree's
+> own property tests, and only the rung ladder, which a default run does not
+> use, reaches either.
 
 ---
 
@@ -180,25 +183,24 @@ Generated tests integrate with the gate pipeline through two gates:
 
 Runs example-based generated tests. Behaves like `TestGate` (Rung 2) but
 operates on a different test suite -- the generated tests rather than the
-project's existing tests. The `GeneratedCheck` struct carries the test source
-and its expected-pre-implementation outcome:
-
-```rust
-pub struct GeneratedCheck {
-    pub source: String,           // Test source code
-    pub expected_pre: bool,       // Should it pass before implementation?
-    pub artifact_hash: ContentHash, // Immutable identity in ArtifactStore
-}
-```
+project's existing tests. The gate loads them from an immutable
+`ArtifactStore`, stages them under `tests/__roko_generated__/` in the
+worktree, runs only the tests whose names start with the configured prefix
+(default `gen_`) and removes the staging directory afterwards. The
+implementer never sees the test source: a failure's digest names the failing
+tests, not their code. With no generated tests for the plan the gate passes
+with the detail `no generated tests for this plan`.
 
 ### 5.2 PropertyTestGate (Rung 5)
 
-Runs property-based generated tests using proptest or quickcheck frameworks.
-Property definitions are generated alongside example tests but exercise
-randomized input spaces.
+Runs the worktree's property tests (proptest, hypothesis, fast-check),
+selected by a name prefix (default `prop_`) rather than loaded from an
+artifact store. Proptest's regression files are not persisted, so runs stay
+hermetic. In the design, generated property definitions would sit beside the
+generated example tests and exercise randomized input spaces.
 
 Both gates return standard `Verdict` objects, so they compose naturally with
-the pipeline, ratchet, and adaptive thresholds.
+the pipeline and adaptive thresholds.
 
 ### 5.3 VerifyChainGate (auxiliary)
 
@@ -208,28 +210,20 @@ holistic verification for multi-faceted tasks.
 
 ---
 
-## 6. GateGenerator and GeneratedCheck
+## 6. Where the Generated Tests Come From
 
-The `GateGenerator` produces `GeneratedCheck` instances at runtime, enabling
-the system to create task-specific verification on the fly:
-
-```rust
-pub struct GateGenerator {
-    pub task_spec: String,
-    pub source_roots: Vec<PathBuf>,
-    pub build_system: BuildSystem,
-}
-```
-
-Generation flow:
+Nowhere yet: roko has no generator that writes tests for a task. The rung
+ladder runs the generated-test rung only when its caller supplies an artifact
+store; `ProductionGateService` supplies none, so on the ladder the rung
+reports a `stub/not wired` skip, never a pass, and only roko-cli's test-only
+`run_gate_once` passes a filesystem store (`FsGeneratedArtifactStore`).
+The design keeps generation outside the implementer:
 
 ```
-task_spec + source_roots
-    -> GateGenerator.generate()
-    -> Vec<GeneratedCheck>
-    -> ArtifactStore.store(check.source) -> ContentHash
-    -> GeneratedTestGate.register(checks)
-    -> Rung 4 executes during pipeline
+task spec + source roots
+    -> a test-generator role writes the tests
+    -> ArtifactStore.store(test source) -> ContentHash
+    -> GeneratedTestGate runs them on the generated-test rung
 ```
 
 Content-addressing the generated test source in the `ArtifactStore` means the

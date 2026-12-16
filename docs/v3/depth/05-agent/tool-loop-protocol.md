@@ -304,9 +304,9 @@ of reasoning patterns, each building on the previous:
 | **Tree-of-Thought** | Higher | K x N | Plan generation, exploration | Yao et al., 2023, NeurIPS |
 | **MCTS/LATS** | Highest | K^2 x N | Hard debugging, architecture | Zhou et al., 2024, ICML |
 
-Roko's gate failure replan (`build_gate_failure_plan_revision` in the runner)
-implements a form of Reflexion: gate results are converted to verbal feedback
-and injected into the next agent dispatch.
+Roko's retry feedback (`graph_task_dispatch/verification.rs`) implements a
+form of Reflexion: a failed check's output is converted to verbal feedback and
+injected into the next try's prompt.
 
 ---
 

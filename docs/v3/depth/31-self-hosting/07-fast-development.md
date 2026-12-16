@@ -31,7 +31,7 @@ before `--`; options after `--` are appended to `roko plan run`.
 | Wrapper option | Default | Meaning |
 |---|---|---|
 | `--deadline <seconds>` | 300 (or `ROKO_FAST_DEADLINE`) | The hard deadline of the whole command, settlement included; at least 10 |
-| `--bundle-root <dir>` | `.roko/runs` (or `ROKO_EVIDENCE_ROOT`) | Where the evidence bundle is written |
+| `--bundle-root <dir>` | `.roko/evidence` (or `ROKO_EVIDENCE_ROOT`) | Where the evidence bundle is written |
 | `--label <name>` | `roko-fast` | The label in the bundle's run id |
 | `--max-retries <n>` | 0 | Retries per task |
 | `--max-tasks <n>` | 1 | Tasks run at once: more than one compiler owner turns a warm cache into lock contention |
@@ -136,8 +136,8 @@ it launches anything (`--admit-resources`): below 5 GiB or 3 % free it refuses, 
 
 ```bash
 ./dev.sh feedback --run-id <run-id>             # the run's DEBRIEF.md and validation
-./dev.sh evidence-validate .roko/runs/<run-id>  # strict checks; exits 1 for an invalid bundle
-./dev.sh score --bundle-root .roko/runs         # p50/p95 latency across captured runs
+./dev.sh evidence-validate .roko/evidence/<run-id>  # strict checks; exits 1 for an invalid bundle
+./dev.sh score --bundle-root .roko/evidence         # p50/p95 latency across captured runs
 ```
 
 ---

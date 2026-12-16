@@ -17,6 +17,7 @@ mod event_loop;
 mod input;
 mod output;
 mod render;
+mod scrollback;
 mod session;
 mod types;
 

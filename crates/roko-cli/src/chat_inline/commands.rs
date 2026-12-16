@@ -4,6 +4,7 @@ use anyhow::Result;
 use ratatui::text::{Line, Span};
 use serde_json::json;
 
+use super::scrollback::Scrollback;
 use super::session::{
     active_model_name, active_system_prompt, apply_model_switch, current_model_name, preview_text,
     session_banner_label,
@@ -14,7 +15,6 @@ use crate::chat_session::SlashResult;
 use crate::inline::primitives::CostMeter;
 use crate::inline::styled;
 use crate::inline::symbols;
-use crate::inline::terminal::InlineTerminal;
 use crate::tui::Theme;
 
 // ---------------------------------------------------------------------------
@@ -104,7 +104,7 @@ fn shell_output_in(dir: &std::path::Path, cmd: &str, args: &[&str]) -> String {
 
 /// Push shell output as scrollback lines (truncated to max_lines).
 fn push_shell_output(
-    term: &mut InlineTerminal,
+    term: &mut dyn Scrollback,
     theme: &Theme,
     label: &str,
     output: &str,
@@ -150,7 +150,7 @@ fn read_roko_toml() -> Option<String> {
 pub(crate) fn handle_agent_session_slash_command(
     text: &str,
     session: &mut ChatSession,
-    term: &mut InlineTerminal,
+    term: &mut dyn Scrollback,
     theme: &Theme,
 ) -> Result<Option<bool>> {
     let trimmed = text.trim();
@@ -226,7 +226,7 @@ pub(crate) fn handle_agent_session_slash_command(
 pub(crate) fn handle_slash_command(
     text: &str,
     session: &mut ChatSession,
-    term: &mut InlineTerminal,
+    term: &mut dyn Scrollback,
     theme: &Theme,
 ) -> Result<bool> {
     let cmd = text.trim();
@@ -1471,7 +1471,7 @@ pub(crate) fn handle_slash_command(
             }
         }
         "/clear" => {
-            for _ in 0..term.viewport_height() {
+            for _ in 0..term.clear_height() {
                 term.push_blank()?;
             }
         }

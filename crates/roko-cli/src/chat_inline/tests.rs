@@ -985,3 +985,224 @@ fn active_model_name_returns_fallback_for_session_dispatch_without_agent_session
     let name = active_model_name(&session);
     assert_eq!(name, "session");
 }
+
+// -----------------------------------------------------------------------
+// Slash commands, as a person sees them
+// -----------------------------------------------------------------------
+
+/// A chat with the in-process agent session, which bare `roko` runs.
+fn session_chat(workdir: &std::path::Path) -> ChatSession {
+    let mut agent_session = make_agent_session(workdir.to_path_buf());
+    agent_session.system_prompt = "You are roko.".to_string();
+    make_session(DispatchMode::Session, Some(agent_session))
+}
+
+/// A chat over HTTP, which `roko agent chat` runs against roko serve.
+fn http_chat() -> ChatSession {
+    make_session(
+        DispatchMode::Http {
+            client: reqwest::Client::new(),
+            backend_url: "http://127.0.0.1:9".to_string(),
+            is_sidecar: false,
+        },
+        None,
+    )
+}
+
+/// Run one slash command: the lines it showed, and whether it ends the chat.
+fn slash(chat: &mut ChatSession, command: &str) -> (Vec<String>, bool) {
+    let theme = crate::tui::Theme::default();
+    let mut out: Vec<String> = Vec::new();
+    let exit = super::commands::handle_slash_command(command, chat, &mut out, &theme)
+        .expect("slash command");
+    (out, exit)
+}
+
+/// Whether some line shows `text`.
+fn shows(out: &[String], text: &str) -> bool {
+    out.iter().any(|line| line.contains(text))
+}
+
+#[test]
+fn slash_commands_on_the_session_change_and_show_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut chat = session_chat(dir.path());
+
+    let (out, exit) = slash(&mut chat, "/model");
+    assert!(!exit);
+    assert!(
+        shows(&out, "config    Current model: model-original"),
+        "{out:?}"
+    );
+
+    let (out, _) = slash(&mut chat, "/system");
+    assert!(
+        shows(&out, "Current system prompt (13 chars): You are roko."),
+        "{out:?}"
+    );
+    let (out, _) = slash(&mut chat, "/system be terse");
+    assert!(
+        shows(&out, "config    System prompt set (8 chars)"),
+        "{out:?}"
+    );
+    let agent = chat.agent_session.as_ref().expect("agent session");
+    assert_eq!(agent.system_prompt, "be terse");
+    assert_eq!(chat.system_message.as_deref(), Some("be terse"));
+
+    let (out, _) = slash(&mut chat, "/effort");
+    assert!(shows(&out, "config    Current effort: medium"), "{out:?}");
+    let (out, _) = slash(&mut chat, "/effort high");
+    assert!(shows(&out, "config    Effort set to: high"), "{out:?}");
+    let (out, _) = slash(&mut chat, "/effort med");
+    assert!(
+        shows(
+            &out,
+            "error     Invalid effort level: med (use low/medium/high/max)"
+        ),
+        "{out:?}"
+    );
+    assert_eq!(chat.agent_session.as_ref().expect("agent").effort, "high");
+
+    let (out, _) = slash(&mut chat, "/tools");
+    assert!(shows(&out, "config    Current tools: "), "{out:?}");
+    let (out, _) = slash(&mut chat, "/tools Read,Bash");
+    assert!(shows(&out, "config    Tools set to: Read,Bash"), "{out:?}");
+    assert_eq!(
+        chat.agent_session
+            .as_ref()
+            .expect("agent")
+            .allowed_tools_csv,
+        "Read,Bash"
+    );
+
+    let (out, _) = slash(&mut chat, "/mcp");
+    assert!(shows(&out, "config    No MCP config"), "{out:?}");
+    let (out, _) = slash(&mut chat, "/mcp /no/such/mcp.json");
+    assert!(
+        shows(&out, "error     MCP config not found: /no/such/mcp.json"),
+        "{out:?}"
+    );
+
+    let (out, _) = slash(&mut chat, "/context");
+    assert!(shows(&out, "◆ context  session"), "{out:?}");
+    assert!(shows(&out, "model     model-original"), "{out:?}");
+    assert!(shows(&out, "provider  anthropic_api"), "{out:?}");
+    assert!(shows(&out, "effort    high"), "{out:?}");
+    assert!(shows(&out, "tools     2 configured"), "{out:?}");
+
+    let (out, _) = slash(&mut chat, "/provider");
+    assert!(
+        shows(&out, "provider  model-original (anthropic_api)"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn slash_reset_on_the_session_forgets_the_conversation_and_its_resume() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut chat = session_chat(dir.path());
+    chat.agent_session.as_mut().expect("agent").session_id = Some("sess-1".to_string());
+    chat.conversation.push(super::types::ConversationMessage {
+        role: "user".to_string(),
+        text: "hello".to_string(),
+        timestamp: String::new(),
+    });
+    chat.turn_count = 1;
+    chat.last_prompt = Some("hello".to_string());
+
+    let (out, exit) = slash(&mut chat, "/reset");
+    assert!(!exit);
+    assert!(
+        shows(
+            &out,
+            "config    Session reset: cleared session_id and history"
+        ),
+        "{out:?}"
+    );
+    assert!(
+        chat.agent_session
+            .as_ref()
+            .expect("agent")
+            .session_id
+            .is_none()
+    );
+    assert!(chat.conversation.is_empty());
+    assert_eq!(chat.turn_count, 0);
+    assert!(chat.last_prompt.is_none());
+}
+
+#[test]
+fn slash_commands_over_http_say_what_the_agent_owns() {
+    let mut chat = http_chat();
+
+    let (out, _) = slash(&mut chat, "/model");
+    assert!(
+        shows(&out, "model     HTTP backend (model set server-side)"),
+        "{out:?}"
+    );
+    let (out, _) = slash(&mut chat, "/model other");
+    assert!(
+        shows(&out, "model     model switching not supported in HTTP mode"),
+        "{out:?}"
+    );
+
+    let (out, _) = slash(&mut chat, "/effort");
+    assert!(
+        shows(
+            &out,
+            "effort    current: medium  ·  use: low, medium, high, max"
+        ),
+        "{out:?}"
+    );
+
+    let (out, _) = slash(&mut chat, "/provider");
+    assert!(
+        shows(&out, "provider  HTTP http://127.0.0.1:9 (serve)"),
+        "{out:?}"
+    );
+
+    let (out, _) = slash(&mut chat, "/context");
+    assert!(shows(&out, "provider  roko-serve"), "{out:?}");
+    assert!(shows(&out, "agent     test"), "{out:?}");
+
+    let (out, _) = slash(&mut chat, "/history");
+    assert!(shows(&out, "◆ history  no turns yet"), "{out:?}");
+
+    let (out, _) = slash(&mut chat, "/reset");
+    assert!(shows(&out, "reset     conversation cleared"), "{out:?}");
+}
+
+#[test]
+fn slash_commands_shared_by_every_chat() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for mut chat in [session_chat(dir.path()), http_chat()] {
+        let (out, _) = slash(&mut chat, "/compact");
+        assert!(shows(&out, "compact   on"), "{out:?}");
+        let (out, _) = slash(&mut chat, "/quiet");
+        assert!(shows(&out, "quiet     usage line on"), "{out:?}");
+        let (out, _) = slash(&mut chat, "/retry");
+        assert!(
+            shows(&out, "retry     no previous message to retry"),
+            "{out:?}"
+        );
+        let (out, _) = slash(&mut chat, "/cost");
+        assert!(shows(&out, "◆ cost  session summary"), "{out:?}");
+        let (out, _) = slash(&mut chat, "/export");
+        assert!(shows(&out, "export    no messages to export"), "{out:?}");
+        let (out, _) = slash(&mut chat, "/agent");
+        assert!(shows(&out, "current   test"), "{out:?}");
+        let (out, _) = slash(&mut chat, "/nope");
+        assert!(
+            shows(&out, "command   command: /nope  ·  try /help"),
+            "{out:?}"
+        );
+        let (out, _) = slash(&mut chat, "/help");
+        assert!(shows(&out, "◆ help  session & display"), "{out:?}");
+        assert!(shows(&out, "/changes"), "{out:?}");
+        let (out, _) = slash(&mut chat, "/clear");
+        assert_eq!(out, vec![String::new(); 3]);
+        let (_, exit) = slash(&mut chat, "/quit");
+        assert!(exit);
+        assert_eq!(chat.phase, Phase::Done);
+    }
+}

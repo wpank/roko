@@ -6,10 +6,10 @@ use ratatui::{
     text::{Line, Span},
 };
 
+use super::scrollback::Scrollback;
 use super::types::ToolOutput;
 use crate::inline::styled;
 use crate::inline::symbols;
-use crate::inline::terminal::InlineTerminal;
 use crate::tui::Theme;
 
 // ---------------------------------------------------------------------------
@@ -36,7 +36,7 @@ pub(crate) fn reading_time(text: &str) -> Option<String> {
 
 /// Print a compact per-turn usage summary to the inline terminal scrollback.
 pub(crate) fn push_usage_line(
-    term: &mut InlineTerminal,
+    term: &mut dyn Scrollback,
     _theme: &Theme,
     model_name: &str,
     input_tokens: u64,
@@ -70,7 +70,7 @@ pub(crate) fn push_usage_line(
 /// Each tool output is shown as a collapsed summary with the tool name and
 /// a preview of the output content, similar to mori's CommandOutput panel.
 pub(crate) fn push_tool_outputs(
-    term: &mut InlineTerminal,
+    term: &mut dyn Scrollback,
     theme: &Theme,
     tool_outputs: &[ToolOutput],
 ) -> std::io::Result<()> {
@@ -140,7 +140,7 @@ pub(crate) fn push_tool_outputs(
 // ---------------------------------------------------------------------------
 
 pub(crate) fn push_agent_response(
-    term: &mut InlineTerminal,
+    term: &mut dyn Scrollback,
     theme: &Theme,
     text: &str,
     agent_id: &str,
@@ -229,7 +229,7 @@ pub(crate) fn error_suggestions(err: &str) -> Vec<(&'static str, &'static str)> 
 
 /// Push an error with contextual recovery suggestions.
 pub(crate) fn push_error_with_suggestions(
-    term: &mut InlineTerminal,
+    term: &mut dyn Scrollback,
     theme: &Theme,
     err: &str,
 ) -> std::io::Result<()> {

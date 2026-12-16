@@ -248,8 +248,6 @@ const depth07 = [
   ['process-reward-models', 'Process Reward Models'],
   ['autonomous-eval-generation', 'Autonomous Eval Generation'],
   ['evoskills', 'EvoSkills'],
-  ['ratcheting', 'Ratcheting'],
-  ['forensic-ai-causal-replay', 'Forensic AI Causal Replay'],
 ]
 
 const depth08 = [
@@ -350,7 +348,6 @@ const depth12 = [
   ['forensic-ai', 'Forensic AI'],
   ['formal-verification', 'Formal Verification'],
   ['temporal-logic', 'Temporal Logic'],
-  ['adaptive-risk', 'Adaptive Risk'],
   ['mev-protection', 'MEV Protection'],
 ]
 

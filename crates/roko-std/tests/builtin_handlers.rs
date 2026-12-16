@@ -35,6 +35,26 @@ async fn read_file_returns_contents() {
     assert_ok_text(result, "Hello, roko!");
 }
 
+/// `offset` (0-based) and `limit` pick the lines `read_file` returns, as its
+/// definition says (find-b0ab90).
+#[tokio::test]
+async fn read_file_honours_offset_and_limit() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    tokio::fs::write(tmp.path().join("lines.txt"), "one\ntwo\nthree\nfour\n")
+        .await
+        .expect("write");
+    let handler = handler_for("read_file").expect("read_file");
+    let ctx = ToolContext::testing(tmp.path());
+    let read = |args: serde_json::Value| handler.execute(call_with_args("read_file", args), &ctx);
+
+    let window = read(serde_json::json!({ "path": "lines.txt", "offset": 1, "limit": 2 })).await;
+    assert_eq!(window.text_content(), "two\nthree");
+    let head = read(serde_json::json!({ "path": "lines.txt", "limit": 1 })).await;
+    assert_eq!(head.text_content(), "one");
+    let whole = read(serde_json::json!({ "path": "lines.txt" })).await;
+    assert_eq!(whole.text_content(), "one\ntwo\nthree\nfour\n");
+}
+
 #[tokio::test]
 async fn read_file_rejects_path_escape() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -403,6 +423,40 @@ async fn glob_finds_matching_files() {
         }
         ToolResult::Err(e) => panic!("glob failed: {e}"),
     }
+}
+
+/// `glob` searches the subdirectory `path` names, matching paths relative to
+/// it and naming them relative to the worktree (find-b0ab90).
+#[tokio::test]
+async fn glob_searches_the_path_it_is_given() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let worktree = tmp.path();
+    tokio::fs::create_dir_all(worktree.join("src/nested"))
+        .await
+        .expect("mkdir");
+    for file in ["top.rs", "src/lib.rs", "src/nested/deep.rs"] {
+        tokio::fs::write(worktree.join(file), "")
+            .await
+            .expect("write");
+    }
+    let handler = handler_for("glob").expect("glob");
+    let ctx = ToolContext::testing(worktree);
+
+    let call = call_with_args(
+        "glob",
+        serde_json::json!({ "pattern": "*.rs", "path": "src" }),
+    );
+    let found = handler.execute(call, &ctx).await;
+    assert_eq!(found.text_content(), "src/lib.rs");
+
+    let call = call_with_args(
+        "glob",
+        serde_json::json!({ "pattern": "*.rs", "path": "../" }),
+    );
+    assert!(
+        handler.execute(call, &ctx).await.is_err(),
+        "a path out of the worktree"
+    );
 }
 
 #[tokio::test]

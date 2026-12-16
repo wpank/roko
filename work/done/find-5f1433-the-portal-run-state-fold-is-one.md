@@ -2,16 +2,16 @@
 id = "find-5f1433"
 kind = "finding"
 title = "The portal run-state fold is one 1,680-line module (a 900-line applyEvent switch and fromSnapshot): split it by concern, applyEvent as a table, with no behaviour change"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "M"
 subsystem = ["apps/portal"]
 created = 2026-12-09
-updated = 2026-12-09
-last_verified = 2026-12-09
-last_verified_rev = "f042f6fac"
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "714ce1a91"
 source = "tmp/refactor-2026-12-09/audit/portal.md PORT-11 (portal audit, refactor round 2026-12-09)"
 discovered_from = "agent:audit-portal (refactor round 2026-12-09)"
 anchors = ["apps/portal/src/lib/runState.ts::applyEvent", "apps/portal/src/lib/runState.ts::runCostUsd"]
@@ -19,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["find-111022"], supersedes = 
 
 [[verify]]
 command = "test -d apps/portal/src/lib/runState && test \"$(wc -l < apps/portal/src/lib/runState.ts 2>/dev/null || echo 0)\" -lt 100 && (cd apps/portal && npx tsc --noEmit && npm test)"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T15:48:54Z"
+commit = "714ce1a91"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T15:16:07Z"
+forced = false
+evidence = "apps/portal/src/lib/runState.ts is now apps/portal/src/lib/runState/: state.ts, fold.ts (applyEvent as a table total over the contracts event types, tsc-checked), run.ts, tasks.ts, tries.ts, checks.ts, spend.ts, agents.ts, transcripts.ts, snapshot.ts and an index.ts that re-exports the old names; the largest is tasks.ts at 394 lines. runCostUsd and runState.cost.test.ts are deleted (no production caller). Behaviour is unchanged: 37 characterization tests (runState.edges.test.ts, aeab6c6ef) pinned every branch first, and the existing fold and golden wire tests pass unchanged (vitest 86 files / 770 tests, tsc clean, orphans none, build:export passes). scripts/orphans.mjs now resolves a directory import to its index.ts and follows re-exports. The verify passes at 714ce1a91."
 +++
 
 ## Problem

@@ -2,15 +2,16 @@
 id = "find-bea068"
 kind = "finding"
 title = "run_evidence.py has drifted from the Graph run: it reads spend only from costs.json, slices two Runner-v2 ledgers nothing writes, probes a route that does not exist, and redacts every token count"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["scripts/run_evidence"]
 created = 2026-12-15
-updated = 2026-12-15
-last_verified = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "ea6226352"
 source = "refactor round 2 (R2-N1 docs) while writing docs/v3 pages for gap-de6f67"
 discovered_from = "gap-de6f67"
 anchors = ["scripts/run_evidence.py"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["bug-cf7c5b", "gap-de6f67"], 
 
 [[verify]]
 command = "! grep -qE 'run-ledger[.]jsonl|/api/providers/health' scripts/run_evidence.py"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:07:59Z"
+commit = "ea6226352"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:16:17Z"
+forced = false
+evidence = "scripts/run_evidence.py reads what a Graph run writes (ea6226352): the default append log is .roko/events.jsonl alone, retries and prompt tokens come from dashboard.retry_feedback and dashboard.prompt_assembled, the Runner-v2 event branches and phase totals are gone, the lifecycle names are run.started and run.completed, the default probe is /api/providers, token counts survive redaction, and SKIP_FRONTEND_BUILD and ROKO_AGENT_SHARED_TARGET left the env allowlist; schema v5 spend was already read by bug-cf7c5b. Red first: two new CollectorUnits tests fail on the old collector and pass now; the verify grep finds nothing."
 +++
 
 ## Problem

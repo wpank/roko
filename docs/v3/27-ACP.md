@@ -29,7 +29,7 @@
 | Bridge events | `crates/roko-acp/src/bridge_events/` | Cognitive event streaming, dispatch, cost, experiments, permissions, provenance, slash commands |
 | Pipeline runner | `crates/roko-acp/src/runner.rs` | Workflow state machine execution, safety-layer-per-dispatch, worktree change detection |
 | Pipeline state machine | `crates/roko-acp/src/pipeline.rs` | Pure `PipelinePhase`/`PipelineEvent`/`PipelineAction` state machine (side-effect-free) |
-| Builtin tools | `crates/roko-acp/src/builtin_tools.rs` | 8 tools, fail-closed permission derivation, session capability ceiling |
+| Builtin tools | `crates/roko-acp/src/builtin_tools.rs`, `src/bridge_events/tools.rs` | roko-std's eight file, search, shell and fetch tools, run by roko-std's handlers, and ACP's `retrieve`; editor approval and tool-call notifications |
 | Workflow run state | `crates/roko-acp/src/workflow.rs` | `WorkflowRun` with cost, tokens, timing, template |
 | Server config | `crates/roko-acp/src/config.rs` | `AcpConfig`, config source prefixes, multi-layer config loading |
 | Config watcher | `crates/roko-acp/src/config_watch.rs` | `ConfigWatcher`, hot-reload on roko.toml changes |
@@ -161,7 +161,7 @@ The `SessionConfigState` maps directly to the editor's dropdown controls:
 // crates/roko-acp/src/session.rs
 
 pub struct SessionConfigState {
-    pub agent_mode: String,        // "code"
+    pub agent_mode: AcpMode,       // code, plan or research
     pub provider: String,          // maps to [providers.*] in roko.toml
     pub model: String,             // maps to [models.*] in roko.toml
     pub model_selection_explicit: bool, // true if user picked it
@@ -177,6 +177,13 @@ pub struct SessionConfigState {
 Config updates flow through `session/config/update` (or the alias
 `session/set_config_option`) and trigger a `config_option_update` notification
 back to the editor so dropdowns reflect the new state.
+
+The mode is `AcpMode` (`crates/roko-acp/src/mode.rs`), read once from the id the
+editor sends: `session/set_mode` takes the ids `session/new` lists (`code`,
+`plan`, `research`) and refuses any other with `INVALID_PARAMS`, leaving the mode
+as it was. Everything a mode decides follows from its role (`AcpMode::role`):
+the system prompt's identity, and the `AgentContract` that gates the session's
+tools and its pre- and post-dispatch checks (`AcpMode::contract_role`).
 
 ### 2.4 Garbage Collection
 
@@ -233,22 +240,15 @@ sequenceDiagram
 
 ### 3.2 Permission Actions
 
-```rust
-// Derived in crates/roko-acp/src/builtin_tools.rs
-
-pub fn derive_tool_permissions(tool_name: &str) -> ToolPermission {
-    match tool_name {
-        "read_file" | "glob" | "grep" | "ls" => ToolPermission::read_only(),
-        "write_file" | "edit_file"            => ToolPermission::writes(),
-        "bash"                                => ToolPermission::executes(),
-        "web_fetch" | "web_search"            => ToolPermission::networked(),
-        _                                     => ToolPermission::deny_all(), // fail closed
-    }
-}
-```
-
-Unknown tools are denied everything. The session capability ceiling is computed
-as the union of all registered tool permissions -- nothing more.
+An ACP session's built-in tools are roko-std's `read_file`, `write_file`,
+`edit_file`, `glob`, `grep`, `bash`, `ls` and `web_fetch`, run by roko-std's own
+handlers, and ACP's `retrieve` (`crates/roko-acp/src/builtin_tools.rs`). Each
+declares the permission it needs in its definition. The tool loop's dispatcher
+holds every call to the session role's contract, the call's tool lists and the
+session's capabilities (`EffectiveToolPolicy`) before a handler runs; a tool
+nothing grants is denied. Of the built-in tools, three ask the editor first
+(`tool_permission_request`): `write_file` (`file_create`), `edit_file`
+(`file_edit`) and `bash` (`terminal_command`).
 
 ### 3.3 Decision Outcomes
 
@@ -498,7 +498,7 @@ fn safety_layer_for_pipeline_role_with_sandbox(
     role: &str,
     sandbox_level: RunnerSandboxLevel,
 ) -> SafetyLayer {
-    safety_layer_for_mode(role).with_sandbox_level(sandbox_level.into())
+    safety_layer_for_pipeline_role(role).with_sandbox_level(sandbox_level.into())
 }
 ```
 
@@ -579,8 +579,8 @@ launches stdio MCP servers, runs `tools/list`, and merges the results with the
 8 builtin ACP tools. The combined tool set is registered with the `ToolDispatcher`
 for the provider's tool loop.
 
-Each MCP tool goes through the same permission derivation as builtin tools. Unknown
-tool names from MCP servers are denied all permissions (fail-closed).
+Each MCP tool goes through the dispatcher's tool policy, as the builtin tools do,
+and its server's plugin tier. A tool that nothing grants is denied (fail-closed).
 
 ---
 
@@ -613,12 +613,16 @@ pub enum PipelinePhase {
 | `auto` | Auto-selected based on prompt analysis | IDE dropdown option |
 | `none` | Single-agent direct dispatch | Chat mode |
 
-### 11.3 Workflow Engine Path
+### 11.3 Pipeline Path
 
-When a pipeline template is selected, ACP dispatches through the workflow engine
-(`run_with_workflow_engine`) rather than single-agent dispatch. The engine manages
-the full state machine, spawns agents for each phase, runs gates, and produces a
-`WorkflowRunReport` with actual cost data.
+When a pipeline template is selected, ACP runs the prompt through
+`run_workflow_pipeline` (`crates/roko-acp/src/runner.rs`) rather than a single
+agent dispatch. It drives the state machine, spawns an agent for each phase,
+and runs the check phase: the workspace's required `[[gates.rungs]]`, the checks
+`roko run` makes its task's verify steps, each run as a plan's verify step runs.
+The session's `clippy` and `tests` options leave out the rungs that lint or
+test. A Cargo workspace that declares no rungs gets roko-gate's compile, test
+and clippy gates; any other workspace gets no check.
 
 The shared `WorkflowRun` handle is accessible to slash commands (e.g., `/workflow status`)
 via the session's `shared_run: SharedWorkflowRun` field, which is an

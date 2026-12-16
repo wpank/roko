@@ -10,7 +10,7 @@ use roko_core::tool::{
 };
 use std::path::PathBuf;
 
-use super::sandbox::require_string;
+use super::sandbox::{require_string, require_within_worktree, resolve_path};
 
 /// Canonical `snake_case` name.
 pub const NAME: &str = "glob";
@@ -49,12 +49,14 @@ pub fn tool_def() -> ToolDef {
 
 /// Handler for `glob` (§36.18).
 ///
-/// Walks the worktree recursively, matches each relative path against
+/// Walks the worktree, or the subdirectory of it that `path` names,
+/// recursively, and matches each path relative to that directory against
 /// the supplied glob `pattern` using a small shell-style matcher
 /// (supports `*`, `?`, `**`, and character classes `[...]` at the
 /// per-segment level; `**` matches any number of path components).
-/// Returns matches one per line, sorted by modification-time descending
-/// (newest first) with ties broken lexicographically.
+/// Returns matches one per line, relative to the worktree, sorted by
+/// modification-time descending (newest first) with ties broken
+/// lexicographically.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Handler;
 
@@ -69,10 +71,29 @@ impl ToolHandler for Handler {
             Ok(p) => p,
             Err(e) => return ToolResult::Err(e),
         };
-        let root = ctx.worktree().to_path_buf();
-        let matches = tokio::task::spawn_blocking(move || walk_and_match(&root, &pattern))
-            .await
-            .ok();
+        // Both resolved alike, so matches print relative to the worktree
+        // however its path was spelled (a symlinked temp dir, say).
+        let worktree_root = match resolve_path(ctx.worktree(), ".") {
+            Ok(p) => p.physical,
+            Err(e) => return ToolResult::Err(e),
+        };
+        let root = match call
+            .arguments
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|sub| !sub.is_empty() && *sub != ".")
+        {
+            Some(sub) => match require_within_worktree(ctx.worktree(), sub) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::Err(e),
+            },
+            None => worktree_root.clone(),
+        };
+        let matches =
+            tokio::task::spawn_blocking(move || walk_and_match(&root, &worktree_root, &pattern))
+                .await
+                .ok();
         let mut entries = match matches {
             Some(Ok(m)) => m,
             Some(Err(e)) => return ToolResult::Err(ToolError::Other(e)),
@@ -89,7 +110,13 @@ struct Match {
     mtime: std::time::SystemTime,
 }
 
-fn walk_and_match(root: &std::path::Path, pattern: &str) -> Result<Vec<Match>, String> {
+/// The files under `root` whose path relative to `root` matches `pattern`,
+/// each named relative to `worktree_root`.
+fn walk_and_match(
+    root: &std::path::Path,
+    worktree_root: &std::path::Path,
+    pattern: &str,
+) -> Result<Vec<Match>, String> {
     let mut out = Vec::new();
     let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -113,8 +140,9 @@ fn walk_and_match(root: &std::path::Path, pattern: &str) -> Result<Vec<Match>, S
             let rel_str = rel.to_string_lossy().replace('\\', "/");
             if glob_matches(pattern, &rel_str) {
                 let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                let shown = path.strip_prefix(worktree_root).unwrap_or(rel);
                 out.push(Match {
-                    rel: rel_str,
+                    rel: shown.to_string_lossy().replace('\\', "/"),
                     mtime,
                 });
             }

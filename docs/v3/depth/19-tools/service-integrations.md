@@ -175,18 +175,32 @@ enhance observability but the agent works without them.
 
 ## 7. Configuration
 
+MCP servers go in a JSON file that `[agent] mcp_config` names (or the workdir's
+`.mcp.json`); subscriptions go in `roko.toml` or `.roko/subscriptions/`:
+
 ```toml
 # roko.toml -- service integration configuration
-[[agent.mcp_servers]]
-name = "github"
-command = "roko-mcp-github"
-args = ["--repo", "nunchi/roko"]
-env = { GITHUB_TOKEN = "${GITHUB_TOKEN}" }
+[agent]
+mcp_config = ".roko/mcp.json"
 
-[[subscription]]
-pattern = "github.pull_request"
-agent_template = "pr-review-agent"
+[[subscriptions]]
+template = "pr-review-agent"
+trigger = "github:pull_request:opened"
 ```
+
+```json
+{
+  "servers": [
+    {
+      "name": "github",
+      "command": "roko-mcp-github",
+      "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" }
+    }
+  ]
+}
+```
+
+[GitHub Integration](github-integration.md) has the full GitHub setup.
 
 ---
 

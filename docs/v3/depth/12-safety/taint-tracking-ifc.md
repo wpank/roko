@@ -279,7 +279,7 @@ delegation chains. The correspondence is:
 | Data taint (untrusted input) | `TrustOriginTaintLevel::External` or `Untrusted` |
 | Control taint (influenced decision) | `TaintReason::Propagated` via lineage |
 | Taint sanitizer | Explicit human review (Section 8) |
-| Capability check | `SandboxPolicy` + `AgentWarrant` |
+| Capability check | `SandboxPolicy` + the role's tool policy (`EffectiveToolPolicy`) |
 
 ---
 

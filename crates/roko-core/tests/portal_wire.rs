@@ -2,7 +2,7 @@
 //!
 //! The portal (`apps/portal`) types roko serve's wire shapes by hand
 //! (`src/api/contracts.ts`) and folds the dashboard event stream in its own
-//! TypeScript (`src/lib/runState.ts`), so a change to a [`DashboardEvent`] or
+//! TypeScript (`src/lib/runState/`), so a change to a [`DashboardEvent`] or
 //! [`DashboardSnapshot`] field can pass every Rust test and still break the
 //! portal. This test scripts one Graph run of a two-task plan, with a retry
 //! and a two-step plan check, and keeps it in `apps/portal/src/test/wire/`

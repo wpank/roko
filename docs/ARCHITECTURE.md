@@ -595,7 +595,7 @@ once, in `crates/roko-std/src/tool/builtin/sandbox/shell.rs` (`check_shell_comma
 as the shell runs them: recursive deletes (`rm -r`, `find -delete`, `rm` run by `xargs`), git commands that discard
 work, move branches or push, `sudo` and its kind, a shell running what `curl` fetched, disks, `roko safety release`,
 and reads of key files, secret-holding configs and the audit vault. Every path applies it: the `SafetyLayer` and
-roko-std's `bash` tool, ACP's `bash` tool, the Codex broker, and the Claude CLI hook.
+roko-std's `bash` tool, which ACP sessions run too, the Codex broker, and the Claude CLI hook.
 `crates/roko-agent/src/safety/shell_policy_cases.txt` is the table of commands each path is tested on (gap-90a7b3;
 before it, a Python hook and a substring denylist each refused what the other let through).
 
@@ -751,19 +751,21 @@ it starts (`crates/roko-serve/src/state.rs`).
 - **Portal.** The portal (`apps/portal/`) is a static Next.js export that serve embeds
   (`crates/roko-serve/src/embedded.rs`). On load, `lib/bootstrap.ts` trades a `#token=` fragment for a session cookie,
   reads `GET /api/statehub/snapshot`, then follows `GET /api/events`. It folds the events in TypeScript
-  (`lib/runState.ts`) the way the server folds them (`DashboardSnapshot::apply` in
-  `crates/roko-core/src/dashboard_snapshot.rs`). A fix to one fold usually needs the other.
+  (`lib/runState/`, a table from event type to reducer) the way the server folds them (`DashboardSnapshot::apply`
+  in `crates/roko-core/src/dashboard_snapshot.rs`). A fix to one fold usually needs the other.
 - **The inference gateway.** Nothing uses roko-gateway: roko-serve's gateway routes, its only host, had no client
   and were removed (find-83dd18), and agent dispatch on the plan path never went through it. Whether to park or
   delete the crate is open (find-b54aa9).
 
 **ACP is its own path.** roko-acp (`crates/roko-acp/`) answers an editor's prompt in `handle_session_prompt`
 (`bridge_events/mod.rs`). It does not use the Graph engine. It dispatches a single agent with provider failover, or
-runs its own workflow pipeline (`runner.rs`), whose checks are Cargo's compile, test and clippy gates. It builds its
-own provider health registry and rate limiter (`session.rs`), and has its own tools and learning writes. Its system
-prompt comes from the same constructor as a plan task's, `RoleSystemPromptSpec`, for the editor surface
-(`AcpSession::build_system_prompt`; roko's chat, plain `roko`, uses the chat surface): the identity is the editor
-one for the role of the session's mode, and the sections are not capped per role.
+runs its own workflow pipeline (`runner.rs`), whose checks are the workspace's required `[[gates.rungs]]` (Cargo's
+compile, test and clippy gates in a Cargo workspace that declares none). It builds its own provider health registry
+and rate limiter (`session.rs`), and has its own learning writes; its file, search, shell and fetch tools are
+roko-std's, run by roko-std's handlers. Its system prompt comes from the same constructor as a plan task's,
+`RoleSystemPromptSpec`, for the editor surface (`AcpSession::build_system_prompt`; roko's chat, plain `roko`, uses the
+chat surface): the identity is the editor one for the role of the session's mode, and the sections are not capped per
+role.
 
 **Contracts that must stay compatible.** Other programs depend on these:
 

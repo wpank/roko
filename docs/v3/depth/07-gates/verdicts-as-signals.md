@@ -187,11 +187,6 @@ Process:
 Each verdict updates the per-rung EMA, adjusting retry budgets and skip
 advisories for future executions.
 
-### 4.6 Ratchet
-
-The ratchet records the highest rung passed, preventing regression. This
-tracking depends on verdict Signals flowing back through the system.
-
 ---
 
 ## 5. Verdict Decay and Lifecycle

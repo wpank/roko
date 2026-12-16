@@ -26,9 +26,9 @@ use tracing::{debug, info, warn};
 
 use roko_core::agent::ResolvedModel;
 
-use super::cost::acp_role_for_mode;
 use super::cost::acp_routing_context;
 use super::protocol::EXPERIMENT_STORE_IO_LOCK;
+use crate::mode::AcpMode;
 
 #[derive(Clone)]
 pub(crate) struct AcpExperimentAssignment {
@@ -65,12 +65,13 @@ pub(crate) fn experiment_store_lock() -> std::sync::MutexGuard<'static, ()> {
 /// control, and records the outcome directly.
 pub(crate) fn assign_acp_experiment(
     path: &Path,
-    mode: &str,
+    mode: AcpMode,
     session_id: &str,
 ) -> Option<AcpExperimentAssignment> {
     let _guard = experiment_store_lock();
     let store = ExperimentStore::load_or_new(path);
-    let role = acp_role_for_mode(mode).label();
+    let role = mode.role().label();
+    let mode = mode.id();
     let mut experiments = store
         .experiments()
         .values()
@@ -537,7 +538,7 @@ pub(crate) struct AcpCascadeSelection {
 pub(crate) struct AcpCascadeRequest<'a> {
     pub(crate) workdir: &'a Path,
     pub(crate) roko_config: &'a RokoConfig,
-    pub(crate) mode: &'a str,
+    pub(crate) mode: AcpMode,
     pub(crate) prompt: &'a str,
     pub(crate) effort: &'a str,
     pub(crate) resolved_slug: &'a str,

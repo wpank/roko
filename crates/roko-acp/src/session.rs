@@ -21,7 +21,8 @@ use thiserror::Error;
 use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
-use crate::bridge_events::cost::acp_role_for_mode;
+use crate::background::BackgroundWork;
+use crate::mode::AcpMode;
 use crate::types::{
     ClientCapabilities, CommandInput, ConfigOption, ConfigOptionType, ConfigOptionValue,
     McpServerConfig, ModeInfo, ModesInfo, ResolvedToolCapabilities, SESSION_NOT_FOUND,
@@ -150,8 +151,8 @@ pub enum TurnRole {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionConfigState {
-    /// Active agent interaction mode.
-    pub agent_mode: String,
+    /// Active agent interaction mode. A persisted session keeps its id.
+    pub agent_mode: AcpMode,
     /// Selected provider key (maps to `[providers.*]` in roko.toml).
     #[serde(default = "default_provider")]
     pub provider: String,
@@ -177,7 +178,7 @@ pub struct SessionConfigState {
 impl Default for SessionConfigState {
     fn default() -> Self {
         Self {
-            agent_mode: "code".to_owned(),
+            agent_mode: AcpMode::default(),
             provider: String::new(),
             model: String::new(),
             model_selection_explicit: false,
@@ -294,7 +295,7 @@ impl SessionConfigState {
             .or_else(|| config.providers.keys().next().cloned())
             .unwrap_or_default();
         let state = Self {
-            agent_mode: "code".to_owned(),
+            agent_mode: AcpMode::default(),
             provider: default_provider,
             model: default_model,
             model_selection_explicit: false,
@@ -388,6 +389,11 @@ pub struct AcpSession {
     /// prompt must not read it too.
     #[serde(skip, default)]
     pub(crate) inbound_routed: bool,
+    /// Where the session's prompts put the work they start and do not wait
+    /// for: the server's, under a [`SessionManager`], so the server can wait
+    /// for it at shutdown.
+    #[serde(skip, default)]
+    pub(crate) background: BackgroundWork,
 }
 
 fn default_true() -> bool {
@@ -445,6 +451,7 @@ impl AcpSession {
             provider_rate_limiter: None,
             deferred_requests: Vec::new(),
             inbound_routed: false,
+            background: BackgroundWork::new(),
         }
     }
 
@@ -499,6 +506,7 @@ impl AcpSession {
             provider_rate_limiter: None,
             deferred_requests: Vec::new(),
             inbound_routed: false,
+            background: BackgroundWork::new(),
         }
     }
 
@@ -583,7 +591,7 @@ impl AcpSession {
         // which tool types are active for this session without needing to
         // re-derive the server's intersection logic client-side.
         let perm = crate::bridge_events::cost::derive_acp_tool_capabilities(
-            &self.config_state.agent_mode,
+            self.config_state.agent_mode,
             &self.client_capabilities,
             !self.mcp_servers.is_empty(),
             &self.always_allowed,
@@ -597,7 +605,7 @@ impl AcpSession {
         };
         SessionNewResult {
             session_id: self.session_id.clone(),
-            modes: Some(default_modes(&self.config_state.agent_mode)),
+            modes: Some(available_modes(self.config_state.agent_mode)),
             config_options: options,
             warnings: self.warnings.clone(),
             budget_status: self.budget_status(),
@@ -667,6 +675,15 @@ impl AcpSession {
         ));
         let limiter = build_provider_rate_limiter(roko_config, &health);
         self.attach_provider_runtime(health, limiter);
+    }
+
+    /// The work the session's prompts started and did not wait for: their
+    /// episodes' distillations and any dream. A caller that runs prompts
+    /// itself, outside the server, can wait for it with
+    /// [`BackgroundWork::finish`].
+    #[must_use]
+    pub fn background_work(&self) -> &BackgroundWork {
+        &self.background
     }
 
     /// Returns the currently exposed ACP config options.
@@ -744,17 +761,18 @@ impl AcpSession {
         &self.pinned_context
     }
 
-    /// Updates the current legacy mode identifier. Clears history on mode change.
-    pub fn set_mode(&mut self, mode_id: String) {
-        if self.config_state.agent_mode != mode_id {
+    /// Switches the session to `mode`. A change of mode clears the
+    /// conversation history.
+    pub fn set_mode(&mut self, mode: AcpMode) {
+        if self.config_state.agent_mode != mode {
             self.conversation_history.clear();
         }
-        self.config_state.agent_mode = mode_id;
+        self.config_state.agent_mode = mode;
     }
 
     /// The session's system prompt, built like every roko system prompt
     /// through `RoleSystemPromptSpec`, for the editor surface: the editor
-    /// identity of the role of the session's mode ([`acp_role_for_mode`]), the
+    /// identity of the role of the session's mode ([`AcpMode::role`]), the
     /// project conventions (`conventions`, else the cached ones), the working
     /// directory and session line as the domain layer, and the pinned files as
     /// the declared-files layer.
@@ -782,12 +800,9 @@ impl AcpSession {
             task_context = task_context.with_file_context(pinned);
         }
 
-        let mut spec = RoleSystemPromptSpec::new(
-            acp_role_for_mode(&self.config_state.agent_mode),
-            task_context,
-            "",
-        )
-        .with_surface(PromptSurface::Editor);
+        let mut spec =
+            RoleSystemPromptSpec::new(self.config_state.agent_mode.role(), task_context, "")
+                .with_surface(PromptSurface::Editor);
         let conventions = conventions
             .filter(|value| !value.trim().is_empty())
             .or_else(|| {
@@ -866,24 +881,6 @@ impl AcpSession {
             "content": current_prompt
         }));
         messages
-    }
-
-    /// Builds an XML-tagged history context string for CLI-based providers.
-    #[must_use]
-    pub fn build_history_context_for_cli(&self) -> String {
-        if self.conversation_history.is_empty() {
-            return String::new();
-        }
-        let mut ctx = String::from("<conversation_history>\n");
-        for turn in &self.conversation_history {
-            let tag = match turn.role {
-                TurnRole::User => "user",
-                TurnRole::Assistant => "assistant",
-            };
-            ctx.push_str(&format!("<{tag}>\n{}\n</{tag}>\n", turn.content));
-        }
-        ctx.push_str("</conversation_history>\n\n");
-        ctx
     }
 
     /// Applies a config option update and refreshes the options list.
@@ -1204,6 +1201,9 @@ pub struct SessionManager {
     pub provider_health_registry: Arc<ProviderHealthRegistry>,
     /// Canonical configured RPM/TPM pool shared by ACP sessions.
     pub provider_rate_limiter: Arc<ProviderRateLimiter>,
+    /// The work every held session's prompts started and did not wait for,
+    /// which the server waits for at shutdown.
+    pub background: BackgroundWork,
 }
 
 impl SessionManager {
@@ -1228,6 +1228,7 @@ impl SessionManager {
             startup_warnings: Vec::new(),
             provider_health_registry,
             provider_rate_limiter,
+            background: BackgroundWork::new(),
         }
     }
 
@@ -1287,6 +1288,7 @@ impl SessionManager {
         session.cached_conventions = AcpSession::load_conventions(&self.workdir);
         session.always_allowed = AcpSession::load_workspace_trust(&self.workdir);
         session.mcp_config_path = self.resolve_mcp_config_path();
+        session.background = self.background.clone();
         let result = session.new_result();
         self.sessions.insert(session.session_id.clone(), session);
         result
@@ -1437,7 +1439,15 @@ impl SessionManager {
             .join("sessions")
             .join(format!("{session_id}.json"));
         let data = std::fs::read_to_string(&path).ok()?;
-        let mut session: AcpSession = serde_json::from_str(&data).ok()?;
+        // A session that does not parse, one with a mode no editor can name
+        // included, is not loaded.
+        let mut session: AcpSession = match serde_json::from_str(&data) {
+            Ok(session) => session,
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "persisted ACP session is unreadable");
+                return None;
+            }
+        };
         session.revalidate_config_state(&self.roko_config);
         session.attach_provider_runtime(
             Arc::clone(&self.provider_health_registry),
@@ -1445,6 +1455,7 @@ impl SessionManager {
         );
         session.cached_conventions = AcpSession::load_conventions(&self.workdir);
         session.always_allowed = AcpSession::load_workspace_trust(&self.workdir);
+        session.background = self.background.clone();
         Some(session)
     }
 
@@ -2081,26 +2092,18 @@ pub fn build_slash_commands(bare_mode: bool) -> Vec<SlashCommand> {
     }
 }
 
-fn default_modes(current_mode_id: &str) -> ModesInfo {
+/// The modes `session/new` offers, with `current` selected.
+fn available_modes(current: AcpMode) -> ModesInfo {
     ModesInfo {
-        current_mode_id: current_mode_id.to_owned(),
-        available_modes: vec![
-            ModeInfo {
-                id: "code".to_owned(),
-                name: "Code".to_owned(),
-                description: "Implement and edit code directly.".to_owned(),
-            },
-            ModeInfo {
-                id: "plan".to_owned(),
-                name: "Plan".to_owned(),
-                description: "Focus on planning before execution.".to_owned(),
-            },
-            ModeInfo {
-                id: "research".to_owned(),
-                name: "Research".to_owned(),
-                description: "Gather context and analyze options.".to_owned(),
-            },
-        ],
+        current_mode_id: current.id().to_owned(),
+        available_modes: AcpMode::ALL
+            .into_iter()
+            .map(|mode| ModeInfo {
+                id: mode.id().to_owned(),
+                name: mode.name().to_owned(),
+                description: mode.description().to_owned(),
+            })
+            .collect(),
     }
 }
 
@@ -2706,7 +2709,7 @@ context_window = 8192
         session.push_assistant_turn("hi".into());
         assert_eq!(session.conversation_history.len(), 2);
 
-        session.set_mode("plan".into());
+        session.set_mode(AcpMode::Plan);
         assert!(session.conversation_history.is_empty());
     }
 
@@ -2720,12 +2723,12 @@ context_window = 8192
         assert!(code_prompt.contains("expert code implementer"));
 
         let mut plan_session = session.clone();
-        plan_session.set_mode("plan".into());
+        plan_session.set_mode(AcpMode::Plan);
         let plan_prompt = plan_session.build_system_prompt(workdir, None);
         assert!(plan_prompt.contains("software architect and strategist"));
 
         let mut research_session = session;
-        research_session.set_mode("research".into());
+        research_session.set_mode(AcpMode::Research);
         let research_prompt = research_session.build_system_prompt(workdir, None);
         assert!(research_prompt.contains("technical researcher"));
 
@@ -2848,24 +2851,6 @@ context_window = 8192
         assert_eq!(messages[2]["role"], "assistant");
         assert_eq!(messages[3]["role"], "user");
         assert_eq!(messages[3]["content"], "current prompt");
-    }
-
-    #[test]
-    fn build_history_context_for_cli_formats_xml() {
-        let mut session = AcpSession::new(session_params("cli-ctx"));
-        session.push_user_turn("hello".into());
-        session.push_assistant_turn("world".into());
-
-        let ctx = session.build_history_context_for_cli();
-        assert!(ctx.contains("<conversation_history>"));
-        assert!(ctx.contains("<user>\nhello\n</user>"));
-        assert!(ctx.contains("<assistant>\nworld\n</assistant>"));
-    }
-
-    #[test]
-    fn empty_history_produces_empty_cli_context() {
-        let session = AcpSession::new(session_params("empty"));
-        assert!(session.build_history_context_for_cli().is_empty());
     }
 
     #[test]

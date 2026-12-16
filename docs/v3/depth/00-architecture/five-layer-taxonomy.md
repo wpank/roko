@@ -77,7 +77,7 @@ cancellation, I/O, adaptive clock.
 
 **Key Crates**:
 - `roko-agent` -- 12 LLM provider kinds, connection pools, MCP client, tool dispatch loop,
-  safety layer (role auth, pre/post-execution checks, AgentContract, AgentWarrant)
+  safety layer (the role's tool policy, pre/post-execution checks, AgentContract, the shell policy)
 - `roko-std` -- 35 default tool definitions (16 executable local + 19 GitHub MCP), default
   trait implementations
 
@@ -87,7 +87,7 @@ cancellation, I/O, adaptive clock.
 - Tool registry and tool dispatch
 - MCP (Model Context Protocol) client for external tool integration
 - Model routing logic (CascadeRouter decisions propagate here)
-- Safety layer (trust-origin IFC, five-head corrigibility, sandbox policy, capability wrappers)
+- Safety layer (trust-origin IFC, five-head corrigibility, sandbox policy, the tool policy)
 - Agent lifecycle management
 
 **Kernel Traits at L1**: Route (model/tool selection), Score (tool relevance)

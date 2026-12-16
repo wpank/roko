@@ -14,10 +14,11 @@ use roko_agent::safety::contract::AgentContract;
 use roko_agent::safety::{DispatchSafetyContext, SafetyLayer, SafetyViolation, ViolationSeverity};
 use roko_agent::{Agent as RokoAgent, ClaudeCliAgent};
 use roko_core::child_env::CredentialScrub;
+use roko_core::config::GatesConfig;
 use roko_core::config::schema::RunnerSandboxLevel;
 use roko_core::{Body, Context, Kind, Signal, Verify};
 use roko_gate::{
-    AdaptiveThresholds, ClippyGate, CompileGate, GatePayload, TestGate,
+    AdaptiveThresholds, ClippyGate, CompileGate, GatePayload, Rung, ShellGate, TestGate,
     parse_structured_review_verdict, review_verdict::ReviewVerdictContext,
 };
 use tokio::process::Command;
@@ -296,7 +297,8 @@ fn split_diff_by_file(combined: &str) -> std::collections::HashMap<String, Strin
 /// What kind of failure a gate's `output` shows. Compiler errors are read
 /// from rustc's diagnostics, JSON (the compile gate's
 /// `--message-format=json`) or text, and test failures from libtest's
-/// summary, by roko-gate's `tool_output` readers (find-03b24a).
+/// summary and failed tests, by roko-gate's `tool_output` readers
+/// (find-03b24a, find-8dbd5b).
 fn classify_gate_error(output: &str) -> GateErrorType {
     if let Some(error) = roko_gate::tool_output::rustc::diagnostics(output)
         .errors
@@ -323,18 +325,10 @@ fn classify_gate_error(output: &str) -> GateErrorType {
         return GateErrorType::RuntimePanic { message };
     }
 
-    if roko_gate::tool_output::libtest::failed(output)
-        || output
-            .lines()
-            .any(|line| line.contains("FAILED") && !line.contains("test result:"))
-    {
-        let test_name = output
-            .lines()
-            .find(|line| line.contains("FAILED") && !line.contains("test result:"))
-            .and_then(|line| line.split_whitespace().nth(1))
-            .unwrap_or("unknown")
-            .trim_end_matches("...")
-            .to_string();
+    if roko_gate::tool_output::libtest::failed(output) {
+        let test_name = roko_gate::tool_output::libtest::failed_tests(output)
+            .and_then(|failed| failed.into_iter().next())
+            .unwrap_or_else(|| "unknown".to_string());
         let expected = output
             .lines()
             .find(|line| {
@@ -531,30 +525,27 @@ fn text_block(text: String) -> ContentBlock {
     ContentBlock::Text { text }
 }
 
-/// Build a restrictive `SafetyLayer` for an ACP session mode.
-fn safety_layer_for_mode(mode: &str) -> SafetyLayer {
-    let mode = mode.trim().to_ascii_lowercase();
-    if mode.is_empty() {
+/// The `SafetyLayer` of a pipeline phase, by the phase's role name
+/// (`Strategist`, `Implementer`, `AutoFixer`, `Reviewer`, `Architect`,
+/// `Auditor`): the contract of that role. A role without a bundled contract
+/// gets the deny-all restricted fallback.
+fn safety_layer_for_pipeline_role(role: &str) -> SafetyLayer {
+    let role = role.trim().to_ascii_lowercase();
+    if role.is_empty() {
         return SafetyLayer::with_defaults().with_contract(AgentContract::restricted("default"));
     }
-    let role = match mode.as_str() {
+    let role = match role.as_str() {
         "autofixer" | "auto_fixer" => "auto-fixer",
         other => other,
     };
     SafetyLayer::with_defaults().with_role(role)
 }
 
-/// Build a restrictive `SafetyLayer` for a pipeline phase role.
-#[cfg(test)]
-fn safety_layer_for_pipeline_role(role: &str) -> SafetyLayer {
-    safety_layer_for_mode(role)
-}
-
 fn safety_layer_for_pipeline_role_with_sandbox(
     role: &str,
     sandbox_level: RunnerSandboxLevel,
 ) -> SafetyLayer {
-    safety_layer_for_mode(role).with_sandbox_level(sandbox_level.into())
+    safety_layer_for_pipeline_role(role).with_sandbox_level(sandbox_level.into())
 }
 
 fn log_safety_violations(role: &str, violations: &[SafetyViolation]) {
@@ -747,7 +738,6 @@ pub async fn run_workflow_pipeline(
 
             PipelineAction::RunGates => {
                 let gate_result = run_gates(
-                    session_id,
                     workdir,
                     config.clippy_enabled,
                     config.tests_enabled,
@@ -756,8 +746,8 @@ pub async fn run_workflow_pipeline(
                 )
                 .await;
                 action = match gate_result {
-                    Ok(()) => {
-                        emit_narrative(narrate_gates_passed(), &event_sender).await;
+                    Ok(checks_run) => {
+                        emit_narrative(narrate_gates_passed(checks_run), &event_sender).await;
                         run.pipeline.step(PipelineEvent::GatesPassed)
                     }
                     Err(e) => {
@@ -1063,9 +1053,14 @@ fn narrate_strategy(brief: &str) -> String {
     format!("Approach: {body}\n\n")
 }
 
-/// Narrative after all gates pass.
-fn narrate_gates_passed() -> &'static str {
-    "All gates passed.\n\n"
+/// Narrative after the check phase passed, having run `checks_run` checks.
+fn narrate_gates_passed(checks_run: usize) -> &'static str {
+    if checks_run == 0 {
+        "No checks to run: the workspace declares no required [[gates.rungs]] and has no \
+         Cargo.toml.\n\n"
+    } else {
+        "All gates passed.\n\n"
+    }
 }
 
 /// Narrative after gate failure.
@@ -1153,7 +1148,7 @@ fn build_plan_entries(run: &WorkflowRun) -> Vec<PlanEntry> {
         _ => PlanEntryStatus::Completed,
     };
     entries.push(PlanEntry {
-        content: "Run gates (compile + test)".into(),
+        content: "Run checks".into(),
         priority: Priority::Medium,
         status: gate_status,
     });
@@ -1523,11 +1518,8 @@ async fn run_agent_phase(
 /// Build a Signal with a GatePayload body pointing at `workdir`. Its gates get
 /// the workspace's `[gates] env_passthrough` on top of the gate allowlist, as
 /// plan-run verify steps do (gap-bbbfbc).
-fn build_gate_signal(workdir: &Path) -> Signal {
-    let env_passthrough = roko_core::config::loader::load_config_unified(workdir)
-        .map(|config| config.gates.env_passthrough)
-        .unwrap_or_default();
-    let payload = GatePayload::in_dir(workdir).with_env_passthrough(env_passthrough);
+fn build_gate_signal(workdir: &Path, gates: &GatesConfig) -> Signal {
+    let payload = GatePayload::in_dir(workdir).with_env_passthrough(gates.env_passthrough.clone());
     let body = Body::from_json(&payload).unwrap_or_else(|_| Body::empty());
     Signal::builder(Kind::Task).body(body).build()
 }
@@ -1535,93 +1527,140 @@ fn build_gate_signal(workdir: &Path) -> Signal {
 /// Path to adaptive gate thresholds relative to workdir.
 const THRESHOLDS_PATH: &str = ".roko/learn/gate-thresholds.json";
 
-/// Run a gate pipeline using roko-gate's proper Verify trait.
-///
-/// Runs CompileGate, optionally TestGate, optionally ClippyGate.
-/// Each gate gets its own tool_call event in Zed. Results update
-/// adaptive thresholds for future skip/retry decisions.
+/// Run the pipeline's check phase in `workdir`: its checks
+/// ([`check_phase_checks`]) in order, each a tool call of its own in the
+/// editor, until one fails, whose failure the phase returns. The canonical
+/// rungs among them are recorded in the adaptive thresholds. Returns how many
+/// checks ran.
 async fn run_gates(
-    _session_id: &str,
     workdir: &Path,
     clippy_enabled: bool,
     tests_enabled: bool,
     cancel_token: &CancelToken,
     event_sender: &mpsc::Sender<CognitiveEvent>,
-) -> anyhow::Result<()> {
-    let signal = build_gate_signal(workdir);
+) -> anyhow::Result<usize> {
+    let gates = roko_core::config::loader::load_config_unified(workdir)
+        .map(|config| config.gates)
+        .unwrap_or_default();
+    let signal = build_gate_signal(workdir, &gates);
     let ctx = Context::at(chrono::Utc::now().timestamp_millis());
-
-    // Load adaptive thresholds (creates new if missing) for the skip
-    // decisions. What the gates find is recorded when they are done
-    // (`record_observations`).
     let thresholds_path = workdir.join(THRESHOLDS_PATH);
     let thresholds = AdaptiveThresholds::load_or_new(&thresholds_path);
+    let checks = check_phase_checks(workdir, &gates, clippy_enabled, tests_enabled, &thresholds);
+
     let mut observed = Vec::new();
-
-    // Compile gate (rung 0).
-    let compile_result = run_verify_gate(
-        "compile",
-        &CompileGate::cargo(),
-        &signal,
-        &ctx,
-        cancel_token,
-        event_sender,
-    )
-    .await;
-    observed.push((0, compile_result.is_ok()));
-    if let Err(e) = compile_result {
-        record_observations(&thresholds_path, &observed);
-        return Err(e);
-    }
-
-    // Test gate (rung 2).
-    if tests_enabled {
-        if thresholds.should_skip_rung(2) {
-            debug!("skipping test gate (adaptive: {} consecutive passes)", 20);
-        } else {
-            let test_result = run_verify_gate(
-                "test",
-                &TestGate::cargo(),
-                &signal,
-                &ctx,
-                cancel_token,
-                event_sender,
-            )
-            .await;
-            observed.push((2, test_result.is_ok()));
-            if let Err(e) = test_result {
-                record_observations(&thresholds_path, &observed);
-                return Err(e);
-            }
+    let mut checks_run = 0;
+    for check in &checks {
+        let result = run_verify_gate(
+            &check.name,
+            check.gate.as_ref(),
+            &signal,
+            &ctx,
+            cancel_token,
+            event_sender,
+        )
+        .await;
+        checks_run += 1;
+        if let Some(rung) = check.rung {
+            observed.push((rung, result.is_ok()));
+        }
+        if let Err(error) = result {
+            record_observations(&thresholds_path, &observed);
+            return Err(error);
         }
     }
-
-    // Clippy gate (rung 1).
-    if clippy_enabled {
-        if thresholds.should_skip_rung(1) {
-            debug!("skipping clippy gate (adaptive: {} consecutive passes)", 20);
-        } else {
-            let clippy_result = run_verify_gate(
-                "clippy",
-                &ClippyGate::cargo(),
-                &signal,
-                &ctx,
-                cancel_token,
-                event_sender,
-            )
-            .await;
-            observed.push((1, clippy_result.is_ok()));
-            if let Err(e) = clippy_result {
-                record_observations(&thresholds_path, &observed);
-                return Err(e);
-            }
-        }
-    }
-
-    // Persist updated thresholds.
     record_observations(&thresholds_path, &observed);
+    Ok(checks_run)
+}
 
-    Ok(())
+/// The canonical rung a declared rung named `name` checks: the one gate
+/// learning reads from a verify step's phase
+/// ([`roko_gate::rung_for_verify_phase`]: `clippy`, `test`, `unit_tests`...),
+/// else the rung that `name` labels (`lint`, `compile`...).
+fn declared_rung(name: &str) -> Option<Rung> {
+    roko_gate::rung_for_verify_phase(name)
+        .or_else(|| Rung::from_label(&name.trim().to_ascii_lowercase()))
+}
+
+/// One check of the pipeline's check phase.
+struct PhaseCheck {
+    /// The check's name, which the editor shows as `Gate: <name>`.
+    name: String,
+    gate: Box<dyn Verify>,
+    /// The canonical rung the adaptive thresholds record it under, if any.
+    rung: Option<u32>,
+}
+
+/// The checks of the pipeline's check phase in `workdir`, in order.
+///
+/// They are the workspace's declared checks, the ones `roko run` makes its
+/// task's verify steps: the `[[gates.rungs]]` that are required, do not only
+/// advise and run a command ([`GatesConfig::required_rungs`]), each run as a
+/// plan's verify step runs ([`ShellGate::verify_step`]). The session's
+/// `clippy` and `tests` options leave out the rungs that lint or test, by
+/// name ([`declared_rung`]). A workspace that declares no rungs
+/// gets the built-in cargo checks when it is a Cargo workspace: compile, then
+/// tests and clippy as the options say, each skipped once the adaptive
+/// thresholds have seen it pass often enough. Any other workspace gets no
+/// check, since a cargo check cannot pass there (find-8dbd5b).
+fn check_phase_checks(
+    workdir: &Path,
+    gates: &GatesConfig,
+    clippy_enabled: bool,
+    tests_enabled: bool,
+    thresholds: &AdaptiveThresholds,
+) -> Vec<PhaseCheck> {
+    let enabled = |rung: Option<Rung>| match rung {
+        Some(Rung::Lint) => clippy_enabled,
+        Some(Rung::Test) => tests_enabled,
+        _ => true,
+    };
+    if gates.has_custom_rungs() {
+        return gates
+            .required_rungs()
+            .filter_map(|declared| {
+                let rung = declared_rung(&declared.name);
+                enabled(rung).then(|| PhaseCheck {
+                    name: declared.name.clone(),
+                    gate: Box::new(
+                        ShellGate::verify_step(&declared.command)
+                            .with_timeout_ms(declared.timeout_secs.saturating_mul(1_000))
+                            .with_name(declared.name.clone())
+                            .with_phase(&declared.name),
+                    ),
+                    rung: rung.map(Rung::as_index),
+                })
+            })
+            .collect();
+    }
+    if !workdir.join("Cargo.toml").is_file() {
+        return Vec::new();
+    }
+    let builtin = [
+        (
+            Rung::Compile,
+            "compile",
+            Box::new(CompileGate::cargo()) as Box<dyn Verify>,
+        ),
+        (Rung::Test, "test", Box::new(TestGate::cargo())),
+        (Rung::Lint, "clippy", Box::new(ClippyGate::cargo())),
+    ];
+    builtin
+        .into_iter()
+        .filter(|(rung, _, _)| enabled(Some(*rung)))
+        .filter(|(rung, name, _)| {
+            let skip = *rung != Rung::Compile && thresholds.should_skip_rung(rung.as_index());
+            if skip {
+                debug!(gate = name, "skipping gate (adaptive: consecutive passes)");
+            }
+            !skip
+        })
+        .map(|(rung, name, gate)| PhaseCheck {
+            name: name.to_string(),
+            gate,
+            rung: Some(rung.as_index()),
+        })
+        .collect()
 }
 
 /// Record the gates' `(rung, passed)` observations in the adaptive thresholds
@@ -1910,16 +1949,109 @@ mod tests {
             ("src/lib.rs", 7, "cannot find value `x` in this scope")
         );
 
-        let tests = "running 1 test\ntest it_works ... FAILED\n\nfailures:\n    it_works\n\n\
+        let tests = "Running unittests src/lib.rs (target/debug/deps/demo-0f1e2d)\n\
+                     running 1 test\ntest it_works ... FAILED\n\nfailures:\n    it_works\n\n\
                      test result: FAILED. 0 passed; 1 failed; 0 ignored\n";
-        assert!(matches!(
-            classify_gate_error(tests),
-            GateErrorType::TestFailure { .. }
-        ));
+        let GateErrorType::TestFailure { test_name, .. } = classify_gate_error(tests) else {
+            panic!("a test failure");
+        };
+        assert_eq!(test_name, "unittests src/lib.rs: it_works");
         assert!(narrate_gate_failure(tests, 2).starts_with("1 test fail."));
     }
     use crate::session::AcpSession;
     use roko_compose::SystemPromptBuilder;
+
+    /// Runs the check phase in `workdir` with the session's `clippy` and
+    /// `tests` options, and returns its result with the titles of the tool
+    /// calls the editor saw.
+    async fn check_phase(
+        workdir: &Path,
+        clippy_enabled: bool,
+        tests_enabled: bool,
+    ) -> (anyhow::Result<usize>, Vec<String>) {
+        let (events, mut received) = mpsc::channel(64);
+        let result = run_gates(
+            workdir,
+            clippy_enabled,
+            tests_enabled,
+            &CancelToken::new(),
+            &events,
+        )
+        .await;
+        drop(events);
+        let mut titles = Vec::new();
+        while let Some(event) = received.recv().await {
+            if let CognitiveEvent::ToolCallStart { title, .. } = event {
+                titles.push(title);
+            }
+        }
+        (result, titles)
+    }
+
+    /// `[[gates.rungs]]` entries for `rungs`, each a `(name, command)`.
+    fn declare_rungs(workdir: &Path, rungs: &[(&str, &str)]) {
+        let toml: String = rungs
+            .iter()
+            .map(|(name, command)| {
+                format!("[[gates.rungs]]\nname = \"{name}\"\ncommand = \"{command}\"\ntimeout_secs = 30\n\n")
+            })
+            .collect();
+        std::fs::write(workdir.join("roko.toml"), toml).expect("write roko.toml");
+    }
+
+    /// find-8dbd5b: the check phase runs the workspace's declared rungs, so
+    /// the configured rung decides the verdict: one that passes passes the
+    /// phase and one that fails fails it.
+    #[tokio::test]
+    async fn the_declared_rung_decides_the_check_phase() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        declare_rungs(tmp.path(), &[("check", "true")]);
+        let (passed, titles) = check_phase(tmp.path(), true, true).await;
+        assert_eq!(passed.expect("the rung passes"), 1);
+        assert_eq!(titles, ["Gate: check"]);
+
+        declare_rungs(tmp.path(), &[("check", "false")]);
+        let (failed, titles) = check_phase(tmp.path(), true, true).await;
+        let failure = failed.expect_err("the rung fails the phase");
+        assert!(failure.to_string().starts_with("check failed"), "{failure}");
+        assert_eq!(titles, ["Gate: check"]);
+    }
+
+    /// The session's `clippy` and `tests` options leave out the declared
+    /// rungs that lint or test, and only those.
+    #[tokio::test]
+    async fn the_session_options_leave_out_lint_and_test_rungs() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        declare_rungs(
+            tmp.path(),
+            &[
+                ("clippy", "false"),
+                ("lint", "false"),
+                ("unit_tests", "false"),
+                ("check", "true"),
+            ],
+        );
+
+        let (passed, titles) = check_phase(tmp.path(), false, false).await;
+        assert_eq!(passed.expect("only `check` runs"), 1);
+        assert_eq!(titles, ["Gate: check"]);
+
+        let (failed, titles) = check_phase(tmp.path(), true, false).await;
+        assert!(failed.is_err(), "with clippy on, the lint rungs run");
+        assert_eq!(titles, ["Gate: clippy"]);
+    }
+
+    /// A workspace that declares no rungs and is no Cargo workspace gets no
+    /// check: a cargo check could not pass there.
+    #[tokio::test]
+    async fn a_workspace_without_rungs_or_cargo_gets_no_check() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (passed, titles) = check_phase(tmp.path(), true, true).await;
+        assert_eq!(passed.expect("no check fails"), 0);
+        assert!(titles.is_empty(), "{titles:?}");
+        assert!(narrate_gates_passed(0).starts_with("No checks to run"));
+    }
 
     #[test]
     fn commit_message_keeps_whole_characters() {

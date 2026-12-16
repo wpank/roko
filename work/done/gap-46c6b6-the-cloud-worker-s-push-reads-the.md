@@ -2,7 +2,7 @@
 id = "gap-46c6b6"
 kind = "gap"
 title = "The cloud worker's push reads the clone's .git/config, which the agent that worked in the clone can write: a proxy, sslVerify = false or an insteadOf there reaches the authenticated push"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
@@ -10,6 +10,7 @@ subsystem = ["roko-cli/worker"]
 created = 2026-12-16
 updated = 2026-12-16
 last_verified = 2026-12-16
+last_verified_rev = "e704ffe8d"
 source = "refactor round 2, R2-9 sec, 2026-12-16"
 discovered_from = "bug-144e17"
 anchors = ["crates/roko-cli/src/worker/cloud.rs::git_push"]
@@ -17,6 +18,18 @@ links = { depends_on = [], blocks = [], related = ["bug-144e17"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn the_push_ignores_the_clone_s_own_git_config' crates/roko-cli/src && cargo test -p roko-cli --lib the_push_ignores_the_clone_s_own_git_config"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:24:25Z"
+commit = "e704ffe8d"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:39Z"
+forced = false
+evidence = "e704ffe8d: git_push fetches the branch into a bare repository roko makes (PushRepository, git init --template=, GIT_CONFIG_NOSYSTEM and an empty GIT_CONFIG_GLOBAL) and pushes from there; the_push_ignores_the_clone_s_own_git_config (worker/cloud.rs) was red (the push followed the clone insteadOf) and passes; rcargo test -p roko-cli --lib worker::cloud 13 pass"
 +++
 
 ## Problem

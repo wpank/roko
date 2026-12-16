@@ -5,7 +5,8 @@ Each end-to-end test runs a prebuilt roko (ROKO_BIN, default target/debug/roko)
 on a fixture plan in a throwaway workspace whose claude_cli provider is the
 deterministic plans/portal-programme/_harness/fake-claude, so a run takes
 seconds and costs nothing. Nothing here builds roko; gap-09e478's verify builds
-it first. The collector-level tests need no binary.
+it first, and CI's golden-path job runs the suite on the roko its canaries
+built. The collector-level tests need no binary.
 
     python3 scripts/test_run_evidence_graph.py [-k PATTERN]
 """
@@ -26,7 +27,9 @@ from unittest import mock
 REPO = pathlib.Path(__file__).resolve().parents[1]
 COLLECTOR = REPO / "scripts" / "run_evidence.py"
 FAKE_CLAUDE = REPO / "plans" / "portal-programme" / "_harness" / "fake-claude"
-ROKO_BIN = pathlib.Path(os.environ.get("ROKO_BIN") or REPO / "target" / "debug" / "roko")
+# Absolute, because each run starts in its own workspace: a relative ROKO_BIN
+# (`ROKO_BIN=target/debug/roko`) names a path from where the suite was started.
+ROKO_BIN = pathlib.Path(os.environ.get("ROKO_BIN") or REPO / "target" / "debug" / "roko").absolute()
 AGENT_TEXT = "Wrote the requested artifacts."
 
 _spec = importlib.util.spec_from_file_location("run_evidence", COLLECTOR)
@@ -219,8 +222,14 @@ class GraphBundleScenarios(GraphRunCase):
         self.assertGreaterEqual(len(rows), 1)
         self.assertEqual({row["run_id"] for row in rows}, {plan["run_id"]})
         self.assertEqual({row["node_id"] for row in rows}, {"T01"})
-        self.assertEqual(read_json(bundle / plan["checkpoint"]["artifact"])["run_id"], plan["run_id"])
-        self.assertEqual(read_json(bundle / plan["costs"]["artifact"])["run_id"], plan["run_id"])
+        checkpoint = read_json(bundle / plan["checkpoint"]["artifact"])
+        self.assertEqual(checkpoint["run_id"], plan["run_id"])
+        # Since checkpoint schema v5 the committed generation holds the plan's
+        # spend, and there is no costs.json (find-b6a2af).
+        self.assertEqual(plan["costs"], {"copied": False, "reason": "absent"})
+        spent = checkpoint["committed"]["spent_micro_usd"]
+        self.assertGreater(spent, 0)
+        self.assertEqual(plan["cost_usd_ledger"], round(spent / 1e6, 6))
         self.assertEqual(plan["diagnose"]["command_exit_code"], 0)
         self.assertEqual(read_json(bundle / plan["diagnose"]["artifact"])["plan_id"], "one")
         self.assertEqual(read_json(bundle / "metrics.json")["verification"]["gates_passed"], 1)
@@ -336,7 +345,7 @@ class GraphBundleScenarios(GraphRunCase):
             events = read_jsonl(bundle / events_log["artifact"])
             self.assertGreater(events_log["lines_selected"], 0)
             self.assertEqual(len(events), events_log["lines_selected"])
-            run_ids = set().union(*(run_evidence.collect_named_values(row, "run_id") for row in events))
+            run_ids = set().union(*(run_evidence.line_run_ids(row) for row in events))
             self.assertEqual(run_ids, {run_id})
             sampling = read_json(bundle / "summary.json")["collection"]["status_sampling"]
             self.assertEqual(sampling["state"], "sampled")
@@ -423,6 +432,38 @@ class CollectorUnits(unittest.TestCase):
             metrics = run_evidence.event_metrics(events)
         self.assertEqual([gate["timeout_ms"] for gate in metrics["graph_gates"]], [1500, 2500])
         self.assertEqual((metrics["gate_failed"], metrics["timeouts"]), (2, 2))
+
+    def test_a_line_belongs_to_its_own_run_not_to_the_runs_its_payload_names(self) -> None:
+        """The run trend a Graph run publishes as it ends names earlier runs in its buckets."""
+
+        def line(kind: str, logged_by: str, **event: object) -> dict:
+            return {"type": f"dashboard.{kind}", "run_id": logged_by, "seq": 1, "ts_millis": 1, "event": {"type": kind, **event}}
+
+        rows = [
+            {"type": "run.started", "run_id": "r2", "timestamp_ms": 1},
+            line("efficiency_trend_updated", "r2", buckets=[{"run_id": "r1"}, {"run_id": "r2"}]),
+            {"type": "run.completed", "run_id": "r2", "timestamp_ms": 2},
+        ]
+        with tempfile.TemporaryDirectory() as raw:
+            events = pathlib.Path(raw) / "events.jsonl"
+            events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            self.assertEqual(run_evidence.validate_events_jsonl(events)["run_ids"], ["r2"])
+            self.assertEqual(run_evidence.event_metrics(events)["runner_run_ids"], ["r2"])
+            # A wrapped event that names another run as its own is still that run's.
+            rows.insert(2, line("run_completed", "r2", run_id="r1"))
+            events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            self.assertEqual(run_evidence.validate_events_jsonl(events)["run_ids"], ["r1", "r2"])
+
+    def test_a_plans_spend_is_read_from_its_checkpoint_before_costs_json(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            plan_dir = pathlib.Path(raw)
+            # Schema v5: the committed generation holds the spend; there is no costs.json.
+            self.assertEqual(run_evidence.graph_plan_spend({"committed": {"spent_micro_usd": 1200}}, plan_dir), 1200)
+            self.assertIsNone(run_evidence.graph_plan_spend({}, plan_dir))
+            # A v2 or v3 checkpoint has no generation and keeps its spend in costs.json.
+            (plan_dir / "costs.json").write_text(json.dumps({"spent_micro_usd": 700}))
+            self.assertEqual(run_evidence.graph_plan_spend({}, plan_dir), 700)
+            self.assertEqual(run_evidence.graph_plan_spend({"committed": {"spent_micro_usd": 1200}}, plan_dir), 1200)
 
     def test_fresh_run_of_equal_size_is_sliced_from_the_start(self) -> None:
         """A byte offset alone would skip a fresh log that regrew to the old size."""

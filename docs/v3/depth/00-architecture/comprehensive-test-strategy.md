@@ -80,7 +80,7 @@ preservation across self-modification cycles).
 | Integration tests | Partial (9 crates) | 25+ crates have `tests/` |
 | Property-based tests | Declared, unused | proptest used in core, gate, primitives |
 | Benchmarks | Missing entirely | Partial (HDC ops, gate pipeline) |
-| Fuzzing | Missing entirely | Partial (config parser) |
+| Fuzzing | Missing entirely | cargo-fuzz targets for the config, JSONL, gate-request and test-output parsers (`fuzz/`), run by hand, not in CI |
 | Mutation testing | Missing entirely | Not yet |
 | Observability contract tests | Missing entirely | E33 lens executor tests, StateHub tests |
 | Mocks | Partial | Comprehensive (`MockAgent`, `MockProvider`, wiremock) |

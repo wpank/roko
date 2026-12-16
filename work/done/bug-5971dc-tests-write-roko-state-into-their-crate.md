@@ -2,7 +2,7 @@
 id = "bug-5971dc"
 kind = "bug"
 title = "Tests write roko state into their crate directory: a test run leaves a .roko (immune ledger locks, agent PID files, a provider-health lock, agent logs) in roko-agent, roko-acp, roko-agent-server, roko-cli, roko-gate, roko-serve and tests/"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -10,7 +10,8 @@ size = "M"
 subsystem = ["roko-agent", "roko-cli", "roko-serve", "roko-acp", "roko-agent-server", "roko-gate"]
 created = 2026-12-09
 updated = 2026-12-16
-last_verified = 2026-12-09
+last_verified = 2026-12-16
+last_verified_rev = "e88874241"
 source = "W2's TMPDIR, HOME and worktree probe of main e440a3d02's 241 test binaries (refactor round, 2026-12-09)"
 discovered_from = "agent:W2 (refactor round 2026-12-09), while fixing bug-234204"
 anchors = ["crates/roko-agent/src/tool_loop/agent_wrapper.rs::ToolLoopAgent::new", "crates/roko-agent/src/immune_boundary.rs::wrap_provider_agent"]
@@ -19,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["bug-234204"], supersedes = [
 
 [[verify]]
 command = "grep -q 'Tests leave no roko state in the checkout' .github/workflows/ci.yml && grep -rqw 'fn an_unkeyed_registry_writes_no_record' crates/roko-agent/src && cargo test -p roko-agent --lib an_unkeyed_registry_writes_no_record && cargo test -p roko-cli --test plan_validate five_stale_plans_pass_plan_validate"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T18:10:25Z"
+commit = "a597271a0"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T15:15:48Z"
+forced = false
+evidence = "8412ee579 and a597271a0, with work/r2-acp 52c7c5fae and work/r2-serve (routes/gateway.rs deleted). A probe ran all 226 workspace test binaries, each with an empty TMPDIR and HOME and its package dir as cwd, listing everything new under any .roko of the worktree, and bisected the writers. Fixed: the agent PID registry no longer uses the cwd until set_registry_root keys it (an_unkeyed_registry_writes_no_record, red on 7af3bd6a6); tests that built agents with no immune root (roko-agent lib and three integration tests), the agent-server sidecar tests (default log path), and plan_validate five_stale_plans_pass_plan_validate (now validates copies in a temp workspace) pass temp dirs; roko-acp lib provider-health lock gone with b967b68b4. After: no binary leaves a .roko in its crate or in the root .roko, except roko-acp protocol_conformance (fixed on work/r2-acp 52c7c5fae) and roko-serve routes::gateway (deleted on work/r2-serve). Guard: CI step Tests leave no roko state in the checkout."
 +++
 
 ## Problem

@@ -548,13 +548,14 @@ pub(crate) struct AcpCascadeRequest<'a> {
 }
 
 pub(crate) fn acp_cascade_selection_enabled() -> bool {
-    std::env::var_os("ROKO_ACP_CASCADE_SELECT").is_some_and(|value| value == "1")
+    roko_core::config::env_flag("ROKO_ACP_CASCADE_SELECT")
 }
 
 /// Select a model for an ACP session using the cascade router.
 ///
 /// Returns a model key and routing stage when:
-/// 1. `ROKO_ACP_CASCADE_SELECT=1` exactly.
+/// 1. The `ROKO_ACP_CASCADE_SELECT` switch is on (`1`, `true`, `yes` or `on`,
+///    read by `roko_core::config::env_flag`).
 /// 2. The cascade router state file exists at `workdir/.roko/learn/cascade-router.json`.
 ///
 /// Returns `None` (leaving model selection to the caller) when the env var is

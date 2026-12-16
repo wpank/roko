@@ -63,9 +63,9 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
 3. **Experiment and model** (`src/bridge_events/experiments.rs`). Unless the prompt is a slash command, an
    experiment that applies to the session's mode assigns it an arm (`assign_acp_experiment`,
    `.roko/learn/experiments.json`). The model is an explicit
-   selection or the experiment's model, which pins the prompt; else, only with `ROKO_ACP_CASCADE_SELECT=1` and an
-   existing `.roko/learn/cascade-router.json`, the cascade router's choice among providers that are healthy and not
-   near their rate limits (`cascade_select_model`; a prompt reads the router and trains none); else the session's
+   selection or the experiment's model, which pins the prompt; else, only with the `ROKO_ACP_CASCADE_SELECT` switch
+   on and an existing `.roko/learn/cascade-router.json`, the cascade router's choice among providers that are
+   healthy and not near their rate limits (`cascade_select_model`; a prompt reads the router and trains none); else the session's
    configured model (`resolve_acp_dispatch_model`). Slash commands and workflow templates keep their configured
    model.
 4. **Context and system prompt**, for a single-agent prompt: knowledge from the durable store and the playbooks

@@ -1911,432 +1911,444 @@ pub(crate) async fn cmd_plugin(cli: &Cli, cmd: PluginCmd) -> Result<i32> {
     let workdir = resolve_workdir(cli);
 
     match cmd {
-        PluginCmd::List => {
-            let extensions_dir = RokoLayout::for_project(&workdir).extensions_dir();
-            let plugins_dir = workdir.join("plugins");
-            let roko_plugins = workdir.join(".roko").join("plugins");
-            let catalog = roko_cli::runner::extension_loader::resolve_plugin_tool_catalog(
-                &workdir,
-                &[],
-                &[],
-            )?;
-            let all_plugins = catalog.plugins();
-
-            let emit_json = cli.json;
-
-            if emit_json {
-                let entries: Vec<PluginListEntry> = all_plugins
-                    .iter()
-                    .map(|plugin| {
-                        let m = &plugin.manifest;
-                        let sandbox = m.effective_sandbox();
-                        let tools = catalog
-                            .registry()
-                            .by_extension(&m.plugin.name)
-                            .into_iter()
-                            .map(|tool| tool.name.clone())
-                            .collect::<Vec<_>>();
-                        PluginListEntry {
-                            name: m.plugin.name.clone(),
-                            version: m.plugin.version.clone(),
-                            description: m.plugin.description.clone(),
-                            tier: m.tier().label().to_string(),
-                            tier_level: m.tier().level(),
-                            wire_status: m.wire_status().to_string(),
-                            sandbox: PluginSandboxSummary {
-                                network: sandbox.network,
-                                secrets: sandbox.secrets,
-                                allowed_path_count: sandbox.allowed_paths.len(),
-                                denied_path_count: sandbox.denied_paths.len(),
-                            },
-                            tool_count: tools.len(),
-                            tools,
-                            prompt_count: m.prompts.len(),
-                            profile_count: m.profiles.len(),
-                            trigger_count: m.triggers.len(),
-                            location: plugin.base_dir.display().to_string(),
-                        }
-                    })
-                    .collect();
-                println!("{}", serde_json::to_string_pretty(&entries)?);
-            } else if all_plugins.is_empty() {
-                println!("no plugins found");
-                println!(
-                    "  search paths: {}, {}, {}",
-                    extensions_dir.display(),
-                    plugins_dir.display(),
-                    roko_plugins.display()
-                );
-                println!("  install a plugin with: roko plugin install <path>");
-            } else {
-                println!("installed plugins ({}):", all_plugins.len());
-                for plugin in all_plugins {
-                    let m = &plugin.manifest;
-                    let meta = &m.plugin;
-                    let desc = meta.description.as_deref().unwrap_or("no description");
-                    let tier = m.tier();
-                    let sandbox = m.effective_sandbox();
-
-                    // Header line: name, version, tier, wire status.
-                    println!(
-                        "  {} v{} [tier:{} wire:{}] — {}",
-                        meta.name,
-                        meta.version,
-                        tier.label(),
-                        m.wire_status(),
-                        desc
-                    );
-
-                    // Sandbox summary.
-                    let path_count = sandbox.allowed_paths.len() + sandbox.denied_paths.len();
-                    println!(
-                        "    sandbox: network={}, secrets={}, paths={}",
-                        if sandbox.network { "yes" } else { "no" },
-                        if sandbox.secrets { "yes" } else { "no" },
-                        path_count
-                    );
-
-                    // Tool count and names.
-                    if !m.tools.is_empty() {
-                        let tool_names = catalog
-                            .registry()
-                            .by_extension(&meta.name)
-                            .into_iter()
-                            .map(|tool| tool.name.as_str())
-                            .collect::<Vec<_>>();
-                        println!(
-                            "    tools: {} (tier: {}) — {}",
-                            tool_names.len(),
-                            tier.label(),
-                            tool_names.join(", ")
-                        );
-                    }
-                    if !m.prompts.is_empty() {
-                        println!(
-                            "    prompts ({}): {}",
-                            m.prompts.len(),
-                            m.prompts
-                                .iter()
-                                .map(|p| p.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        );
-                    }
-                    if !m.profiles.is_empty() {
-                        println!(
-                            "    profiles ({}): {}",
-                            m.profiles.len(),
-                            m.profiles
-                                .iter()
-                                .map(|p| p.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        );
-                    }
-                }
-            }
-            Ok(EXIT_SUCCESS)
-        }
-        PluginCmd::Install { source, .. } => {
-            let source_path = std::path::Path::new(&source);
-
-            // A non-path source is a registry extension name. Registry
-            // installation validates checksum, identity, capabilities, and
-            // every package path before atomically exposing the directory.
-            if !source_path.exists() {
-                let config = roko_core::config::loader::load_config_unified(&workdir)
-                    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-                let registry_base =
-                    roko_cli::runner::extension_registry::registry_base_url(
-                        config.relay.url.as_deref(),
-                    )
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "cannot install registry extension `{source}`: configure relay.url or ROKO_EXTENSION_REGISTRY_URL"
-                        )
-                    })?;
-                let (name, requirement) =
-                    roko_cli::runner::extension_registry::parse_registry_selector(&source)
-                        .map_err(anyhow::Error::msg)?;
-                let installed =
-                    roko_cli::runner::extension_registry::install_registry_extension_requirement(
-                        &workdir,
-                        &name,
-                        &requirement,
-                        &registry_base,
-                    )
-                    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-                println!(
-                    "installed registry extension `{source}` to {}",
-                    installed.display()
-                );
-                return Ok(EXIT_SUCCESS);
-            }
-
-            // Find the manifest file.
-            let manifest_path = if source_path.is_file() {
-                source_path.to_path_buf()
-            } else if source_path.is_dir() {
-                let candidate = source_path.join("plugin.toml");
-                if candidate.exists() {
-                    candidate
-                } else {
-                    anyhow::bail!("no plugin.toml found in {}", source_path.display());
-                }
-            } else {
-                anyhow::bail!("source path does not exist: {source}");
-            };
-
-            // Load and validate the manifest.
-            let manifest = roko_plugin::manifest::load_manifest(&manifest_path)
-                .with_context(|| format!("load plugin manifest {}", manifest_path.display()))?;
-
-            // Copy to .roko/plugins/<name>/
-            let install_dir = workdir
-                .join(".roko")
-                .join("plugins")
-                .join(&manifest.plugin.name);
-            std::fs::create_dir_all(&install_dir)?;
-
-            // Copy the manifest.
-            let dest_manifest = install_dir.join("plugin.toml");
-            std::fs::copy(&manifest_path, &dest_manifest)?;
-
-            // Copy the containing directory's files if source is a directory.
-            if source_path.is_dir()
-                && let Ok(entries) = std::fs::read_dir(source_path)
-            {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_file() && path != manifest_path {
-                        let dest = install_dir.join(entry.file_name());
-                        std::fs::copy(&path, &dest)?;
-                    }
-                }
-            }
-
-            println!(
-                "installed plugin `{}` v{} to {}",
-                manifest.plugin.name,
-                manifest.plugin.version,
-                install_dir.display()
-            );
-            println!(
-                "  {} prompt(s), {} profile(s), {} tool(s), {} trigger(s)",
-                manifest.prompts.len(),
-                manifest.profiles.len(),
-                manifest.tools.len(),
-                manifest.triggers.len(),
-            );
-            Ok(EXIT_SUCCESS)
-        }
+        PluginCmd::List => plugin_list(cli, &workdir).await,
+        PluginCmd::Install { source, .. } => plugin_install(&workdir, source).await,
         PluginCmd::Publish {
             source,
             publisher,
             registry,
-            ..
-        } => {
-            let source = source.canonicalize().with_context(|| {
-                format!("resolve extension source directory {}", source.display())
-            })?;
-            if !source.is_dir() {
-                anyhow::bail!(
-                    "extension publish source must be a directory: {}",
-                    source.display()
+        } => plugin_publish(&workdir, source, publisher, registry).await,
+        PluginCmd::Remove { name, .. } => plugin_remove(&workdir, name).await,
+        PluginCmd::Audit => plugin_audit(&workdir).await,
+    }
+}
+
+/// `roko config plugins list`: the plugins in `.roko/extensions/`, `plugins/` and
+/// `.roko/plugins/`, with their tools (as JSON with `--json`).
+async fn plugin_list(cli: &Cli, workdir: &Path) -> Result<i32> {
+    let extensions_dir = RokoLayout::for_project(&workdir).extensions_dir();
+    let plugins_dir = workdir.join("plugins");
+    let roko_plugins = workdir.join(".roko").join("plugins");
+    let catalog =
+        roko_cli::runner::extension_loader::resolve_plugin_tool_catalog(&workdir, &[], &[])?;
+    let all_plugins = catalog.plugins();
+
+    let emit_json = cli.json;
+
+    if emit_json {
+        let entries: Vec<PluginListEntry> = all_plugins
+            .iter()
+            .map(|plugin| {
+                let m = &plugin.manifest;
+                let sandbox = m.effective_sandbox();
+                let tools = catalog
+                    .registry()
+                    .by_extension(&m.plugin.name)
+                    .into_iter()
+                    .map(|tool| tool.name.clone())
+                    .collect::<Vec<_>>();
+                PluginListEntry {
+                    name: m.plugin.name.clone(),
+                    version: m.plugin.version.clone(),
+                    description: m.plugin.description.clone(),
+                    tier: m.tier().label().to_string(),
+                    tier_level: m.tier().level(),
+                    wire_status: m.wire_status().to_string(),
+                    sandbox: PluginSandboxSummary {
+                        network: sandbox.network,
+                        secrets: sandbox.secrets,
+                        allowed_path_count: sandbox.allowed_paths.len(),
+                        denied_path_count: sandbox.denied_paths.len(),
+                    },
+                    tool_count: tools.len(),
+                    tools,
+                    prompt_count: m.prompts.len(),
+                    profile_count: m.profiles.len(),
+                    trigger_count: m.triggers.len(),
+                    location: plugin.base_dir.display().to_string(),
+                }
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&entries)?);
+    } else if all_plugins.is_empty() {
+        println!("no plugins found");
+        println!(
+            "  search paths: {}, {}, {}",
+            extensions_dir.display(),
+            plugins_dir.display(),
+            roko_plugins.display()
+        );
+        println!("  install a plugin with: roko plugin install <path>");
+    } else {
+        println!("installed plugins ({}):", all_plugins.len());
+        for plugin in all_plugins {
+            let m = &plugin.manifest;
+            let meta = &m.plugin;
+            let desc = meta.description.as_deref().unwrap_or("no description");
+            let tier = m.tier();
+            let sandbox = m.effective_sandbox();
+
+            // Header line: name, version, tier, wire status.
+            println!(
+                "  {} v{} [tier:{} wire:{}] — {}",
+                meta.name,
+                meta.version,
+                tier.label(),
+                m.wire_status(),
+                desc
+            );
+
+            // Sandbox summary.
+            let path_count = sandbox.allowed_paths.len() + sandbox.denied_paths.len();
+            println!(
+                "    sandbox: network={}, secrets={}, paths={}",
+                if sandbox.network { "yes" } else { "no" },
+                if sandbox.secrets { "yes" } else { "no" },
+                path_count
+            );
+
+            // Tool count and names.
+            if !m.tools.is_empty() {
+                let tool_names = catalog
+                    .registry()
+                    .by_extension(&meta.name)
+                    .into_iter()
+                    .map(|tool| tool.name.as_str())
+                    .collect::<Vec<_>>();
+                println!(
+                    "    tools: {} (tier: {}) — {}",
+                    tool_names.len(),
+                    tier.label(),
+                    tool_names.join(", ")
                 );
             }
-            let config = roko_core::config::loader::load_config_unified(&workdir)
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            let registry_base = registry
-                .or_else(|| {
-                    roko_cli::runner::extension_registry::registry_base_url(
-                        config.relay.url.as_deref(),
-                    )
-                })
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "configure relay.url, --registry, or ROKO_EXTENSION_REGISTRY_URL"
-                    )
-                })?;
-            let bearer_token = std::env::var("ROKO_EXTENSION_REGISTRY_PUBLISH_TOKEN")
-                .context("ROKO_EXTENSION_REGISTRY_PUBLISH_TOKEN is required")?;
-            let signing_key = std::env::var("ROKO_EXTENSION_REGISTRY_SIGNING_KEY")
-                .context("ROKO_EXTENSION_REGISTRY_SIGNING_KEY is required")?;
-            let package = roko_cli::runner::extension_registry::publish_registry_extension(
-                &source,
-                &publisher,
-                &bearer_token,
-                &signing_key,
+            if !m.prompts.is_empty() {
+                println!(
+                    "    prompts ({}): {}",
+                    m.prompts.len(),
+                    m.prompts
+                        .iter()
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            if !m.profiles.is_empty() {
+                println!(
+                    "    profiles ({}): {}",
+                    m.profiles.len(),
+                    m.profiles
+                        .iter()
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+        }
+    }
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko config plugins install`: install the plugin whose manifest (or
+/// directory) `source` names.
+async fn plugin_install(workdir: &Path, source: String) -> Result<i32> {
+    let source_path = std::path::Path::new(&source);
+
+    // A non-path source is a registry extension name. Registry
+    // installation validates checksum, identity, capabilities, and
+    // every package path before atomically exposing the directory.
+    if !source_path.exists() {
+        let config = roko_core::config::loader::load_config_unified(&workdir)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        let registry_base =
+            roko_cli::runner::extension_registry::registry_base_url(
+                config.relay.url.as_deref(),
+            )
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "cannot install registry extension `{source}`: configure relay.url or ROKO_EXTENSION_REGISTRY_URL"
+                )
+            })?;
+        let (name, requirement) =
+            roko_cli::runner::extension_registry::parse_registry_selector(&source)
+                .map_err(anyhow::Error::msg)?;
+        let installed =
+            roko_cli::runner::extension_registry::install_registry_extension_requirement(
+                &workdir,
+                &name,
+                &requirement,
                 &registry_base,
             )
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            println!(
-                "published extension {}@{} as {} ({})",
-                package.name, package.version, package.publisher, package.sha256
-            );
-            Ok(EXIT_SUCCESS)
+        println!(
+            "installed registry extension `{source}` to {}",
+            installed.display()
+        );
+        return Ok(EXIT_SUCCESS);
+    }
+
+    // Find the manifest file.
+    let manifest_path = if source_path.is_file() {
+        source_path.to_path_buf()
+    } else if source_path.is_dir() {
+        let candidate = source_path.join("plugin.toml");
+        if candidate.exists() {
+            candidate
+        } else {
+            anyhow::bail!("no plugin.toml found in {}", source_path.display());
         }
-        PluginCmd::Remove { name, .. } => {
-            let install_dir = workdir.join(".roko").join("plugins").join(&name);
-            if !install_dir.exists() {
-                anyhow::bail!(
-                    "plugin `{name}` is not installed (expected at: {})",
-                    install_dir.display()
+    } else {
+        anyhow::bail!("source path does not exist: {source}");
+    };
+
+    // Load and validate the manifest.
+    let manifest = roko_plugin::manifest::load_manifest(&manifest_path)
+        .with_context(|| format!("load plugin manifest {}", manifest_path.display()))?;
+
+    // Copy to .roko/plugins/<name>/
+    let install_dir = workdir
+        .join(".roko")
+        .join("plugins")
+        .join(&manifest.plugin.name);
+    std::fs::create_dir_all(&install_dir)?;
+
+    // Copy the manifest.
+    let dest_manifest = install_dir.join("plugin.toml");
+    std::fs::copy(&manifest_path, &dest_manifest)?;
+
+    // Copy the containing directory's files if source is a directory.
+    if source_path.is_dir()
+        && let Ok(entries) = std::fs::read_dir(source_path)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && path != manifest_path {
+                let dest = install_dir.join(entry.file_name());
+                std::fs::copy(&path, &dest)?;
+            }
+        }
+    }
+
+    println!(
+        "installed plugin `{}` v{} to {}",
+        manifest.plugin.name,
+        manifest.plugin.version,
+        install_dir.display()
+    );
+    println!(
+        "  {} prompt(s), {} profile(s), {} tool(s), {} trigger(s)",
+        manifest.prompts.len(),
+        manifest.profiles.len(),
+        manifest.tools.len(),
+        manifest.triggers.len(),
+    );
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko config plugins publish`: sign a WASM extension directory and publish
+/// it to the relay registry.
+async fn plugin_publish(
+    workdir: &Path,
+    source: PathBuf,
+    publisher: String,
+    registry: Option<String>,
+) -> Result<i32> {
+    let source = source
+        .canonicalize()
+        .with_context(|| format!("resolve extension source directory {}", source.display()))?;
+    if !source.is_dir() {
+        anyhow::bail!(
+            "extension publish source must be a directory: {}",
+            source.display()
+        );
+    }
+    let config = roko_core::config::loader::load_config_unified(&workdir)
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let registry_base = registry
+        .or_else(|| {
+            roko_cli::runner::extension_registry::registry_base_url(config.relay.url.as_deref())
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!("configure relay.url, --registry, or ROKO_EXTENSION_REGISTRY_URL")
+        })?;
+    let bearer_token = std::env::var("ROKO_EXTENSION_REGISTRY_PUBLISH_TOKEN")
+        .context("ROKO_EXTENSION_REGISTRY_PUBLISH_TOKEN is required")?;
+    let signing_key = std::env::var("ROKO_EXTENSION_REGISTRY_SIGNING_KEY")
+        .context("ROKO_EXTENSION_REGISTRY_SIGNING_KEY is required")?;
+    let package = roko_cli::runner::extension_registry::publish_registry_extension(
+        &source,
+        &publisher,
+        &bearer_token,
+        &signing_key,
+        &registry_base,
+    )
+    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    println!(
+        "published extension {}@{} as {} ({})",
+        package.name, package.version, package.publisher, package.sha256
+    );
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko config plugins remove`: remove the installed plugin `name`.
+async fn plugin_remove(workdir: &Path, name: String) -> Result<i32> {
+    let install_dir = workdir.join(".roko").join("plugins").join(&name);
+    if !install_dir.exists() {
+        anyhow::bail!(
+            "plugin `{name}` is not installed (expected at: {})",
+            install_dir.display()
+        );
+    }
+    std::fs::remove_dir_all(&install_dir)?;
+    println!("removed plugin `{name}` from {}", install_dir.display());
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko config plugins audit`: each installed plugin's capabilities and
+/// what its policy allows.
+async fn plugin_audit(workdir: &Path) -> Result<i32> {
+    let catalog =
+        match roko_cli::runner::extension_loader::resolve_plugin_tool_catalog(&workdir, &[], &[]) {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                println!("plugin audit could not resolve the catalog: {error}");
+                println!("catalog counts unavailable; audit failed closed");
+                return Ok(EXIT_FAILURE);
+            }
+        };
+    let all_plugins = catalog.plugins();
+    let catalog_issues = catalog.validation_issues();
+    let builtin_unhandled = catalog_issues
+        .iter()
+        .filter(|issue| {
+            let roko_std::tool::ToolValidationIssue::UnhandledTool { name } = issue else {
+                return false;
+            };
+            catalog
+                .registry()
+                .get(name)
+                .is_some_and(|tool| matches!(&tool.source, ToolSource::Builtin))
+        })
+        .count();
+    let mut tier_violations = 0_usize;
+
+    if all_plugins.is_empty() {
+        println!("no plugins to audit");
+    } else {
+        println!("plugin audit ({} plugins):", all_plugins.len());
+        for plugin in all_plugins {
+            let m = &plugin.manifest;
+            println!("\n  {} v{}", m.plugin.name, m.plugin.version);
+            println!("    location: {}", plugin.base_dir.display());
+
+            // Tier capabilities
+            let mut tiers = Vec::new();
+            if !m.prompts.is_empty() {
+                tiers.push(format!("T1:prompts({})", m.prompts.len()));
+            }
+            if !m.profiles.is_empty() {
+                tiers.push(format!("T2:profiles({})", m.profiles.len()));
+            }
+            if !m.tools.is_empty() {
+                tiers.push(format!("T3:tools({})", m.tools.len()));
+            }
+            println!(
+                "    capabilities: {}",
+                if tiers.is_empty() {
+                    "none".to_string()
+                } else {
+                    tiers.join(", ")
+                }
+            );
+
+            // Tools with their commands (security audit)
+            let capabilities = m.capabilities();
+            for tool in &m.tools {
+                let mut violations = capabilities.denied_by(m.tier());
+                if !capabilities.exec {
+                    violations.push("exec");
+                }
+                let uses_proxy = tool
+                    .env
+                    .keys()
+                    .any(|name| name.to_ascii_uppercase().contains("PROXY"));
+                if uses_proxy && !capabilities.network_egress {
+                    violations.push("network_egress");
+                }
+                violations.sort_unstable();
+                violations.dedup();
+                if !violations.is_empty() {
+                    tier_violations += 1;
+                }
+                println!(
+                    "    tool `{}`: `{}` (timeout: {}ms){}",
+                    roko_cli::runner::extension_loader::declarative_to_tool_def(
+                        tool,
+                        &m.plugin.name,
+                    )
+                    .name,
+                    tool.command,
+                    tool.timeout_ms,
+                    if violations.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [tier violation: {}]", violations.join(", "))
+                    }
                 );
             }
-            std::fs::remove_dir_all(&install_dir)?;
-            println!("removed plugin `{name}` from {}", install_dir.display());
-            Ok(EXIT_SUCCESS)
-        }
-        PluginCmd::Audit => {
-            let catalog = match roko_cli::runner::extension_loader::resolve_plugin_tool_catalog(
-                &workdir,
-                &[],
-                &[],
-            ) {
-                Ok(catalog) => catalog,
-                Err(error) => {
-                    println!("plugin audit could not resolve the catalog: {error}");
-                    println!("catalog counts unavailable; audit failed closed");
-                    return Ok(EXIT_FAILURE);
-                }
-            };
-            let all_plugins = catalog.plugins();
-            let catalog_issues = catalog.validation_issues();
-            let builtin_unhandled = catalog_issues
-                .iter()
-                .filter(|issue| {
-                    let roko_std::tool::ToolValidationIssue::UnhandledTool { name } = issue else {
-                        return false;
-                    };
-                    catalog
-                        .registry()
-                        .get(name)
-                        .is_some_and(|tool| matches!(&tool.source, ToolSource::Builtin))
-                })
-                .count();
-            let mut tier_violations = 0_usize;
 
-            if all_plugins.is_empty() {
-                println!("no plugins to audit");
-            } else {
-                println!("plugin audit ({} plugins):", all_plugins.len());
-                for plugin in all_plugins {
-                    let m = &plugin.manifest;
-                    println!("\n  {} v{}", m.plugin.name, m.plugin.version);
-                    println!("    location: {}", plugin.base_dir.display());
-
-                    // Tier capabilities
-                    let mut tiers = Vec::new();
-                    if !m.prompts.is_empty() {
-                        tiers.push(format!("T1:prompts({})", m.prompts.len()));
+            // Triggers
+            for trigger in &m.triggers {
+                match trigger {
+                    roko_plugin::manifest::TriggerDef::Cron { expression, .. } => {
+                        println!("    trigger: cron({expression})");
                     }
-                    if !m.profiles.is_empty() {
-                        tiers.push(format!("T2:profiles({})", m.profiles.len()));
+                    roko_plugin::manifest::TriggerDef::FileWatch { paths, .. } => {
+                        println!("    trigger: file_watch({})", paths.join(", "));
                     }
-                    if !m.tools.is_empty() {
-                        tiers.push(format!("T3:tools({})", m.tools.len()));
+                    roko_plugin::manifest::TriggerDef::Webhook { path, scope, .. } => {
+                        println!("    trigger: webhook({path}) [scope: {scope}]");
                     }
-                    println!(
-                        "    capabilities: {}",
-                        if tiers.is_empty() {
-                            "none".to_string()
-                        } else {
-                            tiers.join(", ")
-                        }
-                    );
-
-                    // Tools with their commands (security audit)
-                    let capabilities = m.capabilities();
-                    for tool in &m.tools {
-                        let mut violations = capabilities.denied_by(m.tier());
-                        if !capabilities.exec {
-                            violations.push("exec");
-                        }
-                        let uses_proxy = tool
-                            .env
-                            .keys()
-                            .any(|name| name.to_ascii_uppercase().contains("PROXY"));
-                        if uses_proxy && !capabilities.network_egress {
-                            violations.push("network_egress");
-                        }
-                        violations.sort_unstable();
-                        violations.dedup();
-                        if !violations.is_empty() {
-                            tier_violations += 1;
-                        }
-                        println!(
-                            "    tool `{}`: `{}` (timeout: {}ms){}",
-                            roko_cli::runner::extension_loader::declarative_to_tool_def(
-                                tool,
-                                &m.plugin.name,
-                            )
-                            .name,
-                            tool.command,
-                            tool.timeout_ms,
-                            if violations.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" [tier violation: {}]", violations.join(", "))
-                            }
-                        );
+                    roko_plugin::manifest::TriggerDef::SignalMatch {
+                        signal_kind,
+                        filter_path,
+                        filter_value,
+                        ..
+                    } => {
+                        let filter = match (filter_path.as_deref(), filter_value.as_deref()) {
+                            (Some(path), Some(val)) => format!(" [filter: {path}={val}]"),
+                            _ => String::new(),
+                        };
+                        println!("    trigger: signal_match({signal_kind}){filter}");
                     }
-
-                    // Triggers
-                    for trigger in &m.triggers {
-                        match trigger {
-                            roko_plugin::manifest::TriggerDef::Cron { expression, .. } => {
-                                println!("    trigger: cron({expression})");
-                            }
-                            roko_plugin::manifest::TriggerDef::FileWatch { paths, .. } => {
-                                println!("    trigger: file_watch({})", paths.join(", "));
-                            }
-                            roko_plugin::manifest::TriggerDef::Webhook { path, scope, .. } => {
-                                println!("    trigger: webhook({path}) [scope: {scope}]");
-                            }
-                            roko_plugin::manifest::TriggerDef::SignalMatch {
-                                signal_kind,
-                                filter_path,
-                                filter_value,
-                                ..
-                            } => {
-                                let filter = match (filter_path.as_deref(), filter_value.as_deref())
-                                {
-                                    (Some(path), Some(val)) => format!(" [filter: {path}={val}]"),
-                                    _ => String::new(),
-                                };
-                                println!("    trigger: signal_match({signal_kind}){filter}");
-                            }
-                            roko_plugin::manifest::TriggerDef::Manual { label, .. } => {
-                                let label_str = label.as_deref().unwrap_or("(no label)");
-                                println!("    trigger: manual [{label_str}]");
-                            }
-                        }
-                    }
-
-                    // Dependencies
-                    for dep in &m.dependencies {
-                        println!(
-                            "    requires: {} {}",
-                            dep.name,
-                            dep.version.as_deref().unwrap_or("*")
-                        );
+                    roko_plugin::manifest::TriggerDef::Manual { label, .. } => {
+                        let label_str = label.as_deref().unwrap_or("(no label)");
+                        println!("    trigger: manual [{label_str}]");
                     }
                 }
             }
-            for issue in &catalog_issues {
-                println!("  catalog: {issue}");
-            }
-            println!(
-                "{builtin_unhandled} builtins without handlers, {tier_violations} plugin tools exceeding tier, {} catalog issues",
-                catalog_issues.len()
-            );
-            if catalog_issues.is_empty() && tier_violations == 0 {
-                Ok(EXIT_SUCCESS)
-            } else {
-                Ok(EXIT_FAILURE)
+
+            // Dependencies
+            for dep in &m.dependencies {
+                println!(
+                    "    requires: {} {}",
+                    dep.name,
+                    dep.version.as_deref().unwrap_or("*")
+                );
             }
         }
+    }
+    for issue in &catalog_issues {
+        println!("  catalog: {issue}");
+    }
+    println!(
+        "{builtin_unhandled} builtins without handlers, {tier_violations} plugin tools exceeding tier, {} catalog issues",
+        catalog_issues.len()
+    );
+    if catalog_issues.is_empty() && tier_violations == 0 {
+        Ok(EXIT_SUCCESS)
+    } else {
+        Ok(EXIT_FAILURE)
     }
 }
 

@@ -2,14 +2,15 @@
 id = "find-7fc5db"
 kind = "finding"
 title = "GitHub integration loose ends: roko doctor warns about roko-mcp-github, MCP tier is not enforced, three [github] keys are unread, CI state reads the legacy status API, and roko deploy registers check_run hooks the webhook refuses"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli/github"]
 created = 2026-12-15
-updated = 2026-12-15
-last_verified = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "d073b2ec4"
 source = "refactor round 2 (R2-N1 docs) while writing docs/v3 pages for gap-de6f67"
 discovered_from = "gap-de6f67"
 anchors = ["crates/roko-agent/src/mcp/config.rs", "crates/roko-core/src/config/serve.rs", "crates/roko-mcp-github/src/lib.rs", "crates/roko-cli/src/commands/server.rs"]
@@ -17,6 +18,18 @@ links = { depends_on = [], blocks = [], related = ["gap-cd51b7", "gap-de6f67"], 
 
 [[verify]]
 command = "grep -q 'roko-mcp-github' crates/roko-agent/src/mcp/config.rs && ! grep -qE 'sync_interval_hours|cleanup_merged_branches' crates/roko-core/src/config/serve.rs"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:58:58Z"
+commit = "d073b2ec4"
+by = "R2-9 sec (refactor round 2)"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:15:58Z"
+forced = false
+evidence = "d073b2ec4: roko-mcp-github and roko-mcp-code are in DEFAULT_ALLOWED_COMMANDS; [github] auto_update_prs, sync_interval_hours and cleanup_merged_branches deleted with REMOVED_CONFIG_KEYS notes and auto_pr's doc fixed. Points 2, 4, 5, 6, 7 split into gap-20e58c, bug-4076c0, bug-f7d278, find-2c27b2, bug-33c4f8."
 +++
 
 ## Problem

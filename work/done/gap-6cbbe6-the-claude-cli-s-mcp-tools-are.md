@@ -2,14 +2,15 @@
 id = "gap-6cbbe6"
 kind = "gap"
 title = "The Claude CLI's MCP tools are not held to the role's capability grant, and AgentRole::tool_permissions is a second per-role capability table that disagrees with the role profiles"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "M"
 subsystem = ["roko-agent/safety"]
 created = 2026-12-15
-updated = 2026-12-15
-last_verified = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "1cad67202"
 source = "gap-5a09e2 follow-up (refactor round 2026-12-09, R2-1 safety)"
 discovered_from = "agent:refactor-2026-12-09 R2-1 (safety)"
 anchors = ["crates/roko-agent/src/claude_cli_agent/hook.rs", "crates/roko-core/src/agent.rs::AgentRole", "crates/roko-agent/src/provider/mod.rs::tool_loop_capabilities"]
@@ -17,6 +18,18 @@ links = { depends_on = [], blocks = [], related = ["gap-5a09e2"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn a_cli_researcher_may_not_call_an_mcp_write_tool' crates/roko-agent/src && cargo test -p roko-agent --lib a_cli_researcher_may_not_call_an_mcp_write_tool"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:57:44Z"
+commit = "1cad67202"
+by = "R2-9 sec (refactor round 2)"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T15:15:58Z"
+forced = false
+evidence = "1cad67202: under a contract the Claude CLI settings add a PreToolUse hook for mcp__.* that runs roko hook pre-tool-use mcp with the contract; mcp_verdict asks EffectiveToolPolicy with the in-process tool def and loop grant. Red first: a_cli_researcher_may_not_call_an_mcp_write_tool failed and passes; checked through the built roko binary (researcher blocked, named tool allowed); claude_hook, safety_funnel, safety_cli pass. The second per-role table (AgentRole::tool_permissions) needs Will's decisions and four crates at once: split out as gap-1149ce."
 +++
 
 ## Problem

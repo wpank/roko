@@ -2,13 +2,15 @@
 id = "gap-499894"
 kind = "gap"
 title = "A Gemini CLI agent runs with its whole tool catalogue under a contract that names a tool allowlist: dispatch accepts the contract and the adapter never applies it"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "S"
 subsystem = ["roko-agent/provider"]
 created = 2026-12-15
-updated = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "131c80731"
 source = "refactor round 2026-12-15, R2-3 dispatch, while deleting the CLI invocation builder (find-30598f)"
 discovered_from = "find-30598f"
 anchors = ["crates/roko-cli/src/dispatch/provider.rs::validate_contract_support", "crates/roko-agent/src/provider/gemini_cli.rs::GeminiCliAdapter"]
@@ -16,6 +18,18 @@ links = { depends_on = [], blocks = [], related = ["find-30598f", "gap-831b17"],
 
 [[verify]]
 command = "grep -rqw 'fn gemini_cli_contract_allowlist_is_enforced_or_refused' crates/roko-cli/src crates/roko-agent/src && cargo test -p roko-cli -p roko-agent --lib gemini_cli_contract_allowlist_is_enforced_or_refused"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:56:03Z"
+commit = "b774635a3"
+by = "R2-9 sec (refactor round 2)"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:15:58Z"
+forced = false
+evidence = "b774635a3: GeminiCliAdapter writes a contract that restricts tools into the run's own system settings (tools.core = the built-in tools whose roko counterpart the contract permits, MCP servers shut out by an mcp.allowed sentinel and mcp.excluded *, discovery off), refuses widening arguments and unwritable settings. Red first: gemini_cli_contract_allowlist_is_enforced_or_refused and three more provider::gemini_cli tests failed against the old adapter and pass; roko-agent lib green."
 +++
 
 ## Problem

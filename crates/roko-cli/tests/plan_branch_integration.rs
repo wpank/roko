@@ -328,7 +328,7 @@ command = "grep -q 'pub fn quad' b/src/lib.rs"
     let run = StdCommand::new(cargo_bin("roko"))
         .isolated()
         .current_dir(&repo)
-        .args(["plan", "run", "plans/c4", "--worktree-per-task", "--no-tui"])
+        .args(["plan", "run", "plans/c4", "--worktree-per-task"])
         .arg("--workdir")
         .arg(&repo)
         .env("CARGO_TARGET_DIR", &target)
@@ -456,7 +456,7 @@ fn c5_a_task_check_never_passes_on_another_worktrees_build() {
     let exported = temp.path().join("target");
 
     let run = plan_run(&repo, "plans/c5", &exported)
-        .args(["--max-retries", "0", "--no-tui"])
+        .args(["--max-retries", "0"])
         .output()
         .expect("run roko");
     let log = format!(
@@ -529,7 +529,7 @@ fn a_plain_plan_run_isolates_its_tasks_by_default() {
     let run = StdCommand::new(cargo_bin("roko"))
         .isolated()
         .current_dir(&repo)
-        .args(["plan", "run", "plans/isolated", "--no-tui", "--workdir"])
+        .args(["plan", "run", "plans/isolated", "--workdir"])
         .arg(&repo)
         .env("CARGO_TARGET_DIR", temp.path().join("target"))
         .env_remove("ROKO_CONFIG")

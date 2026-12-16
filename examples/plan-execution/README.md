@@ -141,7 +141,7 @@ cargo run -p roko-cli -- run plans/my-first-plan
 This is the same run as `roko plan run plans/my-first-plan`, which takes
 every plan-run option. On a terminal it shows the live view: a line per task
 with what it is doing, and a footer of tasks done, time and spend. `--tui`
-opens the full-screen dashboard instead, and `roko plan run --no-tui` prints
+opens the full-screen dashboard instead; in a pipe or in CI the run prints
 plain lines. It ends with a summary and one `Next` command.
 
 ### What happens during execution

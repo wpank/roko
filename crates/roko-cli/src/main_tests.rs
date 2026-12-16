@@ -14,6 +14,7 @@ use commands::knowledge::{
     restore_neuro_store,
 };
 use commands::learn::InspectSubsystem;
+use commands::plan::PlanRunArgs;
 use tempfile::tempdir;
 use tokio::fs;
 
@@ -495,8 +496,7 @@ fn cli_parses_run_flags() {
 }
 
 /// gap-2c87f0: `--tui` opens the dashboard instead of the live view, on
-/// `roko run plans/<dir>` and on `roko plan run` (where it is `--approval`'s
-/// alias).
+/// `roko run plans/<dir>` and on `roko plan run`.
 #[test]
 fn cli_parses_the_dashboard_flag() {
     let cli = Cli::try_parse_from(["roko", "run", "plans/add-login", "--tui"]).unwrap();
@@ -507,7 +507,7 @@ fn cli_parses_the_dashboard_flag() {
     assert!(matches!(
         cli.command,
         Some(Command::Plan {
-            cmd: PlanCmd::Run { approval: true, .. }
+            cmd: PlanCmd::Run(PlanRunArgs { tui: true, .. })
         })
     ));
 }
@@ -1297,7 +1297,7 @@ fn cli_parses_plan_budget_raise() {
 fn cli_parses_plan_resume_flag() {
     let cli = Cli::try_parse_from(["roko", "plan", "run", "plans", "--resume-plan"]).unwrap();
     let Some(Command::Plan {
-        cmd: PlanCmd::Run { resume_plan, .. },
+        cmd: PlanCmd::Run(PlanRunArgs { resume_plan, .. }),
     }) = cli.command
     else {
         panic!("expected plan run");
@@ -1305,54 +1305,28 @@ fn cli_parses_plan_resume_flag() {
     assert_eq!(resume_plan, Some(PathBuf::from(".roko/state/graph")));
 }
 
+/// find-8fd6c5: `plan run` has no flag it does not implement. The five it
+/// once parsed only to reject, the no-op `--no-tui` and the `--approval`
+/// name of `--tui` are usage errors, clap's own.
 #[test]
-fn cli_parses_continuous_screenshot_options() {
-    let cli = Cli::try_parse_from([
-        "roko",
-        "plan",
-        "run",
-        "plans",
+fn plan_run_takes_only_the_flags_it_implements() {
+    for flag in [
+        "--skip-preflight",
         "--screenshots",
-        "--screenshot-interval",
-        "30",
-        "--screenshot-dir",
-        "/private/tmp/roko-evidence",
-    ])
-    .unwrap();
-    let Some(Command::Plan {
-        cmd:
-            PlanCmd::Run {
-                screenshots,
-                screenshot_interval,
-                screenshot_dir,
-                ..
-            },
-    }) = cli.command
-    else {
-        panic!("expected plan run");
-    };
-    assert!(screenshots);
-    assert_eq!(screenshot_interval, 30);
-    assert_eq!(
-        screenshot_dir,
-        Some(PathBuf::from("/private/tmp/roko-evidence"))
-    );
-}
-
-#[test]
-fn cli_rejects_zero_screenshot_interval() {
-    assert!(
-        Cli::try_parse_from([
-            "roko",
-            "plan",
-            "run",
-            "plans",
-            "--screenshots",
-            "--screenshot-interval",
-            "0",
-        ])
-        .is_err()
-    );
+        "--screenshot-interval=30",
+        "--screenshot-dir=/tmp/shots",
+        "--batch-size=2",
+        "--no-tui",
+        "--approval",
+    ] {
+        let error = Cli::try_parse_from(["roko", "plan", "run", "plans", flag])
+            .expect_err("a usage error");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{flag}: {error}"
+        );
+    }
 }
 
 #[test]
@@ -1361,10 +1335,10 @@ fn cli_parses_plan_resume_flag_documented_alias() {
     assert!(matches!(
         cli.command,
         Some(Command::Plan {
-            cmd: PlanCmd::Run {
+            cmd: PlanCmd::Run(PlanRunArgs {
                 resume_plan: Some(_),
                 ..
-            }
+            })
         })
     ));
 }
@@ -1375,7 +1349,7 @@ fn cli_parses_plan_fresh_flag() {
     assert!(matches!(
         cli.command,
         Some(Command::Plan {
-            cmd: PlanCmd::Run { fresh: true, .. }
+            cmd: PlanCmd::Run(PlanRunArgs { fresh: true, .. })
         })
     ));
 }
@@ -1395,22 +1369,22 @@ fn cli_parses_plan_parallel_flags() {
     assert!(matches!(
         cli.command,
         Some(Command::Plan {
-            cmd: PlanCmd::Run {
+            cmd: PlanCmd::Run(PlanRunArgs {
                 max_parallel_plans: Some(3),
                 fail_fast: true,
                 ..
-            }
+            })
         })
     ));
     let cli = Cli::try_parse_from(["roko", "plan", "run", "plans"]).unwrap();
     assert!(matches!(
         cli.command,
         Some(Command::Plan {
-            cmd: PlanCmd::Run {
+            cmd: PlanCmd::Run(PlanRunArgs {
                 max_parallel_plans: None,
                 fail_fast: false,
                 ..
-            }
+            })
         })
     ));
     assert!(
@@ -1429,11 +1403,11 @@ fn cli_parses_the_worktree_per_task_opt_out() {
     assert!(matches!(
         cli.command,
         Some(Command::Plan {
-            cmd: PlanCmd::Run {
+            cmd: PlanCmd::Run(PlanRunArgs {
                 worktree_per_task: false,
                 no_worktree_per_task: true,
                 ..
-            }
+            })
         })
     ));
     for conflicting in [
@@ -1458,22 +1432,22 @@ fn no_holdout_flag_sets_maximize_mode() {
     assert!(matches!(
         cli.command,
         Some(Command::Plan {
-            cmd: PlanCmd::Run {
+            cmd: PlanCmd::Run(PlanRunArgs {
                 no_holdout: true,
                 no_audit: false,
                 ..
-            }
+            })
         })
     ));
     let cli = Cli::try_parse_from(["roko", "plan", "run", "plans"]).unwrap();
     assert!(matches!(
         cli.command,
         Some(Command::Plan {
-            cmd: PlanCmd::Run {
+            cmd: PlanCmd::Run(PlanRunArgs {
                 no_holdout: false,
                 no_audit: false,
                 ..
-            }
+            })
         })
     ));
 
@@ -1516,11 +1490,11 @@ fn no_audit_flag_turns_the_runs_audits_off() {
     assert!(matches!(
         cli.command,
         Some(Command::Plan {
-            cmd: PlanCmd::Run {
+            cmd: PlanCmd::Run(PlanRunArgs {
                 no_audit: true,
                 no_holdout: false,
                 ..
-            }
+            })
         })
     ));
 
@@ -1589,10 +1563,10 @@ fn cli_parses_plan_force_resume_flag() {
     assert!(matches!(
         cli.command,
         Some(Command::Plan {
-            cmd: PlanCmd::Run {
+            cmd: PlanCmd::Run(PlanRunArgs {
                 force_resume: true,
                 ..
-            }
+            })
         })
     ));
 }

@@ -609,7 +609,7 @@ pub fn read_lock_unless_served(
 ///    naming the socket path.
 /// 3. Submit with [`WorkspaceServerClient::submit_plan_run`] and print
 ///    `submitted to roko serve at <url> as run <id>`.
-/// 4. Follow the run: TUI when stdout is a TTY and `--no-tui` is not set;
+/// 4. Follow the run: TUI when stdout is a TTY and `--tui` is set;
 ///    otherwise print one line per notable event.
 /// 5. On Ctrl-C / SIGTERM, call [`WorkspaceServerClient::cancel_plan_run`]
 ///    once, print a cancellation notice, and exit non-zero.

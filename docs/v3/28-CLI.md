@@ -515,19 +515,20 @@ every task as `completed`, `failed`,
 
 ### `roko resume`
 
-Resume a plan execution from its last checkpoint.
+Resume plan runs from their Graph checkpoints in `.roko/state/graph/`.
 
 ```
-roko resume [<run-id>] [--workdir <path>]
+roko resume [<run-id>] [--max-tasks <n>] [--workdir <path>]
 ```
 
 | Arg/Flag | Description |
 |---|---|
-| `<run-id>` | Run or plan ID to resume (defaults to most recent snapshot). |
+| `<run-id>` | A Graph run's id: resume that run's plan from its checkpoint, set aside or not. Without it, every plan with a checkpoint resumes, as `roko plan run plans/ --resume-plan` does. |
+| `--max-tasks <n>` | Tasks run at once per plan (`0` keeps the config's). |
 
 ```bash
-roko resume                   # Resume from default snapshot
-roko resume run_4823          # Resume a specific run
+roko resume                                 # Resume every plan's checkpoint
+roko resume graph-run-20261003T101500       # Resume one run's plan
 ```
 
 ---
@@ -744,7 +745,7 @@ run with the common options; `roko plan run` takes the full set below.
 
 ```
 roko plan run <plans-dir> [--workdir <path>]
-              [--resume-plan [<path>]] [--approval | --tui] [--no-tui]
+              [--resume-plan [<path>]] [--tui]
               [--max-retries <n>] [--max-tasks <n>] [--dry-run]
               [--fresh] [--force-resume] [--force]
               [--budget-override <usd>] [--no-budget] [--frozen-learning]
@@ -759,12 +760,11 @@ roko plan run <plans-dir> [--workdir <path>]
 | `<plans-dir>` | required | Path to the plans directory. |
 | `--workdir <path>` | cwd | Working directory (repo root). |
 | `--resume-plan [<path>]` | -- | Resume from checkpoint. Default resume path: `.roko/state/graph/`. Alias: `--resume-state`. |
-| `--approval` | false | Open the full-screen dashboard (the TUI) on a terminal instead of the live view. A plan with `[meta] approval = "per_task"` opens it by itself, since its approvals are answered there. Alias: `--tui`. |
-| `--no-tui` | false | Show the live view, the default. Kept so scripts that pass it still work. |
+| `--tui` | false | Open the full-screen dashboard (the TUI) on a terminal instead of the live view. A plan with `[meta] approval = "per_task"` opens it by itself, since its approvals are answered there. |
 | `--max-retries <n>` | config | Maximum retry attempts per task. |
 | `--max-tasks <n>` | config | Maximum concurrent tasks per plan; `0` keeps configured behavior. |
 | `--dry-run` | false | Parse and display the plan without executing. |
-| `--fresh` | false | Archive existing state and start from scratch. |
+| `--fresh` | false | Archive the plans' Graph checkpoints and run every task from the start. |
 | `--force-resume` | false | Archive mismatched fingerprint and start a new run. |
 | `--force` | false | Skip disk-space pre-check. |
 | `--budget-override <usd>` | config | Override the per-plan cost ceiling (`[budget] max_plan_usd`) for this run. `0` removes the plan ceiling; the per-task and daily ceilings still apply. |
@@ -812,9 +812,8 @@ roko plan run plans/ --budget-override 50.0     # $50 cost ceiling
 The view writes to stderr and the summary to stdout; `--json` prints only the JSON report on stdout. Colour follows
 `--color` and [its rules](#global-flags).
 
-The Graph engine does not implement `--skip-preflight`, `--screenshots`, `--screenshot-interval`, `--screenshot-dir`,
-`--batch-size`, or the global `--resume <session>` and `--effort`. They still parse, but `plan run` stops with an error
-that names what to use instead (`--resume-plan`, `[agent] default_effort`, `roko screenshot`).
+`plan run` takes only the flags above: each task's role and effort come from the plan and `[agent]`, `roko
+screenshot` captures the dashboard, and a run resumes with `--resume-plan` or `roko resume`.
 
 #### `roko plan generate`
 

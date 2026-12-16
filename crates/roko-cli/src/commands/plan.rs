@@ -140,189 +140,15 @@ pub(crate) enum PlanCmd {
 Examples:
   roko plan run plans/              Run all plans (graph engine, default)
   roko plan run plans/my-plan       Run a specific plan
-  roko plan run plans/ --no-tui     Plain log output instead of the inline TUI
+  roko plan run plans/ --tui        Open the dashboard instead of the live view
   roko plan run plans/ --dry-run    Preview without executing
   roko plan run plans/ --fresh      Archive old state and start clean
   roko plan run plans/ --max-parallel-plans 3   Run up to 3 independent plans at once
-  roko plan run plans/ --resume-plan .roko/state/graph                              Resume Graph Activities
+  roko plan run plans/ --resume-plan            Resume from the Graph checkpoints
 
 A plan with [meta] approval = \"per_task\" holds each verified task until it is approved or
-rejected: in the inline TUI (y or n), with `roko plan review`, or with the portal's Review action.")]
-    Run {
-        /// Path to the plans directory.
-        plans_dir: PathBuf,
-        /// Resume from engine state. Bare `--resume-plan` resumes the canonical
-        /// Graph checkpoints under `.roko/state/graph/` (any number of plans);
-        /// pass a checkpoint directory, or a checkpoint file for a single plan.
-        #[arg(long = "resume-plan", visible_alias = "resume-state", num_args = 0..=1, default_missing_value = ".roko/state/graph")]
-        resume_plan: Option<PathBuf>,
-        /// Open the full-screen dashboard (the TUI) on a terminal, which shows
-        /// agent output, tokens and check progress live and closes when the
-        /// run ends, instead of the live view: a line per task and a footer of
-        /// tasks done, time and spend.
-        ///
-        /// A plan with `[meta] approval = "per_task"` holds each verified task
-        /// until someone approves or rejects it: in the dashboard (y or n),
-        /// which such a plan opens on a terminal by itself, with `roko plan
-        /// review <plan> <task> --approve|--reject`, or with the Review action
-        /// in the portal.
-        #[arg(long, visible_alias = "tui")]
-        approval: bool,
-        /// Show the live view, the default: a line per task on a terminal,
-        /// one line per event in a pipe. Kept so scripts that pass it still
-        /// work.
-        #[arg(long)]
-        no_tui: bool,
-        /// Maximum retry attempts per task (overrides per-task and config values).
-        #[arg(long)]
-        max_retries: Option<u32>,
-        /// Maximum concurrent tasks per plan (0 keeps the config/default value).
-        #[arg(long, default_value_t = 0)]
-        max_tasks: usize,
-        /// Parse and display the plan without executing. Shows tasks, dependencies, and estimates.
-        #[arg(long)]
-        dry_run: bool,
-        /// Archive old run state and start from scratch (ignores the unified state snapshot and legacy files).
-        #[arg(long)]
-        fresh: bool,
-        /// Re-queue drifted tasks instead of aborting when resuming from a snapshot.
-        #[arg(long)]
-        force_resume: bool,
-        /// Override the plan cost ceiling for this run.
-        ///
-        /// `--budget-override 50.0` sets the per-plan USD ceiling to $50.00,
-        /// replacing whatever is configured in roko.toml. Once the plan has
-        /// spent it, no further task starts, as with a configured ceiling.
-        /// `--budget-override 0` removes the plan ceiling; the per-task and
-        /// daily ceilings still apply.
-        #[arg(long, value_name = "AMOUNT")]
-        budget_override: Option<f64>,
-        /// Disable budget enforcement entirely for this run.
-        ///
-        /// No plan, per-task or daily ceiling stops a dispatch; spend is still
-        /// recorded.
-        #[arg(long, conflicts_with = "budget_override")]
-        no_budget: bool,
-        /// Hold learned state fixed for this run (decision 2218): it reads
-        /// learned state as usual and writes none, while telemetry stays on.
-        /// `[learning] frozen = true` in roko.toml does the same for every
-        /// run. The run manifest records `ablation_flags = ["learning_frozen"]`.
-        #[arg(long)]
-        frozen_learning: bool,
-        /// Run in maximize mode (decision 4115): no learning loop is
-        /// withheld and no route explores, for this run alone, while every
-        /// decision is still logged. `[experiments] maximize = true` in
-        /// roko.toml does the same for every run.
-        #[arg(long)]
-        no_holdout: bool,
-        /// Run no audits (decision 7103): no green attempt is drawn for a
-        /// deep audit, for this run alone, so audits spend nothing. `[audit]
-        /// enabled = false` in roko.toml does the same for every run.
-        #[arg(long)]
-        no_audit: bool,
-        /// Skip the disk-space pre-check and start the plan even when free disk
-        /// is below `resources.min_free_disk_mb`. Use with caution: the plan
-        /// may fail mid-run if disk space is exhausted.
-        #[arg(long)]
-        force: bool,
-        /// Skip agent permission prompts for this run. UNSAFE: agents will execute
-        /// tools without approval. Prefer setting `runner.dangerously_skip_permissions = true`
-        /// in roko.toml for persistent use.
-        #[arg(long)]
-        dangerously_skip_permissions: bool,
-        /// Write structured JSONL event log to this file during execution.
-        ///
-        /// Every runner lifecycle event (task start, gate result, agent dispatch,
-        /// run completion, etc.) is serialized as a single JSON line and flushed.
-        #[arg(long, value_name = "PATH")]
-        log_file: Option<PathBuf>,
-        /// Rejected: the Graph engine always runs its provider preflight. Hidden
-        /// from `--help`; parsed so `plan run` can say so (gap-d60281).
-        #[arg(long, hide = true)]
-        skip_preflight: bool,
-        // NOTE: `--force-backend` was removed from this subcommand and
-        // consolidated into the global `--model` flag (hidden alias).
-        // Use `roko plan run --model <slug> plans/` instead.
-        /// Rejected: plan runs take no screenshots (use `roko screenshot`).
-        /// Hidden from `--help`; parsed so `plan run` can say so (gap-d60281).
-        #[arg(long, hide = true)]
-        screenshots: bool,
-        /// Rejected with `--screenshots`; hidden from `--help`.
-        #[arg(
-            long,
-            hide = true,
-            value_name = "SECONDS",
-            default_value_t = 60,
-            value_parser = clap::value_parser!(u64).range(1..=86_400)
-        )]
-        screenshot_interval: u64,
-        /// Rejected with `--screenshots`; hidden from `--help`.
-        #[arg(long, hide = true, value_name = "PATH")]
-        screenshot_dir: Option<PathBuf>,
-        /// Rejected: plan runs do not pause after N plans. Hidden from
-        /// `--help`; parsed so `plan run` can say so (gap-d60281).
-        #[arg(long, hide = true, value_name = "N")]
-        batch_size: Option<usize>,
-        /// Run each task in an isolated git worktree so agents cannot
-        /// interfere with each other or the user's working tree. This is the
-        /// default (`[runner] worktree_per_task = true`); the flag overrides
-        /// a config that turns it off.
-        ///
-        /// Each task dispatch creates a fresh worktree, runs the agent and
-        /// verify steps inside it, and cleans it up on completion. Failed
-        /// worktrees are retained for post-mortem. Finished plans are
-        /// delivered into the run's batch branch, named from its plans
-        /// (`roko/work/<slug>`); your checkout is never changed, and the run
-        /// ends with the command that takes the work into it. Without this flag, a workdir that is not
-        /// the top level of a git checkout with a commit runs its tasks in
-        /// the shared working tree. Only applies to the Graph engine.
-        #[arg(long)]
-        worktree_per_task: bool,
-        /// Run every task in the shared working tree, whatever
-        /// `[runner] worktree_per_task` says: tasks edit your checkout
-        /// directly.
-        #[arg(long, conflicts_with = "worktree_per_task")]
-        no_worktree_per_task: bool,
-        /// Use the rich 5-node-per-task production topology instead of the
-        /// simple single-Activity-per-task converter.
-        ///
-        /// When enabled, each task becomes a subgraph of:
-        ///   [TaskContext] -> [Compose] -> [TaskExecutor] -> [Gate] -> [SuccessBoundary]
-        ///
-        /// Each task's [Gate] runs the compile, lint and test rungs in the
-        /// worktree its attempt ran in, and accepts the attempt onto the plan
-        /// branch when they pass, so this needs per-task worktrees (the
-        /// default; see `--worktree-per-task`). Only applies to the Graph
-        /// engine.
-        #[arg(long)]
-        rich_topology: bool,
-        /// After every plan is delivered into the run's batch branch
-        /// (`roko/work/<slug>`), promote the batch into BRANCH and tag it
-        /// `roko/run/<run-id>`. Never pushes. A BRANCH checked out anywhere,
-        /// such as your own checkout's, is not moved: the promotion is parked
-        /// at `refs/roko/delivered/run-<run-id>` for you to fast-forward.
-        /// Needs per-task worktrees, the default (see `--worktree-per-task`).
-        #[arg(long, value_name = "BRANCH", conflicts_with = "no_worktree_per_task")]
-        promote: Option<String>,
-        /// Run up to N plans of a plan set at the same time.
-        ///
-        /// Plans start in execution order once their `depends_on_plan`
-        /// prerequisites have succeeded. Plans that write or build
-        /// overlapping parts of the working tree never run at the same time.
-        /// Defaults to `[conductor] max_parallel_plans` (1: one plan at a
-        /// time). With per-task worktrees, each plan that finishes is
-        /// delivered into the run's batch branch in turn.
-        #[arg(
-            long,
-            value_name = "N",
-            value_parser = clap::value_parser!(u64).range(1..=64)
-        )]
-        max_parallel_plans: Option<u64>,
-        /// Start no further plans after the first plan fails. Plans already
-        /// running finish; the rest are reported as blocked.
-        #[arg(long)]
-        fail_fast: bool,
-    },
+rejected: in the dashboard (y or n), with `roko plan review`, or with the portal's Review action.")]
+    Run(PlanRunArgs),
     /// Generate a plan from a prompt or a file (a spec, requirements, notes).
     Generate {
         /// Source: free-text prompt, or path to a file (spec, requirements, etc).
@@ -442,6 +268,181 @@ Examples:
         /// Without it, the latest run's progress.
         plan_dir: Option<PathBuf>,
     },
+}
+
+/// `roko plan run`'s options, by name. `roko run <plan-dir>` and `roko
+/// resume` start a plan run through one too ([`PlanRunArgs::for_plans`]),
+/// so every way of starting one reaches [`cmd_plan_run_engine`] with the
+/// same options, and a new option is added in one place.
+#[derive(Debug, Clone, Default, clap::Args)]
+pub(crate) struct PlanRunArgs {
+    /// Path to the plans directory.
+    pub(crate) plans_dir: PathBuf,
+    /// Resume from engine state. Bare `--resume-plan` resumes the canonical
+    /// Graph checkpoints under `.roko/state/graph/` (any number of plans);
+    /// pass a checkpoint directory, or a checkpoint file for a single plan.
+    #[arg(long = "resume-plan", visible_alias = "resume-state", num_args = 0..=1, default_missing_value = ".roko/state/graph")]
+    pub(crate) resume_plan: Option<PathBuf>,
+    /// Open the full-screen dashboard (the TUI) on a terminal, which shows
+    /// agent output, tokens and check progress live and closes when the
+    /// run ends, instead of the live view: a line per task and a footer of
+    /// tasks done, time and spend.
+    ///
+    /// A plan with `[meta] approval = "per_task"` holds each verified task
+    /// until someone approves or rejects it: in the dashboard (y or n),
+    /// which such a plan opens on a terminal by itself, with `roko plan
+    /// review <plan> <task> --approve|--reject`, or with the Review action
+    /// in the portal.
+    #[arg(long)]
+    pub(crate) tui: bool,
+    /// Maximum retry attempts per task (overrides per-task and config values).
+    #[arg(long)]
+    pub(crate) max_retries: Option<u32>,
+    /// Maximum concurrent tasks per plan (0 keeps the config/default value).
+    #[arg(long, default_value_t = 0)]
+    pub(crate) max_tasks: usize,
+    /// Parse and display the plan without executing. Shows tasks, dependencies, and estimates.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+    /// Archive the plans' Graph checkpoints and run every task from the start.
+    #[arg(long)]
+    pub(crate) fresh: bool,
+    /// Re-queue drifted tasks instead of aborting when resuming from a snapshot.
+    #[arg(long)]
+    pub(crate) force_resume: bool,
+    /// Override the plan cost ceiling for this run.
+    ///
+    /// `--budget-override 50.0` sets the per-plan USD ceiling to $50.00,
+    /// replacing whatever is configured in roko.toml. Once the plan has
+    /// spent it, no further task starts, as with a configured ceiling.
+    /// `--budget-override 0` removes the plan ceiling; the per-task and
+    /// daily ceilings still apply.
+    #[arg(long, value_name = "AMOUNT")]
+    pub(crate) budget_override: Option<f64>,
+    /// Disable budget enforcement entirely for this run.
+    ///
+    /// No plan, per-task or daily ceiling stops a dispatch; spend is still
+    /// recorded.
+    #[arg(long, conflicts_with = "budget_override")]
+    pub(crate) no_budget: bool,
+    /// Hold learned state fixed for this run (decision 2218): it reads
+    /// learned state as usual and writes none, while telemetry stays on.
+    /// `[learning] frozen = true` in roko.toml does the same for every
+    /// run. The run manifest records `ablation_flags = ["learning_frozen"]`.
+    #[arg(long)]
+    pub(crate) frozen_learning: bool,
+    /// Run in maximize mode (decision 4115): no learning loop is
+    /// withheld and no route explores, for this run alone, while every
+    /// decision is still logged. `[experiments] maximize = true` in
+    /// roko.toml does the same for every run.
+    #[arg(long)]
+    pub(crate) no_holdout: bool,
+    /// Run no audits (decision 7103): no green attempt is drawn for a
+    /// deep audit, for this run alone, so audits spend nothing. `[audit]
+    /// enabled = false` in roko.toml does the same for every run.
+    #[arg(long)]
+    pub(crate) no_audit: bool,
+    /// Skip the disk-space pre-check and start the plan even when free disk
+    /// is below `resources.min_free_disk_mb`. Use with caution: the plan
+    /// may fail mid-run if disk space is exhausted.
+    #[arg(long)]
+    pub(crate) force: bool,
+    /// Skip agent permission prompts for this run. UNSAFE: agents will execute
+    /// tools without approval. Prefer setting `runner.dangerously_skip_permissions = true`
+    /// in roko.toml for persistent use.
+    #[arg(long)]
+    pub(crate) dangerously_skip_permissions: bool,
+    /// Write structured JSONL event log to this file during execution.
+    ///
+    /// Every runner lifecycle event (task start, gate result, agent dispatch,
+    /// run completion, etc.) is serialized as a single JSON line and flushed.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) log_file: Option<PathBuf>,
+    /// Run each task in an isolated git worktree so agents cannot
+    /// interfere with each other or the user's working tree. This is the
+    /// default (`[runner] worktree_per_task = true`); the flag overrides
+    /// a config that turns it off.
+    ///
+    /// Each task dispatch creates a fresh worktree, runs the agent and
+    /// verify steps inside it, and cleans it up on completion. Failed
+    /// worktrees are retained for post-mortem. Finished plans are
+    /// delivered into the run's batch branch, named from its plans
+    /// (`roko/work/<slug>`); your checkout is never changed, and the run
+    /// ends with the command that takes the work into it. Without this flag, a workdir that is not
+    /// the top level of a git checkout with a commit runs its tasks in
+    /// the shared working tree. Only applies to the Graph engine.
+    #[arg(long)]
+    pub(crate) worktree_per_task: bool,
+    /// Run every task in the shared working tree, whatever
+    /// `[runner] worktree_per_task` says: tasks edit your checkout
+    /// directly.
+    #[arg(long, conflicts_with = "worktree_per_task")]
+    pub(crate) no_worktree_per_task: bool,
+    /// Use the rich 5-node-per-task production topology instead of the
+    /// simple single-Activity-per-task converter.
+    ///
+    /// When enabled, each task becomes a subgraph of:
+    ///   [TaskContext] -> [Compose] -> [TaskExecutor] -> [Gate] -> [SuccessBoundary]
+    ///
+    /// Each task's [Gate] runs the compile, lint and test rungs in the
+    /// worktree its attempt ran in, and accepts the attempt onto the plan
+    /// branch when they pass, so this needs per-task worktrees (the
+    /// default; see `--worktree-per-task`). Only applies to the Graph
+    /// engine.
+    #[arg(long)]
+    pub(crate) rich_topology: bool,
+    /// After every plan is delivered into the run's batch branch
+    /// (`roko/work/<slug>`), promote the batch into BRANCH and tag it
+    /// `roko/run/<run-id>`. Never pushes. A BRANCH checked out anywhere,
+    /// such as your own checkout's, is not moved: the promotion is parked
+    /// at `refs/roko/delivered/run-<run-id>` for you to fast-forward.
+    /// Needs per-task worktrees, the default (see `--worktree-per-task`).
+    #[arg(long, value_name = "BRANCH", conflicts_with = "no_worktree_per_task")]
+    pub(crate) promote: Option<String>,
+    /// Run up to N plans of a plan set at the same time.
+    ///
+    /// Plans start in execution order once their `depends_on_plan`
+    /// prerequisites have succeeded. Plans that write or build
+    /// overlapping parts of the working tree never run at the same time.
+    /// Defaults to `[conductor] max_parallel_plans` (1: one plan at a
+    /// time). With per-task worktrees, each plan that finishes is
+    /// delivered into the run's batch branch in turn.
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u64).range(1..=64)
+    )]
+    pub(crate) max_parallel_plans: Option<u64>,
+    /// Start no further plans after the first plan fails. Plans already
+    /// running finish; the rest are reported as blocked.
+    #[arg(long)]
+    pub(crate) fail_fast: bool,
+}
+
+impl PlanRunArgs {
+    /// A run of `plans_dir` with every other option at its default.
+    pub(crate) fn for_plans(plans_dir: PathBuf) -> Self {
+        Self {
+            plans_dir,
+            ..Self::default()
+        }
+    }
+
+    /// `--worktree-per-task` or `--no-worktree-per-task`; neither leaves it to
+    /// `[runner] worktree_per_task` (gap-4ec59f).
+    const fn worktree_flag(&self) -> Option<bool> {
+        match (self.worktree_per_task, self.no_worktree_per_task) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// `--max-parallel-plans`, as a count.
+    fn parallel_plans(&self) -> Option<usize> {
+        self.max_parallel_plans
+            .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX))
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -1067,230 +1068,7 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             }
             Ok(code)
         }
-        PlanCmd::Run {
-            plans_dir,
-            resume_plan,
-            approval: tui,
-            no_tui,
-            max_retries,
-            max_tasks,
-            dry_run,
-            fresh,
-            force_resume,
-            budget_override,
-            no_budget,
-            frozen_learning,
-            no_holdout,
-            no_audit,
-            force,
-            dangerously_skip_permissions,
-            log_file,
-            skip_preflight,
-            screenshots,
-            screenshot_interval,
-            screenshot_dir,
-            batch_size,
-            worktree_per_task,
-            no_worktree_per_task,
-            rich_topology,
-            promote,
-            max_parallel_plans,
-            fail_fast,
-        } => {
-            // The live view shows the run on a terminal; `--tui` (`--approval`)
-            // opens the dashboard instead (gap-2c87f0).
-            let no_tui = no_tui || !tui;
-            let _t_setup = std::time::Instant::now();
-            // `--worktree-per-task` / `--no-worktree-per-task`; neither leaves
-            // it to `[runner] worktree_per_task` (gap-4ec59f).
-            let worktree_flag = match (worktree_per_task, no_worktree_per_task) {
-                (true, _) => Some(true),
-                (_, true) => Some(false),
-                _ => None,
-            };
-
-            // The global `--model` flag (with `--force-model` and
-            // `--force-backend` as aliases) is the single model override.
-            // It populates `RunConfig.cli_model_override`, which the event
-            // loop maps to `DispatchContext.force_backend`.
-            let effective_model_override = cli.model.clone();
-
-            // `--config` names the run's config (bug-4ed3c2): a file that does
-            // not exist is an error, not a fall back to the workspace's.
-            if let Some(config) = &cli.config
-                && !config.is_file()
-            {
-                anyhow::bail!("--config {}: no such file", config.display());
-            }
-
-            // gap-d60281: stop on a flag the Graph engine does not implement
-            // rather than run without it.
-            let unsupported = graph_unsupported_flags(
-                skip_preflight,
-                screenshots,
-                screenshot_interval,
-                screenshot_dir.as_deref(),
-                batch_size,
-            );
-            if !unsupported.is_empty() {
-                anyhow::bail!(
-                    "plan run does not support these flags:\n  - {}",
-                    unsupported.join("\n  - ")
-                );
-            }
-
-            // Resolve workdir FIRST (before using plans_dir)
-            let wd = resolve_workdir(cli);
-            let layout = RokoLayout::for_project(&wd);
-
-            // Resolve plans_dir relative to workdir if not absolute
-            let resolved_plans_dir = if plans_dir.is_absolute() {
-                plans_dir.clone()
-            } else {
-                wd.join(&plans_dir)
-            };
-
-            // ── Wrong cwd detection ────────────────────────────────────────
-            // If plans dir doesn't exist but cwd looks like a plan directory,
-            // give the user a clear hint to run from the workspace root.
-            if !resolved_plans_dir.exists()
-                && (wd.join("tasks.toml").exists() || wd.join("plan.md").exists())
-            {
-                let workspace_root = wd
-                    .ancestors()
-                    .find(|p| p.join("Cargo.toml").exists() || p.join(".roko").exists())
-                    .unwrap_or(&wd);
-                anyhow::bail!(
-                    "plans directory not found at {}.\n\
-                     It looks like you're inside a plan directory. \
-                     Run from the workspace root instead:\n  cd {}",
-                    resolved_plans_dir.display(),
-                    workspace_root.display()
-                );
-            }
-
-            // ── Mandatory validation: reject malformed plans before execution ──
-            // Runs in both normal and `--dry-run` mode.
-            if let Some(exit_code) = validate_before_run(&resolved_plans_dir, &wd, no_holdout) {
-                return Ok(exit_code);
-            }
-
-            // Cross-plan Graph semantics belong to the exact set selected by
-            // `plan_loader` (one root plan, or the root's immediate plans),
-            // not to the generic validator's recursive file discovery. Run
-            // this preflight before both dry-run and workspace-lock mutation.
-            validate_graph_selected_plans_before_run(&wd, &resolved_plans_dir)?;
-
-            // ── Dry-run mode: parse plans + show summary without executing ──
-            if dry_run {
-                return cmd_plan_dry_run(
-                    &resolved_plans_dir,
-                    cli,
-                    &wd,
-                    max_parallel_plans.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
-                    &roko_cli::graph_checkpoint::ResumeOptions {
-                        resume_plan: resume_plan.as_deref(),
-                        fresh,
-                        force_resume,
-                        max_tasks,
-                        max_retries,
-                        rich_topology,
-                    },
-                )
-                .await;
-            }
-
-            // ── Workspace server check ────────────────────────────────────
-            // When a live `roko-serve` process owns this workspace, forward
-            // the run to the server rather than executing locally.  The
-            // server already holds the runner lock so we must not acquire it.
-            if let Some(endpoint) = roko_cli::serve_client::discover_workspace_server(&wd) {
-                // The server runs the plan under its own config (bug-4ed3c2).
-                if let Some(config) = &cli.config {
-                    anyhow::bail!(
-                        "--config {} cannot be used when a server owns this workspace: the \
-                         server runs the plan under its own config; stop the server first",
-                        config.display()
-                    );
-                }
-                // A frozen run must not share its workspace with a server,
-                // whose own runs and timers write learned state (decision 2218).
-                if frozen_learning {
-                    anyhow::bail!(
-                        "--frozen-learning cannot be used when a server owns this workspace: \
-                         the server's runs and timers write learned state; stop the server first"
-                    );
-                }
-                if no_holdout {
-                    anyhow::bail!(
-                        "--no-holdout cannot be used when a server owns this workspace: the \
-                         server runs the plan under its own config; set [experiments] maximize \
-                         = true there, or stop the server first"
-                    );
-                }
-                if no_audit {
-                    anyhow::bail!(
-                        "--no-audit cannot be used when a server owns this workspace: the \
-                         server runs the plan under its own config; set [audit] enabled = false \
-                         there, or stop the server first"
-                    );
-                }
-                return roko_cli::serve_client::run_plan_via_server(
-                    &wd,
-                    &resolved_plans_dir,
-                    &endpoint,
-                    fresh,
-                    no_tui,
-                    cli.json,
-                    max_parallel_plans.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
-                    // server-incompatible flags
-                    max_retries,
-                    max_tasks,
-                    budget_override,
-                    no_budget,
-                    effective_model_override.clone(),
-                    dangerously_skip_permissions,
-                    log_file.clone(),
-                    worktree_flag.is_some(),
-                    rich_topology,
-                    resume_plan.clone(),
-                )
-                .await;
-            }
-
-            // A plan run mutates shared workspace/runtime state. Use the
-            // runner-exclusive lock (roko.runner.lock) so that read-only
-            // commands holding a shared workspace lock (roko.lock) can
-            // coexist with an active plan run without being blocked.
-            let _lock = roko_cli::workspace_lock::acquire_runner_lock(layout.root())?;
-
-            cmd_plan_run_engine(
-                &resolved_plans_dir,
-                &wd,
-                cli,
-                resume_plan.as_deref(),
-                fresh,
-                force_resume,
-                max_retries,
-                max_tasks,
-                budget_override,
-                no_budget,
-                frozen_learning,
-                no_holdout,
-                no_audit,
-                effective_model_override.clone(),
-                dangerously_skip_permissions,
-                log_file.as_deref(),
-                worktree_flag,
-                rich_topology,
-                promote.clone(),
-                no_tui,
-                max_parallel_plans.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
-                fail_fast,
-                force,
-            )
-            .await
-        }
+        PlanCmd::Run(args) => cmd_plan_run(cli, args).await,
         PlanCmd::Generate {
             source,
             from_file,
@@ -2060,27 +1838,26 @@ async fn cmd_plan_queue(cli: &Cli, cmd: QueueCmd) -> Result<i32> {
     }
 }
 
-/// Handle `roko resume [run-id]` by locating the snapshot and delegating
-/// to `cmd_plan` with a synthesized `PlanCmd::Run`. `max_tasks` is the run's
-/// `--max-tasks`, which never stops a checkpoint from resuming.
+/// Handle `roko resume [run-id]`: resume the plans' Graph checkpoints in
+/// `.roko/state/graph/`, or with a run id, that run's plan from its
+/// checkpoint ([`resume_graph_run`]), through `cmd_plan` with a
+/// `PlanCmd::Run`. `max_tasks` is the run's `--max-tasks`, which never stops
+/// a checkpoint from resuming.
 pub(crate) async fn cmd_resume(cli: &Cli, run_id: Option<String>, max_tasks: usize) -> Result<i32> {
     let workdir = resolve_workdir(cli);
     // A Graph run's id names its plan's checkpoint, current or set aside by a
     // run that started the plan over (bug-cbdb6b).
-    if let Some(id) = run_id.as_deref()
-        && !workdir.join(format!(".roko/state/{id}.json")).exists()
-        && let Some(plan_id) = roko_cli::graph_checkpoint::plan_of_run(&workdir, id)
-    {
+    if let Some(id) = run_id.as_deref() {
+        let Some(plan_id) = roko_cli::graph_checkpoint::plan_of_run(&workdir, id) else {
+            eprintln!("no Graph run {id} on record in {}", workdir.display());
+            eprintln!("hint: `roko status` lists the last runs");
+            return Ok(1);
+        };
         return resume_graph_run(cli, &workdir, &plan_id, id, max_tasks).await;
     }
-    // A named checkpoint file, or the Graph checkpoints of every plan.
-    let snapshot = match run_id.as_deref() {
-        Some(id) => workdir.join(format!(".roko/state/{id}.json")),
-        None => workdir.join(".roko/state/graph"),
-    };
-
+    let snapshot = workdir.join(".roko/state/graph");
     if !snapshot.exists() {
-        eprintln!("no snapshot found at {}", snapshot.display());
+        eprintln!("no Graph checkpoints at {}", snapshot.display());
         eprintln!("hint: run `roko plan run <dir>` first to create a checkpoint");
         return Ok(1);
     }
@@ -2088,11 +1865,10 @@ pub(crate) async fn cmd_resume(cli: &Cli, run_id: Option<String>, max_tasks: usi
     // Print resume header using inline primitives
     if roko_cli::inline::should_use_inline() {
         let theme = roko_cli::tui::Theme::from_env();
-        let id_display = run_id.as_deref().unwrap_or("latest");
         let lines = vec![roko_cli::inline::styled::section_start(
             &theme,
             "resume",
-            id_display,
+            "latest",
             Some(&format!("from {}", snapshot.display())),
         )];
         roko_cli::inline::plaintext::print_plain(&lines);
@@ -2111,37 +1887,12 @@ pub(crate) async fn cmd_resume(cli: &Cli, run_id: Option<String>, max_tasks: usi
         );
         return Ok(1);
     }
-    let plan_cmd = PlanCmd::Run {
-        plans_dir: plan_dir,
+    // Neither worktree flag: the resumed run follows `[runner] worktree_per_task`.
+    let plan_cmd = PlanCmd::Run(PlanRunArgs {
         resume_plan: Some(snapshot),
-        approval: false,
-        no_tui: true,
-        max_retries: None,
         max_tasks,
-        dry_run: false,
-        fresh: false,
-        force_resume: false,
-        budget_override: None,
-        no_budget: false,
-        frozen_learning: false,
-        no_holdout: false,
-        no_audit: false,
-        force: false,
-        dangerously_skip_permissions: false,
-        log_file: None,
-        skip_preflight: false,
-        screenshots: false,
-        screenshot_interval: 60,
-        screenshot_dir: None,
-        batch_size: None,
-        // Neither flag: the resumed run follows `[runner] worktree_per_task`.
-        worktree_per_task: false,
-        no_worktree_per_task: false,
-        rich_topology: false,
-        promote: None,
-        max_parallel_plans: None,
-        fail_fast: false,
-    };
+        ..PlanRunArgs::for_plans(plan_dir)
+    });
     cmd_plan(cli, plan_cmd).await
 }
 
@@ -2177,36 +1928,11 @@ async fn resume_graph_run(
             println!("{line}");
         }
     }
-    let plan_cmd = PlanCmd::Run {
-        plans_dir: plan.dir.clone(),
+    let plan_cmd = PlanCmd::Run(PlanRunArgs {
         resume_plan: Some(workdir.join(".roko/state/graph")),
-        approval: false,
-        no_tui: true,
-        max_retries: None,
         max_tasks,
-        dry_run: false,
-        fresh: false,
-        force_resume: false,
-        budget_override: None,
-        no_budget: false,
-        frozen_learning: false,
-        no_holdout: false,
-        no_audit: false,
-        force: false,
-        dangerously_skip_permissions: false,
-        log_file: None,
-        skip_preflight: false,
-        screenshots: false,
-        screenshot_interval: 60,
-        screenshot_dir: None,
-        batch_size: None,
-        worktree_per_task: false,
-        no_worktree_per_task: false,
-        rich_topology: false,
-        promote: None,
-        max_parallel_plans: None,
-        fail_fast: false,
-    };
+        ..PlanRunArgs::for_plans(plan.dir.clone())
+    });
     cmd_plan(cli, plan_cmd).await
 }
 
@@ -3086,73 +2812,164 @@ fn validate_graph_selected_plans_before_run(workdir: &Path, plans_dir: &Path) ->
     Ok(())
 }
 
-/// The `plan run` flags the Graph engine, the only engine, does not
-/// implement (gap-d60281), each with what to use instead. `plan run` stops on
-/// any of them rather than run without it. `--force` (the disk-space
-/// pre-check) and `--log-file` are implemented.
-fn graph_unsupported_flags(
-    skip_preflight: bool,
-    screenshots: bool,
-    screenshot_interval: u64,
-    screenshot_dir: Option<&std::path::Path>,
-    batch_size: Option<usize>,
-) -> Vec<&'static str> {
-    let mut unsupported = Vec::new();
-    if skip_preflight {
-        unsupported.push("--skip-preflight: the Graph engine always runs its provider preflight");
+/// `roko plan run`: validate the plans, then preview them (`--dry-run`), hand
+/// the run to the roko serve that owns the workspace, or run them here
+/// ([`cmd_plan_run_engine`]).
+async fn cmd_plan_run(cli: &Cli, args: PlanRunArgs) -> Result<i32> {
+    // `--config` names the run's config (bug-4ed3c2): a file that does
+    // not exist is an error, not a fall back to the workspace's.
+    if let Some(config) = &cli.config
+        && !config.is_file()
+    {
+        anyhow::bail!("--config {}: no such file", config.display());
     }
-    // 60 is `--screenshot-interval`'s default.
-    if screenshots || screenshot_interval != 60 || screenshot_dir.is_some() {
-        unsupported.push(
-            "--screenshots, --screenshot-interval and --screenshot-dir: plan runs take no \
-             screenshots; capture the TUI with `roko screenshot`",
+
+    // Resolve workdir FIRST (before using plans_dir)
+    let wd = resolve_workdir(cli);
+    let layout = RokoLayout::for_project(&wd);
+
+    // Resolve plans_dir relative to workdir if not absolute
+    let resolved_plans_dir = if args.plans_dir.is_absolute() {
+        args.plans_dir.clone()
+    } else {
+        wd.join(&args.plans_dir)
+    };
+
+    // ── Wrong cwd detection ────────────────────────────────────────
+    // If plans dir doesn't exist but cwd looks like a plan directory,
+    // give the user a clear hint to run from the workspace root.
+    if !resolved_plans_dir.exists()
+        && (wd.join("tasks.toml").exists() || wd.join("plan.md").exists())
+    {
+        let workspace_root = wd
+            .ancestors()
+            .find(|p| p.join("Cargo.toml").exists() || p.join(".roko").exists())
+            .unwrap_or(&wd);
+        anyhow::bail!(
+            "plans directory not found at {}.\n\
+             It looks like you're inside a plan directory. \
+             Run from the workspace root instead:\n  cd {}",
+            resolved_plans_dir.display(),
+            workspace_root.display()
         );
     }
-    if batch_size.is_some() {
-        unsupported.push(
-            "--batch-size: plan runs do not pause after N plans; run the plans in smaller sets",
-        );
+
+    // ── Mandatory validation: reject malformed plans before execution ──
+    // Runs in both normal and `--dry-run` mode.
+    if let Some(exit_code) = validate_before_run(&resolved_plans_dir, &wd, args.no_holdout) {
+        return Ok(exit_code);
     }
-    unsupported
+
+    // Cross-plan Graph semantics belong to the exact set selected by
+    // `plan_loader` (one root plan, or the root's immediate plans),
+    // not to the generic validator's recursive file discovery. Run
+    // this preflight before both dry-run and workspace-lock mutation.
+    validate_graph_selected_plans_before_run(&wd, &resolved_plans_dir)?;
+
+    // ── Dry-run mode: parse plans + show summary without executing ──
+    if args.dry_run {
+        return cmd_plan_dry_run(
+            &resolved_plans_dir,
+            cli,
+            &wd,
+            args.parallel_plans(),
+            &roko_cli::graph_checkpoint::ResumeOptions {
+                resume_plan: args.resume_plan.as_deref(),
+                fresh: args.fresh,
+                force_resume: args.force_resume,
+                max_tasks: args.max_tasks,
+                max_retries: args.max_retries,
+                rich_topology: args.rich_topology,
+            },
+        )
+        .await;
+    }
+
+    // ── Workspace server check ────────────────────────────────────
+    // When a live `roko-serve` process owns this workspace, forward
+    // the run to the server rather than executing locally.  The
+    // server already holds the runner lock so we must not acquire it.
+    if let Some(endpoint) = roko_cli::serve_client::discover_workspace_server(&wd) {
+        // The server runs the plan under its own config (bug-4ed3c2).
+        if let Some(config) = &cli.config {
+            anyhow::bail!(
+                "--config {} cannot be used when a server owns this workspace: the \
+                 server runs the plan under its own config; stop the server first",
+                config.display()
+            );
+        }
+        // A frozen run must not share its workspace with a server,
+        // whose own runs and timers write learned state (decision 2218).
+        if args.frozen_learning {
+            anyhow::bail!(
+                "--frozen-learning cannot be used when a server owns this workspace: \
+                 the server's runs and timers write learned state; stop the server first"
+            );
+        }
+        if args.no_holdout {
+            anyhow::bail!(
+                "--no-holdout cannot be used when a server owns this workspace: the \
+                 server runs the plan under its own config; set [experiments] maximize \
+                 = true there, or stop the server first"
+            );
+        }
+        if args.no_audit {
+            anyhow::bail!(
+                "--no-audit cannot be used when a server owns this workspace: the \
+                 server runs the plan under its own config; set [audit] enabled = false \
+                 there, or stop the server first"
+            );
+        }
+        return roko_cli::serve_client::run_plan_via_server(
+            &wd,
+            &resolved_plans_dir,
+            &endpoint,
+            args.fresh,
+            !args.tui,
+            cli.json,
+            args.parallel_plans(),
+            // server-incompatible flags
+            args.max_retries,
+            args.max_tasks,
+            args.budget_override,
+            args.no_budget,
+            cli.model.clone(),
+            args.dangerously_skip_permissions,
+            args.log_file.clone(),
+            args.worktree_flag().is_some(),
+            args.rich_topology,
+            args.resume_plan.clone(),
+        )
+        .await;
+    }
+
+    // A plan run mutates shared workspace/runtime state. Use the
+    // runner-exclusive lock (roko.runner.lock) so that read-only
+    // commands holding a shared workspace lock (roko.lock) can
+    // coexist with an active plan run without being blocked.
+    let _lock = roko_cli::workspace_lock::acquire_runner_lock(layout.root())?;
+
+    cmd_plan_run_engine(&resolved_plans_dir, &wd, cli, &args).await
 }
 
 /// Execute plans via the Graph Engine path.
 ///
 /// Loads the plans under `plans_dir` (`runner::plan_loader`), converts each to a Graph
 /// via `roko_graph::convert::plan_to_graph` (default) or
-/// `roko_graph::topology::ProductionPlanTopology` (when `rich_topology` is
-/// true), and runs them through the GraphEngine with the default cell registry.
+/// `roko_graph::topology::ProductionPlanTopology` (when `--rich-topology` is
+/// given), and runs them through the GraphEngine with the default cell registry.
 async fn cmd_plan_run_engine(
     plans_dir: &std::path::Path,
     workdir: &std::path::Path,
     cli: &Cli,
-    resume_plan: Option<&std::path::Path>,
-    fresh: bool,
-    force_resume: bool,
-    max_retries: Option<u32>,
-    max_tasks: usize,
-    budget_override: Option<f64>,
-    no_budget: bool,
-    frozen_learning: bool,
-    no_holdout: bool,
-    no_audit: bool,
-    cli_model_override: Option<String>,
-    dangerously_skip_permissions: bool,
-    log_file: Option<&std::path::Path>,
-    worktree_flag: Option<bool>,
-    rich_topology: bool,
-    promote: Option<String>,
-    no_tui: bool,
-    max_parallel_plans: Option<usize>,
-    fail_fast: bool,
-    force: bool,
+    args: &PlanRunArgs,
 ) -> Result<i32> {
     use roko_cli::graph_execution::plan_runner::{
         PlanRunInterruptHandle, install_plan_run_signal_handlers, run_graph_plan,
     };
 
-    let worktrees = roko_cli::graph_execution::WorktreeMode::resolve(worktree_flag, workdir);
-    if promote.is_some() && !worktrees.per_task() {
+    let worktrees = roko_cli::graph_execution::WorktreeMode::resolve(args.worktree_flag(), workdir);
+    if args.promote.is_some() && !worktrees.per_task() {
         anyhow::bail!(
             "--promote needs per-task worktrees: pass --worktree-per-task or set \
              [runner] worktree_per_task = true"
@@ -3197,31 +3014,35 @@ async fn cmd_plan_run_engine(
         output: RunOutput {
             quiet: cli.quiet,
             json: cli.json,
-            tui: !no_tui,
-            log_file: log_file.map(std::path::Path::to_path_buf),
+            // The live view shows the run on a terminal; `--tui` opens the
+            // dashboard instead (gap-2c87f0).
+            tui: args.tui,
+            log_file: args.log_file.clone(),
         },
-        checkpoint: CheckpointMode::from_flags(fresh, force_resume),
-        resume_plan: resume_plan.map(std::path::Path::to_path_buf),
-        max_retries,
-        max_tasks,
-        budget: BudgetMode::from_flags(no_budget, budget_override),
-        cli_model_override,
-        dangerously_skip_permissions,
+        checkpoint: CheckpointMode::from_flags(args.fresh, args.force_resume),
+        resume_plan: args.resume_plan.clone(),
+        max_retries: args.max_retries,
+        max_tasks: args.max_tasks,
+        budget: BudgetMode::from_flags(args.no_budget, args.budget_override),
+        // The global `--model` (aliases `--force-model`, `--force-backend`)
+        // is the run's one model override.
+        cli_model_override: cli.model.clone(),
+        dangerously_skip_permissions: args.dangerously_skip_permissions,
         worktrees,
-        rich_topology,
-        promote,
+        rich_topology: args.rich_topology,
+        promote: args.promote.clone(),
         state_hub: Some(state_hub),
         interrupt: Some(interrupt),
-        max_parallel_plans,
-        fail_fast,
+        max_parallel_plans: args.parallel_plans(),
+        fail_fast: args.fail_fast,
         live_agent_output,
-        force_disk_check: force,
+        force_disk_check: args.force,
         switches: RunSwitches {
             // `--frozen-learning` holds learned state fixed for this run alone.
-            frozen_learning,
+            frozen_learning: args.frozen_learning,
             // `--no-holdout` runs it in maximize mode (decision 4115).
-            no_holdout,
-            no_audit,
+            no_holdout: args.no_holdout,
+            no_audit: args.no_audit,
         },
         ..GraphPlanRunParams::new(plans_dir, workdir)
     };
@@ -3635,35 +3456,5 @@ verify = [{{ phase = "test", command = "cargo test -p demo --lib retry" }}]
         assert!(early.decisions[0].score < at_load.decisions[0].score);
         set_mode("enforce");
         assert_eq!(spec_gate_before_run(&plans, workspace.path(), false), None);
-    }
-
-    /// gap-d60281: `plan run` stops on a flag the Graph engine does not
-    /// implement and says what to use instead. `--force` and `--log-file`,
-    /// which it implements, take no part in the check.
-    #[test]
-    fn graph_plan_run_rejects_or_honours_legacy_flags() {
-        assert!(graph_unsupported_flags(false, false, 60, None, None).is_empty());
-
-        let preflight = graph_unsupported_flags(true, false, 60, None, None);
-        assert!(
-            preflight[0].starts_with("--skip-preflight"),
-            "{preflight:?}"
-        );
-
-        let dir = std::path::Path::new("shots");
-        for shots in [
-            graph_unsupported_flags(false, true, 60, None, None),
-            graph_unsupported_flags(false, false, 30, None, None),
-            graph_unsupported_flags(false, false, 60, Some(dir), None),
-        ] {
-            assert_eq!(shots.len(), 1, "{shots:?}");
-            assert!(shots[0].contains("roko screenshot"), "{shots:?}");
-        }
-
-        let batch = graph_unsupported_flags(false, false, 60, None, Some(5));
-        assert!(batch[0].starts_with("--batch-size"), "{batch:?}");
-
-        let all = graph_unsupported_flags(true, true, 30, Some(dir), Some(5));
-        assert_eq!(all.len(), 3, "{all:?}");
     }
 }

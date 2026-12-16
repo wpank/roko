@@ -15,7 +15,7 @@ Before the first task, `preflight` emits the plan of a stand-in task into a scra
 3. reserves every attempt Roko may make on the run's budget line (`Ledger.reserve`: `max_retries` + 1 attempts, each
    an equal share of the task's worst case, $0 when unbilled), because Roko retries without the driver. A refusal
    ends the task `aborted_cap` (reason `budget`) before any model call. Then it runs
-   `roko --repo <ws> --model <m> plan run <plan> --no-tui` (never `roko run`), in its own session, killed at the
+   `roko --repo <ws> --model <m> plan run <plan>` (never `roko run`), in its own session, killed at the
    task's wall-clock cap (status `timeout`). An arm whose `[roko]` table says `audit = false` adds `--no-audit`
    (`run_switches`): Roko audits a share of its passes by default since 22ac6f06b (gap-d76b1b), and an audit
    dispatches models besides the arm's own (bug-082810), so a pinned arm turns them off;
@@ -334,7 +334,7 @@ def run_task(ctx: harness.TaskContext) -> harness.TaskOutcome:
         _reserve(ctx.ledger, keys, task_bound / (max_retries + 1) if ctx.billed else 0.0)
         reserved = keys
         dispatched = True
-        ran = _roko([*head, "plan", "run", str(emitted.plan_dir), "--no-tui", *run_switches(ctx.arm)], ctx.workdir,
+        ran = _roko([*head, "plan", "run", str(emitted.plan_dir), *run_switches(ctx.arm)], ctx.workdir,
                     env, _left(ctx, clock), jail)
         transcript.append(ran.event("run"))
         evidence = read_evidence(ctx.workdir, emitted.slug, proxy_rows=_proxy_rows(ctx))

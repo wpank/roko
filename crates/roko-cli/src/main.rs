@@ -1106,14 +1106,15 @@ Examples:
     },
 
     // ── Utilities ───────────────────────────────────────────────────
-    /// Resume a plan execution from its last checkpoint.
+    /// Resume plan runs from their Graph checkpoints in `.roko/state/graph/`.
     #[command(after_help = "\
 Examples:
-  roko resume                         Resume from default snapshot
-  roko resume run_4823                Resume a specific run by ID
+  roko resume                         Resume every plan's checkpoint
+  roko resume graph-run-20261003T101500   Resume one run's plan
   roko resume --max-tasks 2           Resume, running at most 2 tasks per plan at once")]
     Resume {
-        /// Run or plan ID to resume (optional — defaults to most recent snapshot).
+        /// A Graph run's id: resume that run's plan from its checkpoint.
+        /// Without it, every plan with a checkpoint resumes.
         run_id: Option<String>,
         /// Maximum concurrent tasks per plan (0 keeps the config/default
         /// value). Any value resumes the run: it is not part of the
@@ -1258,7 +1259,7 @@ impl PlanCmd {
             | Self::Validate { .. }
             | Self::Index { .. }
             | Self::Queue { .. }
-            | Self::Run { .. }
+            | Self::Run(_)
             | Self::Pause { .. }
             | Self::Resume { .. }
             | Self::Cancel { .. }

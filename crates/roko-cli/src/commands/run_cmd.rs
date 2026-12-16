@@ -407,40 +407,19 @@ async fn run_plan_dir(cli: &Cli, plans_dir: PathBuf, args: &RunArgs) -> Result<i
     }
 
     // Neither worktree flag: the run follows `[runner] worktree_per_task`,
-    // resolved as `roko plan run` resolves it (backlog 3112).
-    let (worktree_flag, no_worktree_flag) = (false, false);
-    let plan_cmd = PlanCmd::Run {
-        plans_dir,
+    // resolved as `roko plan run` resolves it (backlog 3112). A plan run
+    // started this way learns as usual (2219: `--frozen-learning` is a `plan
+    // run` flag).
+    let plan_cmd = PlanCmd::Run(super::plan::PlanRunArgs {
         resume_plan: args.resume_plan.clone(),
-        approval: args.tui,
-        no_tui: false,
+        tui: args.tui,
         max_retries: args.max_retries,
-        max_tasks: 0,
         dry_run: args.dry_run,
         fresh: args.fresh,
-        force_resume: false,
-        budget_override: None,
-        no_budget: false,
-        force: false,
-        dangerously_skip_permissions: false,
-        log_file: None,
-        skip_preflight: false,
-        screenshots: false,
-        screenshot_interval: 60,
-        screenshot_dir: None,
-        batch_size: None,
-        worktree_per_task: worktree_flag,
-        no_worktree_per_task: no_worktree_flag,
-        rich_topology: false,
-        // A one-task run learns as usual (2219: `--frozen-learning` is a
-        // `plan run` flag).
-        frozen_learning: false,
         no_holdout: args.no_holdout,
         no_audit: args.no_audit,
-        promote: None,
-        max_parallel_plans: None,
-        fail_fast: false,
-    };
+        ..super::plan::PlanRunArgs::for_plans(plans_dir)
+    });
     // Leaves the operator checkout as it found it: `roko plan run` does not
     // rebuild the plan indexes after a run that succeeds (1222, bug-26935e),
     // and this is the same run, so it does not either.

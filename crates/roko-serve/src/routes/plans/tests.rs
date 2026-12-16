@@ -1061,10 +1061,12 @@ async fn generate_plan_from_prompt_calls_the_runtime_with_the_prompt() {
         .and_then(Value::as_str)
         .expect("plan_id in response");
     assert!(!plan_id.is_empty(), "plan_id must not be empty");
+    let op_id = body["id"].as_str().expect("the operation's id");
 
     tokio::time::timeout(std::time::Duration::from_secs(1), notify.notified())
         .await
         .expect("runtime should be called");
+    wait_for_operation_task(&state, op_id).await;
 
     let calls = calls.lock().expect("lock calls");
     assert_eq!(calls.len(), 1);
@@ -2105,6 +2107,27 @@ async fn ended_plan_status(state: &Arc<AppState>, id: &str) -> Value {
     })
     .await
     .expect("the run ends")
+}
+
+/// Wait, at most five seconds, until operation `op_id`'s task has ended. A plan
+/// generation records how it ended (`.roko/state/operations.jsonl`) and
+/// publishes its last events after its runtime call returns; a test that ends
+/// first drops its temporary workspace under them, and the writes recreate it
+/// in `TMPDIR` (bug-6f70e8).
+async fn wait_for_operation_task(state: &AppState, op_id: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while state
+            .runs
+            .read()
+            .await
+            .operation(op_id)
+            .is_some_and(|op| !op.handle.is_finished())
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the operation's task ends");
 }
 
 /// Wait, at most five seconds, until `done` holds.
@@ -3361,7 +3384,7 @@ async fn a_chat_host_plan_is_generated_for_a_chat_host() {
         let (_dir, state) = test_state_with_runtime(runtime);
 
         let notified = notify.notified();
-        start_plan_generation(
+        let (op_id, _) = start_plan_generation(
             &state,
             "Build a widget library".into(),
             &origin,
@@ -3373,6 +3396,7 @@ async fn a_chat_host_plan_is_generated_for_a_chat_host() {
         tokio::time::timeout(std::time::Duration::from_secs(1), notified)
             .await
             .expect("runtime should be called");
+        wait_for_operation_task(&state, &op_id).await;
 
         let recorded: Vec<&str> = calls
             .lock()

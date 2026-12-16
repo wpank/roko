@@ -585,11 +585,13 @@ type Unsaved = VecDeque<(String, Outcome)>;
 /// # Persistence
 ///
 /// A registry loaded from a health file ([`Self::load_or_new`]) saves the
-/// outcomes it records to that file about [`HEALTH_SAVE_DEBOUNCE`] after the
-/// last one, and when it is dropped; [`Self::save`] saves them at once. A
-/// save does not write the registry's records: under the file's
-/// cross-process lock it applies each outcome recorded since the previous
-/// save to the record on file ([`ProviderHealth::apply`]). Processes that
+/// outcomes it records to that file 100 ms after the last one, and when it
+/// is dropped; [`Self::save`] saves them at once. A save does not write the
+/// registry's records: under the file's cross-process lock it applies each
+/// outcome recorded since the previous save to the record on file, in the
+/// order they were recorded. An outcome always counts, and moves the failure
+/// streak and the circuit only when the file holds no later outcome of the
+/// other kind, so one saved late never undoes a newer trip. Processes that
 /// share a workspace, such as roko serve and a plan run, therefore add up
 /// each other's outcomes for a provider both use instead of replacing them
 /// (bug-c3c2dc), keep the providers only one of them saw (bug-cfe0be), and a

@@ -2,8 +2,8 @@
 
 > **v3 depth file** -- `/docs/v3/depth/12-safety/sandboxing-5-level.md`
 > Canonical source: v1 `docs/archive/v1/11-safety/06-sandboxing.md`
-> Status: **Complete** (E34 8/8). Five `SandboxLevel` variants with `PluginTier`
-> mapping, `SandboxPolicy` enforcement, and path-level sandbox checks are live.
+> Status: **Complete** (E34 8/8). Five `SandboxLevel` variants, `SandboxPolicy`
+> enforcement, and path-level sandbox checks are live.
 
 ---
 
@@ -81,27 +81,12 @@ the tool layer, and feedback the agent can act on when a policy blocks it.
 
 ---
 
-## 4. Plugin Tier Mapping
+## 4. Plugin Tiers Are Separate
 
-Each `PluginTier` maps monotonically to a `SandboxLevel`:
-
-```rust
-impl From<PluginTier> for SandboxLevel {
-    fn from(tier: PluginTier) -> Self {
-        match tier {
-            PluginTier::Kernel    => Self::None,
-            PluginTier::Trusted   => Self::Observe,
-            PluginTier::Standard  => Self::Restrict,
-            PluginTier::Sandboxed => Self::Isolate,
-            PluginTier::Untrusted => Self::Quarantine,
-        }
-    }
-}
-```
-
-This ensures that more trusted plugins receive more permissive sandboxes and that
-the mapping is a monotone function: upgrading trust always widens (or maintains)
-access, and downgrading always narrows it.
+A `PluginTier` does not choose a `SandboxLevel`: no code maps one onto the other. The
+sandbox level is the agent's, from `[runner] sandbox_level` (`restrict` by default). A
+plugin's or MCP server's tier bounds only its own tools, through `check_plugin_tier`
+([12-SAFETY section 3.2](../../12-SAFETY.md#32-plugin-tier-enforcement)).
 
 ---
 

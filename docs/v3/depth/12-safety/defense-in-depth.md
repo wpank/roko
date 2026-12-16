@@ -240,7 +240,7 @@ The rest of the safety chapter decomposes the spine:
 | `taint-tracking-ifc.md` | Trust-origin lattice, information flow control |
 | `permits-allowlists.md` | ToolPermission, the tool policy (`EffectiveToolPolicy`), role matrix |
 | `loop-detection.md` | Non-widening validation, circuit breakers |
-| `sandboxing-5-level.md` | Five sandbox levels, plugin tier mapping |
+| `sandboxing-5-level.md` | Five sandbox levels, effective policies |
 | `prompt-security.md` | Hallucination detection, injection defense |
 | `threat-model.md` | Trust assumptions, attack surfaces |
 | `corrigibility-5-head.md` | Five-head lexicographic ordering |

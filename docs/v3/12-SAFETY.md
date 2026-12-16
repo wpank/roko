@@ -324,11 +324,12 @@ Five plugin tiers bound what a plugin or an MCP server may do:
 
 `check_plugin_tier()` (`roko-agent/src/safety/capabilities.rs`) checks one capability
 (`ReadPath`, `WritePath`, `Exec` or `Network`, roko-core's `PluginAccessCapability`) against a
-tier. The MCP handler resolver applies it to an MCP server's tools when server tiers are
-configured, a server with no tier counting as `Sandboxed` (`roko-agent/src/mcp/handler.rs`),
-and ACP applies it to the tools of the MCP servers an editor session connects
-(`roko-acp/src/bridge_events/tools.rs`). The capability a tool needs is read from its name.
-Only Trusted and Kernel plugins may read secrets (`PluginTier::allows_secrets`).
+tier; the capability a tool needs is read from its name. ACP applies it at `Sandboxed` to the
+tools of every MCP server an editor session connects (`roko-acp/src/bridge_events/tools.rs`),
+so they may read but not write, run commands or reach the network. The in-process MCP handler
+resolver (`roko-agent/src/mcp/handler.rs`) applies it only when it is given server tiers, which
+no production path does: the `tier` of a server in an MCP config file is parsed and listed, not
+enforced. Only Trusted and Kernel plugins may read secrets (`PluginTier::allows_secrets`).
 
 ### 3.3 Relation to Recent Research
 
@@ -742,17 +743,12 @@ graph LR
 | Isolate | Tier 2 | No | No | No |
 | Quarantine | most_restricted | No | No | No |
 
-### 6.3 Plugin Tier Mapping
+### 6.3 Plugin Tiers and Sandbox Levels
 
-Plugin tiers map monotonically to sandbox levels:
-
-| Plugin Tier | Sandbox Level |
-|---|---|
-| Kernel (5) | None |
-| Trusted (4) | Observe |
-| Standard (3) | Restrict |
-| Sandboxed (2) | Isolate |
-| Untrusted (1) | Quarantine |
+Plugin tiers and sandbox levels are separate settings, and no code maps one onto the
+other. A plugin's or MCP server's tier bounds the capabilities of its own tools
+(Section 3.2); the sandbox level is the agent's, from `[runner] sandbox_level`
+(`restrict` by default).
 
 ### 6.4 Enforcement
 
@@ -1726,7 +1722,7 @@ cargo clippy --workspace --no-deps -- -D warnings
 | [Defense in Depth](depth/12-safety/defense-in-depth.md) | The defense layers, and which depth file covers each concern |
 | [Five-Head Corrigibility](depth/12-safety/corrigibility-5-head.md) | Five-head evaluation, CorrigibilityHook, dispatch context |
 | [Taint Tracking](depth/12-safety/taint-tracking-ifc.md) | Trust-origin lattice, TaintTracker API, persistence |
-| [Five-Level Sandboxing](depth/12-safety/sandboxing-5-level.md) | Five sandbox levels, effective policies, plugin tier mapping |
+| [Five-Level Sandboxing](depth/12-safety/sandboxing-5-level.md) | Five sandbox levels, effective policies |
 | [Capability Tokens](depth/12-safety/capability-tokens.md) | Compile-time capability tokens: research background for a design roko does not implement |
 | [Permits and Allowlists](depth/12-safety/permits-allowlists.md) | ToolPermission, the tool policy (`EffectiveToolPolicy`), role matrix |
 | [Cognitive Kernel Safety](depth/12-safety/cognitive-kernel-safety.md) | Namespaces, cognitive signals, engram syscalls, scheduling |

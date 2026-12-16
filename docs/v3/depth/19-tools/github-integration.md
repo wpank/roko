@@ -126,7 +126,9 @@ production caller, so a plan run does not:
 - poll CI or merge with `merge_method`.
 
 gap-cd51b7 tracks these steps. The cloud worker (`roko worker`) is the one place roko pushes: it pushes
-`impl/<plan>` and opens a pull request through `github.create_pr`.
+`impl/<plan>` and opens a pull request through `github.create_pr`. Its `GITHUB_TOKEN` reaches git only in the
+environment of the clone and the push, as an `http.extraheader` for the repository's host: no git argument and no
+file holds it, the clone's `origin` is the plain URL, and the push runs no hooks (`crates/roko-cli/src/worker/cloud.rs`).
 
 ---
 

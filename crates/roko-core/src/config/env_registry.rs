@@ -2021,17 +2021,23 @@ mod tests {
         assert_eq!(parsed.len(), registry.len());
     }
 
+    /// find-4172b5: the one on/off switch parser turns a switch on for `1`,
+    /// `true`, `yes` and `on`, in any case and with spaces around it, and
+    /// leaves it off for anything else, or when it is unset.
     #[test]
     fn bool_env_consistency() {
-        // Verify that parse_bool_env in schema.rs and the env_flag_enabled pattern
-        // both accept the same canonical vocabulary.
-        use crate::config::schema::parse_bool_env;
-        for truthy in &["1", "true", "yes", "on", "TRUE", "Yes", "ON"] {
+        use crate::config::schema::{env_flag, parse_bool_env};
+        for truthy in &[
+            "1", "true", "yes", "on", "TRUE", "Yes", "ON", " yes ", "\ton\n",
+        ] {
             assert!(parse_bool_env(truthy), "{truthy} should be truthy");
         }
-        for falsy in &["0", "false", "no", "off", "FALSE", "No", "OFF", ""] {
+        for falsy in &[
+            "0", "false", "no", "off", "FALSE", "No", "OFF", "", "2", "enabled",
+        ] {
             assert!(!parse_bool_env(falsy), "{falsy} should be falsy");
         }
+        assert!(!env_flag("ROKO_TEST_SWITCH_NOBODY_SETS_4172B5"));
     }
 
     #[test]

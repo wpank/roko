@@ -972,12 +972,7 @@ impl ClaudeCliAgent {
     }
 
     fn debug_enabled() -> bool {
-        std::env::var_os("ROKO_DEBUG")
-            .map(|value| {
-                let value = value.to_string_lossy().trim().to_ascii_lowercase();
-                matches!(value.as_str(), "1" | "true" | "yes" | "on")
-            })
-            .unwrap_or(false)
+        roko_core::config::env_flag("ROKO_DEBUG")
     }
 
     fn parse_stream_event(line: &str) -> Option<Value> {

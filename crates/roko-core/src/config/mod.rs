@@ -90,7 +90,8 @@ pub use schema::{
     StuckPatternConfig, SubscriptionConfig, SubscriptionFilterConfig, SubscriptionTrigger,
     TestFailureBudgetConfig, TimeOverrunConfig, ToolProfileConfig, ToolsConfig, TracingConfig,
     TuiConfig, ValidationConfig, WatcherConfig, WatcherPathConfig, WatcherThresholds,
-    WebhooksConfig, WorktreeCountConfig, builtin_profiles, resolve_profile,
+    WebhooksConfig, WorktreeCountConfig, builtin_profiles, env_flag, parse_bool_env,
+    resolve_profile,
 };
 pub use serve::GitHubConfig;
 pub use spec_quality::{SpecQualityConfig, SpecQualityMode};

@@ -73,7 +73,9 @@ fn embed_fallback(cfg: &str, why: &str) {
     println!("cargo:rustc-cfg={cfg}");
 }
 
-/// True when the variable is set to 1, true, yes or on (any case).
+/// True when the variable is set to 1, true, yes or on (any case): a copy
+/// of `roko_core::config::parse_bool_env`, roko's one switch parser, since a
+/// build script cannot link roko-core.
 fn env_flag(name: &str) -> bool {
     env::var(name).is_ok_and(|value| {
         matches!(

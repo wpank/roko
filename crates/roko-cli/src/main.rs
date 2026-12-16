@@ -2471,9 +2471,6 @@ fn load_env_file(path: &Path) -> Result<Vec<(String, String)>> {
     Ok(entries)
 }
 
-// Re-export for crate-internal callers (e.g. `crate::resolve_mcp_config_with_autodiscovery`).
-pub use commands::mcp::resolve_mcp_config_with_autodiscovery;
-
 // -----------------------------------------------------------------------
 // Tests
 // -----------------------------------------------------------------------

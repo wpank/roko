@@ -34,6 +34,16 @@ Not done in the 2026-12-09 refactor round (RC3 reached CMD-01..06, 08, 12 and 13
 that work/refactor-cmd already removed the per-command `--workdir`/`--json` fields, the deprecated commands and
 the typed-overrides layer, so line numbers in the audit text below have moved.
 
+2026-12-16 (R2-5, work/r2-cli): step (4) is done: `dispatch_config` owns every `roko config` arm and main.rs
+has one line for it (the five `unreachable!` arms are gone). The rest is not, for these reasons. (1) The two
+secret commands write different stores: `config set-secret` writes `~/.roko/.env` (loaded into the process
+environment at startup), `config secrets set` writes the profile store `.roko/secrets.toml`; folding one into
+the other picks which store provider keys live in, which is a design call (and R2-9's config-loader secrets
+work is in flight). (2)/(3) change spellings the docs and the guide use (`config set-secret`, `config init`),
+so they need the alias plan the lead chooses. (5) The library `config_cmd.rs` holds the config file writers
+(`write_checked_config`, `append_checked_config`), validate, migrate, edit and doctor as well as the wizard, so
+`config_wizard.rs` would misname it; a split, not a rename, is the fix.
+
 ## Plan
 
 (1) fold `set-secret`/`check-secrets` into `config secrets set` / `config secrets check` and delete the flat pair (keep them as hidden aliases for one release with an `eprintln!` warning). (2) Merge `config doctor` into `config validate` (one report; `--quick` for the cheap part). (3) Make `roko setup` the one interactive onboarding: `config init` becomes `setup --global`. (4) Let `dispatch_config` own every arm, so main.rs has one line `Command::Config { cmd } => commands::config_cmd::dispatch(cli, cmd).await`. (5) Rename the two `config_cmd.rs` files so they differ (`src/config_wizard.rs` for the library one).

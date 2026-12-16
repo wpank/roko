@@ -68,7 +68,7 @@ roko plan create                 Create plan interactively
 roko plan run <dir>              Execute via Graph engine
   --resume-plan                  Resume from checkpoint
 roko plan generate <prompt>      Write plans/<slug>/ from a prompt; runs nothing
-  --from-backlog <ids>           One plan per tmp/backlog spec
+  --from-file <spec>             From a written spec instead
 roko plan regenerate <dir>       Regenerate plan tasks
 roko plan index                  Rebuild plans/INDEX.md
 roko plan pause <dir>            Pause running plan
@@ -78,8 +78,7 @@ roko plan retry <dir>            Retry failed tasks
 roko plan status <dir>           Show execution status
 roko plan queue show|validate|init  Queue manifest operations
 roko plan validate <dir>         Lint tasks.toml without executing
-
-roko backlog list|audit|mark-done  Backlog spec management
+roko plan audit                  tasks.toml statuses against the Graph runs on record
 ```
 
 ### Agents

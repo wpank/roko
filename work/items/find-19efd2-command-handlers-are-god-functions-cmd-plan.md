@@ -34,6 +34,18 @@ Not done in the 2026-12-09 refactor round (RC3 reached CMD-01..06, 08, 12 and 13
 that work/refactor-cmd already removed the per-command `--workdir`/`--json` fields, the deprecated commands and
 the typed-overrides layer, so line numbers in the audit text below have moved.
 
+2026-12-16 (R2-5, work/r2-cli): done in part. util.rs is split by command (a5f1b8207: init_cmd, doctor,
+replay, inject, index, completions; the `--serve/--share` path and the provider preflight in run_cmd.rs; two
+dead preflight helpers deleted; util.rs 154 lines), the library `init` module lives at src/init.rs and is no
+longer compiled into the binary twice, `cmd_plan` dispatches to `plan_list`, `plan_show`, `plan_create`,
+`plan_generate`, `plan_regenerate`, `plan_status` and `cmd_plan_run` (cfe23a3fc; 214 lines, from ~1,200), and
+`cmd_neuro` is gone (find-d17472). What remains of "no function over ~150 lines in commands/":
+research.rs `cmd_research` (615), job.rs `cmd_job` (518), config_cmd.rs `cmd_plugin` (432), main.rs
+`dispatch_subcommand` (~300), learn.rs `dispatch_learn` (230), index.rs `cmd_index` (222), and a dozen at
+150-215 (`python3 fn_sizes`-style scan). commands/graph.rs is still compiled twice (lib.rs `#[path]` as
+`graph_command`, and the binary's `commands::graph`), as init was. Subcommands still destructure struct
+variants rather than take `#[derive(Args)]` structs (PlanRunArgs is the first).
+
 ## Plan
 
 one file per command, each with a thin handler: move `cmd_status` into status.rs, `cmd_run` into run_cmd.rs, `cmd_init` into a new `commands/init_cmd.rs` (and move the library `init` module out of `src/commands/` to `src/init.rs` so paths stop lying), `cmd_index` into `commands/index.rs`, completions into `commands/completions.rs`. Move `build_capture_episode`/`persist_capture_episode` and the preflight helpers into library modules (`runtime_feedback/episodes.rs` already owns episodes per CLAUDE.md). Split `cmd_plan` into one `async fn plan_<sub>(cli, args)` per subcommand with typed `#[derive(Args)]` structs instead of struct-variant destructuring.

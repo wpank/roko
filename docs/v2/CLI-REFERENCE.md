@@ -641,7 +641,8 @@ They are unknown commands now, as are the deprecated aliases that outlived their
 | `roko show --live` | `roko show --dashboard` |
 | `roko replay --as-of <step>` | `roko replay --from-event <step>` |
 | `roko research enhance-prd <slug>` | `roko research enhance-plan <slug>` |
-| `roko backlog import` | `roko plan generate --from-backlog <ids>` |
+| `roko backlog import`, `list`, `mark-done` | `python3 tools/work.py`; `roko plan generate --from-file <spec>` |
+| `roko backlog audit` | `roko plan audit` |
 
 ---
 

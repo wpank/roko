@@ -816,41 +816,42 @@ impl AcpSession {
         spec.build()
     }
 
-    /// Pushes a user turn onto conversation history, then trims.
-    pub fn push_user_turn(&mut self, content: String) {
+    /// Records an answered prompt in the conversation history: the prompt as
+    /// a user turn and its answer as an assistant turn, then trims.
+    ///
+    /// The history takes a prompt only with its answer, once it is answered,
+    /// so the messages built for a prompt ([`Self::build_messages_array`])
+    /// carry the earlier turns and then the prompt once (bug-33a513), and a
+    /// prompt that was refused, failed or got no answer leaves no turn.
+    pub fn push_exchange(&mut self, prompt: String, answer: String) {
         self.conversation_history.push(ConversationTurn {
             role: TurnRole::User,
-            content,
+            content: prompt,
         });
-        self.trim_history();
-    }
-
-    /// Pushes an assistant turn onto conversation history, then trims.
-    pub fn push_assistant_turn(&mut self, content: String) {
         self.conversation_history.push(ConversationTurn {
             role: TurnRole::Assistant,
-            content,
+            content: answer,
         });
         self.trim_history();
     }
 
-    /// Trims conversation history to stay within turn count and character limits (FIFO).
+    /// Trims conversation history to stay within turn count and character
+    /// limits, oldest first, leaving a user turn at the front: an answer
+    /// whose prompt was trimmed goes with it.
     fn trim_history(&mut self) {
-        // Trim by count first.
-        while self.conversation_history.len() > MAX_HISTORY_TURNS {
+        let total_chars =
+            |history: &[ConversationTurn]| history.iter().map(|t| t.content.len()).sum::<usize>();
+        while self.conversation_history.len() > MAX_HISTORY_TURNS
+            || total_chars(&self.conversation_history) > MAX_HISTORY_CHARS
+        {
             self.conversation_history.remove(0);
-        }
-        // Then trim by total character count.
-        loop {
-            let total_chars: usize = self
+            while self
                 .conversation_history
-                .iter()
-                .map(|t| t.content.len())
-                .sum();
-            if total_chars <= MAX_HISTORY_CHARS || self.conversation_history.is_empty() {
-                break;
+                .first()
+                .is_some_and(|turn| turn.role == TurnRole::Assistant)
+            {
+                self.conversation_history.remove(0);
             }
-            self.conversation_history.remove(0);
         }
     }
 
@@ -2671,8 +2672,7 @@ context_window = 8192
     #[test]
     fn conversation_history_push_and_trim() {
         let mut session = AcpSession::new(session_params("history"));
-        session.push_user_turn("hello".into());
-        session.push_assistant_turn("hi there".into());
+        session.push_exchange("hello".into(), "hi there".into());
         assert_eq!(session.conversation_history.len(), 2);
         assert_eq!(session.conversation_history[0].role, TurnRole::User);
         assert_eq!(session.conversation_history[1].role, TurnRole::Assistant);
@@ -2682,17 +2682,23 @@ context_window = 8192
     fn conversation_history_trims_by_count() {
         let mut session = AcpSession::new(session_params("trim"));
         for i in 0..50 {
-            session.push_user_turn(format!("msg {i}"));
+            session.push_exchange(format!("msg {i}"), format!("answer {i}"));
         }
         assert!(session.conversation_history.len() <= MAX_HISTORY_TURNS);
+        assert_eq!(session.conversation_history[0].role, TurnRole::User);
+        assert_eq!(
+            session.conversation_history.last().map(|turn| &turn.content),
+            Some(&"answer 49".to_string())
+        );
     }
 
+    /// Trimming by size keeps a user turn at the front: an answer whose
+    /// prompt was trimmed goes with it.
     #[test]
     fn conversation_history_trims_by_chars() {
         let mut session = AcpSession::new(session_params("trim-chars"));
-        // Push a few large messages.
         for _ in 0..5 {
-            session.push_user_turn("x".repeat(20_000));
+            session.push_exchange("x".repeat(20_000), "ok".into());
         }
         let total: usize = session
             .conversation_history
@@ -2700,13 +2706,14 @@ context_window = 8192
             .map(|t| t.content.len())
             .sum();
         assert!(total <= MAX_HISTORY_CHARS);
+        assert_eq!(session.conversation_history[0].role, TurnRole::User);
+        assert_eq!(session.conversation_history.len() % 2, 0);
     }
 
     #[test]
     fn mode_change_clears_history() {
         let mut session = AcpSession::new(session_params("mode"));
-        session.push_user_turn("hello".into());
-        session.push_assistant_turn("hi".into());
+        session.push_exchange("hello".into(), "hi".into());
         assert_eq!(session.conversation_history.len(), 2);
 
         session.set_mode(AcpMode::Plan);
@@ -2839,8 +2846,7 @@ context_window = 8192
     #[test]
     fn build_messages_array_includes_history() {
         let mut session = AcpSession::new(session_params("messages"));
-        session.push_user_turn("first".into());
-        session.push_assistant_turn("response".into());
+        session.push_exchange("first".into(), "response".into());
 
         let messages = session.build_messages_array("system text", "current prompt");
         // system + 2 history turns + current user
@@ -2865,8 +2871,7 @@ context_window = 8192
         // Add some history.
         {
             let session = manager.get_session_mut(&session_id).unwrap();
-            session.push_user_turn("hello".into());
-            session.push_assistant_turn("hi there".into());
+            session.push_exchange("hello".into(), "hi there".into());
         }
 
         manager.persist_session(&session_id);

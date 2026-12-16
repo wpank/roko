@@ -431,9 +431,6 @@ where
         workdir = %workdir.display(),
         "handling ACP session prompt"
     );
-    if !input.is_slash_command {
-        session.push_user_turn(input.text.clone());
-    }
     let messages = match build_prompt_messages(session, params, input, route, workdir).await {
         Ok(messages) => messages,
         Err(refusal) => return PromptOutcome::Refused(refusal),
@@ -573,7 +570,8 @@ pub(super) struct PromptMessages {
 /// system prompt with the files the prompt brings in and the knowledge for
 /// it, its arm's section in place of the prompt's own, then the history and
 /// the prompt. The history reaches the model as messages
-/// ([`AcpSession::build_messages_array`]).
+/// ([`AcpSession::build_messages_array`]); it holds the session's earlier
+/// turns only, since [`settle_prompt`] records this one once it is answered.
 async fn build_prompt_messages(
     session: &AcpSession,
     params: &SessionPromptParams,
@@ -800,8 +798,8 @@ async fn send_usage_update<R, W>(
 /// abandoned ([`Refusal`]). A prompt that ran, unless it was a slash command,
 /// writes its learning records first ([`record_prompt_learning`]). Then the
 /// session takes its title from its first prompt, and its history takes the
-/// turn's answer, or gives the prompt back when nothing answered, so no user
-/// turn is left without one.
+/// prompt with its answer ([`AcpSession::push_exchange`]); a prompt that got
+/// no answer leaves no turn.
 async fn settle_prompt<R, W>(
     transport: &mut StdioTransport<R, W>,
     session: &mut AcpSession,
@@ -846,14 +844,14 @@ where
         }
     }
 
-    match &ran.stream {
-        Ok(streamed) if !input.is_slash_command && !streamed.assistant_text.is_empty() => {
-            session.push_assistant_turn(truncate_assistant_history(&streamed.assistant_text));
-        }
-        _ if !input.is_slash_command => {
-            session.conversation_history.pop();
-        }
-        _ => {}
+    if !input.is_slash_command
+        && let Ok(streamed) = &ran.stream
+        && !streamed.assistant_text.is_empty()
+    {
+        session.push_exchange(
+            input.text.clone(),
+            truncate_assistant_history(&streamed.assistant_text),
+        );
     }
 
     ran.stream.map(|streamed| streamed.prompt_result)

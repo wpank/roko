@@ -726,6 +726,15 @@ verify = [{ phase = "usage", command = "grep -q parser README.md" }]
         assert!(readings.starts_with("  1/3 tasks · 2m 0"), "{text}");
         assert!(readings.contains(" · $0.84 of $3.00 · "), "{text}");
         assert!(readings.ends_with(" · 1/3 checks"), "{text}");
+        // find-765147: `roko status` lists the run with the same SPENT, the
+        // settled spend and the open try's calls from one commit.
+        let workspace_status = crate::status_view::collect(root).await;
+        let listed = workspace_status
+            .runs
+            .iter()
+            .find(|run| run.plan_id == "demo")
+            .expect("roko status lists the run");
+        assert_eq!(term_style::money(listed.spent_usd), "$0.84");
 
         // Every task passed and the run ended: TIME is the run's own.
         let (workspace, run_id, _lock) =

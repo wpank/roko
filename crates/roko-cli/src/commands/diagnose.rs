@@ -853,9 +853,7 @@ fn run_readings(
     // Both parts come from one commit of the checkpoint, which settles a
     // try's spend as its agent's call ends, before its checks run and its
     // verdict closes it: each call counts once, settled or not (bug-80c642).
-    let spent_usd = checkpoint
-        .spent_micro_usd
-        .map(|spent| micro_to_usd(spent.saturating_add(checkpoint.held_micro_usd.unwrap_or(0))));
+    let spent_usd = checkpoint.spent_usd();
     let run_dir = RokoLayout::for_project(workdir).run_dir(&checkpoint.manifest.run_id);
     let cap_usd = roko_learn::telemetry::RunProvenanceManifest::load(&run_dir)
         .ok()

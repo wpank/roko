@@ -15,6 +15,7 @@ use commands::knowledge::{
 };
 use commands::learn::InspectSubsystem;
 use commands::plan::PlanRunArgs;
+use commands::run_cmd::RunArgs;
 use tempfile::tempdir;
 use tokio::fs;
 
@@ -94,7 +95,7 @@ fn cli_parses_global_flags() {
 fn agent_flags_parse_only_where_they_apply() {
     let cli = Cli::try_parse_from(["roko", "run", "--effort", "high", "--role", "editor", "a b"])
         .expect("run takes --effort and --role");
-    let Some(Command::Run { agent, .. }) = cli.command else {
+    let Some(Command::Run(RunArgs { agent, .. })) = cli.command else {
         panic!("not a run: {:?}", cli.command);
     };
     assert_eq!(agent.effort, Some(Effort::High));
@@ -450,7 +451,7 @@ fn cli_rejects_unknown_single_word_command() {
     let cli = Cli::try_parse_from(["roko", "fix the bug"]).expect("a quoted prompt");
     assert_eq!(cli.prompt.as_deref(), Some("fix the bug"));
     let cli = Cli::try_parse_from(["roko", "run", "fix"]).expect("a one-word run");
-    assert!(matches!(cli.command, Some(Command::Run { .. })));
+    assert!(matches!(cli.command, Some(Command::Run(RunArgs { .. }))));
 }
 
 /// bug-8589fc: an unknown first word is the error whatever follows it,
@@ -483,7 +484,7 @@ fn dream_run_reports_an_unknown_command() {
 #[test]
 fn cli_parses_run_subcommand() {
     let cli = Cli::try_parse_from(["roko", "run", "do something"]).unwrap();
-    assert!(matches!(cli.command, Some(Command::Run { .. })));
+    assert!(matches!(cli.command, Some(Command::Run(RunArgs { .. }))));
 }
 
 #[test]
@@ -510,7 +511,7 @@ fn cli_parses_run_flags() {
     ])
     .unwrap();
     match cli.command {
-        Some(Command::Run {
+        Some(Command::Run(RunArgs {
             prompt,
             plan,
             dry_run,
@@ -533,7 +534,7 @@ fn cli_parses_run_flags() {
                     role: None,
                     effort: None,
                 },
-        }) => {
+        })) => {
             assert_eq!(prompt, vec!["add".to_string(), "login".to_string()]);
             assert!(plan);
             assert!(dry_run);
@@ -556,9 +557,15 @@ fn cli_parses_run_flags() {
 #[test]
 fn cli_parses_the_dashboard_flag() {
     let cli = Cli::try_parse_from(["roko", "run", "plans/add-login", "--tui"]).unwrap();
-    assert!(matches!(cli.command, Some(Command::Run { tui: true, .. })));
+    assert!(matches!(
+        cli.command,
+        Some(Command::Run(RunArgs { tui: true, .. }))
+    ));
     let cli = Cli::try_parse_from(["roko", "run", "plans/add-login"]).unwrap();
-    assert!(matches!(cli.command, Some(Command::Run { tui: false, .. })));
+    assert!(matches!(
+        cli.command,
+        Some(Command::Run(RunArgs { tui: false, .. }))
+    ));
     let cli = Cli::try_parse_from(["roko", "plan", "run", "plans", "--tui"]).unwrap();
     assert!(matches!(
         cli.command,
@@ -575,7 +582,7 @@ fn cli_parses_run_domain() {
         Cli::try_parse_from(["roko", "run", "--domain", "research", "summarise", "it"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Run { domain: Some(ref domain), .. }) if domain == "research"
+        Some(Command::Run(RunArgs { domain: Some(ref domain), .. })) if domain == "research"
     ));
 }
 
@@ -586,29 +593,29 @@ fn cli_parses_run_no_holdout() {
     let cli = Cli::try_parse_from(["roko", "run", "--no-holdout", "fix", "it"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Run {
+        Some(Command::Run(RunArgs {
             no_holdout: true,
             no_audit: false,
             ..
-        })
+        }))
     ));
     let cli = Cli::try_parse_from(["roko", "run", "plans/add-login", "--no-holdout"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Run {
+        Some(Command::Run(RunArgs {
             no_holdout: true,
             no_audit: false,
             ..
-        })
+        }))
     ));
     let cli = Cli::try_parse_from(["roko", "run", "fix", "it"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Run {
+        Some(Command::Run(RunArgs {
             no_holdout: false,
             no_audit: false,
             ..
-        })
+        }))
     ));
 }
 
@@ -617,15 +624,15 @@ fn cli_parses_run_of_a_plan_directory() {
     let cli = Cli::try_parse_from(["roko", "run", "plans/add-login", "--fresh"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Run { ref prompt, fresh: true, .. }) if prompt == &vec!["plans/add-login".to_string()]
+        Some(Command::Run(RunArgs { ref prompt, fresh: true, .. })) if prompt == &vec!["plans/add-login".to_string()]
     ));
     let cli = Cli::try_parse_from(["roko", "run", "plans/add-login", "--resume-plan"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Run {
+        Some(Command::Run(RunArgs {
             resume_plan: Some(ref path),
             ..
-        }) if path == &PathBuf::from(".roko/state/graph")
+        })) if path == &PathBuf::from(".roko/state/graph")
     ));
 }
 
@@ -1525,11 +1532,11 @@ fn no_audit_flag_turns_the_runs_audits_off() {
         assert!(
             matches!(
                 cli.command,
-                Some(Command::Run {
+                Some(Command::Run(RunArgs {
                     no_audit: true,
                     no_holdout: false,
                     ..
-                })
+                }))
             ),
             "{args:?}"
         );
@@ -1646,7 +1653,7 @@ fn effort_value_enum_all_variants() {
     // Ensure all four variants parse.
     for name in &["low", "medium", "high", "max", "HIGH"] {
         let cli = Cli::try_parse_from(["roko", "run", "--effort", name, "a b"]).unwrap();
-        let Some(Command::Run { agent, .. }) = cli.command else {
+        let Some(Command::Run(RunArgs { agent, .. })) = cli.command else {
             panic!("not a run");
         };
         assert!(agent.effort.is_some(), "{name}");

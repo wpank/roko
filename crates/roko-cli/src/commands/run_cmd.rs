@@ -124,51 +124,85 @@ pub fn resolve_run_route(input: &RunRouteInput) -> RunRoute {
     base
 }
 
-/// What `roko run` was asked to do: its flags, as clap parsed them.
-#[derive(Debug, Clone, Default)]
+/// `roko run`'s options, as clap parses them: the prompt or plan directory
+/// and the flags of either kind of run.
+#[derive(Debug, Clone, Default, clap::Args)]
 pub(crate) struct RunArgs {
-    /// The prompt words, or one plan directory.
-    pub(crate) input: Vec<String>,
-    /// `--plan`: write a plan first, whatever the prompt's size.
+    /// The prompt (quote it), or a plan directory such as `plans/<slug>`.
+    #[arg(value_name = "PROMPT_OR_PLAN", required = true, num_args = 1..)]
+    pub(crate) prompt: Vec<String>,
+    /// Write a plan before running, whatever the prompt's size.
+    #[arg(long)]
     pub(crate) plan: bool,
-    /// `--dry-run`: print the route, or with `--plan` write the plan and stop.
+    /// Run nothing: show how the prompt would run, or with `--plan` write
+    /// the plan and stop. With a plan directory, preview the plan.
+    #[arg(long)]
     pub(crate) dry_run: bool,
-    /// `--yes`: run a `--plan` plan without asking.
+    /// Run a `--plan` plan without asking first.
+    #[arg(long, short = 'y')]
     pub(crate) yes: bool,
-    /// `--complexity`: the forced size.
-    pub(crate) complexity: Option<PlanComplexity>,
-    /// `--context`: extra context for the planner.
+    /// Force the prompt's size instead of detecting it: trivial and simple
+    /// run one task, standard and complex write a plan first.
+    #[arg(long, value_enum)]
+    pub(crate) complexity: Option<RunComplexity>,
+    /// Additional context files, directories or globs for the planner.
+    #[arg(long = "context", value_name = "PATH")]
     pub(crate) context: Vec<PathBuf>,
-    /// `--no-cascade`.
+    /// Disable cascade routing for this run.
+    #[arg(long)]
     pub(crate) no_cascade: bool,
-    /// `--serve`: one task with the HTTP control plane.
+    /// Start the HTTP control plane alongside the run (one task).
+    #[arg(long)]
     pub(crate) serve: bool,
-    /// `--share`: one task with a share URL.
+    /// Generate a shareable URL for the run (one task; starts serve if needed).
+    #[arg(long)]
     pub(crate) share: bool,
-    /// `--provider`: the provider of a one-task run.
+    /// Override the provider for this run (e.g. anthropic, openai, ollama, moonshot).
+    #[arg(long)]
     pub(crate) provider: Option<String>,
-    /// `--max-retries`.
+    /// Retries after a failed attempt of a task.
+    #[arg(long)]
     pub(crate) max_retries: Option<u32>,
-    /// `--domain`: the work-domain label of a one-task run (9121).
+    /// The work domain of a one-task run (`code`, `research`, `docs`,
+    /// `chain` or a custom label), which picks its tool policy and
+    /// verifier pack. Default: the project's `default_domain`.
+    #[arg(long, value_name = "LABEL")]
     pub(crate) domain: Option<String>,
-    /// `--fresh` (plan directories only).
+    /// With a plan directory: archive old run state and start from scratch.
+    #[arg(long)]
     pub(crate) fresh: bool,
-    /// `--resume-plan` (plan directories only).
+    /// With a plan directory: resume from engine state, as `roko plan run
+    /// --resume-plan` does (bare: the Graph checkpoints in `.roko/state/graph/`).
+    #[arg(
+        long = "resume-plan",
+        value_name = "PATH",
+        num_args = 0..=1,
+        default_missing_value = ".roko/state/graph"
+    )]
     pub(crate) resume_plan: Option<PathBuf>,
-    /// `--no-holdout`: maximize mode for this run alone (decision 4115).
+    /// Maximize mode for this run alone, as `roko plan run --no-holdout`
+    /// sets it: no learning loop is withheld, no route explores and the
+    /// spec gate holds no task out, though every decision is still
+    /// logged (decision 4115).
+    #[arg(long)]
     pub(crate) no_holdout: bool,
-    /// `--no-audit`: no audits for this run alone (decision 7103).
+    /// Run no audits, as `roko plan run --no-audit` does: no green
+    /// attempt is drawn for a deep audit, for this run alone, so audits
+    /// spend nothing (decision 7103).
+    #[arg(long)]
     pub(crate) no_audit: bool,
-    /// `--tui` (plan directories only): the dashboard instead of the live view.
+    /// With a plan directory: open the full-screen dashboard on a
+    /// terminal instead of the live view, as `roko plan run --tui` does.
+    #[arg(long)]
     pub(crate) tui: bool,
-    /// `--role` and `--effort`.
+    #[command(flatten)]
     pub(crate) agent: AgentArgs,
 }
 
 /// Main entry point for `roko run`.
 pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
     let workdir = resolve_workdir(cli);
-    let input = args.input.join(" ").trim().to_string();
+    let input = args.prompt.join(" ").trim().to_string();
     let out = roko_cli::cli_output::CliOutput::new(cli.quiet);
 
     if input.is_empty() {
@@ -248,7 +282,7 @@ pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
         .unwrap_or_default();
     let forced = args.complexity.is_some();
     // `--plan` plans whatever the size, so the prompt is not sized for it.
-    let complexity = match args.complexity {
+    let complexity = match args.complexity.map(RunComplexity::into_plan_complexity) {
         Some(complexity) => complexity,
         None if args.plan => PlanComplexity::Standard,
         None => {

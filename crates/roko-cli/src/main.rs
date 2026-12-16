@@ -626,77 +626,7 @@ Examples:
   roko run --dry-run \"Fix the login bug\"         Show how the prompt would run
   roko run plans/add-oauth2-login                Run an existing plan
   roko --json run \"Fix the login bug\"            Print the run report as JSON")]
-    Run {
-        /// The prompt (quote it), or a plan directory such as `plans/<slug>`.
-        #[arg(value_name = "PROMPT_OR_PLAN", required = true, num_args = 1..)]
-        prompt: Vec<String>,
-        /// Write a plan before running, whatever the prompt's size.
-        #[arg(long)]
-        plan: bool,
-        /// Run nothing: show how the prompt would run, or with `--plan` write
-        /// the plan and stop. With a plan directory, preview the plan.
-        #[arg(long)]
-        dry_run: bool,
-        /// Run a `--plan` plan without asking first.
-        #[arg(long, short = 'y')]
-        yes: bool,
-        /// Force the prompt's size instead of detecting it: trivial and simple
-        /// run one task, standard and complex write a plan first.
-        #[arg(long, value_enum)]
-        complexity: Option<RunComplexity>,
-        /// Additional context files, directories or globs for the planner.
-        #[arg(long = "context", value_name = "PATH")]
-        context: Vec<PathBuf>,
-        /// Disable cascade routing for this run.
-        #[arg(long)]
-        no_cascade: bool,
-        /// Start the HTTP control plane alongside the run (one task).
-        #[arg(long)]
-        serve: bool,
-        /// Generate a shareable URL for the run (one task; starts serve if needed).
-        #[arg(long)]
-        share: bool,
-        /// Override the provider for this run (e.g. anthropic, openai, ollama, moonshot).
-        #[arg(long)]
-        provider: Option<String>,
-        /// Retries after a failed attempt of a task.
-        #[arg(long)]
-        max_retries: Option<u32>,
-        /// The work domain of a one-task run (`code`, `research`, `docs`,
-        /// `chain` or a custom label), which picks its tool policy and
-        /// verifier pack. Default: the project's `default_domain`.
-        #[arg(long, value_name = "LABEL")]
-        domain: Option<String>,
-        /// With a plan directory: archive old run state and start from scratch.
-        #[arg(long)]
-        fresh: bool,
-        /// With a plan directory: resume from engine state, as `roko plan run
-        /// --resume-plan` does (bare: the Graph checkpoints in `.roko/state/graph/`).
-        #[arg(
-            long = "resume-plan",
-            value_name = "PATH",
-            num_args = 0..=1,
-            default_missing_value = ".roko/state/graph"
-        )]
-        resume_plan: Option<PathBuf>,
-        /// Maximize mode for this run alone, as `roko plan run --no-holdout`
-        /// sets it: no learning loop is withheld, no route explores and the
-        /// spec gate holds no task out, though every decision is still
-        /// logged (decision 4115).
-        #[arg(long)]
-        no_holdout: bool,
-        /// Run no audits, as `roko plan run --no-audit` does: no green
-        /// attempt is drawn for a deep audit, for this run alone, so audits
-        /// spend nothing (decision 7103).
-        #[arg(long)]
-        no_audit: bool,
-        /// With a plan directory: open the full-screen dashboard on a
-        /// terminal instead of the live view, as `roko plan run --tui` does.
-        #[arg(long)]
-        tui: bool,
-        #[command(flatten)]
-        agent: AgentArgs,
-    },
+    Run(commands::run_cmd::RunArgs),
     /// What is running, how the last runs ended and what they spent, and what to run next.
     #[command(
         visible_alias = "s",
@@ -1838,51 +1768,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             commands::init_cmd::cmd_init(target, cloud, profile, cli.model.clone(), demo).await?;
             Ok(EXIT_SUCCESS)
         }
-        Command::Run {
-            prompt,
-            plan,
-            dry_run,
-            yes,
-            complexity,
-            context,
-            no_cascade,
-            serve,
-            share,
-            provider,
-            max_retries,
-            domain,
-            fresh,
-            resume_plan,
-            no_holdout,
-            no_audit,
-            tui,
-            agent,
-        } => {
-            commands::run_cmd::cmd_run(
-                cli,
-                commands::run_cmd::RunArgs {
-                    input: prompt,
-                    plan,
-                    dry_run,
-                    yes,
-                    complexity: complexity.map(RunComplexity::into_plan_complexity),
-                    context,
-                    no_cascade,
-                    serve,
-                    share,
-                    provider,
-                    max_retries,
-                    domain,
-                    fresh,
-                    resume_plan,
-                    no_holdout,
-                    no_audit,
-                    tui,
-                    agent,
-                },
-            )
-            .await
-        }
+        Command::Run(args) => commands::run_cmd::cmd_run(cli, args).await,
         Command::Status {
             quick,
             cfactor,

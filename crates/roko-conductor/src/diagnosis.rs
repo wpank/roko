@@ -372,12 +372,14 @@ fn built_in_patterns() -> Vec<ErrorPattern> {
             case_insensitive: false,
         },
         // ---- Test failures ----
+        // libtest's failed summary, matched as `roko_core::libtest::failed`
+        // reads it: in any case, so Forge's `Test result: FAILED` counts too.
         ErrorPattern {
             name: "rust-test-failure",
-            needle: "test result: FAILED",
+            needle: roko_core::libtest::FAILED_SUMMARY,
             category: ErrorCategory::TestFailure,
             suggested_action: SuggestedIntervention::RetryWithContext,
-            case_insensitive: false,
+            case_insensitive: true,
         },
         ErrorPattern {
             name: "assertion-failed",
@@ -649,6 +651,24 @@ mod tests {
             .iter()
             .any(|r| r.category == ErrorCategory::TestFailure);
         assert!(has_test);
+    }
+
+    /// The test-failure pattern matches what the shared libtest reader reads
+    /// as a failed run, Forge's capitalised summary included, and not a
+    /// passing one.
+    #[test]
+    fn test_failure_pattern_follows_the_shared_libtest_reader() {
+        for output in [
+            "test result: FAILED. 2 passed; 1 failed; 0 ignored",
+            "Test result: FAILED. 0 passed; 1 failed; 0 skipped",
+            "test result: ok. 3 passed; 0 failed; 0 ignored",
+        ] {
+            let matched = engine()
+                .diagnose(output)
+                .iter()
+                .any(|r| r.pattern_name == "rust-test-failure");
+            assert_eq!(matched, roko_core::libtest::failed(output), "{output}");
+        }
     }
 
     #[test]

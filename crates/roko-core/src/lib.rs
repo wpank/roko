@@ -127,6 +127,9 @@ pub mod language;
 pub mod layout;
 pub mod lens_circuit_breaker;
 pub mod lens_registry;
+/// libtest's output (`cargo test`'s summaries, counts and failed tests): the
+/// one reader every crate uses.
+pub mod libtest;
 pub mod metric;
 pub mod namespace;
 pub mod obs {

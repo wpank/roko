@@ -2,7 +2,7 @@
 id = "find-ae87a1"
 kind = "finding"
 title = "The learning WAL journals model_idx as unwrap_or(0) for a model the router doesn't track, a field recovery never reads, so a future reader would credit model 0"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
@@ -10,12 +10,24 @@ subsystem = ["roko-learn/wal"]
 created = 2026-12-10
 updated = 2026-12-16
 last_verified = 2026-12-16
+last_verified_rev = "6aad49787"
 source = "tmp/refactor-2026-12-09/audit/learn.md#LEARN-12"
 anchors = ["crates/roko-learn/src/wal.rs::WalEntry", "crates/roko-learn/src/runtime_feedback/mod.rs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -rqw 'fn wal_records_no_model_index_for_an_unknown_slug' crates/roko-learn/src && cargo test -p roko-learn --lib wal_records_no_model_index_for_an_unknown_slug"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:23:15Z"
+commit = "6aad49787"
+executor = "claude-agent"
+via = "manual"
+size = "S"
+claimed_at = "2026-12-16T18:23:50Z"
+forced = false
+evidence = "crates/roko-learn/src/wal.rs: CascadeObservation and ModelCallObservation carry model_idx as Option<usize> (serde default, skipped when None), so old segments parse, an entry with no index omits the field, and no writer can journal a made-up index 0; model_call_feedback.rs ModelCallJournal writes Some(index) for a tracked slug only (older binaries require the field, so it is kept where known); recovery still finds the index by slug. The unwrap_or(0) writer itself went with cac9b3b3a (find-e6f156). Verify: cargo test -p roko-learn --lib wal_records_no_model_index_for_an_unknown_slug (1 passed): an untracked slug journals nothing, a tracked one its own index, an unindexed entry serializes without the field, an old model_idx 0 line parses to Some(0). roko-learn lib 1255 and integration tests pass; clippy and fmt clean."
 +++
 
 ## Problem

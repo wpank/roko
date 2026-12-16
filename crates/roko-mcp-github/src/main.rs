@@ -825,7 +825,7 @@ fn handle_tools_list() -> Value {
             ),
             github_read_tool(
                 "github.get_actions_status",
-                "Get the combined GitHub Actions status for a ref.",
+                "Get a ref's CI state: its check runs (GitHub Actions) and commit statuses, folded into one state (failure, pending or success).",
                 serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -1335,7 +1335,8 @@ fn handle_get_actions_status(arguments: Value) -> Result<Value, JsonRpcError> {
             "text": serde_json::json!({
                 "state": status["state"],
                 "total_count": status["total_count"],
-                "statuses": status["statuses"]
+                "statuses": status["statuses"],
+                "check_runs": status["check_runs"]
             }).to_string()
         }],
         "isError": false

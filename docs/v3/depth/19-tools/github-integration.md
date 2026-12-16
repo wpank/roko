@@ -181,8 +181,8 @@ The server's 19 tools: nine reads (`github.list_prs`, `get_pr`, `list_issues`, `
 `review_pr`, `create_issue`, `comment_issue`, `add_labels`, `create_label`, `create_branch`) and two destructive
 ones (`merge_pr`, `close_issue`); [mcp-github.md](mcp-github.md) lists them with their arguments. roko-std carries
 the same 19 definitions; a provider tool loop drops a definition that has no running server behind it rather than
-advertise a tool it cannot run. `get_actions_status` reads GitHub's combined commit-status API, which reports
-Actions-only CI as pending.
+advertise a tool it cannot run. `get_actions_status` folds a ref's check runs (GitHub Actions) and commit statuses
+into one state, the CI state `roko github status` shows too.
 
 `roko config mcp test github` starts the server and runs `initialize` and `tools/list`; it passes without a token.
 

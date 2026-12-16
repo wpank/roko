@@ -64,7 +64,7 @@ pub const GITHUB_CREATE_BRANCH: &str = "github.create_branch";
 pub const GITHUB_GET_BRANCH: &str = "github.get_branch";
 /// Canonical name: compare two branches.
 pub const GITHUB_COMPARE_BRANCHES: &str = "github.compare_branches";
-/// Canonical name: get combined GitHub Actions status for a ref.
+/// Canonical name: get a ref's CI state (check runs and commit statuses).
 pub const GITHUB_GET_ACTIONS_STATUS: &str = "github.get_actions_status";
 
 // ─── Tool count ───────────────────────────────────────────────────────────────
@@ -576,11 +576,11 @@ pub fn tool_def_compare_branches() -> ToolDef {
     )
 }
 
-/// `github.get_actions_status` — get the combined GitHub Actions status for a ref.
+/// `github.get_actions_status` — a ref's CI state from its check runs and commit statuses.
 pub fn tool_def_get_actions_status() -> ToolDef {
     github_read_tool(
         GITHUB_GET_ACTIONS_STATUS,
-        "Get the combined GitHub Actions status for a ref.",
+        "Get a ref's CI state: its check runs (GitHub Actions) and commit statuses, folded into one state (failure, pending or success).",
         serde_json::json!({
             "type": "object",
             "properties": {

@@ -39,11 +39,14 @@ below. The server ignores an argument it does not know.
 | `github.list_commits` | List commits | | `sha`, `path`, `since`, `until`, `per_page` |
 | `github.get_branch` | Branch metadata | `branch` | |
 | `github.compare_branches` | Compare two branches | `base`, `head` | |
-| `github.get_actions_status` | The combined commit status of a ref | `ref` | |
+| `github.get_actions_status` | A ref's CI state, from its check runs and commit statuses | `ref` | |
 
 The read tools carry `readOnlyHint: true`, and their catalog entries
-`permission.write = false`. `get_actions_status` reads GitHub's combined
-commit-status API, which reports Actions-only CI as pending.
+`permission.write = false`. `get_actions_status` reads both places GitHub keeps
+CI results, the check runs (where Actions reports) and the combined commit
+status (where other CI reports), and folds them into one `state`: `failure` if
+anything failed, `pending` while anything runs or when nothing has reported, else
+`success` (`fold_ci_state`). `roko github status` shows the same state.
 
 ### 2.2 Write Tools (10)
 

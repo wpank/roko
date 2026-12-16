@@ -23,7 +23,11 @@
 //! conservatively (see `legacy_orphans`) and then deleted.
 //!
 //! The CLI keys the registry to the resolved workspace with
-//! [`set_registry_root`]; until then it uses the current directory.
+//! [`set_registry_root`] when it starts, and so does the ACP server for the
+//! workspace its editor names. Until a process keys it, the registry keeps
+//! its records in memory only: a library has no workspace of its own, and the
+//! current directory of a test binary is its crate's source directory, which
+//! a record must not land in (bug-5971dc).
 //!
 //! A child is also tagged with the spawn scope of the thread that registered
 //! it ([`enter_spawn_scope`]), so one plan run can stop its own agents
@@ -145,7 +149,8 @@ impl ChildRecord {
 /// Registered children of one owner plus the workspace its record lives in.
 struct Registry {
     owner: Owner,
-    /// Canonical workspace root; defaults to the current directory on first use.
+    /// Canonical workspace root, once [`set_registry_root`] keys it; until
+    /// then nothing is written or cleaned up on disk.
     root: Option<PathBuf>,
     children: BTreeMap<u32, ChildRecord>,
     /// The spawn scope each child was registered under, for children
@@ -177,14 +182,11 @@ impl Registry {
         }
     }
 
-    fn root(&mut self) -> Option<&Path> {
-        if self.root.is_none() {
-            self.root = std::env::current_dir().ok().map(|cwd| canonical_root(&cwd));
-        }
+    fn root(&self) -> Option<&Path> {
         self.root.as_deref()
     }
 
-    fn record_path(&mut self) -> Option<PathBuf> {
+    fn record_path(&self) -> Option<PathBuf> {
         let name = self.owner.file_name();
         self.root().map(|root| records_dir(root).join(name))
     }
@@ -235,8 +237,8 @@ impl Registry {
 /// Key this process's PID registry to the workspace at `workdir`.
 ///
 /// The CLI calls this at startup with the resolved workspace; until then the
-/// registry uses the current directory. Children already registered move with
-/// the record.
+/// registry writes no record (see the module docs). Children already
+/// registered move with the record.
 pub fn set_registry_root(workdir: &Path) {
     let root = canonical_root(workdir);
     REGISTRY.lock().set_root(root);
@@ -755,6 +757,23 @@ mod tests {
             path,
             tmp.path().join(".roko/runtime/agent-pids/4242-7.json")
         );
+    }
+
+    /// bug-5971dc: a registry that no process keyed to a workspace writes no
+    /// record, wherever the process runs: a test binary runs in its crate's
+    /// source directory.
+    #[test]
+    fn an_unkeyed_registry_writes_no_record() {
+        let mut registry = Registry::new(Owner {
+            pid: 4343,
+            start: Some(7),
+        });
+        let live = std::process::id();
+        registry.children.insert(live, ChildRecord::observe(live));
+        assert_eq!(registry.record_path(), None);
+        registry.persist();
+        let cwd = std::env::current_dir().expect("current directory");
+        assert!(!cwd.join(".roko/runtime/agent-pids/4343-7.json").exists());
     }
 
     #[test]

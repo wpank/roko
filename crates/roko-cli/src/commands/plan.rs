@@ -1126,8 +1126,6 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             // gap-d60281: stop on a flag the Graph engine does not implement
             // rather than run without it.
             let unsupported = graph_unsupported_flags(
-                cli.resume.as_deref(),
-                cli.effort.as_ref(),
                 skip_preflight,
                 screenshots,
                 screenshot_interval,
@@ -3093,8 +3091,6 @@ fn validate_graph_selected_plans_before_run(workdir: &Path, plans_dir: &Path) ->
 /// any of them rather than run without it. `--force` (the disk-space
 /// pre-check) and `--log-file` are implemented.
 fn graph_unsupported_flags(
-    resume_session: Option<&str>,
-    effort: Option<&Effort>,
     skip_preflight: bool,
     screenshots: bool,
     screenshot_interval: u64,
@@ -3102,15 +3098,6 @@ fn graph_unsupported_flags(
     batch_size: Option<usize>,
 ) -> Vec<&'static str> {
     let mut unsupported = Vec::new();
-    if resume_session.is_some() {
-        unsupported.push(
-            "--resume <session> resumes an agent session; resume a plan run with \
-             --resume-plan (its Graph checkpoints) or `roko resume`",
-        );
-    }
-    if effort.is_some() {
-        unsupported.push("--effort: tasks run at `[agent] default_effort` from roko.toml");
-    }
     if skip_preflight {
         unsupported.push("--skip-preflight: the Graph engine always runs its provider preflight");
     }
@@ -3655,17 +3642,9 @@ verify = [{{ phase = "test", command = "cargo test -p demo --lib retry" }}]
     /// which it implements, take no part in the check.
     #[test]
     fn graph_plan_run_rejects_or_honours_legacy_flags() {
-        assert!(graph_unsupported_flags(None, None, false, false, 60, None, None).is_empty());
+        assert!(graph_unsupported_flags(false, false, 60, None, None).is_empty());
 
-        let resume = graph_unsupported_flags(Some("s1"), None, false, false, 60, None, None);
-        assert_eq!(resume.len(), 1, "{resume:?}");
-        assert!(resume[0].contains("--resume-plan"), "{resume:?}");
-
-        let high = Effort::High;
-        let effort = graph_unsupported_flags(None, Some(&high), false, false, 60, None, None);
-        assert!(effort[0].contains("default_effort"), "{effort:?}");
-
-        let preflight = graph_unsupported_flags(None, None, true, false, 60, None, None);
+        let preflight = graph_unsupported_flags(true, false, 60, None, None);
         assert!(
             preflight[0].starts_with("--skip-preflight"),
             "{preflight:?}"
@@ -3673,19 +3652,18 @@ verify = [{{ phase = "test", command = "cargo test -p demo --lib retry" }}]
 
         let dir = std::path::Path::new("shots");
         for shots in [
-            graph_unsupported_flags(None, None, false, true, 60, None, None),
-            graph_unsupported_flags(None, None, false, false, 30, None, None),
-            graph_unsupported_flags(None, None, false, false, 60, Some(dir), None),
+            graph_unsupported_flags(false, true, 60, None, None),
+            graph_unsupported_flags(false, false, 30, None, None),
+            graph_unsupported_flags(false, false, 60, Some(dir), None),
         ] {
             assert_eq!(shots.len(), 1, "{shots:?}");
             assert!(shots[0].contains("roko screenshot"), "{shots:?}");
         }
 
-        let batch = graph_unsupported_flags(None, None, false, false, 60, None, Some(5));
+        let batch = graph_unsupported_flags(false, false, 60, None, Some(5));
         assert!(batch[0].starts_with("--batch-size"), "{batch:?}");
 
-        let all =
-            graph_unsupported_flags(Some("s1"), Some(&high), true, true, 30, Some(dir), Some(5));
-        assert_eq!(all.len(), 5, "{all:?}");
+        let all = graph_unsupported_flags(true, true, 30, Some(dir), Some(5));
+        assert_eq!(all.len(), 3, "{all:?}");
     }
 }

@@ -188,6 +188,21 @@ pub enum LogFormat {
     Json,
 }
 
+/// The agent options of the commands that start their agent calls
+/// themselves, `roko run` and `roko research`. They are not global flags: a
+/// plan run takes each task's role and effort from its plan and `[agent]`
+/// config, and the other commands start no agent of their own, so only the
+/// commands that read these accept them.
+#[derive(Debug, Clone, Default, clap::Args)]
+pub(crate) struct AgentArgs {
+    /// The agent's role, such as `implementer` or `researcher`.
+    #[arg(long, global = true, env = "ROKO_ROLE")]
+    pub(crate) role: Option<String>,
+    /// Reasoning effort, over `[agent] default_effort` and the role's own.
+    #[arg(long, global = true, value_enum, ignore_case = true, env = "ROKO_EFFORT")]
+    pub(crate) effort: Option<Effort>,
+}
+
 impl std::fmt::Display for Effort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -288,10 +303,6 @@ struct Cli {
     #[arg(long, global = true)]
     config: Option<PathBuf>,
 
-    /// Set the agent role / persona.
-    #[arg(long, global = true)]
-    role: Option<String>,
-
     /// Force the model slug for this invocation, bypassing adaptive routing.
     ///
     /// This is the **global** model override — it applies to every subcommand.
@@ -319,14 +330,6 @@ struct Cli {
     #[arg(long, global = true, value_name = "DIR")]
     workdir: Option<PathBuf>,
 
-    /// Resume a previous session by ID.
-    #[arg(long, global = true)]
-    resume: Option<String>,
-
-    /// Set reasoning effort level.
-    #[arg(long, global = true, value_enum)]
-    effort: Option<Effort>,
-
     /// Emit JSON output instead of human-readable text.
     #[arg(long, global = true)]
     json: bool,
@@ -342,10 +345,6 @@ struct Cli {
     /// Enable verbose tracing output to stderr. Without this, tracing goes only to .roko/roko.log.
     #[arg(long, short = 'v', global = true)]
     verbose: bool,
-
-    /// Run as a headless daemon (background service).
-    #[arg(long, global = true)]
-    headless: bool,
 
     /// Control color output: auto (default), always, never.
     ///
@@ -626,6 +625,8 @@ Examples:
         /// terminal instead of the live view, as `roko plan run --tui` does.
         #[arg(long)]
         tui: bool,
+        #[command(flatten)]
+        agent: AgentArgs,
     },
     /// What is running, how the last runs ended and what they spent, and what to run next.
     #[command(
@@ -825,6 +826,11 @@ Examples:
     Research {
         #[command(subcommand)]
         cmd: ResearchCmd,
+        #[command(flatten)]
+        agent: AgentArgs,
+        /// Resume the research agent's session by its id.
+        #[arg(long, global = true, value_name = "SESSION")]
+        resume: Option<String>,
     },
     /// Research a question without executing agents or changing source files.
     #[command(after_help = "\
@@ -1466,7 +1472,6 @@ fn main() {
     // Unified chat (no subcommand, TTY stdin) also needs file-based tracing
     // to prevent serve/pheromone logs from corrupting the inline chat display.
     let unified_chat_mode = cli.command.is_none()
-        && !cli.headless
         && cli.prompt.is_none()
         && std::io::stdin().is_terminal();
     let tui_mode =
@@ -1747,9 +1752,6 @@ async fn dispatch(mut cli: Cli) -> Result<i32> {
     if let Some(command) = cli.command.take() {
         return dispatch_subcommand(command, &cli).await;
     }
-    if cli.headless {
-        return commands::util::cmd_headless(&cli).await;
-    }
     // Bare prompt: `roko "fix the bug"` → one-shot inline dispatch
     if let Some(prompt) = &cli.prompt {
         return roko_cli::unified::cmd_oneshot_inline(prompt, cli.quiet).await;
@@ -1792,6 +1794,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             no_holdout,
             no_audit,
             tui,
+            agent,
         } => {
             commands::run_cmd::cmd_run(
                 cli,
@@ -1813,6 +1816,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
                     no_holdout,
                     no_audit,
                     tui,
+                    agent,
                 },
             )
             .await
@@ -1861,9 +1865,10 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             finish_with_index_rebuild(result, &wd, should_rebuild)
         }
         Command::Agent { cmd } => commands::agent::cmd_agent(cli, cmd).await,
-        Command::Research { cmd } => {
+        Command::Research { cmd, agent, resume } => {
             let wd = resolve_workdir(cli);
-            let result = commands::research::cmd_research(cli, cmd).await;
+            let result =
+                commands::research::cmd_research(cli, &agent, resume.as_deref(), cmd).await;
             finish_with_index_rebuild(result, &wd, true)
         }
         Command::Think { question } => commands::think::cmd_think(cli, question).await,
@@ -2230,39 +2235,17 @@ fn resolve_plans_dir(workdir: &Path, explicit: Option<&Path>) -> PathBuf {
 /// |-------------------|----------------|---------------------------------------------|
 /// | `ROKO_LOG`        | `--verbose`    | Authoritative log verbosity for all roko binaries |
 /// | `ROKO_MODEL`      | `--model`      | Override when `--model` not given            |
-/// | `ROKO_EFFORT`     | `--effort`     | Override when `--effort` not given            |
-/// | `ROKO_ROLE`       | `--role`       | Override when `--role` not given              |
 /// | `ROKO_QUIET`      | `--quiet`      | Enable quiet if "1" or "true"                |
 /// | `ROKO_LOG_FORMAT`  | `--log-format` | Override when default "text" is in effect     |
+///
+/// `ROKO_ROLE` and `ROKO_EFFORT` stand in for `--role` and `--effort` on the
+/// commands that take them ([`AgentArgs`]), as clap reads them.
 fn apply_env_overrides(cli: &mut Cli) {
     if cli.model.is_none()
         && let Ok(val) = env::var("ROKO_MODEL")
         && !val.is_empty()
     {
         cli.model = Some(val);
-    }
-
-    if cli.effort.is_none()
-        && let Ok(val) = env::var("ROKO_EFFORT")
-    {
-        match val.to_ascii_lowercase().as_str() {
-            "low" => cli.effort = Some(Effort::Low),
-            "medium" => cli.effort = Some(Effort::Medium),
-            "high" => cli.effort = Some(Effort::High),
-            "max" => cli.effort = Some(Effort::Max),
-            _ => {
-                eprintln!(
-                    "warning: ROKO_EFFORT={val:?} is not valid (expected low/medium/high/max), ignoring"
-                );
-            }
-        }
-    }
-
-    if cli.role.is_none()
-        && let Ok(val) = env::var("ROKO_ROLE")
-        && !val.is_empty()
-    {
-        cli.role = Some(val);
     }
 
     if !cli.quiet
@@ -2314,7 +2297,7 @@ fn confirm_destructive(message: &str, quiet: bool) -> bool {
     }
 }
 
-/// Resolve config from a specific workdir, applying CLI overrides.
+/// Resolve config from a specific workdir, applying the global `--model`.
 fn resolve_config_for_workdir(cli: &Cli, workdir: &Path) -> Result<Config> {
     let (mut config, repo_base) = if let Some(p) = &cli.config {
         (Config::from_file(p)?, p.parent().unwrap_or(workdir))
@@ -2354,10 +2337,6 @@ fn resolve_config_for_workdir(cli: &Cli, workdir: &Path) -> Result<Config> {
     // layered config resolution via `--config`.
     let _repo_registry = RepoRegistry::load(&config, repo_base)?;
 
-    // Apply CLI overrides.
-    if let Some(role) = &cli.role {
-        config.prompt.role.clone_from(role);
-    }
     if let Some(model) = &cli.model {
         config.agent.model = Some(model.clone());
         // Non-Claude CLIs often still expect the model as a positional arg.
@@ -2365,7 +2344,16 @@ fn resolve_config_for_workdir(cli: &Cli, workdir: &Path) -> Result<Config> {
             config.agent.args.insert(0, model.clone());
         }
     }
-    if let Some(effort) = &cli.effort {
+
+    Ok(config)
+}
+
+/// Apply a command's `--role` and `--effort` ([`AgentArgs`]) to `config`.
+fn apply_agent_args(config: &mut Config, agent: &AgentArgs) {
+    if let Some(role) = &agent.role {
+        config.prompt.role.clone_from(role);
+    }
+    if let Some(effort) = &agent.effort {
         config.agent.effort = effort.to_string();
         // Claude handles effort natively; preserve the prompt budget only for
         // the older stdin/stdout backends.
@@ -2378,31 +2366,6 @@ fn resolve_config_for_workdir(cli: &Cli, workdir: &Path) -> Result<Config> {
             };
             config.prompt.token_budget = budget;
         }
-    }
-
-    Ok(config)
-}
-
-fn apply_resume_session_override(config: &mut Config, resume: Option<String>) {
-    let Some(session_id) = resume
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-    else {
-        return;
-    };
-
-    if let Some(existing) = config
-        .agent
-        .env
-        .iter_mut()
-        .find(|(key, _)| key.eq_ignore_ascii_case("ROKO_SESSION_ID"))
-    {
-        existing.1 = session_id;
-    } else {
-        config
-            .agent
-            .env
-            .push(("ROKO_SESSION_ID".to_string(), session_id));
     }
 }
 

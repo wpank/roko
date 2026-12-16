@@ -169,22 +169,21 @@ These flags are `global = true`: each is accepted before the subcommand or after
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--config <path>` | path | `./roko.toml` | Override the config file location. |
-| `--role <string>` | string | from config | Set the agent role / persona. |
 | `--model <string>` | string | from config | Force the model for this invocation; bypasses adaptive routing. Aliases: `--force-model`, `--force-backend`. |
 | `--repo <path>` | path | cwd | Set the repository / working directory root. |
 | `--workdir <path>` | path | `--repo`, else cwd | The workspace to work in (the directory with `roko.toml` and `.roko/`), used as given; it wins over `--repo`. No subcommand declares its own. |
-| `--resume <id>` | string | -- | Resume a previous session by ID. |
-| `--effort low\|medium\|high\|max` | enum | from config | Reasoning effort level passed to the agent backend. |
 | `--json` | flag | false | Emit JSON output instead of human-readable text. Being implemented across 15+ commands; see [In-progress changes](#in-progress-changes). |
 | `--log-format text\|json` | enum | `text` | Tracing log format. |
 | `--quiet` | flag | false | Suppress non-essential output. |
 | `-v`, `--verbose` | flag | false | Enable verbose tracing output to stderr. Without this, tracing goes only to `.roko/roko.log`. |
-| `--no-replan` | flag | false | Disable re-planning; gate failures become terminal failures. |
-| `--skip-validate` | flag | false | Skip tasks.toml structure validation (for freshly-generated plans). |
-| `--headless` | flag | false | Run as a headless daemon (background service). |
 | `--color auto\|always\|never` | enum | `auto` | Control ANSI color output, for every command. Respects `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE` and `TERM=dumb`. |
 | `--timing` | flag | false | Print elapsed time after command execution. Also enabled by `ROKO_TIMING=1`. |
 | `--no-serve` | flag | false | Do not start the HTTP control plane in the background. |
+
+`--role <string>` and `--effort low|medium|high|max` are options of the two commands that start their
+own agent calls, `roko run` and `roko research` (which also takes `--resume <session>`); `ROKO_ROLE` and
+`ROKO_EFFORT` stand in for them there. A plan run takes each task's role and effort from the plan and
+`[agent]`. `roko daemon start` runs roko in the background.
 
 **Effort levels:**
 

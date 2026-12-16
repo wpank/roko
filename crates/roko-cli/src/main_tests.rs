@@ -25,33 +25,62 @@ fn cli_parses_no_args() {
     assert!(cli.prompt.is_none());
     assert!(!cli.json);
     assert!(!cli.quiet);
-    assert!(!cli.headless);
 }
 
 #[test]
 fn cli_parses_global_flags() {
     let cli = Cli::try_parse_from([
-        "roko",
-        "--role",
-        "engineer",
-        "--model",
-        "gpt-4",
-        "--repo",
-        "/tmp/proj",
-        "--effort",
-        "high",
-        "--json",
-        "--quiet",
-        "--headless",
+        "roko", "--model", "gpt-4", "--repo", "/tmp/proj", "--json", "--quiet",
     ])
     .unwrap();
-    assert_eq!(cli.role.as_deref(), Some("engineer"));
     assert_eq!(cli.model.as_deref(), Some("gpt-4"));
     assert_eq!(cli.repo, Some(PathBuf::from("/tmp/proj")));
-    assert_eq!(cli.effort, Some(Effort::High));
     assert!(cli.json);
     assert!(cli.quiet);
-    assert!(cli.headless);
+}
+
+/// find-794ad5: `--role` and `--effort` belong to the commands that start
+/// their own agent calls, `run` and `research` (`--resume` to research
+/// alone), before or after the research subcommand; the other commands,
+/// `plan run` among them, refuse them, and `--headless` is gone (`roko
+/// daemon start` runs roko in the background).
+#[test]
+fn agent_flags_parse_only_where_they_apply() {
+    let cli = Cli::try_parse_from(["roko", "run", "--effort", "high", "--role", "editor", "a b"])
+        .expect("run takes --effort and --role");
+    let Some(Command::Run { agent, .. }) = cli.command else {
+        panic!("not a run: {:?}", cli.command);
+    };
+    assert_eq!(agent.effort, Some(Effort::High));
+    assert_eq!(agent.role.as_deref(), Some("editor"));
+
+    for args in [
+        &["roko", "research", "--effort", "low", "--resume", "s-1", "list"][..],
+        &["roko", "research", "list", "--effort", "low", "--resume", "s-1"][..],
+    ] {
+        let cli = Cli::try_parse_from(args).expect("research takes --effort and --resume");
+        let Some(Command::Research { agent, resume, .. }) = cli.command else {
+            panic!("not research: {:?}", cli.command);
+        };
+        assert_eq!(agent.effort, Some(Effort::Low), "{args:?}");
+        assert_eq!(resume.as_deref(), Some("s-1"), "{args:?}");
+    }
+
+    for args in [
+        &["roko", "plan", "run", "--effort", "high", "plans/x"][..],
+        &["roko", "plan", "run", "plans/x", "--resume", "s-1"][..],
+        &["roko", "--effort", "high", "run", "a b"][..],
+        &["roko", "--role", "editor", "plan", "list"][..],
+        &["roko", "status", "--role", "editor"][..],
+        &["roko", "--headless"][..],
+    ] {
+        let error = Cli::try_parse_from(args).expect_err("a usage error");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{args:?}: {error}"
+        );
+    }
 }
 
 #[test]
@@ -1569,43 +1598,17 @@ fn cli_parses_plan_force_resume_flag() {
 }
 
 #[test]
-fn cli_parses_resume_flag() {
-    let cli = Cli::try_parse_from(["roko", "--resume", "sess-42"]).unwrap();
-    assert_eq!(cli.resume.as_deref(), Some("sess-42"));
-}
-
-#[test]
-fn apply_resume_session_override_adds_env_var() {
+fn apply_agent_args_sets_role_and_effort() {
     let mut config = Config::default();
-    apply_resume_session_override(&mut config, Some("sess-42".to_string()));
-    assert_eq!(
-        config
-            .agent
-            .env
-            .iter()
-            .find(|(key, _)| key == "ROKO_SESSION_ID")
-            .map(|(_, value)| value.as_str()),
-        Some("sess-42")
+    apply_agent_args(
+        &mut config,
+        &AgentArgs {
+            role: Some("editor".to_string()),
+            effort: Some(Effort::Max),
+        },
     );
-}
-
-#[test]
-fn apply_resume_session_override_updates_existing_env_var() {
-    let mut config = Config::default();
-    config
-        .agent
-        .env
-        .push(("ROKO_SESSION_ID".to_string(), "old".to_string()));
-    apply_resume_session_override(&mut config, Some("  sess-99  ".to_string()));
-    assert_eq!(
-        config
-            .agent
-            .env
-            .iter()
-            .find(|(key, _)| key == "ROKO_SESSION_ID")
-            .map(|(_, value)| value.as_str()),
-        Some("sess-99")
-    );
+    assert_eq!(config.prompt.role, "editor");
+    assert_eq!(config.agent.effort, "max");
 }
 
 #[test]
@@ -1619,9 +1622,12 @@ fn effort_display() {
 #[test]
 fn effort_value_enum_all_variants() {
     // Ensure all four variants parse.
-    for name in &["low", "medium", "high", "max"] {
-        let cli = Cli::try_parse_from(["roko", "--effort", name]).unwrap();
-        assert!(cli.effort.is_some());
+    for name in &["low", "medium", "high", "max", "HIGH"] {
+        let cli = Cli::try_parse_from(["roko", "run", "--effort", name, "a b"]).unwrap();
+        let Some(Command::Run { agent, .. }) = cli.command else {
+            panic!("not a run");
+        };
+        assert!(agent.effort.is_some(), "{name}");
     }
 }
 
@@ -4119,19 +4125,6 @@ fn cli_flags_json_parses_globally_for_history() {
     assert!(
         cli.json,
         "--json must be set when passed before history subcommand"
-    );
-}
-
-// ── P2-FLG-2: --role override for plan subcommands ────────────
-
-#[test]
-fn cli_flags_role_propagates_to_plan_context() {
-    // Verify that --role appears in cli.role for plan subcommands.
-    let cli = Cli::try_parse_from(["roko", "--role", "custom-writer", "plan", "list"]).unwrap();
-    assert_eq!(
-        cli.role.as_deref(),
-        Some("custom-writer"),
-        "--role must propagate to cli.role for plan subcommands"
     );
 }
 

@@ -161,6 +161,8 @@ pub(crate) struct RunArgs {
     pub(crate) no_audit: bool,
     /// `--tui` (plan directories only): the dashboard instead of the live view.
     pub(crate) tui: bool,
+    /// `--role` and `--effort`.
+    pub(crate) agent: AgentArgs,
 }
 
 /// Main entry point for `roko run`.
@@ -228,6 +230,7 @@ pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
         }
         return super::util::cmd_run(
             cli,
+            &args.agent,
             input,
             args.serve,
             args.share,
@@ -467,10 +470,10 @@ async fn run_one_task(
 
     let overrides = roko_cli::run::CliOverrides {
         model: cli.model.clone(),
-        role: cli.role.clone(),
+        role: args.agent.role.clone(),
         provider: args.provider.clone(),
         cascade_enabled: Some(!args.no_cascade),
-        effort: cli.effort.map(|e| e.to_string()),
+        effort: args.agent.effort.map(|e| e.to_string()),
     };
 
     tracing::debug!(
@@ -580,10 +583,10 @@ async fn run_prompt_plan(
         )
     });
     let written = generate_prompt_plan(
-        cli,
         workdir,
         prompt,
         &model_key,
+        args.agent.effort,
         &context_block,
         unattended,
         view.as_ref()
@@ -665,6 +668,7 @@ async fn run_prompt_plan(
         cli,
         workdir,
         &generated,
+        args.agent.effort,
         args.no_cascade,
         args.max_retries,
         args.no_holdout,
@@ -709,10 +713,11 @@ fn plan_answer_runs(answer: &str) -> bool {
 
 // ─── Shared: execute a plan directory through the Graph engine ──────────
 
-pub(crate) async fn run_plan_execution(
+async fn run_plan_execution(
     cli: &Cli,
     workdir: &Path,
     plans_dir: &Path,
+    effort: Option<Effort>,
     no_cascade: bool,
     max_retries: Option<u32>,
     no_holdout: bool,
@@ -766,7 +771,7 @@ pub(crate) async fn run_plan_execution(
         worktrees: WorktreeMode::resolve(None, workdir),
         interrupt: Some(interrupt),
         live_agent_output: roko_cli::graph_task_dispatch::LiveAgentOutput::for_local_run(workdir),
-        effort: cli.effort.map(|effort| effort.to_string()),
+        effort: effort.map(|effort| effort.to_string()),
         no_cascade,
         switches: RunSwitches {
             no_holdout,
@@ -817,15 +822,15 @@ fn write_header(
 /// generator prints nothing of its own; `progress` hears what it does
 /// (gap-3436e7).
 async fn generate_prompt_plan(
-    cli: &Cli,
     workdir: &Path,
     prompt: &str,
     model_key: &str,
+    effort: Option<Effort>,
     context: &str,
     unattended: bool,
     progress: Option<roko_cli::plan_generate::PlanProgressSink>,
 ) -> Result<(PathBuf, f64)> {
-    let effort = cli.effort.map(|e| e.to_string());
+    let effort = effort.map(|e| e.to_string());
     let slug = roko_cli::plan_generate::slugify(prompt);
     let request = roko_cli::plan_generate::PlanRequest {
         context: Some(context),

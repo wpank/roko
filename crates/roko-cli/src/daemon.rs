@@ -1,4 +1,4 @@
-//! Headless daemon mode (`--headless`).
+//! Headless daemon mode (`roko daemon start`).
 //!
 //! Runs roko as a background service that listens on a Unix-domain socket
 //! for commands (status queries, signal injection, prompt dispatch). This

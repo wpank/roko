@@ -6,21 +6,23 @@
 
 ## Top-Level Flags
 
-Every subcommand inherits these global flags:
+Every subcommand inherits these global flags, before or after it:
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
+| `--workdir` | `PathBuf` | `--repo`, else cwd | The workspace, used as given; wins over `--repo` |
 | `--repo` | `PathBuf` | cwd | Workspace root |
-| `--model` | `String` | config | Override default model |
-| `--role` | `AgentRole` | config | Override agent role |
-| `--effort` | `Effort` | `medium` | Reasoning effort: low/medium/high/max |
-| `--headless` | `bool` | `false` | Non-interactive mode |
+| `--config` | `PathBuf` | `./roko.toml` | The config file of every load in the process |
+| `--model` | `String` | config | Override the model; aliases `--force-model`, `--force-backend` |
 | `--json` | `bool` | `false` | JSON output format |
 | `--quiet` | `bool` | `false` | Suppress non-essential output |
-| `--log-format` | `String` | `pretty` | Tracing format: pretty/compact/json |
-| `--resume` | `bool` | `false` | Resume last plan execution |
-| `--no-replan` | `bool` | `false` | Disable automatic gate-failure replanning |
-| `--force-backend` | `String` | - | Override provider selection |
+| `-v`, `--verbose` | `bool` | `false` | Tracing to stderr as well as `.roko/roko.log` |
+| `--log-format` | `text\|json` | `text` | Tracing format |
+| `--color` | `auto\|always\|never` | `auto` | ANSI colour for every command's output |
+| `--timing` | `bool` | `false` | Print the elapsed time |
+| `--no-serve` | `bool` | `false` | Do not start the HTTP control plane in the background |
+
+`roko run` and `roko research` also take `--role` and `--effort` (research takes `--resume <session>` too).
 
 Positional `[prompt]` enables one-shot mode without a subcommand.
 

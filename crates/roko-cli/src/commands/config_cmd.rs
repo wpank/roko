@@ -225,6 +225,9 @@ pub(crate) enum ConfigProviderCmd {
         /// Test every configured provider and print a summary table.
         #[arg(long)]
         all: bool,
+        /// Test the model this role routes to.
+        #[arg(long, env = "ROKO_ROLE")]
+        role: Option<String>,
     },
     /// List all supported provider kinds with required credentials and setup instructions.
     Available,
@@ -263,6 +266,9 @@ pub(crate) enum ConfigModelCmd {
         /// Complexity tier (`mechanical`, `focused`, `integrative`, `architectural`).
         #[arg(long)]
         complexity: Option<String>,
+        /// Route as for this agent role.
+        #[arg(long, env = "ROKO_ROLE")]
+        role: Option<String>,
     },
 }
 
@@ -410,7 +416,11 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
                 let wd = resolve_workdir(cli);
                 cmd_provider_reset_health(&wd, provider.as_deref())
             }
-            ConfigProviderCmd::Test { provider, all } => {
+            ConfigProviderCmd::Test {
+                provider,
+                all,
+                role,
+            } => {
                 let wd = resolve_workdir(cli);
                 if all {
                     cmd_provider_test_all(&wd, cli.json).await?;
@@ -419,7 +429,7 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
                         &wd,
                         provider.as_deref(),
                         cli.model.as_deref(),
-                        cli.role.as_deref(),
+                        role.as_deref(),
                         cli.json,
                     )
                     .await?;
@@ -463,12 +473,13 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
                 model,
                 explain,
                 complexity,
+                role,
             } => {
                 let wd = resolve_workdir(cli);
                 cmd_model_route(
                     &wd,
                     cli.model.as_deref(),
-                    cli.role.as_deref(),
+                    role.as_deref(),
                     &model,
                     explain,
                     complexity.as_deref(),

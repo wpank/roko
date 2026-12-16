@@ -201,13 +201,6 @@ pub(crate) async fn cmd_pipe(cli: &Cli) -> Result<i32> {
     roko_cli::unified::cmd_oneshot_inline(&input.text, cli.quiet).await
 }
 
-pub(crate) async fn cmd_headless(cli: &Cli) -> Result<i32> {
-    let workdir = resolve_workdir(cli);
-    prepare_runtime_hooks(&workdir, cli.quiet);
-    roko_cli::daemon::daemon_start(&workdir, false, roko_cli::DEFAULT_SERVE_PORT).await?;
-    Ok(EXIT_SUCCESS)
-}
-
 /// `roko init`: make `target` a roko workspace.
 pub(crate) async fn cmd_init(
     target: PathBuf,
@@ -481,6 +474,7 @@ fn print_project(gates: &roko_cli::init::ProjectGates) {
 
 pub(crate) async fn cmd_run(
     cli: &Cli,
+    agent: &AgentArgs,
     prompt: String,
     serve: bool,
     share: bool,
@@ -494,17 +488,17 @@ pub(crate) async fn cmd_run(
     // process args or laundering through env vars.
     let overrides = roko_cli::run::CliOverrides {
         model: cli.model.clone(),
-        role: cli.role.clone(),
+        role: agent.role.clone(),
         provider,
         cascade_enabled: None,
-        effort: cli.effort.map(|e| e.to_string()),
+        effort: agent.effort.map(|e| e.to_string()),
     };
 
     let workdir = resolve_workdir(cli);
     prepare_runtime_hooks(&workdir, cli.quiet);
     let _lock = roko_cli::workspace_lock::acquire_workspace_lock(&workdir.join(".roko"))?;
     let mut config = resolve_config_for_workdir(cli, &workdir)?;
-    apply_resume_session_override(&mut config, cli.resume.clone());
+    apply_agent_args(&mut config, agent);
 
     // P2-BUD-1: Budget admission check before dispatch (daily plan ceiling
     // and predicted turn cost; a cap of 0 means no cap).

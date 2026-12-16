@@ -352,20 +352,24 @@ class GraphBundleScenarios(GraphRunCase):
 
 
 class FastWrapper(GraphRunCase):
-    def test_dev_fast_bundle_validates(self) -> None:
+    def fast(self, plan: str) -> subprocess.CompletedProcess[str]:
+        """Run `./dev.sh fast plans/<plan>` in the workspace."""
         # dev.sh runs from its own directory, so linking it and the collector
         # into the workspace makes `./dev.sh fast` run the workspace's plan.
         (self.ws / "scripts").mkdir()
         (self.ws / "scripts" / "run_evidence.py").symlink_to(COLLECTOR)
         (self.ws / "dev.sh").symlink_to(REPO / "dev.sh")
-        result = subprocess.run(
-            ["./dev.sh", "fast", "--min-free-gib", "0", "--min-free-percent", "0", "plans/one"],
+        return subprocess.run(
+            ["./dev.sh", "fast", "--min-free-gib", "0", "--min-free-percent", "0", f"plans/{plan}"],
             cwd=self.ws,
             env={**self.env, "ROKO_FAST_BIN": str(ROKO_BIN)},
             capture_output=True,
             text=True,
             timeout=300,
         )
+
+    def test_dev_fast_bundle_validates(self) -> None:
+        result = self.fast("one")
         self.assertEqual(result.returncode, 0, result.stderr[-3000:])
         bundle = self.bundle_from(result)
         self.assertTrue(bundle.name.split("-", 1)[1].startswith("roko-fast"))
@@ -453,6 +457,36 @@ class CollectorUnits(unittest.TestCase):
             rows.insert(2, line("run_completed", "r2", run_id="r1"))
             events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
             self.assertEqual(run_evidence.validate_events_jsonl(events)["run_ids"], ["r1", "r2"])
+
+    def test_token_counts_survive_redaction_and_secret_fields_do_not(self) -> None:
+        """A ledger row's whitelisted token counts are kept; a secret-named field is not (find-bea068)."""
+        counts = {"input_tokens": 12, "output_tokens": 3, "cache_read_tokens": 1, "reasoning_tokens": 0}
+        row = run_evidence.redact_json(run_evidence.slim_ledger_row("efficiency.jsonl", {"plan_id": "p", **counts}))
+        self.assertEqual({key: row[key] for key in counts}, counts)
+        secrets = run_evidence.redact_json({"token": "a", "access_token": "b", "GITHUB_TOKEN": "c", "api_key": "d"})
+        self.assertEqual(set(secrets.values()), {"<redacted>"})
+
+    def test_retries_and_prompt_tokens_are_read_from_the_graph_log(self) -> None:
+        """A Graph run logs one `retry_feedback` per retry and one `prompt_assembled` per attempt."""
+
+        def line(kind: str, **event: object) -> dict:
+            payload = {"type": kind, "plan_id": "p", "task_id": "T01", **event}
+            return {"type": f"dashboard.{kind}", "run_id": "r", "seq": 1, "ts_millis": 1, "event": payload}
+
+        rows = [
+            {"type": "run.started", "run_id": "r", "timestamp_ms": 1},
+            line("prompt_assembled", attempt=1, estimated_tokens=1200),
+            line("retry_feedback", attempt=1, next_attempt=2, check="verify"),
+            line("prompt_assembled", attempt=2, estimated_tokens=1500),
+            {"type": "run.completed", "run_id": "r", "timestamp_ms": 2, "outcome": "succeeded"},
+        ]
+        with tempfile.TemporaryDirectory() as raw:
+            events = pathlib.Path(raw) / "events.jsonl"
+            events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            metrics = run_evidence.event_metrics(events)
+            lifecycle = run_evidence.validate_events_jsonl(events)
+        self.assertEqual((metrics["retries"], metrics["prompt_estimated_tokens"]), (1, 2700))
+        self.assertEqual((lifecycle["run_start_count"], lifecycle["run_terminal_count"]), (1, 1))
 
     def test_a_plans_spend_is_read_from_its_checkpoint_before_costs_json(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

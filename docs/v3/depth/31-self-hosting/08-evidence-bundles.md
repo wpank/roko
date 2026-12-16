@@ -126,9 +126,11 @@ whitelist; rows that name no plan are counted and dropped. `graph/index.json` in
 status, slice mode (`new`, `fresh`, `resumed` or `rewritten`) and verdict counts, and, for every gate timeout in
 the event log, whether the gate-failure ledger recorded it as one (`gate_timeouts`).
 
-The metrics read the event log's `dashboard.<kind>` lines: `agent_spawned` is a launch, `gate_result` a verdict
-(and, when its output says `timed out after N ms`, a timeout timed from `gate_rung_started`), and a
-`task_completed` that did not pass with no verdict for its task is a `failed_before_gate` failure.
+The metrics read the event log's `run.started` and `run.completed` lines and the `dashboard.<kind>` lines between
+them: `agent_spawned` is a launch, `prompt_assembled` adds its `estimated_tokens`, `retry_feedback` is a retry,
+`gate_result` a verdict (and, when its output says `timed out after N ms`, a timeout timed from
+`gate_rung_started`), and a `task_completed` that did not pass with no verdict for its task is a
+`failed_before_gate` failure. The ledger rows keep their token counts; only secret-named fields are redacted.
 
 ---
 

@@ -15,6 +15,9 @@ source = "audit compose-acp COMP-16 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE2 (compose)"
 anchors = ["crates/roko-acp/src/bridge_events/mod.rs::handle_session_prompt_inner"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "awk '/^(pub(\\(crate\\)|\\(super\\))? )?(async )?fn /{s=FNR} /^}/{if(s&&FNR-s>150){bad=1} s=0} END{exit bad}' crates/roko-acp/src/bridge_events/mod.rs crates/roko-acp/src/bridge_events/prompt.rs crates/roko-acp/src/bridge_events/launch.rs && cargo test -p roko-acp --lib bridge_events"
 +++
 
 ## Problem

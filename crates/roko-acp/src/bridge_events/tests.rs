@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 
 use roko_agent::dispatcher::{HandlerResolver, ToolDispatcher};
 use roko_agent::rate_limit::ProviderRateLimiter;
+use roko_agent::safety::ViolationSeverity;
 use roko_core::agent::{AgentRole, ProviderKind, resolve_model};
 use roko_core::config::DEFAULT_TTFT_TIMEOUT_MS;
 use roko_core::config::schema::{ModelProfile, RokoConfig};

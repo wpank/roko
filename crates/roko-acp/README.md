@@ -29,7 +29,9 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
   role (`AcpMode::role`) gives the system prompt's identity, and its contract role the `AgentContract` that gates the
   session's tools and checks.
 - `handle_session_prompt` (`src/bridge_events/mod.rs`): answers one `session/prompt` and streams `session/update`
-  notifications back (`stream_events_to_editor`). Failover is in `src/bridge_events/failover.rs`.
+  notifications back (`stream_events_to_editor`). It runs the prompt in phases, a function each
+  (`src/bridge_events/prompt.rs`): route, admit the content, run, settle. The dispatch task is
+  `src/bridge_events/launch.rs`, and failover is in `src/bridge_events/failover.rs`.
 - `BackgroundWork` (`src/background.rs`): the work prompts start and do not wait for, which the server waits for when
   stdin closes.
 - `run_workflow_pipeline` (`src/runner.rs`) drives `PipelineState` (`src/pipeline.rs`), a state machine with no side
@@ -80,7 +82,8 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
    efficiency row (`.roko/learn/efficiency.jsonl`) and its experiment receipt are written. The receipt is prepared
    at assignment, marked dispatched only once the prompt is launched (past the safety check and provider failover),
    abandoned when the prompt never reaches a model or a provider failure says nothing about the prompt, and settled
-   with the outcome otherwise (bug-897879, bug-7e8dae). The episode's distillation, and a dream when
+   with the outcome otherwise (bug-897879, bug-7e8dae). From the experiment draw on, every way a prompt ends passes
+   through `settle_prompt`, which records it. The episode's distillation, and a dream when
    `[learning.dreams] trigger_on_acp_episodes` is on, go into the session's `BackgroundWork`, the server's: when
    stdin closes, the server waits for them, 30 seconds at most, before it returns, and aborts and logs what still
    runs then (gap-5f3c21).

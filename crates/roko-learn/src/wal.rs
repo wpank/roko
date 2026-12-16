@@ -48,7 +48,7 @@
 //! | Variant | What it records |
 //! |---------|----------------|
 //! | `CascadeObservation` | One cascade router LinUCB arm update (model slug, context features, reward); nothing writes it, and an older WAL's entries are replayed |
-//! | `ModelCallObservation` | The same update, journaled by a Graph run or a model-call surface (see below) |
+//! | `ModelCallObservation` | The same update, journaled by a Graph run's routing sink (see below) |
 //! | `ModelCallObservationsFolded` | Ids of model-call observations already in a snapshot |
 //! | `SuccessRetraction` | A routing success that a hindsight relabel retracted (model slug, task category) |
 //! | `ExperimentOutcome` | One A/B prompt experiment trial (variant ID, success flag); nothing writes it, and an older WAL's entries are replayed |
@@ -59,9 +59,8 @@
 //!
 //! # Model-call observations
 //!
-//! A Graph run's routing sink and the model-call surfaces that observe the
-//! router (feedback Path B: the vision loop, serve) journal each observation
-//! with an `id` before they apply it. In the shared `wal.jsonl` they wrote, a
+//! A Graph run's routing sink, the router's one writer (find-c4e0f8),
+//! journals each observation with an `id` before it applies it. In the shared `wal.jsonl` they wrote, a
 //! `ModelCallObservationsFolded` marker names the ids a saved snapshot
 //! contains, and replay skips those. Segments need no markers: a writer
 //! truncates its segment once a saved snapshot holds its entries.
@@ -116,8 +115,9 @@ pub enum WalEntry {
         /// Unix timestamp in milliseconds.
         ts_ms: i64,
     },
-    /// A cascade router observation journaled by a model-call surface, or by
-    /// a Graph run's routing sink, before it was applied.
+    /// A cascade router observation journaled by a Graph run's routing sink
+    /// before it was applied; older WALs hold the ones model-call surfaces
+    /// outside Graph runs journaled before find-c4e0f8.
     ///
     /// Replay skips it once a [`WalEntry::ModelCallObservationsFolded`]
     /// marker names its `id`.

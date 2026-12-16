@@ -1,19 +1,19 @@
 //! Durable model-call feedback recording helpers.
 //!
-//! This module centralizes the common persistence sequence used by direct
-//! model-call surfaces: write efficiency feedback, update provider health, and
-//! save cascade-router observations under `.roko/learn`. [`ModelCallJournal`]
-//! journals those observations in the learning WAL before they are applied,
-//! and [`load_recovered_router`] replays what a writer that is gone journaled
-//! but never saved.
+//! [`ModelCallFeedbackRecorder`] is the persistence sequence of a model call
+//! outside a Graph run (chat, `roko research`, plan writing, the vision loop,
+//! a bench call, roko serve's template dispatch): its efficiency row, its
+//! provider's health and, when asked, its cost. It trains no router: such a
+//! call is a capture, which no check settles, and the router is learned state
+//! the Graph path owns (find-e6f156, find-c4e0f8).
 //!
-//! A capture (chat, an ACP prompt, `roko research`, plan writing) records its
-//! call without the router: [`ModelCallFeedbackRecorder::without_cascade_router`].
-//! The router is learned state, and the Graph path owns it (find-e6f156).
+//! A Graph run's routing sink observes the router through
+//! [`ModelCallJournal`], which journals each observation in the learning WAL
+//! before it is applied; [`load_recovered_router`] replays what a writer that
+//! is gone journaled but never saved.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use chrono::Utc;
 use parking_lot::Mutex;
@@ -87,12 +87,11 @@ impl ModelCallFeedback {
     }
 }
 
-/// Recorder for direct model-call learning persistence.
+/// Recorder for a model call outside a Graph run: its efficiency row, its
+/// provider's health and, when asked, its cost. It never observes the
+/// cascade router (find-c4e0f8).
 pub struct ModelCallFeedbackRecorder {
     learn_dir: PathBuf,
-    cascade_journal: Arc<ModelCallJournal>,
-    cascade_router: Option<Arc<CascadeRouter>>,
-    save_cascade_router: bool,
     /// Whether each call is also recorded in `costs.jsonl` (bug-c1f6b8).
     record_costs: bool,
     /// Whether each call's outcome is written to `provider-health.json`; off
@@ -104,60 +103,13 @@ pub struct ModelCallFeedbackRecorder {
 }
 
 impl ModelCallFeedbackRecorder {
-    /// Create a recorder rooted at a workspace/project directory.
-    #[must_use]
-    pub fn from_workdir(workdir: &Path, model_slugs: Vec<String>) -> Self {
-        Self::from_learn_dir(workdir.join(".roko").join("learn"), model_slugs)
-    }
-
-    /// Create a recorder rooted directly at a `.roko/learn` directory. Its
-    /// router is loaded once the snapshot holds what a crashed writer
-    /// journaled ([`load_recovered_router`]).
-    #[must_use]
-    pub fn from_learn_dir(learn_dir: PathBuf, model_slugs: Vec<String>) -> Self {
-        let cascade_journal = ModelCallJournal::for_learn_dir(&learn_dir);
-        let cascade_router = (!model_slugs.is_empty()).then(|| {
-            Arc::new(load_recovered_router(
-                cascade_journal.snapshot_path(),
-                model_slugs,
-            ))
-        });
-        Self {
-            learn_dir,
-            cascade_journal: Arc::new(cascade_journal),
-            cascade_router,
-            save_cascade_router: true,
-            record_costs: false,
-            write_provider_health: true,
-            knowledge_feedback: true,
-        }
-    }
-
-    /// Create a recorder using an existing in-memory cascade router.
-    ///
-    /// This is useful for long-lived services that keep one router in memory
-    /// and need direct model-call observations to update that same instance.
-    #[must_use]
-    pub fn with_cascade_router(learn_dir: PathBuf, cascade_router: Arc<CascadeRouter>) -> Self {
-        Self {
-            cascade_journal: Arc::new(ModelCallJournal::for_learn_dir(&learn_dir)),
-            learn_dir,
-            cascade_router: Some(cascade_router),
-            save_cascade_router: true,
-            record_costs: false,
-            write_provider_health: true,
-            knowledge_feedback: true,
-        }
-    }
-
-    /// Create a recorder without cascade-router observation.
+    /// A recorder rooted at a `.roko/learn` directory. Its name says what it
+    /// leaves out: a call outside a Graph run trains no cascade router
+    /// (find-c4e0f8).
     #[must_use]
     pub fn without_cascade_router(learn_dir: PathBuf) -> Self {
         Self {
-            cascade_journal: Arc::new(ModelCallJournal::for_learn_dir(&learn_dir)),
             learn_dir,
-            cascade_router: None,
-            save_cascade_router: false,
             record_costs: false,
             write_provider_health: true,
             knowledge_feedback: true,
@@ -191,13 +143,9 @@ impl ModelCallFeedbackRecorder {
         self
     }
 
-    /// Record model-call feedback, provider health, and cascade observation.
-    /// Provider health is left to a caller that records it itself
+    /// Record the call's feedback and its provider's health. Provider health
+    /// is left to a caller that records it itself
     /// ([`Self::without_provider_health`]).
-    ///
-    /// The cascade observation is journaled in the learning WAL before it is
-    /// applied, and dropped from the journal once the router snapshot is
-    /// saved.
     ///
     /// # Errors
     ///
@@ -213,11 +161,6 @@ impl ModelCallFeedbackRecorder {
         }
         if !self.knowledge_feedback {
             feedback_service = feedback_service.without_knowledge_feedback();
-        }
-        if let Some(router) = &self.cascade_router {
-            feedback_service = feedback_service
-                .with_cascade_router(Arc::clone(router))
-                .with_cascade_journal(Arc::clone(&self.cascade_journal));
         }
 
         let token_usage = feedback.token_usage();
@@ -244,15 +187,6 @@ impl ModelCallFeedbackRecorder {
             })
             .await?;
         feedback_service.flush_async().await?;
-
-        if self.save_cascade_router
-            && let Some(router) = &self.cascade_router
-        {
-            self.cascade_journal.save(router).map_err(|e| {
-                roko_core::error::RokoError::Io(std::io::Error::other(e.to_string()))
-            })?;
-        }
-
         Ok(())
     }
 
@@ -351,11 +285,10 @@ struct JournaledOutcome {
 }
 
 /// Write-ahead journal for the cascade observations of a Graph run's routing
-/// outcomes (bug-dfb28f) and of the model-call surfaces that observe the
-/// router (feedback Path B: the vision loop, serve).
+/// outcomes (bug-dfb28f), the router's one writer (find-c4e0f8).
 ///
-/// Those surfaces load `cascade-router.json`, observe calls and save the
-/// snapshot again. An observation applied but not yet saved used to be lost
+/// A run loads `cascade-router.json`, observes its settled outcomes and saves
+/// the snapshot again. An observation applied but not yet saved used to be lost
 /// on a crash or a failed save (find-0dc1d5). The journal appends each
 /// observation to its own WAL segment beside the snapshot before applying
 /// it, and truncates the segment once a saved snapshot holds its
@@ -1412,35 +1345,16 @@ mod tests {
         assert_eq!(reopen(&learn_dir, models()).total_observations(), 5);
     }
 
-    #[test]
-    fn a_recorder_routes_with_what_a_crashed_writer_journaled() {
-        // bug-8a78e1: chat, the vision loop and serve's template dispatch
-        // build their recorder's router from the snapshot once it holds a
-        // crashed writer's journal.
-        let tmp = tempdir().expect("tempdir");
-        let learn_dir = tmp.path().join("learn");
-        let models = vec!["model-a".to_string()];
-        {
-            let router = CascadeRouter::new(models.clone());
-            let journal = ModelCallJournal::for_learn_dir(&learn_dir);
-            journal.observe_model_call(&router, "model-a", "implementer", true, 1_000);
-            // The writer dies before it saves.
-        }
-
-        let recorder = ModelCallFeedbackRecorder::from_learn_dir(learn_dir.clone(), models);
-        let router = recorder
-            .cascade_router
-            .as_ref()
-            .expect("the recorder's router");
-        assert_eq!(router.confidence_snapshot()["model-a"], (1, 1));
-        assert_eq!(journaled_entries(&learn_dir), 0, "the journal was replayed");
-    }
-
+    /// find-c4e0f8: a model call outside a Graph run (the vision loop, a
+    /// bench call, roko serve's template dispatch, chat) records its
+    /// efficiency row and its provider's health, and trains no router: no
+    /// check settled it, and Graph runs own the router.
     #[tokio::test]
-    async fn recorder_writes_feedback_health_and_cascade_router() {
+    async fn recorder_writes_feedback_and_health_and_trains_no_router() {
         let tmp = tempdir().expect("tempdir");
-        let recorder =
-            ModelCallFeedbackRecorder::from_workdir(tmp.path(), vec!["model-slug".to_string()]);
+        let recorder = ModelCallFeedbackRecorder::without_cascade_router(
+            tmp.path().join(".roko").join("learn"),
+        );
 
         recorder
             .record(ModelCallFeedback {
@@ -1475,9 +1389,8 @@ mod tests {
             std::fs::read_to_string(learn_dir.join("provider-health.json")).expect("health");
         assert!(provider_health.contains("provider_id"));
 
-        let cascade =
-            std::fs::read_to_string(learn_dir.join("cascade-router.json")).expect("cascade");
-        assert!(cascade.contains("model-slug"));
+        assert!(!learn_dir.join("cascade-router.json").exists());
+        assert_eq!(journaled_entries(&learn_dir), 0);
     }
 
     /// bug-c3c2dc: recorders that write one provider's outcomes at once, as

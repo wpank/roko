@@ -1,7 +1,11 @@
 //! The service bundle `roko serve` builds once, at start.
 //!
 //! `state.rs` builds it: the model-call service serve calls models through,
-//! with the cascade router, provider health and feedback it shares.
+//! with the cascade router it routes with, provider health and feedback.
+//!
+//! Serve's model calls are captures: no check settles them, so their feedback
+//! records each call and trains no router. Graph runs own the router
+//! (find-e6f156, find-c4e0f8); serve reads the snapshot it loads at start.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,7 +20,7 @@ use roko_core::foundation::{FeedbackEvent, FeedbackSink};
 use roko_core::{AgentRole, Result, RokoError, RuntimeEvent};
 use roko_learn::cascade_router::CascadeRouter;
 use roko_learn::feedback_service::FeedbackService;
-use roko_learn::model_call_feedback::{ModelCallJournal, load_recovered_router};
+use roko_learn::model_call_feedback::load_recovered_router;
 use roko_learn::model_router::RoutingContext;
 use roko_learn::provider_health::ProviderHealthRegistry;
 use roko_neuro::knowledge_store::KnowledgeStore;
@@ -194,16 +198,10 @@ pub struct ServiceBundle {
     pub provider_health_registry: Arc<ProviderHealthRegistry>,
     /// Feedback service exposed as the foundation trait.
     pub feedback_sink: Arc<dyn FeedbackSink>,
-    /// Cascade router the model-call service routes with, and that its
-    /// feedback observes each call's outcome into; `None` when cascade
-    /// routing is off. Hand it to every other surface that routes or
-    /// observes, so they share one router (bug-012303), and let that feedback
-    /// stay the one observer of a model call (bug-8b0d0a).
+    /// Cascade router the model-call service routes with, loaded once at
+    /// start; `None` when cascade routing is off. Nothing in serve observes
+    /// into it (find-c4e0f8).
     pub cascade_router: Option<Arc<CascadeRouter>>,
-    /// Journal for `.roko/learn/cascade-router.json`. Save `cascade_router`
-    /// through it, so the journal is truncated once the snapshot holds what
-    /// the services journaled (find-0dc1d5).
-    pub cascade_journal: Arc<ModelCallJournal>,
 }
 
 impl ServiceBundle {
@@ -234,17 +232,13 @@ impl ServiceFactory {
             )));
         }
         workspace_config.agent.default_model = model.clone();
-        // Model-call feedback is journaled before it reaches the router, so a
-        // crash before the next save loses none.
-        let cascade_journal = Arc::new(ModelCallJournal::for_learn_dir(
-            &config.roko_dir.join("learn"),
-        ));
         // The router is loaded once the snapshot holds what a crashed writer
         // journaled and never saved (bug-8a78e1).
         let cascade_router = if config.cascade_enabled {
             let cascade_model_slugs = model_slugs_for_config(&workspace_config, &model);
+            let snapshot = config.roko_dir.join("learn").join("cascade-router.json");
             Some(Arc::new(
-                load_recovered_router(cascade_journal.snapshot_path(), cascade_model_slugs)
+                load_recovered_router(&snapshot, cascade_model_slugs)
                     .with_model_tiers(&workspace_config.effective_models()),
             ))
         } else {
@@ -252,17 +246,11 @@ impl ServiceFactory {
         };
         let feedback_sink: Arc<dyn FeedbackSink> = if config.feedback_enabled {
             // Nothing else costs serve's model calls, so their feedback
-            // records each call's cost (bug-c1f6b8).
-            let feedback_service =
-                FeedbackService::from_roko_dir_with_episodes(&config.roko_dir).with_cost_records();
-            match &cascade_router {
-                Some(router) => Arc::new(
-                    feedback_service
-                        .with_cascade_router(Arc::clone(router))
-                        .with_cascade_journal(Arc::clone(&cascade_journal)),
-                ),
-                None => Arc::new(feedback_service),
-            }
+            // records each call's cost (bug-c1f6b8). It observes nothing on
+            // the router: a serve call is a capture (find-c4e0f8).
+            Arc::new(
+                FeedbackService::from_roko_dir_with_episodes(&config.roko_dir).with_cost_records(),
+            )
         } else {
             Arc::new(MemoryFeedbackSink::default())
         };
@@ -298,9 +286,6 @@ impl ServiceFactory {
             .with_provider_outcome_recorder(Arc::clone(&provider_health_registry))
             .with_rate_limiter(rate_limiter)
             .with_run_id(config.run_id.unwrap_or_else(default_run_id));
-        // The feedback sink observes every call's settled outcome on the
-        // router, so no override recorder records the same call again
-        // (bug-8b0d0a).
         if let Some(cascade_router) = &cascade_router {
             let model_router = Some(Arc::clone(cascade_router));
             model_call_service = model_call_service.with_model_router(move |role| {
@@ -329,7 +314,6 @@ impl ServiceFactory {
             provider_health_registry,
             feedback_sink,
             cascade_router,
-            cascade_journal,
         })
     }
 }

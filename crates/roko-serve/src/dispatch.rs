@@ -5,7 +5,7 @@
 //! while enforcing per-subscription concurrency, cooldown, and dedup
 //! constraints.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -41,9 +41,7 @@ use roko_learn::episode_logger::{
     Episode, EpisodeGateVerdict, EpisodeLogger, Usage as EpisodeUsage,
 };
 use roko_learn::events::{AgentEvent, EventBus as LearningEventBus};
-use roko_learn::model_call_feedback::{
-    ModelCallFeedback, ModelCallFeedbackRecorder, load_recovered_router,
-};
+use roko_learn::model_call_feedback::{ModelCallFeedback, ModelCallFeedbackRecorder};
 use roko_learn::prompt_experiment::ExperimentStore;
 use roko_neuro::spawn_episode_distillation;
 use roko_std::tool::StaticToolRegistry;
@@ -374,11 +372,9 @@ fn downgrade_model_slug(current: &str, config: &RokoConfig) -> Option<String> {
     None
 }
 
-async fn apply_pending_anomalies(
-    state: &Arc<AppState>,
+fn apply_pending_anomalies(
     template: &AgentTemplate,
     session_root: &Path,
-    repo_layout: Option<&RokoLayout>,
     routed_model: &mut String,
     config: &RokoConfig,
 ) -> Result<()> {
@@ -403,20 +399,14 @@ async fn apply_pending_anomalies(
                 }
             }
             Anomaly::QualityDegradation { avg_drop } => {
+                // A detector's reading of template dispatches is no settled
+                // verdict, so it trains no router (find-c4e0f8).
                 warn!(
                     template = %template.name,
                     model = %queued.model_slug,
                     avg_drop,
-                    "quality degradation detected; recording negative router observation"
+                    "quality degradation detected"
                 );
-                record_cascade_router_outcome_with_layout(
-                    state,
-                    config,
-                    &queued.model_slug,
-                    false,
-                    repo_layout,
-                )
-                .await?;
             }
             Anomaly::PromptLoop { repeated_count } => {
                 return Err(anyhow::anyhow!(
@@ -445,21 +435,12 @@ async fn run_anomaly_preflight(
     let session_root = repo_ctx
         .map(|ctx| ctx.repo_workdir.as_path())
         .unwrap_or_else(|| state.workdir.as_path());
-    let repo_layout = repo_ctx.map(|ctx| &ctx.layout);
     let base_config = state.load_roko_config().as_ref().clone();
     let effective_config = repo_ctx
         .and_then(|ctx| ctx.repo_config.clone())
         .unwrap_or(base_config);
 
-    apply_pending_anomalies(
-        state,
-        template,
-        session_root,
-        repo_layout,
-        routed_model,
-        &effective_config,
-    )
-    .await?;
+    apply_pending_anomalies(template, session_root, routed_model, &effective_config)?;
 
     let prompt_hash = prompt_hash_u64(dispatch_signal);
     if let Some(Anomaly::PromptLoop { repeated_count }) =
@@ -2104,47 +2085,11 @@ async fn record_template_dispatch_feedback(
         state.provider_health.record_failure(&provider_id);
     }
 
-    let cascade_model_slugs = template_cascade_model_slugs(config, &model_slug);
-    let global_learn_dir = state.layout.learn_dir();
-    let cascade_path = learn_dir.join("cascade-router.json");
-    let used_cached_router = if learn_dir == global_learn_dir.as_path() {
-        let router_guard = state.cascade_router.read().await;
-        // A model the shared router does not track is observed by the
-        // recorder below, on a router loaded with the template's models.
-        if let Some(router) = router_guard
-            .as_ref()
-            .filter(|router| router.model_index_for_slug(&model_slug).is_some())
-        {
-            // The observation is journaled until the save below folds it.
-            state.cascade_journal.observe_model_call(
-                router,
-                &model_slug,
-                "template_dispatch",
-                learning_success,
-                latency_ms,
-            );
-            if let Err(error) = state.cascade_journal.save(router) {
-                warn!(
-                    path = %cascade_path.display(),
-                    error = %error,
-                    "failed to persist cached template dispatch cascade observation"
-                );
-            }
-            true
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-    let recorder = if used_cached_router || cascade_model_slugs.is_empty() {
-        ModelCallFeedbackRecorder::without_cascade_router(learn_dir.to_path_buf())
-    } else {
-        ModelCallFeedbackRecorder::from_learn_dir(learn_dir.to_path_buf(), cascade_model_slugs)
-    };
-    // The template's agent runs outside the model-call service, so nothing
-    // else costs its call (bug-c1f6b8).
-    let recorder = recorder.with_cost_records();
+    // A template dispatch is a capture: no check settles it, so it trains no
+    // router (find-c4e0f8). Its agent runs outside the model-call service, so
+    // nothing else costs its call (bug-c1f6b8).
+    let recorder = ModelCallFeedbackRecorder::without_cascade_router(learn_dir.to_path_buf())
+        .with_cost_records();
 
     if let Err(error) = recorder
         .record(ModelCallFeedback {
@@ -2194,16 +2139,6 @@ fn provider_id_for_template_model(config: &RokoConfig, model_key_or_slug: &str) 
         })
         .map(|profile| profile.provider.clone())
         .filter(|provider| !provider.trim().is_empty())
-}
-
-fn template_cascade_model_slugs(config: &RokoConfig, model_slug: &str) -> Vec<String> {
-    let mut model_slugs = config.model_slugs_for_cascade();
-    if !model_slug.trim().is_empty() && !model_slugs.iter().any(|slug| slug == model_slug) {
-        model_slugs.push(model_slug.to_string());
-    }
-    model_slugs.sort();
-    model_slugs.dedup();
-    model_slugs
 }
 
 /// One resolved experiment variant to inject into a template system prompt.
@@ -2855,90 +2790,6 @@ async fn apply_affect_signature(state: &AppState, episode: &mut Episode) {
     );
 }
 
-/// Record a confidence outcome for `model` on the cascade router.
-///
-/// `model` may be a `[models.*]` key or a slug; the router tracks slugs, so
-/// both it and the templates' models are resolved first (bug-efd2b0).
-async fn record_cascade_router_outcome_with_layout(
-    state: &Arc<AppState>,
-    config: &RokoConfig,
-    model: &str,
-    success: bool,
-    repo_layout: Option<&RokoLayout>,
-) -> Result<()> {
-    let model_slug = resolve_model(config, model).slug;
-    let model_slugs = {
-        let templates = state.templates.read().await;
-        let mut slugs = Vec::new();
-        let mut seen = HashSet::new();
-
-        for loaded in templates.list() {
-            let slug = resolve_model(config, &loaded.model).slug;
-            if seen.insert(slug.clone()) {
-                slugs.push(slug);
-            }
-        }
-
-        if seen.insert(model_slug.clone()) {
-            slugs.push(model_slug.clone());
-        }
-
-        slugs
-    };
-
-    let path = repo_layout
-        .map(RokoLayout::cascade_router_path)
-        .unwrap_or_else(|| RokoLayout::for_project(&state.workdir).cascade_router_path());
-    if path == state.layout.cascade_router_path() {
-        let router_guard = state.cascade_router.read().await;
-        if let Some(router) = router_guard.as_ref() {
-            if router.record_confidence_outcome(&model_slug, success) {
-                state
-                    .cascade_journal
-                    .save(router)
-                    .with_context(|| format!("save {}", path.display()))?;
-            }
-            return Ok(());
-        }
-    }
-    record_cascade_router_observation_at(&path, model_slugs, &model_slug, success)?;
-    Ok(())
-}
-
-pub(crate) fn record_cascade_router_observation(
-    workdir: &Path,
-    model_slugs: Vec<String>,
-    model_slug: &str,
-    success: bool,
-) -> Result<bool> {
-    let path = RokoLayout::for_project(workdir).cascade_router_path();
-    record_cascade_router_observation_at(&path, model_slugs, model_slug, success)
-}
-
-fn record_cascade_router_observation_at(
-    path: &Path,
-    model_slugs: Vec<String>,
-    model_slug: &str,
-    success: bool,
-) -> Result<bool> {
-    // Ensure parent directory exists for per-repo paths.
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-
-    // The snapshot first takes what a crashed writer journaled and never
-    // saved, so this save does not leave it behind (bug-8a78e1).
-    let cascade_router = load_recovered_router(path, model_slugs);
-    if cascade_router.record_confidence_outcome(model_slug, success) {
-        cascade_router
-            .save(path)
-            .with_context(|| format!("save {}", path.display()))?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
-}
-
 fn glob_match(pattern: &str, text: &str) -> bool {
     let pattern = pattern.as_bytes();
     let text = text.as_bytes();
@@ -2982,6 +2833,7 @@ mod tests {
     use roko_core::{Body, Kind, Provenance};
     use roko_learn::cascade_router::CascadeRouter;
     use roko_learn::costs_db::CostRecord;
+    use roko_learn::model_call_feedback::load_recovered_router;
     use uuid::Uuid;
 
     use crate::deploy::create_backend;
@@ -3655,10 +3507,12 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
                 .expect("read provider health");
         assert!(provider_health.contains("template_cli"));
 
-        let cascade_router =
-            std::fs::read_to_string(workdir.join(".roko/learn/cascade-router.json"))
-                .expect("read cascade router");
-        assert!(cascade_router.contains("claude-sonnet-4-6"));
+        // A template dispatch is a capture: no check settles it, so it
+        // trains no router (find-c4e0f8).
+        assert!(
+            !workdir.join(".roko/learn/cascade-router.json").exists(),
+            "a template dispatch wrote the router"
+        );
 
         let health = state.provider_health.get("template-cli");
         assert_eq!(health.total_attempts, 1);
@@ -3784,9 +3638,9 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
     }
 
     #[tokio::test]
-    async fn a_template_dispatch_is_observed_once_on_the_router() {
-        // bug-efd2b0: a dispatch updates the router once, journaled on the
-        // served model's arm, not once more when its turn completes.
+    async fn a_template_dispatch_leaves_the_router_unchanged() {
+        // find-c4e0f8: a template dispatch is a capture, so it observes
+        // nothing on the router serve routes with, and writes no snapshot.
         let tmp = tempfile::tempdir().expect("tempdir");
         let workdir = tmp.path().to_path_buf();
         let script = write_fake_claude_script(
@@ -3892,18 +3746,15 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
             .await
             .clone()
             .expect("shared cascade router");
-        assert_eq!(
-            router.confidence_snapshot().get("claude-sonnet-4-6"),
-            Some(&(1, 1)),
-            "one trial, on the served model's arm"
-        );
-        assert_eq!(router.total_observations(), 1);
+        assert_eq!(router.total_observations(), 0);
+        assert!(!state.layout.cascade_router_path().exists());
     }
 
     #[tokio::test]
-    async fn a_quality_anomaly_is_recorded_on_the_models_slug() {
-        // bug-efd2b0: the anomaly path may name a model by its config key;
-        // the router tracks slugs, so the outcome lands on the slug's arm.
+    async fn a_quality_anomaly_trains_no_router() {
+        // find-c4e0f8: a quality anomaly the detector saw in template
+        // dispatches is no settled verdict, so the preflight that drains it
+        // logs it and leaves the router as it was.
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut config = RokoConfig::default();
         config.models.insert(
@@ -3927,15 +3778,40 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
         );
         let router = Arc::new(CascadeRouter::new(vec!["claude-sonnet-4-6".to_string()]));
         *state.cascade_router.write().await = Some(Arc::clone(&router));
-
-        record_cascade_router_outcome_with_layout(&state, &config, "template-model", false, None)
-            .await
-            .expect("record the anomaly's outcome");
-
-        assert_eq!(
-            router.confidence_snapshot().get("claude-sonnet-4-6"),
-            Some(&(1, 0))
+        queue_pending_anomaly(
+            &state.workdir,
+            Anomaly::QualityDegradation { avg_drop: 0.4 },
+            "template-model".to_string(),
         );
+        let template = AgentTemplate {
+            name: "anomaly-template".into(),
+            description: "Test template anomaly".into(),
+            model: "template-model".into(),
+            role: "implementer".into(),
+            system_prompt: "You are the template role.".into(),
+            max_turns: 4,
+            output_format: crate::templates::TemplateOutputFormat::Markdown,
+            mcp_servers: Vec::new(),
+            allowed_tools: Vec::new(),
+            denied_tools: Vec::new(),
+            experiment: None,
+            provider: None,
+        };
+        let signal = Signal::builder(Kind::Prompt)
+            .body(Body::text("dispatch this"))
+            .provenance(Provenance::trusted("test"))
+            .build();
+        let mut routed_model = "template-model".to_string();
+
+        run_anomaly_preflight(&state, &template, &signal, None, &mut routed_model)
+            .await
+            .expect("the preflight logs the anomaly");
+
+        assert_eq!(router.total_observations(), 0);
+        let counts = router.confidence_snapshot();
+        let counts = counts.get("claude-sonnet-4-6");
+        assert!(counts.is_none_or(|counts| *counts == (0, 0)), "{counts:?}");
+        assert!(!state.layout.cascade_router_path().exists());
     }
 
     #[test]
@@ -3971,28 +3847,5 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
 
         let downgraded = downgrade_model_slug("claude-opus-4-6", &config);
         assert_eq!(downgraded.as_deref(), Some("claude-haiku-4-5"));
-    }
-
-    /// bug-8a78e1: serve records a router observation on the snapshot once
-    /// it holds what a crashed writer journaled and never saved.
-    #[test]
-    fn a_serve_observation_lands_on_a_crashed_writers_journal() {
-        use roko_learn::model_call_feedback::ModelCallJournal;
-
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let path = tmp.path().join("learn").join("cascade-router.json");
-        let models = || vec!["model-a".to_string()];
-        {
-            let router = CascadeRouter::new(models());
-            let journal = ModelCallJournal::for_snapshot(&path);
-            journal.observe_model_call(&router, "model-a", "implementer", true, 1_000);
-            // The writer dies before it saves.
-        }
-
-        let recorded = record_cascade_router_observation_at(&path, models(), "model-a", false)
-            .expect("record the observation");
-        assert!(recorded);
-        let saved = load_recovered_router(&path, models());
-        assert_eq!(saved.confidence_snapshot()["model-a"], (2, 1));
     }
 }

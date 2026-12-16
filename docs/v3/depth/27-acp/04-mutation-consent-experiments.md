@@ -98,66 +98,11 @@ including files modified by commits the provider created internally.
 
 ## Prompt Experiments (A/B Testing)
 
-The ACP server supports prompt experiments for A/B testing different system
-prompt configurations.
-
-### Experiment Assignment
-
-The `ExperimentStore` from `roko-learn` manages experiment state:
-
-```rust
-pub struct ExperimentStore {
-    experiments: Vec<Experiment>,
-    assignments: HashMap<String, String>,  // session_id -> variant
-}
-```
-
-When a new session is created, it is assigned to experiment variants:
-
-1. Check active experiments in the store
-2. Apply random assignment based on traffic allocation
-3. Record the assignment for the session lifetime
-4. Replace canonical prompt sections with experiment variants
-
-### ACP Context Injection
-
-In the current implementation, ACP sessions inject experiment context into
-the provider prompt rather than using the runner's full receipt protocol.
-This is noted as a parity gap:
-
-> ACP/serve still inject context rather than using the runner receipt protocol.
-
-The runner-side experiment integration uses `ExperimentReceipt` to track
-which canonical prompt sections were replaced and bind exact prelaunch prompts.
-ACP achieves the same effect through direct context concatenation.
-
-### Settlement
-
-Experiments are settled (concluded) based on terminal outcomes:
-
-1. Gate results (pass/fail) from the pipeline runner
-2. User feedback signals
-3. Cost and latency metrics
-4. Budget exhaustion events
-
-Settlement is idempotent and uses archived/live terminal facts.
-
-### Config Options for Experiments
-
-Active experiments surface as session config options:
-
-```rust
-ConfigOption {
-    id: "experiment_variant",
-    label: "Prompt Experiment",
-    option_type: ConfigOptionType::Enum,
-    current_value: ConfigOptionValue::String("control".into()),
-    enum_values: Some(vec!["control", "variant_a", "variant_b"]),
-}
-```
-
-The IDE can display the current variant and allow manual override for
-debugging purposes.
+An ACP prompt takes no part in prompt experiments: it draws no arm and neither
+reads nor writes `.roko/learn/experiments.json`. A prompt is a capture, with no
+check to settle a trial (find-e6f156, find-c4e0f8). Prompt experiments run on Graph
+tasks, which draw an arm per attempt and settle its trial from the attempt's
+verdict (`crates/roko-cli/src/graph_task_dispatch/prompt_experiment.rs`).
 
 ## Session Modes
 

@@ -1681,7 +1681,7 @@ pub(crate) async fn dispatch_bench_prompt(
 }
 
 /// One `ModelCallService` call of `prompt` on `model` under `model_config`,
-/// with the cascade router and feedback of a bench dispatch. Provider health
+/// with a bench dispatch's feedback ([`bench_feedback_sink`]). Provider health
 /// is the caller's to record.
 async fn call_bench_model(
     workdir: &Path,
@@ -1690,40 +1690,9 @@ async fn call_bench_model(
     model: &str,
     prompt: &str,
 ) -> anyhow::Result<roko_core::foundation::ModelCallResponse> {
-    use crate::learning_helpers::capture_runtime_model_slugs;
     use roko_agent::model_call_service::ModelCallService;
-    use roko_core::foundation::{
-        ChatMessage, FeedbackSink, MessageRole, ModelCallRequest, ModelCaller, caller,
-    };
-    use roko_learn::feedback_service::FeedbackService;
-    use roko_learn::model_call_feedback::{ModelCallJournal, load_recovered_router};
+    use roko_core::foundation::{ChatMessage, MessageRole, ModelCallRequest, ModelCaller, caller};
 
-    // Set up cascade router for learning.
-    let cascade_path = workdir
-        .join(".roko")
-        .join("learn")
-        .join("cascade-router.json");
-    let cascade_model_slugs = capture_runtime_model_slugs(model_config, model);
-    // The snapshot first takes what a crashed writer journaled and never
-    // saved (bug-8a78e1).
-    let cascade_router = (!cascade_model_slugs.is_empty())
-        .then(|| Arc::new(load_recovered_router(&cascade_path, cascade_model_slugs)));
-    // Observations are journaled in the learning WAL until the save below
-    // (find-0dc1d5).
-    let cascade_journal = Arc::new(ModelCallJournal::for_snapshot(&cascade_path));
-
-    // Build feedback sink.
-    let feedback_service = FeedbackService::from_roko_dir(&workdir.join(".roko"));
-    let feedback_sink: Arc<dyn FeedbackSink> = match &cascade_router {
-        Some(router) => Arc::new(
-            feedback_service
-                .with_cascade_router(Arc::clone(router))
-                .with_cascade_journal(Arc::clone(&cascade_journal)),
-        ),
-        None => Arc::new(feedback_service),
-    };
-
-    // Build and call ModelCallService.
     let cost_table =
         roko_agent::CostTable::from_config_with_defaults(&model_config.billed_models());
     let mut service = ModelCallService::new(model.to_string())
@@ -1731,7 +1700,7 @@ async fn call_bench_model(
         .with_working_dir(workdir)
         .with_immune_root(workdir)
         .with_cost_table(cost_table)
-        .with_feedback_sink(feedback_sink)
+        .with_feedback_sink(bench_feedback_sink(workdir))
         .with_inference_observer(Arc::new(
             crate::inference_observer::RuntimeEventInferenceObserver::new(),
         ))
@@ -1752,20 +1721,14 @@ async fn call_bench_model(
         ..Default::default()
     };
 
-    let call_result = service.call(request).await;
+    service.call(request).await.map_err(anyhow::Error::from)
+}
 
-    // Persist cascade router observations.
-    if let Some(router) = &cascade_router
-        && let Err(err) = cascade_journal.save(router)
-    {
-        tracing::warn!(
-            path = %cascade_path.display(),
-            error = %err,
-            "failed to persist bench cascade observation"
-        );
-    }
-
-    call_result.map_err(anyhow::Error::from)
+/// The feedback a bench call records: its efficiency row and cost, and no
+/// router observation. A bench call is a capture, which no check settles, and
+/// Graph runs own the router (find-c4e0f8).
+fn bench_feedback_sink(workdir: &Path) -> Arc<dyn roko_core::foundation::FeedbackSink> {
+    Arc::new(roko_learn::feedback_service::FeedbackService::from_roko_dir(&workdir.join(".roko")))
 }
 
 /// Result from dispatching a bench prompt via `ModelCallService`.
@@ -2095,6 +2058,46 @@ fn plan_diff_to_dto(diff: crate::plan_authoring::PlanDiff) -> PlanDiffDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// find-c4e0f8: a bench call is a capture. Its feedback records the
+    /// call's efficiency row and trains no router: a successful call leaves
+    /// no `cascade-router.json` and journals nothing for one.
+    #[tokio::test]
+    async fn a_bench_call_trains_no_router() {
+        use roko_core::foundation::FeedbackEvent;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let sink = bench_feedback_sink(tmp.path());
+        sink.record(FeedbackEvent::ModelCall {
+            run_id: None,
+            request_id: Some("bench-call".to_string()),
+            prompt_section_ids: Vec::new(),
+            knowledge_ids: Vec::new(),
+            model: Some("claude-sonnet-4-6".to_string()),
+            provider: Some("anthropic".to_string()),
+            token_usage: Some(120),
+            cost: Some(0.01),
+            role: "bench".to_string(),
+            input_tokens: 100,
+            output_tokens: 20,
+            cost_usd: 0.01,
+            latency_ms: 1_500,
+            success: true,
+            error_class: None,
+            model_reported: None,
+            attempt_key: None,
+            cache_hit: false,
+        })
+        .await
+        .expect("record the call");
+        sink.flush().await.expect("flush the feedback");
+
+        let learn = tmp.path().join(".roko/learn");
+        let efficiency = std::fs::read_to_string(learn.join("efficiency.jsonl")).expect("rows");
+        assert!(efficiency.contains(r#""role":"bench""#), "{efficiency}");
+        assert!(!learn.join("cascade-router.json").exists());
+        assert!(!learn.join(roko_learn::wal::SEGMENTS_DIR).exists());
+    }
 
     /// A directory that contains `tasks.toml` is a single-plan directory.
     /// It must be returned unchanged (not copied into `.roko/plan-runs/`) so

@@ -3,19 +3,20 @@ id = "find-c4e0f8"
 kind = "finding"
 title = "Model-call surfaces outside Graph runs still write learned state: the vision loop, serve-runtime's bench dispatch and roko serve observe the cascade router, and ACP prompts and roko serve settle prompt-experiment trials, from unverified call outcomes"
 status = "open"
-triage = "unverified"
+triage = "verified"
 severity = "p2"
 goal = "learning"
 size = "M"
 subsystem = ["roko-learn/ownership"]
 created = 2026-12-11
-updated = 2026-12-11
+updated = 2026-12-16
+last_verified = 2026-12-16
 source = "refactor round 2026-12-09 (RH1, closing find-e6f156)"
 anchors = ["crates/roko-cli/src/vision_loop/evaluator.rs::record_model_call_feedback", "crates/roko-cli/src/serve_runtime.rs::call_bench_model", "crates/roko-serve/src/dispatch.rs", "crates/roko-acp/src/bridge_events/experiments.rs::settle_acp_experiment"]
 links = { depends_on = [], blocks = [], related = ["find-e6f156"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! grep -rqE 'ModelCallFeedbackRecorder::(from_workdir|from_learn_dir)' crates/roko-cli/src crates/roko-serve/src && ! grep -q 'load_recovered_router' crates/roko-cli/src/serve_runtime.rs && ! grep -q 'settle_acp_experiment(' crates/roko-acp/src/bridge_events/mod.rs"
+command = "! grep -rqE 'fn (from_workdir|from_learn_dir)|ModelCallFeedbackRecorder::with_cascade_router' crates/roko-learn/src/model_call_feedback.rs && ! grep -q 'load_recovered_router' crates/roko-cli/src/serve_runtime.rs && ! grep -rqE 'assign_acp_experiment|settle_acp_experiment|record_acp_experiment_outcome' crates/roko-acp/src && ! grep -rqE 'record_cascade_router_observation|record_experiment_observation|save_cascade_router|cascade_journal' crates/roko-serve/src && grep -rqw 'fn an_acp_prompt_leaves_the_experiment_store_unchanged' crates/roko-acp/src && grep -rqw 'fn external_feedback_trains_no_router_and_settles_no_trial' crates/roko-serve/src && cargo test -p roko-acp --lib an_acp_prompt_leaves_the_experiment_store_unchanged && cargo test -p roko-serve --lib -- external_feedback_trains_no_router_and_settles_no_trial a_template_dispatch_leaves_the_router_unchanged a_quality_anomaly_trains_no_router serve_model_calls_train_no_router"
 +++
 
 ## Problem
@@ -65,6 +66,29 @@ assignments only, with no outcome). Then the store table loses its exceptions.
 
 `[[verify]]` passes: no surface in roko-cli or roko-serve builds a recorder that observes the router, and ACP
 prompts settle no experiment trial; the store table names one writer for each store.
+
+## Decision and what changed
+
+2026-12-16 (work/r2-learn), per the lead's instruction for this round (find-e6f156 stands: captures train nothing,
+Graph runs own the learned stores): every surface named above is a capture, and none writes the router or settles a
+trial any more.
+
+- `ModelCallFeedbackRecorder` has one constructor, `without_cascade_router`; `from_workdir`, `from_learn_dir` and
+  `with_cascade_router` are gone. The vision loop and roko serve's template dispatch use it.
+- serve-runtime's bench dispatch records through a plain `FeedbackService` (`bench_feedback_sink`), with no router or
+  journal of its own; `capture_runtime_model_slugs` is gone.
+- roko serve: the model-call service's feedback observes nothing (it still routes with the router it loads at start);
+  the template dispatch, a quality anomaly and external feedback (`feedback.rs`) write no router and settle no
+  experiment trial; `AppState::save_cascade_router`, its 30 s saver, the shutdown save and the serve journal are gone.
+- ACP prompts take no part in prompt experiments: no draw, no receipt, no settlement (`bridge_events/experiments.rs`
+  is now `routing.rs`, the cascade pick alone). That is the only way an ACP prompt leaves `experiments.json`
+  unchanged; recording assignments only would still write receipts.
+- The verify changed: `settle_acp_experiment` moved to `prompt.rs` after the item was filed, so the old check on
+  `bridge_events/mod.rs` passed while the call was still there.
+
+Left, filed: `FeedbackService`'s router hook (`with_cascade_router`, `with_cascade_journal`) and
+`ModelCallJournal::observe_model_call` now have no production caller; and roko serve's template dispatch still serves
+a running prompt experiment's variant that nothing settles.
 
 ## Notes
 

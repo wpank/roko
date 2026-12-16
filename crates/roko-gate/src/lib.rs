@@ -118,6 +118,7 @@ pub mod clippy_gate;
 pub mod compile;
 /// Structured compile error classification: parse cargo JSON, classify by category.
 pub mod compile_errors;
+pub mod compile_lock;
 pub mod diff_gate;
 pub mod error;
 pub mod error_patterns;

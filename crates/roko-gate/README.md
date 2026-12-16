@@ -38,6 +38,10 @@ The crate doc in `src/lib.rs` has the full map, rung by rung.
   command for a `BuildSystem`. Every gate takes `.with_timeout_ms(...)`.
 - `gate_env` (`src/gate_env.rs`): the environment every gate command runs with, built by
   `roko_core::child_env::apply_check_env`.
+- `compile_lock` (`src/compile_lock.rs`): the per-repository compile lock a check that runs cargo takes before its
+  timeout starts (`acquire_compile_ownership`): this process's permits (`[gates] compile_concurrency`), then a build
+  slot in `<git common dir>/roko-build-slots/` shared with the other roko processes. A plan's verify steps
+  (roko-cli) and an editor session's check phase (roko-acp) both take it.
 - Rungs of other kinds: `schema_gate`, `evidence_judge` with `AgentJudgeOracle` (`src/agent_judge.rs`),
   `check_citations` (`src/citation_gate.rs`), `BenchmarkRegressionGate` (`src/benchmark_gate.rs`) and
   `llm_judge_gate`.

@@ -122,7 +122,8 @@ written. `none` and `structural` are inert on a Graph run: the run warns once th
 `[gates] compile_concurrency` (default 1; `ROKO_COMPILE_CONCURRENCY`) is how many of the runner's verify steps
 that run `cargo` may compile at once per repository. A step waits for a slot before its timeout starts; the slots
 are held in-process and as lock files under `<git common dir>/roko-build-slots/`, so concurrent runs in the same
-repository share them. They serialize the runner's own cargo steps, not cargo an agent runs.
+repository share them. They serialize the runner's own cargo steps and an editor (ACP) session's cargo checks, not
+cargo an agent runs.
 
 ---
 

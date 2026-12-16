@@ -1288,8 +1288,9 @@ fn skipped_step_verdict(index: usize, step: &crate::task_parser::VerifyStep) -> 
     }
 }
 
-/// Queue a cargo verify step on the per-repository compile lock before its
-/// timeout starts, so a build by a plan running beside this one, in this
+/// Queue a cargo verify step on the per-repository compile lock
+/// (`roko_gate::compile_lock`) before its timeout starts, so a build by a
+/// plan running beside this one, or an editor session's check, in this
 /// process or another, cannot time the step out. Other steps take no permit.
 pub(super) async fn verify_compile_permit(
     workdir: &Path,
@@ -1297,15 +1298,11 @@ pub(super) async fn verify_compile_permit(
     step: &crate::task_parser::VerifyStep,
     plan_id: &str,
     task_id: &str,
-) -> Option<crate::runner::gate_dispatch::CompileOwnership> {
-    let runs_cargo = step
-        .command
-        .split(|c: char| c.is_whitespace() || "&|;({".contains(c))
-        .any(|word| word == "cargo");
-    if !runs_cargo {
+) -> Option<roko_gate::compile_lock::CompileOwnership> {
+    if !roko_gate::compile_lock::command_runs_cargo(&step.command) {
         return None;
     }
-    crate::runner::gate_dispatch::acquire_compile_ownership(
+    roko_gate::compile_lock::acquire_compile_ownership(
         workdir,
         compile_concurrency,
         std::time::Duration::from_millis(step.timeout_ms),
@@ -3048,7 +3045,7 @@ printf '%s\n' '{"type":"result","session_id":"s","model":"claude-sonnet-4-6","to
         let ctx = Context::now();
 
         // Another plan's build holds the repository's only compile permit.
-        let held = crate::runner::gate_dispatch::acquire_compile_ownership(
+        let held = roko_gate::compile_lock::acquire_compile_ownership(
             workdir,
             1,
             std::time::Duration::from_secs(5),
@@ -3096,7 +3093,7 @@ printf '%s\n' '{"type":"result","session_id":"s","model":"claude-sonnet-4-6","to
             .body(Body::from_json(&GatePayload::in_dir(workdir)).expect("gate payload"))
             .build();
         let ctx = Context::now();
-        let held = crate::runner::gate_dispatch::acquire_compile_ownership(
+        let held = roko_gate::compile_lock::acquire_compile_ownership(
             workdir,
             1,
             std::time::Duration::from_secs(5),
@@ -3160,7 +3157,7 @@ printf '%s\n' '{"type":"result","session_id":"s","model":"claude-sonnet-4-6","to
                 )
             });
             let build = if blocker == "compile lock" {
-                let held = crate::runner::gate_dispatch::acquire_compile_ownership(
+                let held = roko_gate::compile_lock::acquire_compile_ownership(
                     &dispatcher.workdir,
                     1,
                     std::time::Duration::from_secs(5),

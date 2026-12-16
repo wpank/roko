@@ -6,7 +6,7 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use crate::dispatch_v2::ToolOutput;
+use super::types::ToolOutput;
 use crate::inline::styled;
 use crate::inline::symbols;
 use crate::inline::terminal::InlineTerminal;

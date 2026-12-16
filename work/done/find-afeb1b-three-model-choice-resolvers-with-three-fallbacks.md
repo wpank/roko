@@ -2,15 +2,16 @@
 id = "find-afeb1b"
 kind = "finding"
 title = "Three model-choice resolvers with three fallbacks: model_selection (chat, roko run), agent_exec (research, plan generation; no role override, no cascade) and ModelRouter (Graph tasks)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-cli/model_selection"]
 created = 2026-12-09
-updated = 2026-12-09
-last_verified = 2026-12-09
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "21bf6b325"
 source = "audit cli-runner RUN-05 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC2 (runner)"
 anchors = ["crates/roko-cli/src/model_selection.rs::resolve_effective_model", "crates/roko-cli/src/agent_exec.rs::exec_model", "crates/roko-cli/src/dispatch/model_routing.rs::ModelRouter"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "grep -q 'resolve_effective_model' crates/roko-cli/src/agent_exec.rs && cargo test -p roko-cli --lib agent_exec::tests"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T13:26:50Z"
+commit = "21bf6b325"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-15T12:25:36Z"
+forced = false
+evidence = "agent_exec::exec_model resolves through model_selection::resolve_effective_model with the call's model and role; roko research passes --model through. resolve_effective_model lost its never-passed cascade parameter; model_selection.rs has a module doc saying which commands use it. exec_model_follows_flag_then_role_then_default shows a researcher override winning over [agent] default_model and --model over both."
 +++
 
 ## Problem

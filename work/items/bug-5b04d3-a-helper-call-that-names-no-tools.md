@@ -12,7 +12,7 @@ updated = 2026-10-26
 last_verified = 2026-10-26
 source = "round v7, roko-effort's survey of which calls bug-29014c reaches (2026-10-26, $0 capture), the lead's ask"
 discovered_from = "agent:roko-effort (bug-29014c, which calls are tool-less)"
-anchors = ["crates/roko-cli/src/graph_task_dispatch/routing_context.rs::CheapFactoryAgent", "crates/roko-agent/src/model_call_service.rs::build_agent_options", "crates/roko-agent/src/provider/openai_compat.rs::tool_registry_for_options", "crates/roko-cli/src/dispatch_v2.rs::agent_options"]
+anchors = ["crates/roko-cli/src/graph_task_dispatch/routing_context.rs::CheapFactoryAgent", "crates/roko-agent/src/model_call_service.rs::build_agent_options", "crates/roko-agent/src/provider/openai_compat.rs::tool_registry_for_options", "crates/roko-cli/src/dispatch/provider.rs::agent_options"]
 links = { depends_on = [], blocks = [], related = ["bug-29014c", "gap-1ba0ac"], supersedes = [], duplicate_of = "" }
 
 [[verify]]

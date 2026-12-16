@@ -77,7 +77,7 @@ use crate::audit::worker::{
     AuditAllowance, AuditTask, AuditUnit, AuditWorker, CallLog, GamingWatch, PhaseB, WorkerContext,
     queue_unit,
 };
-use crate::dispatch_v2::CallAllowance;
+use crate::dispatch::CallAllowance;
 use crate::runtime_feedback::HomeostasisSink;
 use crate::task_parser::TaskDef;
 
@@ -1714,7 +1714,7 @@ mod tests {
         assert_eq!(row["cost_usd"], 0.25);
         // Its tokens at the run's price snapshot, as an inline check's.
         let snapshot = dispatcher.pricing_snapshot().expect("a price snapshot");
-        let tokens = crate::dispatch_v2::usage_token_counts(&priced_check_usage());
+        let tokens = crate::dispatch::pricing::usage_token_counts(&priced_check_usage());
         let priced = snapshot.price("glm-4.7", &tokens).expect("a glm-4.7 row");
         let api_equiv = row["api_equiv_usd"].as_f64().expect("an API price");
         assert!((api_equiv - priced.api_equiv_usd).abs() < 1e-12, "{row}");

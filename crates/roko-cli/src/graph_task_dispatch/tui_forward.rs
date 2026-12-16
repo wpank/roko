@@ -15,7 +15,7 @@ impl GraphTaskDispatcher {
         &self,
         spec: &TaskExecutionSpec,
         task: &TaskDef,
-        dispatch: &crate::dispatch_v2::AgentResultDispatch,
+        dispatch: &crate::dispatch::AgentResultDispatch,
         ctx: &CellContext,
         attempt: u32,
     ) {

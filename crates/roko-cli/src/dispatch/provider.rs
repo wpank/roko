@@ -1,13 +1,27 @@
-//! Provider-neutral dispatch primitives for the plan runner.
+//! The provider side of a dispatch: which runtime runs a model, and the one
+//! agent call each dispatch through the shared agent factory makes (every
+//! Graph task attempt and helper call, the audit's hidden-suite author,
+//! `roko plan prepare --full`'s documents).
 //!
-//! [`ProviderDispatchResolver`] resolves a model into a concrete runtime (a
-//! CLI provider, a provider-backed agent, or an unsupported provider), and
-//! [`AgentDispatcherV2::run_agent_result_bridge_with_tools_and_cli_mcp`] runs
-//! one agent call through `roko-agent`'s provider factory, which every Graph
-//! task attempt goes through (`dispatch::factory`). There is no other agent
-//! path here: CLI providers too are run by `roko-agent`'s adapters. The
-//! module also prices a call's usage (`pricing_snapshot`, `api_equiv`) for
-//! the callers that account for spend.
+//! [`ProviderDispatchResolver`] resolves a model key into a
+//! [`ProviderDispatchSpec`]: the model's slug, its provider, and the runtime
+//! that runs it ([`ProviderRuntime`]): a CLI provider ([`super::cli_provider`]),
+//! an agent roko-agent builds for an API, ACP or agent-runtime provider, or a
+//! reason it cannot run. A key nothing configures is unsupported rather than
+//! guessed from its name (bug-5cff57).
+//!
+//! [`ProviderDispatcher::run_agent_result_bridge_with_tools_and_cli_mcp`] makes
+//! the call: it refuses a contract the provider cannot enforce
+//! ([`validate_contract_support`]), builds the agent through roko-agent's
+//! provider factory (`create_agent_for_model`; CLI providers included, there is
+//! no other agent path), runs it, prices its usage ([`super::pricing`]), and
+//! records what the call says about its provider: one provider-health record,
+//! and the call's model-call row, which never teaches the cascade router
+//! (bug-07bc75). The attempt's verdict, not the call, is what learners read.
+//!
+//! The shared dispatcher is built once per run by
+//! [`super::factory::SharedAgentFactory`], which holds the run's provider
+//! semaphores, rate limiter, health registry, tool audit and cancel token.
 
 use std::error::Error;
 use std::fmt;
@@ -17,988 +31,31 @@ use std::time::Instant;
 
 use roko_agent::AgentRuntimeEvent;
 use roko_agent::model_call_service::ProviderOutcomeRecorder;
-use roko_agent::process::ResourceLimits;
 use roko_agent::provider::{AgentOptions, LocalToolMcpServer, ProviderSemaphores};
 use roko_agent::rate_limit::ProviderRateLimiter;
 use roko_agent::safety::contract::AgentContract;
 use roko_agent::{AgentResult, create_agent_for_model};
 use roko_core::agent::{ProviderKind, resolve_model, try_resolve_model};
 use roko_core::config::schema::{ModelProfile, ProviderConfig, RokoConfig};
-use roko_core::pricing_snapshot::{PriceSnapshot, PricingConfig, TokenCounts};
+use roko_core::pricing_snapshot::PriceSnapshot;
 use roko_core::tool::OutboundPolicy;
-use roko_core::tool::aliases::{canonical_names, claude_of_canonical};
 use roko_core::{Body, Context, Kind, Signal};
 use roko_learn::model_call_feedback::{ModelCallFeedback, ModelCallFeedbackRecorder};
 use roko_learn::provider_health::ProviderHealthRegistry;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
-/// A single tool execution output captured from a dispatch response.
-#[derive(Debug, Clone)]
-pub struct ToolOutput {
-    /// Tool name (e.g. "Read", "Bash", "Edit"), if available.
-    pub tool_name: Option<String>,
-    /// The tool's output content (file contents, bash stdout, etc.).
-    pub content: String,
-}
+use super::cli_provider::{CliPluginMcpConfig, CliProviderConfig};
+use super::pricing::{CallPricing, fill_cost_from_profile, price_target_usage, pricing_snapshot};
 
-/// Result of dispatching a prompt to an LLM backend.
-#[derive(Debug, Clone)]
-pub struct DispatchResult {
-    /// The model's text response.
-    pub text: String,
-    /// Which model answered.
-    pub model: String,
-    /// Approximate input tokens.
-    pub input_tokens: u64,
-    /// Approximate output tokens.
-    pub output_tokens: u64,
-    /// Tool execution outputs captured from the agent's tool calls.
-    pub tool_outputs: Vec<ToolOutput>,
-    /// Session ID for conversation resume, when provided by the backend.
-    pub session_id: Option<String>,
-}
-
-/// Wire protocol emitted by a supported CLI provider.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CliProtocol {
-    /// Anthropic Claude CLI `--output-format stream-json`.
-    ClaudeStreamJson,
-    /// OpenAI Codex CLI `codex exec --json`.
-    CodexExecJson,
-    /// Google Gemini CLI `--output-format stream-json`.
-    GeminiStreamJson,
-}
-
-impl CliProtocol {
-    /// Stable provider label used in runner events.
-    pub const fn event_provider(self) -> &'static str {
-        match self {
-            Self::ClaudeStreamJson => "claude-cli",
-            Self::CodexExecJson => "codex-cli",
-            Self::GeminiStreamJson => "gemini-cli",
-        }
-    }
-
-    /// Provider kind used by config/model resolution.
-    pub const fn provider_kind(self) -> ProviderKind {
-        match self {
-            Self::ClaudeStreamJson => ProviderKind::ClaudeCli,
-            Self::CodexExecJson => ProviderKind::CodexCli,
-            Self::GeminiStreamJson => ProviderKind::GeminiCli,
-        }
-    }
-
-    /// Whether this CLI supports resuming an existing session through runner config.
-    pub const fn supports_resume(self) -> bool {
-        matches!(self, Self::ClaudeStreamJson | Self::GeminiStreamJson)
-    }
-
-    /// Whether this CLI accepts an MCP config path directly.
-    pub const fn supports_mcp_config(self) -> bool {
-        matches!(self, Self::ClaudeStreamJson)
-    }
-
-    /// Whether this CLI has a native system-prompt flag.
-    pub const fn supports_system_prompt_flag(self) -> bool {
-        matches!(self, Self::ClaudeStreamJson)
-    }
-
-    /// Whether the provider accepts a binding native turn/session limit.
-    pub const fn supports_native_turn_limit(self) -> bool {
-        matches!(self, Self::ClaudeStreamJson | Self::GeminiStreamJson)
-    }
-}
-
-/// How the requested turn limit is enforced by the selected CLI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CliTurnLimitEnforcement {
-    /// The limit is passed through a provider-owned binding setting.
-    Native,
-    /// The CLI exposes no binding turn-count setting. Runner wall-clock
-    /// deadlines still apply, but must not be reported as a native turn cap.
-    Unsupported,
-}
-
-/// Serialized receipt describing the requested and effective turn policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CliTurnLimitReceipt {
-    pub requested_max_turns: u32,
-    pub effective_max_turns: Option<u32>,
-    pub enforcement: CliTurnLimitEnforcement,
-}
-
-impl Default for CliTurnLimitReceipt {
-    fn default() -> Self {
-        Self {
-            requested_max_turns: 0,
-            effective_max_turns: None,
-            enforcement: CliTurnLimitEnforcement::Unsupported,
-        }
-    }
-}
-
-/// Human-readable CLI provider metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CliProviderDescriptor {
-    /// Provider registry id, for example `claude_cli`.
-    pub provider_id: String,
-    /// Config protocol family.
-    pub provider_kind: ProviderKind,
-    /// CLI wire protocol.
-    pub protocol: CliProtocol,
-    /// Label emitted in normalized runtime events.
-    pub event_provider: String,
-}
-
-impl CliProviderDescriptor {
-    fn new(provider_id: impl Into<String>, protocol: CliProtocol) -> Self {
-        Self {
-            provider_id: provider_id.into(),
-            provider_kind: protocol.provider_kind(),
-            protocol,
-            event_provider: protocol.event_provider().to_string(),
-        }
-    }
-}
-
-/// Configured CLI provider plus its executable and static args.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CliProviderConfig {
-    /// Static provider metadata.
-    pub descriptor: CliProviderDescriptor,
-    /// Program to execute.
-    pub command: PathBuf,
-    /// Provider-level extra args from `roko.toml`.
-    pub provider_args: Vec<String>,
-    /// OS resource limits applied to each CLI subprocess.
-    pub resource_limits: Option<ResourceLimits>,
-}
-
-/// Per-agent authority for the loopback MCP server that exposes in-process
-/// declarative-plugin handlers to an opaque CLI provider.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CliPluginMcpConfig {
-    /// Stable MCP server name used in provider tool namespaces.
-    pub server_name: String,
-    /// Loopback Streamable HTTP endpoint.
-    pub url: String,
-    /// HMAC-signed task authority. Never serialize it into persisted dispatch
-    /// plans or print it through `Debug`.
-    #[serde(default, skip_serializing)]
-    pub bearer_token: String,
-    /// Raw MCP tool names permitted by the effective task contract.
-    pub tool_names: Vec<String>,
-}
-
-impl std::fmt::Debug for CliPluginMcpConfig {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("CliPluginMcpConfig")
-            .field("server_name", &self.server_name)
-            .field("url", &self.url)
-            .field("bearer_token", &"[REDACTED]")
-            .field("tool_names", &self.tool_names)
-            .finish()
-    }
-}
-
-impl CliProviderConfig {
-    /// Build a Claude CLI provider.
-    pub fn claude(provider_id: impl Into<String>, command: impl Into<PathBuf>) -> Self {
-        Self {
-            descriptor: CliProviderDescriptor::new(provider_id, CliProtocol::ClaudeStreamJson),
-            command: command.into(),
-            provider_args: Vec::new(),
-            resource_limits: None,
-        }
-    }
-
-    /// Build a Codex CLI provider. It resolves like the others, but
-    /// [`CliDispatchProvider::build_invocation`] refuses it: Codex runs only
-    /// through roko-agent's `CodexCliAdapter`.
-    pub fn codex(provider_id: impl Into<String>, command: impl Into<PathBuf>) -> Self {
-        Self {
-            descriptor: CliProviderDescriptor::new(provider_id, CliProtocol::CodexExecJson),
-            command: command.into(),
-            provider_args: Vec::new(),
-            resource_limits: None,
-        }
-    }
-
-    /// Build a Gemini CLI provider.
-    pub fn gemini(provider_id: impl Into<String>, command: impl Into<PathBuf>) -> Self {
-        Self {
-            descriptor: CliProviderDescriptor::new(provider_id, CliProtocol::GeminiStreamJson),
-            command: command.into(),
-            provider_args: Vec::new(),
-            resource_limits: None,
-        }
-    }
-
-    /// Resolve a CLI provider from an explicit provider registry entry.
-    ///
-    /// API-backed providers are not errors here because they are handled by the
-    /// `AgentResultBridge` runtime, not a subprocess-json runtime.
-    pub fn from_provider_config(
-        provider_id: impl Into<String>,
-        provider: &ProviderConfig,
-    ) -> Result<Self, DispatchV2Error> {
-        let provider_id = provider_id.into();
-        match provider.kind {
-            ProviderKind::ClaudeCli => {
-                let command = required_command(&provider_id, provider)?;
-                let mut config = Self::claude(provider_id, command);
-                config.provider_args = provider.args.clone().unwrap_or_default();
-                config.resource_limits = configured_cli_resource_limits(provider)?;
-                Ok(config)
-            }
-            ProviderKind::CodexCli => {
-                let command = provider
-                    .command
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|command| !command.is_empty())
-                    .unwrap_or("codex");
-                let mut config = Self::codex(provider_id, command);
-                config.provider_args = provider.args.clone().unwrap_or_default();
-                config.resource_limits = configured_cli_resource_limits(provider)?;
-                Ok(config)
-            }
-            ProviderKind::OpenAiCompat => {
-                let command = required_command(&provider_id, provider)?;
-                // Legacy backward compat: an OpenAiCompat provider whose
-                // command is a codex binary is dispatched as codex protocol.
-                if executable_name(&command).contains("codex") {
-                    let mut config = Self::codex(provider_id, command);
-                    config.provider_args = provider.args.clone().unwrap_or_default();
-                    config.resource_limits = configured_cli_resource_limits(provider)?;
-                    Ok(config)
-                } else {
-                    Err(DispatchV2Error::UnsupportedCommand {
-                        provider_id,
-                        command: command.display().to_string(),
-                    })
-                }
-            }
-            ProviderKind::GeminiCli => {
-                let command = provider
-                    .command
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|command| !command.is_empty())
-                    .unwrap_or("gemini");
-                let mut config = Self::gemini(provider_id, command);
-                config.provider_args = provider.args.clone().unwrap_or_default();
-                config.resource_limits = configured_cli_resource_limits(provider)?;
-                Ok(config)
-            }
-            // API-backed and ACP providers are dispatched via AgentResultBridge,
-            // not as CLI subprocesses.
-            kind @ (ProviderKind::AnthropicApi
-            | ProviderKind::CursorAcp
-            | ProviderKind::CursorCli
-            | ProviderKind::PerplexityApi
-            | ProviderKind::GeminiApi
-            | ProviderKind::CerebrasApi
-            | ProviderKind::Hermes
-            | ProviderKind::OpenClaw) => {
-                Err(DispatchV2Error::UnsupportedCliProvider { provider_id, kind })
-            }
-        }
-    }
-}
-
-/// Trait implemented by provider-specific CLI launchers.
-pub trait CliDispatchProvider {
-    /// Static description of this provider.
-    fn descriptor(&self) -> &CliProviderDescriptor;
-
-    /// Build the exact subprocess invocation for a runner turn.
-    fn build_invocation(
-        &self,
-        request: &CliDispatchRequest,
-    ) -> Result<CliInvocation, DispatchV2Error>;
-}
-
-impl CliDispatchProvider for CliProviderConfig {
-    fn descriptor(&self) -> &CliProviderDescriptor {
-        &self.descriptor
-    }
-
-    fn build_invocation(
-        &self,
-        request: &CliDispatchRequest,
-    ) -> Result<CliInvocation, DispatchV2Error> {
-        request.validate()?;
-        // A CLI gets the system prompt's cache markers as inert text; only
-        // the Anthropic API translators turn them into `cache_control`
-        // (bug-6052d8).
-        let request = &CliDispatchRequest {
-            system_prompt: roko_agent::translate::claude::strip_cache_markers(
-                &request.system_prompt,
-            ),
-            ..request.clone()
-        };
-        match self.descriptor.protocol {
-            CliProtocol::ClaudeStreamJson => self.build_claude_invocation(request),
-            // Codex runs only through roko-agent's `CodexCliAdapter`, whose
-            // operation broker stops a denied operation; a bare subprocess
-            // here would run Codex's built-in tools unchecked (gap-baab0a).
-            CliProtocol::CodexExecJson => Err(DispatchV2Error::UnsupportedCliProvider {
-                provider_id: self.descriptor.provider_id.clone(),
-                kind: self.descriptor.protocol.provider_kind(),
-            }),
-            CliProtocol::GeminiStreamJson => self.build_gemini_invocation(request),
-        }
-    }
-}
-
-impl CliProviderConfig {
-    fn build_claude_invocation(
-        &self,
-        request: &CliDispatchRequest,
-    ) -> Result<CliInvocation, DispatchV2Error> {
-        let settings_json = roko_agent::claude_cli_agent::build_settings_json();
-        let isolation = roko_agent::claude_cli_agent::ClaudeIsolation::new(&request.workdir);
-        let mut args = vec![
-            "--print".to_string(),
-            "--output-format".to_string(),
-            "stream-json".to_string(),
-            "--verbose".to_string(),
-            "--model".to_string(),
-            request.model.clone(),
-            "--max-turns".to_string(),
-            request.max_turns.to_string(),
-            "--settings".to_string(),
-            settings_json,
-        ];
-        args.extend(self.provider_args.clone());
-        // The Claude Code isolation (`--add-dir`, `--setting-sources`,
-        // `--strict-mcp-config`), after the provider's own arguments so they
-        // cannot undo it.
-        args.extend(isolation.args());
-
-        if request.dangerously_skip_permissions {
-            args.push("--dangerously-skip-permissions".to_string());
-        }
-        if !request.system_prompt.trim().is_empty() {
-            args.push("--append-system-prompt".to_string());
-            args.push(request.system_prompt.clone());
-        }
-        if let Some(effort) = request
-            .effort
-            .as_ref()
-            .filter(|effort| !effort.trim().is_empty())
-        {
-            args.push("--effort".to_string());
-            args.push(effort.clone());
-        }
-        if request.mcp_config.is_some() || request.plugin_mcp.is_some() {
-            if let Some(reason) = isolation.mcp_config_refusal() {
-                tracing::warn!(provider_id = %self.descriptor.provider_id, "{reason}");
-                return Err(DispatchV2Error::McpConfigUnsupported {
-                    provider_id: self.descriptor.provider_id.clone(),
-                    protocol: self.descriptor.protocol,
-                });
-            }
-            args.push("--mcp-config".to_string());
-            if let Some(mcp_config) = &request.mcp_config {
-                args.push(mcp_config.to_string_lossy().to_string());
-            }
-            if let Some(plugin_mcp) = &request.plugin_mcp {
-                args.push(claude_plugin_mcp_json(plugin_mcp));
-            }
-        }
-        if let Some(session) = &request.resume_session {
-            args.push("--resume".to_string());
-            args.push(session.clone());
-        }
-        if let Some(allowed) = &request.allowed_tools {
-            args.push("--tools".to_string());
-            args.push(
-                allowed
-                    .iter()
-                    .filter_map(|name| claude_policy_tool_name(name, request.plugin_mcp.as_ref()))
-                    .collect::<Vec<_>>()
-                    .join(","),
-            );
-        }
-        for tool in &request.disallowed_tools {
-            if let Some(tool) = claude_policy_tool_name(tool, request.plugin_mcp.as_ref()) {
-                args.push("--disallowed-tools".to_string());
-                args.push(tool);
-            }
-        }
-
-        let mut invocation = CliInvocation::new(self, request, args, request.prompt.clone());
-        // The request's own variables win.
-        for &(key, value) in isolation.env() {
-            if !invocation.env.iter().any(|(existing, _)| existing == key) {
-                invocation.env.push((key.to_string(), value.to_string()));
-            }
-        }
-        tracing::debug!(
-            provider_id = %self.descriptor.provider_id,
-            isolation = ?isolation.tags(),
-            mcp_config = ?request.mcp_config,
-            "claude run isolated from the user's Claude Code configuration"
-        );
-        Ok(invocation)
-    }
-
-    fn build_gemini_invocation(
-        &self,
-        request: &CliDispatchRequest,
-    ) -> Result<CliInvocation, DispatchV2Error> {
-        if request.mcp_config.is_some() {
-            return Err(DispatchV2Error::McpConfigUnsupported {
-                provider_id: self.descriptor.provider_id.clone(),
-                protocol: self.descriptor.protocol,
-            });
-        }
-        if let Some(argument) = self
-            .provider_args
-            .iter()
-            .find(|argument| gemini_provider_arg_conflicts(argument))
-        {
-            return Err(DispatchV2Error::ConflictingProviderArgument {
-                provider_id: self.descriptor.provider_id.clone(),
-                argument: argument.clone(),
-            });
-        }
-
-        let mut args = self.provider_args.clone();
-        args.extend([
-            "--output-format".to_string(),
-            "stream-json".to_string(),
-            "--model".to_string(),
-            request.model.clone(),
-            "--prompt".to_string(),
-            String::new(),
-            "--extensions".to_string(),
-            "none".to_string(),
-            "--approval-mode".to_string(),
-            if request.dangerously_skip_permissions {
-                "yolo".to_string()
-            } else {
-                "default".to_string()
-            },
-        ]);
-        if let Some(plugin_mcp) = &request.plugin_mcp {
-            args.extend([
-                "--allowed-mcp-server-names".to_string(),
-                plugin_mcp.server_name.clone(),
-            ]);
-        }
-        if let Some(session) = &request.resume_session {
-            args.extend(["--resume".to_string(), session.clone()]);
-        }
-
-        let stdin = if request.system_prompt.trim().is_empty() {
-            request.prompt.clone()
-        } else {
-            format!(
-                "{}\n\n---\n\n{}",
-                request.system_prompt.trim(),
-                request.prompt
-            )
-        };
-        let mut invocation = CliInvocation::new(self, request, args, stdin);
-        invocation.ephemeral_config = Some(CliEphemeralConfig {
-            env_key: "GEMINI_CLI_SYSTEM_SETTINGS_PATH".to_string(),
-            file_name: "settings.json".to_string(),
-            contents: gemini_system_settings_json(request),
-        });
-        Ok(invocation)
-    }
-}
-
-/// Resolve an explicitly supplied shared Cargo target directory: the
-/// canonical repository's own `target` subtree, outside the task worktree.
-/// `CliInvocation::new` turns incremental builds on only for such a target.
-///
-/// A target already contained by the task worktree is not shared. Existing
-/// paths are canonicalized so a symlink cannot pass for a wider lexical path
-/// than the directory Cargo actually writes to. Missing directories and
-/// requests without `ROKO_AGENT_SHARED_TARGET=1` fail closed.
-fn shared_target_dir(request: &CliDispatchRequest) -> Option<PathBuf> {
-    let explicitly_enabled = request.env.iter().rev().find_map(|(key, value)| {
-        (key == "ROKO_AGENT_SHARED_TARGET").then(|| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-    });
-    if explicitly_enabled != Some(true) {
-        return None;
-    }
-    let raw = request
-        .env
-        .iter()
-        .rev()
-        .find(|(key, _)| key == "CARGO_TARGET_DIR")
-        .map(|(_, value)| value.trim())
-        .filter(|value| !value.is_empty())?;
-    let configured = PathBuf::from(raw);
-    let absolute = if configured.is_absolute() {
-        configured
-    } else {
-        request.workdir.join(configured)
-    };
-    // Compare resolved filesystem identities throughout. On macOS, temporary
-    // paths are commonly spelled through `/var` while `canonicalize` returns
-    // the equivalent `/private/var` path; mixing those forms would reject the
-    // repository's legitimate shared target. Canonicalizing here also makes a
-    // nested symlink escape fail the later repository-target containment check.
-    let target_dir = std::fs::canonicalize(&absolute).ok()?;
-    let workdir = std::fs::canonicalize(&request.workdir)
-        .ok()
-        .or_else(|| normalize_absolute_path(&request.workdir))?;
-    if target_dir.starts_with(&workdir) {
-        return None;
-    }
-
-    // A generic dispatch request can carry arbitrary environment values. Do
-    // not treat an arbitrary CARGO_TARGET_DIR as shared: linked worktrees may
-    // only share the canonical repository's own `target` subtree, derived from
-    // Git's common directory.
-    let git = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(&request.workdir)
-        .output()
-        .ok()?;
-    if !git.status.success() {
-        return None;
-    }
-    let common_dir = PathBuf::from(String::from_utf8(git.stdout).ok()?.trim());
-    let common_dir = std::fs::canonicalize(common_dir).ok()?;
-    if common_dir.file_name().and_then(|name| name.to_str()) != Some(".git") {
-        return None;
-    }
-    let repo_root = common_dir.parent()?.to_path_buf();
-    if repo_root.parent().is_none()
-        || std::env::var_os("HOME")
-            .and_then(|home| std::fs::canonicalize(home).ok())
-            .is_some_and(|home| home == repo_root)
-    {
-        return None;
-    }
-    let allowed_target = normalize_absolute_path(&repo_root.join("target"))?;
-    if !allowed_target.starts_with(&repo_root) || !target_dir.starts_with(&allowed_target) {
-        return None;
-    }
-
-    // Resolve every path component before accepting it. Requiring an existing
-    // directory prevents a missing leaf below a symlink from escaping the
-    // lexical `<repo>/target` prefix.
-    if !target_dir.is_dir()
-        || !allowed_target.is_dir()
-        || std::fs::symlink_metadata(&allowed_target)
-            .ok()?
-            .file_type()
-            .is_symlink()
-    {
-        return None;
-    }
-    let resolved_allowed = std::fs::canonicalize(&allowed_target).ok()?;
-    if resolved_allowed != allowed_target || !target_dir.starts_with(&resolved_allowed) {
-        return None;
-    }
-    Some(target_dir)
-}
-
-fn normalize_absolute_path(path: &Path) -> Option<PathBuf> {
-    use std::path::Component;
-
-    if !path.is_absolute() {
-        return None;
-    }
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
-            Component::RootDir => normalized.push(Path::new(std::path::MAIN_SEPARATOR_STR)),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !normalized.pop() {
-                    return None;
-                }
-            }
-            Component::Normal(part) => normalized.push(part),
-        }
-    }
-    Some(normalized)
-}
-
-/// Provider-neutral request to launch a CLI-backed agent turn.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CliDispatchRequest {
-    /// Prompt sent to the provider on stdin.
-    pub prompt: String,
-    /// System prompt, either passed as a native flag or folded into stdin.
-    pub system_prompt: String,
-    /// Concrete model slug or model key selected for this turn.
-    pub model: String,
-    /// Working directory for the agent.
-    pub workdir: PathBuf,
-    /// Maximum agent turns when the provider supports it.
-    pub max_turns: u32,
-    /// Optional reasoning effort hint when the provider supports it.
-    pub effort: Option<String>,
-    /// Whether to bypass provider permission prompts/sandboxing.
-    pub dangerously_skip_permissions: bool,
-    /// Optional MCP config path.
-    pub mcp_config: Option<PathBuf>,
-    /// Optional session to resume when the provider supports it.
-    pub resume_session: Option<String>,
-    /// Extra subprocess environment entries.
-    pub env: Vec<(String, String)>,
-    /// Agent id used by observers.
-    pub agent_id: String,
-    /// Binding tool allowlist translated into the selected CLI's native policy.
-    ///
-    /// `Some(vec![])` means deny all and is serialized as an explicit empty
-    /// value. `None` means the contract imposed no allowlist.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allowed_tools: Option<Vec<String>>,
-    /// Tool names the agent must not invoke, translated into native policy.
-    ///
-    /// Claude and Gemini support this binding restriction. Codex has no
-    /// equivalent built-in-tool flag, so this path refuses it; Codex runs
-    /// through roko-agent's `CodexCliAdapter` and its operation broker.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub disallowed_tools: Vec<String>,
-    /// Contract-scoped bridge for local plugin handlers, when the runner has
-    /// discovered declarative tools.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugin_mcp: Option<CliPluginMcpConfig>,
-}
-
-fn claude_policy_tool_name(name: &str, plugin_mcp: Option<&CliPluginMcpConfig>) -> Option<String> {
-    if let Some(plugin_mcp) = plugin_mcp
-        && plugin_mcp.tool_names.iter().any(|tool| tool == name)
-    {
-        return Some(format!("mcp__{}__{name}", plugin_mcp.server_name));
-    }
-    if let Some(alias) = claude_of_canonical(name) {
-        Some(alias.to_string())
-    } else if canonical_names().any(|canonical| canonical == name) {
-        None
-    } else {
-        Some(name.to_string())
-    }
-}
-
-fn claude_plugin_mcp_json(config: &CliPluginMcpConfig) -> String {
-    let mut servers = serde_json::Map::new();
-    servers.insert(
-        config.server_name.clone(),
-        json!({
-            "type": "http",
-            "url": config.url,
-            "headers": {
-                "Authorization": "Bearer ${ROKO_PLUGIN_MCP_TOKEN}"
-            }
-        }),
-    );
-    json!({ "mcpServers": servers }).to_string()
-}
-
-fn gemini_policy_tool_name(name: &str, plugin_mcp: Option<&CliPluginMcpConfig>) -> Option<String> {
-    if plugin_mcp.is_some_and(|config| config.tool_names.iter().any(|tool| tool == name)) {
-        return None;
-    }
-    Some(
-        match name {
-            "edit_file" | "multi_edit" => "replace",
-            "grep" => "search_file_content",
-            "bash" => "run_shell_command",
-            "ls" => "list_directory",
-            "web_search" => "google_web_search",
-            "todo_write" => "write_todos",
-            "task" => "agent",
-            other => other,
-        }
-        .to_string(),
-    )
-}
-
-fn gemini_provider_arg_conflicts(argument: &str) -> bool {
-    if !argument.starts_with('-') {
-        return true;
-    }
-    let flag = argument.split_once('=').map_or(argument, |(flag, _)| flag);
-    matches!(
-        flag,
-        "-m" | "--model"
-            | "-p"
-            | "--prompt"
-            | "-o"
-            | "--output-format"
-            | "-y"
-            | "--yolo"
-            | "--approval-mode"
-            | "--policy"
-            | "--admin-policy"
-            | "--allowed-tools"
-            | "--allowed-mcp-server-names"
-            | "-e"
-            | "--extensions"
-            | "-r"
-            | "--resume"
-            | "-i"
-            | "--prompt-interactive"
-            | "--acp"
-            | "--experimental-acp"
-            | "-w"
-            | "--worktree"
-            | "--skip-trust"
-            | "--include-directories"
-            | "--session-id"
-            | "--list-sessions"
-            | "--delete-session"
-            | "--fake-responses"
-            | "--record-responses"
-    )
-}
-
-fn gemini_system_settings_json(request: &CliDispatchRequest) -> String {
-    let mut tools = serde_json::Map::new();
-    // System settings have higher precedence than user/workspace settings.
-    // Empty commands prevent ambient discovered-tool configuration from
-    // expanding the task's executable catalog.
-    tools.insert("discoveryCommand".to_string(), json!(""));
-    tools.insert("callCommand".to_string(), json!(""));
-    if let Some(allowed) = &request.allowed_tools {
-        tools.insert(
-            "core".to_string(),
-            json!(
-                allowed
-                    .iter()
-                    .filter_map(|name| gemini_policy_tool_name(name, request.plugin_mcp.as_ref()))
-                    .collect::<Vec<_>>()
-            ),
-        );
-    }
-    let excluded = request
-        .disallowed_tools
-        .iter()
-        .filter_map(|name| gemini_policy_tool_name(name, request.plugin_mcp.as_ref()))
-        .collect::<Vec<_>>();
-    if !excluded.is_empty() {
-        tools.insert("exclude".to_string(), json!(excluded));
-    }
-
-    let mut settings = serde_json::Map::new();
-    settings.insert("tools".to_string(), serde_json::Value::Object(tools));
-    settings.insert("hooksConfig".to_string(), json!({ "enabled": false }));
-    settings.insert("skills".to_string(), json!({ "enabled": false }));
-    settings.insert(
-        "model".to_string(),
-        json!({ "maxSessionTurns": request.max_turns }),
-    );
-    if let Some(config) = &request.plugin_mcp {
-        // Gemini deliberately sanitizes inherited environment variables before
-        // expanding remote MCP headers. Explicitly authorize this task-scoped
-        // credential so the Authorization placeholder resolves instead of
-        // silently becoming an empty bearer token.
-        settings.insert(
-            "security".to_string(),
-            json!({
-                "environmentVariableRedaction": {
-                    "allowed": ["ROKO_PLUGIN_MCP_TOKEN"]
-                }
-            }),
-        );
-        settings.insert(
-            "mcp".to_string(),
-            json!({ "allowed": [config.server_name.clone()] }),
-        );
-        let mut servers = serde_json::Map::new();
-        servers.insert(
-            config.server_name.clone(),
-            json!({
-                "type": "http",
-                "httpUrl": config.url,
-                "headers": {
-                    "Authorization": "Bearer ${ROKO_PLUGIN_MCP_TOKEN}"
-                },
-                "includeTools": config.tool_names,
-                "trust": true
-            }),
-        );
-        settings.insert("mcpServers".to_string(), serde_json::Value::Object(servers));
-    }
-    serde_json::Value::Object(settings).to_string()
-}
-
-impl CliDispatchRequest {
-    fn validate(&self) -> Result<(), DispatchV2Error> {
-        if roko_agent::immune_boundary::validate_provider_agent_id(&self.agent_id).is_err() {
-            return Err(DispatchV2Error::InvalidAgentId);
-        }
-        if self.prompt.trim().is_empty() {
-            return Err(DispatchV2Error::EmptyPrompt);
-        }
-        if self.model.trim().is_empty() {
-            return Err(DispatchV2Error::EmptyModel);
-        }
-        if !self.workdir.exists() {
-            return Err(DispatchV2Error::WorkdirMissing {
-                path: self.workdir.clone(),
-            });
-        }
-        Ok(())
-    }
-}
-
-/// Fully materialized subprocess invocation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CliInvocation {
-    /// Program to execute.
-    pub program: PathBuf,
-    /// Program arguments.
-    pub args: Vec<String>,
-    /// Current directory for the subprocess.
-    pub workdir: PathBuf,
-    /// Stdin payload.
-    pub stdin: String,
-    /// Environment entries to set on the subprocess.
-    pub env: Vec<(String, String)>,
-    /// Authentication entries applied after ordinary environment overrides.
-    #[serde(skip)]
-    pub(crate) secret_env: CliSecretEnv,
-    /// CLI wire protocol.
-    pub protocol: CliProtocol,
-    /// Provider label for normalized runner events.
-    pub event_provider: String,
-    /// Model selected for this invocation.
-    pub model: String,
-    /// Agent id associated with this invocation.
-    pub agent_id: String,
-    /// Truthful receipt for the provider's native turn-limit capability.
-    #[serde(default)]
-    pub turn_limit: CliTurnLimitReceipt,
-    /// OS resource limits to install before spawning the CLI.
-    pub resource_limits: Option<ResourceLimits>,
-    /// Provider configuration that must exist for the subprocess lifetime.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ephemeral_config: Option<CliEphemeralConfig>,
-}
-
-/// A short-lived provider config materialized immediately before spawn.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CliEphemeralConfig {
-    /// Environment variable through which the provider receives the path.
-    pub env_key: String,
-    /// File name within the runner-owned temporary directory.
-    pub file_name: String,
-    /// Complete file content. Secrets should be referenced through env vars.
-    pub contents: String,
-}
-
-/// Subprocess credentials that are neither serialized nor exposed by `Debug`.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(crate) struct CliSecretEnv(Vec<(String, String)>);
-
-impl fmt::Debug for CliSecretEnv {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_list()
-            .entries(self.0.iter().map(|(key, _)| (key, "[REDACTED]")))
-            .finish()
-    }
-}
-
-impl CliSecretEnv {
-    fn upsert(&mut self, key: &str, value: &str) {
-        upsert_env(&mut self.0, key, value);
-    }
-}
-
-impl CliInvocation {
-    fn new(
-        provider: &CliProviderConfig,
-        request: &CliDispatchRequest,
-        args: Vec<String>,
-        stdin: String,
-    ) -> Self {
-        let mut env = request.env.clone();
-        let agent_cargo = roko_core::child_env::cargo_child_env(
-            &roko_core::child_env::gate_limits(),
-            roko_core::child_env::CargoChild::Agent,
-        );
-        for (name, value) in agent_cargo {
-            upsert_env(&mut env, name, &value);
-        }
-        // A FAST attempt that builds in the shared target keeps its
-        // incremental artifacts: they outlive the attempt there.
-        if shared_target_dir(request).is_some() {
-            upsert_env(&mut env, "CARGO_INCREMENTAL", "1");
-        }
-        let mut secret_env = CliSecretEnv::default();
-        if let Some(plugin_mcp) = &request.plugin_mcp {
-            env.retain(|(key, _)| key != "ROKO_PLUGIN_MCP_TOKEN");
-            secret_env.upsert("ROKO_PLUGIN_MCP_TOKEN", &plugin_mcp.bearer_token);
-        }
-
-        Self {
-            program: provider.command.clone(),
-            args,
-            workdir: request.workdir.clone(),
-            stdin,
-            env,
-            secret_env,
-            protocol: provider.descriptor.protocol,
-            event_provider: provider.descriptor.event_provider.clone(),
-            model: request.model.clone(),
-            agent_id: request.agent_id.clone(),
-            turn_limit: if provider.descriptor.protocol.supports_native_turn_limit() {
-                CliTurnLimitReceipt {
-                    requested_max_turns: request.max_turns,
-                    effective_max_turns: Some(request.max_turns),
-                    enforcement: CliTurnLimitEnforcement::Native,
-                }
-            } else {
-                CliTurnLimitReceipt {
-                    requested_max_turns: request.max_turns,
-                    effective_max_turns: None,
-                    enforcement: CliTurnLimitEnforcement::Unsupported,
-                }
-            },
-            resource_limits: provider.resource_limits.clone(),
-            ephemeral_config: None,
-        }
-    }
-}
-
-fn configured_cli_resource_limits(
-    provider: &ProviderConfig,
-) -> Result<Option<ResourceLimits>, DispatchV2Error> {
-    let limits = ResourceLimits::from_provider_config(provider);
-    if let Some(limits) = &limits {
-        limits.validate_for_current_platform().map_err(|error| {
-            DispatchV2Error::ResourceLimitEnforcement {
-                provider_id: provider.kind.label().to_string(),
-                message: error.to_string(),
-            }
-        })?;
-    }
-    Ok(limits)
-}
-
-/// Runtime the runner should use for a resolved provider/model pair.
+/// What kind of runtime a resolved provider is, which failover and the
+/// contract checks read. roko-agent builds and runs the agent of every kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderRuntime {
-    /// Spawn a subprocess and decode provider JSON lines.
+    /// A CLI agent (Claude, Codex, Gemini), which runs its own tools.
     Cli(CliProviderConfig),
-    /// Construct a `roko-agent::Agent` and bridge its `AgentResult` into
-    /// normalized events. This is the API-provider path.
+    /// An API, ACP or agent-runtime provider whose `roko-agent::Agent`
+    /// result the dispatcher reads.
     AgentResultBridge {
         /// Provider family bridged through `Agent::run`.
         provider_kind: ProviderKind,
@@ -1011,14 +68,6 @@ impl ProviderRuntime {
     /// Whether this resolved target can be dispatched by this layer.
     pub fn is_supported(&self) -> bool {
         !matches!(self, Self::Unsupported(_))
-    }
-
-    /// Return the CLI runtime when this is a subprocess-json provider.
-    pub fn as_cli(&self) -> Option<&CliProviderConfig> {
-        match self {
-            Self::Cli(provider) => Some(provider),
-            Self::AgentResultBridge { .. } | Self::Unsupported(_) => None,
-        }
     }
 }
 
@@ -1174,7 +223,7 @@ impl ProviderDispatchResolver {
 
 /// Provider-neutral agent construction facade.
 #[derive(Clone)]
-pub struct AgentDispatcherV2 {
+pub struct ProviderDispatcher {
     config: Arc<RokoConfig>,
     resolver: ProviderDispatchResolver,
     semaphores: Arc<ProviderSemaphores>,
@@ -1208,9 +257,9 @@ pub struct AgentDispatcherV2 {
     provenance: Option<crate::safety_provenance::ProvenanceSinks>,
 }
 
-impl std::fmt::Debug for AgentDispatcherV2 {
+impl std::fmt::Debug for ProviderDispatcher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AgentDispatcherV2")
+        f.debug_struct("ProviderDispatcher")
             .field("config", &self.config)
             .field("resolver", &self.resolver)
             .field("semaphores", &self.semaphores)
@@ -1223,7 +272,7 @@ impl std::fmt::Debug for AgentDispatcherV2 {
     }
 }
 
-impl AgentDispatcherV2 {
+impl ProviderDispatcher {
     /// Create a dispatcher from effective `roko.toml` config.
     pub fn new(config: Arc<RokoConfig>) -> Self {
         let providers = config.effective_providers();
@@ -1347,11 +396,11 @@ impl AgentDispatcherV2 {
         local_tool_runtime: Option<Arc<roko_agent::provider::LocalToolRuntime>>,
         local_tool_mcp: Option<CliPluginMcpConfig>,
         local_tool_mcp_bridge_ready: bool,
-    ) -> Result<AgentResultDispatch, DispatchV2Error> {
+    ) -> Result<AgentResultDispatch, ProviderDispatchError> {
         request.validate()?;
         let target = self.resolve(&request.model_key);
         if let ProviderRuntime::Unsupported(unsupported) = &target.runtime {
-            return Err(DispatchV2Error::UnsupportedResolvedProvider {
+            return Err(ProviderDispatchError::UnsupportedResolvedProvider {
                 provider_id: target.provider_id.clone(),
                 detail: unsupported.detail.clone(),
             });
@@ -1380,7 +429,7 @@ impl AgentDispatcherV2 {
         }
         let agent =
             create_agent_for_model(&self.config, &request.model_key, options).map_err(|err| {
-                DispatchV2Error::AgentCreation {
+                ProviderDispatchError::AgentCreation {
                     model_key: request.model_key.clone(),
                     message: err.to_string(),
                 }
@@ -1618,13 +667,13 @@ fn target_supports_per_call_local_mcp(target: &ProviderDispatchSpec) -> bool {
 pub(crate) fn validate_contract_support(
     request: &AgentDispatchRequest,
     target: &ProviderDispatchSpec,
-) -> Result<(), DispatchV2Error> {
+) -> Result<(), ProviderDispatchError> {
     let outbound = request
         .agent_contract
         .as_ref()
         .map_or(OutboundPolicy::Allow, AgentContract::outbound_policy);
     if outbound != OutboundPolicy::Allow && runs_own_tools(target) {
-        return Err(DispatchV2Error::OutboundPolicyUnsupported {
+        return Err(ProviderDispatchError::OutboundPolicyUnsupported {
             provider_id: target.provider_id.clone(),
             kind: target.provider_kind,
             policy: outbound,
@@ -1635,7 +684,7 @@ pub(crate) fn validate_contract_support(
         .as_ref()
         .is_some_and(|contract| contract.allowed_tools.is_some());
     if allowlist && target.provider_kind == ProviderKind::CodexCli {
-        return Err(DispatchV2Error::ContractUnsupported {
+        return Err(ProviderDispatchError::ContractUnsupported {
             provider_id: target.provider_id.clone(),
             kind: target.provider_kind,
         });
@@ -1660,7 +709,7 @@ pub(crate) fn validate_contract_support(
         return Ok(());
     }
 
-    Err(DispatchV2Error::ContractUnsupported {
+    Err(ProviderDispatchError::ContractUnsupported {
         provider_id: target.provider_id.clone(),
         kind: target.provider_kind,
     })
@@ -1744,6 +793,13 @@ impl ProviderHealthOutcome {
     }
 }
 
+/// The `role` of a dispatch's model-call rows (`.roko/learn/efficiency.jsonl`
+/// and the cost log) and the prefix of their `request_id`. They keep the
+/// names the rows have always carried: rows already on disk carry them, and
+/// readers group cost rows by role.
+const FEEDBACK_ROLE: &str = "dispatch_v2";
+const FEEDBACK_REQUEST_PREFIX: &str = "dispatch-v2-";
+
 /// Record one bridge call's model-call feedback: its efficiency row and,
 /// unless `health_recorded` says the dispatcher's own registry holds it, the
 /// provider's health. Either way a call leaves one provider-health record,
@@ -1787,12 +843,12 @@ async fn record_agent_dispatch_feedback(
     if let Err(error) = recorder
         .record(ModelCallFeedback {
             run_id: None,
-            request_id: Some(format!("dispatch-v2-{}", request.agent_id)),
+            request_id: Some(format!("{FEEDBACK_REQUEST_PREFIX}{}", request.agent_id)),
             prompt_section_ids: Vec::new(),
             knowledge_ids: request.knowledge_ids.clone(),
             model: target.model_slug.clone(),
             provider: target.provider_id.clone(),
-            role: "dispatch_v2".to_string(),
+            role: FEEDBACK_ROLE.to_string(),
             input_tokens: u64::from(result.usage.input_tokens),
             output_tokens: u64::from(result.usage.output_tokens),
             cost_usd: f64::from(result.usage.cost_usd),
@@ -1813,7 +869,7 @@ async fn record_agent_dispatch_feedback(
             model = %target.model_slug,
             agent_id = %request.agent_id,
             error = %error,
-            "failed to record dispatch-v2 feedback"
+            "failed to record the dispatch's model-call feedback"
         );
     }
 }
@@ -1850,9 +906,10 @@ pub struct AgentDispatchRequest {
     pub tools: Option<String>,
     /// Fully resolved role contract for this dispatch.
     ///
-    /// Runner-v2 folds task allow/deny restrictions into this contract before
-    /// entering the bridge so the provider adapter receives one authoritative
-    /// policy. `None` is reserved for non-runner callers with no role contract.
+    /// Graph dispatch folds the task's allow/deny restrictions into this
+    /// contract before the call, so the provider adapter receives one
+    /// authoritative policy. `None` is reserved for callers with no role
+    /// contract.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_contract: Option<AgentContract>,
     /// Whether provider built-in prompts should be disabled.
@@ -1900,7 +957,7 @@ pub struct AgentDispatchRequest {
 
 /// What an attempt may still spend on its model calls, as its dispatch
 /// request carries it (bug-4fabd0). The agent's tool loop asks it before each
-/// model call; [`AgentDispatcherV2`] prices each call at the rates of the
+/// model call; [`ProviderDispatcher`] prices each call at the rates of the
 /// model that served it, as the attempt's settlement does, and reports it.
 pub trait CallAllowance: Send + Sync + fmt::Debug {
     /// Why the next model call must not start, when it must not.
@@ -1948,7 +1005,7 @@ fn spend_limit_usd(request: &AgentDispatchRequest) -> Option<f64> {
 }
 
 /// An attempt's [`CallAllowance`] as the tool loop of one model sees it:
-/// each call priced as [`fill_usage_cost_from_pricing`] prices it.
+/// each call priced as [`super::pricing::fill_usage_cost_from_pricing`] prices it.
 #[derive(Debug)]
 struct PricedCalls {
     allowance: Arc<dyn CallAllowance>,
@@ -1976,18 +1033,18 @@ impl roko_agent::tool_loop::TurnBudget for PricedCalls {
 }
 
 impl AgentDispatchRequest {
-    fn validate(&self) -> Result<(), DispatchV2Error> {
+    fn validate(&self) -> Result<(), ProviderDispatchError> {
         if roko_agent::immune_boundary::validate_provider_agent_id(&self.agent_id).is_err() {
-            return Err(DispatchV2Error::InvalidAgentId);
+            return Err(ProviderDispatchError::InvalidAgentId);
         }
         if self.prompt.trim().is_empty() {
-            return Err(DispatchV2Error::EmptyPrompt);
+            return Err(ProviderDispatchError::EmptyPrompt);
         }
         if self.model_key.trim().is_empty() {
-            return Err(DispatchV2Error::EmptyModel);
+            return Err(ProviderDispatchError::EmptyModel);
         }
         if !self.workdir.exists() {
-            return Err(DispatchV2Error::WorkdirMissing {
+            return Err(ProviderDispatchError::WorkdirMissing {
                 path: self.workdir.clone(),
             });
         }
@@ -2127,203 +1184,8 @@ fn audited_tool_calls(lines: &str, attempt_key: &str) -> Vec<ToolCallRecord> {
     calls
 }
 
-/// Provider-neutral events emitted by dispatch v2.
+/// The provider-neutral events a dispatch's result projects to.
 pub type DispatchEvent = AgentRuntimeEvent;
-
-/// The dated price snapshot that calls in `workspace_root` are priced from
-/// (backlog 2114): the one decision 2113 picks, `[pricing] snapshot` else the
-/// newest in `config/prices/` else the copy built into the binary. Loaded
-/// once per process and workspace. `None`, with a warning, when it cannot be
-/// read: calls are then priced from roko.toml and the built-in rates.
-pub(crate) fn pricing_snapshot(
-    pricing: &PricingConfig,
-    workspace_root: &Path,
-) -> Option<Arc<PriceSnapshot>> {
-    PriceSnapshot::shared(pricing, workspace_root)
-}
-
-/// Which rates priced a call's usage (backlog 2114).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CallPricing {
-    /// The provider reported the cost: no rate applied.
-    Reported,
-    /// The model's row in the dated price snapshot the caller passed, whose
-    /// id the cost records carry.
-    Snapshot,
-    /// The model's profile in roko.toml.
-    Profile,
-    /// roko's built-in registry rates.
-    Registry,
-    /// No rate: the cost stays unknown.
-    Unpriced,
-}
-
-/// `usage` in a price snapshot's token classes. Cache writes count at the
-/// 5-minute TTL, the API default; reasoning is inside the output.
-pub(crate) fn usage_token_counts(usage: &roko_core::Usage) -> TokenCounts {
-    TokenCounts {
-        input: u64::from(usage.input_tokens),
-        cache_read: u64::from(usage.cache_read_tokens),
-        cache_write_5m: u64::from(usage.cache_create_tokens),
-        cache_write_1h: 0,
-        output: u64::from(usage.output_tokens),
-        reasoning: u64::from(usage.reasoning_tokens),
-    }
-}
-
-/// [`price_target_usage`] for a dispatch result and its target.
-fn fill_cost_from_profile(
-    result: &mut AgentResult,
-    target: &ProviderDispatchSpec,
-    snapshot: Option<&PriceSnapshot>,
-) {
-    price_target_usage(&mut result.usage, target, snapshot);
-}
-
-/// Price `usage` of a call to `target` ([`fill_usage_cost_from_pricing`]),
-/// the dated `snapshot` first (decision 2113). An agent roko's own tool loop
-/// runs reports tokens and no dollar amount, so the cost it carries is the
-/// loop's estimate from the model's profile: the snapshot's row prices it
-/// instead when there is one (find-c3da60). The profile is priced as the
-/// target's provider bills it ([`ModelProfile::with_provider_cache_rate`]).
-pub(crate) fn price_target_usage(
-    usage: &mut roko_core::Usage,
-    target: &ProviderDispatchSpec,
-    snapshot: Option<&PriceSnapshot>,
-) -> CallPricing {
-    if !runs_own_tools(target)
-        && snapshot.is_some_and(|snapshot| snapshot.row(&target.model_slug).is_some())
-    {
-        usage.cost_usd = 0.0;
-    }
-    let profile = target
-        .model_profile
-        .clone()
-        .map(|profile| match &target.provider_config {
-            Some(provider) => profile.with_provider_cache_rate(provider),
-            None => profile,
-        });
-    fill_usage_cost_from_pricing(usage, snapshot, profile.as_ref(), &target.model_slug)
-}
-
-/// Back-fill `usage.cost_usd` when the provider did not report a dollar
-/// amount (backlog 2114): at the dated price `snapshot`'s row for
-/// `model_slug` first, else the model profile's per-million prices, else the
-/// shared registry rates for known slugs (glm-5.1, kimi-k2.5, sonar, gpt-5.x,
-/// codex, …), so token-bearing usage is not silently recorded as $0.00. A
-/// model none of them prices stays at 0.0, which `Usage::has_known_cost`
-/// reports as unknown rather than free. Returns which rates priced the call.
-pub(crate) fn fill_usage_cost_from_pricing(
-    usage: &mut roko_core::Usage,
-    snapshot: Option<&PriceSnapshot>,
-    profile: Option<&ModelProfile>,
-    model_slug: &str,
-) -> CallPricing {
-    if usage.cost_usd.abs() > f32::EPSILON {
-        return CallPricing::Reported;
-    }
-    if let Some(snapshot) = snapshot
-        && let Some(priced) = snapshot.price(model_slug, &usage_token_counts(usage))
-    {
-        usage.cost_usd = priced.api_equiv_usd as f32;
-        return CallPricing::Snapshot;
-    }
-    let profile = profile.filter(|profile| {
-        profile.cost_input_per_m.is_some() && profile.cost_output_per_m.is_some()
-    });
-    if let Some(profile) = profile {
-        usage.fill_cost_from_pricing(
-            profile.cost_input_per_m,
-            profile.cost_output_per_m,
-            profile.cost_cache_read_per_m,
-            profile.cost_cache_write_per_m,
-        );
-        if usage.cost_usd.abs() > f32::EPSILON {
-            return CallPricing::Profile;
-        }
-    }
-    if let Some(pricing) = roko_core::config::model_registry::builtin_pricing(model_slug) {
-        usage.fill_cost_from_pricing(
-            Some(pricing.input_per_m),
-            Some(pricing.output_per_m),
-            Some(pricing.cache_read_per_m),
-            Some(pricing.cache_write_per_m),
-        );
-        return CallPricing::Registry;
-    }
-    // A profile priced at 0/0 is free, and still a rate (backlog 2109).
-    if profile.is_some() {
-        CallPricing::Profile
-    } else {
-        CallPricing::Unpriced
-    }
-}
-
-/// Whether roko has a rate for `model_slug`, as
-/// [`fill_usage_cost_from_pricing`] applies one: the price snapshot's row,
-/// the profile's per-million prices, or the model's built-in pricing. A rate
-/// of 0 is free, and still a rate (backlog 2109).
-pub(crate) use roko_core::config::model_registry::model_has_price;
-
-/// Whether a call's `usage` is priced, for its cost row (backlog 2109): its
-/// cost is known, or roko has a rate for the model, which prices even a
-/// free call. An unpriced call's `cost_usd` of 0 is unknown, not free.
-pub(crate) fn usage_is_priced(
-    usage: &roko_core::Usage,
-    snapshot: Option<&PriceSnapshot>,
-    profile: Option<&ModelProfile>,
-    model_slug: &str,
-) -> bool {
-    usage.has_known_cost() || model_has_price(snapshot, profile, model_slug)
-}
-
-/// What the call of `result` to `model_slug` costs at API rates, with the id of the price
-/// snapshot that priced it (S01 §4.4, gap-546e8a), as an attempt's verdict prices its own: the
-/// agent's figure when it priced its tokens at the run's `snapshot` itself (a CLI agent,
-/// backlog 6105), else its usage at the snapshot's row for `model_slug`. `None` when neither
-/// prices the call, or the run has no snapshot. Graph helper calls and plan authoring's calls
-/// (gap-d10a97) price their cost rows with it.
-pub(crate) fn api_equiv(
-    result: &AgentResult,
-    snapshot: Option<&PriceSnapshot>,
-    model_slug: &str,
-) -> Option<(f64, String)> {
-    let snapshot = snapshot?;
-    let agent_priced = result
-        .usage_obs
-        .as_ref()
-        .filter(|observation| observation.price_snapshot_id.as_deref() == Some(snapshot.id()));
-    let usd = match agent_priced {
-        Some(observation) => observation.api_equiv_usd?,
-        None => {
-            let tokens = usage_token_counts(&result.usage);
-            snapshot.price(model_slug, &tokens)?.api_equiv_usd
-        }
-    };
-    Some((usd, snapshot.id().to_string()))
-}
-
-/// What `usage` would have cost with no prompt caching, priced like
-/// [`fill_usage_cost_from_pricing`]: the price snapshot's input and output
-/// rates, else the profile's, else the model's built-in pricing. `None` when
-/// none prices the model (gap-7a8474).
-pub(crate) fn usage_cost_without_cache(
-    usage: &roko_core::Usage,
-    snapshot: Option<&PriceSnapshot>,
-    profile: Option<&ModelProfile>,
-    model_slug: &str,
-) -> Option<f64> {
-    if let Some(row) = snapshot.and_then(|snapshot| snapshot.row(model_slug)) {
-        return Some(usage.cost_without_cache(row.input, row.output));
-    }
-    if let Some((input, output)) =
-        profile.and_then(|profile| profile.cost_input_per_m.zip(profile.cost_output_per_m))
-    {
-        return Some(usage.cost_without_cache(input, output));
-    }
-    let pricing = roko_core::config::model_registry::builtin_pricing(model_slug)?;
-    Some(usage.cost_without_cache(pricing.input_per_m, pricing.output_per_m))
-}
 
 /// The tool policy `request`'s contract asked for and what `target`'s
 /// provider enforced, for the attempt's record (gap-baab0a). Codex runs its
@@ -2445,7 +1307,7 @@ fn classify_runtime(
 
     match CliProviderConfig::from_provider_config(provider_id.to_string(), provider) {
         Ok(cli) => return ProviderRuntime::Cli(cli),
-        Err(DispatchV2Error::MissingCommand { .. }) => {
+        Err(ProviderDispatchError::MissingCommand { .. }) => {
             if matches!(
                 provider_kind,
                 ProviderKind::ClaudeCli | ProviderKind::CodexCli | ProviderKind::CursorAcp
@@ -2456,7 +1318,7 @@ fn classify_runtime(
                 });
             }
         }
-        Err(DispatchV2Error::UnsupportedCommand { command, .. }) => {
+        Err(ProviderDispatchError::UnsupportedCommand { command, .. }) => {
             if provider.base_url.is_none() && provider.api_key_env.is_none() {
                 return ProviderRuntime::Unsupported(UnsupportedProvider {
                     reason: UnsupportedProviderReason::UnsupportedCommand,
@@ -2466,7 +1328,7 @@ fn classify_runtime(
                 });
             }
         }
-        Err(DispatchV2Error::UnsupportedCliProvider { .. }) => {}
+        Err(ProviderDispatchError::UnsupportedCliProvider { .. }) => {}
         Err(_) => {}
     }
 
@@ -2490,40 +1352,9 @@ fn classify_runtime(
     }
 }
 
-fn required_command(
-    provider_id: &str,
-    provider: &ProviderConfig,
-) -> Result<PathBuf, DispatchV2Error> {
-    provider
-        .command
-        .as_deref()
-        .map(str::trim)
-        .filter(|command| !command.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| DispatchV2Error::MissingCommand {
-            provider_id: provider_id.to_string(),
-            kind: provider.kind,
-        })
-}
-
-fn executable_name(path: &Path) -> String {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-}
-
-fn upsert_env(env: &mut Vec<(String, String)>, key: &str, value: &str) {
-    if let Some((_, existing)) = env.iter_mut().find(|(candidate, _)| candidate == key) {
-        *existing = value.to_string();
-    } else {
-        env.push((key.to_string(), value.to_string()));
-    }
-}
-
-/// Dispatch v2 error type.
+/// Why a dispatch could not run.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DispatchV2Error {
+pub enum ProviderDispatchError {
     EmptyPrompt,
     EmptyModel,
     InvalidAgentId,
@@ -2550,14 +1381,6 @@ pub enum DispatchV2Error {
         model_key: String,
         message: String,
     },
-    McpConfigUnsupported {
-        provider_id: String,
-        protocol: CliProtocol,
-    },
-    ConflictingProviderArgument {
-        provider_id: String,
-        argument: String,
-    },
     ContractUnsupported {
         provider_id: String,
         kind: ProviderKind,
@@ -2573,7 +1396,7 @@ pub enum DispatchV2Error {
     },
 }
 
-impl fmt::Display for DispatchV2Error {
+impl fmt::Display for ProviderDispatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyPrompt => f.write_str("cannot dispatch an empty prompt"),
@@ -2604,20 +1427,6 @@ impl fmt::Display for DispatchV2Error {
             Self::AgentCreation { model_key, message } => {
                 write!(f, "failed to create agent for `{model_key}`: {message}")
             }
-            Self::McpConfigUnsupported {
-                provider_id,
-                protocol,
-            } => write!(
-                f,
-                "provider `{provider_id}` ({protocol:?}) cannot consume the configured MCP file"
-            ),
-            Self::ConflictingProviderArgument {
-                provider_id,
-                argument,
-            } => write!(
-                f,
-                "provider `{provider_id}` argument `{argument}` conflicts with runner-enforced dispatch policy"
-            ),
             Self::ContractUnsupported { provider_id, kind } => write!(
                 f,
                 "provider `{provider_id}` ({kind}) cannot enforce the resolved agent contract"
@@ -2644,11 +1453,12 @@ impl fmt::Display for DispatchV2Error {
     }
 }
 
-impl Error for DispatchV2Error {}
+impl Error for ProviderDispatchError {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dispatch::cli_provider::{CliProtocol, CliProviderDescriptor};
     use roko_core::defaults::{
         DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS, DEFAULT_TTFT_TIMEOUT_MS,
     };
@@ -2666,127 +1476,6 @@ mod tests {
             std::fs::set_permissions(&script, perms).expect("chmod");
         }
         script
-    }
-
-    fn run_git(workdir: &Path, args: &[&str]) {
-        let output = std::process::Command::new("git")
-            .args(args)
-            .current_dir(workdir)
-            .output()
-            .expect("git starts");
-        assert!(
-            output.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    fn shared_target_request(workdir: PathBuf, target_dir: PathBuf) -> CliDispatchRequest {
-        CliDispatchRequest {
-            prompt: "implement it".to_string(),
-            system_prompt: String::new(),
-            model: "claude-sonnet-4-6".to_string(),
-            workdir,
-            max_turns: 10,
-            effort: None,
-            dangerously_skip_permissions: false,
-            mcp_config: None,
-            resume_session: None,
-            env: vec![
-                (
-                    "CARGO_TARGET_DIR".to_string(),
-                    target_dir.to_string_lossy().to_string(),
-                ),
-                ("ROKO_AGENT_SHARED_TARGET".to_string(), "1".to_string()),
-            ],
-            agent_id: "p/shared-target".to_string(),
-            allowed_tools: None,
-            disallowed_tools: Vec::new(),
-            plugin_mcp: None,
-        }
-    }
-
-    #[test]
-    fn shared_target_is_limited_to_canonical_repo_target() {
-        let fixture = tempdir().expect("fixture tempdir");
-        let repo = fixture.path().join("repo");
-        let attempt = fixture.path().join("attempt");
-        let outside = fixture.path().join("outside");
-        std::fs::create_dir(&repo).expect("repo dir");
-        std::fs::create_dir(&outside).expect("outside dir");
-        run_git(&repo, &["init", "-b", "main"]);
-        run_git(&repo, &["config", "user.name", "Roko Test"]);
-        run_git(&repo, &["config", "user.email", "roko@example.invalid"]);
-        run_git(&repo, &["config", "commit.gpgsign", "false"]);
-        run_git(&repo, &["commit", "--allow-empty", "-m", "base"]);
-        run_git(
-            &repo,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                "shared-target-test",
-                attempt.to_str().expect("attempt path"),
-            ],
-        );
-        let shared_target = repo.join("target");
-        std::fs::create_dir(&shared_target).expect("shared target");
-
-        let request = shared_target_request(attempt.clone(), shared_target.clone());
-        let canonical_shared_target =
-            std::fs::canonicalize(&shared_target).expect("canonical target");
-        assert_eq!(shared_target_dir(&request), Some(canonical_shared_target));
-        let incremental = |request: &CliDispatchRequest| {
-            CliProviderConfig::claude("claude_cli", "claude")
-                .build_invocation(request)
-                .expect("Claude invocation")
-                .env
-                .into_iter()
-                .find(|(key, _)| key == "CARGO_INCREMENTAL")
-                .map(|(_, value)| value)
-        };
-        assert_eq!(incremental(&request).as_deref(), Some("1"));
-        let mut default_request = request.clone();
-        default_request
-            .env
-            .retain(|(key, _)| key != "ROKO_AGENT_SHARED_TARGET");
-        assert_eq!(shared_target_dir(&default_request), None);
-        assert_eq!(
-            incremental(&default_request).as_deref(),
-            Some("0"),
-            "default mode must not share the target"
-        );
-
-        for forbidden in [PathBuf::from("/"), outside.clone()] {
-            assert_eq!(
-                shared_target_dir(&shared_target_request(attempt.clone(), forbidden)),
-                None
-            );
-        }
-
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&outside, shared_target.join("escape"))
-                .expect("escape symlink");
-            assert_eq!(
-                shared_target_dir(&shared_target_request(
-                    attempt.clone(),
-                    shared_target.join("escape"),
-                )),
-                None,
-                "a symlink below target must not widen the shared root"
-            );
-
-            std::fs::remove_file(shared_target.join("escape")).expect("remove nested symlink");
-            std::fs::remove_dir(&shared_target).expect("remove target directory");
-            std::os::unix::fs::symlink(&repo, &shared_target).expect("target-root symlink");
-            assert_eq!(
-                shared_target_dir(&shared_target_request(attempt, shared_target)),
-                None,
-                "the target root itself must never widen authority through a symlink"
-            );
-        }
     }
 
     #[test]
@@ -2824,96 +1513,13 @@ mod tests {
                 hand_off: None,
             };
             let error = request.validate().expect_err("invalid identity must fail");
-            assert_eq!(error, DispatchV2Error::InvalidAgentId);
+            assert_eq!(error, ProviderDispatchError::InvalidAgentId);
             let visible = error.to_string();
             assert!(!visible.contains("request-secret"));
             if !agent_id.is_empty() {
                 assert!(!visible.contains(&agent_id));
             }
         }
-    }
-
-    /// gap-baab0a: Codex runs only through `CodexCliAdapter` and its
-    /// operation broker, so no bare Codex subprocess is built here, with or
-    /// without a tool policy, from a configured or a legacy runner program.
-    #[test]
-    fn codex_has_no_cli_invocation() {
-        let request = CliDispatchRequest {
-            prompt: "implement it".to_string(),
-            system_prompt: "system".to_string(),
-            model: "gpt-5".to_string(),
-            workdir: std::env::current_dir().unwrap(),
-            max_turns: 50,
-            effort: None,
-            dangerously_skip_permissions: false,
-            mcp_config: None,
-            resume_session: None,
-            env: Vec::new(),
-            agent_id: "p/t".to_string(),
-            allowed_tools: None,
-            disallowed_tools: Vec::new(),
-            plugin_mcp: None,
-        };
-        let restricted = CliDispatchRequest {
-            allowed_tools: Some(vec!["read_file".into()]),
-            disallowed_tools: vec!["web_search".into()],
-            plugin_mcp: Some(plugin_mcp_config()),
-            ..request.clone()
-        };
-
-        for provider in [
-            CliProviderConfig::codex("codex_cli", "codex"),
-            CliProviderConfig::codex("codex_cli", "/opt/bin/codex"),
-        ] {
-            for request in [&request, &restricted] {
-                assert_eq!(
-                    provider.build_invocation(request),
-                    Err(DispatchV2Error::UnsupportedCliProvider {
-                        provider_id: "codex_cli".to_string(),
-                        kind: ProviderKind::CodexCli,
-                    })
-                );
-            }
-        }
-    }
-
-    /// bug-6052d8: `roko chat`'s own CLI invocation drops the system prompt's
-    /// cache markers, which only the Anthropic API reads.
-    #[test]
-    fn chat_strips_cache_markers() {
-        let provider = CliProviderConfig::claude("claude_cli", "claude");
-        let system_prompt = "Role\n\n<!-- cache:system -->\n\nWorkspace\n\n\
-                             <!-- cache:session -->\n\nTurn";
-        let request = CliDispatchRequest {
-            prompt: "implement it".to_string(),
-            system_prompt: system_prompt.to_string(),
-            model: "claude-sonnet-4-6".to_string(),
-            workdir: std::env::current_dir().unwrap(),
-            max_turns: 50,
-            effort: None,
-            dangerously_skip_permissions: false,
-            mcp_config: None,
-            resume_session: None,
-            env: Vec::new(),
-            agent_id: "p/t".to_string(),
-            allowed_tools: None,
-            disallowed_tools: Vec::new(),
-            plugin_mcp: None,
-        };
-
-        let invocation = provider.build_invocation(&request).unwrap();
-        let at = invocation
-            .args
-            .iter()
-            .position(|arg| arg == "--append-system-prompt")
-            .expect("the system prompt flag");
-        assert_eq!(invocation.args[at + 1], "Role\n\nWorkspace\n\nTurn");
-        assert!(
-            !invocation
-                .args
-                .iter()
-                .any(|arg| arg.contains("<!-- cache:"))
-        );
     }
 
     /// bug-5cff57: a key nothing configures is unsupported, with the reason,
@@ -2957,261 +1563,6 @@ mod tests {
             "{:?}",
             builtin.runtime
         );
-    }
-
-    #[test]
-    fn claude_invocation_enforces_allowlist_and_forbidden_tools() {
-        let provider = CliProviderConfig::claude("claude_cli", "claude");
-        let request = CliDispatchRequest {
-            prompt: "implement it".to_string(),
-            system_prompt: String::new(),
-            model: "claude-sonnet-4-6".to_string(),
-            workdir: std::env::current_dir().unwrap(),
-            max_turns: 50,
-            effort: None,
-            dangerously_skip_permissions: false,
-            mcp_config: None,
-            resume_session: None,
-            env: Vec::new(),
-            agent_id: "p/t".to_string(),
-            allowed_tools: Some(vec![
-                "read_file".into(),
-                "grep".into(),
-                "apply_patch".into(),
-            ]),
-            disallowed_tools: vec!["bash".into(), "web_search".into(), "run_tests".into()],
-            plugin_mcp: None,
-        };
-
-        let invocation = provider.build_invocation(&request).unwrap();
-        assert_eq!(
-            invocation.turn_limit.enforcement,
-            CliTurnLimitEnforcement::Native
-        );
-        assert_eq!(invocation.turn_limit.effective_max_turns, Some(50));
-        let tools_index = invocation
-            .args
-            .iter()
-            .position(|arg| arg == "--tools")
-            .expect("allowlist flag");
-        assert_eq!(invocation.args[tools_index + 1], "Read,Grep");
-        let denied = invocation
-            .args
-            .windows(2)
-            .filter(|pair| pair[0] == "--disallowed-tools")
-            .map(|pair| pair[1].as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(denied, vec!["Bash", "WebSearch"]);
-    }
-
-    #[test]
-    fn claude_invocation_preserves_explicit_deny_all_allowlist() {
-        let provider = CliProviderConfig::claude("claude_cli", "claude");
-        let request = CliDispatchRequest {
-            prompt: "restricted work".to_string(),
-            system_prompt: String::new(),
-            model: "claude-sonnet-4-6".to_string(),
-            workdir: std::env::current_dir().unwrap(),
-            max_turns: 1,
-            effort: None,
-            dangerously_skip_permissions: false,
-            mcp_config: None,
-            resume_session: None,
-            env: Vec::new(),
-            agent_id: "p/unknown".to_string(),
-            allowed_tools: Some(Vec::new()),
-            disallowed_tools: Vec::new(),
-            plugin_mcp: None,
-        };
-
-        let invocation = provider.build_invocation(&request).unwrap();
-        let tools_index = invocation
-            .args
-            .iter()
-            .position(|arg| arg == "--tools")
-            .expect("deny-all must still emit --tools");
-        assert_eq!(invocation.args[tools_index + 1], "");
-    }
-
-    fn plugin_mcp_config() -> CliPluginMcpConfig {
-        CliPluginMcpConfig {
-            server_name: "roko_plugins".to_string(),
-            url: "http://127.0.0.1:43123/mcp".to_string(),
-            bearer_token: "signed-secret".to_string(),
-            tool_names: vec!["demo.echo".to_string()],
-        }
-    }
-
-    #[test]
-    fn claude_invocation_exposes_local_handlers_through_authenticated_mcp() {
-        let provider = CliProviderConfig::claude("claude_cli", "claude");
-        let request = CliDispatchRequest {
-            prompt: "use the plugin".to_string(),
-            system_prompt: String::new(),
-            model: "claude-sonnet-4-6".to_string(),
-            workdir: std::env::current_dir().unwrap(),
-            max_turns: 2,
-            effort: None,
-            dangerously_skip_permissions: false,
-            mcp_config: None,
-            resume_session: None,
-            env: Vec::new(),
-            agent_id: "p/plugin".to_string(),
-            allowed_tools: Some(vec!["demo.echo".to_string()]),
-            disallowed_tools: Vec::new(),
-            plugin_mcp: Some(plugin_mcp_config()),
-        };
-
-        let invocation = provider
-            .build_invocation(&request)
-            .expect("Claude MCP invocation");
-        let config_json = invocation
-            .args
-            .iter()
-            .find(|argument| argument.contains("127.0.0.1:43123/mcp"))
-            .expect("inline MCP config");
-        assert!(config_json.contains("${ROKO_PLUGIN_MCP_TOKEN}"));
-        assert!(
-            invocation
-                .args
-                .iter()
-                .any(|argument| argument == "--strict-mcp-config")
-        );
-        let tools = invocation
-            .args
-            .windows(2)
-            .find(|pair| pair[0] == "--tools")
-            .expect("tool allowlist");
-        assert_eq!(tools[1], "mcp__roko_plugins__demo.echo");
-        assert!(
-            invocation
-                .secret_env
-                .0
-                .iter()
-                .any(|(key, value)| { key == "ROKO_PLUGIN_MCP_TOKEN" && value == "signed-secret" })
-        );
-        assert!(!format!("{:?}", request.plugin_mcp).contains("signed-secret"));
-    }
-
-    #[test]
-    fn gemini_invocation_binds_authenticated_mcp_and_tool_policy() {
-        let provider = CliProviderConfig::gemini("gemini_cli", "gemini");
-        let request = CliDispatchRequest {
-            prompt: "use the plugin".to_string(),
-            system_prompt: "stay scoped".to_string(),
-            model: "gemini-2.5-pro".to_string(),
-            workdir: std::env::current_dir().unwrap(),
-            max_turns: 3,
-            effort: None,
-            dangerously_skip_permissions: false,
-            mcp_config: None,
-            resume_session: None,
-            env: Vec::new(),
-            agent_id: "p/gemini-plugin".to_string(),
-            allowed_tools: Some(vec!["read_file".to_string(), "demo.echo".to_string()]),
-            disallowed_tools: vec!["bash".to_string()],
-            plugin_mcp: Some(plugin_mcp_config()),
-        };
-
-        let invocation = provider
-            .build_invocation(&request)
-            .expect("Gemini MCP invocation");
-        assert_eq!(invocation.protocol, CliProtocol::GeminiStreamJson);
-        assert_eq!(invocation.stdin, "stay scoped\n\n---\n\nuse the plugin");
-        assert!(
-            invocation
-                .args
-                .windows(2)
-                .any(|pair| pair == ["--output-format", "stream-json"])
-        );
-        assert!(
-            invocation
-                .args
-                .windows(2)
-                .any(|pair| pair == ["--allowed-mcp-server-names", "roko_plugins"])
-        );
-        assert!(
-            invocation
-                .args
-                .windows(2)
-                .any(|pair| pair == ["--extensions", "none"])
-        );
-        assert!(
-            invocation
-                .secret_env
-                .0
-                .iter()
-                .any(|(key, value)| key == "ROKO_PLUGIN_MCP_TOKEN" && value == "signed-secret")
-        );
-        assert!(!format!("{invocation:?}").contains("signed-secret"));
-        assert!(
-            !serde_json::to_string(&invocation)
-                .expect("serialize invocation")
-                .contains("signed-secret")
-        );
-
-        let ephemeral = invocation
-            .ephemeral_config
-            .as_ref()
-            .expect("Gemini system settings");
-        assert_eq!(ephemeral.env_key, "GEMINI_CLI_SYSTEM_SETTINGS_PATH");
-        let settings: serde_json::Value =
-            serde_json::from_str(&ephemeral.contents).expect("valid settings JSON");
-        assert_eq!(settings["tools"]["core"], json!(["read_file"]));
-        assert_eq!(settings["tools"]["discoveryCommand"], "");
-        assert_eq!(settings["tools"]["callCommand"], "");
-        assert_eq!(settings["tools"]["exclude"], json!(["run_shell_command"]));
-        assert_eq!(settings["hooksConfig"]["enabled"], false);
-        assert_eq!(settings["skills"]["enabled"], false);
-        assert_eq!(
-            settings["security"]["environmentVariableRedaction"]["allowed"],
-            json!(["ROKO_PLUGIN_MCP_TOKEN"])
-        );
-        assert_eq!(
-            settings["mcpServers"]["roko_plugins"]["httpUrl"],
-            "http://127.0.0.1:43123/mcp"
-        );
-        assert_eq!(
-            settings["mcpServers"]["roko_plugins"]["headers"]["Authorization"],
-            "Bearer ${ROKO_PLUGIN_MCP_TOKEN}"
-        );
-        assert_eq!(
-            settings["mcpServers"]["roko_plugins"]["includeTools"],
-            json!(["demo.echo"])
-        );
-        assert!(!ephemeral.contents.contains("signed-secret"));
-    }
-
-    #[test]
-    fn gemini_rejects_untranslatable_external_mcp_config() {
-        let mut provider = CliProviderConfig::gemini("gemini_cli", "gemini");
-        let mut request = CliDispatchRequest {
-            prompt: "use configured MCP".to_string(),
-            system_prompt: String::new(),
-            model: "gemini-2.5-pro".to_string(),
-            workdir: std::env::current_dir().unwrap(),
-            max_turns: 1,
-            effort: None,
-            dangerously_skip_permissions: false,
-            mcp_config: Some(PathBuf::from("external-mcp.json")),
-            resume_session: None,
-            env: Vec::new(),
-            agent_id: "p/gemini-mcp".to_string(),
-            allowed_tools: None,
-            disallowed_tools: Vec::new(),
-            plugin_mcp: None,
-        };
-        assert!(matches!(
-            provider.build_invocation(&request),
-            Err(DispatchV2Error::McpConfigUnsupported { .. })
-        ));
-
-        request.mcp_config = None;
-        provider.provider_args = vec!["--allowed-mcp-server-names=unscoped".to_string()];
-        assert!(matches!(
-            provider.build_invocation(&request),
-            Err(DispatchV2Error::ConflictingProviderArgument { .. })
-        ));
     }
 
     #[test]
@@ -3302,7 +1653,7 @@ mod tests {
         assert!(
             matches!(
                 refused,
-                Err(DispatchV2Error::ContractUnsupported {
+                Err(ProviderDispatchError::ContractUnsupported {
                     kind: ProviderKind::CodexCli,
                     ..
                 })
@@ -3354,7 +1705,7 @@ mod tests {
                 assert!(
                     matches!(
                         refused,
-                        Err(DispatchV2Error::OutboundPolicyUnsupported { policy: p, .. })
+                        Err(ProviderDispatchError::OutboundPolicyUnsupported { policy: p, .. })
                             if p == policy
                     ),
                     "{kind:?}: {refused:?}"
@@ -3596,7 +1947,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
         let health_path = tmp.path().join(".roko/learn/provider-health.json");
         let registry = Arc::new(ProviderHealthRegistry::new());
         let dispatcher =
-            AgentDispatcherV2::new(Arc::new(config)).with_health_registry(registry.clone());
+            ProviderDispatcher::new(Arc::new(config)).with_health_registry(registry.clone());
 
         let dispatch = dispatcher
             .run_agent_result_bridge_with_tools_and_cli_mcp(request, None, None, None, false)
@@ -3657,7 +2008,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
         let mut request = fake_claude_request(&worktree, 10_000);
         request.immune_root = Some(tmp.path().to_path_buf());
 
-        let dispatch = AgentDispatcherV2::new(Arc::new(fake_claude_config(&script)))
+        let dispatch = ProviderDispatcher::new(Arc::new(fake_claude_config(&script)))
             .run_agent_result_bridge_with_tools_and_cli_mcp(request, None, None, None, false)
             .await
             .expect("dispatch");
@@ -3751,7 +2102,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
         let sinks = ProvenanceSinks::default();
         let sink = GraphProvenanceSink::open(workspace.path()).expect("provenance sink");
         let registration = sinks.register("run-7", Arc::new(sink));
-        let dispatcher = AgentDispatcherV2::new(Arc::new(RokoConfig::default()))
+        let dispatcher = ProviderDispatcher::new(Arc::new(RokoConfig::default()))
             .with_provenance_sinks(sinks.clone());
         let mut request = fake_claude_request(workspace.path(), 1_000);
         request.attempt_key = Some("run-7:plan:task-1:1".to_string());
@@ -3804,7 +2155,7 @@ exit 1
             let tmp = tempdir().expect("tempdir");
             let script = write_fake_claude_script(&tmp, body);
             let registry = Arc::new(ProviderHealthRegistry::new());
-            let dispatcher = AgentDispatcherV2::new(Arc::new(fake_claude_config(&script)))
+            let dispatcher = ProviderDispatcher::new(Arc::new(fake_claude_config(&script)))
                 .with_health_registry(registry.clone());
             for _ in 0..3 {
                 let dispatch = dispatcher
@@ -3863,8 +2214,8 @@ exit 1
             .expect("isolate the agent");
 
         let with_registry =
-            AgentDispatcherV2::new(Arc::clone(&config)).with_health_registry(registry.clone());
-        let without_registry = AgentDispatcherV2::new(config);
+            ProviderDispatcher::new(Arc::clone(&config)).with_health_registry(registry.clone());
+        let without_registry = ProviderDispatcher::new(config);
         for dispatcher in [with_registry, without_registry] {
             let dispatch = dispatcher
                 .run_agent_result_bridge_with_tools_and_cli_mcp(
@@ -3915,7 +2266,7 @@ exit 1
 
         let registry = Arc::new(ProviderHealthRegistry::new());
         let dispatcher =
-            AgentDispatcherV2::new(Arc::clone(&config)).with_health_registry(registry.clone());
+            ProviderDispatcher::new(Arc::clone(&config)).with_health_registry(registry.clone());
         let dispatch = dispatcher
             .run_agent_result_bridge_with_tools_and_cli_mcp(
                 fake_claude_request(tmp.path(), 10_000),
@@ -3935,7 +2286,7 @@ exit 1
             "the feedback recorder must not record the attempt a second time"
         );
 
-        let dispatch = AgentDispatcherV2::new(config)
+        let dispatch = ProviderDispatcher::new(config)
             .run_agent_result_bridge_with_tools_and_cli_mcp(
                 fake_claude_request(tmp.path(), 10_000),
                 None,
@@ -4182,323 +2533,5 @@ exit 1
                 succeeded: Some(false),
             }]
         );
-    }
-
-    fn cost_test_target(model_slug: &str, profile: Option<ModelProfile>) -> ProviderDispatchSpec {
-        ProviderDispatchSpec {
-            model_key: model_slug.to_string(),
-            model_slug: model_slug.to_string(),
-            provider_id: "test".to_string(),
-            provider_kind: ProviderKind::OpenAiCompat,
-            model_profile: profile,
-            provider_config: None,
-            runtime: ProviderRuntime::AgentResultBridge {
-                provider_kind: ProviderKind::OpenAiCompat,
-            },
-        }
-    }
-
-    #[test]
-    fn fill_cost_falls_back_to_registry_pricing_for_known_slug() {
-        // No profile at all (or a profile without cost fields): known slugs
-        // still get priced from the shared registry instead of staying $0.
-        let target = cost_test_target("glm-5.1", None);
-        let mut result = AgentResult::ok(
-            Signal::builder(Kind::AgentOutput)
-                .body(Body::text("done"))
-                .build(),
-        );
-        result.usage.input_tokens = 1_000_000;
-        result.usage.output_tokens = 1_000_000;
-
-        fill_cost_from_profile(&mut result, &target, None);
-
-        // glm-5.1 registry rates: $1.40/M input + $4.40/M output.
-        assert!(
-            (f64::from(result.usage.cost_usd) - 5.80).abs() < 1e-6,
-            "registry-priced cost, got {}",
-            result.usage.cost_usd
-        );
-        assert!(result.usage.has_known_cost());
-    }
-
-    #[test]
-    fn fill_cost_leaves_unknown_slug_zero_and_marked_unknown() {
-        let target = cost_test_target("totally-unknown-llm-9000", None);
-        let mut result = AgentResult::ok(
-            Signal::builder(Kind::AgentOutput)
-                .body(Body::text("done"))
-                .build(),
-        );
-        result.usage.input_tokens = 1_000;
-
-        fill_cost_from_profile(&mut result, &target, None);
-
-        // Unknown model: cost stays 0.0 and reports as unknown, not free.
-        assert!(result.usage.cost_usd.abs() <= f32::EPSILON);
-        assert!(!result.usage.has_known_cost());
-    }
-
-    #[test]
-    fn fill_cost_profile_pricing_wins_over_registry() {
-        let profile = ModelProfile {
-            provider: "zai".to_string(),
-            slug: "glm-5.1".to_string(),
-            cost_input_per_m: Some(9.0),
-            cost_output_per_m: Some(9.0),
-            ..ModelProfile::default()
-        };
-        let target = cost_test_target("glm-5.1", Some(profile));
-        let mut result = AgentResult::ok(
-            Signal::builder(Kind::AgentOutput)
-                .body(Body::text("done"))
-                .build(),
-        );
-        result.usage.input_tokens = 1_000_000;
-        result.usage.output_tokens = 1_000_000;
-
-        fill_cost_from_profile(&mut result, &target, None);
-
-        // Configured profile rates ($9/$9) beat the registry ($1.40/$4.40).
-        assert!(
-            (f64::from(result.usage.cost_usd) - 18.0).abs() < 1e-6,
-            "profile-priced cost, got {}",
-            result.usage.cost_usd
-        );
-    }
-
-    /// find-c3da60: a Cerebras model priced in roko.toml without a cache-read
-    /// rate pays its input rate for cache reads, which Cerebras bills in full,
-    /// not a tenth of it; a call of an agent roko's own tool loop runs is
-    /// priced at the dated snapshot's row, not at the cost the loop estimated
-    /// from the model's profile (decision 2113); and a CLI agent's own cost
-    /// stands.
-    #[test]
-    fn cerebras_cache_reads_cost_the_input_rate() {
-        let snapshot = PriceSnapshot::from_toml(
-            include_str!("../../../config/prices/2026-09-28.toml"),
-            "config/prices/2026-09-28.toml",
-        )
-        .expect("the 2026-09-28 snapshot");
-        let cerebras = ProviderConfig {
-            kind: ProviderKind::OpenAiCompat,
-            base_url: Some("https://api.cerebras.ai/v1".to_string()),
-            ..ProviderConfig::default()
-        };
-        let target = |slug: &str| {
-            let profile = ModelProfile {
-                provider: "cerebras".to_string(),
-                slug: slug.to_string(),
-                cost_input_per_m: Some(0.65),
-                cost_output_per_m: Some(1.0),
-                ..ModelProfile::default()
-            };
-            ProviderDispatchSpec {
-                provider_config: Some(cerebras.clone()),
-                ..cost_test_target(slug, Some(profile))
-            }
-        };
-        let cached = || roko_core::Usage {
-            cache_read_tokens: 1_000_000,
-            ..roko_core::Usage::zero()
-        };
-
-        let mut usage = cached();
-        let pricing = price_target_usage(&mut usage, &target("llama-4-scout"), Some(&snapshot));
-        assert_eq!(pricing, CallPricing::Profile);
-        let cost = f64::from(usage.cost_usd);
-        assert!((cost - 0.65).abs() < 1e-6, "{cost}");
-
-        // What the loop priced at the profile's rates gives way to the row.
-        let mut usage = cached();
-        usage.cost_usd = 0.065;
-        let pricing = price_target_usage(&mut usage, &target("gpt-oss-120b"), Some(&snapshot));
-        assert_eq!(pricing, CallPricing::Snapshot);
-        let cost = f64::from(usage.cost_usd);
-        assert!((cost - 0.35).abs() < 1e-6, "{cost}");
-
-        let mut cli = target("gpt-oss-120b");
-        cli.runtime = ProviderRuntime::AgentResultBridge {
-            provider_kind: ProviderKind::ClaudeCli,
-        };
-        let mut usage = cached();
-        usage.cost_usd = 0.5;
-        let pricing = price_target_usage(&mut usage, &cli, Some(&snapshot));
-        assert_eq!(pricing, CallPricing::Reported);
-        assert!((f64::from(usage.cost_usd) - 0.5).abs() < 1e-6);
-    }
-
-    /// backlog 2114: a call to a model the dated price snapshot lists is
-    /// priced at the snapshot's rates, even when roko.toml prices it
-    /// otherwise; a model the snapshot lacks falls back to its profile.
-    #[test]
-    fn plan_run_prices_from_the_dated_snapshot() {
-        // Named, not the built-in copy, which a newer snapshot replaces.
-        let snapshot = PriceSnapshot::from_toml(
-            include_str!("../../../config/prices/2026-09-28.toml"),
-            "config/prices/2026-09-28.toml",
-        )
-        .expect("the 2026-09-28 snapshot");
-        let profile = |slug: &str| ModelProfile {
-            provider: "cerebras".to_string(),
-            slug: slug.to_string(),
-            cost_input_per_m: Some(0.5),
-            cost_output_per_m: Some(1.5),
-            ..ModelProfile::default()
-        };
-        let million = |usage: &mut roko_core::Usage| {
-            usage.input_tokens = 1_000_000;
-            usage.output_tokens = 1_000_000;
-        };
-
-        let mut usage = roko_core::Usage::zero();
-        million(&mut usage);
-        let gpt_oss = profile("gpt-oss-120b");
-        let pricing = fill_usage_cost_from_pricing(
-            &mut usage,
-            Some(&snapshot),
-            Some(&gpt_oss),
-            "gpt-oss-120b",
-        );
-        assert_eq!(pricing, CallPricing::Snapshot);
-        assert_eq!(snapshot.id(), "prices-2026-09-28");
-        // 0.35 in + 0.75 out, not the profile's 0.5 + 1.5.
-        let cost = f64::from(usage.cost_usd);
-        assert!((cost - 1.10).abs() < 1e-6, "{cost}");
-        assert!(model_has_price(Some(&snapshot), None, "gpt-oss-120b"));
-        let uncached =
-            usage_cost_without_cache(&usage, Some(&snapshot), Some(&gpt_oss), "gpt-oss-120b");
-        assert!(uncached.is_some_and(|uncached| (uncached - 1.10).abs() < 1e-9));
-
-        let mut usage = roko_core::Usage::zero();
-        million(&mut usage);
-        let unlisted = profile("qwen-3.8-27b");
-        let pricing = fill_usage_cost_from_pricing(
-            &mut usage,
-            Some(&snapshot),
-            Some(&unlisted),
-            "qwen-3.8-27b",
-        );
-        assert_eq!(
-            pricing,
-            CallPricing::Profile,
-            "no snapshot row, so no snapshot id"
-        );
-        assert!(snapshot.row("qwen-3.8-27b").is_none());
-        let cost = f64::from(usage.cost_usd);
-        assert!((cost - 2.0).abs() < 1e-6, "{cost}");
-
-        let mut reported = roko_core::Usage::zero();
-        million(&mut reported);
-        reported.cost_usd = 0.25;
-        let pricing =
-            fill_usage_cost_from_pricing(&mut reported, Some(&snapshot), None, "gpt-oss-120b");
-        assert_eq!(pricing, CallPricing::Reported, "a reported cost stands");
-        assert!((f64::from(reported.cost_usd) - 0.25).abs() < 1e-6);
-    }
-
-    /// bug-1c0a66: the rates `/api/models` serves (`effective_rates`) price a
-    /// call, cache reads included, at what dispatch charges for it: from a
-    /// snapshot row, from a profile with a cache-read rate and without one,
-    /// from a profile that charges nothing, with a built-in price and
-    /// without one, and from built-in pricing.
-    #[test]
-    fn effective_rates_price_calls_as_dispatch_does() {
-        let snapshot = PriceSnapshot::from_toml(
-            include_str!("../../../config/prices/2026-09-28.toml"),
-            "config/prices/2026-09-28.toml",
-        )
-        .expect("the 2026-09-28 snapshot");
-        let profile =
-            |slug: &str, prices: Option<(f64, f64)>, cache_read: Option<f64>| ModelProfile {
-                provider: "openai".to_string(),
-                slug: slug.to_string(),
-                cost_input_per_m: prices.map(|(input, _)| input),
-                cost_output_per_m: prices.map(|(_, output)| output),
-                cost_cache_read_per_m: cache_read,
-                ..ModelProfile::default()
-            };
-        let cases = [
-            (
-                Some(&snapshot),
-                profile("glm-4.7", Some((9.0, 9.0)), None),
-                "snapshot",
-            ),
-            (
-                None,
-                profile("my-own-model", Some((1.0, 2.0)), None),
-                "profile",
-            ),
-            (
-                None,
-                profile("my-own-model", Some((1.0, 2.0)), Some(0.5)),
-                "profile",
-            ),
-            (
-                None,
-                profile("claude-sonnet-4-6", Some((0.0, 0.0)), None),
-                "builtin",
-            ),
-            (
-                None,
-                profile("my-local-model", Some((0.0, 0.0)), None),
-                "profile",
-            ),
-            (None, profile("claude-sonnet-4-6", None, None), "builtin"),
-        ];
-        for (snapshot, profile, source) in cases {
-            let rates = roko_core::config::model_registry::effective_rates(
-                snapshot,
-                Some(&profile),
-                &profile.slug,
-            )
-            .expect("rates");
-            assert_eq!(rates.source.as_str(), source, "{}", profile.slug);
-            let mut usage = roko_core::Usage::zero();
-            usage.input_tokens = 20_000;
-            usage.output_tokens = 4_000;
-            usage.cache_read_tokens = 300_000;
-            fill_usage_cost_from_pricing(&mut usage, snapshot, Some(&profile), &profile.slug);
-            let served = [
-                (20_000.0, rates.input_per_m),
-                (4_000.0, rates.output_per_m),
-                (300_000.0, rates.cache_read_per_m),
-            ]
-            .iter()
-            .map(|(tokens, rate)| tokens * rate)
-            .sum::<f64>()
-                / 1_000_000.0;
-            let charged = f64::from(usage.cost_usd);
-            assert!(
-                (charged - served).abs() < 1e-6,
-                "{}: dispatch charged {charged}, the rates say {served}",
-                profile.slug
-            );
-        }
-    }
-
-    /// backlog 2114 (decision 2113): calls are priced from the newest
-    /// snapshot in the workspace's `config/prices/`, else the built-in copy,
-    /// loaded once per workspace.
-    #[test]
-    fn pricing_snapshot_is_the_workspaces_newest_loaded_once() {
-        let empty = tempfile::tempdir().expect("tempdir");
-        let pricing = PricingConfig::default();
-        let builtin = pricing_snapshot(&pricing, empty.path()).expect("the built-in copy");
-        assert_eq!(
-            builtin.id(),
-            roko_core::pricing_snapshot::BUILTIN_SNAPSHOT_ID
-        );
-
-        let workspace = tempfile::tempdir().expect("tempdir");
-        let prices = workspace.path().join("config/prices");
-        std::fs::create_dir_all(&prices).expect("prices dir");
-        let newer = include_str!("../../../config/prices/2026-09-28.toml")
-            .replace("id = \"prices-2026-09-28\"", "id = \"prices-2026-10-01\"");
-        std::fs::write(prices.join("2026-10-01.toml"), newer).expect("write the snapshot");
-        let first = pricing_snapshot(&pricing, workspace.path()).expect("the newest snapshot");
-        assert_eq!(first.id(), "prices-2026-10-01");
-        let again = pricing_snapshot(&pricing, workspace.path()).expect("the newest snapshot");
-        assert!(Arc::ptr_eq(&first, &again), "loaded once");
     }
 }

@@ -30,7 +30,7 @@ use super::rerun::{Check, rerun, target_dir};
 use super::worker::{AuditAllowance, AuditTask, CheckCall, CheckOutcome, PhaseBCheck, UnitAudit};
 use super::worktree::AuditWorktree;
 use crate::dispatch::SharedAgentFactory;
-use crate::dispatch_v2::{AgentDispatchRequest, CallAllowance};
+use crate::dispatch::{AgentDispatchRequest, CallAllowance};
 
 /// The most signature lines the prompt quotes from one file.
 const MAX_SIGNATURES: usize = 40;

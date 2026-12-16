@@ -3686,7 +3686,7 @@ mod tests {
             Some("length")
         );
 
-        // The streaming loop, the path `dispatch_v2` takes, fails the cut
+        // The streaming loop, the path a plan run's dispatch takes, fails the cut
         // answer instead of returning it as a normal stop.
         let (stream_tx, _stream_rx) = mpsc::channel(roko_core::defaults::DEFAULT_CHANNEL_BUFFER);
         let out = make_tool_loop(Arc::new(cut), 25)

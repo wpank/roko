@@ -4,8 +4,8 @@
 //! Demonstrates the full architectural pipeline:
 //!
 //! 1. `Dispatcher::plan` resolves a model + assembles a prompt.
-//! 2. `Dispatcher::dispatch` (via a stub bridge) returns a normalized
-//!    `AgentOutcome`.
+//! 2. A stub stands in for the agent call and returns the normalized
+//!    `AgentOutcome` Graph dispatch builds from a call's result.
 //! 3. The runner forwards a `FeedbackEvent::TaskCompleted` to the
 //!    `FeedbackFacade`, which fans out to:
 //!    - `EpisodeSink` → durable `.roko/episodes.jsonl`
@@ -17,14 +17,12 @@
 //! Every artifact is verified on disk so this is a real wiring proof,
 //! not a unit-test mock.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use roko_cli::dispatch::{
-    AgentOutcome, AgentResultBridge, DispatchContext, Dispatcher, ModelChoiceSource,
-    PromptAssembler, RunnerDispatchPlan, WarmPool,
+    AgentOutcome, DispatchContext, Dispatcher, ModelChoiceSource, ModelRouter, PromptAssembler,
+    RunnerDispatchPlan, WarmPool,
 };
 use roko_cli::projection::{CliProgressPrinter, DashboardProjection};
 use roko_cli::runner::projection::{Projection, RawRuntimeEvent};
@@ -99,29 +97,20 @@ fn ctx(workdir: std::path::PathBuf) -> DispatchContext {
     }
 }
 
-#[derive(Debug)]
-struct StubBridge;
-
-#[async_trait]
-impl AgentResultBridge for StubBridge {
-    async fn run_agent(
-        &self,
-        plan: &RunnerDispatchPlan,
-        ctx: &DispatchContext,
-    ) -> Result<AgentOutcome, anyhow::Error> {
-        Ok(AgentOutcome {
-            task_id: "wire-it-up".into(),
-            plan_id: ctx.plan_id.clone(),
-            model: plan.model.slug.clone(),
-            provider: "claude_cli".into(),
-            output: "ok".into(),
-            tokens_in: 1024,
-            tokens_out: 256,
-            cost_usd: 0.012,
-            duration_ms: 9_876,
-            exit_code: Some(0),
-            is_error: false,
-        })
+/// What the agent call of `plan` returned, as the stand-in for a provider.
+fn stub_outcome(plan: &RunnerDispatchPlan, ctx: &DispatchContext) -> AgentOutcome {
+    AgentOutcome {
+        task_id: "wire-it-up".into(),
+        plan_id: ctx.plan_id.clone(),
+        model: plan.model.slug.clone(),
+        provider: "claude_cli".into(),
+        output: "ok".into(),
+        tokens_in: 1024,
+        tokens_out: 256,
+        cost_usd: 0.012,
+        duration_ms: 9_876,
+        exit_code: Some(0),
+        is_error: false,
     }
 }
 
@@ -134,17 +123,14 @@ async fn dispatch_feeds_feedback_facade_and_projection() {
 
     // ── 1. Dispatch ────────────────────────────────────────────────────
     let dispatcher = Dispatcher::new(
-        None,
+        ModelRouter::new(None),
         PromptAssembler::minimal(),
         WarmPool::new(2),
-        HashSet::new(),
     );
     let task = task();
     let dctx = ctx(workdir.path().to_path_buf());
-    let outcome = dispatcher
-        .dispatch(&task, &dctx, &StubBridge)
-        .await
-        .expect("dispatch");
+    let plan = dispatcher.plan(&task, &dctx).expect("plan");
+    let outcome = stub_outcome(&plan, &dctx);
     assert_eq!(outcome.model, "claude-sonnet-4-6");
     assert_eq!(outcome.tokens_in, 1024);
 
@@ -253,25 +239,18 @@ async fn dispatch_feeds_feedback_facade_and_projection() {
 async fn force_backend_routes_through_override_path_and_records_observation() {
     let workdir = tempdir().expect("tempdir");
     let dispatcher = Dispatcher::new(
-        None,
+        ModelRouter::new(None),
         PromptAssembler::minimal(),
         WarmPool::new(0),
-        HashSet::new(),
     );
     let task = task();
     let mut dctx = ctx(workdir.path().to_path_buf());
     dctx.force_backend = Some("gpt-5".into());
 
-    let outcome = dispatcher
-        .dispatch(&task, &dctx, &StubBridge)
-        .await
-        .expect("dispatch with override");
-    assert_eq!(outcome.model, "gpt-5", "override wins over task hint");
-
-    // The override is reflected in the dispatch plan; downstream
-    // feedback fan-out gets ModelChoiceSource::Override so the routing
-    // sink can dampen the observation.
-    let plan = dispatcher.plan(&task, &dctx).expect("plan");
+    let plan = dispatcher.plan(&task, &dctx).expect("plan with override");
+    assert_eq!(plan.model.slug, "gpt-5", "override wins over task hint");
+    // Downstream feedback fan-out gets ModelChoiceSource::Override so the
+    // routing sink can dampen the observation.
     assert!(plan.forced);
 }
 
@@ -281,10 +260,9 @@ async fn retry_attempt_includes_gate_feedback_in_assembled_prompt() {
 
     let workdir = tempdir().expect("tempdir");
     let dispatcher = Dispatcher::new(
-        None,
+        ModelRouter::new(None),
         PromptAssembler::minimal(),
         WarmPool::new(0),
-        HashSet::new(),
     );
     let task = task();
     let mut dctx = ctx(workdir.path().to_path_buf());

@@ -167,7 +167,7 @@ fn tail_lines_bounded(path: &Path, max_lines: usize) -> Result<(String, usize, u
 
 #[allow(clippy::too_many_lines)]
 pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
-    use roko_cli::agent_exec::{AgentExecOpts, run_agent_capture_silent_recorded};
+    use roko_cli::agent_exec::{AgentExecOpts, run_agent};
     use roko_cli::plan_authoring::AuthoringSpend;
     use roko_cli::research::{ResearchMode, build_research_prompt};
 
@@ -185,11 +185,13 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
     roko_cli::research::ensure_dirs(&workdir)?;
     let config = roko_core::config::loader::load_config_unified(&workdir)
         .with_context(|| format!("load config from {}", workdir.display()))?;
-    // The global flags win over the config: --model (else `[agent]
-    // default_model`), --resume, --role (a research agent is a researcher
-    // unless it says otherwise), --effort.
-    let model = roko_cli::agent_exec::exec_model(cli.model.as_deref(), &config);
-    let model_ref = Some(model.as_str());
+    // The global flags win over the config: --model, --resume, --role (a
+    // research agent is a researcher unless it says otherwise), --effort.
+    // Without --model, an agent runs on its role's `[agent.roles.<role>]
+    // model`, else `[agent] default_model`: the precedence every command
+    // outside a plan run shares, which the agent call applies
+    // (`agent_exec::exec_model`).
+    let model_ref = cli.model.as_deref();
     let resume_session = cli.resume.as_deref();
     let agent_command = config
         .agent
@@ -393,7 +395,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
             let started = Instant::now();
             let task_id = format!("research:enhance-plan:{plan}");
             let spend = AuthoringSpend::operation(&workdir, &task_id, resolved_role);
-            let (exit_code, output) = run_agent_capture_silent_recorded(
+            let call = run_agent(
                 AgentExecOpts {
                     prompt: &task_prompt,
                     workdir: &workdir,
@@ -407,16 +409,17 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                     max_turns: None,
                     spend_limit: None,
                 },
-                &spend,
+                Some(&spend),
             )
             .await?;
+            let (exit_code, output) = (call.exit_code, call.output);
             if !output.is_empty() {
                 print!("{output}");
             }
             record_research_episode(
                 &workdir,
                 &agent_command,
-                model_ref,
+                Some(call.model.as_str()),
                 "research-enhance-plan",
                 &task_id,
                 &task_prompt,
@@ -463,7 +466,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
             let started = Instant::now();
             let task_id = format!("research:enhance-tasks:{plan}");
             let spend = AuthoringSpend::operation(&workdir, &task_id, resolved_role);
-            let (exit_code, output) = run_agent_capture_silent_recorded(
+            let call = run_agent(
                 AgentExecOpts {
                     prompt: &task_prompt,
                     workdir: &workdir,
@@ -477,16 +480,17 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                     max_turns: None,
                     spend_limit: None,
                 },
-                &spend,
+                Some(&spend),
             )
             .await?;
+            let (exit_code, output) = (call.exit_code, call.output);
             if !output.is_empty() {
                 print!("{output}");
             }
             record_research_episode(
                 &workdir,
                 &agent_command,
-                model_ref,
+                Some(call.model.as_str()),
                 "research-enhance-tasks",
                 &task_id,
                 &task_prompt,
@@ -544,7 +548,7 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
             let started = Instant::now();
             let spend =
                 AuthoringSpend::operation(&workdir, "research:analyze:execution", resolved_role);
-            let (exit_code, output) = run_agent_capture_silent_recorded(
+            let call = run_agent(
                 AgentExecOpts {
                     prompt: &task_prompt,
                     workdir: &workdir,
@@ -558,16 +562,17 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
                     max_turns: None,
                     spend_limit: None,
                 },
-                &spend,
+                Some(&spend),
             )
             .await?;
+            let (exit_code, output) = (call.exit_code, call.output);
             if !output.is_empty() {
                 print!("{output}");
             }
             record_research_episode(
                 &workdir,
                 &agent_command,
-                model_ref,
+                Some(call.model.as_str()),
                 "research-analyze",
                 "research:analyze:execution",
                 &task_prompt,
@@ -1317,7 +1322,7 @@ async fn run_agent_fallback(
     agent_command: &str,
     role: &str,
 ) -> Result<i32> {
-    use roko_cli::agent_exec::{AgentExecOpts, run_agent_capture_silent_recorded};
+    use roko_cli::agent_exec::{AgentExecOpts, run_agent};
     use roko_cli::plan_authoring::AuthoringSpend;
     use roko_cli::research::{ResearchMode, build_research_prompt};
 
@@ -1332,7 +1337,7 @@ async fn run_agent_fallback(
     let started = Instant::now();
     let task_id = format!("research:topic:{slug}");
     let spend = AuthoringSpend::operation(workdir, &task_id, role);
-    let (exit_code, output) = run_agent_capture_silent_recorded(
+    let call = run_agent(
         AgentExecOpts {
             prompt: &task_prompt,
             workdir,
@@ -1346,16 +1351,17 @@ async fn run_agent_fallback(
             max_turns: None,
             spend_limit: None,
         },
-        &spend,
+        Some(&spend),
     )
     .await?;
+    let (exit_code, output) = (call.exit_code, call.output);
     if !output.is_empty() {
         print!("{output}");
     }
     record_research_episode(
         workdir,
         agent_command,
-        model_ref,
+        Some(call.model.as_str()),
         "research-topic-claude",
         &task_id,
         &task_prompt,

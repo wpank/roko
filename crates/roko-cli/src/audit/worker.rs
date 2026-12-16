@@ -284,7 +284,7 @@ impl AuditAllowance {
     }
 }
 
-impl crate::dispatch_v2::CallAllowance for AuditAllowance {
+impl crate::dispatch::CallAllowance for AuditAllowance {
     fn refuse_call(&self) -> Option<String> {
         let spent = self.spent.lock();
         if spent.unpriced {
@@ -1471,7 +1471,7 @@ mod tests {
     /// Claude CLI gets what is left as its own limit.
     #[test]
     fn audit_allowance_refuses_calls_past_its_limit() {
-        use crate::dispatch_v2::CallAllowance;
+        use crate::dispatch::CallAllowance;
 
         let allowance = AuditAllowance::new(0.25);
         assert_eq!(allowance.refuse_call(), None);

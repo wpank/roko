@@ -12,7 +12,7 @@
 //! what it spent.
 
 use super::*;
-use crate::dispatch_v2::CallAllowance;
+use crate::dispatch::CallAllowance;
 
 /// An attempt's [`CallAllowance`] that publishes each model call's tokens and
 /// cost on the hub as the call returns. It is otherwise the attempt's own

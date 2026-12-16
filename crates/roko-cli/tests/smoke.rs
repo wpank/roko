@@ -10,8 +10,7 @@ use roko_agent::claude_cli_agent::build_settings_json;
 use roko_agent::provider::claude_cli::ClaudeCliAdapter;
 use roko_agent::provider::{AgentOptions, ProviderAdapter};
 use roko_agent_server::AgentServer;
-use roko_cli::prompting::{PromptBuildOptions, build_role_system_prompt};
-use roko_compose::TaskContext;
+use roko_compose::{RoleSystemPromptSpec, TaskContext};
 use roko_core::agent::ProviderKind;
 use roko_core::config::DEFAULT_TTFT_TIMEOUT_MS;
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
@@ -85,12 +84,9 @@ fn item_02_system_prompt_builder_renders_role_layers() {
         .with_goal("keep the system prompt path wired")
         .with_workspace("crates/roko-cli")
         .with_domain_notes("Exercise the live RoleSystemPromptSpec builder path.");
-    let prompt = build_role_system_prompt(
-        AgentRole::Implementer,
-        task,
-        "Read,Edit,Bash",
-        PromptBuildOptions::default(),
-    );
+    let prompt = RoleSystemPromptSpec::new(AgentRole::Implementer, task, "Read,Edit,Bash")
+        .with_cache_markers()
+        .build();
 
     assert!(
         prompt.starts_with("You are the Implementer."),

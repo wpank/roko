@@ -948,7 +948,6 @@ fn session_banner_label_source_does_not_affect_output() {
         SelectionSource::ProviderOverride,
         SelectionSource::TaskModel,
         SelectionSource::RoleConfig,
-        SelectionSource::CascadeRouter,
         SelectionSource::ProjectDefault,
         SelectionSource::BuiltInDefault,
     ];

@@ -3,7 +3,6 @@
 use std::time::Instant;
 
 use crate::auth_detect::AuthMethod;
-use crate::dispatch_v2::DispatchResult;
 use crate::inline::primitives::{CostMeter, StreamingState};
 
 use crate::chat_session::ChatAgentSession;
@@ -12,6 +11,32 @@ use roko_learn::cost_table::CostTable;
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
+
+/// A single tool execution output captured from a dispatch response.
+#[derive(Debug, Clone)]
+pub(crate) struct ToolOutput {
+    /// Tool name (e.g. "Read", "Bash", "Edit"), if available.
+    pub(crate) tool_name: Option<String>,
+    /// The tool's output content (file contents, bash stdout, etc.).
+    pub(crate) content: String,
+}
+
+/// Result of dispatching a prompt to an LLM backend.
+#[derive(Debug, Clone)]
+pub(crate) struct DispatchResult {
+    /// The model's text response.
+    pub(crate) text: String,
+    /// Which model answered.
+    pub(crate) model: String,
+    /// Approximate input tokens.
+    pub(crate) input_tokens: u64,
+    /// Approximate output tokens.
+    pub(crate) output_tokens: u64,
+    /// Tool execution outputs captured from the agent's tool calls.
+    pub(crate) tool_outputs: Vec<ToolOutput>,
+    /// Session ID for conversation resume, when provided by the backend.
+    pub(crate) session_id: Option<String>,
+}
 
 /// Chat session phase.
 #[derive(Debug, Clone, PartialEq, Eq)]

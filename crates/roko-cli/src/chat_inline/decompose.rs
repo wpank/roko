@@ -5,7 +5,7 @@
 //! Each sub-task is dispatched independently through the existing agent path
 //! and results are merged into a single unified response before being shown.
 
-use crate::dispatch_v2::DispatchResult;
+use super::types::DispatchResult;
 
 // ---------------------------------------------------------------------------
 // Sub-task representation

@@ -73,7 +73,7 @@ use super::call_failure::FailedCall;
 use super::failover::FailoverChain;
 use super::supervision::{AttemptFeed, ConductorRestart, SupervisedAttempt};
 use super::*;
-use crate::dispatch_v2::CallAllowance;
+use crate::dispatch::CallAllowance;
 
 /// How often a running attempt's [`StallWatch`] is checked. The thresholds
 /// are whole seconds, so this is precise enough.
@@ -196,7 +196,7 @@ impl ProgressState {
 /// over before it.
 #[derive(Debug, Clone)]
 struct CallInFlight {
-    target: crate::dispatch_v2::ProviderDispatchSpec,
+    target: crate::dispatch::ProviderDispatchSpec,
     failover: FailoverChain,
 }
 
@@ -230,7 +230,7 @@ impl StreamedUsage {
 struct StreamedCall {
     /// Its number among the attempt's calls, from 1.
     number: u64,
-    target: crate::dispatch_v2::ProviderDispatchSpec,
+    target: crate::dispatch::ProviderDispatchSpec,
     usage: roko_core::Usage,
 }
 
@@ -262,11 +262,11 @@ impl InterruptedCall {
         message: &str,
         wall_ms: u64,
         snapshot: Option<&roko_core::pricing_snapshot::PriceSnapshot>,
-    ) -> (crate::dispatch_v2::AgentResultDispatch, FailoverChain) {
+    ) -> (crate::dispatch::AgentResultDispatch, FailoverChain) {
         let target = self.call.target;
         let usage_obs = match self.usage {
             Some(mut usage) => {
-                crate::dispatch_v2::price_target_usage(&mut usage, &target, snapshot);
+                crate::dispatch::pricing::price_target_usage(&mut usage, &target, snapshot);
                 roko_core::UsageObservation {
                     source: roko_core::UsageSource::Estimated,
                     wall_ms,
@@ -282,7 +282,7 @@ impl InterruptedCall {
             .body(roko_core::Body::text(message))
             .tag("failed", "true")
             .build();
-        let dispatch = crate::dispatch_v2::AgentResultDispatch {
+        let dispatch = crate::dispatch::AgentResultDispatch {
             target,
             result: roko_agent::AgentResult::fail(output).with_usage_obs(usage_obs),
             events: Vec::new(),
@@ -344,7 +344,7 @@ impl AttemptProgress {
     /// over `failover`'s models: the usage that streams from now on is its.
     pub(super) fn call_started(
         &self,
-        target: crate::dispatch_v2::ProviderDispatchSpec,
+        target: crate::dispatch::ProviderDispatchSpec,
         failover: FailoverChain,
     ) {
         self.call_started_at(target, failover, Instant::now());
@@ -352,7 +352,7 @@ impl AttemptProgress {
 
     fn call_started_at(
         &self,
-        target: crate::dispatch_v2::ProviderDispatchSpec,
+        target: crate::dispatch::ProviderDispatchSpec,
         failover: FailoverChain,
         at: Instant,
     ) {
@@ -413,7 +413,7 @@ impl AttemptProgress {
             .lock()
             .call
             .as_ref()
-            .is_some_and(|call| crate::dispatch_v2::runs_own_tools(&call.target))
+            .is_some_and(|call| crate::dispatch::provider::runs_own_tools(&call.target))
     }
 
     /// How long the call in flight may wait for its model when it runs
@@ -424,7 +424,7 @@ impl AttemptProgress {
     fn call_response_wait(&self) -> Option<Duration> {
         let state = self.inner.lock();
         let target = &state.call.as_ref()?.target;
-        if crate::dispatch_v2::runs_own_tools(target) {
+        if crate::dispatch::provider::runs_own_tools(target) {
             return None;
         }
         let timeout_ms = target.provider_config.as_ref()?.timeout_ms?;
@@ -1049,13 +1049,13 @@ impl GraphTaskDispatcher {
             target,
             mut usage,
         } = progress.streamed_call()?;
-        if !crate::dispatch_v2::runs_own_tools(&target) {
+        if !crate::dispatch::provider::runs_own_tools(&target) {
             return None;
         }
         let snapshot = self.pricing_snapshot();
         let pricing =
-            crate::dispatch_v2::price_target_usage(&mut usage, &target, snapshot.as_deref());
-        if pricing == crate::dispatch_v2::CallPricing::Unpriced {
+            crate::dispatch::pricing::price_target_usage(&mut usage, &target, snapshot.as_deref());
+        if pricing == crate::dispatch::pricing::CallPricing::Unpriced {
             return None;
         }
         if counted.call != number {
@@ -2415,8 +2415,7 @@ exec sleep 60
     #[test]
     fn a_streaming_call_is_silent_from_its_start() {
         let config = Arc::new(watched_config(Path::new("/bin/true")));
-        let claude =
-            crate::dispatch_v2::ProviderDispatchResolver::new(config).resolve("graph-model");
+        let claude = crate::dispatch::ProviderDispatchResolver::new(config).resolve("graph-model");
         assert_eq!(claude.provider_kind, ProviderKind::ClaudeCli);
         let mut codex = claude.clone();
         codex.provider_kind = ProviderKind::CodexCli;
@@ -2471,8 +2470,7 @@ exec sleep 60
     #[test]
     fn a_queued_call_is_not_silent_until_it_starts() {
         let config = Arc::new(watched_config(Path::new("/bin/true")));
-        let claude =
-            crate::dispatch_v2::ProviderDispatchResolver::new(config).resolve("graph-model");
+        let claude = crate::dispatch::ProviderDispatchResolver::new(config).resolve("graph-model");
         let t0 = Instant::now();
         let progress = AttemptProgress::default();
         progress.call_started_at(claude, FailoverChain::default(), t0);
@@ -2513,11 +2511,10 @@ exec sleep 60
             Arc::new(SharedAgentFactory::new(Arc::clone(&config), None, None, None).await);
         let dispatcher =
             GraphTaskDispatcher::new(factory, Arc::clone(&config), temp.path().to_path_buf());
-        let claude =
-            crate::dispatch_v2::ProviderDispatchResolver::new(config).resolve("graph-model");
+        let claude = crate::dispatch::ProviderDispatchResolver::new(config).resolve("graph-model");
         let mut api = claude.clone();
         api.provider_kind = ProviderKind::OpenAiCompat;
-        api.runtime = crate::dispatch_v2::ProviderRuntime::AgentResultBridge {
+        api.runtime = crate::dispatch::ProviderRuntime::AgentResultBridge {
             provider_kind: ProviderKind::OpenAiCompat,
         };
         let attempt = WatchedAttempt {
@@ -2539,7 +2536,7 @@ exec sleep 60
                 .checked_sub(secs(seconds))
                 .expect("the clock reaches back")
         };
-        let started = |target: &crate::dispatch_v2::ProviderDispatchSpec| {
+        let started = |target: &crate::dispatch::ProviderDispatchSpec| {
             let progress = AttemptProgress::default();
             progress.call_started(target.clone(), FailoverChain::default());
             (
@@ -2611,13 +2608,12 @@ exec sleep 60
             Arc::new(SharedAgentFactory::new(Arc::clone(&config), None, None, None).await);
         let dispatcher =
             GraphTaskDispatcher::new(factory, Arc::clone(&config), temp.path().to_path_buf());
-        let claude =
-            crate::dispatch_v2::ProviderDispatchResolver::new(config).resolve("graph-model");
+        let claude = crate::dispatch::ProviderDispatchResolver::new(config).resolve("graph-model");
         // roko's own loop on a provider whose calls wait `timeout_ms`.
         let api = |timeout_ms: u64| {
             let mut api = claude.clone();
             api.provider_kind = ProviderKind::OpenAiCompat;
-            api.runtime = crate::dispatch_v2::ProviderRuntime::AgentResultBridge {
+            api.runtime = crate::dispatch::ProviderRuntime::AgentResultBridge {
                 provider_kind: ProviderKind::OpenAiCompat,
             };
             api.provider_config

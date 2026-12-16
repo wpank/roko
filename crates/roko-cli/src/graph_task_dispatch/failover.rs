@@ -225,7 +225,7 @@ fn failover_route_event(
     plan_id: &str,
     task_id: &str,
     attempt: u32,
-    target: &crate::dispatch_v2::ProviderDispatchSpec,
+    target: &crate::dispatch::ProviderDispatchSpec,
     refusals: &[ProviderRefusal],
     rung: Option<String>,
     step: u32,
@@ -460,7 +460,7 @@ impl GraphTaskDispatcher {
         allowance: Option<&TryAllowance>,
         dashboard: Option<DashboardRow<'_>>,
         theta: Option<&HarnessParams>,
-    ) -> Result<(crate::dispatch_v2::AgentResultDispatch, FailoverChain)> {
+    ) -> Result<(crate::dispatch::AgentResultDispatch, FailoverChain)> {
         let pinned = self.cli_model_override.is_some();
         let mut candidate = DispatchCandidate {
             model_key: request.model_key.clone(),
@@ -811,7 +811,7 @@ impl GraphTaskDispatcher {
         spec: &TaskExecutionSpec,
         task_id: &str,
         attempt_key: &str,
-        target: &crate::dispatch_v2::ProviderDispatchSpec,
+        target: &crate::dispatch::ProviderDispatchSpec,
         waited: &mut Duration,
         progress: Option<&super::watchdog::AttemptProgress>,
     ) -> bool {
@@ -929,9 +929,9 @@ impl GraphTaskDispatcher {
     fn resolve_candidate(
         &self,
         candidate: &DispatchCandidate,
-    ) -> crate::dispatch_v2::ProviderDispatchSpec {
+    ) -> crate::dispatch::ProviderDispatchSpec {
         let config = candidate.config.as_ref().unwrap_or(&self.config);
-        crate::dispatch_v2::ProviderDispatchResolver::new(Arc::clone(config))
+        crate::dispatch::ProviderDispatchResolver::new(Arc::clone(config))
             .resolve(&candidate.model_key)
     }
 
@@ -946,7 +946,7 @@ impl GraphTaskDispatcher {
         candidate: &DispatchCandidate,
         request: &AgentDispatchRequest,
     ) -> Option<ProviderRefusal> {
-        use crate::dispatch_v2::ProviderRuntime;
+        use crate::dispatch::ProviderRuntime;
         use roko_learn::provider_health::ErrorClass;
 
         let target = self.resolve_candidate(candidate);
@@ -986,7 +986,7 @@ impl GraphTaskDispatcher {
                 true,
             ));
         }
-        if let Err(error) = crate::dispatch_v2::validate_contract_support(request, &target) {
+        if let Err(error) = crate::dispatch::provider::validate_contract_support(request, &target) {
             return Some(refusal(
                 "contract_unsupported",
                 error.to_string(),
@@ -1195,7 +1195,9 @@ impl GraphTaskDispatcher {
                 continue;
             }
             only_unguarded = false;
-            if let Err(error) = crate::dispatch_v2::validate_contract_support(request, &target) {
+            if let Err(error) =
+                crate::dispatch::provider::validate_contract_support(request, &target)
+            {
                 skipped.push(format!("{}: {error}", candidate.model_key));
                 continue;
             }
@@ -1246,7 +1248,7 @@ impl GraphTaskDispatcher {
     /// `openai_compat` provider whose command is `codex` counts as Codex.
     fn unguarded_in_checkout(
         &self,
-        target: &crate::dispatch_v2::ProviderDispatchSpec,
+        target: &crate::dispatch::ProviderDispatchSpec,
     ) -> Option<ProviderKind> {
         if self.workspace_provider.is_some()
             || self.config.runner.allow_unguarded_agents_in_checkout
@@ -1254,7 +1256,7 @@ impl GraphTaskDispatcher {
             return None;
         }
         let kind = match &target.runtime {
-            crate::dispatch_v2::ProviderRuntime::Cli(cli) => cli.descriptor.provider_kind,
+            crate::dispatch::ProviderRuntime::Cli(cli) => cli.descriptor.provider_kind,
             _ => target.provider_kind,
         };
         UNGUARDED_CLI_KINDS.contains(&kind).then_some(kind)
@@ -1278,7 +1280,7 @@ impl GraphTaskDispatcher {
         }) {
             return Err(format!("provider `{provider_id}` is unavailable too"));
         }
-        if let crate::dispatch_v2::ProviderRuntime::Unsupported(unsupported) = &target.runtime {
+        if let crate::dispatch::ProviderRuntime::Unsupported(unsupported) = &target.runtime {
             return Err(format!(
                 "provider `{provider_id}` is not dispatchable: {}",
                 unsupported.detail
@@ -1482,7 +1484,7 @@ pub(super) fn lasting_immune_denial(reason: &str) -> Option<String> {
 /// The words of a provider that rejected roko's credentials in `dispatch`,
 /// whose failed result said `text`, naming how to log in (backlog 1116).
 pub(super) fn rejected_credentials(
-    dispatch: &crate::dispatch_v2::AgentResultDispatch,
+    dispatch: &crate::dispatch::AgentResultDispatch,
     text: &str,
 ) -> String {
     let key_env = dispatch

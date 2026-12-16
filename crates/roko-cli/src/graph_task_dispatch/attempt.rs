@@ -815,7 +815,7 @@ impl AttemptContext {
         self,
         settlement: Settlement,
         model_requested: &str,
-        dispatch: Option<&crate::dispatch_v2::AgentResultDispatch>,
+        dispatch: Option<&crate::dispatch::AgentResultDispatch>,
     ) -> SettledAttempt {
         let Settlement {
             outcome,
@@ -1378,7 +1378,7 @@ fn check_names(steps: &[VerifyStepVerdict]) -> Vec<String> {
 }
 
 /// Whether the agent produced any output before the call ended.
-pub(super) fn first_token_seen(dispatch: &crate::dispatch_v2::AgentResultDispatch) -> bool {
+pub(super) fn first_token_seen(dispatch: &crate::dispatch::AgentResultDispatch) -> bool {
     dispatch.events.iter().any(|event| {
         matches!(
             event,
@@ -1392,7 +1392,7 @@ pub(super) fn first_token_seen(dispatch: &crate::dispatch_v2::AgentResultDispatc
 /// start plus the time to first token its stream measured. `None` when the
 /// call showed no streamed output, or never started.
 fn first_token_time(
-    dispatch: Option<&crate::dispatch_v2::AgentResultDispatch>,
+    dispatch: Option<&crate::dispatch::AgentResultDispatch>,
     dispatch_started_at: Option<i64>,
 ) -> Option<i64> {
     let ttft_ms = i64::try_from(dispatch?.result.ttft_ms?).ok()?;
@@ -1441,7 +1441,7 @@ fn failure_class(
 /// the request asked for (bug-29014c).
 fn executed_model(
     model_requested: &str,
-    dispatch: Option<&crate::dispatch_v2::AgentResultDispatch>,
+    dispatch: Option<&crate::dispatch::AgentResultDispatch>,
     failover: FailoverChain,
     effort: Option<&str>,
 ) -> ExecutedModel {
@@ -1471,7 +1471,7 @@ fn executed_model(
 /// provider and model that ran (gap-13bbbd); empty when the provider's
 /// defaults applied, or the target named no provider config or profile.
 fn request_sampling(
-    target: &crate::dispatch_v2::ProviderDispatchSpec,
+    target: &crate::dispatch::ProviderDispatchSpec,
 ) -> std::collections::BTreeMap<String, serde_json::Value> {
     target
         .provider_config
@@ -1489,7 +1489,7 @@ fn request_sampling(
 /// carries none. `None` for any other model, or when the target named no
 /// provider config or profile.
 fn request_reasoning_effort(
-    target: &crate::dispatch_v2::ProviderDispatchSpec,
+    target: &crate::dispatch::ProviderDispatchSpec,
     effort: Option<&str>,
 ) -> Option<String> {
     let (provider, model) = target
@@ -1506,7 +1506,7 @@ fn request_reasoning_effort(
 /// The agent turns `dispatch` reported: the Claude CLI's `num_turns`, or
 /// the model calls of roko's tool loop. `None` when the agent reported no
 /// count, which records read as unknown (bug-55fd84, bug-ad5487).
-pub(super) fn reported_turns(dispatch: &crate::dispatch_v2::AgentResultDispatch) -> Option<u32> {
+pub(super) fn reported_turns(dispatch: &crate::dispatch::AgentResultDispatch) -> Option<u32> {
     dispatch.events.iter().rev().find_map(|event| match event {
         roko_agent::AgentRuntimeEvent::TurnCompleted { num_turns, .. } => *num_turns,
         _ => None,
@@ -1518,7 +1518,7 @@ pub(super) fn reported_turns(dispatch: &crate::dispatch_v2::AgentResultDispatch)
 /// ([`ClaudeIsolation::tags`](roko_agent::claude_cli_agent::ClaudeIsolation::tags)).
 /// Empty for an agent that reports none (gap-751ac9).
 fn agent_isolation(
-    dispatch: &crate::dispatch_v2::AgentResultDispatch,
+    dispatch: &crate::dispatch::AgentResultDispatch,
 ) -> std::collections::BTreeMap<String, String> {
     roko_agent::claude_cli_agent::ClaudeIsolation::TAG_KEYS
         .iter()
@@ -1531,7 +1531,7 @@ fn agent_isolation(
 
 /// The attempt's tokens in the verdict's disjoint classes (S01 §4.4), as its
 /// provider reported them; empty when it reported none.
-fn attempt_usage(dispatch: &crate::dispatch_v2::AgentResultDispatch) -> AttemptUsage {
+fn attempt_usage(dispatch: &crate::dispatch::AgentResultDispatch) -> AttemptUsage {
     let writes = cache_write_class(dispatch.target.provider_kind);
     dispatch
         .result
@@ -1568,7 +1568,7 @@ const fn cache_write_class(kind: roko_core::ProviderKind) -> CacheWriteClass {
 /// subscription, the CLI's own figure when metered, and unknown when unset.
 /// The API-equivalent figures come from the run's price snapshot
 /// ([`snapshot_price`]).
-fn attempt_cost(dispatch: Option<&crate::dispatch_v2::AgentResultDispatch>) -> AttemptCost {
+fn attempt_cost(dispatch: Option<&crate::dispatch::AgentResultDispatch>) -> AttemptCost {
     let mut cost = AttemptCost {
         source: cost_source(dispatch),
         ..AttemptCost::default()
@@ -1607,7 +1607,7 @@ fn attempt_cost(dispatch: Option<&crate::dispatch_v2::AgentResultDispatch>) -> A
 /// tokens are priced at the served model's row ([`snapshot_price`]).
 fn price_at_snapshot(
     verdict: &mut AttemptVerdictRecord,
-    dispatch: Option<&crate::dispatch_v2::AgentResultDispatch>,
+    dispatch: Option<&crate::dispatch::AgentResultDispatch>,
     snapshot: Option<&PriceSnapshot>,
 ) {
     let Some(snapshot) = snapshot else {
@@ -1663,7 +1663,7 @@ fn snapshot_price(
 
 /// Where the attempt's priced usage came from (S01 §4.4). CLI agents report
 /// their own usage.
-fn cost_source(dispatch: Option<&crate::dispatch_v2::AgentResultDispatch>) -> CostSource {
+fn cost_source(dispatch: Option<&crate::dispatch::AgentResultDispatch>) -> CostSource {
     let Some(dispatch) = dispatch else {
         return CostSource::Unknown;
     };

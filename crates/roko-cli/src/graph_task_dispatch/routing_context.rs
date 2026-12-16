@@ -37,7 +37,7 @@ pub(super) struct CheapFactoryAgent {
     pub(super) timeout_ms: u64,
     /// What its calls may spend, as an audit's allowance bounds a B3 review
     /// (gap-d76b1b); `None` leaves a one-shot helper call unbounded.
-    pub(super) allowance: Option<Arc<dyn crate::dispatch_v2::CallAllowance>>,
+    pub(super) allowance: Option<Arc<dyn crate::dispatch::CallAllowance>>,
 }
 
 /// The output of a helper call that never reached a provider.

@@ -4,6 +4,10 @@
 This deliberately does not build or clean anything. It is the generic capture layer
 used by ``./dev.sh fast`` and may also be used directly via ``./dev.sh run-evidence``;
 safe GET probes and explicit screenshot/CLI hooks are opt-in.
+
+Bundles go to ``.roko/evidence/<run id>/``. A Graph plan run under the collector takes
+the same run id (``ROKO_EVIDENCE_RUN_ID``) and keeps its own records apart, in
+``.roko/runs/<run id>/``.
 """
 
 from __future__ import annotations
@@ -53,6 +57,12 @@ OUTPUT_TRUNCATION_MARKER = b"\n[run-evidence output truncated at 16 MiB]\n"
 # run id, whether or not it was given a --log-file (bug-230de6). --append-log
 # adds others.
 DEFAULT_APPEND_LOGS = (".roko/events.jsonl",)
+# Where bundles go, relative to --cwd: a directory of their own. A Graph run
+# under the collector takes the bundle's name as its run id and keeps its own
+# records in .roko/runs/<run id>/ (attempts.jsonl, its provenance
+# manifest.json), so a bundle there would be the run's record directory, and
+# the two manifests would collide (bug-5c16f2).
+DEFAULT_BUNDLE_ROOT = ".roko/evidence"
 # A Graph plan run (the only plan engine) keeps each plan's checkpoint.json and
 # activities.jsonl under state/graph/<plan>/. The plan's spend is in the
 # checkpoint's committed generation; a checkpoint older than schema v5 also has
@@ -3027,9 +3037,9 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--bundle-root",
-        default=".roko/runs",
+        default=DEFAULT_BUNDLE_ROOT,
         metavar="DIR",
-        help="bundle parent directory, relative to --cwd (default: .roko/runs)",
+        help=f"bundle parent directory, relative to --cwd (default: {DEFAULT_BUNDLE_ROOT})",
     )
     parser.add_argument(
         "--cwd",
@@ -3917,7 +3927,7 @@ def feedback_cli(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(description="Show the deterministic debrief for an evidence run.")
     parser.add_argument("selector", nargs="?", help="bundle path or run ID (default: latest)")
     parser.add_argument("--run-id", dest="run_id", help="run ID under --bundle-root")
-    parser.add_argument("--bundle-root", default=".roko/runs")
+    parser.add_argument("--bundle-root", default=DEFAULT_BUNDLE_ROOT)
     parser.add_argument("--json", action="store_true", help="print summary, metrics, and validation as JSON")
     args = parser.parse_args(argv)
     selector = args.run_id or args.selector
@@ -3957,7 +3967,7 @@ def percentile(values: Sequence[int | float], fraction: float) -> int | float | 
 def score_cli(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(description="Aggregate metrics from completed evidence bundles.")
     parser.add_argument("selectors", nargs="*", help="bundle paths or run IDs (default: every bundle)")
-    parser.add_argument("--bundle-root", default=".roko/runs")
+    parser.add_argument("--bundle-root", default=DEFAULT_BUNDLE_ROOT)
     parser.add_argument("--output", metavar="PATH", help="also write the JSON scorecard here")
     args = parser.parse_args(argv)
     root = pathlib.Path(args.bundle_root).expanduser().resolve(strict=False)

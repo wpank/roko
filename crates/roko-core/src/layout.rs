@@ -11,6 +11,8 @@
 //!     {plan_id}/
 //!   runs/           # per-run metrics, traces, snapshots
 //!     {run_id}/
+//!   evidence/       # evidence bundles from scripts/run_evidence.py
+//!     {run_id}/
 //!   state/          # Graph checkpoints, run status, session state
 //!   config/         # config.toml, presets
 //!   cache/          # cargo-target, context-pack-cache
@@ -159,6 +161,18 @@ impl RokoLayout {
     #[must_use]
     pub fn runs_dir(&self) -> PathBuf {
         self.root.join("runs")
+    }
+
+    /// `.roko/evidence/` — the evidence bundles `scripts/run_evidence.py`
+    /// writes (`./dev.sh fast`, `./dev.sh run-evidence`), one directory per
+    /// captured command, named by its run id. A Graph run under the collector
+    /// takes that id too, and keeps its own records in
+    /// [`run_dir`](Self::run_dir), so the two writers never share a
+    /// directory (bug-5c16f2). roko-serve's run routes list a bundle's files,
+    /// and `roko cache prune` ages bundles out.
+    #[must_use]
+    pub fn evidence_dir(&self) -> PathBuf {
+        self.root.join("evidence")
     }
 
     /// `.roko/state/` — Graph checkpoints (`graph/`), the run's `status.json`,
@@ -934,6 +948,13 @@ mod tests {
             layout.run_traces_dir("r1"),
             PathBuf::from("/p/.roko/runs/r1/traces")
         );
+    }
+
+    #[test]
+    fn evidence_bundles_live_apart_from_the_runs_they_record() {
+        let layout = RokoLayout::new("/p/.roko");
+        assert_eq!(layout.evidence_dir(), PathBuf::from("/p/.roko/evidence"));
+        assert_ne!(layout.evidence_dir().join("r1"), layout.run_dir("r1"));
     }
 
     #[test]

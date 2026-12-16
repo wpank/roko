@@ -381,6 +381,38 @@ class FastWrapper(GraphRunCase):
         self.assertEqual(self.graph_plan(bundle, "one")["status"], "succeeded")
         self.assert_derived_only(bundle)
 
+    def test_fast_run_keeps_its_provenance_manifest(self) -> None:
+        """The bundle and the run's own record directory are two directories (bug-5c16f2).
+
+        The run takes the bundle's name as its run id, so a bundle under
+        `.roko/runs` was the run's record directory: the collector's
+        manifest.json stood where the run keeps its provenance manifest, which
+        the run then could not read or write, and the run's records landed in
+        the bundle.
+        """
+        result = self.fast("one")
+        self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+        bundle = self.bundle_from(result)
+        run_id = read_json(bundle / "manifest.json")["run_id"]
+        records = self.ws / ".roko" / "runs" / run_id
+
+        # The run's provenance manifest, with the invocation that ran it.
+        provenance = read_json(records / "manifest.json")
+        self.assertEqual(
+            (provenance["schema_version"], provenance.get("kind"), provenance["run_id"]),
+            ("roko.run_manifest/1", "plan_run", run_id),
+        )
+        self.assertEqual(provenance["plan_ids"], ["one"])
+        self.assertEqual(len(provenance["invocations"]), 1)
+        self.assertTrue((records / "attempts.jsonl").is_file())
+        self.assertNotEqual(bundle.resolve(), records.resolve())
+
+        # The bundle holds the collector's files only.
+        self.assertEqual(read_json(bundle / "manifest.json")["schema_version"], run_evidence.SCHEMA_VERSION)
+        for name in ("attempts.jsonl", "decisions.jsonl", "exposures.jsonl", "predictions.jsonl", "census.json"):
+            self.assertFalse((bundle / name).exists(), f"{name} is the run's record, not evidence")
+        self.assert_validates(bundle)
+
 
 class CollectorUnits(unittest.TestCase):
     def test_unhome_rewrites_whole_home_components_only(self) -> None:

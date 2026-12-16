@@ -147,7 +147,7 @@ cmd_cache() {
 
 cmd_fast() {
   local deadline="${ROKO_FAST_DEADLINE:-300}"
-  local bundle_root="${ROKO_EVIDENCE_ROOT:-.roko/runs}"
+  local bundle_root="${ROKO_EVIDENCE_ROOT:-.roko/evidence}"
   local label="roko-fast"
   local max_retries=0
   # Serialize tasks until the runner has a dedicated Cargo/verification
@@ -251,7 +251,7 @@ the evidence metadata.
 
 Wrapper options:
   --deadline <seconds>    Hard command deadline including settlement (default: 300)
-  --bundle-root <dir>     Evidence parent (default: .roko/runs)
+  --bundle-root <dir>     Evidence parent (default: .roko/evidence)
   --label <name>          Run-ID label (default: roko-fast)
   --max-retries <n>       Runner retries (default: 0)
   --max-tasks <n>         Concurrent tasks (default: 1; explicit override)
@@ -2235,9 +2235,9 @@ EXAMPLES
   ./dev.sh check --fix                                 Format, then lint + test
   ./dev.sh fast plans/my-plan                          Five-minute FAST plan run + evidence
   ./dev.sh run-evidence --deadline 30 -- git status    Capture a bounded read-only command
-  ./dev.sh evidence-validate .roko/runs/<run-id>       Validate one portable bundle
+  ./dev.sh evidence-validate .roko/evidence/<run-id>   Validate one portable bundle
   ./dev.sh feedback --run-id <run-id>                  Read facts and next action for one run
-  ./dev.sh score --bundle-root .roko/runs              Aggregate all captured runs
+  ./dev.sh score --bundle-root .roko/evidence          Aggregate all captured runs
   ./dev.sh benchmark run --dry-run --base HEAD          Preview the benchmark matrix safely
   ./dev.sh benchmark history                            Refresh history; exit 1 on regressions
   ./dev.sh cache prune                                  Preview safe cache reclamation

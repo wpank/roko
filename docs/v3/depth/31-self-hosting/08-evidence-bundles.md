@@ -25,8 +25,8 @@ schema version 2: every JSON artifact and JSONL row carries `schema_version`, an
 # Inspect and check what was captured
 ./dev.sh feedback --run-id <run-id>             # DEBRIEF.md and the validation result
 ./dev.sh feedback --run-id <run-id> --json
-./dev.sh evidence-validate .roko/runs/<run-id>  # exits 1 for an invalid bundle
-./dev.sh score --bundle-root .roko/runs         # p50/p95 across bundles
+./dev.sh evidence-validate .roko/evidence/<run-id>  # exits 1 for an invalid bundle
+./dev.sh score --bundle-root .roko/evidence         # p50/p95 across bundles
 ```
 
 `./dev.sh run-evidence` (alias `evidence`) runs `python3 scripts/run_evidence.py`; `evidence-validate`,
@@ -38,7 +38,7 @@ option.
 | `--deadline <seconds>` | 300 | The command's hard deadline; then SIGTERM to its process group, and SIGKILL after `--grace` |
 | `--grace <seconds>` | 3 | Time between SIGTERM and SIGKILL |
 | `--label <name>` | `command` | The label in the run id |
-| `--bundle-root <dir>` | `.roko/runs` | Where bundles go, relative to `--cwd` |
+| `--bundle-root <dir>` | `.roko/evidence` | Where bundles go, relative to `--cwd` |
 | `--cwd <dir>` | `.` | Where the command runs and Graph state is read |
 | `--status-file`, `--status-interval` | `.roko/state/status.json`, 0.5 s | The status file sampled during the run |
 | `--append-log <path>` | | Another append-only log to slice (repeatable) |
@@ -59,7 +59,9 @@ environment, `ROKO_EVIDENCE_RUN_ID` and `ROKO_EVIDENCE_BUNDLE`.
 ## 2. What a capture does
 
 **Before the command.** The collector creates the bundle directory, `<bundle-root>/<UTC time>-<label>-<8 hex>`,
-which is also the run id. It records Git state, the host and cache facts, the byte offset of each append-only log
+whose name is also the run id. A Graph run under the collector takes that run id and keeps its own records apart,
+in `.roko/runs/<run id>/` (`attempts.jsonl`, its provenance `manifest.json`, `census.json`): the bundle's
+`manifest.json` and the run's are two files in two directories. It records Git state, the host and cache facts, the byte offset of each append-only log
 (`.roko/events.jsonl` and any `--append-log`), the four learning ledgers, and a fingerprint of every plan under
 `.roko/state/graph/` (its activity log's size and head hash, its checkpoint's hash and run id). With
 `--admit-resources` it records free disk, swap, memory and the Cargo target's size (measured with a 2 s cap), and
@@ -235,4 +237,6 @@ sensitive data. Treat a bundle as private, and inspect it before you share it.
 - `./dev.sh score` aggregates whatever bundles exist; `./dev.sh benchmark` builds fixed-commit cold and warm
   matrices on top of this collector ([07-fast-development.md](07-fast-development.md) section 7).
 - `roko serve` lists a run's bundle files at `GET /api/runs/{run_id}/bundle` (on loopback, or with API
-  authentication on), and serves no file content.
+  authentication on), and serves no file content. It looks for the bundle under `.roko/evidence/`.
+- `roko cache prune` ages out terminal bundles under `.roko/evidence/` past their age or size budget, keeping the
+  newest and the current Git revision's; it never counts a run's records in `.roko/runs/` as evidence.

@@ -719,12 +719,12 @@ debug binary instead of `cargo run`:
 Every FAST task must author exactly one `verify` command. The patching agent is told not to build
 or test, and each attempt is capped at 6 turns and 90 s; the runner owns that one check, builds it
 in the `dev-fast` profile, never runs `cargo fix`, and writes a private evidence bundle under
-`.roko/runs/`.
+`.roko/evidence/`.
 
 ```bash
 ./dev.sh feedback --run-id <run-id>             # deterministic factual debrief
-./dev.sh evidence-validate .roko/runs/<run-id>  # strict terminal/JSONL/secret/size checks
-./dev.sh score --bundle-root .roko/runs         # p50/p95 across captured runs
+./dev.sh evidence-validate .roko/evidence/<run-id>  # strict terminal/JSONL/secret/size checks
+./dev.sh score --bundle-root .roko/evidence         # p50/p95 across captured runs
 ./dev.sh cache status                           # inspect caches without mutation
 python3 scripts/dev_benchmark.py list           # inspect fixed-SHA benchmark lanes
 ```

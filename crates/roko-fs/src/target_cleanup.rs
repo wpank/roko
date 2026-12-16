@@ -110,7 +110,7 @@ pub struct ProtectedCachePath {
 pub struct CacheCleanupPolicy {
     /// Combined target budget across Git-authoritative worktrees.
     pub target_budget_bytes: u64,
-    /// Completed evidence-run budget under `.roko/runs`.
+    /// Completed evidence-bundle budget under `.roko/evidence`.
     pub evidence_budget_bytes: u64,
     /// Context-pack cache budget.
     pub context_cache_budget_bytes: u64,
@@ -503,9 +503,11 @@ fn scan_evidence_runs(
     policy: &CacheCleanupPolicy,
     report: &mut CacheCleanupReport,
 ) -> std::io::Result<()> {
-    let runs = root.join(".roko/runs");
+    // The bundles scripts/run_evidence.py writes; a run's own records in
+    // `.roko/runs/` are not evidence and are never pruned here (bug-5c16f2).
+    let bundles = crate::RokoLayout::for_project(root).evidence_dir();
     let mut terminal = Vec::new();
-    for path in real_child_dirs(&runs).unwrap_or_default() {
+    for path in real_child_dirs(&bundles).unwrap_or_default() {
         let metadata = std::fs::symlink_metadata(&path)?;
         let size = dir_size_bytes(&path);
         report.evidence_bytes = report.evidence_bytes.saturating_add(size);
@@ -1169,12 +1171,42 @@ mod tests {
         assert!(outside.path().join("important").exists());
     }
 
+    /// bug-5c16f2: evidence bundles live in `.roko/evidence/`, apart from the
+    /// runs' own records in `.roko/runs/`. A terminal bundle past retention
+    /// is pruned; a run's records are not evidence and are not touched.
+    #[tokio::test]
+    async fn terminal_bundles_under_evidence_are_pruned_and_run_records_are_not_evidence() {
+        let root = TempDir::new().unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        let bundle = canonical_root(&root).join(".roko/evidence/old-run");
+        let records = canonical_root(&root).join(".roko/runs/old-run");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(
+            bundle.join("summary.json"),
+            br#"{"terminal":true,"git":{"head_before":"old"}}"#,
+        )
+        .unwrap();
+        std::fs::write(records.join("attempts.jsonl"), b"{}\n").unwrap();
+
+        let report = cleanup_workspace_caches(root.path(), policy(), true)
+            .await
+            .unwrap();
+
+        assert!(
+            !bundle.exists(),
+            "a terminal bundle past retention is pruned"
+        );
+        assert!(records.exists(), "a run's records are not evidence");
+        assert!(!report.protected.iter().any(|entry| entry.path == records));
+    }
+
     #[tokio::test]
     async fn nonterminal_and_current_revision_evidence_are_preserved() {
         let root = TempDir::new().unwrap();
         std::fs::create_dir(root.path().join(".git")).unwrap();
-        let active = canonical_root(&root).join(".roko/runs/active");
-        let current = canonical_root(&root).join(".roko/runs/current");
+        let active = canonical_root(&root).join(".roko/evidence/active");
+        let current = canonical_root(&root).join(".roko/evidence/current");
         std::fs::create_dir_all(&active).unwrap();
         std::fs::create_dir_all(&current).unwrap();
         std::fs::write(active.join("status.jsonl"), b"started\n").unwrap();

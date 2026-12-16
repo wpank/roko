@@ -2926,8 +2926,13 @@ fn run_links(run_id: &str) -> Value {
     })
 }
 
+/// The evidence bundle `scripts/run_evidence.py` captured for `run_id`:
+/// `.roko/evidence/<run_id>/`, or the bundle there whose manifest names the
+/// run. A run's own record directory, `.roko/runs/<run_id>/`, holds its
+/// provenance manifest and attempts, and is never taken for a bundle
+/// (bug-5c16f2).
 fn find_bundle_dir(state: &AppState, run_id: &str) -> Option<PathBuf> {
-    let root = state.layout.root().join("runs");
+    let root = state.layout.evidence_dir();
     if !root.is_dir() {
         return None;
     }
@@ -6577,5 +6582,47 @@ mod tests {
                 assert_eq!(page["events"].as_array().map(Vec::len), Some(2), "{page}");
             });
         assert_eq!(mode(&dir.path().join(".roko")), 0o700);
+    }
+
+    /// bug-5c16f2: a run's evidence bundle is `.roko/evidence/<run>`. The
+    /// run's own record directory, `.roko/runs/<run>`, holds its provenance
+    /// manifest and attempts, and is no bundle.
+    #[tokio::test]
+    async fn a_runs_bundle_is_its_evidence_directory_not_its_record_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let deploy_backend = Arc::from(
+            crate::deploy::create_backend("manual", None, None, None).expect("manual backend"),
+        );
+        let state = AppState::new(
+            dir.path().to_path_buf(),
+            Arc::new(crate::runtime::NoOpRuntime),
+            roko_core::config::schema::RokoConfig::default(),
+            deploy_backend,
+        )
+        .expect("AppState::new");
+        let records = state.layout.run_dir("r1");
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(
+            records.join("manifest.json"),
+            json!({"schema_version":"roko.run_manifest/1","run_id":"r1","kind":"plan_run"})
+                .to_string(),
+        )
+        .unwrap();
+        std::fs::write(records.join("attempts.jsonl"), "{}\n").unwrap();
+        assert_eq!(
+            find_bundle_dir(&state, "r1"),
+            None,
+            "a run's record directory is not its bundle"
+        );
+
+        let bundle = state.layout.evidence_dir().join("r1");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(
+            bundle.join("manifest.json"),
+            json!({"schema_version":2,"run_id":"r1"}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(bundle.join("stdout.log"), "ok\n").unwrap();
+        assert_eq!(find_bundle_dir(&state, "r1"), Some(bundle));
     }
 }

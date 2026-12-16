@@ -178,7 +178,8 @@ FAST tells the provider to hand off after patching, captures a private evidence
 bundle (disk state, event stream, optional screenshots and endpoint probes), and
 rejects execution under severe disk pressure. It is not appropriate for safety,
 auth, persistence, migration, payment, or other high-risk changes. The evidence
-bundle is written to `--bundle-root` (default: `.roko/runs/`).
+bundle is written to `--bundle-root` (default: `.roko/evidence/`), apart from the
+run's own records in `.roko/runs/`.
 
 The full contract: [depth/31-self-hosting/07-fast-development.md](depth/31-self-hosting/07-fast-development.md);
 the evidence bundle: [depth/31-self-hosting/08-evidence-bundles.md](depth/31-self-hosting/08-evidence-bundles.md).

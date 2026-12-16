@@ -429,7 +429,7 @@ roko show agents              # Agent status
 roko show knowledge           # Durable knowledge entries
 roko show plans               # Plans in progress
 roko show learning            # Routing, experiments, gates, and C-Factor
-roko show history             # Recent chronological state events
+roko show history             # Recent agent turns, with their model and cost
 roko show my-plan-id          # Detail for a specific work item
 ```
 

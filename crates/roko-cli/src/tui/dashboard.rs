@@ -28,7 +28,7 @@ use roko_learn::prompt_experiment::ExperimentStore;
 #[cfg(test)]
 use roko_learn::skill_library::Skill;
 
-use super::cursors::{EpisodeCursor, EventLogCursor, SignalCursor};
+use super::cursors::{EpisodeCursor, SignalCursor};
 use super::display_utils::truncate as truncate_str;
 use super::pages::{PageId, PageScaffold, efficiency, operations};
 use super::state::{PlanPhase, TaskStatus};
@@ -291,21 +291,6 @@ pub struct DashboardSummary {
     pub widget_count: usize,
 }
 
-/// An entry in the orchestrator event log.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct EventLogEntry {
-    /// Epoch milliseconds when the event occurred.
-    pub timestamp_ms: u64,
-    /// Event kind (e.g. "task_started", "gate_passed").
-    pub event_type: String,
-    /// Plan the event belongs to.
-    pub plan_id: String,
-    /// Task the event belongs to.
-    pub task_id: String,
-    /// Human-readable event description.
-    pub message: String,
-}
-
 /// Shared dashboard data loaded from `.roko/`.
 #[derive(Debug, Clone, Default)]
 pub struct DashboardData {
@@ -387,10 +372,6 @@ pub struct DashboardData {
     pub git_diff: String,
     /// Whether the cached git diff came from staged changes.
     pub git_diff_is_staged: bool,
-    /// Orchestrator event log from `.roko/state/events.json`.
-    pub event_log: Vec<EventLogEntry>,
-    /// Whole-file reload cursor over `.roko/state/events.json`.
-    event_log_cursor: EventLogCursor,
     /// Marketplace jobs from `.roko/jobs/`.
     pub marketplace_jobs: Vec<roko_core::MarketplaceJob>,
     /// Knowledge entries from `.roko/neuro/knowledge.jsonl` for the Inspect tab.
@@ -415,7 +396,6 @@ impl DashboardData {
         let gate_thresholds_path = learn_dir.join(GATE_THRESHOLDS_FILE);
         let cascade_router_path = learn_dir.join(CASCADE_ROUTER_FILE);
         let cfactor_path = learn_dir.join("c-factor.jsonl");
-        let events_path = roko_dir.join("state").join("events.json");
         let (budget, gates) = roko_core::config::loader::load_config_unified(&root)
             .map(|config| (config.budget, config.gates))
             .unwrap_or_default();
@@ -429,10 +409,6 @@ impl DashboardData {
         let mut episode_cursor = EpisodeCursor::new(&episodes_path);
         let _ = episode_cursor.tick();
         let episodes = episode_cursor.episodes().to_vec();
-
-        let mut event_log_cursor = EventLogCursor::new(&events_path);
-        let _ = event_log_cursor.tick();
-        let event_log = event_log_cursor.event_log().to_vec();
 
         let plans = load_plan_summaries(&root);
         let agents = load_runtime_agents(&root);
@@ -523,8 +499,6 @@ impl DashboardData {
             task_outputs,
             git_diff,
             git_diff_is_staged,
-            event_log,
-            event_log_cursor,
             marketplace_jobs: scan_marketplace_jobs(&roko_dir),
             knowledge_entries,
             efficiency_tailer,
@@ -637,11 +611,6 @@ impl DashboardData {
         }
         if task_outputs_changed {
             self.task_outputs = self.task_output_cursors.snapshot();
-            generation_changed = true;
-        }
-
-        if self.event_log_cursor.tick()? {
-            self.event_log = self.event_log_cursor.event_log().to_vec();
             generation_changed = true;
         }
 
@@ -904,52 +873,6 @@ impl ExperimentSummary {
             total_trials,
         }
     }
-}
-
-/// Load orchestrator event log from `.roko/state/events.json`.
-pub(crate) fn load_event_log(events_path: &Path) -> Vec<EventLogEntry> {
-    let Some(value) = read_json_value(events_path) else {
-        return Vec::new();
-    };
-    let Some(entries) = value.as_array() else {
-        // Try as JSONL-style (one object = single event)
-        return parse_event_entry(&value).into_iter().collect();
-    };
-    entries.iter().filter_map(parse_event_entry).collect()
-}
-
-fn parse_event_entry(value: &Value) -> Option<EventLogEntry> {
-    Some(EventLogEntry {
-        timestamp_ms: value
-            .get("timestamp_ms")
-            .and_then(Value::as_u64)
-            .or_else(|| value.get("timestamp").and_then(Value::as_u64))
-            .unwrap_or_default(),
-        event_type: value
-            .get("event_type")
-            .or_else(|| value.get("type"))
-            .or_else(|| value.get("kind"))
-            .and_then(Value::as_str)
-            .unwrap_or("unknown")
-            .to_string(),
-        plan_id: value
-            .get("plan_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        task_id: value
-            .get("task_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        message: value
-            .get("message")
-            .or_else(|| value.get("detail"))
-            .or_else(|| value.get("description"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-    })
 }
 
 /// The plans under `plans/` (found recursively, as `roko plan list` finds
@@ -1608,11 +1531,6 @@ pub(crate) fn signal_gate_result_from_value(value: &Value) -> Option<GateResultS
         .or_else(|| value.pointer("/body/plan_id").and_then(Value::as_str))
         .unwrap_or("unknown");
     GateResultSummary::from_signal(value, plan_id)
-}
-
-pub(crate) fn read_json_value(path: &Path) -> Option<Value> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
 }
 
 pub(crate) fn read_jsonl_values(path: &Path) -> Vec<Value> {
@@ -3212,25 +3130,14 @@ tier = "focused"
     }
 
     #[test]
-    fn dashboard_data_tick_updates_jsonl_cursors_and_event_log() {
+    fn dashboard_data_tick_updates_jsonl_cursors() {
         let tmpdir = tempdir().expect("tempdir");
         let root = tmpdir.path();
         let roko_dir = root.join(".roko");
-        let state_dir = roko_dir.join("state");
         let memory_dir = root.join(MEMORY_DIR);
-        fs::create_dir_all(&state_dir).expect("state dir");
+        fs::create_dir_all(&roko_dir).expect("roko dir");
         fs::create_dir_all(&memory_dir).expect("memory dir");
 
-        write_json(
-            &state_dir.join("events.json"),
-            &vec![serde_json::json!({
-                "timestamp_ms": 1_u64,
-                "event_type": "started",
-                "plan_id": "plan-a",
-                "task_id": "task-a",
-                "message": "boot"
-            })],
-        );
         write_jsonl(
             &roko_dir.join("signals.jsonl"),
             &[serde_json::json!({
@@ -3251,7 +3158,6 @@ tier = "focused"
         let mut data = DashboardData::load_best_effort(root);
         assert_eq!(data.recent_signals.len(), 1);
         assert_eq!(data.episodes().len(), 1);
-        assert_eq!(data.event_log.len(), 1);
 
         let appended_signal = serde_json::json!({
             "id": "sig-2",
@@ -3278,31 +3184,10 @@ tier = "focused"
 
         append_raw(&roko_dir.join("signals.jsonl"), "\n");
         append_raw(&memory_dir.join(EPISODES_FILE), "\n");
-        write_json(
-            &state_dir.join("events.json"),
-            &vec![
-                serde_json::json!({
-                    "timestamp_ms": 1_u64,
-                    "event_type": "started",
-                    "plan_id": "plan-a",
-                    "task_id": "task-a",
-                    "message": "boot"
-                }),
-                serde_json::json!({
-                    "timestamp_ms": 2_u64,
-                    "event_type": "finished",
-                    "plan_id": "plan-a",
-                    "task_id": "task-a",
-                    "message": "done"
-                }),
-            ],
-        );
 
         data.tick().expect("append tick should succeed");
         assert_eq!(data.recent_signals.len(), 2);
         assert_eq!(data.episodes().len(), 2);
-        assert_eq!(data.event_log.len(), 2);
-        assert_eq!(data.event_log[1].event_type, "finished");
     }
 
     #[test]

@@ -4233,8 +4233,7 @@ impl DashboardSnapshot {
 
     /// The dashboard a hub starts from before any live event arrives, read
     /// from the durable stores under `workdir`'s `.roko/`: gate verdicts from
-    /// the signal log, errors and diagnoses from the event snapshot
-    /// (`state/events.json`), prompt-experiment winners, the c-factor history,
+    /// the signal log, prompt-experiment winners, the c-factor history,
     /// the cascade router and gate thresholds (`learn/`), episodes and the
     /// efficiency totals. Run state (plans, tasks, agents) is not among them:
     /// it reaches a hub as live events, or from the event log a follower
@@ -4246,9 +4245,8 @@ impl DashboardSnapshot {
         let root = resolve_snapshot_root(workdir);
 
         let layout = crate::layout::RokoLayout::for_project(&root);
-        let (roko_dir, state_dir, learn_dir, signals_path) = (
+        let (roko_dir, learn_dir, signals_path) = (
             layout.root().to_path_buf(),
-            layout.state_dir(),
             layout.learn_dir(),
             layout.signals_path(),
         );
@@ -4257,11 +4255,6 @@ impl DashboardSnapshot {
             tracing::warn!(%error, "dashboard auxiliary signal gates unavailable");
             Vec::new()
         });
-        let event_entries =
-            read_event_entries(&state_dir.join("events.json")).unwrap_or_else(|error| {
-                tracing::warn!(%error, "dashboard auxiliary event snapshot unavailable");
-                Vec::new()
-            });
         let experiment_winners = read_experiment_winners(&learn_dir.join("experiments.json"))
             .unwrap_or_else(|error| {
                 tracing::warn!(%error, "dashboard auxiliary experiment store unavailable");
@@ -4281,8 +4274,6 @@ impl DashboardSnapshot {
         for gate in signal_gates {
             push_gate(&mut snapshot, gate);
         }
-        append_event_diagnoses(&mut snapshot, &event_entries);
-        append_event_errors(&mut snapshot, &event_entries);
 
         snapshot.cascade_router_json =
             read_bounded_dashboard_text(&learn_dir.join("cascade-router.json")).unwrap_or_default();
@@ -4746,87 +4737,6 @@ fn read_jsonl_values(path: &Path) -> Result<Option<Vec<serde_json::Value>>, io::
     }
 }
 
-fn read_event_entries(path: &Path) -> Result<Vec<serde_json::Value>, io::Error> {
-    let Some(value) = read_json_value(path)? else {
-        return Ok(Vec::new());
-    };
-    Ok(extract_event_entries(&value))
-}
-
-fn extract_event_entries(value: &serde_json::Value) -> Vec<serde_json::Value> {
-    if let Some(entries) = value.get("entries").and_then(serde_json::Value::as_array) {
-        return entries.clone();
-    }
-    if let Some(entries) = value.as_array() {
-        return entries.clone();
-    }
-    vec![value.clone()]
-}
-
-fn append_event_errors(snapshot: &mut DashboardSnapshot, event_entries: &[serde_json::Value]) {
-    for entry in event_entries {
-        let event_kind = event_kind_label(entry);
-        if !matches!(
-            event_kind.as_deref(),
-            Some("ErrorOccurred" | "error.occurred" | "error_occurred" | "error")
-        ) {
-            continue;
-        }
-        let payload = entry.get("payload").unwrap_or(entry);
-        let message = payload
-            .get("message")
-            .or_else(|| payload.get("detail"))
-            .or_else(|| payload.get("description"))
-            .or_else(|| payload.get("reason"))
-            .or_else(|| payload.get("err"))
-            .and_then(serde_json::Value::as_str)
-            .filter(|message| !message.trim().is_empty());
-        if let Some(message) = message {
-            push_error(
-                snapshot,
-                ErrorEntry {
-                    message: message.to_string(),
-                    ts_millis: event_timestamp_ms(entry),
-                },
-            );
-        }
-    }
-}
-
-fn append_event_diagnoses(snapshot: &mut DashboardSnapshot, event_entries: &[serde_json::Value]) {
-    for entry in event_entries {
-        let event_kind = event_kind_label(entry);
-        if !matches!(
-            event_kind.as_deref(),
-            Some("InterventionFired" | "intervention.fired" | "intervention_fired")
-        ) {
-            continue;
-        }
-
-        if let Some(summary) = diagnosis_from_event_entry(entry) {
-            push_diagnosis(snapshot, summary);
-        }
-    }
-}
-
-fn event_kind_label(entry: &serde_json::Value) -> Option<String> {
-    entry
-        .get("event_kind")
-        .or_else(|| entry.get("event_type"))
-        .or_else(|| entry.get("type"))
-        .or_else(|| entry.get("kind"))
-        .and_then(serde_json::Value::as_str)
-        .map(ToOwned::to_owned)
-}
-
-fn event_timestamp_ms(entry: &serde_json::Value) -> u64 {
-    entry
-        .get("timestamp_ms")
-        .and_then(serde_json::Value::as_u64)
-        .or_else(|| entry.get("timestamp").and_then(serde_json::Value::as_u64))
-        .unwrap_or_default()
-}
-
 fn push_gate(snapshot: &mut DashboardSnapshot, gate: GateVerdictView) {
     if gate.passed {
         snapshot.stats.gates_passed += 1;
@@ -4971,14 +4881,6 @@ fn push_gate_failure(snapshot: &mut DashboardSnapshot, failure: FailureEntry) {
     snapshot.gate_recent_failures.push(failure);
 }
 
-fn push_error(snapshot: &mut DashboardSnapshot, error: ErrorEntry) {
-    snapshot.stats.errors_total += 1;
-    if snapshot.errors.len() >= MAX_ERRORS {
-        snapshot.errors.remove(0);
-    }
-    snapshot.errors.push(error);
-}
-
 fn push_diagnosis(snapshot: &mut DashboardSnapshot, mut diagnosis: DiagnosisSummary) {
     if diagnosis.id.trim().is_empty() {
         diagnosis.id = format!(
@@ -5000,100 +4902,6 @@ fn push_diagnosis(snapshot: &mut DashboardSnapshot, mut diagnosis: DiagnosisSumm
         snapshot.diagnoses.pop_front();
     }
     snapshot.diagnoses.push_back(diagnosis);
-}
-
-fn diagnosis_from_event_entry(entry: &serde_json::Value) -> Option<DiagnosisSummary> {
-    let payload = entry.get("payload").unwrap_or(entry);
-    let plan_id = payload
-        .get("plan_id")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("unknown");
-    let watcher = payload
-        .get("watcher")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("conductor");
-    let action = payload
-        .get("action")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("observe");
-    let ts = diagnosis_timestamp_from_ms(event_timestamp_ms(entry));
-
-    if let Some(primary) = payload.get("primary_diagnosis") {
-        let pattern_name = primary
-            .get("pattern_name")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("unknown");
-        let detail = primary
-            .get("matched_excerpt")
-            .and_then(serde_json::Value::as_str)
-            .filter(|detail| !detail.trim().is_empty())
-            .or_else(|| {
-                payload
-                    .get("error_output")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|detail| !detail.trim().is_empty())
-            })
-            .unwrap_or_default()
-            .to_string();
-
-        return Some(DiagnosisSummary {
-            id: format!("plan:{plan_id}:watcher:{watcher}:pattern:{pattern_name}"),
-            ts,
-            severity: diagnosis_severity_from_payload(primary, action),
-            subject: format!(
-                "{}: {}",
-                titleize_token(watcher),
-                titleize_token(pattern_name)
-            ),
-            detail,
-            suggested_action: primary
-                .get("suggested_intervention")
-                .and_then(serde_json::Value::as_str)
-                .map(titleize_token),
-            intervention_taken: Some(titleize_token(action)),
-        });
-    }
-
-    let reason = payload
-        .get("reason")
-        .or_else(|| payload.get("message"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|reason| !reason.trim().is_empty())?;
-
-    Some(DiagnosisSummary {
-        id: format!("plan:{plan_id}:watcher:{watcher}:action:{action}"),
-        ts,
-        severity: diagnosis_severity_from_action(action),
-        subject: titleize_token(watcher),
-        detail: reason.to_string(),
-        suggested_action: Some(titleize_token(action)),
-        intervention_taken: None,
-    })
-}
-
-fn diagnosis_severity_from_payload(
-    diagnosis: &serde_json::Value,
-    action: &str,
-) -> DiagnosisSeverity {
-    match diagnosis
-        .get("suggested_intervention")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-    {
-        "abort_plan" | "restart_agent" | "switch_model" | "merge_resolution" => {
-            DiagnosisSeverity::Alert
-        }
-        "autofix" | "backoff_retry" | "reduce_context" => DiagnosisSeverity::Warn,
-        _ => diagnosis_severity_from_action(action),
-    }
-}
-
-fn diagnosis_severity_from_action(action: &str) -> DiagnosisSeverity {
-    match action {
-        "fail" | "pause" | "abort" | "restart" => DiagnosisSeverity::Alert,
-        "retry" | "warn" | "backoff" => DiagnosisSeverity::Warn,
-        _ => DiagnosisSeverity::Info,
-    }
 }
 
 fn default_diagnosis_timestamp() -> DateTime<Utc> {
@@ -5118,26 +4926,6 @@ fn diagnosis_timestamp_from_ms(ts_millis: u64) -> DateTime<Utc> {
 
 fn default_epoch() -> DateTime<Utc> {
     Utc.timestamp_opt(0, 0).single().unwrap_or_else(Utc::now)
-}
-
-fn titleize_token(value: &str) -> String {
-    value
-        .split(['.', '-', '_', ':'])
-        .filter(|part| !part.trim().is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => {
-                    let mut title = String::new();
-                    title.extend(first.to_uppercase());
-                    title.push_str(chars.as_str());
-                    title
-                }
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn is_gate_result_kind(kind: &str) -> bool {
@@ -6894,8 +6682,11 @@ mod tests {
         assert_eq!(snap.agents["a1"].provider, "openai_compat");
     }
 
+    /// The run state an older roko left (`state/executor.json`) is read by
+    /// nothing, and no errors or diagnoses come from disk (find-b6729a); the
+    /// learned thresholds are read.
     #[test]
-    fn load_from_workdir_reads_events_and_thresholds_and_no_run_state() {
+    fn load_from_workdir_reads_thresholds_and_no_run_state() {
         let dir = tempdir().unwrap();
         let roko_dir = dir.path().join(".roko");
         let state_dir = roko_dir.join("state");
@@ -6903,42 +6694,12 @@ mod tests {
         std::fs::create_dir_all(&state_dir).unwrap();
         std::fs::create_dir_all(&learn_dir).unwrap();
 
-        // An executor snapshot an older roko left: nothing reads it.
         std::fs::write(
             state_dir.join("executor.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
                 "plan_states": {
                     "plan-1": { "current_phase": { "kind": "implementing" }, "task_id": "task-2" }
                 }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        std::fs::write(
-            state_dir.join("events.json"),
-            serde_json::to_vec_pretty(&serde_json::json!({
-                "entries": [
-                    {
-                        "timestamp_ms": 100,
-                        "event_kind": "ErrorOccurred",
-                        "payload": { "message": "boom" }
-                    },
-                    {
-                        "timestamp_ms": 101,
-                        "event_kind": "intervention.fired",
-                        "payload": {
-                            "plan_id": "plan-1",
-                            "watcher": "circuit-breaker",
-                            "action": "pause",
-                            "error_output": "tool timeout",
-                            "primary_diagnosis": {
-                                "pattern_name": "timeout_error",
-                                "suggested_intervention": "restart_agent",
-                                "matched_excerpt": "tool timeout"
-                            }
-                        }
-                    }
-                ]
             }))
             .unwrap(),
         )
@@ -6950,11 +6711,9 @@ mod tests {
         assert!(snapshot.plans.is_empty());
         assert!(snapshot.tasks.is_empty());
         assert!(snapshot.agents.is_empty());
-        assert_eq!(snapshot.stats.errors_total, 1);
-        assert_eq!(snapshot.errors[0].message, "boom");
-        assert_eq!(snapshot.diagnoses.len(), 1);
-        assert_eq!(snapshot.diagnoses[0].severity, DiagnosisSeverity::Alert);
-        assert!(snapshot.diagnoses[0].subject.contains("Circuit Breaker"));
+        assert_eq!(snapshot.stats.errors_total, 0);
+        assert!(snapshot.errors.is_empty());
+        assert!(snapshot.diagnoses.is_empty());
         assert_eq!(snapshot.gate_thresholds_json, gate_thresholds);
     }
 

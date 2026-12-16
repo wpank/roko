@@ -638,25 +638,6 @@ fn render_learning(state: &ShowState) -> String {
 
 fn render_history(state: &ShowState) -> String {
     let mut out = header(state, "history");
-    push_section(&mut out, "state events");
-    if state.data.event_log.is_empty() {
-        push_empty(
-            &mut out,
-            "No event log entries found in .roko/state/events.json.",
-        );
-    } else {
-        let mut events = state.data.event_log.clone();
-        events.sort_by_key(|event| event.timestamp_ms);
-        for event in events.iter().rev().take(20).rev() {
-            let scope = event_scope(&event.plan_id, &event.task_id);
-            push_kv(
-                &mut out,
-                &event.event_type,
-                &format!("{} | {}", scope, event.message),
-            );
-        }
-    }
-
     push_section(&mut out, "recent turns");
     if state.data.efficiency_events.is_empty() {
         push_empty(
@@ -767,33 +748,6 @@ fn render_work_detail(state: &ShowState, work_id: &str) -> Result<String> {
         );
     }
 
-    push_section(&mut out, "history");
-    let mut wrote_event = false;
-    for event in state
-        .data
-        .event_log
-        .iter()
-        .filter(|event| event.plan_id == item.id || event.task_id == item.id)
-        .take(12)
-    {
-        wrote_event = true;
-        push_kv(
-            &mut out,
-            &event.event_type,
-            &format!(
-                "{} | {}",
-                event_scope(&event.plan_id, &event.task_id),
-                event.message
-            ),
-        );
-    }
-    if !wrote_event {
-        push_empty(
-            &mut out,
-            "No related events found in .roko/state/events.json.",
-        );
-    }
-
     Ok(out)
 }
 
@@ -864,16 +818,6 @@ fn agents_json(agents: &AgentRows, limit: usize) -> Value {
         .map(|row| serde_json::json!({ "id": row.id, "summary": row.summary }))
         .collect();
     serde_json::json!({ "agents": rows, "stale_agents_hidden": agents.stale })
-}
-
-fn event_log_json(event: &roko_cli::tui::dashboard::EventLogEntry) -> Value {
-    serde_json::json!({
-        "timestamp_ms": event.timestamp_ms,
-        "event_type": event.event_type,
-        "plan_id": event.plan_id,
-        "task_id": event.task_id,
-        "message": event.message,
-    })
 }
 
 fn learning_summary_json(state: &ShowState) -> Value {
@@ -1084,16 +1028,6 @@ fn learning_json(state: &ShowState) -> Value {
 }
 
 fn history_json(state: &ShowState) -> Value {
-    let mut events: Vec<_> = state.data.event_log.iter().collect();
-    events.sort_by_key(|event| event.timestamp_ms);
-    let state_events: Vec<Value> = events
-        .iter()
-        .rev()
-        .take(20)
-        .rev()
-        .copied()
-        .map(event_log_json)
-        .collect();
     let recent_turns: Vec<Value> = state
         .data
         .efficiency_events
@@ -1112,7 +1046,7 @@ fn history_json(state: &ShowState) -> Value {
             })
         })
         .collect();
-    serde_json::json!({ "state_events": state_events, "recent_turns": recent_turns })
+    serde_json::json!({ "recent_turns": recent_turns })
 }
 
 fn work_detail_json(state: &ShowState, work_id: &str) -> Result<Value> {
@@ -1144,19 +1078,10 @@ fn work_detail_json(state: &ShowState, work_id: &str) -> Result<Value> {
             .iter()
             .filter(|event| related(&event.plan_id, &event.task_id)),
     );
-    let history: Vec<Value> = state
-        .data
-        .event_log
-        .iter()
-        .filter(|event| related(&event.plan_id, &event.task_id))
-        .take(12)
-        .map(event_log_json)
-        .collect();
     Ok(serde_json::json!({
         "item": work_item_json(state, item),
         "plan": plan,
         "costs": cost_json(&costs),
-        "history": history,
     }))
 }
 
@@ -1569,15 +1494,6 @@ fn plan_status(completed: bool, tasks_done: usize, tasks_failed: usize) -> Strin
         String::from("running")
     } else {
         String::from("pending")
-    }
-}
-
-fn event_scope(plan_id: &str, task_id: &str) -> String {
-    match (plan_id.is_empty(), task_id.is_empty()) {
-        (true, true) => String::from("workspace"),
-        (false, true) => plan_id.to_string(),
-        (true, false) => task_id.to_string(),
-        (false, false) => format!("{plan_id}:{task_id}"),
     }
 }
 

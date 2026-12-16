@@ -12,7 +12,8 @@ dev-dependencies. Three surfaces build their system prompts here, through one co
   `RoleSystemPromptSpec` for every try and adds what the plan path gathers (knowledge, playbooks, error patterns,
   retry feedback);
 - editor sessions: roko-acp's `AcpSession::build_system_prompt` (`crates/roko-acp/src/session.rs`);
-- `roko chat`: roko-cli's chat session (`crates/roko-cli/src/chat_session.rs`).
+- roko's chat (plain `roko` in a terminal, and its one-shot `roko "<prompt>"`): roko-cli's chat session
+  (`crates/roko-cli/src/chat_session.rs`).
 
 roko-serve's dispatch (`crates/roko-serve/src/dispatch.rs`) uses `SystemPromptBuilder` directly. The default build
 uses roko-learn's playbooks, skills and section-effectiveness registry, roko-neuro's context chunks and roko-agent
@@ -44,7 +45,7 @@ uses roko-learn's playbooks, skills and section-effectiveness registry, roko-neu
 - `BudgetPredictor` (`src/budget_predictor.rs`): predicts a task's token budget from its features and efficiency
   history.
 - `detect_conventions`, `ProjectConventions` (`src/conventions.rs`) and `TokenCounter` (`src/token_counter.rs`):
-  project conventions and model-aware token counts, which `roko chat` uses.
+  project conventions and model-aware token counts, which roko's chat uses.
 
 ```rust
 use roko_compose::{Placement, PromptComposer, PromptSection, SectionPriority};
@@ -100,7 +101,7 @@ cargo test -p roko-compose --features cross-cut-functors
 
 ## Why it looks like this
 
-- **One constructor for every system prompt.** Plan tasks, `roko chat` and editor sessions built their prompts three
+- **One constructor for every system prompt.** Plan tasks, roko's chat and editor sessions built their prompts three
   ways, and the editor's prompt lost its working directory (find-abe4be).
 - **Only the identities of the role templates survive.** The template bodies rendered prompts no run sent; their
   identity strings live in `src/role_identity.rs` (find-d23ce7).

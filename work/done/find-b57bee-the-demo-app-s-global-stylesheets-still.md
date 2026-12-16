@@ -2,15 +2,16 @@
 id = "find-b57bee"
 kind = "finding"
 title = "The demo app's global stylesheets still carry the deleted lab's rules and comments naming its deleted pages"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["demo-app"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "cb1e2cc4f"
 source = "PORT-16 follow-up (refactor round 2026-12-10, worker RE5)"
 discovered_from = "agent:re-lab (refactor round 2026-12-10)"
 anchors = ["demo/demo-app/src/styles/animations.css", "demo/demo-app/src/styles/global.css", "demo/demo-app/src/styles/ambient.css"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["find-38dbd8"], supersedes = 
 
 [[verify]]
 command = "! grep -rqE 'Bench\\.css|Explorer\\.css|MatrixBuilder\\.css|Builder\\.css|Terminal\\.css|CostDashboard' demo/demo-app/src/styles && ! grep -q 'Bench page' demo/demo-app/src/styles/ambient.css && cd demo/demo-app && npm ci --no-audit --no-fund && npm run build"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T13:29:31Z"
+commit = "cb1e2cc4f"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-15T12:25:57Z"
+forced = false
+evidence = "cb1e2cc4f: 184 of 295 global rules, 49 keyframes and 61 custom properties nothing used are deleted (six stylesheets whole, with their imports); global.css 973 to 390 lines; no comment names a deleted file; the main CSS chunk is 62.31 to 30.07 kB (11.62 to 6.56 kB gzip). Computed styles of every element on the five showcase routes, login, a negatives bundle and the charts fixture at 1280 and 390 px, reduced motion on and off, are identical before and after. The verify (npm ci, npm run build) and the showcase-fixture Playwright project (69 passed) pass"
 +++
 
 ## Problem

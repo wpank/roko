@@ -249,7 +249,7 @@ crates directly.
 | **L1** | `roko-std` | Shipping | Default trait impls, 35+ tool definitions |
 | **L1** | `roko-plugin` | Shipping | Plugin SDK, signed dependencies, WASM hooks |
 | **L2** | `roko-compose` | Shipping | Prompt assembly, 11 role templates |
-| **L3** | `roko-gate` | Shipping | 19 gates, 7-rung pipeline |
+| **L3** | `roko-gate` | Shipping | Gates, 7-rung pipeline |
 | **L4** | `roko-graph` | Shipping | Sole execution engine, DAG cells, cost state |
 | **L4** | `roko-conductor` | Shipping | Watchers, circuit breaker, diagnosis |
 | **L4** | `roko-execution` | Shipping | Diagnostics, authored-graph controller |

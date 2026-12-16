@@ -947,22 +947,19 @@ parameter.
 
 ## 12. Safety Layer Overview
 
-The `SafetyLayer` at `crates/roko-agent/src/safety/mod.rs` composes six policy
-families. Full detail is in [12-SAFETY](12-SAFETY.md).
+The `SafetyLayer` at `crates/roko-agent/src/safety/mod.rs` is the check a role's
+tool calls pass before their handler runs. Full detail is in
+[12-SAFETY](12-SAFETY.md).
 
-```rust
-pub struct SafetyLayer {
-    pub bash_policy: BashPolicy,       // Command allowlist/denylist
-    pub git_policy: GitPolicy,         // Branch protection
-    pub network_policy: NetworkPolicy, // Outbound destination allowlist
-    pub path_policy: PathPolicy,       // Worktree escape prevention
-    pub scrub_policy: ScrubPolicy,     // Secret scrubbing from outputs
-    pub rate_limiter: Option<Arc<RateLimiter>>,
-    pub role: String,
-}
-```
-
-Pre-execution: `check_pre_execution` applies policies based on tool name.
+Pre-execution: `check_pre_execution_with_def` checks the tool's declared
+permissions against the sandbox level, the corrigibility heads and the taint
+ceiling, then `check_pre_execution` applies the role's tool list and permission
+list, rate limits, the shell-command policy to a shell tool's `command`, the
+network policy to a `url` argument, the path policy to a file argument, and the
+role's contract. The shell-command policy is roko-std's `check_shell_command`,
+the one policy every agent path applies, the Claude CLI's hook
+(`roko hook pre-tool-use`) included
+([12-SAFETY section 17.3](12-SAFETY.md#173-the-shell-command-policy)).
 Post-execution: `scrub_output` removes API keys, tokens, and secrets from tool
 output before it enters conversation history.
 

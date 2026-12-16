@@ -23,7 +23,9 @@
 //! derived data only. Each text field is replaced by its size and hash:
 //! `agent_output` gives `content_bytes`, `content_lines` and `content_sha256`
 //! (plus `stream_kind` for a TUI stream record), and streamed gate and task
-//! output lines are replaced the same way. A `gate_result` also keeps
+//! output lines are replaced the same way, as are model text elsewhere (a
+//! `retry_feedback`'s diagnosis, a `knowledge_written` lesson) and a
+//! `retry_feedback`'s error lines. A `gate_result` also keeps
 //! `output_text_excerpt`, the redacted last 240 bytes of its output, which
 //! end with how a failed step ended (`✗ timed out after 600000 ms`).
 //!
@@ -793,6 +795,23 @@ fn logged_event(event: &DashboardEvent, scrubber: &LogScrubber) -> serde_json::V
             }
             DashboardEvent::TaskOutputAppended { lines, .. } => {
                 replace_with_digest(fields, "lines", &lines.join("\n"));
+            }
+            // The diagnosis is a helper model's reading of the failure, and
+            // the error lines come from the check's output.
+            DashboardEvent::RetryFeedback {
+                diagnosis, errors, ..
+            } => {
+                if let Some(diagnosis) = diagnosis {
+                    replace_with_digest(fields, "diagnosis", diagnosis);
+                }
+                replace_with_digest(fields, "errors", &errors.join("\n"));
+            }
+            // The lesson is the one the attempt's agent stated.
+            DashboardEvent::KnowledgeWritten {
+                lesson: Some(lesson),
+                ..
+            } => {
+                replace_with_digest(fields, "lesson", lesson);
             }
             _ => {}
         }
@@ -1592,6 +1611,86 @@ mod tests {
         assert!(gate_line.get("line").is_none());
         assert_eq!(gate_line["line_sha256"], sha256_hex(CANARY));
         assert_eq!(gate_line["gate"], "verify[0]");
+    }
+
+    /// bug-cf7c5b: a retry's diagnosis is a helper model's text and its error
+    /// lines are the check's output, and a verified attempt's lesson is what
+    /// its agent stated, so the log keeps their size and hash.
+    #[tokio::test]
+    async fn log_file_never_copies_a_diagnosis_error_lines_or_a_lesson() {
+        const MODEL: &str = "canary-cf7c5b: text only a model wrote";
+        const OUTPUT: &str = "canary-cf7c5b: a line only the check printed";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("events.jsonl");
+        let hub = crate::state_hub::shared_state_hub();
+        let log = RunEventLog::open(&path, &hub, false).expect("open log");
+
+        let sender = hub.sender();
+        let step = "verify[0:test] (`cargo test`): exit code: 101".to_string();
+        sender.publish(DashboardEvent::RetryFeedback {
+            plan_id: "p1".to_string(),
+            task_id: "T1".to_string(),
+            attempt: 1,
+            next_attempt: 2,
+            check: "verify".to_string(),
+            failing_steps: vec![step.clone()],
+            diagnosis: Some(MODEL.to_string()),
+            errors: vec![OUTPUT.to_string(), OUTPUT.to_string()],
+        });
+        sender.publish(DashboardEvent::RetryFeedback {
+            plan_id: "p1".to_string(),
+            task_id: "T2".to_string(),
+            attempt: 1,
+            next_attempt: 2,
+            check: "pre_verify:no_changes".to_string(),
+            failing_steps: Vec::new(),
+            diagnosis: None,
+            errors: Vec::new(),
+        });
+        sender.publish(DashboardEvent::KnowledgeWritten {
+            plan_id: "p1".to_string(),
+            task_id: "T1".to_string(),
+            admission: "light_admitted".to_string(),
+            entry_id: Some("k1".to_string()),
+            reinforced: 1,
+            promoted: 0,
+            lesson: Some(MODEL.to_string()),
+        });
+        log.finish(&Ok(0)).await.expect("finish log");
+
+        let raw = std::fs::read_to_string(&path).expect("read log");
+        assert!(
+            !raw.contains("canary-cf7c5b"),
+            "the log copied model or check output:\n{raw}"
+        );
+        let lines = read_lines(&path);
+
+        let [failed, screened] = logged_events(&lines, "retry_feedback")[..] else {
+            panic!("two retry_feedback lines");
+        };
+        assert!(failed.get("diagnosis").is_none());
+        assert_eq!(failed["diagnosis_sha256"], sha256_hex(MODEL));
+        assert_eq!(failed["diagnosis_bytes"], MODEL.len());
+        assert!(failed.get("errors").is_none());
+        assert_eq!(failed["errors_lines"], 2);
+        assert_eq!(
+            failed["errors_sha256"],
+            sha256_hex(&format!("{OUTPUT}\n{OUTPUT}"))
+        );
+        assert_eq!(failed["failing_steps"], serde_json::json!([step]));
+        assert_eq!(failed["check"], "verify");
+        assert_eq!(failed["next_attempt"], 2);
+        assert!(screened.get("diagnosis").is_none());
+        assert!(screened.get("diagnosis_sha256").is_none());
+        assert_eq!(screened["errors_lines"], 0);
+
+        let [written] = logged_events(&lines, "knowledge_written")[..] else {
+            panic!("one knowledge_written line");
+        };
+        assert!(written.get("lesson").is_none());
+        assert_eq!(written["lesson_sha256"], sha256_hex(MODEL));
+        assert_eq!(written["admission"], "light_admitted");
+        assert_eq!(written["entry_id"], "k1");
     }
 
     #[tokio::test]

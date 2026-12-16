@@ -323,8 +323,8 @@ generator is strong.** The Variance Inequality shows that an oracle verifier
 arbitrarily high generation noise.
 
 Compilers and test suites are oracle verifiers for their respective
-properties -- zero false positive rate. This is why Roko invests in 19 gates
-and 7 rungs rather than relying solely on better prompts: **the returns to
+properties -- zero false positive rate. This is why Roko invests in gates
+and a 7-rung ladder rather than relying solely on better prompts: **the returns to
 stronger verification compound, while the returns to stronger generation
 plateau.**
 

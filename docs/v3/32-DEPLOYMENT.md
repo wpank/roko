@@ -196,7 +196,7 @@ user-facing binaries and key shared libraries:
 | `roko-core` | `roko-core` | Signal + 8 kernel traits, types, config |
 | `roko-std` | `roko-std` | Default trait implementations |
 | `roko-agent` | `roko-agent` | LLM backends, tool dispatch, MCP |
-| `roko-gate` | `roko-gate` | Verification pipeline (19 gates) |
+| `roko-gate` | `roko-gate` | Gates and the verification pipeline |
 | `roko-compose` | `roko-compose` | Prompt assembly, context engineering |
 | `roko-primitives` | `roko-primitives` | HDC vectors, Hamming similarity |
 

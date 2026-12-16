@@ -1,4 +1,4 @@
-# The 19 Gate Implementations
+# The Gate Implementations
 
 > Depth file for [07-GATES.md](../../07-GATES.md) section 2.
 > Source: `crates/roko-gate/src/`
@@ -7,12 +7,17 @@
 
 ## 1. Overview
 
-Roko ships 19 concrete gate implementations. They divide into rung-dispatched
-gates (13 gates across 7 rungs), standalone gates (6 gates invoked outside
-the rung pipeline), and 3 composition wrappers.
+The concrete gates divide into the rung-dispatched gates of the 7-rung
+ladder and standalone gates invoked outside it; `ComposedGatePipeline` runs a
+set of them under one composition mode. Different callers run different gates:
+a Graph plan task runs its authored `verify` steps and the workspace
+`[[gates.rungs]]` as `ShellGate`s, while the ladder runs only under
+`roko plan run --rich-topology` and for `roko audit` re-runs.
+[roko-gate's README](../../../../crates/roko-gate/README.md) and its crate doc
+(`crates/roko-gate/src/lib.rs`) keep that map, caller by caller.
 
-Every gate implements the `Gate` trait and returns `Verdict` directly -- not
-`Result<Verdict>`. Every gate handles its own errors internally, converting
+Every gate implements the kernel's `Verify` trait (`crates/roko-core/src/traits.rs`)
+and returns a `Verdict` directly -- not `Result<Verdict>`. Every gate handles its own errors internally, converting
 infrastructure failures into `Verdict::fail()`.
 
 ---
@@ -283,11 +288,9 @@ and checks against the forbidden token list.
 
 | Gate | Module | Purpose |
 |------|--------|---------|
-| `CodeExecutionGate` | `code_exec.rs` | Sandboxed code execution |
-| `ShellGate` | `shell.rs` | Arbitrary shell command verification |
-| `BenchmarkRegressionGate` | `benchmark_gate.rs` | Criterion benchmark regression detection |
-| `FormatCheckGate` | `format_check_gate.rs` | Code formatting (`cargo fmt --check`) |
-| `SecurityScanGate` | `security_scan_gate.rs` | Security scanning |
+| `ShellGate` | `shell.rs` | One shell command, passing on exit 0 (section 3) |
+| `DiffGate` | `diff_gate.rs` | Rejects vacuous implementations (section 8) |
+| `BenchmarkRegressionGate` | `benchmark_gate.rs` | Benchmark regression against `.roko/bench/baselines/<name>.json`; a `bench` verify step's output goes through it |
 
 ---
 
@@ -325,50 +328,28 @@ implementation match the task's intent?").
 
 ---
 
-## 11. Composition Wrappers
+## 11. Composition Modes
 
-Three wrappers allow combining gates into richer verification topologies:
+`ComposedGatePipeline` (`gate_pipeline.rs`) runs its gates under one
+`GateComposition` mode:
 
-| Wrapper | Behavior |
-|---------|----------|
-| `ParallelGate` | Run multiple gates concurrently, collect all verdicts |
-| `VotingGate` | Majority-vote across inner gates (quorum-based) |
-| `FallbackGate` | Try gates in order, use first non-error verdict |
+| Mode | Behavior |
+|------|----------|
+| `Sequential` | Run gates in order, stop at the first failure (the default) |
+| `Parallel` | Run the given gates concurrently, collect all verdicts |
+| `Voting` | Pass when more than a threshold fraction of the gates pass |
+| `Fallback` | Try the first gate set; if it fails, try the fallback set |
 
-### ParallelGate
-
-Duration is `max(durations)`, not `sum(durations)` -- gates run
-concurrently. A `ParallelGate(SymbolGate, DiffGate)` completing in 50ms
-and 20ms respectively finishes in 50ms total.
-
-### VotingGate
-
-For subjective gates (LLM judges), a single verdict is noisy. A voting
-gate runs multiple judges and requires a quorum:
-
-```rust
-let pass_count = verdicts.iter().filter(|v| v.passed).count();
-let passed = pass_count >= self.quorum;
-```
-
-### FallbackGate
-
-Useful for degraded environments: try clippy, fall back to a simpler
-lint if clippy is unavailable.
+Under `Parallel` the duration is `max(durations)`, not `sum(durations)`.
+`Voting` suits subjective gates such as model judges, where one verdict is
+noisy. `GatePipelineBuilder` (`rung_dispatch.rs`) builds the ladder's
+pipelines as `Sequential`.
 
 ---
 
-## 12. GateGenerator and Ad-Hoc Checks
+## 12. Shared Patterns Across All Gates
 
-`GateGenerator` / `GeneratedCheck` produce dynamically generated
-verification checks at runtime, enabling the system to create task-specific
-verification on the fly.
-
----
-
-## 13. Shared Patterns Across All Gates
-
-### 13.1 Builder Pattern
+### 12.1 Builder Pattern
 
 Every gate uses `with_*` methods for configuration:
 
@@ -378,7 +359,7 @@ CompileGate::cargo()
     .with_timeout_ms(120_000)
 ```
 
-### 13.2 GatePayload
+### 12.2 GatePayload
 
 Gates that shell out read configuration from a `GatePayload` in the signal
 body:
@@ -392,7 +373,7 @@ pub struct GatePayload {
 }
 ```
 
-### 13.3 Timeout + kill_on_drop
+### 12.3 Timeout + kill_on_drop
 
 Every subprocess-spawning gate sets `cmd.kill_on_drop(true)` and wraps
 execution in `tokio::time::timeout()`. This ensures:
@@ -400,7 +381,7 @@ execution in `tokio::time::timeout()`. This ensures:
 - No zombie processes from abandoned gates
 - Bounded execution time for every gate
 
-### 13.4 Error Summarization
+### 12.4 Error Summarization
 
 Each gate has a gate-specific `summarize_*` function that extracts the most
 relevant error lines from stderr, keeping verdict reasons concise (3 lines)
@@ -408,12 +389,14 @@ while preserving full output in `detail`.
 
 ---
 
-## 14. Production Gate Service
+## 13. Production Gate Service
 
-The `ProductionGateService` provides the trait interface
-(`ProductionGateRunner`) that the Runner-v2 event loop used and that the Graph
-engine's `GatePipelineCell` (#250) calls. It composes the concrete gates with
-the pipeline builder and dispatches through the production service boundary.
+`ProductionGateService` (`production_service.rs`) runs the 7-rung ladder
+through `run_canonical_rung` over `GatePipelineBuilder`, behind the
+`ProductionGateRunner` trait. Two callers reach it: the rich topology's
+`plan.gate` nodes (roko-graph's `PlanGateCell`, served by roko-cli's
+`RunnerProductionGateAdapter`, under `roko plan run --rich-topology`) and
+`roko audit` re-runs. A default plan run never does.
 
 ---
 

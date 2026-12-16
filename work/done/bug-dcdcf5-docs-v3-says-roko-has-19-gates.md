@@ -2,15 +2,16 @@
 id = "bug-dcdcf5"
 kind = "bug"
 title = "docs/v3 says roko has 19 gates in 36 files (home page, crate tables, 07-GATES.md); nine gates were deleted on 2026-12-10"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["docs"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "c93d21880"
 source = "found during bug-3413ba (RE6, refactor round 2026-12-09)"
 discovered_from = "bug-3413ba"
 anchors = ["docs/v3/index.md", "docs/v3/07-GATES.md", "docs/v3/00-INDEX.md"]
@@ -19,6 +20,18 @@ links = { depends_on = [], blocks = [], related = ["bug-3413ba"], supersedes = [
 
 [[verify]]
 command = "! git grep -q -i -E -e '19 gates|19-gate' -- docs/v3"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T13:04:03Z"
+commit = "c93d21880"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-15T12:25:57Z"
+forced = false
+evidence = "c93d21880: every 19-gates count in docs/v3 (36 files, two VitePress components, the home page) says what is true without a number and points at roko-gate's README map; 07-GATES.md's banner, sources table and section 2 list only gates that exist, with GateComposition modes for the deleted wrappers and sections 7 and 14 marked not implemented; gate-implementations-19.md is gate-implementations.md with the same fixes. The verify (no 19 gates or 19-gate in docs/v3), check_markdown_links.py, the Docs Lint steps and the sidebar file check pass. CLAUDE.md's roko-gate row already had no count. The other depth pages naming deleted gate modules are filed as gap-068a5d"
 +++
 
 ## Problem

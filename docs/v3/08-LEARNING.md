@@ -1226,7 +1226,7 @@ concrete Roko subsystem:
 The self-improvement literature consistently requires an external verifier
 (Huang et al. ICLR 2024, Song et al. ICLR 2025). Roko's gates provide
 deterministic external verification (on plan runs, each task's authored `verify`
-commands; the 19-gate pipeline runs only in tests) -- stronger than the weak
+commands; the 7-rung gate ladder runs only under `--rich-topology` and audit re-runs) -- stronger than the weak
 verifiers (LLM-as-judge) used in most research, because gate outcomes are
 not subject to model bias or hallucination.
 

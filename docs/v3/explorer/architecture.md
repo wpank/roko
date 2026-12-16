@@ -88,7 +88,7 @@ graph TB
         direction LR
         AGENT["roko-agent<br/><i>12 LLM providers,<br/>tool loop, MCP, safety</i>"]
         COMPOSE["roko-compose<br/><i>9-layer prompt builder,<br/>11 role templates</i>"]
-        GATE["roko-gate<br/><i>19 gates, 7 rungs,<br/>adaptive thresholds</i>"]
+        GATE["roko-gate<br/><i>gates, 7 rungs,<br/>adaptive thresholds</i>"]
         CONDUCTOR["roko-conductor<br/><i>12 watchers,<br/>circuit breaker</i>"]
     end
 

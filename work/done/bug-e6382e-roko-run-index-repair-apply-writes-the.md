@@ -2,14 +2,16 @@
 id = "bug-e6382e"
 kind = "bug"
 title = "roko run-index repair --apply writes the indexes it rebuilds and the maintenance locks it creates with the umask's mode: under umask 002 they are 0664, so the secure opens refuse them and serve finds none of the repaired runs, and the runtime event log cannot take its writer lease"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "S"
 subsystem = ["roko-cli/run_index"]
 created = 2026-12-09
 updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "1cadf1195"
 source = "worker W1 while fixing bug-02f151 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 W1 (bug-02f151)"
 anchors = ["crates/roko-cli/src/commands/run_index.rs::create_staged_file", "crates/roko-cli/src/commands/run_index.rs::RepairLocks"]
@@ -18,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["bug-02f151"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn repaired_indexes_and_locks_are_private_under_umask_002' crates/roko-cli/src/commands/run_index.rs && cargo test -p roko-cli --bin roko commands::run_index::tests::repaired_indexes_and_locks_are_private_under_umask_002"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T17:53:23Z"
+commit = "1cadf1195"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:15:49Z"
+forced = false
+evidence = "1cadf1195: run_index.rs creates its staging files (the rebuilt per-run indexes) and the maintenance locks it creates through private_file_options(), mode 0600 on Unix. Red first: repaired_indexes_and_locks_are_private_under_umask_002 (a child process under umask 002) failed on 7af3bd6a6 with the index at mode 0664. After: the index and the five locks are 0600, the index reads through roko_fs::run_index::open_existing_run_index and a roko_runtime JsonlLogger write takes its lease; roko-cli bin tests 448 passed. The verify ran --lib, which matched no test since commands::run_index is in the roko binary; it now runs --bin roko."
 +++
 
 ## Problem

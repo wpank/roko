@@ -57,11 +57,6 @@ export interface TaskRun {
   blockedReason?: string | null;
   /** Its tries in this run, oldest first: one per agent_spawned attempt, settled by attempt_settled. */
   tries?: TryRun[];
-  /**
-   * What its running try's calls have cost so far, as each returned (call_cost): SPENT counts it until the try
-   * settles and its own cost counts (gap-c1726f).
-   */
-  liveCall?: { attempt: number; usd: number } | null;
 }
 
 /** One try at a task: the model that made it and how it ended. */
@@ -92,6 +87,7 @@ export interface PlanRun {
   tasksUnverified?: number;
   startedAtMs: number | null;
   finishedAtMs: number | null;
+  /** What the run's settled tries and side calls have cost so far (SPENT's settled part, `./spend.ts`). */
   costUsd: number;
   /** Incremented each time a finished plan starts a new run. Absent/0 means generation 0. */
   generation?: number;
@@ -102,6 +98,19 @@ export interface PlanRun {
   planChecks?: PlanCheckRun[];
   /** What earlier processes of a resumed run spent, which its SPENT counts with this process's (gap-c1726f). */
   carriedUsd?: number;
+  /**
+   * The run's running tries, keyed `"<task>/<attempt>"` as the server keys them: what each one's calls have cost so
+   * far, until its own cost counts (`./spend.ts`). Absent or empty when none runs.
+   */
+  liveTries?: Record<string, LiveTry>;
+}
+
+/** A running try's calls so far, as a plan's `liveTries` keeps them (LiveTry in the server's fold). */
+export interface LiveTry {
+  /** What its priced calls have cost so far: the largest `call_cost.attempt_cost_usd` it reported. */
+  callsUsd: number;
+  /** What of that its provider refused before the try failed over, which its plan's `costUsd` counts already. */
+  refusedUsd: number;
 }
 
 /** How one step of a plan's own check ended (`plan_check_finished`, or the snapshot's `plan_checks`). */
@@ -148,8 +157,8 @@ export interface RunState {
   errors: { message: string; atMs: number }[];
   run: { startedAtMs: number | null; durationMs: number | null; outcome: string | null };
   /**
-   * What a resume carried, by plan, waiting for the plan's start: roko says it just before `plan_started`, which
-   * begins the plan's run afresh (gap-c1726f).
+   * What a resume carried, by plan, for a plan the page did not know when roko said it (`budget_carried`, just
+   * before `plan_started`): the plan takes it as it starts, and a `plan_set_loaded` drops it (gap-c1726f).
    */
   carried?: Record<string, number>;
 }

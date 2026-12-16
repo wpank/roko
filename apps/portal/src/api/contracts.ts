@@ -54,6 +54,20 @@ export const TASK_OUTCOME_BLOCKED = 'blocked' as const;
  */
 export const TASK_OUTCOME_INTERRUPTED = 'interrupted' as const;
 
+/**
+ * The prefix of an `efficiency_event` metric that reports one side call's cost in USD (SIDE_CALL_USD_METRIC_PREFIX in
+ * roko-core, bug-11e54b): a model call a try makes beside its own dispatch, such as a helper's, an audit check's or
+ * one its provider refused before the try failed over. Its row bills the plan; the try's own `cost_usd` leaves it
+ * out. The call's role follows the prefix: `side_call_usd.failover_refused`.
+ */
+export const SIDE_CALL_USD_METRIC_PREFIX = 'side_call_usd.' as const;
+
+/**
+ * The side-call role of a call that a try's provider refused before the try failed over (FAILOVER_REFUSED_SIDE_CALL
+ * in roko-core). It is one of the try's own calls, so the try's `call_cost` figure holds its spend too.
+ */
+export const FAILOVER_REFUSED_SIDE_CALL = 'failover_refused' as const;
+
 // ---------------------------------------------------------------------------
 // Dashboard events
 // ---------------------------------------------------------------------------
@@ -139,7 +153,16 @@ export type WireDashboardEvent =
       passed: boolean;
       output_text?: string | null;
     }
-  | { type: 'efficiency_event'; plan_id: string; task_id: string; metric: string; value: number }
+  | {
+      type: 'efficiency_event';
+      plan_id: string;
+      task_id: string;
+      /** The try the metric is of, from 1, when it is one try's (gap-1430ea); absent for a task's or plan's metric. */
+      attempt?: number;
+      /** `cost_usd`, `input_tokens`, `output_tokens`, a side call's `side_call_usd.<role>`, … */
+      metric: string;
+      value: number;
+    }
   | {
       /** One try of a Graph task, settled: how it ended and what it used (AttemptSettled in roko-core). */
       type: 'attempt_settled';
@@ -239,13 +262,28 @@ export interface WirePlanDisplayState {
   started_at_ms?: number | null;
   /** When the run ended (Unix ms); null until it ends. */
   finished_at_ms?: number | null;
-  /** What the run has cost so far, in USD. */
+  /** What the run's settled tries and side calls have cost so far, in USD. */
   cost_usd?: number;
+  /** What earlier processes of a resumed run spent, in USD (`budget_carried`); absent when nothing was carried. */
+  carried_usd?: number;
+  /** The run's running tries, keyed `"<task>/<attempt>"`: what their calls have cost so far; absent when none runs. */
+  live_tries?: Record<string, WireLiveTry>;
   /**
    * The plan's own check on the run: the latest result of each step that has ended, in step order. A failed step
    * ends the check, so no step after it reports. Absent until a step ends, and on older servers.
    */
   plan_checks?: WirePlanCheckResult[];
+}
+
+/**
+ * A running try of a plan's run (LiveTry in Rust). It adds `calls_usd - refused_usd` to its plan's SPENT: the
+ * refused calls count already in the plan's `cost_usd`, as side calls.
+ */
+export interface WireLiveTry {
+  /** What the try's priced calls have cost so far: the largest `call_cost.attempt_cost_usd` it reported. */
+  calls_usd: number;
+  /** What of that its provider refused before the try failed over; absent when nothing was refused. */
+  refused_usd?: number;
 }
 
 /** How one step of a plan's own check ended (PlanCheckResult in Rust). */

@@ -1,0 +1,280 @@
+//! `roko init`: make a directory a roko workspace: `.roko/`, a `roko.toml` written
+//! for the project it finds ([`roko_cli::init`]), the signal log, `.roko/` in
+//! `.gitignore` and M1's viability policy; then what it found and whether a
+//! provider is ready.
+
+use super::util::print_next_step_hint;
+use crate::*;
+use roko_core::config::schema::RokoConfig;
+use roko_fs::RokoLayout;
+
+/// `roko init`: make `target` a roko workspace.
+pub(crate) async fn cmd_init(
+    target: PathBuf,
+    cloud: bool,
+    profile: Option<String>,
+    model: Option<String>,
+    demo: bool,
+) -> Result<()> {
+    let config_path = target.join("roko.toml");
+    // What a new roko.toml holds is worked out before anything is written,
+    // so an unknown --profile or --model leaves the directory as it was.
+    let options = if config_path.exists() {
+        None
+    } else {
+        Some(roko_cli::init::InitOptions::detect(
+            &target,
+            cloud,
+            profile.as_deref(),
+            model.as_deref(),
+        )?)
+    };
+    tokio::fs::create_dir_all(&target)
+        .await
+        .with_context(|| format!("create {}", target.display()))?;
+    let roko_dir = target.join(".roko");
+    roko_core::roko_dir::create_dir_all(&roko_dir)
+        .with_context(|| format!("create {}", roko_dir.display()))?;
+
+    // Create versioned filesystem layout directories for subsystems that
+    // still read roko-fs layout metadata directly.
+    let layout = RokoLayout::for_project(&target);
+    layout
+        .ensure_dirs()
+        .await
+        .with_context(|| "create .roko layout directories")?;
+
+    // Create additional directories used by CLI subsystems but not in
+    // RokoLayout::top_level_dirs() (jobs, task-outputs, etc.).
+    for extra in &[
+        roko_dir.join("jobs"),
+        roko_dir.join("task-outputs"),
+        roko_dir.join("research"),
+        roko_dir.join("subscriptions"),
+        roko_dir.join("templates"),
+    ] {
+        roko_core::roko_dir::create_dir_all(extra)
+            .with_context(|| format!("create {}", extra.display()))?;
+    }
+
+    // The signal log is `signals.jsonl` (bug-a1c99a). A workspace an older
+    // roko made may keep it as `engrams.jsonl`, which the log reads only while
+    // `signals.jsonl` is absent: it moves into `signals.jsonl`.
+    ensure_signal_log(&roko_dir).await?;
+
+    let demo_config = if let Some(options) = &options {
+        // The template is checked like `roko config validate` before it is
+        // written, so a new workspace never starts with a config that fails.
+        let default = roko_cli::init::write_init(&target, options)?;
+        println!("wrote {}", config_path.display());
+        println!("initialized roko workspace at {}", target.display());
+        print_init_summary(&options.gates, &options.models()?);
+        RokoConfig::from_toml(&default).ok()
+    } else {
+        println!(
+            "{} already exists; leaving untouched.",
+            config_path.display()
+        );
+        if model.is_some() {
+            println!(
+                "--model was not applied: set [agent] default_model and the [routing.ladder] \
+                 rungs in roko.toml"
+            );
+        }
+        let existing = match tokio::fs::read_to_string(&config_path).await {
+            Ok(text) => RokoConfig::from_toml(&text).ok(),
+            Err(_) => None,
+        };
+        println!("initialized roko workspace at {}", target.display());
+        let gates = roko_cli::init::ProjectGates::detect(&target, profile.as_deref());
+        print_project(&gates);
+        let no_rungs = existing
+            .as_ref()
+            .is_some_and(|config| config.gates.custom_rungs.is_empty());
+        if no_rungs && !gates.rungs.is_empty() {
+            println!(
+                "roko.toml has no gate rungs, so runs end unverified; for this project roko init \
+                 writes these [[gates.rungs]]:"
+            );
+            for line in gates.describe_rungs() {
+                println!("  {line}");
+            }
+        }
+        print_ladder_skips(&target);
+        existing
+    };
+
+    // roko's state stays out of git (bug-2e887e).
+    match roko_cli::init::ensure_roko_gitignored(&target) {
+        Ok(roko_cli::init::GitignoreChange::Created) => {
+            println!("created .gitignore with .roko/, so git does not track roko's state");
+        }
+        Ok(roko_cli::init::GitignoreChange::Appended) => {
+            println!("added .roko/ to .gitignore, so git does not track roko's state");
+        }
+        Ok(roko_cli::init::GitignoreChange::Covered) => {}
+        Err(err) => println!("note: could not add .roko/ to .gitignore: {err:#}"),
+    }
+
+    // M1's shipped viability bounds, for a person to edit; an existing
+    // policy stays (gap-cad57a).
+    match roko_cli::init::write_viability_policy(&target) {
+        Ok(true) => println!(
+            "wrote .roko/policy/viability.toml: M1's shipped viability bounds, which keep it in \
+             shadow until you edit them"
+        ),
+        Ok(false) => {}
+        Err(err) => println!("note: could not write .roko/policy/viability.toml: {err:#}"),
+    }
+
+    if demo {
+        let report = roko_cli::demo_seed::seed_demo_workspace(&target, demo_config.as_ref())?;
+        if report.any_seeded() {
+            println!("{}", report.summary());
+        } else {
+            println!("demo data already present; leaving existing files untouched.");
+        }
+    }
+
+    // Validate provider readiness (informational only — never fail init).
+    let auth = roko_cli::auth_detect::detect_auth_from_config(&target);
+    println!();
+    match &auth {
+        roko_cli::auth_detect::AuthMethod::NeedsSetup => {
+            println!("warning: no provider credentials found.");
+            println!();
+            println!("The workspace is initialized but roko cannot dispatch agents yet.");
+            println!("Next step:");
+            println!("  roko config providers available   # see what providers are supported");
+            println!(
+                "  put a provider's API key in ~/.roko/.env (`roko setup` creates the file), \
+                 or export it"
+            );
+            println!(
+                "Then move roko.toml aside and run `roko init` again: it gives that provider's \
+                 models rungs on the model ladder."
+            );
+        }
+        other => {
+            println!("provider: {} \u{2014} ready", other.label());
+        }
+    }
+
+    print_next_step_hint(
+        "Next: roko doctor (verify setup) · roko setup (configure providers) · roko run \"your task\"\n\
+         Tip:  roko serve  — prints a portal URL with a one-time token so you can open the UI instantly",
+    );
+
+    Ok(())
+}
+
+/// Give the workspace whose state is `roko_dir` its signal log,
+/// `signals.jsonl` (bug-a1c99a), empty when it has none. A legacy
+/// `engrams.jsonl` moves into it: its rows go first, then those the log
+/// holds already, which are newer, and the old file goes. The log is
+/// replaced whole, through a temporary file, so a stop part way leaves it as
+/// it was or with every row.
+async fn ensure_signal_log(roko_dir: &Path) -> Result<()> {
+    let log = roko_dir.join("signals.jsonl");
+    let legacy = roko_dir.join("engrams.jsonl");
+    if !legacy.exists() {
+        if !log.exists() {
+            tokio::fs::write(&log, b"")
+                .await
+                .with_context(|| format!("create {}", log.display()))?;
+        }
+        return Ok(());
+    }
+    let mut rows = tokio::fs::read_to_string(&legacy)
+        .await
+        .with_context(|| format!("read the legacy signal log {}", legacy.display()))?;
+    if log.exists() {
+        let current = tokio::fs::read_to_string(&log)
+            .await
+            .with_context(|| format!("read the signal log {}", log.display()))?;
+        if !rows.is_empty() && !rows.ends_with('\n') {
+            rows.push('\n');
+        }
+        rows.push_str(&current);
+    }
+    let staged = roko_dir.join("signals.jsonl.migrating");
+    tokio::fs::write(&staged, rows.as_bytes())
+        .await
+        .with_context(|| format!("write {}", staged.display()))?;
+    tokio::fs::rename(&staged, &log)
+        .await
+        .with_context(|| format!("move {} to {}", staged.display(), log.display()))?;
+    tokio::fs::remove_file(&legacy)
+        .await
+        .with_context(|| format!("remove the legacy signal log {}", legacy.display()))?;
+    println!("moved {} into {}", legacy.display(), log.display());
+    Ok(())
+}
+
+/// Print the project `roko init` found, the gate rungs and model ladder it
+/// wrote, and what it left out.
+fn print_init_summary(gates: &roko_cli::init::ProjectGates, models: &roko_cli::init::InitModels) {
+    print_project(gates);
+    if gates.rungs.is_empty() {
+        println!("gate rungs: none, so runs end unverified until roko.toml has some");
+    } else {
+        println!("gate rungs:");
+        for line in gates.describe_rungs() {
+            println!("  {line}");
+        }
+    }
+    if models.rungs.is_empty() {
+        println!("model ladder: none");
+    } else {
+        println!("model ladder (cheapest first):");
+        for line in models.describe_rungs() {
+            println!("  {line}");
+        }
+    }
+    for note in gates.notes.iter().chain(&models.notes) {
+        println!("note: {note}");
+    }
+}
+
+/// Print the rungs of the workspace's model ladder that cannot run on this
+/// machine, and why, as a run would decide it: a run only logs them
+/// (bug-4e336b).
+fn print_ladder_skips(target: &Path) {
+    let Ok(loaded) = roko_core::config::loader::load_config_validated_with_options(
+        target,
+        &roko_core::config::loader::LoadOptions::default(),
+    ) else {
+        return;
+    };
+    // A rung's alternates are not rungs: a rung goes without one that cannot
+    // run (gap-51d2ca).
+    let report: Vec<_> = roko_cli::dispatch::model_routing::ladder_report(loaded.config())
+        .into_iter()
+        .filter(|rung| !rung.alternate)
+        .collect();
+    let skipped: Vec<_> = report
+        .iter()
+        .filter_map(|rung| rung.dispatch.as_ref().err().map(|reason| (rung, reason)))
+        .collect();
+    if skipped.is_empty() {
+        return;
+    }
+    println!(
+        "model ladder: {} of {} rungs cannot run here, so a task that would start on one starts \
+         on the next rung up that can:",
+        skipped.len(),
+        report.len()
+    );
+    for (rung, reason) in skipped {
+        println!("  {} ({}): {reason}", rung.rung, rung.model);
+    }
+}
+
+/// Print the project's profile and where it came from.
+fn print_project(gates: &roko_cli::init::ProjectGates) {
+    if gates.chosen {
+        println!("project profile: {} (--profile)", gates.profile.name());
+    } else {
+        println!("detected project domain: {}", gates.profile.name());
+    }
+}

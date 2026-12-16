@@ -27,7 +27,7 @@ use roko_cli::doctor::{CredentialProbe, DoctorOptions, run_doctor};
 use roko_core::child_env::CredentialScrub;
 use roko_core::provider_catalog::{ProviderAvailability, catalog, check_provider_availability};
 
-use super::util::cmd_init;
+use super::init_cmd::cmd_init;
 
 // ---------------------------------------------------------------------------
 // Public entry point

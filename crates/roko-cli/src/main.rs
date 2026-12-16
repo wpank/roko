@@ -51,10 +51,12 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use commands::audit::AuditCmd;
 use commands::bench::BenchCmd;
 use commands::cache::CacheCmd;
+use commands::completions::CompletionShell;
 use commands::config_cmd::ConfigCmd;
 use commands::config_preset::ConfigPresetCmd;
 use commands::effects::EffectsCmd;
 use commands::experiment::{ExperimentCmd, dispatch_experiment};
+use commands::index::IndexCmd;
 use commands::job::JobCmd;
 use commands::knowledge::KnowledgeCmd;
 use commands::learn::LearnCmd;
@@ -65,7 +67,6 @@ use commands::run_index::RunIndexCmd;
 use commands::safety::SafetyCmd;
 use commands::server::{DaemonCmd, DeployCmd};
 use commands::showcase::ShowcaseCmd;
-use commands::util::{CompletionShell, IndexCmd};
 use octocrab::Octocrab;
 use octocrab::models::hooks::{Config as HookConfig, ContentType, Hook};
 use octocrab::models::webhook_events::WebhookEventType;
@@ -1827,7 +1828,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             demo,
         } => {
             let target = init_target(cli, path)?;
-            commands::util::cmd_init(target, cloud, profile, cli.model.clone(), demo).await?;
+            commands::init_cmd::cmd_init(target, cloud, profile, cli.model.clone(), demo).await?;
             Ok(EXIT_SUCCESS)
         }
         Command::Run {
@@ -1895,7 +1896,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             subject,
             serve_url,
             fix,
-        } => commands::util::cmd_doctor(cli, subject, serve_url, fix).await,
+        } => commands::doctor::cmd_doctor(cli, subject, serve_url, fix).await,
         Command::Cache { cmd } => commands::cache::cmd_cache(cli, cmd).await,
         Command::RunIndex { cmd } => commands::run_index::cmd_run_index(cli, cmd).await,
         Command::Safety { cmd } => {
@@ -1975,7 +1976,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
-        Command::Index { cmd } => commands::util::cmd_index(cli, cmd),
+        Command::Index { cmd } => commands::index::cmd_index(cli, cmd),
         Command::Graph { cmd } => {
             commands::graph::cmd_graph(cmd, &resolve_workdir(cli), cli.json).await
         }
@@ -2109,15 +2110,15 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             forensic,
             from_event,
             format,
-        } => commands::util::cmd_replay(cli, hash, forensic, from_event, format).await,
+        } => commands::replay::cmd_replay(cli, hash, forensic, from_event, format).await,
         Command::History { id } => commands::history::cmd_history(cli, id),
         Command::Inject {
             session,
             kind,
             payload,
-        } => commands::util::cmd_inject(cli, session, &kind, payload).await,
+        } => commands::inject::cmd_inject(cli, session, &kind, payload).await,
         Command::Completions { shell } => {
-            commands::util::print_completions(shell);
+            commands::completions::print_completions(shell);
             Ok(EXIT_SUCCESS)
         }
         Command::New {
@@ -2148,7 +2149,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             path,
             current,
         } => {
-            commands::util::cmd_complete(&path, &current);
+            commands::completions::cmd_complete(&path, &current);
             Ok(EXIT_SUCCESS)
         }
     }

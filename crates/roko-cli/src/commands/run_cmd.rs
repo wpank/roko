@@ -228,7 +228,7 @@ pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
             );
             return Ok(EXIT_AGENT_FAILURE);
         }
-        return super::util::cmd_run(
+        return run_with_control_plane(
             cli,
             &args.agent,
             input,
@@ -532,7 +532,7 @@ async fn run_prompt_plan(
                 }
             })
             .unwrap_or_default();
-        crate::commands::util::preflight_provider_for_model(&run_config, &model_key)?;
+        preflight_provider_for_model(&run_config, &model_key)?;
     }
 
     // Generate the plan from the prompt.
@@ -1159,4 +1159,261 @@ mod tests {
             assert!(!plan_answer_runs(no), "{no:?}");
         }
     }
+}
+
+// ─── --serve / --share: one task beside the HTTP control plane ──────────
+
+/// `roko run --serve` / `--share`: run the prompt as one task with the HTTP
+/// control plane beside it, publishing to the server's hub, and with
+/// `--share` write a shareable record of the run.
+async fn run_with_control_plane(
+    cli: &Cli,
+    agent: &AgentArgs,
+    prompt: String,
+    serve: bool,
+    share: bool,
+    provider: Option<String>,
+    max_retries: Option<u32>,
+    domain: Option<roko_core::TaskDomain>,
+    no_holdout: bool,
+    no_audit: bool,
+) -> Result<i32> {
+    // Build CLI overrides from clap-parsed args instead of re-parsing
+    // process args or laundering through env vars.
+    let overrides = roko_cli::run::CliOverrides {
+        model: cli.model.clone(),
+        role: agent.role.clone(),
+        provider,
+        cascade_enabled: None,
+        effort: agent.effort.map(|e| e.to_string()),
+    };
+
+    let workdir = resolve_workdir(cli);
+    prepare_runtime_hooks(&workdir, cli.quiet);
+    let _lock = roko_cli::workspace_lock::acquire_workspace_lock(&workdir.join(".roko"))?;
+    let mut config = resolve_config_for_workdir(cli, &workdir)?;
+    apply_agent_args(&mut config, agent);
+
+    // P2-BUD-1: Budget admission check before dispatch (daily plan ceiling
+    // and predicted turn cost; a cap of 0 means no cap).
+    roko_cli::run::check_budget_admission(&workdir, &config).await?;
+
+    // Optionally start the HTTP control plane for external observability.
+    // The run publishes to the server's hub, so API/SSE clients watch it live.
+    let serve_hub =
+        (serve || share).then(|| roko_serve::state::AppState::state_hub_for_workdir(&workdir));
+    let server_guard: Option<(
+        std::sync::Arc<roko_serve::state::AppState>,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    )> = if let Some(state_hub) = serve_hub.clone() {
+        let repo_registry = RepoRegistry::load(&config, &workdir).unwrap_or_default();
+        // Create a shared MetricRegistry so the runtime and the HTTP server
+        // expose the same counters on /metrics (E09-T03).
+        let metrics = std::sync::Arc::new(roko_core::obs::metrics::MetricRegistry::new());
+        let runtime = roko_cli::serve_runtime::RokoCliRuntime::new_with_state_hub_and_metrics(
+            config.clone(),
+            repo_registry,
+            state_hub.clone(),
+            Some(std::sync::Arc::clone(&metrics)),
+        );
+        runtime.prepare_workspace_extensions(&workdir).await?;
+        let runtime = runtime.into_arc();
+        let roko_config = roko_core::config::loader::load_config_unified(&workdir)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let server_config =
+            roko_serve::ServerBuildConfig::new(workdir.clone(), runtime, roko_config, None, None)
+                .with_state_hub(state_hub)
+                .with_metrics(metrics);
+        let (state, handle) = roko_serve::ServerBuilder::new(server_config)
+            .start_background()
+            .await?;
+        if !cli.quiet {
+            tracing::info!("HTTP server started on :6677");
+        }
+        Some((state, handle))
+    } else {
+        None
+    };
+
+    // The prompt runs as one task at the tier its classified scope maps to.
+    let tier = crate::commands::run_cmd::workflow_template_for_complexity(
+        roko_cli::scope_resolver::ScopeResolver::classify_prompt_complexity(&prompt),
+    );
+
+    let result = roko_cli::run::run_prompt(roko_cli::run::PromptRun {
+        prompt: &prompt,
+        workdir: &workdir,
+        tier,
+        overrides: &overrides,
+        max_retries,
+        quiet: cli.quiet || cli.json,
+        state_hub: serve_hub,
+        run_id: None,
+        cancel: None,
+        domain,
+        max_usd: None,
+        origin: roko_serve::runtime::RunOrigin::Cli,
+        no_holdout,
+        no_audit,
+        // The server this command started, if any, decides as for its own
+        // runs (gap-5fda00).
+        live_agent_output: server_guard.as_ref().map_or_else(
+            || roko_cli::graph_task_dispatch::LiveAgentOutput::for_local_run(&workdir),
+            |(state, _)| state.effective_live_agent_output().into(),
+        ),
+        title: None,
+    })
+    .await;
+
+    // Shut down the HTTP server if it was started.
+    if let Some((state, handle)) = server_guard {
+        state.cancel.cancel();
+        let _ = handle.await;
+    }
+
+    match result {
+        Ok(report) => {
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else if !cli.quiet {
+                roko_cli::run::print_workflow_run_report(&workdir, &prompt, tier, &report);
+            }
+
+            if !report.success {
+                match roko_cli::run::workflow_report_outcome(&report) {
+                    Some(roko_core::WorkflowOutcome::Halted { reason }) => {
+                        tracing::error!(
+                            %reason,
+                            "workflow halted; check logs at .roko/roko.log or run `roko doctor`"
+                        );
+                    }
+                    Some(roko_core::WorkflowOutcome::Cancelled) => {
+                        tracing::warn!(
+                            "workflow cancelled; resume with: roko plan run <dir> --resume-plan"
+                        );
+                    }
+                    Some(roko_core::WorkflowOutcome::Success { .. }) | None => {
+                        tracing::error!(
+                            "workflow failed; check logs at .roko/roko.log or run `roko doctor`"
+                        );
+                    }
+                }
+            }
+
+            if share
+                && let Err(err) = roko_cli::run::write_shared_workflow_run(
+                    &workdir,
+                    &prompt,
+                    &config.agent.command,
+                    &config.prompt.role,
+                    &report,
+                )
+                && !cli.quiet
+            {
+                tracing::warn!(error = %err, "share failed");
+            }
+
+            if report.success {
+                Ok(EXIT_SUCCESS)
+            } else {
+                Ok(EXIT_AGENT_FAILURE)
+            }
+        }
+        Err(e) => {
+            if !cli.quiet {
+                tracing::error!(error = %e, "roko run failed");
+            }
+            Ok(EXIT_AGENT_FAILURE)
+        }
+    }
+}
+
+/// Check that configured providers have their API keys set and CLI binaries on
+/// PATH. Returns an error with an actionable message on the first failure.
+///
+/// Only providers that have at least one of `api_key_env` or `command` set are
+/// checked — providers with neither are silently skipped (local/mock providers).
+/// Check that the provider for a specific model has its API key set and CLI
+/// binary on PATH. Skips credential checks for local providers (empty
+/// `api_key_env`).
+fn preflight_provider_for_model(config: &RokoConfig, model_key: &str) -> anyhow::Result<()> {
+    let model = config.models.get(model_key);
+    if model.is_none() {
+        // Builtin registry fallback: the model isn't in roko.toml but may be a
+        // well-known model that works with an available API key.
+        if let Some(builtin) = roko_core::config::model_registry::builtin_model(model_key) {
+            // If the env var is set, dispatch will succeed.
+            if std::env::var(builtin.api_key_env).is_ok() {
+                return Ok(());
+            }
+            // The key isn't set — report an actionable error.
+            anyhow::bail!(
+                "model '{}' requires {} but it is not set.\n  hint: export {}=<your-key>",
+                model_key,
+                builtin.api_key_env,
+                builtin.api_key_env
+            );
+        }
+        anyhow::bail!(
+            "model '{}' not found in config.\n  hint: run `roko config models list` to see configured models, or add a [[models]] entry in roko.toml",
+            model_key
+        );
+    }
+    let model = model.expect("model should be Some after config lookup loop");
+    let provider_name = &model.provider;
+    let provider = config.providers.get(provider_name).ok_or_else(|| {
+        anyhow!(
+            "provider '{}' (for model '{}') not found in config",
+            provider_name,
+            model_key
+        )
+    })?;
+
+    if let Some(ref env_var) = provider.api_key_env
+        && !env_var.trim().is_empty()
+    {
+        match std::env::var(env_var) {
+            Ok(val) if val.is_empty() => {
+                anyhow::bail!(
+                    "provider '{}' requires {} but it is empty.\n  hint: export {}=<your-key>",
+                    provider_name,
+                    env_var,
+                    env_var
+                );
+            }
+            Err(_) => {
+                anyhow::bail!(
+                    "provider '{}' requires {} but it is not set.\n  hint: export {}=<your-key>",
+                    provider_name,
+                    env_var,
+                    env_var
+                );
+            }
+            Ok(_) => {}
+        }
+    }
+
+    if let Some(ref binary) = provider.command
+        && !binary_on_path(binary)
+    {
+        anyhow::bail!(
+            "provider '{}' requires '{}' on PATH but it was not found.\n  hint: install {} or change provider in roko.toml",
+            provider_name,
+            binary,
+            binary
+        );
+    }
+
+    Ok(())
+}
+
+/// Return `true` if `name` is found on `PATH`.
+fn binary_on_path(name: &str) -> bool {
+    std::process::Command::new("which")
+        .arg(name)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }

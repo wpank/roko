@@ -922,7 +922,7 @@ async fn inject_fail_closed_directive() {
     ])
     .unwrap();
     let code =
-        commands::util::cmd_inject(&cli, "sess-1".into(), "directive", "do something".into())
+        commands::inject::cmd_inject(&cli, "sess-1".into(), "directive", "do something".into())
             .await
             .unwrap();
     assert_eq!(
@@ -954,7 +954,7 @@ async fn inject_fail_closed_abort() {
         "abort",
     ])
     .unwrap();
-    let code = commands::util::cmd_inject(&cli, "sess-1".into(), "abort", String::new())
+    let code = commands::inject::cmd_inject(&cli, "sess-1".into(), "abort", String::new())
         .await
         .unwrap();
     assert_eq!(
@@ -976,7 +976,7 @@ async fn inject_fail_closed_context() {
         "ctx data",
     ])
     .unwrap();
-    let code = commands::util::cmd_inject(&cli, "sess-1".into(), "context", "ctx data".into())
+    let code = commands::inject::cmd_inject(&cli, "sess-1".into(), "context", "ctx data".into())
         .await
         .unwrap();
     assert_eq!(
@@ -1000,7 +1000,7 @@ async fn inject_fail_closed_validation_more_specific() {
         "payload",
     ])
     .unwrap();
-    let result = commands::util::cmd_inject(
+    let result = commands::inject::cmd_inject(
         &cli,
         String::new(), // empty session
         "directive",
@@ -1032,7 +1032,7 @@ async fn inject_fail_closed_json_output() {
     ])
     .unwrap();
     assert!(cli.json, "json flag must be set");
-    let code = commands::util::cmd_inject(&cli, "sess-1".into(), "directive", "payload".into())
+    let code = commands::inject::cmd_inject(&cli, "sess-1".into(), "directive", "payload".into())
         .await
         .unwrap();
     assert_eq!(
@@ -1059,7 +1059,7 @@ async fn inject_fails_without_executor_ack() {
     ])
     .unwrap();
     for (kind, payload) in [("directive", "stop"), ("context", "ctx"), ("abort", "")] {
-        let code = commands::util::cmd_inject(&cli, "run-1".into(), kind, payload.into())
+        let code = commands::inject::cmd_inject(&cli, "run-1".into(), kind, payload.into())
             .await
             .unwrap();
         assert_eq!(code, EXIT_FAILURE, "{kind} succeeded without an ack");
@@ -1103,13 +1103,13 @@ async fn inject_succeeds_only_on_the_runs_acknowledgement() {
     .unwrap();
 
     let accepted =
-        commands::util::cmd_inject(&cli, "plan-1".into(), "directive", "keep going".into())
+        commands::inject::cmd_inject(&cli, "plan-1".into(), "directive", "keep going".into())
             .await
             .unwrap();
     assert_eq!(accepted, EXIT_SUCCESS);
     run.await.unwrap();
     let unknown =
-        commands::util::cmd_inject(&cli, "plan-9".into(), "directive", "keep going".into())
+        commands::inject::cmd_inject(&cli, "plan-9".into(), "directive", "keep going".into())
             .await
             .unwrap();
     assert_eq!(unknown, EXIT_FAILURE, "no running plan of that name");

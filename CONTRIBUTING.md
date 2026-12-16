@@ -406,7 +406,7 @@ Most checks need no code. A check for every task is a `[[gates.rungs]]` entry in
 `command`, `timeout_secs`, `required`). A check for one task is a `[[task.verify]]` step in its plan. A Graph
 run checks each try with the task's verify steps first and then the workspace's rungs
 (`crates/roko-cli/src/graph_task_dispatch/verification.rs`). The rungs `roko init` writes for each kind of
-project are in `crates/roko-cli/src/commands/init.rs`.
+project are in `crates/roko-cli/src/init.rs`.
 
 A new kind of gate is Rust code in `crates/roko-gate/src/`:
 

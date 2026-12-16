@@ -5,9 +5,30 @@
 //! than an API key — users authenticate via `gemini /auth` beforehand.
 //!
 //! The adapter runs the CLI as an [`ExecAgent`](crate::ExecAgent): `gemini -m
-//! <slug> -p`, the system prompt ahead of the prompt on stdin, and a turn cap
-//! in a system settings file of the run's own. It applies no tool allowlist,
-//! denylist or MCP binding of roko's (gap-499894).
+//! <slug> -p`, the system prompt ahead of the prompt on stdin, and what roko
+//! holds the run to in a system settings file of the run's own, which the CLI
+//! reads above the user's and the workspace's settings: the turn cap, and the
+//! tools of a contract that restricts them.
+//!
+//! # A contract's tools (gap-499894)
+//!
+//! The CLI runs its own tools, out of reach of roko's tool policy, so a run
+//! under a contract that restricts its role's tools gets them as the CLI's
+//! own allowlist, `tools.core`: the built-in tools whose roko counterpart
+//! the contract permits ([`GEMINI_TOOLS`]). The CLI registers no built-in
+//! tool that list leaves out, which fails closed for a tool roko has no name
+//! for (`save_memory`, `invoke_agent`, `activate_skill`, the trackers) and
+//! for one a newer CLI adds. The CLI's policy engine also turns the list
+//! into allow rules, so a listed tool runs without asking in every approval
+//! mode, as the contract permits it. MCP servers and discovered tools are shut
+//! out: `mcp.allowed` names a server nobody has (an empty list would allow
+//! all), `mcp.excluded = ["*"]` denies every MCP tool, and the discovery and
+//! call commands are empty. An argument that would widen that again
+//! (`--allowed-tools`, `--allowed-mcp-server-names`, `--policy`,
+//! `--admin-policy`) is refused before the CLI starts. The settings only
+//! narrow the system settings the run would otherwise read: their own
+//! `tools.core` keeps only the tools roko's list holds. The names and the
+//! precedence are Gemini CLI 0.41's.
 //!
 //! # Configuration
 //!
@@ -30,9 +51,13 @@ use crate::provider::{
     AgentCreationError, AgentOptions, ProviderAdapter, TurnCapEnforcement,
     configured_resource_limits, provider_credential_scrub,
 };
+use crate::safety::contract::AgentContract;
 use roko_core::agent::ProviderKind;
 use roko_core::config::schema::{ModelProfile, ProviderConfig};
-use serde_json::Value;
+use roko_std::tool::builtin::{
+    bash, edit_file, glob, grep, ls, read_file, todo_write, web_fetch, web_search, write_file,
+};
+use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 /// Default Gemini CLI binary name.
@@ -42,11 +67,136 @@ const DEFAULT_GEMINI_COMMAND: &str = "gemini";
 /// settings file, whose settings override the user's and the project's.
 const SYSTEM_SETTINGS_ENV: &str = "GEMINI_CLI_SYSTEM_SETTINGS_PATH";
 
-/// The name prefix of the system settings file roko writes for a
-/// turn-capped Gemini CLI run ([`turn_capped_settings`]). The variable that
-/// names the file marks the agent's processes as roko's, and
-/// `roko safety release` refuses to run under it (find-d05b5e).
+/// The name prefix of the system settings file roko writes for a Gemini CLI
+/// run with a turn cap or a contract that restricts its tools
+/// ([`run_settings_file`]). The variable that names the file marks the
+/// agent's processes as roko's, and `roko safety release` refuses to run
+/// under it (find-d05b5e).
 pub const SYSTEM_SETTINGS_FILE_PREFIX: &str = "roko-gemini-settings-";
+
+/// The one MCP server a run whose contract restricts its tools may connect
+/// to: a name no server has.
+const NO_MCP_SERVER: &str = "roko-allows-no-mcp-server";
+
+/// The Gemini CLI's built-in tools a contract can let a run call, each with
+/// the roko tool whose permission it needs. A built-in tool missing here
+/// never runs under a contract that restricts tools.
+const GEMINI_TOOLS: &[(&str, &str)] = &[
+    ("read_file", read_file::NAME),
+    ("read_many_files", read_file::NAME),
+    ("list_directory", ls::NAME),
+    ("glob", glob::NAME),
+    ("grep_search", grep::NAME),
+    // `grep_search`'s name before Gemini CLI 0.2x, which newer CLIs still
+    // accept for it.
+    ("search_file_content", grep::NAME),
+    ("replace", edit_file::NAME),
+    ("write_file", write_file::NAME),
+    ("run_shell_command", bash::NAME),
+    ("list_background_processes", bash::NAME),
+    ("read_background_output", bash::NAME),
+    ("web_fetch", web_fetch::NAME),
+    ("google_web_search", web_search::NAME),
+    ("write_todos", todo_write::NAME),
+];
+
+/// The built-in tools a run under `contract` may call, in the CLI's names,
+/// sorted: those whose roko counterpart the contract permits, the web tools
+/// only while it lets the role reach the network. `None` for a contract that
+/// restricts no tool.
+fn permitted_gemini_tools(contract: &AgentContract) -> Option<Vec<&'static str>> {
+    if !contract.has_tool_restrictions() {
+        return None;
+    }
+    let mut tools: Vec<&'static str> = GEMINI_TOOLS
+        .iter()
+        .filter(|(_, roko)| {
+            contract.permits_tool(roko)
+                && (![web_fetch::NAME, web_search::NAME].contains(roko)
+                    || contract.permits_network())
+        })
+        .map(|(gemini, _)| *gemini)
+        .collect();
+    tools.sort_unstable();
+    Some(tools)
+}
+
+/// Whether `argument` would widen what the CLI may call past the system
+/// settings of a run whose contract restricts its tools: allow rules above
+/// the settings' own, or MCP servers past their allowlist.
+fn widens_tools(argument: &str) -> bool {
+    let flag = argument.split_once('=').map_or(argument, |(flag, _)| flag);
+    matches!(
+        flag,
+        "--allowed-tools" | "--allowed-mcp-server-names" | "--policy" | "--admin-policy"
+    )
+}
+
+/// What roko holds one run to, in the system settings it writes for it.
+#[derive(Debug, Default)]
+struct RunSettings {
+    /// The turn cap (gap-130413).
+    max_turns: Option<u32>,
+    /// The built-in tools the run may call, when its contract restricts them
+    /// ([`permitted_gemini_tools`]).
+    tools: Option<Vec<&'static str>>,
+}
+
+impl RunSettings {
+    /// Whether the run needs a settings file of its own.
+    const fn is_empty(&self) -> bool {
+        self.max_turns.is_none() && self.tools.is_none()
+    }
+
+    /// `root`, the system settings the run would otherwise read, held to
+    /// these settings: a lower turn cap they set is kept, and so is a
+    /// narrower `tools.core`.
+    fn apply(&self, root: &mut Map<String, Value>) {
+        if let Some(max_turns) = self.max_turns {
+            let model = object_at(root, "model");
+            let turns = model
+                .get("maxSessionTurns")
+                .and_then(Value::as_i64)
+                .filter(|turns| *turns >= 0)
+                .map_or(i64::from(max_turns), |turns| {
+                    turns.min(i64::from(max_turns))
+                });
+            model.insert("maxSessionTurns".to_string(), Value::from(turns));
+        }
+        if let Some(permitted) = &self.tools {
+            let tools = object_at(root, "tools");
+            // A `tools.core` entry may narrow a tool (`run_shell_command(git
+            // status)`); it is kept when roko's list holds the tool.
+            let core: Vec<Value> = match tools.get("core").and_then(Value::as_array) {
+                Some(inherited) => inherited
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|entry| {
+                        let name = entry.split_once('(').map_or(*entry, |(name, _)| name);
+                        permitted.contains(&name.trim())
+                    })
+                    .map(Value::from)
+                    .collect(),
+                None => permitted.iter().copied().map(Value::from).collect(),
+            };
+            tools.insert("core".to_string(), Value::Array(core));
+            tools.insert("discoveryCommand".to_string(), Value::from(""));
+            tools.insert("callCommand".to_string(), Value::from(""));
+            let mcp = object_at(root, "mcp");
+            mcp.insert("allowed".to_string(), serde_json::json!([NO_MCP_SERVER]));
+            mcp.insert("excluded".to_string(), serde_json::json!(["*"]));
+        }
+    }
+}
+
+/// The object at `key` in `root`, made one when it is missing or is not.
+fn object_at<'a>(root: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<String, Value> {
+    let value = root.entry(key).or_insert_with(|| Value::Object(Map::new()));
+    if !value.is_object() {
+        *value = Value::Object(Map::new());
+    }
+    value.as_object_mut().expect("made an object above")
+}
 
 /// The Gemini CLI's own system settings file on this platform. This crate's
 /// tests look at a path that never exists instead, so that they do not
@@ -64,39 +214,23 @@ fn default_system_settings() -> PathBuf {
     })
 }
 
-/// A system settings file for a run held to `max_turns` turns
-/// (gap-130413): the system settings at `inherited` (else the platform's),
-/// with `model.maxSessionTurns` at `max_turns`, or at the lower limit they
-/// already set. The file is removed when the returned path is dropped.
-fn turn_capped_settings(
-    max_turns: u32,
+/// A system settings file for a run held to `settings`: the system
+/// settings at `inherited` (else the platform's) with them applied
+/// ([`RunSettings::apply`]). The file is removed when the returned path is
+/// dropped.
+fn run_settings_file(
+    settings: &RunSettings,
     inherited: Option<&Path>,
 ) -> std::io::Result<tempfile::TempPath> {
     let source = inherited.map_or_else(default_system_settings, Path::to_path_buf);
-    let settings = std::fs::read_to_string(&source)
+    let mut root = match std::fs::read_to_string(&source)
         .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    let turns = settings
-        .as_ref()
-        .and_then(|settings| settings.pointer("/model/maxSessionTurns"))
-        .and_then(Value::as_i64)
-        .filter(|turns| *turns >= 0)
-        .map_or(i64::from(max_turns), |turns| {
-            turns.min(i64::from(max_turns))
-        });
-    let mut root = match settings {
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    {
         Some(Value::Object(root)) => root,
-        _ => serde_json::Map::new(),
+        _ => Map::new(),
     };
-    let model = root
-        .entry("model")
-        .or_insert_with(|| Value::Object(serde_json::Map::new()));
-    if !model.is_object() {
-        *model = Value::Object(serde_json::Map::new());
-    }
-    if let Value::Object(model) = model {
-        model.insert("maxSessionTurns".to_string(), Value::from(turns));
-    }
+    settings.apply(&mut root);
     let text = serde_json::to_vec_pretty(&Value::Object(root)).map_err(std::io::Error::other)?;
     let mut file = tempfile::Builder::new()
         .prefix(SYSTEM_SETTINGS_FILE_PREFIX)
@@ -143,6 +277,26 @@ impl ProviderAdapter for GeminiCliAdapter {
             )));
         }
 
+        // The contract's tools go in as the CLI's own allowlist (see the
+        // module doc); an argument that would widen it is refused.
+        let tools = options
+            .agent_contract
+            .as_ref()
+            .and_then(permitted_gemini_tools);
+        if tools.is_some()
+            && let Some(argument) = provider
+                .args
+                .iter()
+                .flatten()
+                .chain(&options.extra_args)
+                .find(|argument| widens_tools(argument))
+        {
+            return Err(AgentCreationError::ConflictingArgument {
+                provider: self.kind(),
+                argument: argument.clone(),
+            });
+        }
+
         let working_dir = options
             .working_dir
             .clone()
@@ -183,10 +337,14 @@ impl ProviderAdapter for GeminiCliAdapter {
         if let Some(prompt) = &options.system_prompt {
             agent = agent.with_stdin_prefix(prompt.clone());
         }
-        // The CLI has no turn flag: the turn cap goes in as its
-        // `model.maxSessionTurns` setting, through a system settings file of
-        // the run's own (gap-130413).
-        if let Some(max_turns) = options.max_turns {
+        // The CLI has no turn flag and no tool flag roko trusts: the turn cap
+        // (`model.maxSessionTurns`, gap-130413) and the contract's tools go
+        // in through a system settings file of the run's own.
+        let run = RunSettings {
+            max_turns: options.max_turns,
+            tools,
+        };
+        if !run.is_empty() {
             let inherited = options
                 .env
                 .iter()
@@ -194,11 +352,18 @@ impl ProviderAdapter for GeminiCliAdapter {
                 .find(|(key, _)| key == SYSTEM_SETTINGS_ENV)
                 .map(|(_, path)| PathBuf::from(path))
                 .or_else(|| std::env::var_os(SYSTEM_SETTINGS_ENV).map(PathBuf::from));
-            match turn_capped_settings(max_turns, inherited.as_deref()) {
+            match run_settings_file(&run, inherited.as_deref()) {
                 Ok(settings) => {
                     agent = agent
                         .with_env_var(SYSTEM_SETTINGS_ENV, settings.to_string_lossy().into_owned())
                         .with_scratch_file(settings);
+                }
+                // Without its settings the run would get every tool.
+                Err(error) if run.tools.is_some() => {
+                    return Err(AgentCreationError::ContractSettingsUnwritable {
+                        provider: self.kind(),
+                        reason: error.to_string(),
+                    });
                 }
                 Err(error) => tracing::warn!(
                     %error,
@@ -431,5 +596,247 @@ mod tests {
             GeminiCliAdapter.turn_cap_enforcement(&provider),
             TurnCapEnforcement::Native
         );
+    }
+
+    /// A fake `gemini` that prints the system settings file it was pointed
+    /// at, or `{}` when it was pointed at none.
+    #[cfg(unix)]
+    fn settings_printing_gemini(dir: &Path) -> ProviderConfig {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = dir.join("gemini-fake.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat >/dev/null\nif [ -n \"$GEMINI_CLI_SYSTEM_SETTINGS_PATH\" ]; then cat \
+             \"$GEMINI_CLI_SYSTEM_SETTINGS_PATH\"; else echo '{}'; fi\n",
+        )
+        .expect("write fake gemini");
+        let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("make executable");
+        gemini_cli_provider(Some(&script.display().to_string()))
+    }
+
+    /// The system settings a Gemini CLI run under `options` starts with.
+    #[cfg(unix)]
+    async fn run_settings_of(provider: &ProviderConfig, options: AgentOptions) -> Value {
+        let agent = GeminiCliAdapter
+            .create_agent(provider, &gemini_cli_model(), &options)
+            .expect("create agent");
+        let prompt = roko_core::Signal::builder(roko_core::Kind::Prompt)
+            .body(roko_core::Body::text("hi"))
+            .build();
+        let result = agent.run(&prompt, &roko_core::Context::now()).await;
+        let text = result.output.body.as_text().expect("output").to_string();
+        assert!(result.success, "{text}");
+        serde_json::from_str(&text).expect("settings JSON")
+    }
+
+    /// gap-499894: a Gemini CLI run under a contract that names the only
+    /// tools its role may use gets that allowlist in its system settings, in
+    /// the CLI's own tool names (`tools.core`), with every MCP server and
+    /// discovered tool shut out; a deny-all contract leaves it no tool at
+    /// all, and a run without a contract gets no settings of roko's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gemini_cli_contract_allowlist_is_enforced_or_refused() {
+        use crate::safety::contract::AgentContract;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let provider = settings_printing_gemini(tmp.path());
+        let under = |contract: AgentContract| AgentOptions {
+            agent_contract: Some(contract),
+            ..AgentOptions::default()
+        };
+
+        let allowlist = AgentContract {
+            allowed_tools: Some(vec!["read_file".to_string(), "grep".to_string()]),
+            ..AgentContract::default()
+        };
+        let settings = run_settings_of(&provider, under(allowlist)).await;
+        assert_eq!(
+            settings["tools"]["core"],
+            serde_json::json!([
+                "grep_search",
+                "read_file",
+                "read_many_files",
+                "search_file_content"
+            ]),
+            "{settings}"
+        );
+        assert_eq!(settings["tools"]["discoveryCommand"], "", "{settings}");
+        assert_eq!(settings["tools"]["callCommand"], "", "{settings}");
+        assert_eq!(
+            settings["mcp"]["allowed"],
+            serde_json::json!([NO_MCP_SERVER]),
+            "{settings}"
+        );
+        assert_eq!(settings["mcp"]["excluded"], serde_json::json!(["*"]));
+
+        let deny_all = AgentContract::restricted("unknown-role");
+        let settings = run_settings_of(&provider, under(deny_all)).await;
+        assert_eq!(
+            settings["tools"]["core"],
+            serde_json::json!([]),
+            "{settings}"
+        );
+
+        let settings = run_settings_of(&provider, AgentOptions::default()).await;
+        assert_eq!(settings, serde_json::json!({}));
+    }
+
+    /// gap-499894: a role's forbidden tools keep their Gemini CLI tools out
+    /// of the run, and so does a tool roko has no name for: a researcher may
+    /// read and search the web but not edit, write or run commands, and no
+    /// role saves memories or starts a subagent through the CLI.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_gemini_cli_researcher_gets_only_its_roles_tools() {
+        use crate::safety::contract::AgentContract;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let provider = settings_printing_gemini(tmp.path());
+        let core = |settings: &Value| -> Vec<String> {
+            settings["tools"]["core"]
+                .as_array()
+                .expect("tools.core")
+                .iter()
+                .map(|name| name.as_str().expect("a name").to_string())
+                .collect()
+        };
+
+        let researcher = AgentContract::load_for_role("researcher").expect("bundled contract");
+        let settings = run_settings_of(
+            &provider,
+            AgentOptions {
+                agent_contract: Some(researcher),
+                ..AgentOptions::default()
+            },
+        )
+        .await;
+        let tools = core(&settings);
+        for allowed in [
+            "read_file",
+            "grep_search",
+            "glob",
+            "web_fetch",
+            "google_web_search",
+        ] {
+            assert!(
+                tools.iter().any(|tool| tool == allowed),
+                "{allowed}: {tools:?}"
+            );
+        }
+        for refused in [
+            "replace",
+            "write_file",
+            "run_shell_command",
+            "save_memory",
+            "invoke_agent",
+            "activate_skill",
+        ] {
+            assert!(
+                !tools.iter().any(|tool| tool == refused),
+                "{refused}: {tools:?}"
+            );
+        }
+
+        let implementer = AgentContract::load_for_role("implementer").expect("bundled contract");
+        let settings = run_settings_of(
+            &provider,
+            AgentOptions {
+                agent_contract: Some(implementer),
+                ..AgentOptions::default()
+            },
+        )
+        .await;
+        let tools = core(&settings);
+        for allowed in ["replace", "write_file", "run_shell_command"] {
+            assert!(
+                tools.iter().any(|tool| tool == allowed),
+                "{allowed}: {tools:?}"
+            );
+        }
+        for refused in ["web_fetch", "google_web_search"] {
+            assert!(
+                !tools.iter().any(|tool| tool == refused),
+                "{refused}: {tools:?}"
+            );
+        }
+    }
+
+    /// gap-499894: the run's settings only narrow the system settings it
+    /// would otherwise read: a tool they leave out stays out, and their
+    /// narrower form of a tool is kept.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_gemini_cli_allowlist_keeps_the_system_settings_narrower_core() {
+        use crate::safety::contract::AgentContract;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let provider = settings_printing_gemini(tmp.path());
+        let system = tmp.path().join("system-settings.json");
+        std::fs::write(
+            &system,
+            r#"{"general": {"vimMode": true},
+                "tools": {"core": ["read_file", "run_shell_command(cargo test)", "save_memory"]}}"#,
+        )
+        .expect("write system settings");
+        let implementer = AgentContract::load_for_role("implementer").expect("bundled contract");
+        let settings = run_settings_of(
+            &provider,
+            AgentOptions {
+                agent_contract: Some(implementer),
+                env: vec![(
+                    SYSTEM_SETTINGS_ENV.to_string(),
+                    system.display().to_string(),
+                )],
+                ..AgentOptions::default()
+            },
+        )
+        .await;
+        assert_eq!(
+            settings["tools"]["core"],
+            serde_json::json!(["read_file", "run_shell_command(cargo test)"]),
+            "{settings}"
+        );
+        assert_eq!(settings["general"]["vimMode"], true, "{settings}");
+    }
+
+    /// gap-499894: under a contract that restricts its tools, a provider or
+    /// caller argument that would widen what the CLI may call past the
+    /// settings roko writes is refused before the CLI starts.
+    #[cfg(unix)]
+    #[test]
+    fn a_gemini_cli_argument_that_widens_a_restricted_run_is_refused() {
+        use crate::safety::contract::AgentContract;
+
+        let mut provider = gemini_cli_provider(Some("sh"));
+        for argument in [
+            "--allowed-mcp-server-names=github",
+            "--allowed-tools",
+            "--policy",
+            "--admin-policy=/tmp/allow-all.toml",
+        ] {
+            provider.args = Some(vec![argument.to_string()]);
+            let options = AgentOptions {
+                agent_contract: Some(AgentContract::load_for_role("reviewer").expect("contract")),
+                ..AgentOptions::default()
+            };
+            let refused = GeminiCliAdapter.create_agent(&provider, &gemini_cli_model(), &options);
+            let Err(error) = refused else {
+                panic!("{argument}: expected a refusal");
+            };
+            assert!(
+                matches!(error, AgentCreationError::ConflictingArgument { .. }),
+                "{argument}: {error:?}"
+            );
+            let unrestricted = GeminiCliAdapter.create_agent(
+                &provider,
+                &gemini_cli_model(),
+                &AgentOptions::default(),
+            );
+            assert!(unrestricted.is_ok(), "{argument}: no contract, no refusal");
+        }
     }
 }

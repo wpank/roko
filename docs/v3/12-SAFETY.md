@@ -427,7 +427,9 @@ outside it is checked by narrower, per-provider guards or not at all. Today (202
   file's contents from the model without undoing a command that already ran (1215).
 - **Cursor and Gemini CLI agents** run their own tools with no roko command guard. They run
   only in per-task worktrees, where a destructive git command cannot reach the operator's
-  checkout, unless `[runner] allow_unguarded_agents_in_checkout` is set (1214, 1216).
+  checkout, unless `[runner] allow_unguarded_agents_in_checkout` is set (1214, 1216). A
+  Gemini CLI run under a contract that restricts its tools gets only the built-in tools the
+  contract permits (the CLI's `tools.core`) and no MCP server (gap-499894).
 - **No OS sandbox** confines any agent process (gap-8f8544, held); Codex keeps its own
   sandbox unless the sandbox level is `none` or `observe` (1213).
 

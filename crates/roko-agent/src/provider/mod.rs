@@ -1519,6 +1519,22 @@ pub enum AgentCreationError {
         "Provider {0:?} cannot enforce a tool allowlist: its built-in tools have no binding allowlist"
     )]
     ToolAllowlistUnsupported(ProviderKind),
+    #[error(
+        "Provider {provider:?} cannot take the argument {argument:?} under a contract that \
+         restricts its tools: it would widen what the agent may call"
+    )]
+    ConflictingArgument {
+        provider: ProviderKind,
+        argument: String,
+    },
+    #[error(
+        "Provider {provider:?} could not write the settings that hold it to its contract's \
+         tools: {reason}"
+    )]
+    ContractSettingsUnwritable {
+        provider: ProviderKind,
+        reason: String,
+    },
 }
 
 #[cfg(test)]

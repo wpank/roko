@@ -3266,9 +3266,13 @@ mod tests {
     }
 
     /// Build a router with BOTH `require_api_key` AND `require_scope` layered,
-    /// mounting a trivial POST handler at the given path.
+    /// mounting a trivial POST handler at the given path. The router holds
+    /// the state's workspace, a temp directory, until it is dropped: an
+    /// accepted key's use is written to that workspace's `.roko/api-keys.json`
+    /// while the request runs (bug-6f70e8).
     fn full_auth_app(auth: ServeAuthConfig, route: &str) -> Router {
-        let state = make_test_state(auth);
+        let workspace = tempdir().expect("invariant: tempdir creates");
+        let state = make_test_state_at(workspace.path(), auth);
         let handler = || async { StatusCode::NO_CONTENT };
         // Layer order: require_scope outer (runs after auth), require_api_key
         // inner (runs first, injects AuthContext).
@@ -3279,6 +3283,7 @@ mod tests {
                 require_scope,
             ))
             .layer(axum::middleware::from_fn_with_state(state, require_api_key))
+            .layer(Extension(std::sync::Arc::new(workspace)))
     }
 
     async fn fixture_response(app: Router, key: &str, method: Method, uri: &str) -> Response {

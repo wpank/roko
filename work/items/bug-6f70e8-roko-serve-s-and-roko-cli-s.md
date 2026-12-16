@@ -9,13 +9,16 @@ goal = "tooling"
 size = "M"
 subsystem = ["roko-serve", "roko-cli", "roko-learn"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-16
 last_verified = 2026-12-09
 source = "W2's TMPDIR probe of main e440a3d02's 241 test binaries (refactor round, 2026-12-09)"
 discovered_from = "agent:W2 (refactor round 2026-12-09), while fixing bug-0e081d"
 anchors = ["crates/roko-learn/src/provider_health.rs::ProviderHealthRegistry", "crates/roko-serve/src/service_factory.rs", "crates/roko-neuro/src/episode_completion.rs::DistillationSpend"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["bug-0e081d", "bug-234204"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn a_registry_that_recorded_nothing_writes_nothing' crates/roko-learn/src && grep -q 'background_writes::settled(temp.path())' crates/roko-cli/src/graph_task_dispatch/budget.rs && cargo test -p roko-learn --lib a_registry_that_recorded_nothing_writes_nothing && cargo test -p roko-serve --test plan_authoring && d=$(mktemp -d) && TMPDIR=$d cargo test -p roko-serve --test plan_authoring && [ -z \"$(ls -A \"$d\")\" ]"
 +++
 
 ## Problem
@@ -54,3 +57,27 @@ started them: a caller that drops a workspace cannot rely on its state having se
 ## Done when
 
 Each binary above, run with an empty TMPDIR, leaves nothing there.
+
+## Notes
+
+2026-12-16 (R2-8, refactor round 2): fixed; the TMPDIR probe of 7af3bd6a6 and of the fix ran every test binary with an
+empty TMPDIR each, and bisected what was left.
+
+- roko-serve: the `provider-health.json.lock` directories (96 in the lib's run, and those of the integration tests)
+  were `ProviderHealthRegistry`'s save on drop, which wrote a registry that had recorded nothing after the test's
+  `TempDir` was gone. With bug-c3c2dc's change a save writes only the outcomes recorded since the last one, so a
+  registry that recorded nothing writes nothing (`a_registry_that_recorded_nothing_writes_nothing`). Every
+  integration test named above now leaves nothing.
+- roko-cli lib's `.roko/learn/costs.jsonl`: not the episode distillation the item guessed, but
+  `graph_task_dispatch::budget`'s tests (`no_budget_and_a_zero_daily_ceiling_let_a_spent_day_dispatch`,
+  `plan_ceiling_refuses_an_unpriced_call`, and three with the same race) dropping their `TempDir` while an admitted
+  call's cost row, a `background_writes::spawn` write, was pending. They wait for `background_writes::settled` first,
+  as the other dispatch tests do.
+- The rest of roko-serve lib's leftovers: `routes::middleware`'s `full_auth_app` dropped its `TempDir` before the
+  test made its request, so the key registry's use record created it again (`api-keys.json`); the router now holds
+  it. `feedback::tests` wrote `temp_dir()/roko-feedback-<uuid>` (now `tempdir()`, bug-d5cddf). The two
+  `routes::plans` plan-generation tests are fixed on work/r2-serve (28fbd9f25); `routes::research` and
+  `routes::templates`, the last ones, are deleted there.
+
+After the fix (with work/r2-serve's), roko-cli lib leaves only the per-process `roko-check-gh-<pid>-…` directory of
+`child_env::check_gh_config_dir`, which is by design (bug-234204's notes).

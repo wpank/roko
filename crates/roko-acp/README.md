@@ -107,11 +107,12 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
 Files under `.roko/`:
 
 - It appends to `.roko/episodes.jsonl` and `.roko/learn/efficiency.jsonl`.
-- It reads and writes these shared stores: `.roko/learn/cascade-router.json`, `.roko/learn/provider-health.json`,
-  `.roko/learn/experiments.json` and `.roko/learn/gate-thresholds.json`. Gate thresholds are written under the same
-  file lock that Graph runs use.
+- It reads and writes these shared stores: `.roko/learn/provider-health.json`, `.roko/learn/experiments.json` and
+  `.roko/learn/gate-thresholds.json`. Gate thresholds are written under the same file lock that Graph runs use. It
+  reads `.roko/learn/cascade-router.json` and trains no router (find-e6f156).
 - It reads `.roko/learn/playbooks/` and the knowledge store (`roko_neuro::KnowledgeStore`). After a turn it hands
-  the episode to roko-neuro's background distillation (`roko_neuro::spawn_recorded_episode_distillation`).
+  the episode to roko-neuro's background distillation (`roko_neuro::spawn_recorded_episode_distillation`), whose
+  task the server waits for at shutdown.
 - It keeps the workspace's "always allow" decisions in `.roko/trust/permissions.json`.
 - It runs a dream consolidation into `.roko/dreams/` only when `[learning.dreams] trigger_on_acp_episodes` is on.
 
@@ -130,8 +131,8 @@ cargo test -p roko-acp --test provider_failover
 - `tests/protocol_conformance.rs`: the protocol methods over an in-memory transport: initialize, new, list, prompt
   and cancel a session, set its mode, errors, and config warnings.
 - `tests/provider_failover.rs`: failover between fake Claude CLIs, and a quarantined provider skipped next time.
-- `tests/telemetry_integration.rs`: a prompt writes its episode, router observation and usage update; a failed
-  dispatch still logs its episode.
+- `tests/telemetry_integration.rs`: a prompt writes its episode and usage update and leaves the cascade router as it
+  was; a failed dispatch still logs its episode.
 - The unit tests in `src/bridge_events/tests.rs` check updates against `tests/fixtures/acp-v1-subset.schema.json`.
 
 ## Why it looks like this

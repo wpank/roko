@@ -9,7 +9,7 @@ goal = "core"
 size = "S"
 subsystem = ["roko-cli/run_index"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-16
 source = "worker W1 while fixing bug-02f151 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 W1 (bug-02f151)"
 anchors = ["crates/roko-cli/src/commands/run_index.rs::create_staged_file", "crates/roko-cli/src/commands/run_index.rs::RepairLocks"]
@@ -17,7 +17,7 @@ lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["bug-02f151"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "grep -qw 'fn repaired_indexes_and_locks_are_private_under_umask_002' crates/roko-cli/src/commands/run_index.rs && cargo test -p roko-cli --lib commands::run_index::tests::repaired_indexes_and_locks_are_private_under_umask_002"
+command = "grep -qw 'fn repaired_indexes_and_locks_are_private_under_umask_002' crates/roko-cli/src/commands/run_index.rs && cargo test -p roko-cli --bin roko commands::run_index::tests::repaired_indexes_and_locks_are_private_under_umask_002"
 +++
 
 ## Problem
@@ -67,3 +67,7 @@ A repair under umask 002 leaves indexes and locks at 0600 and serve reads the re
 ## Notes
 
 The directories the repair creates go through `roko_core::roko_dir::create_dir_all` since bug-02f151.
+
+2026-12-16 (R2-8): the verify named `--lib`, but `commands::run_index` is in the `roko` binary's own `commands`
+module, not the library's, so `cargo test -p roko-cli --lib <filter>` matched no test and passed whatever the code
+did. It now runs `--bin roko`.

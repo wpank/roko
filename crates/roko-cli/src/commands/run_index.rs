@@ -3,6 +3,11 @@
 //! This command is intentionally disconnected from server startup and HTTP
 //! request handling. Global JSONL generations remain authoritative; indexes
 //! are disposable read projections rebuilt only after an explicit `--apply`.
+//!
+//! What a repair creates under `.roko` is private whatever the umask, as
+//! roko's own state is: directories 0700 (`roko_core::roko_dir`), the rebuilt
+//! indexes and the maintenance locks 0600. roko's secure opens refuse an
+//! index or a lock that others can write (bug-e6382e).
 
 use crate::{Cli, EXIT_FAILURE, EXIT_SUCCESS, resolve_workdir};
 use anyhow::{Context as _, Result, bail};
@@ -620,7 +625,7 @@ impl StagingSet {
             self.nonce
         ));
         reject_absent(&temp_path, "repair staging file")?;
-        OpenOptions::new()
+        private_file_options()
             .create_new(true)
             .write(true)
             .open(&temp_path)
@@ -764,7 +769,7 @@ impl RepairLocks {
                 continue;
             }
             reject_symlink_if_present(&path, "maintenance lock")?;
-            let file = OpenOptions::new()
+            let file = private_file_options()
                 .create(apply)
                 .read(true)
                 .write(true)
@@ -788,6 +793,19 @@ impl Drop for RepairLocks {
             let _ = file.unlock();
         }
     }
+}
+
+/// Options that create a file owner-only (0600) whatever the umask, as roko
+/// creates its files under `.roko` (`roko_core::roko_dir`). The secure opens
+/// that read a run's index (`roko_fs::run_index`) and take the runtime event
+/// log's writer lease (`roko_runtime::JsonlLogger`) refuse a file its group
+/// or the world can write, which the umask alone makes them under umask 002
+/// (bug-e6382e).
+fn private_file_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
 }
 
 fn ensure_index_path(path: &Path, roko_dir: &Path) -> Result<()> {
@@ -1094,5 +1112,89 @@ mod tests {
             .expect_err("symlinked output must fail closed");
         assert!(error.to_string().contains("symlink"));
         assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
+    }
+
+    /// bug-e6382e: under umask 002, Ubuntu's default for a user with their
+    /// own group, a repair leaves the index it rebuilds and the locks it
+    /// creates owner-only, so roko's secure opens take them: the index reads
+    /// back as serve reads it, and the runtime event log takes its writer
+    /// lease. The test runs itself again in a child process under that
+    /// umask, as the umask is the whole process's.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn repaired_indexes_and_locks_are_private_under_umask_002() {
+        const CHILD: &str = "ROKO_TEST_UMASK_002_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", r#"umask 002 && exec "$0" "$@""#])
+                .arg(std::env::current_exe().expect("the test binary"))
+                .args([
+                    "--exact",
+                    "commands::run_index::tests::repaired_indexes_and_locks_are_private_under_umask_002",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .expect("run the test under umask 002");
+            assert!(
+                output.status.success(),
+                "under umask 002:\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "the child ran no test: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+
+        use std::io::Read as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let workspace = tempfile::tempdir().unwrap();
+        let probe = workspace.path().join("probe");
+        std::fs::write(&probe, b"").unwrap();
+        assert_eq!(mode(&probe), 0o664, "the child runs under umask 002");
+        let roko = workspace.path().join(".roko");
+        std::fs::create_dir_all(&roko).unwrap();
+        std::fs::write(
+            roko.join("events.jsonl"),
+            b"{\"type\":\"run.started\",\"run_id\":\"run-1\"}\n",
+        )
+        .unwrap();
+
+        let report = repair_indexes(workspace.path(), true, 1_000_000, 100, 100, 10).unwrap();
+        assert!(report.applied, "{report:?}");
+
+        let index =
+            roko_fs::run_index::run_index_path(&roko.join("events.jsonl"), "run-1").unwrap();
+        assert_eq!(mode(&index), 0o600);
+        let mut indexed = String::new();
+        roko_fs::run_index::open_existing_run_index(&index)
+            .expect("the secure open takes the rebuilt index")
+            .read_to_string(&mut indexed)
+            .unwrap();
+        assert!(indexed.contains("\"run_id\":\"run-1\""), "{indexed}");
+        for lock in [
+            "runtime/cache-gc.lock",
+            "runtime/roko.lock",
+            "runtime/run-index-repair.lock",
+            "events.jsonl.lock",
+            "runtime-events.jsonl.lock",
+        ] {
+            assert_eq!(mode(&roko.join(lock)), 0o600, "{lock}");
+        }
+        let runtime_log = roko_runtime::JsonlLogger::from_roko_dir(&roko);
+        let event = roko_core::runtime_event::RuntimeEvent::GatePassed {
+            run_id: "run-2".into(),
+            gate_name: "compile".into(),
+            duration_ms: 10,
+        };
+        assert!(
+            runtime_log.consume_with_run_cursor(&event).is_some(),
+            "the runtime event log takes its writer lease"
+        );
     }
 }

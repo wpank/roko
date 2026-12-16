@@ -2,7 +2,7 @@
 id = "bug-cb97e2"
 kind = "bug"
 title = "runner_integration's agent_contract_check_pre_execution_rejects_unknown_tool fails on main: it expects check_pre_execution to refuse a tool outside allowed_tools, which EffectiveToolPolicy decides since gap-5a09e2"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
@@ -10,6 +10,7 @@ subsystem = ["roko-cli/tests"]
 created = 2026-12-16
 updated = 2026-12-16
 last_verified = 2026-12-16
+last_verified_rev = "66d1b45e2"
 source = "refactor round 2, R2-9 sec final test run, 2026-12-16"
 discovered_from = "gap-5a09e2"
 anchors = ["crates/roko-cli/tests/runner_integration.rs", "crates/roko-agent/src/safety/contract.rs::check_pre_execution"]
@@ -17,6 +18,13 @@ links = { depends_on = [], blocks = [], related = ["gap-5a09e2"], supersedes = [
 
 [[verify]]
 command = "cargo test -p roko-cli --test runner_integration"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T18:22:42Z"
+commit = "66d1b45e2"
+forced = false
+evidence = "66d1b45e2: the duplicate of bug-0b7201, fixed by the same commit. runner_integration checks the contract allowlist through SafetyLayer::check_pre_execution, which asks EffectiveToolPolicy first since gap-5a09e2; cargo test -p roko-cli --test runner_integration passes 5 of 5."
 +++
 
 ## Problem

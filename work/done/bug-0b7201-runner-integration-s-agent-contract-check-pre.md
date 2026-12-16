@@ -2,7 +2,7 @@
 id = "bug-0b7201"
 kind = "bug"
 title = "runner_integration's agent_contract_check_pre_execution_rejects_unknown_tool fails on local main: check_pre_execution no longer rejects write_file for the test's role"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,12 +11,22 @@ subsystem = ["roko-agent/safety"]
 created = 2026-12-16
 updated = 2026-12-16
 last_verified = 2026-12-16
+last_verified_rev = "66d1b45e2"
 source = "worker R2-5 baseline run of cargo test -p roko-cli at 7af3bd6a6 (refactor round 2, 2026-12-16)"
 anchors = ["crates/roko-cli/tests/runner_integration.rs", "crates/roko-agent/src/safety/"]
 links = { depends_on = [], blocks = [], related = ["gap-5a09e2"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "cargo test -p roko-cli --test runner_integration agent_contract_check_pre_execution_rejects_unknown_tool"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T18:22:34Z"
+commit = "66d1b45e2"
+by = "commit trailer"
+executor = "unknown"
+forced = false
+evidence = "Closed by 66d1b45e2: tests: runner_integration checks a contract's allowlist through SafetyLayer, which enforces it since gap-5a09e2"
 +++
 
 ## Problem

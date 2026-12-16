@@ -3,6 +3,7 @@
 use crate::*;
 use chrono::{DateTime, NaiveDate, Utc};
 use roko_cli::DashboardData;
+use roko_cli::term_style;
 use roko_cli::tui::dashboard::AgentSummary;
 use roko_fs::RokoLayout;
 use roko_learn::efficiency::AgentEfficiencyEvent;
@@ -305,7 +306,7 @@ fn render_overview(state: &ShowState) -> String {
         "total",
         &format!(
             "{} across {} turn(s)",
-            format_cost(total.cost_usd),
+            term_style::money(total.cost_usd),
             total.turns
         ),
     );
@@ -314,8 +315,8 @@ fn render_overview(state: &ShowState) -> String {
         "tokens",
         &format!(
             "{} input, {} output",
-            format_count(total.input_tokens),
-            format_count(total.output_tokens)
+            term_style::count(total.input_tokens),
+            term_style::count(total.output_tokens)
         ),
     );
 
@@ -336,11 +337,11 @@ fn render_costs(state: &ShowState) -> String {
     let total = cost_total(events.iter().copied());
     push_section(&mut out, "summary");
     push_kv(&mut out, "turns", &total.turns.to_string());
-    push_kv(&mut out, "total cost", &format_cost(total.cost_usd));
+    push_kv(&mut out, "total cost", &term_style::money(total.cost_usd));
     push_kv(
         &mut out,
         "avg turn cost",
-        &format_cost(if total.turns == 0 {
+        &term_style::money(if total.turns == 0 {
             0.0
         } else {
             total.cost_usd / total.turns as f64
@@ -354,7 +355,7 @@ fn render_costs(state: &ShowState) -> String {
             "all time",
             &format!(
                 "{} across {} turn(s)",
-                format_cost(all_time.cost_usd),
+                term_style::money(all_time.cost_usd),
                 all_time.turns
             ),
         );
@@ -371,10 +372,10 @@ fn render_costs(state: &ShowState) -> String {
                 &model,
                 &format!(
                     "{} | {} turn(s) | {} in / {} out",
-                    format_cost(aggregate.cost_usd),
+                    term_style::money(aggregate.cost_usd),
                     aggregate.turns,
-                    format_count(aggregate.input_tokens),
-                    format_count(aggregate.output_tokens)
+                    term_style::count(aggregate.input_tokens),
+                    term_style::count(aggregate.output_tokens)
                 ),
             );
         }
@@ -391,7 +392,7 @@ fn render_costs(state: &ShowState) -> String {
                 &task,
                 &format!(
                     "{} | {} turn(s)",
-                    format_cost(aggregate.cost_usd),
+                    term_style::money(aggregate.cost_usd),
                     aggregate.turns
                 ),
             );
@@ -409,7 +410,7 @@ fn render_costs(state: &ShowState) -> String {
                 &day,
                 &format!(
                     "{} | {} turn(s)",
-                    format_cost(aggregate.cost_usd),
+                    term_style::money(aggregate.cost_usd),
                     aggregate.turns
                 ),
             );
@@ -453,10 +454,10 @@ fn push_recent_runs(out: &mut String, state: &ShowState) {
                 run.tasks_completed,
                 run.tasks_failed,
                 run.tasks_unverified,
-                format_count(run.total_tokens_in),
-                format_count(run.total_tokens_out),
-                format_cost(run.total_cost_usd),
-                format_duration_ms(run.duration_ms as f64)
+                term_style::count(run.total_tokens_in),
+                term_style::count(run.total_tokens_out),
+                term_style::money(run.total_cost_usd),
+                term_style::duration_ms(run.duration_ms as f64)
             ),
         );
     }
@@ -565,7 +566,7 @@ fn render_learning(state: &ShowState) -> String {
                 model,
                 &format!(
                     "{} success over {} trial(s)",
-                    format_percent(ratio(stats.successes as usize, stats.trials as usize)),
+                    term_style::percent(ratio(stats.successes as usize, stats.trials as usize)),
                     stats.trials
                 ),
             );
@@ -605,9 +606,9 @@ fn render_learning(state: &ShowState) -> String {
                 &gate.gate_name,
                 &format!(
                     "{} pass | {} run(s) | avg {}",
-                    format_percent(gate.pass_rate),
+                    term_style::percent(gate.pass_rate),
                     gate.total_runs,
-                    format_duration_ms(gate.avg_duration_ms)
+                    term_style::duration_ms(gate.avg_duration_ms)
                 ),
             );
         }
@@ -619,12 +620,12 @@ fn render_learning(state: &ShowState) -> String {
         push_kv(
             &mut out,
             "cost efficiency",
-            &format_percent(cfactor.components.cost_efficiency),
+            &term_style::percent(cfactor.components.cost_efficiency),
         );
         push_kv(
             &mut out,
             "knowledge growth",
-            &format_percent(cfactor.components.knowledge_growth),
+            &term_style::percent(cfactor.components.knowledge_growth),
         );
     } else {
         push_empty(
@@ -673,7 +674,7 @@ fn render_history(state: &ShowState) -> String {
                     event.task_id,
                     event.agent_id,
                     event.model,
-                    format_cost(event.cost_usd)
+                    term_style::money(event.cost_usd)
                 ),
             );
         }
@@ -718,7 +719,7 @@ fn render_work_detail(state: &ShowState, work_id: &str) -> Result<String> {
         );
     }
     if let Some(cost) = item.cost_usd {
-        push_kv(&mut out, "cost", &format_cost(cost));
+        push_kv(&mut out, "cost", &term_style::money(cost));
     }
 
     if let Some(plan) = state.data.plans.iter().find(|plan| plan.id == item.id) {
@@ -754,14 +755,14 @@ fn render_work_detail(state: &ShowState, work_id: &str) -> Result<String> {
         push_empty(&mut out, "No related efficiency events found.");
     } else {
         push_kv(&mut out, "turns", &related_costs.turns.to_string());
-        push_kv(&mut out, "cost", &format_cost(related_costs.cost_usd));
+        push_kv(&mut out, "cost", &term_style::money(related_costs.cost_usd));
         push_kv(
             &mut out,
             "tokens",
             &format!(
                 "{} input, {} output",
-                format_count(related_costs.input_tokens),
-                format_count(related_costs.output_tokens)
+                term_style::count(related_costs.input_tokens),
+                term_style::count(related_costs.output_tokens)
             ),
         );
     }
@@ -1304,7 +1305,7 @@ fn format_pass_rate(total: &CostAggregate) -> String {
     }
     format!(
         "{} ({} of {} gate verdict(s))",
-        format_percent(ratio(total.passed, total.verdicts)),
+        term_style::percent(ratio(total.passed, total.verdicts)),
         total.passed,
         total.verdicts
     )
@@ -1484,7 +1485,7 @@ fn push_learning_summary(state: &ShowState, out: &mut String) {
     push_kv(
         out,
         "routing confidence",
-        &format_percent(ratio(successes, trials)),
+        &term_style::percent(ratio(successes, trials)),
     );
     push_kv(out, "routing trials", &trials.to_string());
     push_kv(
@@ -1506,12 +1507,12 @@ fn push_work_item_row(out: &mut String, item: &WorkItemSummary) {
     };
     let cost = item
         .cost_usd
-        .map(|cost| format!(" | {}", format_cost(cost)))
+        .map(|cost| format!(" | {}", term_style::money(cost)))
         .unwrap_or_default();
     let prompt = if item.prompt.is_empty() {
         String::new()
     } else {
-        format!(" | {}", truncate(&item.prompt, 64))
+        format!(" | {}", term_style::truncate(&item.prompt, 64))
     };
     push_kv(
         out,
@@ -1539,7 +1540,7 @@ fn push_section(out: &mut String, title: &str) {
 }
 
 fn push_kv(out: &mut String, key: &str, value: &str) {
-    let _ = writeln!(out, "  {:<22} {}", truncate(key, 22), value);
+    let _ = writeln!(out, "  {:<22} {}", term_style::truncate(key, 22), value);
 }
 
 fn push_empty(out: &mut String, message: &str) {
@@ -1666,52 +1667,12 @@ fn ratio(numerator: usize, denominator: usize) -> f64 {
     }
 }
 
-fn format_percent(value: f64) -> String {
-    format!("{:.1}%", value * 100.0)
-}
-
-fn format_cost(value: f64) -> String {
-    format!("${value:.4}")
-}
-
-fn format_count(value: u64) -> String {
-    let text = value.to_string();
-    let mut out = String::new();
-    for (idx, ch) in text.chars().rev().enumerate() {
-        if idx > 0 && idx % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out.chars().rev().collect()
-}
-
-fn format_duration_ms(value: f64) -> String {
-    if value >= 1000.0 {
-        format!("{:.2}s", value / 1000.0)
-    } else {
-        format!("{value:.0}ms")
-    }
-}
-
 fn non_empty(value: &str, fallback: &str) -> String {
     if value.trim().is_empty() {
         fallback.to_string()
     } else {
         value.to_string()
     }
-}
-
-fn truncate(value: &str, max_chars: usize) -> String {
-    if value.chars().count() <= max_chars {
-        return value.to_string();
-    }
-    let mut out = value
-        .chars()
-        .take(max_chars.saturating_sub(1))
-        .collect::<String>();
-    out.push('.');
-    out
 }
 
 #[cfg(test)]
@@ -1832,27 +1793,27 @@ mod tests {
         );
         for (key, value) in [
             ("turns", "2"),
-            ("total cost", "$1.0000"),
+            ("total cost", "$1.00"),
             ("gate pass rate", "100.0% (1 of 1 gate verdict(s))"),
-            ("all time", "$101.0000 across 3 turn(s)"),
-            ("plan-a:T01", "$1.0000 | 2 turn(s)"),
-            ("2026-09-30", "$1.0000 | 2 turn(s)"),
+            ("all time", "$101.00 across 3 turn(s)"),
+            ("plan-a:T01", "$1.00 | 2 turn(s)"),
+            ("2026-09-30", "$1.00 | 2 turn(s)"),
         ] {
             assert!(costs.contains(&kv(key, value)), "{key}: {costs}");
         }
         assert!(!costs.contains("2026-05-10"), "{costs}");
         let overview = render_overview(&show_state(&events, window));
         assert!(
-            overview.contains(&kv("total", "$1.0000 across 2 turn(s)")),
+            overview.contains(&kv("total", "$1.00 across 2 turn(s)")),
             "{overview}"
         );
 
         let costs = render_costs(&show_state(&events, ActivityWindow::All));
         for (key, value) in [
             ("turns", "3"),
-            ("total cost", "$101.0000"),
+            ("total cost", "$101.00"),
             ("gate pass rate", "50.0% (1 of 2 gate verdict(s))"),
-            ("2026-05-10", "$100.0000 | 1 turn(s)"),
+            ("2026-05-10", "$100.00 | 1 turn(s)"),
         ] {
             assert!(costs.contains(&kv(key, value)), "{key}: {costs}");
         }
@@ -1893,8 +1854,8 @@ mod tests {
         let costs = render_costs(&load_show_state(temp.path(), ActivityWindow::All));
         let newest = kv(
             "2026-10-01 09:30",
-            "run-new | 2 completed, 1 failed, 0 unverified | 12,000 in / 3,400 out | $1.5000 \
-             | 90.00s",
+            "run-new | 2 completed, 1 failed, 0 unverified | 12,000 in / 3,400 out | $1.50 \
+             | 1m 30s",
         );
         let (Some(new_at), Some(old_at)) = (costs.find(&newest), costs.find("run-old")) else {
             panic!("both runs are listed: {costs}");

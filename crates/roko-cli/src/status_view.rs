@@ -64,7 +64,9 @@ pub struct RunEntry {
     /// JSON).
     #[serde(serialize_with = "serialize_tasks")]
     pub tasks: (usize, usize),
-    /// What it spent.
+    /// What it spent: SPENT by the one rule
+    /// ([`crate::graph_checkpoint::CheckpointInspection::spent_usd`]), so a
+    /// running run reads as `roko plan status` reads it.
     pub spent_usd: f64,
     /// The plan's directory, as a person types it: what `roko run` takes.
     pub dir: String,
@@ -168,13 +170,16 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
         };
         let total = tasks.tasks.len();
         let state = RunState::from_checkpoint(status);
+        let inspection = crate::graph_checkpoint::inspect_canonical_checkpoint(workdir, &plan_id)
+            .ok()
+            .flatten();
         let passed = if state == RunState::Passed {
             total
         } else {
-            crate::graph_checkpoint::inspect_canonical_checkpoint(workdir, &plan_id)
-                .ok()
-                .flatten()
-                .map_or(0, |inspection| inspection.passed_tasks())
+            inspection.as_ref().map_or(
+                0,
+                crate::graph_checkpoint::CheckpointInspection::passed_tasks,
+            )
         };
         let name = if one_task_run {
             format!(
@@ -192,16 +197,16 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
                 }
                 None => None,
             };
-        let spent_micro = manifest["committed"]["spent_micro_usd"]
-            .as_u64()
-            .unwrap_or(0);
         runs.push(RunEntry {
             plan_id,
             name,
             state,
             at_ms: manifest["updated_at_ms"].as_i64().unwrap_or(0),
             tasks: (passed.min(total), total),
-            spent_usd: spent_micro as f64 / 1_000_000.0,
+            spent_usd: inspection
+                .as_ref()
+                .and_then(crate::graph_checkpoint::CheckpointInspection::spent_usd)
+                .unwrap_or(0.0),
             dir,
             merge_command,
         });

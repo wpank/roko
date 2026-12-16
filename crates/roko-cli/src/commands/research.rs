@@ -166,7 +166,12 @@ fn tail_lines_bounded(path: &Path, max_lines: usize) -> Result<(String, usize, u
 }
 
 #[allow(clippy::too_many_lines)]
-pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
+pub(crate) async fn cmd_research(
+    cli: &Cli,
+    agent: &AgentArgs,
+    resume: Option<&str>,
+    cmd: ResearchCmd,
+) -> Result<i32> {
     use roko_cli::agent_exec::{AgentExecOpts, run_agent};
     use roko_cli::plan_authoring::AuthoringSpend;
     use roko_cli::research::{ResearchMode, build_research_prompt};
@@ -185,23 +190,24 @@ pub(crate) async fn cmd_research(cli: &Cli, cmd: ResearchCmd) -> Result<i32> {
     roko_cli::research::ensure_dirs(&workdir)?;
     let config = roko_core::config::loader::load_config_unified(&workdir)
         .with_context(|| format!("load config from {}", workdir.display()))?;
-    // The global flags win over the config: --model, --resume, --role (a
-    // research agent is a researcher unless it says otherwise), --effort.
+    // The flags win over the config: the global --model, and research's
+    // --resume, --role (a research agent is a researcher unless it says
+    // otherwise) and --effort.
     // Without --model, an agent runs on its role's `[agent.roles.<role>]
     // model`, else `[agent] default_model`: the precedence every command
     // outside a plan run shares, which the agent call applies
     // (`agent_exec::exec_model`).
     let model_ref = cli.model.as_deref();
-    let resume_session = cli.resume.as_deref();
+    let resume_session = resume;
     let agent_command = config
         .agent
         .command
         .clone()
         .unwrap_or_else(|| "claude".to_string());
     let agent_env = config.agent.env.clone().unwrap_or_default();
-    let resolved_role = cli.role.as_deref().unwrap_or("researcher");
+    let resolved_role = agent.role.as_deref().unwrap_or("researcher");
     // #181: the role's effort, unless --effort says otherwise.
-    let cli_effort = cli.effort.map(|effort| effort.to_string());
+    let cli_effort = agent.effort.map(|effort| effort.to_string());
     let researcher_effort = cli_effort
         .as_deref()
         .unwrap_or_else(|| config.agent.effort_for_role(resolved_role));

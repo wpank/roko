@@ -197,13 +197,14 @@ pub static TOPICS: &[TopicEntry] = &[
         name: "env",
         title: "Environment Variables",
         summary: "Roko reads ~105 environment variables across the workspace. The most \
-                  important are the CLI overrides (ROKO_MODEL, ROKO_EFFORT, ROKO_ROLE, \
-                  ROKO_QUIET, ROKO_LOG_FORMAT), provider API keys (ANTHROPIC_API_KEY, \
+                  important are the CLI overrides (ROKO_MODEL, ROKO_QUIET, ROKO_LOG_FORMAT, \
+                  and ROKO_ROLE and ROKO_EFFORT for run and research), provider API keys (ANTHROPIC_API_KEY, \
                   OPENAI_API_KEY, GEMINI_API_KEY, PERPLEXITY_API_KEY), and the config \
                   override ROKO_CONFIG. Run `roko config env list` for the full registry.",
         detail: "Environment variables are organized into categories: \
-                 (1) CLI overrides: ROKO_MODEL, ROKO_EFFORT, ROKO_ROLE, ROKO_QUIET, \
-                 ROKO_LOG_FORMAT override CLI flags and config values. \
+                 (1) CLI overrides: ROKO_MODEL, ROKO_QUIET and ROKO_LOG_FORMAT stand in \
+                 for the global flags; ROKO_ROLE and ROKO_EFFORT for `--role` and \
+                 `--effort` on run and research. \
                  (2) Logging: ROKO_LOG (or RUST_LOG), ROKO_TIMING, ROKO_LOG_RAW, \
                  ROKO_VERBOSE, ROKO_DEBUG control verbosity and diagnostics. \
                  (3) TUI/accessibility: ROKO_REDUCED_MOTION, ROKO_HIGH_CONTRAST, \
@@ -470,21 +471,14 @@ where
 fn global_flag_takes_value(flag: &str) -> bool {
     matches!(
         flag,
-        "--config"
-            | "--role"
-            | "--model"
-            | "--repo"
-            | "--resume"
-            | "--effort"
-            | "--log-format"
-            | "--color"
+        "--config" | "--model" | "--repo" | "--workdir" | "--log-format" | "--color"
     )
 }
 
 fn global_flag_is_bool(flag: &str) -> bool {
     matches!(
         flag,
-        "--json" | "--quiet" | "--headless" | "--timing" | "--no-serve" | "--help" | "--version"
+        "--json" | "--quiet" | "--verbose" | "--timing" | "--no-serve" | "--help" | "--version"
     )
 }
 

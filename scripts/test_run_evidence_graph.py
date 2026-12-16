@@ -155,7 +155,7 @@ class GraphRunCase(unittest.TestCase):
         result = subprocess.run(
             [
                 sys.executable, str(COLLECTOR), "--require-events", "--deadline", "120", "--label", plan,
-                "--", str(ROKO_BIN), "plan", "run", f"plans/{plan}", "--no-tui", "--max-retries", "0",
+                "--", str(ROKO_BIN), "plan", "run", f"plans/{plan}", "--max-retries", "0",
                 "--log-file", "{bundle}/events.jsonl", *native,
             ],
             cwd=self.ws,

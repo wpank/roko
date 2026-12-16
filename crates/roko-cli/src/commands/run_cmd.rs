@@ -124,49 +124,85 @@ pub fn resolve_run_route(input: &RunRouteInput) -> RunRoute {
     base
 }
 
-/// What `roko run` was asked to do: its flags, as clap parsed them.
-#[derive(Debug, Clone, Default)]
+/// `roko run`'s options, as clap parses them: the prompt or plan directory
+/// and the flags of either kind of run.
+#[derive(Debug, Clone, Default, clap::Args)]
 pub(crate) struct RunArgs {
-    /// The prompt words, or one plan directory.
-    pub(crate) input: Vec<String>,
-    /// `--plan`: write a plan first, whatever the prompt's size.
+    /// The prompt (quote it), or a plan directory such as `plans/<slug>`.
+    #[arg(value_name = "PROMPT_OR_PLAN", required = true, num_args = 1..)]
+    pub(crate) prompt: Vec<String>,
+    /// Write a plan before running, whatever the prompt's size.
+    #[arg(long)]
     pub(crate) plan: bool,
-    /// `--dry-run`: print the route, or with `--plan` write the plan and stop.
+    /// Run nothing: show how the prompt would run, or with `--plan` write
+    /// the plan and stop. With a plan directory, preview the plan.
+    #[arg(long)]
     pub(crate) dry_run: bool,
-    /// `--yes`: run a `--plan` plan without asking.
+    /// Run a `--plan` plan without asking first.
+    #[arg(long, short = 'y')]
     pub(crate) yes: bool,
-    /// `--complexity`: the forced size.
-    pub(crate) complexity: Option<PlanComplexity>,
-    /// `--context`: extra context for the planner.
+    /// Force the prompt's size instead of detecting it: trivial and simple
+    /// run one task, standard and complex write a plan first.
+    #[arg(long, value_enum)]
+    pub(crate) complexity: Option<RunComplexity>,
+    /// Additional context files, directories or globs for the planner.
+    #[arg(long = "context", value_name = "PATH")]
     pub(crate) context: Vec<PathBuf>,
-    /// `--no-cascade`.
+    /// Disable cascade routing for this run.
+    #[arg(long)]
     pub(crate) no_cascade: bool,
-    /// `--serve`: one task with the HTTP control plane.
+    /// Start the HTTP control plane alongside the run (one task).
+    #[arg(long)]
     pub(crate) serve: bool,
-    /// `--share`: one task with a share URL.
+    /// Generate a shareable URL for the run (one task; starts serve if needed).
+    #[arg(long)]
     pub(crate) share: bool,
-    /// `--provider`: the provider of a one-task run.
+    /// Override the provider for this run (e.g. anthropic, openai, ollama, moonshot).
+    #[arg(long)]
     pub(crate) provider: Option<String>,
-    /// `--max-retries`.
+    /// Retries after a failed attempt of a task.
+    #[arg(long)]
     pub(crate) max_retries: Option<u32>,
-    /// `--domain`: the work-domain label of a one-task run (9121).
+    /// The work domain of a one-task run (`code`, `research`, `docs`,
+    /// `chain` or a custom label), which picks its tool policy and
+    /// verifier pack. Default: the project's `default_domain`.
+    #[arg(long, value_name = "LABEL")]
     pub(crate) domain: Option<String>,
-    /// `--fresh` (plan directories only).
+    /// With a plan directory: archive old run state and start from scratch.
+    #[arg(long)]
     pub(crate) fresh: bool,
-    /// `--resume-plan` (plan directories only).
+    /// With a plan directory: resume from engine state, as `roko plan run
+    /// --resume-plan` does (bare: the Graph checkpoints in `.roko/state/graph/`).
+    #[arg(
+        long = "resume-plan",
+        value_name = "PATH",
+        num_args = 0..=1,
+        default_missing_value = ".roko/state/graph"
+    )]
     pub(crate) resume_plan: Option<PathBuf>,
-    /// `--no-holdout`: maximize mode for this run alone (decision 4115).
+    /// Maximize mode for this run alone, as `roko plan run --no-holdout`
+    /// sets it: no learning loop is withheld, no route explores and the
+    /// spec gate holds no task out, though every decision is still
+    /// logged (decision 4115).
+    #[arg(long)]
     pub(crate) no_holdout: bool,
-    /// `--no-audit`: no audits for this run alone (decision 7103).
+    /// Run no audits, as `roko plan run --no-audit` does: no green
+    /// attempt is drawn for a deep audit, for this run alone, so audits
+    /// spend nothing (decision 7103).
+    #[arg(long)]
     pub(crate) no_audit: bool,
-    /// `--tui` (plan directories only): the dashboard instead of the live view.
+    /// With a plan directory: open the full-screen dashboard on a
+    /// terminal instead of the live view, as `roko plan run --tui` does.
+    #[arg(long)]
     pub(crate) tui: bool,
+    #[command(flatten)]
+    pub(crate) agent: AgentArgs,
 }
 
 /// Main entry point for `roko run`.
 pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
     let workdir = resolve_workdir(cli);
-    let input = args.input.join(" ").trim().to_string();
+    let input = args.prompt.join(" ").trim().to_string();
     let out = roko_cli::cli_output::CliOutput::new(cli.quiet);
 
     if input.is_empty() {
@@ -226,8 +262,9 @@ pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
             );
             return Ok(EXIT_AGENT_FAILURE);
         }
-        return super::util::cmd_run(
+        return run_with_control_plane(
             cli,
+            &args.agent,
             input,
             args.serve,
             args.share,
@@ -245,7 +282,7 @@ pub(crate) async fn cmd_run(cli: &Cli, args: RunArgs) -> Result<i32> {
         .unwrap_or_default();
     let forced = args.complexity.is_some();
     // `--plan` plans whatever the size, so the prompt is not sized for it.
-    let complexity = match args.complexity {
+    let complexity = match args.complexity.map(RunComplexity::into_plan_complexity) {
         Some(complexity) => complexity,
         None if args.plan => PlanComplexity::Standard,
         None => {
@@ -404,40 +441,19 @@ async fn run_plan_dir(cli: &Cli, plans_dir: PathBuf, args: &RunArgs) -> Result<i
     }
 
     // Neither worktree flag: the run follows `[runner] worktree_per_task`,
-    // resolved as `roko plan run` resolves it (backlog 3112).
-    let (worktree_flag, no_worktree_flag) = (false, false);
-    let plan_cmd = PlanCmd::Run {
-        plans_dir,
+    // resolved as `roko plan run` resolves it (backlog 3112). A plan run
+    // started this way learns as usual (2219: `--frozen-learning` is a `plan
+    // run` flag).
+    let plan_cmd = PlanCmd::Run(super::plan::PlanRunArgs {
         resume_plan: args.resume_plan.clone(),
-        approval: args.tui,
-        no_tui: false,
+        tui: args.tui,
         max_retries: args.max_retries,
-        max_tasks: 0,
         dry_run: args.dry_run,
         fresh: args.fresh,
-        force_resume: false,
-        budget_override: None,
-        no_budget: false,
-        force: false,
-        dangerously_skip_permissions: false,
-        log_file: None,
-        skip_preflight: false,
-        screenshots: false,
-        screenshot_interval: 60,
-        screenshot_dir: None,
-        batch_size: None,
-        worktree_per_task: worktree_flag,
-        no_worktree_per_task: no_worktree_flag,
-        rich_topology: false,
-        // A one-task run learns as usual (2219: `--frozen-learning` is a
-        // `plan run` flag).
-        frozen_learning: false,
         no_holdout: args.no_holdout,
         no_audit: args.no_audit,
-        promote: None,
-        max_parallel_plans: None,
-        fail_fast: false,
-    };
+        ..super::plan::PlanRunArgs::for_plans(plans_dir)
+    });
     // Leaves the operator checkout as it found it: `roko plan run` does not
     // rebuild the plan indexes after a run that succeeds (1222, bug-26935e),
     // and this is the same run, so it does not either.
@@ -467,10 +483,10 @@ async fn run_one_task(
 
     let overrides = roko_cli::run::CliOverrides {
         model: cli.model.clone(),
-        role: cli.role.clone(),
+        role: args.agent.role.clone(),
         provider: args.provider.clone(),
         cascade_enabled: Some(!args.no_cascade),
-        effort: cli.effort.map(|e| e.to_string()),
+        effort: args.agent.effort.map(|e| e.to_string()),
     };
 
     tracing::debug!(
@@ -550,7 +566,7 @@ async fn run_prompt_plan(
                 }
             })
             .unwrap_or_default();
-        crate::commands::util::preflight_provider_for_model(&run_config, &model_key)?;
+        preflight_provider_for_model(&run_config, &model_key)?;
     }
 
     // Generate the plan from the prompt.
@@ -580,10 +596,10 @@ async fn run_prompt_plan(
         )
     });
     let written = generate_prompt_plan(
-        cli,
         workdir,
         prompt,
         &model_key,
+        args.agent.effort,
         &context_block,
         unattended,
         view.as_ref()
@@ -665,6 +681,7 @@ async fn run_prompt_plan(
         cli,
         workdir,
         &generated,
+        args.agent.effort,
         args.no_cascade,
         args.max_retries,
         args.no_holdout,
@@ -709,10 +726,11 @@ fn plan_answer_runs(answer: &str) -> bool {
 
 // ─── Shared: execute a plan directory through the Graph engine ──────────
 
-pub(crate) async fn run_plan_execution(
+async fn run_plan_execution(
     cli: &Cli,
     workdir: &Path,
     plans_dir: &Path,
+    effort: Option<Effort>,
     no_cascade: bool,
     max_retries: Option<u32>,
     no_holdout: bool,
@@ -766,7 +784,7 @@ pub(crate) async fn run_plan_execution(
         worktrees: WorktreeMode::resolve(None, workdir),
         interrupt: Some(interrupt),
         live_agent_output: roko_cli::graph_task_dispatch::LiveAgentOutput::for_local_run(workdir),
-        effort: cli.effort.map(|effort| effort.to_string()),
+        effort: effort.map(|effort| effort.to_string()),
         no_cascade,
         switches: RunSwitches {
             no_holdout,
@@ -817,15 +835,15 @@ fn write_header(
 /// generator prints nothing of its own; `progress` hears what it does
 /// (gap-3436e7).
 async fn generate_prompt_plan(
-    cli: &Cli,
     workdir: &Path,
     prompt: &str,
     model_key: &str,
+    effort: Option<Effort>,
     context: &str,
     unattended: bool,
     progress: Option<roko_cli::plan_generate::PlanProgressSink>,
 ) -> Result<(PathBuf, f64)> {
-    let effort = cli.effort.map(|e| e.to_string());
+    let effort = effort.map(|e| e.to_string());
     let slug = roko_cli::plan_generate::slugify(prompt);
     let request = roko_cli::plan_generate::PlanRequest {
         context: Some(context),
@@ -1175,4 +1193,261 @@ mod tests {
             assert!(!plan_answer_runs(no), "{no:?}");
         }
     }
+}
+
+// ─── --serve / --share: one task beside the HTTP control plane ──────────
+
+/// `roko run --serve` / `--share`: run the prompt as one task with the HTTP
+/// control plane beside it, publishing to the server's hub, and with
+/// `--share` write a shareable record of the run.
+async fn run_with_control_plane(
+    cli: &Cli,
+    agent: &AgentArgs,
+    prompt: String,
+    serve: bool,
+    share: bool,
+    provider: Option<String>,
+    max_retries: Option<u32>,
+    domain: Option<roko_core::TaskDomain>,
+    no_holdout: bool,
+    no_audit: bool,
+) -> Result<i32> {
+    // Build CLI overrides from clap-parsed args instead of re-parsing
+    // process args or laundering through env vars.
+    let overrides = roko_cli::run::CliOverrides {
+        model: cli.model.clone(),
+        role: agent.role.clone(),
+        provider,
+        cascade_enabled: None,
+        effort: agent.effort.map(|e| e.to_string()),
+    };
+
+    let workdir = resolve_workdir(cli);
+    prepare_runtime_hooks(&workdir, cli.quiet);
+    let _lock = roko_cli::workspace_lock::acquire_workspace_lock(&workdir.join(".roko"))?;
+    let mut config = resolve_config_for_workdir(cli, &workdir)?;
+    apply_agent_args(&mut config, agent);
+
+    // P2-BUD-1: Budget admission check before dispatch (daily plan ceiling
+    // and predicted turn cost; a cap of 0 means no cap).
+    roko_cli::run::check_budget_admission(&workdir, &config).await?;
+
+    // Optionally start the HTTP control plane for external observability.
+    // The run publishes to the server's hub, so API/SSE clients watch it live.
+    let serve_hub =
+        (serve || share).then(|| roko_serve::state::AppState::state_hub_for_workdir(&workdir));
+    let server_guard: Option<(
+        std::sync::Arc<roko_serve::state::AppState>,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    )> = if let Some(state_hub) = serve_hub.clone() {
+        let repo_registry = RepoRegistry::load(&config, &workdir).unwrap_or_default();
+        // Create a shared MetricRegistry so the runtime and the HTTP server
+        // expose the same counters on /metrics (E09-T03).
+        let metrics = std::sync::Arc::new(roko_core::obs::metrics::MetricRegistry::new());
+        let runtime = roko_cli::serve_runtime::RokoCliRuntime::new_with_state_hub_and_metrics(
+            config.clone(),
+            repo_registry,
+            state_hub.clone(),
+            Some(std::sync::Arc::clone(&metrics)),
+        );
+        runtime.prepare_workspace_extensions(&workdir).await?;
+        let runtime = runtime.into_arc();
+        let roko_config = roko_core::config::loader::load_config_unified(&workdir)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let server_config =
+            roko_serve::ServerBuildConfig::new(workdir.clone(), runtime, roko_config, None, None)
+                .with_state_hub(state_hub)
+                .with_metrics(metrics);
+        let (state, handle) = roko_serve::ServerBuilder::new(server_config)
+            .start_background()
+            .await?;
+        if !cli.quiet {
+            tracing::info!("HTTP server started on :6677");
+        }
+        Some((state, handle))
+    } else {
+        None
+    };
+
+    // The prompt runs as one task at the tier its classified scope maps to.
+    let tier = crate::commands::run_cmd::workflow_template_for_complexity(
+        roko_cli::scope_resolver::ScopeResolver::classify_prompt_complexity(&prompt),
+    );
+
+    let result = roko_cli::run::run_prompt(roko_cli::run::PromptRun {
+        prompt: &prompt,
+        workdir: &workdir,
+        tier,
+        overrides: &overrides,
+        max_retries,
+        quiet: cli.quiet || cli.json,
+        state_hub: serve_hub,
+        run_id: None,
+        cancel: None,
+        domain,
+        max_usd: None,
+        origin: roko_serve::runtime::RunOrigin::Cli,
+        no_holdout,
+        no_audit,
+        // The server this command started, if any, decides as for its own
+        // runs (gap-5fda00).
+        live_agent_output: server_guard.as_ref().map_or_else(
+            || roko_cli::graph_task_dispatch::LiveAgentOutput::for_local_run(&workdir),
+            |(state, _)| state.effective_live_agent_output().into(),
+        ),
+        title: None,
+    })
+    .await;
+
+    // Shut down the HTTP server if it was started.
+    if let Some((state, handle)) = server_guard {
+        state.cancel.cancel();
+        let _ = handle.await;
+    }
+
+    match result {
+        Ok(report) => {
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else if !cli.quiet {
+                roko_cli::run::print_workflow_run_report(&workdir, &prompt, tier, &report);
+            }
+
+            if !report.success {
+                match roko_cli::run::workflow_report_outcome(&report) {
+                    Some(roko_core::WorkflowOutcome::Halted { reason }) => {
+                        tracing::error!(
+                            %reason,
+                            "workflow halted; check logs at .roko/roko.log or run `roko doctor`"
+                        );
+                    }
+                    Some(roko_core::WorkflowOutcome::Cancelled) => {
+                        tracing::warn!(
+                            "workflow cancelled; resume with: roko plan run <dir> --resume-plan"
+                        );
+                    }
+                    Some(roko_core::WorkflowOutcome::Success { .. }) | None => {
+                        tracing::error!(
+                            "workflow failed; check logs at .roko/roko.log or run `roko doctor`"
+                        );
+                    }
+                }
+            }
+
+            if share
+                && let Err(err) = roko_cli::run::write_shared_workflow_run(
+                    &workdir,
+                    &prompt,
+                    &config.agent.command,
+                    &config.prompt.role,
+                    &report,
+                )
+                && !cli.quiet
+            {
+                tracing::warn!(error = %err, "share failed");
+            }
+
+            if report.success {
+                Ok(EXIT_SUCCESS)
+            } else {
+                Ok(EXIT_AGENT_FAILURE)
+            }
+        }
+        Err(e) => {
+            if !cli.quiet {
+                tracing::error!(error = %e, "roko run failed");
+            }
+            Ok(EXIT_AGENT_FAILURE)
+        }
+    }
+}
+
+/// Check that configured providers have their API keys set and CLI binaries on
+/// PATH. Returns an error with an actionable message on the first failure.
+///
+/// Only providers that have at least one of `api_key_env` or `command` set are
+/// checked — providers with neither are silently skipped (local/mock providers).
+/// Check that the provider for a specific model has its API key set and CLI
+/// binary on PATH. Skips credential checks for local providers (empty
+/// `api_key_env`).
+fn preflight_provider_for_model(config: &RokoConfig, model_key: &str) -> anyhow::Result<()> {
+    let model = config.models.get(model_key);
+    if model.is_none() {
+        // Builtin registry fallback: the model isn't in roko.toml but may be a
+        // well-known model that works with an available API key.
+        if let Some(builtin) = roko_core::config::model_registry::builtin_model(model_key) {
+            // If the env var is set, dispatch will succeed.
+            if std::env::var(builtin.api_key_env).is_ok() {
+                return Ok(());
+            }
+            // The key isn't set — report an actionable error.
+            anyhow::bail!(
+                "model '{}' requires {} but it is not set.\n  hint: export {}=<your-key>",
+                model_key,
+                builtin.api_key_env,
+                builtin.api_key_env
+            );
+        }
+        anyhow::bail!(
+            "model '{}' not found in config.\n  hint: run `roko config models list` to see configured models, or add a [[models]] entry in roko.toml",
+            model_key
+        );
+    }
+    let model = model.expect("model should be Some after config lookup loop");
+    let provider_name = &model.provider;
+    let provider = config.providers.get(provider_name).ok_or_else(|| {
+        anyhow!(
+            "provider '{}' (for model '{}') not found in config",
+            provider_name,
+            model_key
+        )
+    })?;
+
+    if let Some(ref env_var) = provider.api_key_env
+        && !env_var.trim().is_empty()
+    {
+        match std::env::var(env_var) {
+            Ok(val) if val.is_empty() => {
+                anyhow::bail!(
+                    "provider '{}' requires {} but it is empty.\n  hint: export {}=<your-key>",
+                    provider_name,
+                    env_var,
+                    env_var
+                );
+            }
+            Err(_) => {
+                anyhow::bail!(
+                    "provider '{}' requires {} but it is not set.\n  hint: export {}=<your-key>",
+                    provider_name,
+                    env_var,
+                    env_var
+                );
+            }
+            Ok(_) => {}
+        }
+    }
+
+    if let Some(ref binary) = provider.command
+        && !binary_on_path(binary)
+    {
+        anyhow::bail!(
+            "provider '{}' requires '{}' on PATH but it was not found.\n  hint: install {} or change provider in roko.toml",
+            provider_name,
+            binary,
+            binary
+        );
+    }
+
+    Ok(())
+}
+
+/// Return `true` if `name` is found on `PATH`.
+fn binary_on_path(name: &str) -> bool {
+    std::process::Command::new("which")
+        .arg(name)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }

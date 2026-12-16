@@ -3148,6 +3148,19 @@ pub struct CheckpointInspection {
 }
 
 impl CheckpointInspection {
+    /// The run's SPENT, by the rule every surface shares (roko's design
+    /// system §4.8, bug-80c642): the settled spend plus what the tries in
+    /// flight have spent so far, both from this one commit, so each call
+    /// counts once whether its try has settled or not. `roko status`, `roko
+    /// plan status` and `roko diagnose` read it here. `None` when a checkpoint
+    /// from before generations has no readable ledger.
+    #[must_use]
+    pub fn spent_usd(&self) -> Option<f64> {
+        self.spent_micro_usd.map(|spent| {
+            spent.saturating_add(self.held_micro_usd.unwrap_or(0)) as f64 / 1_000_000.0
+        })
+    }
+
     /// How many tasks the checkpoint committed a passing output for: a pass,
     /// a pass over failures that were already there, or a task whose work
     /// was already done (bug-693bb3). A crashed run's manifest has no

@@ -49,13 +49,14 @@ use agent_serve::AgentCmd;
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use commands::audit::AuditCmd;
-use commands::backlog::BacklogCmd;
 use commands::bench::BenchCmd;
 use commands::cache::CacheCmd;
+use commands::completions::CompletionShell;
 use commands::config_cmd::ConfigCmd;
 use commands::config_preset::ConfigPresetCmd;
 use commands::effects::EffectsCmd;
 use commands::experiment::{ExperimentCmd, dispatch_experiment};
+use commands::index::IndexCmd;
 use commands::job::JobCmd;
 use commands::knowledge::KnowledgeCmd;
 use commands::learn::LearnCmd;
@@ -66,7 +67,6 @@ use commands::run_index::RunIndexCmd;
 use commands::safety::SafetyCmd;
 use commands::server::{DaemonCmd, DeployCmd};
 use commands::showcase::ShowcaseCmd;
-use commands::util::{CompletionShell, IndexCmd};
 use octocrab::Octocrab;
 use octocrab::models::hooks::{Config as HookConfig, ContentType, Hook};
 use octocrab::models::webhook_events::WebhookEventType;
@@ -188,6 +188,27 @@ pub enum LogFormat {
     Json,
 }
 
+/// The agent options of the commands that start their agent calls
+/// themselves, `roko run` and `roko research`. They are not global flags: a
+/// plan run takes each task's role and effort from its plan and `[agent]`
+/// config, and the other commands start no agent of their own, so only the
+/// commands that read these accept them.
+#[derive(Debug, Clone, Default, clap::Args)]
+pub(crate) struct AgentArgs {
+    /// The agent's role, such as `implementer` or `researcher`.
+    #[arg(long, global = true, env = "ROKO_ROLE")]
+    pub(crate) role: Option<String>,
+    /// Reasoning effort, over `[agent] default_effort` and the role's own.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        ignore_case = true,
+        env = "ROKO_EFFORT"
+    )]
+    pub(crate) effort: Option<Effort>,
+}
+
 impl std::fmt::Display for Effort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -257,6 +278,76 @@ fn long_version() -> &'static str {
 }
 
 // -----------------------------------------------------------------------
+// Command groups
+// -----------------------------------------------------------------------
+
+/// The groups `roko --help` lists the commands in, in this order. Every
+/// visible command is in one group and every name is a visible command
+/// (`command_groups_cover_the_visible_commands` in main_tests), so the list
+/// cannot drift from the commands roko has. A group names top-level commands
+/// only: `roko help <command>` lists a command's subcommands.
+const COMMAND_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Core workflow",
+        &[
+            "init", "setup", "run", "status", "show", "diagnose", "doctor", "resume",
+        ],
+    ),
+    ("Planning", &["plan"]),
+    ("Agents", &["agent"]),
+    ("Research", &["research", "think", "note"]),
+    ("Knowledge", &["knowledge"]),
+    ("Learning", &["learn", "audit"]),
+    ("Jobs", &["job"]),
+    ("Benchmarks", &["bench", "demo"]),
+    ("Configuration", &["config"]),
+    ("Safety", &["safety", "effects"]),
+    ("Code intelligence", &["index", "impact"]),
+    ("Graphs and feeds", &["graph", "feed", "recipe", "trigger"]),
+    (
+        "Server",
+        &[
+            "serve", "acp", "daemon", "deploy", "worker", "showcase", "github",
+        ],
+    ),
+    ("Interactive", &["dashboard", "screenshot", "vision-loop"]),
+    ("Accounts", &["login", "logout", "whoami"]),
+    (
+        "Utilities",
+        &[
+            "cache",
+            "run-index",
+            "replay",
+            "history",
+            "inject",
+            "completions",
+            "new",
+            "explain",
+        ],
+    ),
+];
+
+/// `roko --help`'s COMMAND GROUPS section, written from [`COMMAND_GROUPS`].
+fn command_groups_help() -> &'static str {
+    use std::sync::OnceLock;
+    static HELP: OnceLock<String> = OnceLock::new();
+    HELP.get_or_init(|| {
+        let width = COMMAND_GROUPS
+            .iter()
+            .map(|(group, _)| group.len() + 1)
+            .max()
+            .unwrap_or(0);
+        let lines: Vec<String> = COMMAND_GROUPS
+            .iter()
+            .map(|(group, commands)| {
+                format!("  {:<width$} {}", format!("{group}:"), commands.join(", "))
+            })
+            .collect();
+        format!("COMMAND GROUPS:\n{}", lines.join("\n"))
+    })
+}
+
+// -----------------------------------------------------------------------
 // CLI structure
 // -----------------------------------------------------------------------
 
@@ -267,30 +358,12 @@ fn long_version() -> &'static str {
     version,
     long_version = long_version(),
     about = "Roko --- agent toolkit\n\nQuick start: roko setup, roko run \"<task>\", roko status\nRun roko help <command> for details.",
-    after_long_help = "\
-COMMAND GROUPS:
-  Core workflow:     init, run, status, doctor
-  Planning:          plan
-  Agents:            agent (create, start, stop, chat, serve)
-  Research:          research, think, note
-  Knowledge:         knowledge (query, dream, custody, archive)
-  Learning:          learn (router, experiments, efficiency, reflexes, inspect)
-  Jobs:              job
-  Benchmarks:        bench
-  Configuration:     config (providers, models, subscriptions, plugins, secrets, preset)
-  Code intelligence: index
-  Server:            serve, acp, daemon, deploy, worker
-  Interactive:       dashboard
-  Utilities:         cache, replay, history, inject, completions, new, explain"
+    after_long_help = command_groups_help()
 )]
 struct Cli {
     /// Override the config file (default: `./roko.toml`).
     #[arg(long, global = true)]
     config: Option<PathBuf>,
-
-    /// Set the agent role / persona.
-    #[arg(long, global = true)]
-    role: Option<String>,
 
     /// Force the model slug for this invocation, bypassing adaptive routing.
     ///
@@ -319,14 +392,6 @@ struct Cli {
     #[arg(long, global = true, value_name = "DIR")]
     workdir: Option<PathBuf>,
 
-    /// Resume a previous session by ID.
-    #[arg(long, global = true)]
-    resume: Option<String>,
-
-    /// Set reasoning effort level.
-    #[arg(long, global = true, value_enum)]
-    effort: Option<Effort>,
-
     /// Emit JSON output instead of human-readable text.
     #[arg(long, global = true)]
     json: bool,
@@ -342,10 +407,6 @@ struct Cli {
     /// Enable verbose tracing output to stderr. Without this, tracing goes only to .roko/roko.log.
     #[arg(long, short = 'v', global = true)]
     verbose: bool,
-
-    /// Run as a headless daemon (background service).
-    #[arg(long, global = true)]
-    headless: bool,
 
     /// Control color output: auto (default), always, never.
     ///
@@ -459,6 +520,9 @@ where
 
 /// The first bare word of `args`, past the program name, options and their
 /// values, when it names no subcommand and is not a prompt of several words.
+/// An option `roko` itself does not take (a subcommand's, such as `run`'s
+/// `--effort`, given before it) ends the search: clap's own error names it,
+/// rather than the option's value read as a command.
 fn leading_unknown_word(cmd: &clap::Command, args: &[std::ffi::OsString]) -> Option<String> {
     let mut words = args.iter().skip(1).map(|arg| arg.to_string_lossy());
     while let Some(word) = words.next() {
@@ -466,6 +530,10 @@ fn leading_unknown_word(cmd: &clap::Command, args: &[std::ffi::OsString]) -> Opt
             return None;
         }
         let takes_value = if let Some(long) = word.strip_prefix("--") {
+            let name = long.split_once('=').map_or(long, |(name, _)| name);
+            if !cmd.get_arguments().any(|arg| is_long_option(arg, name)) {
+                return None;
+            }
             !long.contains('=') && option_takes_value(cmd, |arg| is_long_option(arg, long))
         } else if let Some(short) = word.strip_prefix('-') {
             let short = short.chars().last();
@@ -505,7 +573,8 @@ fn is_subcommand(cmd: &clap::Command, word: &str) -> bool {
 #[derive(Debug, Subcommand)]
 enum Command {
     // ── Core workflow ────────────────────────────────────────────────
-    /// Create `.roko/` and a default `roko.toml` in `path` (default: cwd).
+    /// Create `.roko/` and a default `roko.toml` in `path` (default: the
+    /// global `--workdir`, else `--repo`, else the current directory).
     ///
     /// The model ladder climbs only models this machine runs: the providers
     /// whose API key is set (in the shell or `~/.roko/.env`) or whose agent
@@ -519,7 +588,8 @@ Examples:
   roko init --model glm-4-7         Run every task on one model
   roko init --demo                  Initialize and seed demo data")]
     Init {
-        /// Directory to initialize (default: current dir).
+        /// Directory to initialize (default: `--workdir`, else `--repo`, else
+        /// the current directory).
         path: Option<PathBuf>,
         /// Generate cloud-ready defaults for deployment.
         #[arg(long)]
@@ -556,75 +626,7 @@ Examples:
   roko run --dry-run \"Fix the login bug\"         Show how the prompt would run
   roko run plans/add-oauth2-login                Run an existing plan
   roko --json run \"Fix the login bug\"            Print the run report as JSON")]
-    Run {
-        /// The prompt (quote it), or a plan directory such as `plans/<slug>`.
-        #[arg(value_name = "PROMPT_OR_PLAN", required = true, num_args = 1..)]
-        prompt: Vec<String>,
-        /// Write a plan before running, whatever the prompt's size.
-        #[arg(long)]
-        plan: bool,
-        /// Run nothing: show how the prompt would run, or with `--plan` write
-        /// the plan and stop. With a plan directory, preview the plan.
-        #[arg(long)]
-        dry_run: bool,
-        /// Run a `--plan` plan without asking first.
-        #[arg(long, short = 'y')]
-        yes: bool,
-        /// Force the prompt's size instead of detecting it: trivial and simple
-        /// run one task, standard and complex write a plan first.
-        #[arg(long, value_enum)]
-        complexity: Option<RunComplexity>,
-        /// Additional context files, directories or globs for the planner.
-        #[arg(long = "context", value_name = "PATH")]
-        context: Vec<PathBuf>,
-        /// Disable cascade routing for this run.
-        #[arg(long)]
-        no_cascade: bool,
-        /// Start the HTTP control plane alongside the run (one task).
-        #[arg(long)]
-        serve: bool,
-        /// Generate a shareable URL for the run (one task; starts serve if needed).
-        #[arg(long)]
-        share: bool,
-        /// Override the provider for this run (e.g. anthropic, openai, ollama, moonshot).
-        #[arg(long)]
-        provider: Option<String>,
-        /// Retries after a failed attempt of a task.
-        #[arg(long)]
-        max_retries: Option<u32>,
-        /// The work domain of a one-task run (`code`, `research`, `docs`,
-        /// `chain` or a custom label), which picks its tool policy and
-        /// verifier pack. Default: the project's `default_domain`.
-        #[arg(long, value_name = "LABEL")]
-        domain: Option<String>,
-        /// With a plan directory: archive old run state and start from scratch.
-        #[arg(long)]
-        fresh: bool,
-        /// With a plan directory: resume from engine state, as `roko plan run
-        /// --resume-plan` does (bare: the Graph checkpoints in `.roko/state/graph/`).
-        #[arg(
-            long = "resume-plan",
-            value_name = "PATH",
-            num_args = 0..=1,
-            default_missing_value = ".roko/state/graph"
-        )]
-        resume_plan: Option<PathBuf>,
-        /// Maximize mode for this run alone, as `roko plan run --no-holdout`
-        /// sets it: no learning loop is withheld, no route explores and the
-        /// spec gate holds no task out, though every decision is still
-        /// logged (decision 4115).
-        #[arg(long)]
-        no_holdout: bool,
-        /// Run no audits, as `roko plan run --no-audit` does: no green
-        /// attempt is drawn for a deep audit, for this run alone, so audits
-        /// spend nothing (decision 7103).
-        #[arg(long)]
-        no_audit: bool,
-        /// With a plan directory: open the full-screen dashboard on a
-        /// terminal instead of the live view, as `roko plan run --tui` does.
-        #[arg(long)]
-        tui: bool,
-    },
+    Run(commands::run_cmd::RunArgs),
     /// What is running, how the last runs ended and what they spent, and what to run next.
     #[command(
         visible_alias = "s",
@@ -637,14 +639,11 @@ Examples:
     )]
     Status {
         /// Print a compact 3-line health summary (provider, learning state, workspace).
-        #[arg(long, conflicts_with = "cfactor", conflicts_with = "surfaces")]
+        #[arg(long, conflicts_with = "cfactor")]
         quick: bool,
         /// Compute and persist the latest C-Factor snapshot.
         #[arg(long)]
         cfactor: bool,
-        /// Print the CLI/TUI/backend surface inventory instead of session status.
-        #[arg(long)]
-        surfaces: bool,
         /// Print roko's internals too: signal counts, efficiency events by
         /// role, prompt experiments, adaptive gate thresholds, and cost by
         /// model and plan.
@@ -799,16 +798,11 @@ Examples:
     },
 
     // ── Planning ────────────────────────────────────────────────────
-    /// Manage plans (list, show, create, validate, run, generate).
+    /// Manage, generate and run plans.
     #[command(visible_alias = "p")]
     Plan {
         #[command(subcommand)]
         cmd: PlanCmd,
-    },
-    /// List and audit `tmp/backlog` items against the plan runs on record.
-    Backlog {
-        #[command(subcommand)]
-        cmd: BacklogCmd,
     },
 
     // ── Agents ──────────────────────────────────────────────────────
@@ -823,6 +817,11 @@ Examples:
     Research {
         #[command(subcommand)]
         cmd: ResearchCmd,
+        #[command(flatten)]
+        agent: AgentArgs,
+        /// Resume the research agent's session by its id.
+        #[arg(long, global = true, value_name = "SESSION")]
+        resume: Option<String>,
     },
     /// Research a question without executing agents or changing source files.
     #[command(after_help = "\
@@ -861,7 +860,7 @@ Examples:
     },
 
     // ── Jobs ────────────────────────────────────────────────────────
-    /// Manage marketplace jobs (list, create, match, show, execute, cancel).
+    /// Manage marketplace jobs.
     Job {
         #[command(subcommand)]
         cmd: JobCmd,
@@ -898,7 +897,7 @@ Examples:
     },
 
     // ── Feeds ────────────────────────────────────────────────────────
-    /// Inspect runtime data feeds (list, status).
+    /// Inspect and manage runtime data feeds.
     Feed {
         #[command(subcommand)]
         cmd: commands::feed::FeedCmd,
@@ -911,7 +910,7 @@ Examples:
     },
 
     // ── Triggers ────────────────────────────────────────────────────
-    /// Manage trigger bindings (list, show, create, fire).
+    /// Manage trigger bindings.
     Trigger {
         #[command(subcommand)]
         cmd: commands::trigger::TriggerCmd,
@@ -986,7 +985,7 @@ Examples:
         #[arg(long, default_value = ".roko/acp.log")]
         log_file: PathBuf,
     },
-    /// Manage daemon mode (start, stop, status, logs, install).
+    /// Run roko as a background daemon, and manage it.
     Daemon {
         #[command(subcommand)]
         cmd: DaemonCmd,
@@ -1098,14 +1097,15 @@ Examples:
     },
 
     // ── Utilities ───────────────────────────────────────────────────
-    /// Resume a plan execution from its last checkpoint.
+    /// Resume plan runs from their Graph checkpoints in `.roko/state/graph/`.
     #[command(after_help = "\
 Examples:
-  roko resume                         Resume from default snapshot
-  roko resume run_4823                Resume a specific run by ID
+  roko resume                         Resume every plan's checkpoint
+  roko resume graph-run-20261003T101500   Resume one run's plan
   roko resume --max-tasks 2           Resume, running at most 2 tasks per plan at once")]
     Resume {
-        /// Run or plan ID to resume (optional — defaults to most recent snapshot).
+        /// A Graph run's id: resume that run's plan from its checkpoint.
+        /// Without it, every plan with a checkpoint resumes.
         run_id: Option<String>,
         /// Maximum concurrent tasks per plan (0 keeps the config/default
         /// value). Any value resumes the run: it is not part of the
@@ -1250,14 +1250,15 @@ impl PlanCmd {
             | Self::Validate { .. }
             | Self::Index { .. }
             | Self::Queue { .. }
-            | Self::Run { .. }
+            | Self::Run(_)
             | Self::Pause { .. }
             | Self::Resume { .. }
             | Self::Cancel { .. }
             | Self::Retry { .. }
             | Self::Budget { .. }
             | Self::Review { .. }
-            | Self::Status { .. } => false,
+            | Self::Status { .. }
+            | Self::Audit => false,
             Self::Regenerate { dry_run, .. } => !dry_run,
             Self::Create { .. }
             | Self::Generate { .. }
@@ -1463,10 +1464,8 @@ fn main() {
     // ── TUI mode detection ─────────────────────────────────────────
     // Unified chat (no subcommand, TTY stdin) also needs file-based tracing
     // to prevent serve/pheromone logs from corrupting the inline chat display.
-    let unified_chat_mode = cli.command.is_none()
-        && !cli.headless
-        && cli.prompt.is_none()
-        && std::io::stdin().is_terminal();
+    let unified_chat_mode =
+        cli.command.is_none() && cli.prompt.is_none() && std::io::stdin().is_terminal();
     let tui_mode =
         unified_chat_mode || matches!(&cli.command, Some(Command::Serve { tui: true, .. }));
 
@@ -1745,9 +1744,6 @@ async fn dispatch(mut cli: Cli) -> Result<i32> {
     if let Some(command) = cli.command.take() {
         return dispatch_subcommand(command, &cli).await;
     }
-    if cli.headless {
-        return commands::util::cmd_headless(&cli).await;
-    }
     // Bare prompt: `roko "fix the bug"` → one-shot inline dispatch
     if let Some(prompt) = &cli.prompt {
         return roko_cli::unified::cmd_oneshot_inline(prompt, cli.quiet).await;
@@ -1768,59 +1764,17 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             profile,
             demo,
         } => {
-            commands::util::cmd_init(path, cloud, profile, cli.model.clone(), demo).await?;
+            let target = init_target(cli, path)?;
+            commands::init_cmd::cmd_init(target, cloud, profile, cli.model.clone(), demo).await?;
             Ok(EXIT_SUCCESS)
         }
-        Command::Run {
-            prompt,
-            plan,
-            dry_run,
-            yes,
-            complexity,
-            context,
-            no_cascade,
-            serve,
-            share,
-            provider,
-            max_retries,
-            domain,
-            fresh,
-            resume_plan,
-            no_holdout,
-            no_audit,
-            tui,
-        } => {
-            commands::run_cmd::cmd_run(
-                cli,
-                commands::run_cmd::RunArgs {
-                    input: prompt,
-                    plan,
-                    dry_run,
-                    yes,
-                    complexity: complexity.map(RunComplexity::into_plan_complexity),
-                    context,
-                    no_cascade,
-                    serve,
-                    share,
-                    provider,
-                    max_retries,
-                    domain,
-                    fresh,
-                    resume_plan,
-                    no_holdout,
-                    no_audit,
-                    tui,
-                },
-            )
-            .await
-        }
+        Command::Run(args) => commands::run_cmd::cmd_run(cli, args).await,
         Command::Status {
             quick,
             cfactor,
-            surfaces,
             details,
         } => {
-            let code = commands::status::cmd_status(cli, quick, cfactor, surfaces, details).await?;
+            let code = commands::status::cmd_status(cli, quick, cfactor, details).await?;
             Ok(code)
         }
         Command::Github { cmd } => commands::github::cmd_github(cli, cmd).await,
@@ -1835,7 +1789,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             subject,
             serve_url,
             fix,
-        } => commands::util::cmd_doctor(cli, subject, serve_url, fix).await,
+        } => commands::doctor::cmd_doctor(cli, subject, serve_url, fix).await,
         Command::Cache { cmd } => commands::cache::cmd_cache(cli, cmd).await,
         Command::RunIndex { cmd } => commands::run_index::cmd_run_index(cli, cmd).await,
         Command::Safety { cmd } => {
@@ -1858,9 +1812,10 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             finish_with_index_rebuild(result, &wd, should_rebuild)
         }
         Command::Agent { cmd } => commands::agent::cmd_agent(cli, cmd).await,
-        Command::Research { cmd } => {
+        Command::Research { cmd, agent, resume } => {
             let wd = resolve_workdir(cli);
-            let result = commands::research::cmd_research(cli, cmd).await;
+            let result =
+                commands::research::cmd_research(cli, &agent, resume.as_deref(), cmd).await;
             finish_with_index_rebuild(result, &wd, true)
         }
         Command::Think { question } => commands::think::cmd_think(cli, question).await,
@@ -1871,7 +1826,6 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Knowledge { cmd } => commands::knowledge::dispatch_knowledge(cli, cmd).await,
         Command::Learn { cmd } => commands::learn::dispatch_learn(cli, cmd).await,
         Command::Job { cmd } => commands::job::cmd_job(cli, cmd).await,
-        Command::Backlog { cmd } => commands::backlog::cmd_backlog(cli, cmd).await,
         Command::Bench { cmd } => commands::bench::cmd_bench(cli, cmd).await,
         Command::Demo(cmd) => {
             let workdir = match &cmd {
@@ -1888,34 +1842,8 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
                 }
             }
         }
-        Command::Config { cmd } => {
-            match cmd {
-                ConfigCmd::Experiments { cmd: exp_cmd } => {
-                    return dispatch_experiment(cli, exp_cmd);
-                }
-                ConfigCmd::Plugins { cmd: plugin_cmd } => {
-                    return commands::config_cmd::cmd_plugin(cli, plugin_cmd).await;
-                }
-                ConfigCmd::Secrets { cmd: secrets_cmd } => {
-                    let workdir = resolve_workdir(cli);
-                    roko_cli::secrets::dispatch_secrets(&secrets_cmd, &workdir).await?;
-                    return Ok(EXIT_SUCCESS);
-                }
-                ConfigCmd::Mcp { cmd: mcp_cmd } => {
-                    let workdir = resolve_workdir(cli);
-                    commands::mcp::dispatch_mcp_cmd(&mcp_cmd, &workdir).await?;
-                    return Ok(EXIT_SUCCESS);
-                }
-                ConfigCmd::Preset { cmd: preset_cmd } => {
-                    return commands::config_preset::cmd_config_preset(cli, preset_cmd).await;
-                }
-                other => {
-                    commands::config_cmd::dispatch_config(cli, other).await?;
-                }
-            }
-            Ok(EXIT_SUCCESS)
-        }
-        Command::Index { cmd } => commands::util::cmd_index(cli, cmd),
+        Command::Config { cmd } => commands::config_cmd::dispatch_config(cli, cmd).await,
+        Command::Index { cmd } => commands::index::cmd_index(cli, cmd),
         Command::Graph { cmd } => {
             commands::graph::cmd_graph(cmd, &resolve_workdir(cli), cli.json).await
         }
@@ -2049,15 +1977,15 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             forensic,
             from_event,
             format,
-        } => commands::util::cmd_replay(cli, hash, forensic, from_event, format).await,
+        } => commands::replay::cmd_replay(cli, hash, forensic, from_event, format).await,
         Command::History { id } => commands::history::cmd_history(cli, id),
         Command::Inject {
             session,
             kind,
             payload,
-        } => commands::util::cmd_inject(cli, session, &kind, payload).await,
+        } => commands::inject::cmd_inject(cli, session, &kind, payload).await,
         Command::Completions { shell } => {
-            commands::util::print_completions(shell);
+            commands::completions::print_completions(shell);
             Ok(EXIT_SUCCESS)
         }
         Command::New {
@@ -2088,7 +2016,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             path,
             current,
         } => {
-            commands::util::cmd_complete(&path, &current);
+            commands::completions::cmd_complete(&path, &current);
             Ok(EXIT_SUCCESS)
         }
     }
@@ -2104,6 +2032,35 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
 /// flag differently.
 fn resolve_workdir(cli: &Cli) -> PathBuf {
     cli.workdir.clone().unwrap_or_else(|| resolve_repo(cli))
+}
+
+/// The directory `roko init` initializes: its positional `path`, else the
+/// workspace the global `--workdir` or `--repo` names ([`resolve_workdir`]),
+/// else the current directory. A positional path that names another
+/// directory than those flags is refused rather than one of them ignored.
+fn init_target(cli: &Cli, path: Option<PathBuf>) -> Result<PathBuf> {
+    let named = (cli.workdir.is_some() || cli.repo.is_some()).then(|| resolve_workdir(cli));
+    match (path, named) {
+        (Some(path), Some(named)) if !same_directory(&path, &named) => bail!(
+            "init {} names another directory than --workdir/--repo {}; give one of them",
+            path.display(),
+            named.display()
+        ),
+        (Some(path), _) => Ok(path),
+        (None, Some(named)) => Ok(named),
+        (None, None) => Ok(PathBuf::from(".")),
+    }
+}
+
+/// Whether `a` and `b` name one directory: compared resolved when both exist,
+/// else as absolute paths.
+fn same_directory(a: &Path, b: &Path) -> bool {
+    let resolve = |path: &Path| {
+        path.canonicalize()
+            .or_else(|_| std::path::absolute(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    resolve(a) == resolve(b)
 }
 
 /// The workspace an ACP server serves: `--workdir` as given, else the
@@ -2198,39 +2155,17 @@ fn resolve_plans_dir(workdir: &Path, explicit: Option<&Path>) -> PathBuf {
 /// |-------------------|----------------|---------------------------------------------|
 /// | `ROKO_LOG`        | `--verbose`    | Authoritative log verbosity for all roko binaries |
 /// | `ROKO_MODEL`      | `--model`      | Override when `--model` not given            |
-/// | `ROKO_EFFORT`     | `--effort`     | Override when `--effort` not given            |
-/// | `ROKO_ROLE`       | `--role`       | Override when `--role` not given              |
 /// | `ROKO_QUIET`      | `--quiet`      | Enable quiet if "1" or "true"                |
 /// | `ROKO_LOG_FORMAT`  | `--log-format` | Override when default "text" is in effect     |
+///
+/// `ROKO_ROLE` and `ROKO_EFFORT` stand in for `--role` and `--effort` on the
+/// commands that take them ([`AgentArgs`]), as clap reads them.
 fn apply_env_overrides(cli: &mut Cli) {
     if cli.model.is_none()
         && let Ok(val) = env::var("ROKO_MODEL")
         && !val.is_empty()
     {
         cli.model = Some(val);
-    }
-
-    if cli.effort.is_none()
-        && let Ok(val) = env::var("ROKO_EFFORT")
-    {
-        match val.to_ascii_lowercase().as_str() {
-            "low" => cli.effort = Some(Effort::Low),
-            "medium" => cli.effort = Some(Effort::Medium),
-            "high" => cli.effort = Some(Effort::High),
-            "max" => cli.effort = Some(Effort::Max),
-            _ => {
-                eprintln!(
-                    "warning: ROKO_EFFORT={val:?} is not valid (expected low/medium/high/max), ignoring"
-                );
-            }
-        }
-    }
-
-    if cli.role.is_none()
-        && let Ok(val) = env::var("ROKO_ROLE")
-        && !val.is_empty()
-    {
-        cli.role = Some(val);
     }
 
     if !cli.quiet
@@ -2282,7 +2217,7 @@ fn confirm_destructive(message: &str, quiet: bool) -> bool {
     }
 }
 
-/// Resolve config from a specific workdir, applying CLI overrides.
+/// Resolve config from a specific workdir, applying the global `--model`.
 fn resolve_config_for_workdir(cli: &Cli, workdir: &Path) -> Result<Config> {
     let (mut config, repo_base) = if let Some(p) = &cli.config {
         (Config::from_file(p)?, p.parent().unwrap_or(workdir))
@@ -2322,10 +2257,6 @@ fn resolve_config_for_workdir(cli: &Cli, workdir: &Path) -> Result<Config> {
     // layered config resolution via `--config`.
     let _repo_registry = RepoRegistry::load(&config, repo_base)?;
 
-    // Apply CLI overrides.
-    if let Some(role) = &cli.role {
-        config.prompt.role.clone_from(role);
-    }
     if let Some(model) = &cli.model {
         config.agent.model = Some(model.clone());
         // Non-Claude CLIs often still expect the model as a positional arg.
@@ -2333,7 +2264,16 @@ fn resolve_config_for_workdir(cli: &Cli, workdir: &Path) -> Result<Config> {
             config.agent.args.insert(0, model.clone());
         }
     }
-    if let Some(effort) = &cli.effort {
+
+    Ok(config)
+}
+
+/// Apply a command's `--role` and `--effort` ([`AgentArgs`]) to `config`.
+fn apply_agent_args(config: &mut Config, agent: &AgentArgs) {
+    if let Some(role) = &agent.role {
+        config.prompt.role.clone_from(role);
+    }
+    if let Some(effort) = &agent.effort {
         config.agent.effort = effort.to_string();
         // Claude handles effort natively; preserve the prompt budget only for
         // the older stdin/stdout backends.
@@ -2346,31 +2286,6 @@ fn resolve_config_for_workdir(cli: &Cli, workdir: &Path) -> Result<Config> {
             };
             config.prompt.token_budget = budget;
         }
-    }
-
-    Ok(config)
-}
-
-fn apply_resume_session_override(config: &mut Config, resume: Option<String>) {
-    let Some(session_id) = resume
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-    else {
-        return;
-    };
-
-    if let Some(existing) = config
-        .agent
-        .env
-        .iter_mut()
-        .find(|(key, _)| key.eq_ignore_ascii_case("ROKO_SESSION_ID"))
-    {
-        existing.1 = session_id;
-    } else {
-        config
-            .agent
-            .env
-            .push(("ROKO_SESSION_ID".to_string(), session_id));
     }
 }
 

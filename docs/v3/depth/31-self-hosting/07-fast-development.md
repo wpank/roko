@@ -41,12 +41,12 @@ The evidence collector's options pass through the wrapper: `--endpoint-base`, `-
 `--min-free-percent`, `--allow-low-disk`, the `--require-*` policies and the rest `./dev.sh fast --help` lists;
 [08-evidence-bundles.md](08-evidence-bundles.md) explains them. Any other option before `--` is refused.
 
-The wrapper refuses `--tui` and `--approval` after `--` (a FAST run is headless), and `--log-file`,
+The wrapper refuses `--tui` after `--` (a FAST run is headless), and `--log-file`,
 `--screenshots`, `--max-retries` and `--max-tasks` (it sets those itself). It adds no `--fresh`, `--force` or
 permission bypass. What it runs is:
 
 ```
-<roko> plan run <plan-dir> --no-tui --max-retries <n> --log-file {bundle}/events.jsonl --max-tasks <n> [options after --]
+<roko> plan run <plan-dir> --max-retries <n> --log-file {bundle}/events.jsonl --max-tasks <n> [options after --]
 ```
 
 under `./dev.sh run-evidence --require-events --admit-resources --deadline <deadline>`.

@@ -2,18 +2,35 @@
 id = "find-bbc874"
 kind = "finding"
 title = "cmd_plan_run_engine takes 23 positional parameters, ten of them bools, so swapping two adjacent flags compiles and silently changes a run"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "b4d8ee639"
 source = "audit agent-cmd CMD-17 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/plan.rs::cmd_plan_run_engine"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -q 'pub(crate) struct PlanRunArgs' crates/roko-cli/src/commands/plan.rs && ! grep -q 'too_many_arguments' crates/roko-cli/src/commands/plan.rs && cargo test -p roko-cli --bin roko cli_parses_plan_resume_flag"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T15:41:46Z"
+commit = "b4d8ee639"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T15:15:20Z"
+forced = false
+evidence = "b4d8ee639: PlanCmd::Run(PlanRunArgs); cmd_plan_run_engine(plans_dir, workdir, cli, &PlanRunArgs) builds GraphPlanRunParams by field name; roko run <plan-dir> and roko resume build PlanRunArgs { .., ..PlanRunArgs::for_plans(dir) }. The plan-run parse tests in main_tests use the struct; bin suite 422 passed, clippy clean."
 +++
 
 ## Problem

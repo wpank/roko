@@ -207,7 +207,6 @@ fn honest_verdicts_canary() {
             "plan",
             "run",
             "plans",
-            "--no-tui",
             "--workdir",
             &repo,
             "--log-file",

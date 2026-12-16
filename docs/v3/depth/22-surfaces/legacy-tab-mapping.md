@@ -130,21 +130,9 @@ The gap between current and target is the primary product residual for TUI rende
 
 ---
 
-## 6. Surface Inventory
+## 6. Where the surfaces are listed
 
-The `crates/roko-cli/src/surface_inventory.rs` module provides a programmatic
-inventory of all operator-visible entry points across CLI commands, TUI tabs,
-TUI subviews, and modals. Each entry carries:
-
-```rust
-pub struct SurfaceEntry {
-    pub name: String,              // e.g., "F1 Dashboard", "plan run"
-    pub kind: SurfaceKind,         // CliCommand | TuiTab | TuiSubView | Modal
-    pub status: SurfaceStatus,     // Wired | Partial | Stub | Missing
-    pub backend_dependency: String, // e.g., "roko-agent lifecycle"
-    pub notes: String,             // free-form status description
-}
-```
-
-The inventory is accessible via `roko status --surfaces` and serves as the
-single source of truth for what operator surfaces exist and their wiring state.
+The CLI's commands are its clap tree: `roko --help` groups them (`COMMAND_GROUPS` in
+`crates/roko-cli/src/main.rs`, which a test holds to the tree) and `roko completions` walks it. The TUI's tabs
+are `Tab` in `crates/roko-cli/src/tui/tabs.rs`. No separate inventory is kept: the hand-written one that `roko
+status --surfaces` printed drifted from both, and its wiring claims went stale (find-cad0d6).

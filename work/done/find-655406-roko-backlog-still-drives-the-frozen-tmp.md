@@ -2,18 +2,34 @@
 id = "find-655406"
 kind = "finding"
 title = "roko backlog still drives the frozen tmp/backlog/; its one live subcommand (audit, plan TOML vs Graph runs) belongs under roko plan"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "M"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "a5f1b8207"
 source = "audit agent-cmd CMD-11 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/backlog.rs", "crates/roko-cli/src/commands/plan.rs::PlanCmd"]
 links = { depends_on = [], blocks = [], related = ["gap-082a14"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "! grep -rqE 'tmp/backlog|DEFAULT_BACKLOG_DIR' crates/roko-cli/src && grep -qw 'fn cmd_plan_audit' crates/roko-cli/src/commands/plan_audit.rs && cargo test -p roko-cli --bin roko plan_audit"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:22:41Z"
+commit = "853c874b8"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T15:15:20Z"
+forced = false
+evidence = "853c874b8: backlog audit is roko plan audit (commands/plan_audit.rs, its 7 audit tests kept); backlog list, mark-done, plan generate --from-backlog, plan_generate's backlog helpers and --fix-safe (which repaired only tmp/backlog/00-INDEX.md) are deleted; rg -n 'tmp/backlog|DEFAULT_BACKLOG_DIR' crates/roko-cli/src is empty; CLAUDE.md and docs name roko plan audit."
 +++
 
 ## Problem

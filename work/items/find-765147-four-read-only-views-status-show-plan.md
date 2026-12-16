@@ -34,6 +34,18 @@ Not done in the 2026-12-09 refactor round (RC3 reached CMD-01..06, 08, 12 and 13
 that work/refactor-cmd already removed the per-command `--workdir`/`--json` fields, the deprecated commands and
 the typed-overrides layer, so line numbers in the audit text below have moved.
 
+2026-12-16 (R2-5, work/r2-cli, 513ba293b): one SPENT for the checkpoint readers. `CheckpointInspection::spent_usd`
+(settled spend plus the open tries' held calls from one commit, design system §4.8) is what `roko status`,
+`roko plan status` and `roko diagnose` read; status read the settled spend alone before, so a running run read
+$0.15 there and $0.84 in plan status (`plan_status_reads_like_the_glass` now asserts both). The money, percent
+and time formats are shared too (find-6d8372, d9f377879). What remains: `show` still reads spend from
+`.roko/learn/efficiency.jsonl` (costs by model/task/day) and `run_metrics.jsonl` (recent runs), and `status
+--details` plus the today/month figures from `costs.jsonl`, so `show costs` can still disagree with `status`;
+there is no shared `workspace_view` module yet; `diagnose --json`'s `total_cost_usd` and `graph_run.spent_usd`
+are the settled ledger, not SPENT. `learn gates` and `learn knowledge-stats` are not deleted: round v8's
+learn views (gap-cb1a87) kept `knowledge-stats` as one of the learn family on purpose, so whether they go is
+for the lead. `config experiments` (model A/B) vs `learn experiments` (prompt A/B) is still undecided.
+
 ## Plan
 
 settle on three verbs and one data layer: `status` (workspace now: running, recent runs, next), `plan status <plan>` (one plan; `diagnose` becomes `plan status --why`, or stays as an alias), `show <subject>` (history and learning state). Move the readers into one library module (e.g. `roko_cli::workspace_view` built on `status_view` and the run records) that all of them call, with SPENT from one source. Delete `learn gates` (keep `learn inspect gates`), `learn knowledge-stats` (keep `knowledge stats`), and fold `status --details`'s cost and threshold sections into `show costs` / `show learning`. Decide whether model A/B (`config experiments`) and prompt A/B (`learn experiments`) are one experiments store; if not, rename one so the names say which.

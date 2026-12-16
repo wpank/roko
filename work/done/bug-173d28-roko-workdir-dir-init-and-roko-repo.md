@@ -2,15 +2,16 @@
 id = "bug-173d28"
 kind = "bug"
 title = "roko --workdir <dir> init and roko --repo <dir> init initialize the current directory, not <dir>: cmd_init reads only its positional path"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-15
-updated = 2026-12-15
-last_verified = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "56b24048c"
 source = "worker R2-N2 (refactor round 2, 2026-12-15), found checking dev.sh's roko calls for bug-bf2574"
 discovered_from = "agent:r2-repo (bug-bf2574)"
 anchors = ["crates/roko-cli/src/commands/util.rs::cmd_init", "crates/roko-cli/src/main.rs"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["bug-bf2574", "find-7c58e4"],
 
 [[verify]]
 command = "grep -rqw 'fn init_initializes_the_global_workdir' crates/roko-cli/ && cargo test -p roko-cli init_initializes_the_global_workdir"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T15:39:06Z"
+commit = "56b24048c"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:15:20Z"
+forced = false
+evidence = "56b24048c: the Init arm resolves its target with init_target (positional path, else --workdir/--repo, else .; a disagreeing positional path is refused). Red on 69f2bf28c: --workdir B init and --repo C init from A wrote .gitignore, .roko and roko.toml into A. Green: cli_fallback init_initializes_the_global_workdir passes (cli_fallback 27 passed)."
 +++
 
 ## Problem

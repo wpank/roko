@@ -225,6 +225,9 @@ pub(crate) enum ConfigProviderCmd {
         /// Test every configured provider and print a summary table.
         #[arg(long)]
         all: bool,
+        /// Test the model this role routes to.
+        #[arg(long, env = "ROKO_ROLE")]
+        role: Option<String>,
     },
     /// List all supported provider kinds with required credentials and setup instructions.
     Available,
@@ -263,6 +266,9 @@ pub(crate) enum ConfigModelCmd {
         /// Complexity tier (`mechanical`, `focused`, `integrative`, `architectural`).
         #[arg(long)]
         complexity: Option<String>,
+        /// Route as for this agent role.
+        #[arg(long, env = "ROKO_ROLE")]
+        role: Option<String>,
     },
 }
 
@@ -306,8 +312,20 @@ pub(crate) const fn edit_target(global: bool, project: bool) -> EditTarget {
     }
 }
 
-pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
-    match cmd {
+/// `roko config`: every subcommand, each to its handler. The ones that
+/// answer with their own exit code (experiments, plugins, presets) return it;
+/// the rest exit 0 once they succeed.
+pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
+    let done: Result<()> = match cmd {
+        ConfigCmd::Experiments { cmd } => return dispatch_experiment(cli, cmd),
+        ConfigCmd::Plugins { cmd } => return cmd_plugin(cli, cmd).await,
+        ConfigCmd::Preset { cmd } => {
+            return super::config_preset::cmd_config_preset(cli, cmd).await;
+        }
+        ConfigCmd::Secrets { cmd } => {
+            roko_cli::secrets::dispatch_secrets(&cmd, &resolve_workdir(cli)).await
+        }
+        ConfigCmd::Mcp { cmd } => super::mcp::dispatch_mcp_cmd(&cmd, &resolve_workdir(cli)).await,
         ConfigCmd::Init {
             yes,
             agent,
@@ -410,7 +428,11 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
                 let wd = resolve_workdir(cli);
                 cmd_provider_reset_health(&wd, provider.as_deref())
             }
-            ConfigProviderCmd::Test { provider, all } => {
+            ConfigProviderCmd::Test {
+                provider,
+                all,
+                role,
+            } => {
                 let wd = resolve_workdir(cli);
                 if all {
                     cmd_provider_test_all(&wd, cli.json).await?;
@@ -419,7 +441,7 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
                         &wd,
                         provider.as_deref(),
                         cli.model.as_deref(),
-                        cli.role.as_deref(),
+                        role.as_deref(),
                         cli.json,
                     )
                     .await?;
@@ -463,12 +485,13 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
                 model,
                 explain,
                 complexity,
+                role,
             } => {
                 let wd = resolve_workdir(cli);
                 cmd_model_route(
                     &wd,
                     cli.model.as_deref(),
-                    cli.role.as_deref(),
+                    role.as_deref(),
                     &model,
                     explain,
                     complexity.as_deref(),
@@ -504,32 +527,13 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<()> {
             roko_cli::event_sources::cmd_list(&wd, cli.json)?;
             Ok(())
         }
-        // ── Experiments (intercepted in dispatch_subcommand) ────────
-        ConfigCmd::Experiments { .. } => {
-            unreachable!("experiments dispatched in dispatch_subcommand")
-        }
-        // ── Plugins (intercepted in dispatch_subcommand) ────────────
-        ConfigCmd::Plugins { .. } => {
-            unreachable!("plugins dispatched in dispatch_subcommand")
-        }
-        // ── Secrets (intercepted in dispatch_subcommand) ────────────
-        ConfigCmd::Secrets { .. } => {
-            unreachable!("secrets dispatched in dispatch_subcommand")
-        }
-        // ── MCP (intercepted in dispatch_subcommand) ─────────────────
-        ConfigCmd::Mcp { .. } => {
-            unreachable!("mcp dispatched in dispatch_subcommand")
-        }
         // ── Environment variables ──────────────────────────────────────
         ConfigCmd::Env => {
             roko_core::config::env_registry::print_env_list(cli.json);
             Ok(())
         }
-        ConfigCmd::Preset { .. } => {
-            // Preset command is handled by the config preset dispatcher.
-            Ok(())
-        }
-    }
+    };
+    done.map(|()| EXIT_SUCCESS)
 }
 
 #[derive(Debug, Deserialize, Default)]

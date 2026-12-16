@@ -853,9 +853,7 @@ fn run_readings(
     // Both parts come from one commit of the checkpoint, which settles a
     // try's spend as its agent's call ends, before its checks run and its
     // verdict closes it: each call counts once, settled or not (bug-80c642).
-    let spent_usd = checkpoint
-        .spent_micro_usd
-        .map(|spent| micro_to_usd(spent.saturating_add(checkpoint.held_micro_usd.unwrap_or(0))));
+    let spent_usd = checkpoint.spent_usd();
     let run_dir = RokoLayout::for_project(workdir).run_dir(&checkpoint.manifest.run_id);
     let cap_usd = roko_learn::telemetry::RunProvenanceManifest::load(&run_dir)
         .ok()
@@ -1919,7 +1917,7 @@ fn classify_recorded_failure(record: &GateFailureRecord) -> Vec<ClassifiedError>
         error_class: class,
         file: None,
         line: None,
-        error_summary: truncate(headline, 200),
+        error_summary: term_style::truncate(headline, 200),
         suggestion: suggestion_for(class),
     }]
 }
@@ -2109,14 +2107,6 @@ fn suggestion_for(class: ErrorClass) -> Option<String> {
         }
         .to_string(),
     )
-}
-
-/// The first `max` characters of `s`, marked with `...` when cut.
-fn truncate(s: &str, max: usize) -> String {
-    match s.char_indices().nth(max) {
-        Some((cut, _)) => format!("{}...", &s[..cut]),
-        None => s.to_string(),
-    }
 }
 
 /// Whether a failure reason says the attempt or step ran out of time.
@@ -2783,13 +2773,6 @@ fn next_block(report: &DiagnoseReport, style: Style) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn truncate_cuts_on_character_boundaries() {
-        assert_eq!(truncate("short", 200), "short");
-        assert_eq!(truncate("✗✗✗✗", 2), "✗✗...");
-        assert_eq!(truncate("abcd", 4), "abcd");
-    }
 
     // ── Cost collection tests ────────────────────────────────────────
 

@@ -179,7 +179,6 @@ pub mod graph_execution;
 pub mod graph_task_dispatch;
 pub mod index;
 pub mod inference_observer;
-#[path = "commands/init.rs"]
 pub mod init;
 pub mod inject;
 pub mod inline;
@@ -220,7 +219,6 @@ pub mod spec_red_on_base;
 pub mod status;
 pub mod status_view;
 pub mod subscriptions;
-pub mod surface_inventory;
 pub mod task_accept;
 pub mod task_parser;
 pub mod term_style;

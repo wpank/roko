@@ -231,7 +231,7 @@ Usage:
   ./dev.sh fast [wrapper options] <plans-dir> [-- <native plan-run options>]
 
 Runs an existing target/debug/roko in opt-in FAST mode. It never invokes Cargo.
-The runner receives --no-tui, --max-retries 0, --max-tasks 1, a structured
+The runner receives --max-retries 0, --max-tasks 1, a structured
 event log (--log-file {bundle}/events.jsonl), and these environment variables:
 
   ROKO_FAST_MODE=1
@@ -323,8 +323,8 @@ HELP
     local native_arg
     for native_arg in "${extra_args[@]}"; do
       case "$native_arg" in
-        --approval|--approval=*|--tui)
-          die "$native_arg conflicts with FAST mode's required --no-tui automation"
+        --tui)
+          die "$native_arg opens the dashboard, which FAST mode's unattended run does not use"
           ;;
         --log-file|--log-file=*|--screenshots|--max-retries|--max-retries=*|--max-tasks|--max-tasks=*)
           die "$native_arg is owned by the FAST wrapper; pass the corresponding wrapper option before the plan directory"
@@ -338,7 +338,6 @@ HELP
 
   local command_args=(
     "$roko_bin" plan run "$plans_dir"
-    --no-tui
     --max-retries "$max_retries"
     --log-file "{bundle}/events.jsonl"
   )

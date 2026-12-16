@@ -1,0 +1,84 @@
+//! `roko replay <hash>`: walk the signal DAG rooted at a signal and print it.
+
+use crate::*;
+
+pub(crate) async fn cmd_replay(
+    cli: &Cli,
+    hash: String,
+    forensic: bool,
+    from_event: Option<String>,
+    format: Option<String>,
+) -> Result<i32> {
+    use roko_cli::replay::{self, REPLAY_EXIT_SUCCESS, ReplayFormat, ReplayResult};
+
+    // Resolve workdir: subcommand --workdir takes precedence over global --repo.
+    let workdir = resolve_workdir(cli);
+
+    let event_filter = replay::parse_event_filter(from_event.as_deref());
+
+    // Resolve output format: global --json and --format must agree.
+    let output_format =
+        ReplayFormat::resolve(format.as_deref(), cli.json).map_err(|msg| anyhow!("{msg}"))?;
+
+    // Validate and parse the root hash.
+    let start = ContentHash::from_hex(&hash)
+        .ok_or_else(|| anyhow!("invalid hash (expected 64 hex chars): {hash}"))?;
+
+    // Open the substrate and load all signals into memory for traversal.
+    let substrate = FileSubstrate::open(workdir.join(".roko"))
+        .await
+        .map_err(|e| anyhow!("open substrate: {e}"))?;
+
+    // Build the lookup map by querying for the root and traversing.
+    // We need the full in-memory index; collect all reachable signals.
+    let mut lookup = std::collections::HashMap::new();
+    let mut visit_queue = std::collections::VecDeque::new();
+    let mut seen = std::collections::HashSet::new();
+    visit_queue.push_back(start);
+
+    while let Some(id) = visit_queue.pop_front() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(sig) = substrate.get(&id).await.map_err(|e| anyhow!("get: {e}"))? {
+            for parent in &sig.lineage {
+                visit_queue.push_back(*parent);
+            }
+            lookup.insert(sig.id, sig);
+        }
+    }
+
+    // Run the pure traversal.
+    let result = replay::traverse_dag(&start, &lookup, event_filter);
+
+    match result {
+        ReplayResult::Ok(records) => {
+            if records.is_empty() && event_filter > 0 {
+                // All records were filtered out; still a success.
+                return Ok(REPLAY_EXIT_SUCCESS);
+            }
+            // Render output.
+            let lines = match (output_format, forensic) {
+                (ReplayFormat::Json, _) => replay::render_json(&records),
+                (ReplayFormat::Tree, true) => replay::render_forensic_text(&records),
+                (ReplayFormat::Tree, false) => replay::render_tree_text(&records),
+            };
+            for line in &lines {
+                println!("{line}");
+            }
+            Ok(REPLAY_EXIT_SUCCESS)
+        }
+        ReplayResult::Err(err) => {
+            let exit_code = err.exit_code();
+            match output_format {
+                ReplayFormat::Json => {
+                    println!("{}", err.to_json());
+                }
+                ReplayFormat::Tree => {
+                    tracing::error!(error = %err.to_text(), "replay error");
+                }
+            }
+            Ok(exit_code)
+        }
+    }
+}

@@ -1853,6 +1853,20 @@ def describe_plan(
             "selected manual lanes need adapter argv in a custom manifest: "
             + ", ".join(unavailable)
         )
+    # Each sample checks out the base commit and runs the fixture's plan from there, so a
+    # plan that is not in that commit fails every sample; say so before anything runs.
+    absent = [
+        fixture["plan"]
+        for fixture in fixtures
+        if run_capture(
+            ["git", "cat-file", "-e", f"{base_sha}:{fixture['plan']}/tasks.toml"], repo
+        ).returncode
+        != 0
+    ]
+    if absent:
+        raise BenchmarkError(
+            f"fixture plans have no tasks.toml at base {base_sha}: " + ", ".join(absent)
+        )
     caches = args.cache or ["cold", "warm"]
     repetitions = args.repetitions or manifest["defaults"].get("repetitions", 5)
     if not isinstance(repetitions, int) or not 1 <= repetitions <= 20:
@@ -2126,7 +2140,6 @@ def execute(args: argparse.Namespace) -> int:
                 "ROKO_BENCH_LANE": lane["id"],
                 "ROKO_BENCH_NETWORK_ALLOWED": "1" if args.allow_network else "0",
                 "ROKO_BENCH_REPETITION": str(spec["repetition"]),
-                "SKIP_FRONTEND_BUILD": "1",
                 "TZ": "UTC",
             }
         )

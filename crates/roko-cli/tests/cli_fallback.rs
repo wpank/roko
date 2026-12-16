@@ -4,7 +4,6 @@
 //! - Every top-level command has `--help` output (no panics).
 //! - Common commands produce valid output without `roko-serve` running.
 //! - `init` creates `.roko/` and `roko.toml` in a tempdir.
-//! - `status --surfaces` produces parseable output.
 //! - Help text completeness: every subcommand has a description.
 //! - Keybinding consistency: no conflicting bindings in the same context.
 
@@ -287,58 +286,71 @@ fn init_writes_the_default_viability_policy() {
     assert_eq!(origin, PolicyOrigin::Person);
 }
 
-// -----------------------------------------------------------------------
-// 3. status --surfaces produces parseable output
-// -----------------------------------------------------------------------
-
+/// bug-173d28: the global `--workdir` and `--repo` name the directory `roko
+/// init` initializes, wherever it runs from: that directory gets `roko.toml`,
+/// `.roko/` and `.gitignore`, and the current directory gets nothing. A
+/// positional path that names another directory is refused.
 #[test]
-fn status_surfaces_produces_output() {
-    let tmp = TempDir::new().expect("tempdir");
-    init_workspace(tmp.path());
+fn init_initializes_the_global_workdir() {
+    let entries = |dir: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("read dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    for flag in ["--workdir", "--repo"] {
+        let cwd = TempDir::new().expect("tempdir");
+        let workspace = TempDir::new().expect("tempdir");
+        Command::cargo_bin("roko")
+            .unwrap()
+            .isolated()
+            .current_dir(cwd.path())
+            .args(["--no-serve", flag])
+            .arg(workspace.path())
+            .arg("init")
+            .assert()
+            .success();
+        assert!(
+            workspace.path().join("roko.toml").is_file(),
+            "roko {flag} <dir> init wrote no roko.toml in <dir>: {:?}",
+            entries(workspace.path())
+        );
+        assert!(
+            workspace.path().join(".roko/signals.jsonl").is_file(),
+            "roko {flag} <dir> init made no workspace state in <dir>"
+        );
+        assert_eq!(
+            entries(cwd.path()),
+            Vec::<String>::new(),
+            "roko {flag} <dir> init wrote into the directory it ran from"
+        );
 
-    let assert = Command::cargo_bin("roko")
-        .unwrap()
-        .isolated()
-        .current_dir(tmp.path())
-        .args(["status", "--surfaces", "--workdir"])
-        .arg(tmp.path())
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
-
-    // The surface inventory table should contain column headers and summary
-    assert!(
-        stdout.contains("KIND") && stdout.contains("STATUS") && stdout.contains("NAME"),
-        "status --surfaces did not produce recognizable surface inventory table\n{stdout}"
-    );
-    assert!(
-        stdout.contains("Total:"),
-        "status --surfaces did not produce summary line\n{stdout}"
-    );
-}
-
-#[test]
-fn status_surfaces_json_produces_valid_json() {
-    let tmp = TempDir::new().expect("tempdir");
-    init_workspace(tmp.path());
-
-    let assert = Command::cargo_bin("roko")
-        .unwrap()
-        .isolated()
-        .current_dir(tmp.path())
-        .args(["--json", "status", "--surfaces", "--workdir"])
-        .arg(tmp.path())
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
-
-    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|err| {
-        panic!("status --surfaces --json did not produce valid JSON: {err}\n{stdout}")
-    });
-    assert!(
-        parsed.is_array(),
-        "status --surfaces --json should produce a JSON array, got:\n{parsed}"
-    );
+        let elsewhere = TempDir::new().expect("tempdir");
+        let assert = Command::cargo_bin("roko")
+            .unwrap()
+            .isolated()
+            .current_dir(cwd.path())
+            .args(["--no-serve", flag])
+            .arg(workspace.path())
+            .arg("init")
+            .arg(elsewhere.path())
+            .assert()
+            .failure();
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+        assert!(
+            stderr.contains("names another directory"),
+            "roko {flag} <dir> init <other> did not refuse the disagreement:\n{stderr}"
+        );
+        assert_eq!(entries(elsewhere.path()), Vec::<String>::new());
+    }
 }
 
 // -----------------------------------------------------------------------

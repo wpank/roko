@@ -382,7 +382,7 @@ enum PromptOutcome {
     /// Refused before it was launched.
     Refused(Refusal),
     /// Launched, and streamed to the editor.
-    Ran(RanPrompt),
+    Ran(Box<RanPrompt>),
 }
 
 /// What came of a launched prompt.
@@ -494,7 +494,7 @@ where
         )));
     }
 
-    PromptOutcome::Ran(RanPrompt {
+    PromptOutcome::Ran(Box::new(RanPrompt {
         stream,
         task_error: ended.task_error,
         stream_error,
@@ -502,7 +502,7 @@ where
         model_key: ended.model_key,
         resolved: ended.resolved,
         dispatch_started,
-    })
+    }))
 }
 
 /// How a dispatch task ended.
@@ -820,7 +820,7 @@ where
             settle_refused_receipt(route, refusal.failed_trial);
             return Err(refusal.error);
         }
-        PromptOutcome::Ran(ran) => ran,
+        PromptOutcome::Ran(ran) => *ran,
     };
     if !input.is_slash_command {
         record_prompt_learning(transport, session, input, route, &ran, workdir, roko_config).await;

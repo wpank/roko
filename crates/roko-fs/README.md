@@ -39,7 +39,7 @@ re-exported by `src/atomic.rs`) are roko-core's.
   `roko doctor` and `roko cache`.
 - `workspace_plans_dir` (`src/workspace_plans.rs`): `plans/`, or `.roko/plans/` in an older workspace that keeps its
   plans there; roko-cli and serve both ask it.
-- Exported, with no caller outside the crate: `GcEngine` (`src/gc.rs`), `Archiver` (`src/archive.rs`), `MetricsLog`
+- Exported, with no caller outside the crate: `Archiver` (`src/archive.rs`), `MetricsLog`
   (`src/metrics.rs`) and `PointerStore` (`src/pointer.rs`, used only by roko-std's `expand_pointer`, which nothing
   calls).
 

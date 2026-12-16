@@ -64,7 +64,6 @@ FAST cannot run in a workspace a live `roko serve` owns: `roko plan run` hands i
 | `ROKO_FAST_PLAN_DEADLINE_SECS` | The deadline minus the settlement headroom | The run's deadline |
 | `ROKO_GATE_MODE` | `focused` | The config loader, as `[gates] mode` (section 4) |
 | `ROKO_COMPILE_CONCURRENCY` | `1` | The config loader, as `[gates] compile_concurrency` (section 4) |
-| `ROKO_TASK_VERIFY_ONLY` | `1` | Nothing on a Graph run (only `run_gate_once`, which only tests call, reads it); it is recorded in the evidence |
 
 The settlement headroom is 30 s, or a quarter of the deadline below 120 s. With the default 300 s the run gets
 270 s, and the remaining 30 s let it stop, finalize its checkpoint and flush its records before the evidence

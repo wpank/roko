@@ -729,7 +729,7 @@ fn config_schema_env() -> Vec<EnvVarSpec> {
             owner: "Config schema overrides",
             purpose: "Cargo compile concurrency (positive integer)",
             value_type: ValueType::Uint,
-            default: "system default",
+            default: "1",
             precedence: "env > config gates.compile_concurrency",
             scope: Scope::Gate,
             sensitivity: Sensitivity::Public,
@@ -1220,18 +1220,6 @@ fn server_deploy() -> Vec<EnvVarSpec> {
 fn runner_gate() -> Vec<EnvVarSpec> {
     vec![
         EnvVarSpec {
-            name: "ROKO_TASK_VERIFY_ONLY",
-            owner: "Runner / gate",
-            purpose: "Run only the authored verify command, skip pipeline gates",
-            value_type: ValueType::Bool,
-            default: "false",
-            precedence: "env only",
-            scope: Scope::Gate,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Stable,
-            replacement: None,
-        },
-        EnvVarSpec {
             name: "ROKO_ACP_PROGRESS",
             owner: "ACP",
             purpose: "Set to `1` by the ACP bridge on a slash command's `roko` subprocess: a Graph \
@@ -1243,18 +1231,6 @@ fn runner_gate() -> Vec<EnvVarSpec> {
             scope: Scope::Acp,
             sensitivity: Sensitivity::Public,
             stability: Stability::Unstable,
-            replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_EXPLICIT_CARGO_CLEAN",
-            owner: "Runner / gate",
-            purpose: "Enable explicit cargo clean of task build artifacts",
-            value_type: ValueType::Bool,
-            default: "false",
-            precedence: "env only",
-            scope: Scope::Runner,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Stable,
             replacement: None,
         },
         EnvVarSpec {
@@ -1543,19 +1519,6 @@ fn child_process_protocol() -> Vec<EnvVarSpec> {
             purpose: "On every CLI agent roko spawns and every command an agent's tool runs, the \
                       agent's id; `roko safety release` refuses to run under it",
             value_type: ValueType::String,
-            default: "",
-            precedence: "set by roko",
-            scope: Scope::Agent,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Internal,
-            replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_AGENT_SHARED_TARGET",
-            owner: "Set by roko on processes it starts",
-            purpose: "In an agent's environment, `1` gives a CLI agent the repository's own \
-                      target/ instead of one in its worktree",
-            value_type: ValueType::Bool,
             default: "",
             precedence: "set by roko",
             scope: Scope::Agent,

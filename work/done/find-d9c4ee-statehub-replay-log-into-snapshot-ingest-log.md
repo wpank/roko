@@ -2,15 +2,16 @@
 id = "find-d9c4ee"
 kind = "finding"
 title = "StateHub::replay_log_into_snapshot, ingest_log and replay_from_log have no caller since the standalone dashboard follows the event log itself"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-runtime/state_hub"]
 created = 2026-12-09
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "398ee9a0e"
 source = "refactor round 2026-12-09, RD3 (tui) while fixing bug-89117a"
 discovered_from = "agent:refactor-2026-12-09 RD3 (tui)"
 anchors = ["crates/roko-runtime/src/state_hub.rs::StateHub::replay_log_into_snapshot", "crates/roko-runtime/src/state_hub.rs::StateHub::ingest_log"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -qE 'fn (replay_log_into_snapshot|ingest_log|replay_from_log)' crates/roko-runtime/src/state_hub.rs && cargo test -p roko-runtime --lib state_hub"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T18:23:18Z"
+commit = "0e1f86c01"
+forced = false
+evidence = "Done by the TUI state work merged in PR 90 (refactor round 1, wave F): StateHub replay_log_into_snapshot, ingest_log and replay_from_log are deleted (rg finds no definition on main); their guard test moved to the event-log follower in roko-cli; the final check ran roko-runtime tests green."
 +++
 
 ## Problem

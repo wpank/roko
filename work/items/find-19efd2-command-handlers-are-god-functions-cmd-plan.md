@@ -39,12 +39,14 @@ replay, inject, index, completions; the `--serve/--share` path and the provider 
 dead preflight helpers deleted; util.rs 154 lines), the library `init` module lives at src/init.rs and is no
 longer compiled into the binary twice, `cmd_plan` dispatches to `plan_list`, `plan_show`, `plan_create`,
 `plan_generate`, `plan_regenerate`, `plan_status` and `cmd_plan_run` (cfe23a3fc; 214 lines, from ~1,200), and
-`cmd_neuro` is gone (find-d17472). What remains of "no function over ~150 lines in commands/":
-research.rs `cmd_research` (615), job.rs `cmd_job` (518), config_cmd.rs `cmd_plugin` (432), main.rs
-`dispatch_subcommand` (~300), learn.rs `dispatch_learn` (230), index.rs `cmd_index` (222), and a dozen at
-150-215 (`python3 fn_sizes`-style scan). commands/graph.rs is still compiled twice (lib.rs `#[path]` as
-`graph_command`, and the binary's `commands::graph`), as init was. Subcommands still destructure struct
-variants rather than take `#[derive(Args)]` structs (PlanRunArgs is the first).
+`cmd_neuro` is gone (find-d17472). `roko run` and `roko plan run` take `#[derive(Args)]` structs
+(`RunArgs`, 3153a3b81; `PlanRunArgs`, b4d8ee639), so main.rs no longer copies run's 18 fields into a mirror.
+What remains of "no function over ~150 lines in commands/": research.rs `cmd_research` (615; its arms share a
+preamble of ten locals, so it wants a context struct), job.rs `cmd_job` (518; `Create` and `Match` have 8 and 7
+fields, so they want Args structs first), config_cmd.rs `cmd_plugin` (432), main.rs `dispatch_subcommand` (265)
+and `main` (274), learn.rs `dispatch_learn` (230), index.rs `cmd_index` (222), and a dozen at 150-215.
+commands/graph.rs is still compiled twice (lib.rs `#[path]` as `graph_command`, and the binary's
+`commands::graph`), as init was. The other subcommands still destructure struct variants.
 
 ## Plan
 

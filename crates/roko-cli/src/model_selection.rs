@@ -114,7 +114,7 @@ impl EffectiveModelSelection {
 
     /// Print the canonical selection line to stderr when verbose mode is active.
     pub fn print_stderr(&self) {
-        if std::env::var("ROKO_VERBOSE").map_or(false, |v| v == "1") {
+        if roko_core::config::env_flag("ROKO_VERBOSE") {
             eprintln!("{}", self.display_line());
         }
         tracing::debug!("{}", self.display_line());

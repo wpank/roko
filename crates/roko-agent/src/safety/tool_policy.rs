@@ -115,20 +115,43 @@ impl EffectiveToolPolicy {
         role_tools: Option<&ToolNames>,
         ctx: &ToolContext,
     ) -> Self {
+        Self::build(
+            contract,
+            role_tools,
+            ctx.denied_tools.as_deref(),
+            ctx.allowed_tools.as_deref(),
+            ctx.capabilities,
+        )
+    }
+
+    /// The policy of a call made under `contract` alone, in a tool loop that
+    /// grants `loop_grant`: no task lists and no operator globs, which a
+    /// run's contract already holds when graph dispatch built it.
+    pub(crate) fn of_contract(contract: &AgentContract, loop_grant: ToolPermission) -> Self {
+        Self::build(contract, None, None, None, loop_grant)
+    }
+
+    fn build(
+        contract: &AgentContract,
+        role_tools: Option<&ToolNames>,
+        task_denied: Option<&[String]>,
+        task_allowed: Option<&[String]>,
+        loop_grant: ToolPermission,
+    ) -> Self {
         let mut denied = Vec::new();
         let forbidden: BTreeSet<String> = contract.forbidden_tool_names().into_iter().collect();
         if !forbidden.is_empty() {
             denied.push((Source::Contract, forbidden));
         }
-        if let Some(names) = &ctx.denied_tools {
+        if let Some(names) = task_denied {
             denied.push((Source::Task, names.iter().cloned().collect()));
         }
         let mut allowed = Vec::new();
         if let Some(names) = &contract.allowed_tools {
             allowed.push((Source::Contract, ToolNames::from_patterns(names.as_slice())));
         }
-        if let Some(names) = &ctx.allowed_tools {
-            allowed.push((Source::Task, ToolNames::from_patterns(names.as_slice())));
+        if let Some(names) = task_allowed {
+            allowed.push((Source::Task, ToolNames::from_patterns(names)));
         }
         if let Some(globs) = role_tools {
             allowed.push((Source::RoleConfig, globs.clone()));
@@ -137,7 +160,7 @@ impl EffectiveToolPolicy {
             role: contract.role.clone(),
             denied,
             allowed,
-            loop_grant: ctx.capabilities,
+            loop_grant,
             role_grant: ToolPermission::default(),
         };
         let no_network = contract

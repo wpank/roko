@@ -1,0 +1,82 @@
++++
+id = "gap-1149ce"
+kind = "gap"
+title = "AgentRole::tool_permissions still disagrees with the role profiles and still decides the tool loop's network, meta-agent delegation, serve's and ACP's role ceilings"
+status = "open"
+triage = "verified"
+severity = "p2"
+size = "M"
+subsystem = ["roko-agent/safety"]
+created = 2026-12-16
+updated = 2026-12-16
+last_verified = 2026-12-16
+source = "gap-6cbbe6 follow-up (refactor round 2, R2-9 sec, 2026-12-16)"
+discovered_from = "gap-6cbbe6"
+anchors = ["crates/roko-core/src/agent.rs::AgentRole", "crates/roko-agent/src/provider/mod.rs::role_reaches_network", "crates/roko-agent/src/safety/recursive.rs::validate_delegation_structure"]
+links = { depends_on = [], blocks = [], related = ["gap-6cbbe6", "gap-da31f2", "gap-5a09e2"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn agent_role_tool_permissions_follow_the_profiles' crates/roko-agent/src && cargo test -p roko-agent --lib agent_role_tool_permissions_follow_the_profiles"
++++
+
+## Problem
+
+`AgentRole::tool_permissions()` (`crates/roko-core/src/agent.rs`) is a hand-written per-role capability table that
+disagrees with what roko-agent's tool policy derives from the roko-std role profiles and the bundled contracts
+(`EffectiveToolPolicy::role_grant`, `crates/roko-agent/src/safety/tool_policy.rs`; the per-role grants are pinned by
+`role_grants_follow_the_profiles`). Per role, table vs profile-derived grant:
+
+| Role | `tool_permissions()` | profile + contract grant |
+|---|---|---|
+| implementer | read write exec network | read write exec git |
+| researcher | read exec network | read network |
+| scribe | read write exec network | read write |
+| auditor, quick-reviewer | read | read exec |
+| strategist, architect | read | read network |
+| auto-fixer | read write exec network | read write exec git network |
+| merge-resolver, refactorer | read write exec (+git) | nothing (no bundled contract: the restricted fallback) |
+| the 17 other roles without a bundled contract | read, or read exec | nothing |
+
+The table still decides: the tool loop's network grant (`role_reaches_network`, `crates/roko-agent/src/provider/mod.rs`),
+meta-agent delegation (`validate_delegation_structure`, `crates/roko-agent/src/safety/recursive.rs`) and serve's
+meta-agent grant ceilings (`crates/roko-serve/src/routes/meta.rs`), serve's default tool list for a dispatched role
+(`default_allowed_tools_for_role`, `crates/roko-serve/src/dispatch.rs`, through `roko_core::tool::role_allowlist`), ACP's
+role ceiling (`derive_acp_tool_capabilities`, `crates/roko-acp/src/bridge_events/cost.rs`), the built-in role policy
+manifest (`RoleProfile::builtin`, `crates/roko-core/src/policy_manifest.rs`) and `AgentIdentity`
+(`crates/roko-agent/src/introspection.rs`).
+
+## Why it matters
+
+gap-6cbbe6's second half: a role's restrictions should be written once (SAFE-10, SAFE-11). Today a strategist's profile
+lets it run `web_search`, but its tool loop is refused the network; a researcher's profile denies `bash`, but the table
+grants it `exec`.
+
+## Where
+
+The files above. roko-core cannot read roko-std's profiles or roko-agent's contracts (the dependency runs the other
+way), so the table cannot simply be computed where it lives.
+
+## Current state
+
+gap-6cbbe6 (refactor round 2, R2-9) made the Claude CLI's MCP hook ask `EffectiveToolPolicy`, and added
+`EffectiveToolPolicy::of_contract`. It left the table alone: changing only roko-agent's readers would make
+delegation (roko-agent) and serve's ceilings (roko-serve) disagree, and the network grant change reverses what
+gap-da31f2's test `researcher_tool_loop_context_grants_network` pins (only the researcher's loop reaches the network).
+
+## Plan
+
+Decide first (Will): (1) whether strategist, architect and auto-fixer loops get the network their profiles imply, or
+the profiles drop the web tools; (2) whether the roles without a bundled contract get nothing everywhere (as in a Graph
+run) or get contracts. Then either set the table's values to the profile-derived grants and add a roko-agent test that
+compares `AgentRole::tool_permissions()` with `EffectiveToolPolicy::role_grant` for every `AgentRole`, or delete the
+table and pass each caller the grant from roko-agent (roko-core's manifest and `role_allowlist` would take it as an
+argument). Change serve, ACP and recursive delegation in the same commit, so they never disagree.
+
+## Done when
+
+A test compares `AgentRole::tool_permissions()` (or what replaces it) with the profile-derived grant for every role,
+and passes.
+
+## Notes
+
+Touches roko-core, roko-agent, roko-serve and roko-acp at once: do it when no other worker holds those crates.

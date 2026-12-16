@@ -2,6 +2,14 @@
 //!
 //! This module owns the ephemeral clone / branch / commit / push / PR flow
 //! used by the deployed code-implementer worker.
+//!
+//! The GitHub token reaches git only in the environment of the two commands
+//! that talk to GitHub, the clone and the push, as an `http.extraheader` for
+//! the repository's host ([`git_credential_env`]). It is in no git
+//! argument, which `ps` shows, and in no file: the clone's origin is the
+//! plain URL, and the agent that then works in the clone finds no credential
+//! in it (bug-144e17). The push runs no hooks, since one the agent wrote
+//! would run with the credential in its environment.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -51,22 +59,10 @@ impl CloudExecution {
         format!("impl/{}", self.plan_slug)
     }
 
-    /// Public repository URL without embedded credentials.
+    /// The repository's URL, which carries no credential.
     #[must_use]
     pub fn repo_url(&self) -> String {
         format!("https://github.com/{}/{}.git", self.owner, self.repo)
-    }
-
-    /// Build the clone URL with embedded token authentication.
-    #[must_use]
-    pub fn clone_url(&self) -> String {
-        rewrite_git_https_url(&self.repo_url(), &self.github_token)
-    }
-
-    /// Build the HTTPS push URL with embedded token authentication.
-    #[must_use]
-    pub fn push_url(&self) -> String {
-        rewrite_git_https_url(&self.repo_url(), &self.github_token)
     }
 }
 
@@ -212,17 +208,51 @@ fn parse_owner_repo(repo_url: &str) -> Result<(String, String)> {
     bail!("unable to parse GitHub owner/repo from repo_url: {repo_url}");
 }
 
-fn rewrite_git_https_url(url: &str, token: &str) -> String {
-    if token.is_empty() {
-        return url.to_string();
-    }
+/// The environment that gives one git command `token` for `url`'s host: an
+/// `http.<scheme>://<host>/.extraheader` holding it as GitHub's Basic
+/// credentials (`x-access-token:<token>`), passed as `GIT_CONFIG_COUNT`
+/// config (git 2.31), so that it is in no argument and no file. Nothing for
+/// a URL that is not `https://`, or no token.
+fn git_credential_env(url: &str, token: &str) -> Vec<(&'static str, String)> {
+    use base64::Engine as _;
 
-    if let Some(rest) = url.strip_prefix("https://") {
-        let path = rest.split_once('@').map_or(rest, |(_, after_at)| after_at);
-        return format!("https://x-access-token:{token}@{path}");
+    let Some(rest) = url.strip_prefix("https://") else {
+        return Vec::new();
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    // A URL that names a user (`user@host`) keeps the header to that host.
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    if token.is_empty() || host.is_empty() {
+        return Vec::new();
     }
+    let credentials =
+        base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"));
+    vec![
+        ("GIT_CONFIG_COUNT", "1".to_string()),
+        (
+            "GIT_CONFIG_KEY_0",
+            format!("http.https://{host}/.extraheader"),
+        ),
+        (
+            "GIT_CONFIG_VALUE_0",
+            format!("AUTHORIZATION: basic {credentials}"),
+        ),
+    ]
+}
 
-    url.to_string()
+/// The URL the cloud worker clones from, without any credential a caller
+/// put in it.
+fn without_credentials(url: &str) -> String {
+    match url.strip_prefix("https://") {
+        Some(rest) => {
+            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
+            format!("https://{host}/{path}")
+        }
+        None => url.to_string(),
+    }
 }
 
 fn scrub_token(text: &str, token: &str) -> String {
@@ -257,35 +287,35 @@ fn git_error(action: &str, output: &Output, token: Option<&str>) -> anyhow::Erro
 
 /// Clone the repository into the target workspace.
 pub async fn git_clone(url: &str, workspace: &Path, token: &str) -> Result<()> {
+    git_clone_with(url, workspace, token, &[]).await
+}
+
+/// [`git_clone`], its git commands run with `env` added.
+async fn git_clone_with(
+    url: &str,
+    workspace: &Path,
+    token: &str,
+    env: &[(&str, &str)],
+) -> Result<()> {
     if let Some(parent) = workspace.parent() {
         tokio::fs::create_dir_all(parent)
             .await
             .with_context(|| format!("create {}", parent.display()))?;
     }
 
-    let url = rewrite_git_https_url(url, token);
+    let url = without_credentials(url);
     let output = tokio::process::Command::new("git")
         .args(["clone", "--depth", "1", &url])
         .arg(workspace)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(env.iter().copied())
+        .envs(git_credential_env(&url, token))
         .output()
         .await
         .context("spawn git clone")?;
 
     if !output.status.success() {
         return Err(git_error("git clone", &output, Some(token)));
-    }
-
-    let reset_output = tokio::process::Command::new("git")
-        .args(["remote", "set-url", "origin", &url])
-        .current_dir(workspace)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .await
-        .context("spawn git remote set-url origin")?;
-
-    if !reset_output.status.success() {
-        return Err(git_error("git remote set-url origin", &reset_output, None));
     }
 
     Ok(())
@@ -530,29 +560,46 @@ pub async fn git_take_batch(workspace: &Path, batch: &str) -> Result<()> {
     Ok(())
 }
 
-/// Push the implementation branch to origin.
+/// Push the implementation branch to the repository at `url`.
 ///
 /// Validates the branch name before pushing (#373). Protected branches
 /// (main, master, etc.) are rejected to prevent accidental force-push
-/// from cloud workers.
-pub async fn git_push(workspace: &Path, branch: &str, token: &str) -> Result<()> {
+/// from cloud workers. The push goes to `url`, the job's repository, rather
+/// than to the clone's `origin`, which the agent that worked in the clone
+/// could have changed; the credential is scoped to `url`'s host.
+pub async fn git_push(workspace: &Path, url: &str, branch: &str, token: &str) -> Result<()> {
+    git_push_with(workspace, url, branch, token, &[]).await
+}
+
+/// [`git_push`], its git commands run with `env` added.
+async fn git_push_with(
+    workspace: &Path,
+    url: &str,
+    branch: &str,
+    token: &str,
+    env: &[(&str, &str)],
+) -> Result<()> {
     validate_worker_branch(branch)?;
-    let origin_output = git_command(workspace)
-        .args(["remote", "get-url", "origin"])
-        .output()
-        .await
-        .context("spawn git remote get-url origin")?;
-
-    if !origin_output.status.success() {
-        return Err(git_error("git remote get-url origin", &origin_output, None));
+    let url = without_credentials(url);
+    // The credential is the second config entry, after hooks are switched
+    // off: a hook the agent wrote would run with it in its environment.
+    let mut config = vec![
+        ("GIT_CONFIG_COUNT", "1".to_string()),
+        ("GIT_CONFIG_KEY_0", "core.hooksPath".to_string()),
+        ("GIT_CONFIG_VALUE_0", "/dev/null".to_string()),
+    ];
+    for (name, value) in git_credential_env(&url, token) {
+        match name {
+            "GIT_CONFIG_COUNT" => config[0].1 = "2".to_string(),
+            "GIT_CONFIG_KEY_0" => config.push(("GIT_CONFIG_KEY_1", value)),
+            "GIT_CONFIG_VALUE_0" => config.push(("GIT_CONFIG_VALUE_1", value)),
+            _ => {}
+        }
     }
-
-    let origin = String::from_utf8_lossy(&origin_output.stdout)
-        .trim()
-        .to_string();
-    let push_url = rewrite_git_https_url(&origin, token);
     let output = git_command(workspace)
-        .args(["push", &push_url, branch])
+        .envs(env.iter().copied())
+        .envs(config)
+        .args(["push", url.as_str(), branch])
         .output()
         .await
         .context("spawn git push")?;
@@ -682,6 +729,7 @@ pub async fn run_code_implementer_cloud(
             }
             git_push(
                 &workspace,
+                &execution.repo_url(),
                 &execution.branch_name(),
                 &execution.github_token,
             )
@@ -722,12 +770,11 @@ mod tests {
             github_mcp_args: Vec::new(),
         };
         assert_eq!(execution.branch_name(), "impl/p07-autofix");
-        assert!(
-            execution
-                .clone_url()
-                .contains("x-access-token:token@github.com/nunchi/roko.git")
-        );
         assert_eq!(execution.repo_url(), "https://github.com/nunchi/roko.git");
+        assert_eq!(
+            without_credentials("https://x-access-token:token@github.com/nunchi/roko.git"),
+            "https://github.com/nunchi/roko.git"
+        );
     }
 
     /// Decision 9305: a neutral default identity (no `nunchi` domain), each
@@ -841,6 +888,148 @@ mod tests {
         assert!(!is_excluded("Cargo.toml"));
         assert!(!is_excluded("plans/p07/tasks.toml"));
         assert!(!is_excluded("crates/roko-core/src/lib.rs"));
+    }
+
+    /// bug-144e17: the GitHub token reaches no git command's arguments and
+    /// no file in the clone. The clone keeps the plain URL as its origin, and
+    /// the push goes to that origin. git's own trace of every command it ran
+    /// is the record of their arguments; the test's global git config sends
+    /// the repository's https URL, with or without a token in it, to a local
+    /// bare repository.
+    #[tokio::test]
+    async fn the_github_token_stays_out_of_git_arguments_and_the_clone() {
+        const TOKEN: &str = "ghs_cloudworkertoken4242";
+        const URL: &str = "https://github.com/acme/widget.git";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let git = |cwd: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args([
+                    "-c",
+                    "user.name=Operator",
+                    "-c",
+                    "user.email=op@example.test",
+                ])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "init.defaultBranch=main",
+                ])
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .expect("run git");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+        let seed = root.join("seed");
+        std::fs::create_dir(&seed).expect("seed dir");
+        git(&seed, &["init", "--quiet"]);
+        std::fs::write(seed.join("README.md"), "widget\n").expect("readme");
+        git(&seed, &["add", "README.md"]);
+        git(&seed, &["commit", "--quiet", "-m", "base"]);
+        let bare = root.join("widget.git");
+        git(root, &["clone", "--quiet", "--bare", "seed", "widget.git"]);
+
+        let global = root.join("gitconfig");
+        std::fs::write(
+            &global,
+            format!(
+                "[url \"file://{}\"]\n\tinsteadOf = {URL}\n\tinsteadOf = \
+                 https://x-access-token:{TOKEN}@github.com/acme/widget.git\n",
+                bare.display()
+            ),
+        )
+        .expect("global config");
+        let trace = root.join("trace.log");
+        let (global, trace_path) = (global.display().to_string(), trace.display().to_string());
+        let env = [
+            ("GIT_CONFIG_GLOBAL", global.as_str()),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_TRACE", trace_path.as_str()),
+        ];
+
+        let workspace = root.join("jobs").join("widget");
+        git_clone_with(URL, &workspace, TOKEN, &env)
+            .await
+            .expect("clone");
+        let config =
+            std::fs::read_to_string(workspace.join(".git").join("config")).expect("config");
+        assert!(
+            !config.contains(TOKEN),
+            "the clone stores the token:\n{config}"
+        );
+        assert_eq!(
+            git(&workspace, &["config", "--get", "remote.origin.url"]),
+            URL
+        );
+
+        git(&workspace, &["checkout", "--quiet", "-b", "impl/job"]);
+        std::fs::write(workspace.join("src.txt"), "work\n").expect("work");
+        git(&workspace, &["add", "src.txt"]);
+        git(&workspace, &["commit", "--quiet", "-m", "work"]);
+        git_push_with(&workspace, URL, "impl/job", TOKEN, &env)
+            .await
+            .expect("push");
+        assert_eq!(
+            git(&bare, &["rev-parse", "impl/job"]),
+            git(&workspace, &["rev-parse", "HEAD"]),
+            "the push reached the origin"
+        );
+
+        let traced = std::fs::read_to_string(&trace).expect("git trace");
+        assert!(
+            traced.contains("clone") && traced.contains("push"),
+            "{traced}"
+        );
+        assert!(
+            !traced.contains(TOKEN),
+            "a git command took the token:\n{traced}"
+        );
+        let config =
+            std::fs::read_to_string(workspace.join(".git").join("config")).expect("config");
+        assert!(
+            !config.contains(TOKEN),
+            "the push stored the token:\n{config}"
+        );
+    }
+
+    /// bug-144e17: the credential git gets for an https URL is a header
+    /// for that URL's host alone, holding the token as GitHub's Basic
+    /// credentials; a URL that is not https, or no token, gets none.
+    #[test]
+    fn the_git_credential_is_a_header_for_the_url_s_host() {
+        use base64::Engine as _;
+
+        let env = git_credential_env("https://github.com/acme/widget.git", "ghs_t0ken");
+        let value = |key: &str| {
+            env.iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(value("GIT_CONFIG_COUNT"), "1");
+        assert_eq!(
+            value("GIT_CONFIG_KEY_0"),
+            "http.https://github.com/.extraheader"
+        );
+        let header = value("GIT_CONFIG_VALUE_0");
+        let encoded = header
+            .strip_prefix("AUTHORIZATION: basic ")
+            .expect("a Basic header");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .expect("base64");
+        assert_eq!(decoded, b"x-access-token:ghs_t0ken");
+
+        assert!(git_credential_env("file:///srv/widget.git", "ghs_t0ken").is_empty());
+        assert!(git_credential_env("https://github.com/acme/widget.git", "").is_empty());
     }
 
     /// backlog 3113: an isolated job takes its run's batch branch onto the

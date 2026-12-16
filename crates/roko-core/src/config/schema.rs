@@ -2244,16 +2244,27 @@ const fn default_agent_enabled() -> bool {
 
 // ---- utility functions ---------------------------------------------------
 
-/// Parse a boolean environment variable value.
+/// Whether an on/off environment switch set to `s` is on: `1`, `true`, `yes`
+/// or `on`, in any case, spaces around it ignored. Anything else, an empty
+/// value included, is off.
 ///
-/// Accepts `1/true/yes/on` (case-insensitive) as truthy.
-/// Everything else (including empty string) is falsy.
-/// This is the canonical boolean parser for all env var reads.
-pub(crate) fn parse_bool_env(s: &str) -> bool {
+/// This is roko's one parser for such switches: every crate reads a switch
+/// through it, or through [`env_flag`], so a variable means the same to
+/// every part of roko (find-4172b5). roko-serve's build script keeps a copy,
+/// because a build script cannot link this crate.
+#[must_use]
+pub fn parse_bool_env(s: &str) -> bool {
     matches!(
         s.trim().to_ascii_lowercase().as_str(),
         "1" | "true" | "yes" | "on"
     )
+}
+
+/// Whether the environment switch `name` is on ([`parse_bool_env`]); unset
+/// is off.
+#[must_use]
+pub fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| parse_bool_env(&value))
 }
 
 fn interpolate_vars(value: &str, env_fn: &dyn Fn(&str) -> Option<String>) -> String {

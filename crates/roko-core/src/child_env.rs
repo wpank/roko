@@ -160,13 +160,17 @@ fn matches_any(name: &str, patterns: &[String]) -> bool {
 /// words is one ([`is_secret_env_name`]): the log scrubber, the env
 /// registry's secret marks and every child-environment policy here go by
 /// that. A config key is one when its last word is ([`is_secret_config_key`]):
-/// the config fingerprint goes by that.
+/// the config fingerprint and the config loader (its redaction, its refusal
+/// of a project `roko.toml` that holds a secret, the values it adds to the
+/// secret scrubber) go by that. `AUTHORIZATION` is an HTTP header's name for
+/// its credential.
 const SECRET_SEGMENTS: &[&str] = &[
     "KEY",
     "KEYS",
     "APIKEY",
     "TOKEN",
     "AUTHTOKEN",
+    "AUTHORIZATION",
     "SECRET",
     "SECRETS",
     "PASSWORD",

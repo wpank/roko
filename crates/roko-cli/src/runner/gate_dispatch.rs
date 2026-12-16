@@ -109,28 +109,23 @@ impl GateTaskContext {
     }
 }
 
-/// FAST's task-owned verification (`ROKO_TASK_VERIFY_ONLY`, which
-/// `./dev.sh fast` sets).
-fn task_verify_only_enabled() -> bool {
-    crate::graph_execution::fast_lane::env_flag("ROKO_TASK_VERIFY_ONLY")
-}
-
+/// FAST mode gives a task's verification to its one authored verify step:
+/// a task with none, or with more than one, is refused.
 fn fast_task_verify_contract_error(
     fast_mode: bool,
-    task_verify_only: bool,
     authored_verify_count: usize,
 ) -> Option<String> {
-    (fast_mode && task_verify_only && authored_verify_count != 1).then(|| {
+    (fast_mode && authored_verify_count != 1).then(|| {
         format!(
             "FAST task-owned verification requires exactly one authored verify step; found {authored_verify_count}"
         )
     })
 }
 
-fn effective_gate_mode(configured: GateMode, fast_mode: bool, task_verify_only: bool) -> GateMode {
-    // Backward-compatible fail-safe for callers of the original FAST switch.
-    // The supported wrapper now sets `ROKO_GATE_MODE=focused` explicitly.
-    if fast_mode && task_verify_only && configured == GateMode::Full {
+/// The gate mode a rung runs in: FAST narrows `full` to `focused`, as
+/// `./dev.sh fast` asks with `ROKO_GATE_MODE=focused`.
+fn effective_gate_mode(configured: GateMode, fast_mode: bool) -> GateMode {
+    if fast_mode && configured == GateMode::Full {
         GateMode::Focused
     } else {
         configured
@@ -916,10 +911,9 @@ pub async fn run_gate_once(
     let fast = crate::graph_execution::fast_lane::FastMode::from_env(&workdir);
     let fast_mode = fast.is_some();
     let cargo_profile = fast.and_then(|fast| fast.attempts.cargo_profile);
-    let task_verify_only = task_verify_only_enabled();
     let mut task_verify_contract_error =
-        fast_task_verify_contract_error(fast_mode, task_verify_only, verify_steps.len());
-    let configured_mode = effective_gate_mode(gates_config.mode, fast_mode, task_verify_only);
+        fast_task_verify_contract_error(fast_mode, verify_steps.len());
+    let configured_mode = effective_gate_mode(gates_config.mode, fast_mode);
     let planned_files = task_context
         .as_ref()
         .map(|context| context.planned_files.as_slice())
@@ -1036,7 +1030,7 @@ pub async fn run_gate_once(
         fast_mode,
     );
 
-    let execute_pipeline = gate_mode == GateMode::Full && (!task_verify_only || focused_fallback);
+    let execute_pipeline = gate_mode == GateMode::Full && (!fast_mode || focused_fallback);
     let targeted_check =
         (fast_mode && execute_pipeline && !focused_fallback && !gates_config.has_custom_rungs())
             .then(|| targeted_cargo_check(&workdir, &gate_target_crates))
@@ -2125,18 +2119,15 @@ mod tests {
 
     #[test]
     fn fast_task_verify_only_requires_exactly_one_authored_step() {
-        assert!(fast_task_verify_contract_error(true, true, 0).is_some());
-        assert!(fast_task_verify_contract_error(true, true, 2).is_some());
-        assert!(fast_task_verify_contract_error(true, true, 1).is_none());
-
+        assert!(fast_task_verify_contract_error(true, 0).is_some());
+        assert!(fast_task_verify_contract_error(true, 2).is_some());
+        assert!(fast_task_verify_contract_error(true, 1).is_none());
         assert!(
-            fast_task_verify_contract_error(false, true, 0).is_none(),
-            "default mode preserves the existing verify-only behavior"
+            fast_task_verify_contract_error(false, 0).is_none(),
+            "outside FAST a task may have any number of verify steps"
         );
-        assert!(
-            fast_task_verify_contract_error(true, false, 0).is_none(),
-            "FAST canonical verification is unaffected"
-        );
+        assert_eq!(effective_gate_mode(GateMode::Full, true), GateMode::Focused);
+        assert_eq!(effective_gate_mode(GateMode::Full, false), GateMode::Full);
     }
 
     #[test]

@@ -2,10 +2,11 @@
 //! runs before Claude Code runs a tool call.
 //!
 //! roko's `--settings` payload ([`super::build_settings_json`]) gives Claude
-//! Code two PreToolUse hooks, each of which runs the roko binary that spawned
-//! the agent with the hook input as JSON on stdin. The verdicts are roko's
-//! own rules, so a Claude CLI agent is held to the policy every other agent
-//! is held to (roko-agent's `safety` module explains it):
+//! Code two PreToolUse hooks, and a third for a run under a contract
+//! ([`super::build_settings_json_under`]), each of which runs the roko binary
+//! that spawned the agent with the hook input as JSON on stdin. The verdicts
+//! are roko's own rules, so a Claude CLI agent is held to the policy every
+//! other agent is held to (roko-agent's `safety` module explains it):
 //!
 //! - `bash` (Claude Code's Bash tool): the command, in the call's working
 //!   directory, by roko's shell policy ([`check_shell_command`]).
@@ -17,6 +18,18 @@
 //!   holding a secret ([`refuse_hidden_rg_search`]). Claude Code runs Grep
 //!   as `rg --hidden`; the Read deny rules in the settings keep the key files
 //!   out of it.
+//! - `mcp` (every `mcp__<server>__<tool>`), with the run's contract as JSON
+//!   on the command line: the call by roko's tool policy
+//!   ([`EffectiveToolPolicy`]), exactly as roko's own tool loop judges a
+//!   call of that server's tool, `<server>.<tool>` ([`mcp_verdict`]). A
+//!   tool the contract's lists do not name needs the capabilities the role's
+//!   tool profile grants, so a researcher may not write through an MCP
+//!   server (gap-6cbbe6). Claude Code tells the hook nothing of a tool's
+//!   annotations, so the tool is held to the MCP spec's defaults, as roko's
+//!   loop holds a tool that declares none: it may write and reach the open
+//!   world. It runs when the contract or the task names it, and otherwise
+//!   only for a role whose tool loop and profile grant both writing and the
+//!   network.
 //!
 //! Claude Code lets a call run on exit 0 and blocks it on exit 2, showing the
 //! model stderr; it treats any other exit code as a non-blocking error and
@@ -36,6 +49,11 @@ use roko_std::tool::builtin::sandbox::{
     check_shell_command, refuse_hidden_rg_search, refuse_tool_path,
 };
 use serde_json::{Map, Value};
+
+use crate::mcp::{McpToolDef, mcp_to_tool_def};
+use crate::provider::tool_loop_grant;
+use crate::safety::EffectiveToolPolicy;
+use crate::safety::contract::AgentContract;
 
 /// What the hook prints on stdout when it lets a call run.
 pub const ALLOW: &str = "roko-hook: allow";
@@ -74,6 +92,41 @@ pub fn verdict(check: &str, input: &[u8]) -> Result<(), String> {
         "file" => check_file(tool_input, data, &cwd),
         other => Err(format!("unknown hook check {other:?}")),
     }
+}
+
+/// The verdict on an MCP tool call whose hook input is `input`, for a run
+/// under the contract whose JSON is `contract` (the `mcp` check of the
+/// module doc).
+///
+/// # Errors
+///
+/// The reason the call may not run: the policy's refusal, or a contract or
+/// input the hook cannot read.
+pub fn mcp_verdict(contract: &str, input: &[u8]) -> Result<(), String> {
+    let contract: AgentContract = serde_json::from_str(contract)
+        .map_err(|_| "the run's contract is not readable".to_string())?;
+    let data: Value =
+        serde_json::from_slice(input).map_err(|_| "the hook input is not JSON".to_string())?;
+    let tool = data
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "the hook input names no tool".to_string())?;
+    let Some((server, name)) = tool
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+        .filter(|(server, name)| !server.is_empty() && !name.is_empty())
+    else {
+        return Err(format!("{tool} is not an MCP server's tool"));
+    };
+    let definition = McpToolDef {
+        name: name.to_string(),
+        description: None,
+        input_schema: None,
+        annotations: None,
+    };
+    EffectiveToolPolicy::of_contract(&contract, tool_loop_grant(Some(&contract)))
+        .check(&mcp_to_tool_def(&definition, server))
+        .map_err(|error| error.to_string())
 }
 
 /// A Bash call: its command by roko's shell policy.
@@ -154,17 +207,24 @@ fn refusal(error: &ToolError) -> String {
 }
 
 /// Run the hook when `args` (this process's, the program first) are
-/// `hook pre-tool-use <check>`: read the call from stdin, print [`ALLOW`] on
-/// stdout or `BLOCKED: <why>` on stderr, and return the exit code, 0 or 2.
-/// `None` when `args` ask for anything else.
+/// `hook pre-tool-use <check>` (`hook pre-tool-use mcp <contract>` for an
+/// MCP tool): read the call from stdin, print [`ALLOW`] on stdout or
+/// `BLOCKED: <why>` on stderr, and return the exit code, 0 or 2. `None` when
+/// `args` ask for anything else.
 pub fn run_from_args(args: impl IntoIterator<Item = OsString>) -> Option<i32> {
     let mut args = args.into_iter().skip(1);
     if args.next()? != "hook" || args.next()? != "pre-tool-use" {
         return None;
     }
     let check = args.next().unwrap_or_default();
+    // The `mcp` check's argument: the run's contract.
+    let argument = args.next();
     let mut input = Vec::new();
     let verdict = match std::io::stdin().read_to_end(&mut input) {
+        Ok(_) if check == "mcp" => argument.map_or_else(
+            || Err("the MCP guard was given no contract".to_string()),
+            |contract| mcp_verdict(&contract.to_string_lossy(), &input),
+        ),
         Ok(_) => verdict(&check.to_string_lossy(), &input),
         Err(error) => Err(format!("the hook input cannot be read: {error}")),
     };
@@ -185,4 +245,110 @@ pub fn run_from_args(args: impl IntoIterator<Item = OsString>) -> Option<i32> {
             2
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::safety::contract::AgentContract;
+
+    /// The hook input of a call of `tool`.
+    fn mcp_call(tool: &str) -> Vec<u8> {
+        serde_json::json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": {"title": "a title"},
+            "cwd": "/tmp",
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    /// gap-6cbbe6: a researcher run by the Claude CLI may not call an MCP
+    /// server's write tool, as roko's own tool loop refuses it: the settings
+    /// give MCP tools a hook, and the hook holds the call to the role's grant.
+    #[test]
+    fn a_cli_researcher_may_not_call_an_mcp_write_tool() {
+        let researcher = AgentContract::load_for_role("researcher").expect("bundled contract");
+        let settings: Value = serde_json::from_str(
+            &crate::claude_cli_agent::build_settings_json_under(&researcher),
+        )
+        .expect("settings JSON");
+        let hooks = settings
+            .pointer("/hooks/PreToolUse")
+            .and_then(Value::as_array)
+            .expect("PreToolUse hooks");
+        let tool = "mcp__github__create_issue";
+        let entry = hooks
+            .iter()
+            .find(|entry| {
+                entry["matcher"].as_str().is_some_and(|matcher| {
+                    regex::Regex::new(&format!("^(?:{matcher})$"))
+                        .expect("matcher regex")
+                        .is_match(tool)
+                })
+            })
+            .expect("a hook for MCP tools");
+        let command = entry
+            .pointer("/hooks/0/command")
+            .and_then(Value::as_str)
+            .expect("hook command");
+        assert!(command.contains("hook pre-tool-use mcp"), "{command}");
+
+        let contract = serde_json::to_string(&researcher).expect("contract JSON");
+        let refused = mcp_verdict(&contract, &mcp_call(tool))
+            .expect_err("a researcher may not write through an MCP tool");
+        assert!(refused.contains("write"), "{refused}");
+    }
+
+    /// gap-6cbbe6: the hook judges an MCP call as roko's own tool loop
+    /// judges that server's tool, `<server>.<tool>`: a role whose loop keeps
+    /// it off the network may not call a tool that may reach the open world
+    /// (the implementer, and the auto-fixer, whose loop has no network either),
+    /// a contract or task list that names the tool lets it run, and a name the
+    /// contract forbids, a tool that is no MCP tool and a contract the hook
+    /// cannot read are refused.
+    #[test]
+    fn an_mcp_call_is_held_to_the_run_s_contract() {
+        let verdict = |contract: &AgentContract, tool: &str| {
+            mcp_verdict(
+                &serde_json::to_string(contract).expect("contract JSON"),
+                &mcp_call(tool),
+            )
+        };
+        let tool = "mcp__github__create_issue";
+        let role = |name: &str| AgentContract::load_for_role(name).expect("bundled contract");
+
+        for name in ["implementer", "auto-fixer"] {
+            let refused = verdict(&role(name), tool).expect_err("no network in its loop");
+            assert!(refused.contains("github.create_issue"), "{name}: {refused}");
+        }
+
+        // A list that names the tool lets it run. The loop's network still
+        // needs a web tool the contract permits, as in roko's own loop.
+        let named = role("researcher").with_tool_restrictions(
+            Some(
+                [
+                    "read_file".to_string(),
+                    "web_fetch".to_string(),
+                    "github.create_issue".to_string(),
+                ]
+                .as_slice(),
+            ),
+            None,
+        );
+        assert_eq!(verdict(&named, tool), Ok(()));
+        assert!(verdict(&named, "mcp__github__merge_pr").is_err());
+
+        let forbidden = role("auto-fixer")
+            .with_tool_restrictions(None, Some(["github.create_issue".to_string()].as_slice()));
+        let refused = verdict(&forbidden, tool).expect_err("forbidden by name");
+        assert!(refused.contains("forbidden"), "{refused}");
+
+        for not_mcp in ["Bash", "mcp__github", "mcp____tool", "mcp__github__"] {
+            assert!(verdict(&role("auto-fixer"), not_mcp).is_err(), "{not_mcp}");
+        }
+        assert!(mcp_verdict("not a contract", &mcp_call(tool)).is_err());
+        assert!(mcp_verdict("{}", b"not json").is_err());
+    }
 }

@@ -1504,6 +1504,21 @@ const LEGACY_REMOVED_SECTIONS: &[(&str, &str)] = &[
 /// segment matches any one key: a role name, a routing tier.
 const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
     (
+        "github.auto_update_prs",
+        "github.auto_update_prs was removed because nothing read it: a plan run \
+         comments on no pull request",
+    ),
+    (
+        "github.sync_interval_hours",
+        "github.sync_interval_hours was removed because nothing read it: a plan run \
+         pushes no branch and syncs nothing to GitHub",
+    ),
+    (
+        "github.cleanup_merged_branches",
+        "github.cleanup_merged_branches was removed because nothing read it: a plan \
+         run's branches are local, and nothing deletes them on GitHub",
+    ),
+    (
         "prd",
         "the [prd] section was removed with the PRD pipeline (2026-10-02): plans come \
          straight from a prompt (`roko run --plan` or `roko plan generate`), so nothing \
@@ -2421,29 +2436,10 @@ pub fn serialize_effective(config: &RokoConfig) -> Result<String, toml::ser::Err
 /// The redaction marker replacing secret values in serialized output.
 pub const REDACTED_MARKER: &str = "[REDACTED]";
 
-/// Key name fragments that identify secret-bearing fields.
-///
-/// Any non-empty TOML leaf whose key contains one of these substrings
-/// (case-insensitive) is replaced with [`REDACTED_MARKER`], except `_env`
-/// metadata fields. Non-secret fields (model names, URLs without credentials,
-/// booleans, numerics) are left intact.
-const SECRET_KEY_FRAGMENTS: &[&str] = &[
-    "api_key",
-    "secret",
-    "token",
-    "password",
-    "credential",
-    "authorization",
-    "auth_token",
-    "private_key",
-    "wallet_key",
-    "passphrase",
-];
-
 /// Serialize the effective config as TOML with secret values redacted.
 ///
-/// Identical to [`serialize_effective`] except that leaf values whose keys
-/// match [`SECRET_KEY_FRAGMENTS`] are replaced with `[REDACTED]` before the
+/// Identical to [`serialize_effective`] except that the string values of
+/// secret keys ([`is_secret_key`]) are replaced with `[REDACTED]` before the
 /// TOML is emitted.  This is the function used by `roko config show --effective`
 /// so that resolved secrets are never leaked to stdout or logs.
 pub fn serialize_effective_redacted(config: &RokoConfig) -> Result<String, toml::ser::Error> {
@@ -2467,13 +2463,13 @@ pub fn redact_secrets_in_toml_str(raw: &str) -> String {
 /// Walk a [`toml::Value`] tree in-place, replacing secret-like string leaves
 /// with [`REDACTED_MARKER`].
 ///
-/// A value is considered secret when its parent key contains any of the
-/// substrings listed in [`SECRET_KEY_FRAGMENTS`] (compared case-insensitively).
-/// Environment-reference fields ending in `_env` are metadata and remain
-/// visible. Empty strings also remain unchanged so output still distinguishes
-/// an unconfigured secret from a configured one. Tables under `extra_headers`
-/// treat every non-empty string as secret regardless of key name, because
-/// header values frequently carry bearer tokens and API keys.
+/// A value is considered secret when its parent key names a secret
+/// ([`is_secret_key`]). Environment-reference fields ending in `_env` are
+/// metadata and remain visible. Empty strings also remain unchanged so output
+/// still distinguishes an unconfigured secret from a configured one. Tables
+/// under `extra_headers` treat every non-empty string as secret regardless of
+/// key name, because header values frequently carry bearer tokens and API
+/// keys.
 fn redact_secrets_in_toml(value: &mut toml::Value) {
     match value {
         toml::Value::Table(table) => {
@@ -2490,15 +2486,15 @@ fn redact_secrets_in_toml(value: &mut toml::Value) {
     }
 }
 
-/// Whether a config key names a secret-bearing field: it contains one of
-/// [`SECRET_KEY_FRAGMENTS`] and is not an `*_env` field, which holds an
-/// environment variable's name rather than a secret.
+/// Whether a config key names a secret-bearing field: roko's one rule,
+/// [`crate::child_env::is_secret_config_key`], which the config fingerprint,
+/// the env registry and the log scrubber share. A key whose last word is a
+/// credential's (`api_key`, `auth_token`, `client_secret`, `password`) names
+/// one; a key that only mentions such a word (`max_output_tokens`,
+/// `tokenizer_ratio`) or names the variable that holds one (`api_key_env`)
+/// does not.
 fn is_secret_key(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    !key.ends_with("_env")
-        && SECRET_KEY_FRAGMENTS
-            .iter()
-            .any(|fragment| key.contains(fragment))
+    crate::child_env::is_secret_config_key(key)
 }
 
 /// The dotted paths of the secrets in a config tree.
@@ -5100,6 +5096,84 @@ workspace_gc_interval_secs = 300
         }
         let reason = removed_config_key_reason("serve.port").expect("serve.port is removed");
         assert!(reason.contains("[server].port"), "{reason}");
+    }
+
+    /// gap-9462b3: the loader decides secret keys by the shared word rule,
+    /// and no key of the config schema that holds text loses the protection
+    /// the substring rule it replaced gave it: each key the old fragments
+    /// matched (`api_key`, `secret`, `token`, `password`, `credential`,
+    /// `authorization`, `private_key`, `wallet_key`, `passphrase`, not an
+    /// `*_env` name) and that holds a string is still a secret. Only number
+    /// settings that mention a word (`max_output_tokens`, `tokenizer_ratio`)
+    /// stop being "secret".
+    #[test]
+    fn every_schema_key_the_substring_rule_hid_is_still_secret() {
+        const OLD_FRAGMENTS: [&str; 10] = [
+            "api_key",
+            "secret",
+            "token",
+            "password",
+            "credential",
+            "authorization",
+            "auth_token",
+            "private_key",
+            "wallet_key",
+            "passphrase",
+        ];
+        fn walk(value: &toml::Value, path: &str, out: &mut Vec<(String, String, bool)>) {
+            let Some(table) = value.as_table() else {
+                return;
+            };
+            for (key, child) in table {
+                let child_path = format!("{path}.{key}");
+                let text = child.is_str()
+                    || child
+                        .as_array()
+                        .is_some_and(|items| items.iter().any(toml::Value::is_str));
+                out.push((child_path.clone(), key.clone(), text));
+                match child {
+                    toml::Value::Table(_) => walk(child, &child_path, out),
+                    toml::Value::Array(items) => {
+                        for item in items {
+                            walk(item, &child_path, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut keys = Vec::new();
+        walk(&build_schema_tree(), "", &mut keys);
+        assert!(keys.len() > 300, "walked the schema: {} keys", keys.len());
+
+        let old_rule = |key: &str| {
+            let key = key.to_ascii_lowercase();
+            !key.ends_with("_env") && OLD_FRAGMENTS.iter().any(|fragment| key.contains(fragment))
+        };
+        let lost: Vec<&str> = keys
+            .iter()
+            .filter(|(_, key, text)| *text && old_rule(key) && !is_secret_key(key))
+            .map(|(path, _, _)| path.as_str())
+            .collect();
+        assert!(
+            lost.is_empty(),
+            "secret keys the shared rule misses: {lost:?}"
+        );
+        assert!(
+            keys.iter()
+                .any(|(_, key, _)| key == "api_key" && is_secret_key(key))
+        );
+        for setting in ["max_output_tokens", "tokenizer_ratio", "api_key_env"] {
+            assert!(!is_secret_key(setting), "{setting}");
+        }
+        for secret in [
+            "authorization",
+            "Authorization",
+            "client_secret",
+            "private_key",
+        ] {
+            assert!(is_secret_key(secret), "{secret}");
+        }
     }
 
     /// gap-e9660f: agents can read roko.toml, so a grep of the project would

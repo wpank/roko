@@ -2,14 +2,15 @@
 id = "find-bbe4ca"
 kind = "finding"
 title = "FAST and cache switches with no effect: ROKO_TASK_VERIFY_ONLY and ROKO_AGENT_SHARED_TARGET change nothing in a Graph run, and roko-fs's cargo_clean, clean_stale_targets and GcEngine have no caller"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-12-15
-updated = 2026-12-15
-last_verified = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "d974a2638"
 source = "refactor round 2 (R2-N1 docs) while writing docs/v3 pages for gap-de6f67"
 discovered_from = "gap-de6f67"
 anchors = ["dev.sh", "crates/roko-core/src/config/env_registry.rs", "crates/roko-fs/src/target_cleanup.rs"]
@@ -17,6 +18,18 @@ links = { depends_on = [], blocks = [], related = ["find-0c1982", "gap-de6f67"],
 
 [[verify]]
 command = "! grep -q 'ROKO_TASK_VERIFY_ONLY' dev.sh && ! grep -qE 'ROKO_AGENT_SHARED_TARGET|ROKO_EXPLICIT_CARGO_CLEAN' crates/roko-core/src/config/env_registry.rs"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:58:41Z"
+commit = "d974a2638"
+by = "R2-9 sec (refactor round 2)"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:15:58Z"
+forced = false
+evidence = "d974a2638: ROKO_TASK_VERIFY_ONLY gone from dev.sh, the registry and run_gate_once (FAST alone narrows the gate mode and needs one verify); roko-fs GcEngine, clean_stale_targets and cargo_clean with ROKO_EXPLICIT_CARGO_CLEAN deleted; ROKO_COMPILE_CONCURRENCY default is 1; dev.sh fast --help says what FAST skips. roko-core, roko-fs and roko-cli runner::gate_dispatch tests pass."
 +++
 
 ## Problem

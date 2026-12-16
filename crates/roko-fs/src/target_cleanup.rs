@@ -10,10 +10,7 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-static CARGO_CLEAN_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 const GIB: u64 = 1024 * 1024 * 1024;
 const MIB: u64 = 1024 * 1024;
@@ -38,17 +35,6 @@ impl TargetDir {
     pub fn age_days(&self) -> u32 {
         u32::try_from(age_secs(self.last_modified) / DAY_SECS).unwrap_or(u32::MAX)
     }
-}
-
-/// Backwards-compatible summary of an age-based target cleanup pass.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct CleanupReport {
-    /// Number of `target/` directories found during the scan.
-    pub dirs_scanned: usize,
-    /// Number of directories successfully removed.
-    pub dirs_removed: usize,
-    /// Total bytes freed by the removal.
-    pub bytes_freed: u64,
 }
 
 /// Rebuild impact of deleting a candidate.
@@ -206,50 +192,6 @@ pub async fn scan_target_dirs(root: &Path) -> std::io::Result<Vec<TargetDir>> {
     .map_err(|error| std::io::Error::other(format!("target scan task failed: {error}")))?
 }
 
-/// Legacy age cleanup retained for runner compatibility.
-///
-/// It now removes only targets belonging to Git-unregistered runner
-/// worktrees. Live/current worktrees and their warm caches are never selected.
-pub async fn clean_stale_targets(root: &Path, max_age_days: u32) -> std::io::Result<CleanupReport> {
-    let root = root.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let root = canonical_real_dir(&root)?;
-        let targets = discover_worktree_targets(&root)?;
-        let mut report = CleanupReport::default();
-        for entry in targets {
-            let Ok(metadata) = std::fs::symlink_metadata(&entry.target) else {
-                continue;
-            };
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                continue;
-            }
-            report.dirs_scanned += 1;
-            if entry.git_authoritative
-                || workspace_is_active(&entry.checkout)
-                || age_secs(metadata.modified().unwrap_or(UNIX_EPOCH))
-                    < u64::from(max_age_days) * DAY_SECS
-            {
-                continue;
-            }
-            let Some(_locks) = try_lock_target_profiles(&entry.target)? else {
-                continue;
-            };
-            validate_removal_path(&entry.target, std::slice::from_ref(&entry.checkout))?;
-            let size = dir_size_bytes(&entry.target);
-            match std::fs::remove_dir_all(&entry.target) {
-                Ok(()) => {
-                    report.dirs_removed += 1;
-                    report.bytes_freed = report.bytes_freed.saturating_add(size);
-                }
-                Err(error) => tracing::warn!(path = %entry.target.display(), %error, "stale target cleanup failed"),
-            }
-        }
-        Ok(report)
-    })
-    .await
-    .map_err(|error| std::io::Error::other(format!("target cleanup task failed: {error}")))?
-}
-
 /// Inspect bounded build/evidence/log caches and optionally remove candidates.
 ///
 /// `apply=false` is guaranteed read-only. `apply=true` acquires a global
@@ -334,59 +276,6 @@ pub async fn cleanup_workspace_caches(
     })
     .await
     .map_err(|error| std::io::Error::other(format!("cache cleanup task failed: {error}")))?
-}
-
-/// Run `cargo clean` only for a cold, inactive worktree target.
-///
-/// This compatibility function no longer destroys the target produced by the
-/// task that just completed. Fresh targets are retained for subsequent tasks.
-pub async fn cargo_clean(workdir: &Path) -> std::io::Result<()> {
-    let explicitly_enabled = std::env::var("ROKO_EXPLICIT_CARGO_CLEAN").is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    });
-    if !explicitly_enabled {
-        tracing::debug!(
-            workdir = %workdir.display(),
-            "preserving warm target; set ROKO_EXPLICIT_CARGO_CLEAN=1 for an explicit cold clean"
-        );
-        return Ok(());
-    }
-    let target = workdir.join("target");
-    let metadata = match tokio::fs::symlink_metadata(&target).await {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(std::io::Error::other(
-            "refusing cargo clean for non-directory target",
-        ));
-    }
-    if age_secs(metadata.modified().unwrap_or(UNIX_EPOCH)) < DAY_SECS {
-        tracing::debug!(path = %target.display(), "preserving fresh target cache");
-        return Ok(());
-    }
-
-    let _clean_guard = CARGO_CLEAN_LOCK
-        .get_or_init(|| tokio::sync::Mutex::new(()))
-        .lock()
-        .await;
-    let output = tokio::process::Command::new("cargo")
-        .arg("clean")
-        .current_dir(workdir)
-        .output()
-        .await?;
-    if output.status.success() {
-        return Ok(());
-    }
-    Err(std::io::Error::other(format!(
-        "cargo clean failed in {}: {}",
-        workdir.display(),
-        String::from_utf8_lossy(&output.stderr).trim()
-    )))
 }
 
 fn scan_workspace_caches_sync(

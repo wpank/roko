@@ -223,18 +223,16 @@ The `GateMode` enum (from `roko-core` config) controls which gates run:
 | `Focused` | Run only authored verify steps from the task definition |
 | `Skip` | Skip gates entirely (development only) |
 
-FAST mode (`ROKO_FAST_MODE=1`) combined with `ROKO_TASK_VERIFY_ONLY=1`
-forces `Focused` mode, which runs exactly one authored `verify` command. The
-`fast_task_verify_contract_error()` function enforces that FAST tasks define
-exactly one verify step:
+FAST mode (`ROKO_FAST_MODE=1`) forces `Focused` mode, which runs exactly one
+authored `verify` command. The `fast_task_verify_contract_error()` function
+enforces that FAST tasks define exactly one verify step:
 
 ```rust
 fn fast_task_verify_contract_error(
     fast_mode: bool,
-    task_verify_only: bool,
     authored_verify_count: usize,
 ) -> Option<String> {
-    (fast_mode && task_verify_only && authored_verify_count != 1).then(|| {
+    (fast_mode && authored_verify_count != 1).then(|| {
         format!(
             "FAST task-owned verification requires exactly one authored \
              verify step; found {authored_verify_count}"

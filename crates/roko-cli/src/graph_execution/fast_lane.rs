@@ -30,6 +30,8 @@
 use std::path::Path;
 use std::time::Duration;
 
+use roko_core::config::env_flag;
+
 use crate::dispatch::AgentDispatchRequest;
 use crate::runner::cargo_command::{cargo_command_with_profile, cargo_profile_available};
 
@@ -91,20 +93,6 @@ impl FastMode {
 #[must_use]
 pub fn fast_mode_on() -> bool {
     env_flag("ROKO_FAST_MODE")
-}
-
-/// Whether the environment variable `name` is on ([`switch_on`]).
-pub(crate) fn env_flag(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|value| switch_on(&value))
-}
-
-/// Whether an environment switch set to `value` is on: `1`, `true`, `yes`
-/// or `on`, in any case, spaces around it ignored.
-fn switch_on(value: &str) -> bool {
-    matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
 }
 
 /// How FAST mode bounds each task attempt of a run (gap-4a6dcb).
@@ -206,24 +194,5 @@ mod tests {
             ..fast
         };
         assert_eq!(without_profile.verify_command("cargo test -p demo"), None);
-    }
-
-    /// find-0c1982: an environment switch is on for `1`, `true`, `yes` and
-    /// `on`, in any case and with spaces around it, and off for anything
-    /// else or when unset.
-    #[test]
-    fn an_environment_switch_reads_the_usual_words() {
-        for (value, on) in [
-            ("1", true),
-            ("TRUE", true),
-            (" yes ", true),
-            ("On", true),
-            ("0", false),
-            ("off", false),
-            ("", false),
-        ] {
-            assert_eq!(switch_on(value), on, "{value:?}");
-        }
-        assert!(!env_flag("ROKO_FAST_LANE_TEST_SWITCH_NOBODY_SETS"));
     }
 }

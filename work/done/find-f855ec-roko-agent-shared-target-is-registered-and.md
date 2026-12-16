@@ -2,13 +2,15 @@
 id = "find-f855ec"
 kind = "finding"
 title = "ROKO_AGENT_SHARED_TARGET is registered and documented as a grant of the shared Cargo target, but no live code reads it"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-core/config"]
 created = 2026-12-15
-updated = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "d974a2638"
 source = "refactor round 2026-12-15, R2-3 dispatch, while deleting the CLI invocation builder (find-30598f)"
 discovered_from = "find-30598f"
 anchors = ["crates/roko-core/src/config/env_registry.rs", "docs/v2/29-FAST-DEVELOPMENT.md"]
@@ -16,6 +18,18 @@ links = { depends_on = [], blocks = [], related = ["find-30598f"], supersedes = 
 
 [[verify]]
 command = "! grep -rq 'ROKO_AGENT_SHARED_TARGET' crates/roko-core/src/config/env_registry.rs && ! grep -q 'ROKO_AGENT_SHARED_TARGET=1' docs/v2/29-FAST-DEVELOPMENT.md"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:58:41Z"
+commit = "d974a2638"
+by = "R2-9 sec (refactor round 2)"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:15:58Z"
+forced = false
+evidence = "d974a2638: ROKO_AGENT_SHARED_TARGET's registry entry is gone (docs/v2's FAST page was already a stub); registry_covers_every_variable_roko_reads and roko-core lib pass."
 +++
 
 ## Problem

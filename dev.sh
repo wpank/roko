@@ -238,7 +238,6 @@ event log (--log-file {bundle}/events.jsonl), and these environment variables:
   ROKO_FAST_PLAN_DEADLINE_SECS=<deadline minus settlement headroom>
   ROKO_GATE_MODE=focused
   ROKO_COMPILE_CONCURRENCY=1
-  ROKO_TASK_VERIFY_ONLY=1
 
 On the Graph engine, ROKO_FAST_MODE bounds prompt context, enforces the
 one-verify plan contract, and stops the run at ROKO_FAST_PLAN_DEADLINE_SECS
@@ -246,8 +245,9 @@ one-verify plan contract, and stops the run at ROKO_FAST_PLAN_DEADLINE_SECS
 ROKO_FAST_MAX_AGENT_TURNS turns (default 6) and 90 s, and a prompt section
 telling the agent to patch and hand off without running Cargo; simple cargo
 verify commands build with --profile dev-fast when Cargo.toml declares it, and
-a failed verify never runs cargo fix. The remaining variables are recorded in
-the evidence metadata.
+a failed verify never runs cargo fix. ROKO_GATE_MODE and ROKO_COMPILE_CONCURRENCY
+set [gates] mode and compile_concurrency. Every variable is recorded in the
+evidence metadata.
 
 Wrapper options:
   --deadline <seconds>    Hard command deadline including settlement (default: 300)
@@ -280,9 +280,12 @@ Native options after -- are appended to `roko plan run`. FAST does not add
 --fresh, --force, --dangerously-skip-permissions, endpoint probes, screenshots,
 or mutating operations. Command output remains live and is also captured.
 
-FAST intentionally gives verification ownership to authored task `verify`
-steps. Each task should contain exactly one target-aware compile/test command;
-the canonical pipeline is skipped in this experimental lane.
+FAST gives verification to the authored task `verify` steps: each task must
+have exactly one target-aware compile/test command. FAST skips the task's Rust
+checks (fmt, clippy, doc tests), cargo fix after a failed verify, the send-back
+of a failed hand-off, judging a failed verify against the base commit and the
+model ladder's rung probes; the workspace's required [[gates.rungs]], verify
+depth and audits still run.
 
 Examples:
   ./dev.sh fast plans/my-plan
@@ -351,7 +354,6 @@ HELP
   export ROKO_FAST_PLAN_DEADLINE_SECS="$runner_deadline"
   export ROKO_GATE_MODE=focused
   export ROKO_COMPILE_CONCURRENCY=1
-  export ROKO_TASK_VERIFY_ONLY=1
 
   info "FAST mode is opt-in: prebuilt binary, bounded context, bounded run, evidence capture"
   info "Plan: $plans_dir (run budget=${runner_deadline}s + settlement headroom=${settlement_headroom}s, retries=$max_retries)"

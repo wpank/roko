@@ -2,15 +2,16 @@
 id = "gap-9462b3"
 kind = "gap"
 title = "The config loader still decides secret keys by substring (SECRET_KEY_FRAGMENTS), apart from the word rule the fingerprint, env registry and log scrubber share"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-core"]
 created = 2026-12-15
-updated = 2026-12-15
-last_verified = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "35972715e"
 source = "bug-6fe6ff follow-up; tmp/refactor-2026-12-09/audit/core.md#CORE-06"
 discovered_from = "agent:refactor-2026-12-09 R2-1 (safety)"
 anchors = ["crates/roko-core/src/config/loader.rs::is_secret_key"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["bug-6fe6ff"], supersedes = [
 
 [[verify]]
 command = "! grep -qw 'SECRET_KEY_FRAGMENTS' crates/roko-core/src/config/loader.rs && grep -q 'is_secret_config_key' crates/roko-core/src/config/loader.rs && cargo test -p roko-core --lib config::loader::tests::a_secret_in_the_project_roko_toml_is_moved_or_refused"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:58:13Z"
+commit = "35972715e"
+by = "R2-9 sec (refactor round 2)"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:15:58Z"
+forced = false
+evidence = "35972715e: is_secret_key asks child_env::is_secret_config_key and SECRET_KEY_FRAGMENTS is deleted; AUTHORIZATION joins the shared word list. every_schema_key_the_substring_rule_hid_is_still_secret walks the schema tree and finds no string-valued secret key lost; a_secret_in_the_project_roko_toml_is_moved_or_refused and roko-core lib (1982) pass."
 +++
 
 ## Problem

@@ -15,6 +15,7 @@ use crate::process::{
     kill_tree, register_spawned_pid, set_process_group, unregister_pid, write_prompt,
 };
 use crate::provider::error_classify::{ATTEMPT_TIMEOUT_MARKER, detect_provider_exhaustion};
+use crate::safety::contract::AgentContract;
 use crate::tool_loop::{StreamEvent, StreamEventKind};
 use crate::usage::{Usage, UsageObservation, UsageSource};
 use async_trait::async_trait;
@@ -44,6 +45,10 @@ pub mod hook;
 /// key files.
 const FILE_TOOL_MATCHER: &str = "Read|Edit|MultiEdit|Write|NotebookEdit|Grep|Glob";
 
+/// The tools of the MCP servers a run is given, which Claude Code names
+/// `mcp__<server>__<tool>` and the guard holds to the run's contract.
+const MCP_TOOL_MATCHER: &str = "mcp__.*";
+
 /// The roko binary the guard hooks run (`roko hook pre-tool-use`, see
 /// [`hook`]): this process's own executable, found once. `None` when it
 /// cannot be found; every guarded call is then blocked.
@@ -57,22 +62,27 @@ fn guard_binary() -> Option<&'static Path> {
         .as_deref()
 }
 
-/// The shell command of a guard hook running `check` (`bash` or `file`)
-/// with `binary`, roko's own executable. Claude Code runs hooks with `sh -c`
-/// and blocks the tool call only on exit 2; any other failure is a
-/// non-blocking error that lets the call run. So the command lets the call
-/// run only when the hook exits 0 and prints [`hook::ALLOW`], and exits 2
-/// otherwise: a refusal (the hook's `BLOCKED:` line), a binary that is gone
-/// or is not roko, or no binary at all.
-fn guard_hook_command(check: &str, binary: Option<&Path>) -> String {
+/// The shell command of a guard hook running `check` (`bash`, `file`, or
+/// `mcp` with the run's contract as `argument`) with `binary`, roko's own
+/// executable. Claude Code runs hooks with `sh -c` and blocks the tool call
+/// only on exit 2; any other failure is a non-blocking error that lets the
+/// call run. So the command lets the call run only when the hook exits 0 and
+/// prints [`hook::ALLOW`], and exits 2 otherwise: a refusal (the hook's
+/// `BLOCKED:` line), a binary that is gone or is not roko, or no binary at
+/// all.
+fn guard_hook_command(check: &str, argument: Option<&str>, binary: Option<&Path>) -> String {
     let Some(binary) = binary else {
         return "echo 'BLOCKED: roko could not find its own binary to run the command guard' >&2; \
                 exit 2"
             .to_string();
     };
-    let roko = format!("'{}'", binary.to_string_lossy().replace('\'', r"'\''"));
+    let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
+    let roko = quote(&binary.to_string_lossy());
+    let argument = argument
+        .map(|argument| format!(" {}", quote(argument)))
+        .unwrap_or_default();
     format!(
-        "verdict=$({roko} hook pre-tool-use {check}); status=$?\n\
+        "verdict=$({roko} hook pre-tool-use {check}{argument}); status=$?\n\
          [ \"$status\" -eq 0 ] && [ \"$verdict\" = '{allow}' ] && exit 0\n\
          [ \"$status\" -eq 2 ] || echo \"BLOCKED: roko's command guard gave no verdict (exit $status)\" >&2\n\
          exit 2",
@@ -124,32 +134,75 @@ pub fn build_settings_json() -> String {
     settings_json_for(&roko_core::audit_home::vault_roots(), guard_binary())
 }
 
+/// [`build_settings_json`] for a run under `contract`, with a third hook:
+/// every MCP tool call is held to the contract by roko's tool policy, as
+/// roko's own tool loop holds it (the `mcp` check, [`hook::mcp_verdict`]).
+/// The hook gets the contract on its command line, so it judges the run's
+/// own contract, its task's lists included.
+#[must_use]
+pub fn build_settings_json_under(contract: &AgentContract) -> String {
+    settings_json_with(
+        &roko_core::audit_home::vault_roots(),
+        guard_binary(),
+        Some(contract),
+    )
+}
+
 /// [`build_settings_json`] with the audit vault at `vault_roots` and the
 /// hooks running `guard` (none: every guarded call is blocked).
 fn settings_json_for(vault_roots: &[PathBuf], guard: Option<&Path>) -> String {
+    settings_json_with(vault_roots, guard, None)
+}
+
+/// [`settings_json_for`], with the MCP hook of a run under `contract` when
+/// there is one ([`build_settings_json_under`]).
+fn settings_json_with(
+    vault_roots: &[PathBuf],
+    guard: Option<&Path>,
+    contract: Option<&AgentContract>,
+) -> String {
     let mut deny = key_file_deny_rules();
     deny.extend(vault_deny_rules(vault_roots));
+    let mut pre_tool_use = vec![
+        serde_json::json!({
+            "matcher": "Bash",
+            "hooks": [{
+                "type": "command",
+                "command": guard_hook_command("bash", None, guard),
+            }]
+        }),
+        serde_json::json!({
+            "matcher": FILE_TOOL_MATCHER,
+            "hooks": [{
+                "type": "command",
+                "command": guard_hook_command("file", None, guard),
+            }]
+        }),
+    ];
+    if let Some(contract) = contract {
+        // A contract that cannot be passed on blocks every MCP call.
+        let command = serde_json::to_string(contract).map_or_else(
+            |_| {
+                "echo 'BLOCKED: roko could not pass the run contract to its MCP guard' >&2; \
+                 exit 2"
+                    .to_string()
+            },
+            |contract| guard_hook_command("mcp", Some(&contract), guard),
+        );
+        pre_tool_use.push(serde_json::json!({
+            "matcher": MCP_TOOL_MATCHER,
+            "hooks": [{
+                "type": "command",
+                "command": command,
+            }]
+        }));
+    }
     serde_json::json!({
         "permissions": {
             "deny": deny,
         },
         "hooks": {
-            "PreToolUse": [
-                {
-                    "matcher": "Bash",
-                    "hooks": [{
-                        "type": "command",
-                        "command": guard_hook_command("bash", guard),
-                    }]
-                },
-                {
-                    "matcher": FILE_TOOL_MATCHER,
-                    "hooks": [{
-                        "type": "command",
-                        "command": guard_hook_command("file", guard),
-                    }]
-                }
-            ]
+            "PreToolUse": pre_tool_use,
         }
     })
     .to_string()
@@ -919,12 +972,7 @@ impl ClaudeCliAgent {
     }
 
     fn debug_enabled() -> bool {
-        std::env::var_os("ROKO_DEBUG")
-            .map(|value| {
-                let value = value.to_string_lossy().trim().to_ascii_lowercase();
-                matches!(value.as_str(), "1" | "true" | "yes" | "on")
-            })
-            .unwrap_or(false)
+        roko_core::config::env_flag("ROKO_DEBUG")
     }
 
     fn parse_stream_event(line: &str) -> Option<Value> {
@@ -2524,6 +2572,56 @@ mod tests {
             "--settings is {} bytes",
             settings.len()
         );
+        for role in ["implementer", "researcher", "strategist", "scribe"] {
+            let contract = AgentContract::load_for_role(role).expect("bundled contract");
+            let settings = build_settings_json_under(&contract);
+            assert!(
+                settings.len() < 96 * 1024,
+                "{role}: --settings is {} bytes",
+                settings.len()
+            );
+        }
+    }
+
+    /// gap-6cbbe6: the MCP hook's command hands the hook the run's contract
+    /// as one argument, intact through `sh -c` whatever quotes it holds.
+    #[test]
+    #[cfg(unix)]
+    fn the_mcp_hook_gets_the_run_s_contract_intact() {
+        let dir = tempdir().unwrap();
+        let received = dir.path().join("received");
+        let recorder = dir.path().join("recorder");
+        fs::write(
+            &recorder,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf '%s' \"$4\" > '{}'\necho '{}'\n",
+                received.display(),
+                hook::ALLOW
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut contract = AgentContract::load_for_role("researcher").expect("bundled contract");
+        contract.role = "it's a \"role\" $(touch x)".to_string();
+        let json = serde_json::to_string(&contract).unwrap();
+
+        let output = run_hook(
+            &guard_hook_command("mcp", Some(&json), Some(&recorder)),
+            r#"{"tool_name":"mcp__github__create_issue","tool_input":{}}"#,
+        );
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(fs::read_to_string(&received).unwrap(), json);
+        assert!(!dir.path().join("x").exists());
+
+        let settings: Value =
+            serde_json::from_str(&settings_json_with(&[], Some(&recorder), Some(&contract)))
+                .unwrap();
+        assert_eq!(
+            settings.pointer("/hooks/PreToolUse/2/matcher"),
+            Some(&Value::from(MCP_TOOL_MATCHER))
+        );
+        let plain: Value = serde_json::from_str(&settings_json_for(&[], Some(&recorder))).unwrap();
+        assert!(plain.pointer("/hooks/PreToolUse/2").is_none());
     }
 
     /// The hook command blocks a call unless the hook gives its verdict: a
@@ -2547,7 +2645,7 @@ mod tests {
         let gone = dir.path().join("gone");
         let payload = r#"{"tool_input":{"command":"echo ok"}}"#;
 
-        let output = run_hook(&guard_hook_command("bash", Some(&allows)), payload);
+        let output = run_hook(&guard_hook_command("bash", None, Some(&allows)), payload);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         for binary in [
             Some(silent.as_path()),
@@ -2556,7 +2654,7 @@ mod tests {
             Some(gone.as_path()),
             None,
         ] {
-            let output = run_hook(&guard_hook_command("bash", binary), payload);
+            let output = run_hook(&guard_hook_command("bash", None, binary), payload);
             assert_eq!(output.status.code(), Some(2), "{binary:?}: {output:?}");
             assert!(
                 String::from_utf8_lossy(&output.stderr).contains("BLOCKED:"),

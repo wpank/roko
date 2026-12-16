@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use chrono::Utc;
 
+use crate::tier_progression::PromotionRule;
 use crate::{KnowledgeEntry, KnowledgeKind, KnowledgeTier};
 
 use super::KnowledgeStore;
@@ -205,7 +206,13 @@ fn entry_has_normalized_tag(entry: &KnowledgeEntry, tag: &str) -> bool {
         .any(|entry_tag| normalize(entry_tag) == normalized)
 }
 
-pub(crate) fn reinforce_anti_pattern(existing: &mut KnowledgeEntry, candidate: &KnowledgeEntry) {
+/// Fold `candidate`, a repeat of the failure `existing` records, into it: one
+/// more confirmation in the candidate's task context, re-tiered by `rule`.
+pub(crate) fn reinforce_anti_pattern(
+    existing: &mut KnowledgeEntry,
+    candidate: &KnowledgeEntry,
+    rule: &PromotionRule,
+) {
     existing.confidence = (existing.confidence + 0.1).clamp(0.6, 1.0);
     existing.confidence_weight = -existing.confidence;
     existing.confirmation_count = existing.confirmation_count.saturating_add(1);
@@ -254,7 +261,7 @@ pub(crate) fn reinforce_anti_pattern(existing: &mut KnowledgeEntry, candidate: &
     }
 
     merge_tags(&mut existing.tags, &candidate.tags);
-    KnowledgeStore::maybe_adjust_tier(existing);
+    KnowledgeStore::maybe_adjust_tier(existing, rule);
 }
 
 pub(crate) fn merge_tags(existing: &mut Vec<String>, additional: &[String]) {

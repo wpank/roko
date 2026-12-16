@@ -3,16 +3,20 @@ id = "q-2f6253"
 kind = "question"
 title = "Two knowledge tier movers still promote outside PromotionRule: maybe_adjust_tier makes an entry Consolidated at confidence 0.9, and falsifier immunity at IMMUNITY_OBSERVATIONS survived checks"
 status = "open"
-triage = "unverified"
+triage = "verified"
 severity = "p3"
 goal = "learning"
 size = "S"
 subsystem = ["roko-neuro/tier-progression"]
 created = 2026-12-11
-updated = 2026-12-11
+updated = 2026-12-16
+last_verified = 2026-12-16
 source = "refactor round 2026-12-09 (RH1, closing find-d03fcd)"
 anchors = ["crates/roko-neuro/src/knowledge_store/mod.rs::maybe_adjust_tier", "crates/roko-neuro/src/knowledge_store/crud.rs"]
 links = { depends_on = [], blocks = [], related = ["find-d03fcd", "bug-fce0a7"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn a_usage_burst_promotes_a_lesson_only_by_the_promotion_rule' crates/roko-neuro/src && grep -rqw 'fn falsifier_immunity_promotes_only_by_the_promotion_rule' crates/roko-neuro/src && cargo test -p roko-neuro --lib promotion_rule"
 +++
 
 ## Problem
@@ -48,9 +52,23 @@ left for this question.
 A decision (Will): keep both as they are; make the promotion half of each go through `PromotionRule` (or drop it),
 keeping the demotion; or drop both.
 
+## Decision
+
+Will, 2026-12-15: "Promote via PromotionRule". The promotion half of both movers goes through `PromotionRule`, so
+an entry needs the confirmations and contexts the memory spec asks for whatever raised its confidence; the demotion
+half stays as it is, beside the decay rules Will holds.
+
+Done on 2026-12-16 (work/r2-learn): `KnowledgeStore::maybe_adjust_tier` takes the store's rule and applies it in
+place of "confidence 0.9 makes it Consolidated" (`update_confidence`, `record_usage`, `batch_record_usage` and
+anti-pattern reinforcement all pass `self.promotion`); `check_falsifier`'s immunity still raises confidence to 0.9
+but moves the tier only by `self.promotion.apply`. Confidence at 0.2 or below still makes an entry Transient, and at
+0.05 or below its half-life one day.
+
 ## Done when
 
-The decision is recorded here, and the code follows it.
+The decision is recorded here, and the code follows it: `[[verify]]` passes (a usage burst to confidence 0.9 leaves
+a run-time lesson Transient until it has the rule's confirmations, then moves it one tier; a confirmed falsifier
+survivor becomes Working, not Consolidated).
 
 ## Notes
 

@@ -2,13 +2,13 @@
 
 > The Composer assembles scored, budgeted context into a single coherent prompt.
 > The SystemPromptBuilder stacks **10 layers** (9 implemented + orientation cache
-> target). Role templates, enrichment artifacts, attention bidders, and a
+> target). Role templates, attention bidders, and a
 > VCG-based auction cooperate to fill a scarce context window with the
 > highest-value content, ordered for the U-shaped attention curve.
 
 > **Implementation status (2026-09):** The Composer trait, PromptComposer,
-> 9-layer SystemPromptBuilder (12+ tests), 12 role identities, 12-step
-> enrichment pipeline, 9 AttentionBidder variants, VCG allocation with
+> 9-layer SystemPromptBuilder (12+ tests), 12 role identities,
+> 9 AttentionBidder variants, VCG allocation with
 > LearningBidder + Thompson sampling, cache alignment markers,
 > affect-guided PAD modulation, complexity-adaptive budgets, and U-shape
 > placement are implemented and shipping. The 10th layer (PEEK orientation
@@ -23,7 +23,6 @@
 | PromptComposer | `crates/roko-compose/src/prompt.rs` | Greedy budget-fitting, U-shape placement, AttentionBidder enum, VCG auto-select, 18+ tests |
 | SystemPromptBuilder | `crates/roko-compose/src/system_prompt_builder.rs` | 9 layers, cache alignment markers, PAD affect guidance, budget profiles, section-effectiveness learning |
 | Role identities | `crates/roko-compose/src/role_identity.rs` | The opening text of each built-in role's system prompt; `RoleSystemPromptSpec` (`role_prompts.rs`) builds the rest |
-| Enrichment pipeline | `crates/roko-compose/src/enrichment/` | 12-step pipeline, staleness checking, TOML repair, continue-on-failure |
 | VCG auction | `crates/roko-compose/src/auction.rs` | `vcg_allocate`, `LearningBidder`, `AuctionDiagnostics`, `FairnessConfig`, Pareto check |
 | Cost attribution | `crates/roko-compose/src/cost_attribution.rs` | Per-section token cost tracking |
 | Budget system | `crates/roko-compose/src/budget.rs` | `PromptBudget`, `budget_for`, `adaptive_budget_for` |
@@ -365,112 +364,23 @@ and `NITS_FORMAT` (review output format).
 
 ---
 
-## 4. Enrichment Pipeline -- 12 Steps
+## 4. Plan Context Before Dispatch
 
-The enrichment pipeline pre-computes context artifacts before agent sessions
-begin. Rather than having agents spend tokens discovering what they need, the
-pipeline generates 12 typed artifacts using the cheapest appropriate model for
-each step:
+roko has no enrichment pipeline. A 12-step pipeline that would have written
+typed plan artifacts (briefs, decompositions, research memos, dependency and
+fixture manifests, verify scripts, review and test task lists), with a model
+chosen per step, lived in `crates/roko-compose/src/enrichment/`, but no command
+or run called it, and it was deleted (find-74e0d3).
 
-| # | Step | Output File | Default Model | Purpose |
-|---|------|------------|---------------|---------|
-| 1 | Briefs | `brief.md` | Sonnet | Generate What/Why/How task summaries |
-| 2 | Tasks | `tasks.toml` | Sonnet | Generate task specifications |
-| 3 | Decompose | `decomposition.md` | Sonnet | Step-by-step subtask breakdown |
-| 4 | Research | `research.md` | Opus | Deep research with citations |
-| 5 | Dependencies | `dependency-manifest.toml` | Haiku | External dependency list |
-| 6 | Fixtures | `fixture-manifest.toml` | Haiku | Test fixture requirements |
-| 7 | Integration | `integration.md` | Sonnet | Cross-crate integration notes |
-| 8 | Verify | `verify.sh` | Haiku | Invariant verification script |
-| 9 | Reviews | `review-tasks.toml` | Haiku | Review task assignments |
-| 10 | Tests | `test-tasks.toml` | Haiku | Test task assignments |
-| 11 | Invariants | `invariants.md` | Sonnet | Invariant specifications |
-| 12 | Scribe | `scribe-tasks.toml` | Haiku | Documentation task assignments |
+A plan's context comes from three places instead:
 
-```mermaid
-flowchart LR
-  subgraph Cheap["Haiku Steps (low cost)"]
-    direction TB
-    S5["5. Dependencies\ndependency-manifest.toml"]
-    S6["6. Fixtures\nfixture-manifest.toml"]
-    S8["8. Verify\nverify.sh"]
-    S9["9. Reviews\nreview-tasks.toml"]
-    S10["10. Tests\ntest-tasks.toml"]
-    S12["12. Scribe\nscribe-tasks.toml"]
-  end
-
-  subgraph Mid["Sonnet Steps (mid cost)"]
-    direction TB
-    S1["1. Briefs\nbrief.md"]
-    S2["2. Tasks\ntasks.toml"]
-    S3["3. Decompose\ndecomposition.md"]
-    S7["7. Integration\nintegration.md"]
-    S11["11. Invariants\ninvariants.md"]
-  end
-
-  subgraph Deep["Opus Steps (high cost)"]
-    S4["4. Research\nresearch.md"]
-  end
-
-  S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7 --> S8 --> S9 --> S10 --> S11 --> S12
-
-  subgraph Controls["Pipeline Controls"]
-    direction TB
-    STALE["Staleness check\n(skip if < 24h old)"]
-    REPAIR["TOML repair\n(one retry on parse error)"]
-    CONT["Continue-on-failure\n(missing artifacts = absent sections)"]
-  end
-
-  subgraph Output["Enriched Context"]
-    direction TB
-    EP["execution-pack.md\n(Implementer)"]
-    AP["architect-pack.md\n(Architect)"]
-    SP["scribe-pack.md\n(Scribe)"]
-    AUP["auditor-pack.md\n(Auditor)"]
-  end
-
-  S12 --> Output
-
-  style Cheap fill:#2a4a2a,color:#fff
-  style Mid fill:#1a3a5c,color:#fff
-  style Deep fill:#5c1a3a,color:#fff
-  style Controls fill:#3a3a3a,color:#fff
-  style Output fill:#1a5c3a,color:#fff
-```
-
-### Pipeline semantics
-
-- **Staleness checking**: outputs younger than `max_staleness` (default 24h)
-  are skipped, preventing re-running expensive LLM calls on plan restart.
-- **TOML repair**: steps producing TOML output get one repair retry -- the parse
-  error is sent back to the LLM for correction. If repair also fails, the step
-  is marked failed and the pipeline continues.
-- **Continue-on-failure**: all 12 steps run regardless of individual failures.
-  Missing artifacts are simply absent from the prompt; the PromptComposer's
-  priority-based dropping handles this gracefully.
-- **Step selection**: not every task needs all 12 steps. Trivial tasks run only
-  Briefs. Complex tasks run all 12. Scribe tasks run Scribe + Research.
-
-### Cost analysis
-
-| Approach | Cost per plan | Agent success rate |
-|----------|---------------|-------------------|
-| No enrichment | $0 | ~45% |
-| All 12 steps (Haiku/Sonnet mix) | ~$0.15 | ~78% |
-| Manual context assembly | $0 (human time) | ~72% |
-
-The $0.15 enrichment investment produces a ~33% improvement in agent success rate.
-This embodies the Compound AI Systems paradigm (Zaharia et al., BAIR 2024):
-"clever engineering > model scaling."
-
-### Context injection by role
-
-| Role | Primary pack | Additional files |
-|------|-------------|-----------------|
-| Implementer | `execution-pack.md` | `brief.md` |
-| Architect | `architect-pack.md` | `review-tasks.toml`, `verify-tasks.toml` |
-| Scribe | `scribe-pack.md` | `scribe-tasks.toml`, `research.md` |
-| Auditor | `auditor-pack.md` | `verify-tasks.toml` |
+- `roko plan generate` (or `roko run --plan`) writes the plan: `tasks.toml`,
+  with each task's files, verify steps and context, and `plan.md`;
+- `roko research enhance-plan` improves a plan with research before it runs;
+- at dispatch, roko-cli's prompt builder
+  (`crates/roko-cli/src/dispatch/prompt_builder.rs`) adds what the plan path
+  gathers for the task: durable knowledge, playbooks, error patterns and retry
+  feedback, fitted to the role's budget (section 5).
 
 ### Gate output compression
 
@@ -1299,7 +1209,6 @@ modulation.
 cargo test -p roko-compose -- prompt
 cargo test -p roko-compose -- system_prompt_builder
 cargo test -p roko-compose -- auction
-cargo test -p roko-compose -- enrichment
 cargo test -p roko-compose -- role_prompts
 cargo test -p roko-compose -- cost_attribution
 
@@ -1327,7 +1236,6 @@ Detailed treatments of each subsystem are in `docs/v3/depth/06-composition/`:
 | `01-composer-trait.md` | Compose trait signature, Budget struct, scorer-in-signature rationale |
 | `02-system-prompt-builder.md` | 10-layer architecture, builder API, cache alignment, PEEK orientation cache |
 | `03-role-templates.md` | 11 role templates, PromptBudget, complexity-adaptive budgets |
-| `04-enrichment-pipeline.md` | 12-step pipeline, staleness, TOML repair, continue-on-failure |
 | `05-token-budget-management.md` | Per-layer allocation, truncation, compression strategies |
 | `06-u-shape-attention.md` | Lost-in-the-middle, Placement enum, position-aware scoring, attention sinks |
 | `07-active-inference.md` | EFE formula, track record, belief change, softmax selection |

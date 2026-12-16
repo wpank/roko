@@ -407,7 +407,6 @@ Learning Pack and Cross-Plan Context entirely.
 ## Cross-References
 
 - [system-prompt-builder-9-layer.md](system-prompt-builder-9-layer.md) -- Builder layers
-- [enrichment-pipeline-13-step.md](enrichment-pipeline-13-step.md) -- Enrichment artifacts
 - [token-budget-management.md](token-budget-management.md) -- Budget allocation
 - `crates/roko-compose/src/templates/common.rs` -- Budget table
 - `crates/roko-compose/src/templates/implementer.rs` -- Implementer template

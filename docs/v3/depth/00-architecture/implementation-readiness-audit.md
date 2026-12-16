@@ -174,7 +174,7 @@ The v1 audit identified five rewrite-track candidates. Here is their resolution:
 | R2: roko-learn reorganization | Restructured with experiments, playbooks, bandits | Done |
 | R3: Substrate trait rewrite | Expanded with query/scan semantics, cold tier | Done |
 | R4: Gate pipeline | Expanded the gates to a 7-rung pipeline with adaptive thresholds | Done (incremental) |
-| R5: roko-compose engine | 9-layer SystemPromptBuilder with enrichment pipeline | Done |
+| R5: roko-compose engine | 9-layer SystemPromptBuilder | Done |
 
 All five were addressed, though R4 took the incremental rather than rewrite path.
 

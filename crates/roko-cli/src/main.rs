@@ -520,6 +520,9 @@ where
 
 /// The first bare word of `args`, past the program name, options and their
 /// values, when it names no subcommand and is not a prompt of several words.
+/// An option `roko` itself does not take (a subcommand's, such as `run`'s
+/// `--effort`, given before it) ends the search: clap's own error names it,
+/// rather than the option's value read as a command.
 fn leading_unknown_word(cmd: &clap::Command, args: &[std::ffi::OsString]) -> Option<String> {
     let mut words = args.iter().skip(1).map(|arg| arg.to_string_lossy());
     while let Some(word) = words.next() {
@@ -527,6 +530,10 @@ fn leading_unknown_word(cmd: &clap::Command, args: &[std::ffi::OsString]) -> Opt
             return None;
         }
         let takes_value = if let Some(long) = word.strip_prefix("--") {
+            let name = long.split_once('=').map_or(long, |(name, _)| name);
+            if !cmd.get_arguments().any(|arg| is_long_option(arg, name)) {
+                return None;
+            }
             !long.contains('=') && option_takes_value(cmd, |arg| is_long_option(arg, long))
         } else if let Some(short) = word.strip_prefix('-') {
             let short = short.chars().last();

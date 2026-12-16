@@ -124,7 +124,9 @@ fn agent_flags_parse_only_where_they_apply() {
         &["roko", "status", "--role", "editor"][..],
         &["roko", "--headless"][..],
     ] {
-        let error = Cli::try_parse_from(args).expect_err("a usage error");
+        // As the binary parses (`try_parse_cli`), so a misplaced flag is
+        // named, never its value read as a command.
+        let error = try_parse_cli(args).expect_err("a usage error");
         assert_eq!(
             error.kind(),
             clap::error::ErrorKind::UnknownArgument,

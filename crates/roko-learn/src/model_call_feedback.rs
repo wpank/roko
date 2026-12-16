@@ -30,7 +30,7 @@ use crate::model_router::{
     CONTEXT_DIM, RewardWeights, RoutingContext, compute_routing_reward_with_weights,
 };
 use crate::prompt_experiment::ExperimentStore;
-use crate::provider_health::{ErrorClass, ProviderHealthRegistry};
+use crate::provider_health::{ErrorClass, record_outcome_in_file};
 use crate::router_commit::RouterGuard;
 use crate::runtime_feedback::LearningPaths;
 use crate::wal::{self, WalEntry, WalSegment};
@@ -277,6 +277,10 @@ impl ModelCallFeedbackRecorder {
 /// classifies it with [`ErrorClass::from_failure_text`]; there is no wrapper
 /// that records every failure as [`ErrorClass::Unknown`] (bug-9ca6d7).
 ///
+/// The outcome is recorded in the health file in one transaction under its
+/// lock ([`record_outcome_in_file`]), so processes that record the same
+/// provider at once each count (bug-c3c2dc).
+///
 /// # Errors
 ///
 /// Returns an error when the health registry directory or JSON file cannot be
@@ -291,16 +295,12 @@ pub fn record_provider_outcome_at(
     if provider.is_empty() {
         return Ok(());
     }
-
-    std::fs::create_dir_all(learn_dir)?;
-    let path = learn_dir.join("provider-health.json");
-    let registry = ProviderHealthRegistry::load_or_new(&path);
-    if success {
-        registry.record_success(provider);
-    } else {
-        registry.record_failure(provider, error);
-    }
-    registry.save(&path)?;
+    record_outcome_in_file(
+        &learn_dir.join("provider-health.json"),
+        provider,
+        success,
+        error,
+    )?;
     Ok(())
 }
 
@@ -1422,5 +1422,43 @@ mod tests {
         let cascade =
             std::fs::read_to_string(learn_dir.join("cascade-router.json")).expect("cascade");
         assert!(cascade.contains("model-slug"));
+    }
+
+    /// bug-c3c2dc: recorders that write one provider's outcomes at once, as
+    /// agent exec, chat and Graph dispatch do from their own processes, each
+    /// count; a refused request is not recorded.
+    #[test]
+    fn concurrent_recorders_count_every_outcome() {
+        use crate::provider_health::{CircuitState, ErrorClass, ProviderHealthRegistry};
+
+        let tmp = tempdir().expect("tempdir");
+        let learn_dir = tmp.path().join(".roko/learn");
+        let recorders: Vec<_> = (0..8)
+            .map(|_| {
+                let learn_dir = learn_dir.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..5 {
+                        super::record_provider_outcome_at(
+                            &learn_dir,
+                            "provider-x",
+                            false,
+                            ErrorClass::Timeout,
+                        )
+                        .expect("record a failure");
+                    }
+                })
+            })
+            .collect();
+        for recorder in recorders {
+            recorder.join().expect("a recorder");
+        }
+        super::record_provider_outcome_at(&learn_dir, "provider-x", false, ErrorClass::Refused)
+            .expect("a refusal is not recorded");
+
+        let saved = ProviderHealthRegistry::load_or_new(&learn_dir.join("provider-health.json"))
+            .get("provider_x");
+        assert_eq!(saved.total_requests, 40, "{saved:?}");
+        assert_eq!(saved.consecutive_failures, 40, "{saved:?}");
+        assert_eq!(saved.state, CircuitState::Open);
     }
 }

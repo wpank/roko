@@ -1,14 +1,24 @@
-//! Inline interactive chat REPL.
+//! The chat: roko's one chat front end.
+//!
+//! Bare `roko` chats in process with the workspace's model; `roko agent
+//! chat` chats with one agent, over HTTP or, with `--provider`, in process.
+//! Both run one [`types::ChatSession`] over a [`types::ChatBackend`] (the
+//! in-process `ChatAgentSession`, or `serve_client::HttpChatBackend`), with
+//! one set of slash commands, in the inline view on a terminal or the line
+//! view when piped. `roko "<prompt>"` sends one turn through the same
+//! `ChatAgentSession` without the front end (`unified::cmd_oneshot_inline`).
 //!
 //! Split into focused sub-modules:
-//! - `types` -- core types (`Phase`, `ChatSession`, `DispatchMode`, etc.)
+//! - `types` -- core types (`Phase`, `ChatSession`, `ChatBackend`, etc.)
 //! - `input` -- input buffer, completion dropdown, history search, command palette
 //! - `session` -- session construction, persistence, model helpers
-//! - `commands` -- slash command handling
-//! - `dispatch` -- prompt dispatch and backend HTTP communication
+//! - `commands` -- the slash commands
+//! - `dispatch` -- sending a turn to the backend
+//! - `decompose` -- splitting a multi-task message into sub-tasks
 //! - `render` -- viewport rendering
 //! - `output` -- scrollback output helpers (agent responses, tool outputs, errors)
-//! - `event_loop` -- entry points and main event loop
+//! - `scrollback` -- where finished lines go: the inline terminal or stdout
+//! - `event_loop` -- entry points, the line view and the inline view's loop
 
 mod commands;
 mod decompose;
@@ -21,12 +31,9 @@ mod scrollback;
 mod session;
 mod types;
 
-// Public API -- these are the only two entry points used externally.
-pub use event_loop::{run_chat_inline, run_unified_inline};
+pub use event_loop::{ChatView, run_agent_chat, run_unified_inline};
 
 // Re-exports consumed only by the #[cfg(test)] module below.
-#[cfg(test)]
-pub(crate) use dispatch::dispatch_prompt;
 #[cfg(test)]
 pub(crate) use input::{CommandPalette, CompletionState, HistorySearch, InputState, fuzzy_match};
 #[cfg(test)]
@@ -37,7 +44,7 @@ pub(crate) use session::{
     turn_result_to_dispatch_result,
 };
 #[cfg(test)]
-pub(crate) use types::{ChatInlineDispatchError, ChatSession, DispatchMode, Phase, SLASH_COMMANDS};
+pub(crate) use types::{ChatBackend, ChatInlineDispatchError, ChatSession, Phase, SLASH_COMMANDS};
 
 #[cfg(test)]
 mod tests;

@@ -35,16 +35,20 @@ pub(crate) fn reading_time(text: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 /// Print a compact per-turn usage summary to the inline terminal scrollback.
+/// Usage the backend did not report, or reported as nothing, shows as
+/// unknown, never as a guess.
 pub(crate) fn push_usage_line(
     term: &mut dyn Scrollback,
     _theme: &Theme,
     model_name: &str,
-    input_tokens: u64,
-    output_tokens: u64,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
     cost: f64,
     latency_s: f64,
 ) -> std::io::Result<()> {
-    let total_tokens = input_tokens + output_tokens;
+    let total_tokens = input_tokens
+        .zip(output_tokens)
+        .map_or(0, |(input, output)| input + output);
     let usage_text = if total_tokens == 0 {
         format!("  [{model_name} | usage: unknown | {latency_s:.1}s]")
     } else {

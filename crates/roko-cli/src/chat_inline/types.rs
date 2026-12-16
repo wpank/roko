@@ -1,16 +1,47 @@
-//! Core types for the inline chat session.
+//! Core types for the chat: its state, its turn engine and a turn's result.
 
 use std::time::Instant;
 
-use crate::auth_detect::AuthMethod;
 use crate::inline::primitives::{CostMeter, StreamingState};
 
 use crate::chat_session::ChatAgentSession;
+use crate::serve_client::HttpChatBackend;
+use roko_core::foundation::ChatMessage;
 use roko_learn::cost_table::CostTable;
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
+
+/// The turn engine a chat sends its messages to.
+#[derive(Debug, Clone)]
+pub(crate) enum ChatBackend {
+    /// In process: the agent session with its system prompt, tools, MCP
+    /// config and safety settings. Bare `roko` and `roko agent chat
+    /// --provider` chat through it.
+    Session(Box<ChatAgentSession>),
+    /// An agent that runs elsewhere, through its sidecar or roko serve:
+    /// `roko agent chat`.
+    Http(HttpChatBackend),
+}
+
+impl ChatBackend {
+    /// The in-process agent session, when the chat has one.
+    pub(crate) fn agent_session(&self) -> Option<&ChatAgentSession> {
+        match self {
+            Self::Session(agent_session) => Some(agent_session),
+            Self::Http(_) => None,
+        }
+    }
+
+    /// The in-process agent session, to change, when the chat has one.
+    pub(crate) fn agent_session_mut(&mut self) -> Option<&mut ChatAgentSession> {
+        match self {
+            Self::Session(agent_session) => Some(agent_session),
+            Self::Http(_) => None,
+        }
+    }
+}
 
 /// A single tool execution output captured from a dispatch response.
 #[derive(Debug, Clone)]
@@ -28,14 +59,21 @@ pub(crate) struct DispatchResult {
     pub(crate) text: String,
     /// Which model answered.
     pub(crate) model: String,
-    /// Approximate input tokens.
-    pub(crate) input_tokens: u64,
-    /// Approximate output tokens.
-    pub(crate) output_tokens: u64,
+    /// Input tokens, when the backend reported them.
+    pub(crate) input_tokens: Option<u64>,
+    /// Output tokens, when the backend reported them.
+    pub(crate) output_tokens: Option<u64>,
     /// Tool execution outputs captured from the agent's tool calls.
     pub(crate) tool_outputs: Vec<ToolOutput>,
     /// Session ID for conversation resume, when provided by the backend.
     pub(crate) session_id: Option<String>,
+    /// The API conversation as the turn left it: an in-process turn runs on
+    /// a copy of the agent session, so an API provider's history comes back
+    /// here for the next turn.
+    pub(crate) api_history: Option<Vec<ChatMessage>>,
+    /// The reasoning an HTTP agent showed with its reply, which the line
+    /// view prints after it.
+    pub(crate) reasoning: Option<String>,
 }
 
 /// Chat session phase.
@@ -112,22 +150,6 @@ pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/learn", "show learning state"),
 ];
 
-/// How the session dispatches prompts.
-#[derive(Debug, Clone)]
-pub(crate) enum DispatchMode {
-    /// HTTP backend (sidecar or serve).
-    Http {
-        client: reqwest::Client,
-        backend_url: String,
-        is_sidecar: bool,
-    },
-    /// Deprecated direct fallback. Kept only to make stale paths fail visibly.
-    #[allow(dead_code)]
-    Direct { auth: AuthMethod },
-    /// Full agent session with system prompt, tools, MCP, safety.
-    Session,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ChatInlineDispatchError {
     #[error(
@@ -151,8 +173,10 @@ pub(crate) enum ChatInlineDispatchError {
         #[source]
         source: anyhow::Error,
     },
-    #[error("direct inline dispatch is disabled; ChatAgentSession is required for chat turns")]
-    DirectDispatchDisabled,
+    #[error(
+        "no model configured for provider '{provider}'; add a [models.<key>] entry with provider = \"{provider}\" in roko.toml"
+    )]
+    NoModelForProvider { provider: String },
 }
 
 /// A recorded conversation message.
@@ -188,7 +212,8 @@ pub(crate) struct ChatSession {
     pub agent_id: String,
     pub tick: u64,
     pub started_at: Instant,
-    pub dispatch: DispatchMode,
+    /// Where the chat's messages go.
+    pub backend: ChatBackend,
     /// Channel for receiving async responses from background dispatch calls.
     pub response_rx: Option<tokio::sync::mpsc::Receiver<Result<DispatchResult, String>>>,
     /// Channel for receiving live streaming events from the Session dispatch path.
@@ -207,30 +232,19 @@ pub(crate) struct ChatSession {
     pub compact: bool,
     /// Suppress per-turn usage summary.
     pub quiet: bool,
-    /// Full agent session (present when dispatch == `DispatchMode::Session`).
-    pub agent_session: Option<ChatAgentSession>,
     /// When the last Ctrl-C was pressed (for double-tap exit).
     pub last_ctrl_c: Option<Instant>,
 }
 
-/// Reason a `/model` switch was rejected, with an optional hint.
+/// Why a `/model` switch was refused.
 pub(crate) struct ModelSwitchError {
     pub message: String,
-    pub hint: Option<String>,
 }
 
 impl ModelSwitchError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            hint: None,
-        }
-    }
-
-    pub fn with_hint(message: impl Into<String>, hint: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            hint: Some(hint.into()),
         }
     }
 }

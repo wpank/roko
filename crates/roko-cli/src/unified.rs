@@ -103,7 +103,7 @@ pub async fn cmd_unified_chat(
     }
 
     // 7. Launch inline chat with direct dispatch
-    let result = chat_inline::run_unified_inline(&auth).await;
+    let result = chat_inline::run_unified_inline().await;
 
     // 8. Graceful shutdown of background serve
     if let Some((state, handle)) = serve_state {

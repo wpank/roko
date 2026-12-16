@@ -40,7 +40,7 @@ What each subsystem is and where it lives. The table makes no maturity or status
 | ACP server | Agent Client Protocol server for editors | `crates/roko-acp/` |
 | Inference gateway | Provider routing and fallback, caching, cost accounting | `crates/roko-gateway/` |
 | MCP | MCP client plus roko's own MCP servers | `crates/roko-agent/src/mcp/`, `crates/roko-mcp-*/` |
-| TUI and chat | ratatui dashboard (`roko dashboard`) with a file watcher; the chat REPL bare `roko` starts on a terminal (`roko agent chat` for one agent) | `crates/roko-cli/src/tui/` (`fs_watch.rs`), `crates/roko-cli/src/unified.rs`, `crates/roko-cli/src/chat.rs` |
+| TUI and chat | ratatui dashboard (`roko dashboard`) with a file watcher; one chat front end, with one set of slash commands, for bare `roko` on a terminal and `roko agent chat` (one agent, over HTTP, or in process with `--provider`) | `crates/roko-cli/src/tui/` (`fs_watch.rs`), `crates/roko-cli/src/chat_inline/`, `crates/roko-cli/src/chat_session.rs` (in-process turns), `crates/roko-cli/src/serve_client.rs` (the HTTP chat client), `crates/roko-cli/src/unified.rs` |
 | GitHub integration | `roko github status`; `GitHubOps` trait with no-op and live adapters; `[github]` config | `crates/roko-cli/src/commands/github.rs`, `crates/roko-cli/src/github_ops.rs`, `crates/roko-cli/src/github_ops_impl.rs`, `roko.toml` |
 | Plugins | Plugin manifests, declarative tools, capability policy, dependency resolution | `crates/roko-plugin/` |
 | Chain primitives | Chain client plus local registry, marketplace, arena and DeFi state machines; parked (see below) | `crates/roko-chain/` |

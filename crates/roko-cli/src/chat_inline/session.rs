@@ -3,9 +3,8 @@
 use std::io::Write as _;
 use std::time::Instant;
 
-use super::types::{ChatInlineDispatchError, ChatSession, SessionSnapshot};
+use super::types::{ChatBackend, ChatInlineDispatchError, ChatSession, SessionSnapshot};
 use super::types::{DispatchResult, ToolOutput};
-use crate::auth_detect::AuthMethod;
 use crate::chat_session::ChatAgentSession;
 
 use roko_learn::cost_table::CostTable;
@@ -124,28 +123,9 @@ pub(crate) fn load_last_session_summary() -> Option<(String, u32, f64, String)> 
 // ---------------------------------------------------------------------------
 
 pub(crate) fn active_model_name(session: &ChatSession) -> String {
-    if let Some(agent_session) = session.agent_session.as_ref() {
-        return agent_session.model.clone();
-    }
-
-    match &session.dispatch {
-        super::types::DispatchMode::Direct { auth } => match auth {
-            AuthMethod::AnthropicApi { model, .. } => {
-                model.as_deref().unwrap_or("claude-sonnet-4-6").to_string()
-            }
-            AuthMethod::ClaudeCli => "claude CLI".to_string(),
-            AuthMethod::CliProvider { label } => format!("{label} CLI"),
-            AuthMethod::OpenAiCompat { model, .. } => {
-                model.as_deref().unwrap_or_default().to_string()
-            }
-            AuthMethod::NeedsSetup => String::new(),
-        },
-        super::types::DispatchMode::Http { .. } => "HTTP backend".to_string(),
-        super::types::DispatchMode::Session => session
-            .agent_session
-            .as_ref()
-            .map(|s| s.model.clone())
-            .unwrap_or_else(|| "session".to_string()),
+    match &session.backend {
+        ChatBackend::Session(agent_session) => agent_session.model.clone(),
+        ChatBackend::Http(_) => "HTTP backend".to_string(),
     }
 }
 
@@ -164,8 +144,8 @@ pub(crate) fn session_banner_label(
 
 pub(crate) fn active_system_prompt(session: &ChatSession) -> Option<String> {
     session
-        .agent_session
-        .as_ref()
+        .backend
+        .agent_session()
         .map(|agent_session| agent_session.system_prompt.clone())
         .or_else(|| session.system_message.clone())
 }
@@ -181,16 +161,13 @@ pub(crate) fn current_model_name(session: &ChatSession) -> String {
 
 /// Apply a `/model <arg>` switch atomically.
 ///
-/// In `DispatchMode::Session`, the new model is first resolved against
-/// the current workdir's config so a successful return guarantees a
-/// fresh `EffectiveModelSelection`. Both `agent_session.model` and
-/// `agent_session.model_selection` are then committed together. On
-/// failure neither field is touched and the caller surfaces a single
-/// error to the user.
-///
-/// In `DispatchMode::Direct`, the auth model is the only mutable
-/// piece; we still validate the argument is non-empty / non-whitespace
-/// before mutating so a typo never produces a half-applied state.
+/// The new model is first resolved against the agent session's workdir
+/// config, so a successful return guarantees a fresh
+/// `EffectiveModelSelection`. Both `agent_session.model` and
+/// `agent_session.model_selection` are then committed together. On failure
+/// neither field is touched and the caller surfaces a single error to the
+/// user. A chat over HTTP has no model of its own to switch: the agent sets
+/// it where it runs.
 pub(crate) fn apply_model_switch(
     session: &mut ChatSession,
     arg: &str,
@@ -201,24 +178,11 @@ pub(crate) fn apply_model_switch(
         return Err(ModelSwitchError::new("model name cannot be empty"));
     }
 
-    match &mut session.dispatch {
-        super::types::DispatchMode::Direct { auth } => match auth {
-            AuthMethod::AnthropicApi { model, .. } | AuthMethod::OpenAiCompat { model, .. } => {
-                *model = Some(arg.to_string());
-                Ok(arg.to_string())
-            }
-            _ => Err(ModelSwitchError::with_hint(
-                "can only switch with API providers",
-                "set ZAI_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY",
-            )),
-        },
-        super::types::DispatchMode::Http { .. } => Err(ModelSwitchError::new(
+    match &mut session.backend {
+        ChatBackend::Http(_) => Err(ModelSwitchError::new(
             "model switching not supported in HTTP mode",
         )),
-        super::types::DispatchMode::Session => {
-            let Some(agent_session) = session.agent_session.as_mut() else {
-                return Err(ModelSwitchError::new("ChatAgentSession unavailable"));
-            };
+        ChatBackend::Session(agent_session) => {
             let next_selection = resolve_model_selection_for_workdir(&agent_session.workdir, arg)
                 .map_err(|err| ModelSwitchError::new(err.to_string()))?;
             agent_session.model = next_selection.effective_model_key.clone();
@@ -261,34 +225,14 @@ fn resolve_model_selection_for_workdir(
 // Session construction helpers
 // ---------------------------------------------------------------------------
 
-pub(crate) fn clone_chat_agent_session(session: &ChatAgentSession) -> ChatAgentSession {
-    ChatAgentSession {
-        workdir: session.workdir.clone(),
-        model: session.model.clone(),
-        model_selection: session.model_selection.clone(),
-        effort: session.effort.clone(),
-        system_prompt: session.system_prompt.clone(),
-        allowed_tools_csv: session.allowed_tools_csv.clone(),
-        mcp_config: session.mcp_config.clone(),
-        session_id: session.session_id.clone(),
-        api_history: session.api_history.clone(),
-        settings_json: session.settings_json.clone(),
-        timeout: session.timeout,
-        provider_base_url: session.provider_base_url.clone(),
-        provider_api_key_env: session.provider_api_key_env.clone(),
-        env_passthrough: session.env_passthrough.clone(),
-        dangerously_skip_permissions: session.dangerously_skip_permissions,
-    }
-}
-
 pub(crate) fn turn_result_to_dispatch_result(
     turn: crate::chat_session::TurnResult,
 ) -> DispatchResult {
     DispatchResult {
         text: turn.text,
         model: turn.model,
-        input_tokens: turn.input_tokens,
-        output_tokens: turn.output_tokens,
+        input_tokens: Some(turn.input_tokens),
+        output_tokens: Some(turn.output_tokens),
         tool_outputs: turn
             .tool_calls
             .into_iter()
@@ -306,6 +250,8 @@ pub(crate) fn turn_result_to_dispatch_result(
             })
             .collect(),
         session_id: turn.session_id,
+        api_history: None,
+        reasoning: None,
     }
 }
 
@@ -358,10 +304,16 @@ pub(crate) fn format_time(instant: Instant) -> String {
     now.format("%-I:%M %p").to_string()
 }
 
-/// Build unified inline agent session.
-pub(crate) fn build_unified_inline_agent_session(
+/// Build the in-process agent session for a chat in `workdir`, with the cost
+/// table its turns are priced by. Its model is the workspace's, by the usual
+/// precedence; with `provider` (`roko agent chat --provider`), it is one of
+/// that provider's models: `model` when it is one, else `[agent]
+/// default_model` when it is one, else the provider's first model by key.
+pub(crate) fn build_agent_session(
     workdir: std::path::PathBuf,
-) -> std::result::Result<(ChatAgentSession, Option<String>, CostTable), ChatInlineDispatchError> {
+    provider: Option<&str>,
+    model: Option<&str>,
+) -> std::result::Result<(ChatAgentSession, CostTable), ChatInlineDispatchError> {
     let resolved = crate::config::load_resolved_config(&workdir)
         .map_err(|source| ChatInlineDispatchError::ConfigLoad { source })?;
     let config = resolved.config;
@@ -373,9 +325,39 @@ pub(crate) fn build_unified_inline_agent_session(
         let role = config.prompt.role.trim();
         (!role.is_empty()).then(|| role.to_string())
     };
-    let selection =
-        crate::model_selection::resolve_effective_model(None, None, role, &model_config, None)
-            .map_err(|source| ChatInlineDispatchError::ModelSelection { source })?;
+    let requested = match provider {
+        None => model.map(str::to_string),
+        Some(provider) => {
+            let of_provider = |key: &str| {
+                model_config
+                    .models
+                    .get(key)
+                    .is_some_and(|profile| profile.provider == provider)
+            };
+            if !model_config
+                .models
+                .values()
+                .any(|profile| profile.provider == provider)
+            {
+                return Err(ChatInlineDispatchError::NoModelForProvider {
+                    provider: provider.to_string(),
+                });
+            }
+            [model, Some(model_config.agent.default_model.as_str())]
+                .into_iter()
+                .flatten()
+                .find(|key| of_provider(key))
+                .map(str::to_string)
+        }
+    };
+    let selection = crate::model_selection::resolve_effective_model(
+        requested,
+        None,
+        role,
+        &model_config,
+        provider.map(str::to_string),
+    )
+    .map_err(|source| ChatInlineDispatchError::ModelSelection { source })?;
     let agent_session = ChatAgentSession::new(&config, workdir, selection)
         .map_err(|source| ChatInlineDispatchError::ChatSessionInit { source })?;
 
@@ -386,7 +368,5 @@ pub(crate) fn build_unified_inline_agent_session(
         "resolved effective model for chat session"
     );
 
-    let system_message = Some(agent_session.system_prompt.clone());
-
-    Ok((agent_session, system_message, cost_table))
+    Ok((agent_session, cost_table))
 }

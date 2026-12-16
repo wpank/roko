@@ -35,8 +35,9 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
 - `BackgroundWork` (`src/background.rs`): the work prompts start and do not wait for, which the server waits for when
   stdin closes.
 - `run_workflow_pipeline` (`src/runner.rs`) drives `PipelineState` (`src/pipeline.rs`), a state machine with no side
-  effects. `WorkflowTemplate` picks the phases: `Express`, `Standard` or `Full`. The check phase runs roko-gate's
-  compile, test and clippy gates.
+  effects. `WorkflowTemplate` picks the phases: `Express`, `Standard` or `Full`. The check phase runs the
+  workspace's required `[[gates.rungs]]`, the checks `roko run` makes its task's verify steps; a Cargo workspace that
+  declares none gets roko-gate's compile, test and clippy gates, and any other workspace no check.
 - `acp_builtin_tools` and `execute_acp_builtin_tool` (`src/builtin_tools.rs`): the session's own file, search and
   `bash` tools.
 - `forward_slash_command_streams` (`src/bridge_events/slash_commands.rs`): turns a `roko` subprocess's

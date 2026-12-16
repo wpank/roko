@@ -17,7 +17,7 @@ lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["find-c9245c"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! grep -q 'test result: FAILED' crates/roko-acp/src/runner.rs && cargo build -p roko-acp"
+command = "! grep -qF 'contains(\"test result' crates/roko-acp/src/runner.rs && grep -qw 'fn the_declared_rung_decides_the_check_phase' crates/roko-acp/src/runner.rs && cargo test -p roko-acp --lib the_declared_rung_decides_the_check_phase"
 +++
 
 ## Problem
@@ -47,3 +47,5 @@ The verify passes. The audit's check: an ACP test with a workspace whose `[[gate
 ## Notes
 
 Risk: ACP behaviour change visible to editor users; keep the "skip tests/clippy" options mapped onto rung selection.. Existing: none        reverses: none.
+
+2026-12-16 (R2-6): the verify greps for code that scans for the summary (`contains("test result`), not for the string itself, which find-03b24a's reader test keeps as libtest output to read; and it runs the test that a declared rung decides the check phase.

@@ -620,12 +620,16 @@ pub enum PipelinePhase {
 | `auto` | Auto-selected based on prompt analysis | IDE dropdown option |
 | `none` | Single-agent direct dispatch | Chat mode |
 
-### 11.3 Workflow Engine Path
+### 11.3 Pipeline Path
 
-When a pipeline template is selected, ACP dispatches through the workflow engine
-(`run_with_workflow_engine`) rather than single-agent dispatch. The engine manages
-the full state machine, spawns agents for each phase, runs gates, and produces a
-`WorkflowRunReport` with actual cost data.
+When a pipeline template is selected, ACP runs the prompt through
+`run_workflow_pipeline` (`crates/roko-acp/src/runner.rs`) rather than a single
+agent dispatch. It drives the state machine, spawns an agent for each phase,
+and runs the check phase: the workspace's required `[[gates.rungs]]`, the checks
+`roko run` makes its task's verify steps, each run as a plan's verify step runs.
+The session's `clippy` and `tests` options leave out the rungs that lint or
+test. A Cargo workspace that declares no rungs gets roko-gate's compile, test
+and clippy gates; any other workspace gets no check.
 
 The shared `WorkflowRun` handle is accessible to slash commands (e.g., `/workflow status`)
 via the session's `shared_run: SharedWorkflowRun` field, which is an

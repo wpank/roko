@@ -190,8 +190,8 @@ pub static TOPICS: &[TopicEntry] = &[
                     scheduling is owned by the graph cell topology. Checkpoints persist \
                     at `.roko/state/graph/` for resumability. The merge queue handles \
                     concurrent task outputs. Process supervision via `roko-runtime` \
-                    tracks agent lifecycles. The Graph engine is the sole executor; \
-                    the legacy Runner-v2 event loop has been removed.",
+                    tracks agent lifecycles. The Graph engine is the only plan \
+                    executor.",
     },
     TopicEntry {
         name: "env",

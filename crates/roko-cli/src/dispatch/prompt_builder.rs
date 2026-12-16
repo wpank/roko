@@ -258,7 +258,7 @@ impl PromptContext {
 
         // Use pre-computed run-scoped cache when available; fall back to
         // on-demand computation (for callers that don't populate the cache,
-        // e.g. tests, runner-v2, or the oneshot path).
+        // e.g. tests or the oneshot path).
         //
         // The cache always holds the full-size content (up to the global
         // constants). After loading we re-apply role-specific limits so that

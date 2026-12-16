@@ -39,10 +39,9 @@ use roko_std::tool::{
 use tokio::io::AsyncReadExt;
 use tracing::{debug, info, warn};
 
-// WasmExtension stub — the full implementation was in wasm_extension.rs which
-// was deleted with the Runner-v2 event loop. WASM extension loading now fails
-// closed with a descriptive error so manifests declaring tier = "wasm" are
-// skipped instead of silently ignored.
+// WasmExtension: roko has no WASM extension runtime, so loading a manifest
+// that declares tier = "wasm" fails closed with a descriptive error, and the
+// manifest is skipped instead of silently ignored.
 struct WasmExtension;
 
 impl WasmExtension {
@@ -53,8 +52,7 @@ impl WasmExtension {
         _timeout: std::time::Duration,
     ) -> RokoResult<Self> {
         Err(RokoError::invalid(
-            "WASM extension runtime was removed with Runner-v2; \
-             use a native Rust extension instead",
+            "roko has no WASM extension runtime; use a native Rust extension instead",
         ))
     }
 }
@@ -1592,8 +1590,6 @@ fn load_extensions_internal(
 }
 
 /// Initialize extensions, returning an error if a required extension fails.
-///
-/// Moved from `runner/extension_hooks.rs` during Runner-v2 deletion.
 pub async fn initialize_extensions(
     extension_chain: Option<&Arc<tokio::sync::Mutex<ExtensionChain>>>,
 ) -> AnyhowResult<()> {

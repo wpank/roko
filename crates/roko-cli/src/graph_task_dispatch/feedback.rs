@@ -202,11 +202,9 @@ impl GraphTaskDispatcher {
         self.feedback.homeostasis.as_ref()
     }
 
-    /// Emit all feedback events after a task dispatch completes.
-    ///
-    /// This is the Graph engine equivalent of Runner-v2's post-dispatch
-    /// feedback pipeline. Each subsystem is best-effort: failures are logged
-    /// but do not block the task result.
+    /// Emit all feedback events after a task dispatch completes: the Graph
+    /// run's post-dispatch feedback pipeline. Each subsystem is best-effort:
+    /// failures are logged but do not block the task result.
     ///
     /// `settled` is the attempt's settlement ([`AttemptContext::settle`]).
     /// Learners read only its learning label (S01 §4.1): the router, through

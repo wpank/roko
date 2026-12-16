@@ -30,7 +30,7 @@ static GATE_LEARNING_FILES: Mutex<()> = Mutex::new(());
 
 /// The `ThresholdProfile` whose priors a task's unobserved rungs start from
 /// (P1-10): `research` for a research domain or role, `security` for a
-/// security role, `coding` otherwise. The roles are the ones Runner-v2 mapped.
+/// security role, `coding` otherwise.
 pub(super) fn threshold_profile(task: &TaskDef) -> ThresholdProfile {
     let name = if matches!(task.domain, Some(TaskDomain::Research)) {
         "research"

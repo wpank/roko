@@ -410,8 +410,8 @@ impl SharedAgentFactory {
     /// Use a caller-owned provider health registry for all subsequent
     /// dispatches from this factory.
     ///
-    /// Runner v2 supplies the persisted workspace registry here so bridge and
-    /// CLI provider outcomes share one circuit-breaker state. The router
+    /// A caller that keeps a persisted workspace registry supplies it here, so
+    /// bridge and CLI provider outcomes share one circuit-breaker state. The router
     /// built in [`Self::new`] reads it too, so a circuit the persisted
     /// registry holds open steers the next route away (bug-cf1cf7).
     #[must_use]

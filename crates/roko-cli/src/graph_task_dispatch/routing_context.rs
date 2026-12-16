@@ -422,10 +422,9 @@ pub(super) fn upstream_outputs(input: &[Signal]) -> Vec<(String, Vec<String>)> {
 
 /// Build a reasonable `RoutingContext` for Graph task dispatch.
 ///
-/// This provides the cascade router with actionable task signals without
-/// requiring the full runner-v2 internal state. The Graph engine has less
-/// runtime state than the event loop, so fields like `active_agents` and
-/// `ready_queue_depth` are set to sane defaults.
+/// This gives the cascade router actionable task signals from the task and
+/// its role. A task's dispatch does not see the run's scheduler, so fields
+/// like `active_agents` and `ready_queue_depth` are set to fixed defaults.
 ///
 /// The task's authored `category`, `complexity_band` and `reasoning_level`
 /// win over what its role and tier suggest. The context is a first

@@ -334,8 +334,6 @@ impl Default for ConductorRing {
 ///
 /// The returned value is the maximum of the three axes, clamped to `[0.0, 1.0]`.
 /// When no conductor is configured, pass all-zeros to obtain a neutral `0.0` load.
-///
-/// Moved from `runner/event_loop.rs` during Runner-v2 deletion.
 pub fn compute_conductor_load(
     active_agents: u32,
     ready_queue_depth: u32,

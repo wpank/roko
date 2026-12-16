@@ -1,10 +1,9 @@
 //! Runner — plan execution infrastructure.
 //!
-//! The legacy Runner-v2 event loop (`event_loop.rs` and its 18 helper modules)
-//! has been deleted. The Graph engine is now the sole execution engine;
-//! execute plans with [`crate::graph_execution::run_graph_plan`].
+//! The Graph engine is the only plan executor: execute plans with
+//! [`crate::graph_execution::run_graph_plan`].
 //!
-//! This module retains the shared infrastructure that the Graph engine and
+//! This module holds the shared infrastructure that the Graph engine and
 //! other subsystems depend on: plan loading, gate dispatch, TUI bridging,
 //! the run's record paths and event log writers, types, and various adapters.
 //! A run's resumable state is the Graph checkpoint

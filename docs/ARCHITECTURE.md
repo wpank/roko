@@ -751,8 +751,8 @@ it starts (`crates/roko-serve/src/state.rs`).
 - **Portal.** The portal (`apps/portal/`) is a static Next.js export that serve embeds
   (`crates/roko-serve/src/embedded.rs`). On load, `lib/bootstrap.ts` trades a `#token=` fragment for a session cookie,
   reads `GET /api/statehub/snapshot`, then follows `GET /api/events`. It folds the events in TypeScript
-  (`lib/runState.ts`) the way the server folds them (`DashboardSnapshot::apply` in
-  `crates/roko-core/src/dashboard_snapshot.rs`). A fix to one fold usually needs the other.
+  (`lib/runState/`, a table from event type to reducer) the way the server folds them (`DashboardSnapshot::apply`
+  in `crates/roko-core/src/dashboard_snapshot.rs`). A fix to one fold usually needs the other.
 - **The inference gateway.** roko-gateway is used only by roko-serve. Agent dispatch on the plan path does not go
   through it.
 

@@ -4,8 +4,8 @@
  * The subset of roko-serve's wire shapes that the portal reads, copied by hand
  * from the Rust types below. Field names are snake_case, matching serde's
  * default serialisation. A field or event that is not typed here may still be
- * sent: the event fold (lib/runState.ts) ignores event types it does not know,
- * and `WireDashboardEvent` types only the events the portal folds. The golden
+ * sent: the event fold (lib/runState/) ignores event types it does not know,
+ * and `WireDashboardEvent` types only the events the portal reads. The golden
  * replies in src/test/wire/ (src/test/wire.test.ts) are one run as roko serve
  * sends it, read through these types.
  *

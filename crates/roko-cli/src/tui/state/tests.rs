@@ -556,11 +556,11 @@ fn phase_pipeline_marks_failed_gate_from_task_data() {
     assert_eq!(pipeline[4].pct, 0.0);
 }
 
-/// A state built from disk takes a plan's tasks from its `tasks.toml` and its
-/// task tracker. An executor snapshot an older roko left adds nothing: run
-/// state reaches the TUI from the hub.
+/// A state built from disk takes a plan's tasks from its `tasks.toml`. An
+/// executor snapshot an older roko left adds nothing: run state reaches the
+/// TUI from the hub.
 #[test]
-fn from_dashboard_data_populates_plan_tasks_from_tracker_and_tasks_toml() {
+fn from_dashboard_data_populates_plan_tasks_from_tasks_toml() {
     let tmpdir = tempdir().expect("tempdir");
     let root = tmpdir.path();
     let state_dir = root.join(".roko/state");
@@ -585,20 +585,6 @@ fn from_dashboard_data_populates_plan_tasks_from_tracker_and_tasks_toml() {
         serde_json::to_vec(&executor_state).expect("executor json"),
     )
     .expect("write executor state");
-
-    let tracker_state = serde_json::json!([
-        {
-            "plan_id": "plan-a",
-            "completed": ["task-1"],
-            "failed": ["task-3"],
-            "current_group_index": 1
-        }
-    ]);
-    fs::write(
-        state_dir.join("task-trackers.json"),
-        serde_json::to_vec(&tracker_state).expect("tracker json"),
-    )
-    .expect("write tracker state");
 
     fs::write(
         plan_dir.join("tasks.toml"),

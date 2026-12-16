@@ -109,22 +109,10 @@ impl GateTaskContext {
     }
 }
 
-pub(crate) fn fast_mode_enabled() -> bool {
-    std::env::var("ROKO_FAST_MODE").is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
-}
-
+/// FAST's task-owned verification (`ROKO_TASK_VERIFY_ONLY`, which
+/// `./dev.sh fast` sets).
 fn task_verify_only_enabled() -> bool {
-    std::env::var("ROKO_TASK_VERIFY_ONLY").is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
+    crate::graph_execution::fast_lane::env_flag("ROKO_TASK_VERIFY_ONLY")
 }
 
 fn fast_task_verify_contract_error(
@@ -924,9 +912,10 @@ pub async fn run_gate_once(
         "gate rung starting"
     );
 
-    let fast_mode = fast_mode_enabled();
-    let cargo_profile =
-        (fast_mode && cargo_profile_available(&workdir, "dev-fast")).then_some("dev-fast");
+    // FAST mode, read once for the rung.
+    let fast = crate::graph_execution::fast_lane::FastMode::from_env(&workdir);
+    let fast_mode = fast.is_some();
+    let cargo_profile = fast.and_then(|fast| fast.attempts.cargo_profile);
     let task_verify_only = task_verify_only_enabled();
     let mut task_verify_contract_error =
         fast_task_verify_contract_error(fast_mode, task_verify_only, verify_steps.len());
@@ -1044,11 +1033,12 @@ pub async fn run_gate_once(
         &gate_target_crates,
         main_target_dir.as_deref(),
         &gates_config.env_passthrough,
+        fast_mode,
     );
 
     let execute_pipeline = gate_mode == GateMode::Full && (!task_verify_only || focused_fallback);
     let targeted_check =
-        (execute_pipeline && !focused_fallback && !gates_config.has_custom_rungs())
+        (fast_mode && execute_pipeline && !focused_fallback && !gates_config.has_custom_rungs())
             .then(|| targeted_cargo_check(&workdir, &gate_target_crates))
             .flatten();
     if let Some(targeted) = targeted_check.as_ref() {
@@ -1322,6 +1312,7 @@ pub async fn run_gate_once(
                 main_target_dir.as_deref(),
                 gates_config.compile_concurrency,
                 &gates_config.env_passthrough,
+                fast_mode,
             )
             .await
         } else {
@@ -1830,7 +1821,8 @@ pub(crate) const GATE_RUNG_ENV: [&str; 4] = [
 
 /// The gate payload signal of one rung. Its commands get `env_passthrough`
 /// (`[gates] env_passthrough`) on top of the gate allowlist, as Graph verify
-/// steps do (gap-bbbfbc).
+/// steps do (gap-bbbfbc); in FAST mode (`fast_mode`) they build in the
+/// `dev-fast` profile when `workdir` declares it.
 fn gate_signal(
     plan_id: &str,
     task_id: &str,
@@ -1839,6 +1831,7 @@ fn gate_signal(
     target_crates: &[String],
     main_target_dir: Option<&Path>,
     env_passthrough: &[String],
+    fast_mode: bool,
 ) -> Signal {
     let attempt_sentinel = RokoLayout::for_project(workdir)
         .gate_attempts_dir()
@@ -1857,7 +1850,7 @@ fn gate_signal(
         .with_env(rung_env, rung.to_string())
         .with_env(sentinel_env, attempt_sentinel.to_string_lossy().to_string());
 
-    if fast_mode_enabled() && cargo_profile_available(workdir, "dev-fast") {
+    if fast_mode && cargo_profile_available(workdir, "dev-fast") {
         payload = payload.with_cargo_profile("dev-fast");
     }
 
@@ -1980,6 +1973,7 @@ async fn run_focused_baseline_verify(
     main_target_dir: Option<&Path>,
     compile_concurrency: usize,
     env_passthrough: &[String],
+    fast_mode: bool,
 ) -> Option<Vec<GateVerdictSummary>> {
     let steps = steps
         .into_iter()
@@ -2000,6 +1994,7 @@ async fn run_focused_baseline_verify(
         target_crates,
         main_target_dir,
         env_passthrough,
+        fast_mode,
     );
     let ctx = roko_core::Context::now();
     let verdicts = run_verify_steps(
@@ -2505,7 +2500,7 @@ path = "src/shared.rs"
     #[tokio::test]
     async fn verify_steps_fail_when_a_piped_command_fails_before_tail() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let signal = gate_signal("plan", "task", 2, tempdir.path(), &[], None, &[]);
+        let signal = gate_signal("plan", "task", 2, tempdir.path(), &[], None, &[], false);
         let ctx = roko_core::Context::now();
         let step = VerifyStep {
             phase: "test".to_string(),
@@ -2525,7 +2520,7 @@ path = "src/shared.rs"
     #[tokio::test]
     async fn verify_steps_pass() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let signal = gate_signal("plan", "task", 2, tempdir.path(), &[], None, &[]);
+        let signal = gate_signal("plan", "task", 2, tempdir.path(), &[], None, &[], false);
         let ctx = roko_core::Context::now();
         let step = VerifyStep {
             phase: "structural".to_string(),
@@ -2591,7 +2586,16 @@ path = "src/shared.rs"
     fn gate_signal_payload_carries_env_passthrough() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
         let passthrough = vec!["DATABASE_URL".to_string()];
-        let signal = gate_signal("plan", "task", 2, tempdir.path(), &[], None, &passthrough);
+        let signal = gate_signal(
+            "plan",
+            "task",
+            2,
+            tempdir.path(),
+            &[],
+            None,
+            &passthrough,
+            false,
+        );
         let payload: GatePayload = signal.body.as_json().expect("gate payload");
         assert_eq!(payload.env_passthrough, ["DATABASE_URL"]);
     }
@@ -3679,7 +3683,7 @@ cargo_fix_enabled = false
         let passthrough = [PASSED.to_string()];
         let rung_out = dir.path().join("rung.env");
         let gate = verify_step_gate("T1", &verify_step(&dump_env_command(&rung_out)), None);
-        let signal = gate_signal("plan", "T1", 0, dir.path(), &[], None, &passthrough);
+        let signal = gate_signal("plan", "T1", 0, dir.path(), &[], None, &passthrough, false);
 
         let verdict = gate.verify(&signal, &roko_core::Context::at(0)).await;
 

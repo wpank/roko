@@ -2,20 +2,33 @@
 id = "find-ecb1d1"
 kind = "finding"
 title = "graph_checkpoint.rs is a 6,500-line module whose ~15 public readers each re-read and re-parse checkpoint.json their own way"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "L"
 subsystem = ["roko-cli/graph_checkpoint"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "7b6407a92"
 source = "tmp/refactor-2026-12-09/audit/cli-exec.md#EXEC-14"
 anchors = ["crates/roko-cli/src/graph_checkpoint.rs::recorded_batch_delivery", "crates/roko-cli/src/graph_checkpoint.rs::canonical_checkpoint_status_now", "crates/roko-cli/src/graph_checkpoint.rs::settle_abandoned_attempts"]
 links = { depends_on = [], blocks = [], related = ["find-765147", "bug-4026d8"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "awk '/^mod tests/{exit} /join\\(\"checkpoint.json\"\\)/{n++} END{exit !(n<=1)}' crates/roko-cli/src/graph_checkpoint.rs && cargo test -p roko-cli --lib graph_checkpoint"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T15:42:21Z"
+commit = "7b6407a92"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "L"
+claimed_at = "2026-12-15T12:25:26Z"
+forced = false
+evidence = "a886cd9e4 and 7b6407a92: the readers live in graph_checkpoint/view.rs; CheckpointView::load reads a manifest once, leniently, with typed accessors the free readers wrap; canonical_plan_dir and GraphCheckpointPaths::in_dir are the one spelling of a checkpoint's place and files, used by resolve_checkpoint_paths, plan.rs, status_view.rs and diagnose (plan.rs's sanitizer copy is gone). Outside test fixtures join(checkpoint.json) appears once in crates/roko-cli/src (in_dir); the verify's static part passes; graph_checkpoint, plan_status, status_view, diagnose, plan and graph_execution lib tests (429) and the plan status/diagnose integration tests (17) pass. The module split and the abandoned cost row from SettledCostRow are filed as find-27da1b."
 +++
 
 ## Problem
@@ -48,6 +61,15 @@ the dispatcher's. Audit finding EXEC-14.
 Partly started in the 2026-12-09 refactor round (RD2): `recorded_plan_check_failure` and `canonical_task_outcomes` read
 through `canonical_extensions` / `extension_value` and a typed `PlanVerifyRecord` (9b1504a19, find-7d4430); the cost
 ledger is gone from v5 checkpoints (104109cd7, find-b6a2af). The rest is as described.
+
+2026-12-15 (R2-2, a886cd9e4): step 2 is done. The status readers live in `graph_checkpoint/view.rs` (re-exported, so
+callers keep their paths); `canonical_plan_dir` and `GraphCheckpointPaths::in_dir` are the one spelling of a
+checkpoint's place and files (resolve_checkpoint_paths uses them), and `CheckpointView::load` reads a manifest once,
+leniently, with typed accessors the free readers wrap. The verify's static part passes (no `join("checkpoint.json")`
+before graph_checkpoint.rs's tests). Left: step 1's other moves (commit, cost, resume, set-aside, abandoned), moving the
+multi-reader callers (plan_status_view, diagnose, status_view, plan_set) onto one `CheckpointView`, step 3
+(`AbandonedCostRow` from the dispatcher's `SettledCostRow`), and the three joins outside graph_checkpoint
+(plan.rs, status_view.rs, commands/diagnose.rs; with find-7a2c29's sanitizer copies).
 
 ## Plan
 

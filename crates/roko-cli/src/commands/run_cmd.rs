@@ -750,46 +750,30 @@ pub(crate) async fn run_plan_execution(
     // --json, else a line.
     let interrupt = PlanRunInterruptHandle::default();
     let _signals = install_plan_run_signal_handlers(interrupt.clone())?;
-    run_graph_plan(roko_cli::graph_execution::GraphPlanRunParams {
-        plans_dir: plans_dir.to_path_buf(),
-        workdir: workdir.to_path_buf(),
-        quiet: cli.quiet,
-        json: cli.json,
-        resume_plan: None,
-        fresh: false,
-        force_resume: false,
+    use roko_cli::graph_execution::{GraphPlanRunParams, RunOutput, RunSwitches, WorktreeMode};
+    run_graph_plan(GraphPlanRunParams {
+        // Inline progress on stderr; `roko dashboard` is the TUI. Each plan
+        // runs its own `max_parallel`, as `roko plan run` defaults to.
+        output: RunOutput {
+            quiet: cli.quiet,
+            json: cli.json,
+            ..RunOutput::default()
+        },
         max_retries,
-        // Each plan's own `max_parallel`, as `roko plan run` defaults to.
-        max_tasks: 0,
-        budget_override: None,
-        no_budget: false,
         cli_model_override: cli.model.clone(),
-        dangerously_skip_permissions: false,
-        log_file: None,
         // `[runner] worktree_per_task`, as `roko plan run` resolves it with no
         // flag (backlog 3113); the run then ends with the merge hint.
-        worktree_per_task: roko_cli::graph_execution::batch::resolve_worktree_per_task(
-            None, workdir,
-        ),
-        worktree_per_task_explicit: false,
-        rich_topology: false,
-        promote: None,
-        // Inline progress on stderr; `roko dashboard` is the TUI.
-        no_tui: true,
-        state_hub: None,
+        worktrees: WorktreeMode::resolve(None, workdir),
         interrupt: Some(interrupt),
-        max_parallel_plans: None,
-        fail_fast: false,
-        only_plans: None,
         live_agent_output: roko_cli::graph_task_dispatch::LiveAgentOutput::for_local_run(workdir),
-        force_disk_check: false,
         effort: cli.effort.map(|effort| effort.to_string()),
         no_cascade,
-        frozen_learning: false,
-        no_holdout,
-        no_audit,
-        metrics: None,
-        outbound_floor: None,
+        switches: RunSwitches {
+            no_holdout,
+            no_audit,
+            ..RunSwitches::default()
+        },
+        ..GraphPlanRunParams::new(plans_dir, workdir)
     })
     .await
 }

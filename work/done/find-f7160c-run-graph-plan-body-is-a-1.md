@@ -2,20 +2,33 @@
 id = "find-f7160c"
 kind = "finding"
 title = "run_graph_plan_body is a 1,770-line function and plan_runner.rs 13,000 lines: every run phase lands in one scope"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "L"
 subsystem = ["roko-cli/graph_execution"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "79a545d00"
 source = "tmp/refactor-2026-12-09/audit/cli-exec.md#EXEC-03"
 anchors = ["crates/roko-cli/src/graph_execution/plan_runner.rs::run_graph_plan_body", "crates/roko-cli/src/graph_execution/run_close.rs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "awk '/^async fn run_graph_plan_body/{s=NR} s && /^}/{print NR-s; exit}' crates/roko-cli/src/graph_execution/plan_runner.rs | awk '{exit !($1 < 300)}' && cargo test -p roko-cli --lib graph_execution::"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T14:21:47Z"
+commit = "79a545d00"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "L"
+claimed_at = "2026-12-15T12:25:26Z"
+forced = false
+evidence = "79a545d00: run_graph_plan_body is 148 lines (the verify's awk measure), its phases child modules of plan_runner with module docs: run_setup.rs, run_services.rs, plan_set_driver.rs, and run_close::close_run for the end of the run; the guards that live as long as the run travel in RunSetup/RunServices/PlanSetRun. roko-cli lib suite 3649 passed unchanged. Not done, and optional for this item: signals.rs (the stop request, signal guard and forced exit) and a module for run_one_plan with its delivery and plan check; plan_runner.rs is 11,316 lines, about 6,500 of them tests."
 +++
 
 ## Problem

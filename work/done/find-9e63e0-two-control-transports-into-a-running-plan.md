@@ -2,20 +2,32 @@
 id = "find-9e63e0"
 kind = "finding"
 title = "Two control transports into a running plan: serve's pause/resume write a lossy single-slot control.json the run polls, beside the inject socket that answers"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "M"
 subsystem = ["roko-serve/plans"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "9ac0084c0"
 source = "tmp/refactor-2026-12-09/audit/cli-exec.md#EXEC-10"
 anchors = ["crates/roko-cli/src/runner/types.rs::ControlCommand", "crates/roko-cli/src/graph_execution/plan_runner.rs::forward_control_file", "crates/roko-serve/src/routes/plans/run_control.rs::send_run_control", "crates/roko-cli/src/execution_control.rs::control_command_to_execution"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rq 'control\\.json' crates/roko-cli/src crates/roko-serve/src && cargo test -p roko-serve plans::run_control && cargo test -p roko-cli --test plan_control_ack"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T15:01:20Z"
+commit = "39e990775"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-15T12:25:26Z"
+forced = false
+evidence = "serve pauses and resumes a run through its control socket (CliRuntime::send_run_control, delivered by roko-cli over the inject socket for the whole run) and gets the run answer: 200 when taken, 409 naming why otherwise; the control.json file transport is deleted on both sides (ControlCommand, ControlAction, control_command_to_execution, forward_control_file, the stale poll, serve writer). Verify: no control.json in crates/roko-cli/src or crates/roko-serve/src; routes::plans::run_control::tests::a_pause_no_run_takes_is_refused and routes::plans::tests::rest_pause_holds_the_run_without_cancelling (pause, resume, pause arrive in order, each answered) pass, roko-serve 1222 tests passed; tests/plan_control_ack.rs passes (2 tests)."
 +++
 
 ## Problem

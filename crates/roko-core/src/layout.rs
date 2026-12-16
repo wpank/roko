@@ -11,7 +11,7 @@
 //!     {plan_id}/
 //!   runs/           # per-run metrics, traces, snapshots
 //!     {run_id}/
-//!   state/          # orchestrator snapshots, event logs, session state
+//!   state/          # Graph checkpoints, run status, session state
 //!   config/         # config.toml, presets
 //!   cache/          # cargo-target, context-pack-cache
 //! ```
@@ -161,7 +161,8 @@ impl RokoLayout {
         self.root.join("runs")
     }
 
-    /// `.roko/state/` — orchestrator snapshots, event logs, session state.
+    /// `.roko/state/` — Graph checkpoints (`graph/`), the run's `status.json`,
+    /// session state.
     #[must_use]
     pub fn state_dir(&self) -> PathBuf {
         self.root.join("state")
@@ -486,24 +487,6 @@ impl RokoLayout {
     #[must_use]
     pub fn context_pack_cache_dir(&self) -> PathBuf {
         self.cache_dir().join("context-pack-cache")
-    }
-
-    /// `.roko/state/orchestrator.json` — aggregate orchestrator snapshot.
-    #[must_use]
-    pub fn orchestrator_snapshot(&self) -> PathBuf {
-        self.state_dir().join("orchestrator.json")
-    }
-
-    /// `.roko/state/run-state.json` — runner-owned resume state.
-    #[must_use]
-    pub fn run_state_path(&self) -> PathBuf {
-        self.state_dir().join("run-state.json")
-    }
-
-    /// `.roko/state/events.json` — event log snapshot for crash recovery.
-    #[must_use]
-    pub fn event_log_snapshot(&self) -> PathBuf {
-        self.state_dir().join("events.json")
     }
 
     /// `.roko/state/sessions/` — per-session directories.

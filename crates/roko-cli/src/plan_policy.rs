@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 
 use roko_core::task::TaskTier;
 
+use crate::graph_execution::fast_lane::fast_mode_on;
 use crate::task_parser::{ReadFile, TaskDef, TasksFile};
 
 /// Conservative absolute limits for ordinary plans. These are safety bounds,
@@ -150,7 +151,7 @@ impl PlanExecutionPolicy {
     #[must_use]
     pub fn generated_for_environment(max_tasks: usize) -> Self {
         let policy = Self::generated(effective_generated_task_limit(max_tasks));
-        if env_flag_enabled("ROKO_FAST_MODE") {
+        if fast_mode_on() {
             Self {
                 max_verify_steps_per_task: FAST_MAX_VERIFY_STEPS,
                 require_one_verify: true,
@@ -178,7 +179,7 @@ impl PlanExecutionPolicy {
     /// the rest of prompt assembly and plan loading.
     #[must_use]
     pub fn for_environment() -> Self {
-        if env_flag_enabled("ROKO_FAST_MODE") {
+        if fast_mode_on() {
             Self::fast()
         } else {
             Self::normal()
@@ -189,7 +190,7 @@ impl PlanExecutionPolicy {
 /// Effective generator ceiling for the current execution lane.
 #[must_use]
 pub fn effective_generated_task_limit(max_tasks: usize) -> usize {
-    if env_flag_enabled("ROKO_FAST_MODE") {
+    if fast_mode_on() {
         max_tasks.min(FAST_MAX_TASKS)
     } else {
         max_tasks
@@ -1812,15 +1813,6 @@ fn lines_not_in(from: usize, to: usize, ranges: &[(usize, usize)]) -> Vec<(usize
         parts.push((next, to));
     }
     parts
-}
-
-fn env_flag_enabled(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
 }
 
 #[cfg(test)]

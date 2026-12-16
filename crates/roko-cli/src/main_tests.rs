@@ -827,8 +827,8 @@ fn cli_parses_inject_subcommand() {
 
 // -- inject fails closed (#325, gap-f118b3) --
 // With no plan run listening, a valid inject request reaches nothing: it
-// exits non-zero and writes nothing, no control.json or inject.json that
-// nothing reads, and no substrate (engrams.jsonl) entry.
+// exits non-zero and writes nothing, no state file that nothing reads and no
+// substrate (engrams.jsonl) entry.
 
 #[tokio::test]
 async fn inject_fail_closed_directive() {

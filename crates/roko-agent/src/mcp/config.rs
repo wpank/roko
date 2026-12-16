@@ -135,12 +135,16 @@ fn load_config(path: &Path) -> Result<(PathBuf, McpConfig), ConfigError> {
     Ok((path.to_path_buf(), config))
 }
 
-/// Commands considered safe to spawn as MCP server processes.
+/// Commands considered safe to spawn as MCP server processes: roko's own MCP
+/// servers, the common runtimes and the reference servers.
 ///
 /// Doctor checks warn when a configured MCP server command falls outside this
-/// list. Operators can extend the set via `[security.mcp_allowed_commands]` in
-/// `roko.toml` (not yet wired), but the defaults cover the common case.
+/// list, and report an allowed command that is not on `PATH`. Operators can
+/// extend the set via `[security.mcp_allowed_commands]` in `roko.toml` (not
+/// yet wired), but the defaults cover the common case.
 pub const DEFAULT_ALLOWED_COMMANDS: &[&str] = &[
+    "roko-mcp-github",
+    "roko-mcp-code",
     "npx",
     "node",
     "deno",

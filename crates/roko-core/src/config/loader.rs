@@ -1504,6 +1504,21 @@ const LEGACY_REMOVED_SECTIONS: &[(&str, &str)] = &[
 /// segment matches any one key: a role name, a routing tier.
 const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
     (
+        "github.auto_update_prs",
+        "github.auto_update_prs was removed because nothing read it: a plan run \
+         comments on no pull request",
+    ),
+    (
+        "github.sync_interval_hours",
+        "github.sync_interval_hours was removed because nothing read it: a plan run \
+         pushes no branch and syncs nothing to GitHub",
+    ),
+    (
+        "github.cleanup_merged_branches",
+        "github.cleanup_merged_branches was removed because nothing read it: a plan \
+         run's branches are local, and nothing deletes them on GitHub",
+    ),
+    (
         "prd",
         "the [prd] section was removed with the PRD pipeline (2026-10-02): plans come \
          straight from a prompt (`roko run --plan` or `roko plan generate`), so nothing \

@@ -74,10 +74,11 @@ label_prefix = "roko/"
 | `auto_pr` | `false` | Turns on the issue filer (section 4) |
 | `merge_method` | `"squash"` | `GitHubOps::merge_pr`, which nothing calls yet |
 | `label_prefix` | `"roko/"` | The task-failure label (`<prefix>task-failure`) and the plan label webhooks graduate (`<prefix>plan`) |
-| `auto_update_prs`, `sync_interval_hours`, `cleanup_merged_branches` | `false`, `4`, `false` | Parsed; nothing reads them |
 
 The section takes no other keys (`deny_unknown_fields`), and its values are not `${VAR}`-expanded: set a value
-from the environment with `ROKO__GITHUB__<KEY>`.
+from the environment with `ROKO__GITHUB__<KEY>`. `auto_update_prs`, `sync_interval_hours` and
+`cleanup_merged_branches` were removed because nothing read them; a `roko.toml` that still sets one loads, and
+`roko config validate` names the key as removed.
 
 ---
 

@@ -1615,7 +1615,9 @@ pub struct GitHubConfig {
     /// Base branch for plan PRs.
     #[serde(default = "default_github_default_branch")]
     pub default_branch: String,
-    /// When true, the runner automatically opens a draft PR when a plan starts.
+    /// When true, a plan run files a GitHub issue for each task it leaves
+    /// failed (`GitHubOps`, the live adapter, needs `owner`, `repo` and
+    /// `GITHUB_TOKEN`). It opens no pull request.
     #[serde(default)]
     pub auto_pr: bool,
     /// Strategy used when auto-merging a plan PR.
@@ -1624,21 +1626,6 @@ pub struct GitHubConfig {
     /// Label prefix applied to roko-managed GitHub labels and issues.
     #[serde(default = "default_github_label_prefix")]
     pub label_prefix: String,
-    /// When true, the runner posts a comment and updates labels on the
-    /// associated PR whenever a gate passes or fails.  Requires `owner`
-    /// and `repo` to be set and `GITHUB_TOKEN` to be available.
-    #[serde(default)]
-    pub auto_update_prs: bool,
-    /// Interval (in hours) between automatic state/progress syncs to GitHub.
-    /// Syncs push the current branch and update the PR description with
-    /// progress. Set to 0 to disable scheduled syncs. Default: 4 hours.
-    #[serde(default = "default_github_sync_interval_hours")]
-    pub sync_interval_hours: u32,
-    /// When true, the runner deletes roko-managed branches (both local and
-    /// remote) after their associated PR has been merged.  Runs as a
-    /// post-plan-completion step.
-    #[serde(default)]
-    pub cleanup_merged_branches: bool,
 }
 
 fn default_github_default_branch() -> String {
@@ -1647,10 +1634,6 @@ fn default_github_default_branch() -> String {
 
 fn default_github_label_prefix() -> String {
     "roko/".to_owned()
-}
-
-const fn default_github_sync_interval_hours() -> u32 {
-    4
 }
 
 impl Default for GitHubConfig {
@@ -1662,9 +1645,6 @@ impl Default for GitHubConfig {
             auto_pr: false,
             merge_method: MergeMethod::default(),
             label_prefix: default_github_label_prefix(),
-            auto_update_prs: false,
-            sync_interval_hours: default_github_sync_interval_hours(),
-            cleanup_merged_branches: false,
         }
     }
 }

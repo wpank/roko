@@ -62,16 +62,10 @@ layer = "route"
 opportunity = "an active model experiment for the role"
 default_policy = "the experiment's control model"
 receipt = "executed_model"
+lifecycle = { retired = { by = "find-2b05a1" } }
 notes = [
-    "On the route layer if it is ever wired, rotating by epoch with L-route and L-M3.",
-    "5119 replaced its rule: each task draws its variant uniformly on the model_experiment layer and gets the propensity back to log, and an experiment concludes only on difference confidence sequences.",
+    "Retired by find-2b05a1: model experiments, `roko config experiments` and model-experiments.json's readers are deleted. No dispatch path consulted them, so an experiment never changed which model ran; wiring them would have meant an arm drawn per try beside the ladder's rung and a verdict to settle it on the Graph path, which roko does not have.",
 ]
-
-[[loop.static_findings]]
-claim = "Only the CLI (commands/experiment.rs, commands/learn.rs) reads or writes model-experiments.json; no dispatch path consults it."
-pointer = "crates/roko-cli/src/commands/experiment.rs::ModelExperimentStore"
-verified_at = "00a28ea0c070164568261f9461853101d5f34e3f"
-reason = "dormant:no_opportunity"
 
 [[loop]]
 id = "L-routing-log"

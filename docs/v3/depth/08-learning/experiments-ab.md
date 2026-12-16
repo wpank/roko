@@ -287,7 +287,7 @@ pub enum ExperimentStatus {
 
 ```
 1. CREATE
-    roko config experiments add --section constraints --variants concise,verbose
+    roko learn experiments create --name concise-vs-verbose --section constraints --variants concise,verbose
     -> Creates experiment with status=Running
     -> Registers variant prompt texts from template files
 

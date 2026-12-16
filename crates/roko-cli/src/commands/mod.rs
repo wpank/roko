@@ -12,7 +12,6 @@ pub mod dashboard;
 pub use roko_cli::commands::diagnose;
 pub mod doctor;
 pub mod effects;
-pub mod experiment;
 pub mod feed;
 pub mod github;
 pub mod graph;

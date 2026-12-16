@@ -31,7 +31,7 @@
 //!
 //! Views and roko serve: [`aggregate`], [`anomaly`],
 //! [`cfactor`], [`cost_projection`], [`cost_table`], [`events`], [`feedback_service`],
-//! [`gate_gaming`], [`model_experiment`], [`post_gate_reflection`],
+//! [`gate_gaming`], [`post_gate_reflection`],
 //! [`provider_model_outcome`], [`retrieval_outcome`], [`section_outcome`].
 //!
 //! Other crates: [`budget`] (roko-acp), [`conductor`] (roko-conductor),
@@ -149,7 +149,6 @@ pub mod latency;
 pub mod loop_audit;
 /// Durable direct model-call feedback recorder.
 pub mod model_call_feedback;
-pub mod model_experiment;
 pub mod model_router;
 /// Domain-specific Oracle implementations (Chain, Coding, Research) and witness verification.
 pub mod oracles;

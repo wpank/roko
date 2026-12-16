@@ -55,7 +55,6 @@ use commands::completions::CompletionShell;
 use commands::config_cmd::ConfigCmd;
 use commands::config_preset::ConfigPresetCmd;
 use commands::effects::EffectsCmd;
-use commands::experiment::{ExperimentCmd, dispatch_experiment};
 use commands::index::IndexCmd;
 use commands::job::JobCmd;
 use commands::knowledge::KnowledgeCmd;

@@ -3,15 +3,19 @@ id = "find-2b05a1"
 kind = "finding"
 title = "Model A/B experiments are a framework and a CLI (roko experiment model) that no dispatch path consults, so an experiment never changes which model runs"
 status = "open"
-triage = "unverified"
+triage = "verified"
 severity = "p2"
 size = "M"
 subsystem = ["roko-cli/experiment"]
 created = 2026-12-10
-updated = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
 source = "tmp/refactor-2026-12-09/audit/learn.md#LEARN-10"
 anchors = ["crates/roko-learn/src/model_experiment.rs", "crates/roko-cli/src/commands/experiment.rs", "crates/roko-cli/src/graph_task_dispatch/prompt_experiment.rs"]
-links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+links = { depends_on = [], blocks = [], related = ["find-765147"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "! grep -rqE 'ModelExperiment|mod model_experiment|route_with_experiments|model-experiments\\.json' crates/ --include='*.rs' && grep -q 'retired = { by = \"find-2b05a1\" }' crates/roko-learn/src/loop_audit/loops.toml && grep -rqw 'fn config_experiments_is_gone' crates/roko-cli/src && cargo test -p roko-cli --bin roko config_experiments_is_gone"
 +++
 
 ## Problem
@@ -52,6 +56,24 @@ CLAUDE.md rule 2 ("wire, don't build") favours (a) if model experiments are want
 
 (a) a Graph-run test shows an active experiment's variant running; or (b) `rg 'model_experiment|ModelExperiment' crates`
 is empty and `roko experiment model list` exits 1 with its replacement.
+
+## Decision
+
+The lead's instruction (2026-12-16): wire it at the one model resolver if that is small and sound, else delete.
+Deleted (option b), 2026-12-16 on work/r2-learn, because wiring is neither:
+
+- not sound at the resolver: `crates/roko-cli/src/model_selection.rs` picks the model of calls outside plan runs
+  (chat, research, plan writing), captures that no check settles, so a drawn arm there would never settle; and
+  Graph tasks do not use it (`dispatch::model_routing::ModelRouter` picks each try's model, by the ladder's rung);
+- not small on the Graph path: an arm drawn per try beside the ladder, its propensity on the attempt record and a
+  verdict to settle it is a new mechanism, which no code has.
+
+Gone: `roko_learn::model_experiment` (with the cascade-router sync its save did), `CascadeRouter::route_with_experiments`
+and its test, `roko config experiments` (`commands/experiment.rs`), the model rows of `roko learn` (text and
+`--json`'s `experiments.model`), the docs, and the loop census's L-model-exp, now retired by find-2b05a1. No config
+key named model experiments, so there is nothing for the removed-keys list; `docs/v3/28-CLI.md`'s removed-commands
+table has the command. No stub: the previous round removed the parse-and-exit stubs (find-8b5295), and no external
+contract uses the command (the Hermes plugin only labels the loop id).
 
 ## Notes
 

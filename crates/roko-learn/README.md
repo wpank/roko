@@ -20,7 +20,7 @@ crate doc in `src/lib.rs` maps every module by who uses it.
 - `bandits` -- the elastic weight consolidation regularizer LinUCB's arms carry
 - `telemetry` / `loop_audit` -- a run's records, and the loop auditor and census that read them
 - `homeostasis` / `self_model` -- the M1 controller and the M3 self-model
-- `prompt_experiment` / `model_experiment` -- A/B experiment infrastructure
+- `prompt_experiment` -- prompt A/B experiments, which Graph runs draw and settle
 - `pattern_discovery` -- mining episodes for recurring shapes
 - `provider_health` -- per-provider circuit breaker for LLM routing
 - `latency` -- rolling latency EMAs and percentiles for routing feedback

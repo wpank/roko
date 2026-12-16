@@ -561,7 +561,6 @@ emit warnings when read.
 |---------|-------------|
 | `roko config subscriptions list\|add\|remove` | Event subscription management |
 | `roko config events` | List configured event sources |
-| `roko config experiments` | Show active model A/B experiments |
 | `roko config plugins list\|install\|remove\|audit\|publish` | Plugin lifecycle management |
 | `roko config mcp list\|test\|add` | MCP server configuration |
 

@@ -1587,7 +1587,7 @@ mod tests {
     use axum::routing::{get, post};
     use roko_core::config::{RokoConfig, ServeAuthConfig};
     use serde_json::Value;
-    use tempfile::tempdir;
+    use tempfile::{TempDir, tempdir};
     use tower::ServiceExt;
 
     use crate::deploy::manual::ManualBackend;
@@ -1647,9 +1647,14 @@ mod tests {
         );
     }
 
-    fn make_test_state(auth: ServeAuthConfig) -> Arc<AppState> {
-        let tempdir = tempdir().expect("invariant: tempdir creates");
-        make_test_state_at(tempdir.path(), auth)
+    /// An AppState under `auth` whose workspace is a fresh temporary
+    /// directory, which the returned `TempDir` keeps: a test holds it as
+    /// long as the state, so the state's writes land in a workspace that
+    /// still exists and is deleted after the test (bug-af704b).
+    fn make_test_state(auth: ServeAuthConfig) -> (TempDir, Arc<AppState>) {
+        let workspace = tempdir().expect("invariant: tempdir creates");
+        let state = make_test_state_at(workspace.path(), auth);
+        (workspace, state)
     }
 
     fn make_test_state_at(path: &std::path::Path, auth: ServeAuthConfig) -> Arc<AppState> {
@@ -1666,11 +1671,26 @@ mod tests {
         )
     }
 
-    fn auth_test_app(auth: ServeAuthConfig) -> Router {
-        let state = make_test_state(auth);
-        Router::new()
+    /// bug-af704b: the helpers' states keep their workspace while the test
+    /// holds it; the helpers used to drop it before returning.
+    #[test]
+    fn a_test_state_s_workspace_lasts_as_long_as_the_test_holds_it() {
+        let (_workspace, state) = make_test_state(ServeAuthConfig::default());
+        assert!(state.workdir.is_dir(), "{}", state.workdir.display());
+        let (_workspace, state) = make_test_state_with_launch_token("token");
+        assert!(state.workdir.is_dir(), "{}", state.workdir.display());
+        let (_workspace, state) = showcase_test_state();
+        assert!(state.workdir.is_dir(), "{}", state.workdir.display());
+    }
+
+    /// `/test` behind `require_api_key` over [`make_test_state`]'s state,
+    /// with the workspace to hold as long as the router.
+    fn auth_test_app(auth: ServeAuthConfig) -> (TempDir, Router) {
+        let (workspace, state) = make_test_state(auth);
+        let app = Router::new()
             .route("/test", get(|| async { StatusCode::NO_CONTENT }))
-            .layer(axum::middleware::from_fn_with_state(state, require_api_key))
+            .layer(axum::middleware::from_fn_with_state(state, require_api_key));
+        (workspace, app)
     }
 
     async fn auth_response(
@@ -1694,7 +1714,7 @@ mod tests {
 
     #[tokio::test]
     async fn require_api_key_accepts_matching_x_api_key_header() {
-        let app = auth_test_app(legacy_auth("secret-key-123"));
+        let (_workspace, app) = auth_test_app(legacy_auth("secret-key-123"));
 
         let response = auth_response(app, |req| req.header("X-Api-Key", "secret-key-123")).await;
 
@@ -1703,7 +1723,7 @@ mod tests {
 
     #[tokio::test]
     async fn require_api_key_accepts_matching_bearer_token() {
-        let app = auth_test_app(legacy_auth("secret-key-123"));
+        let (_workspace, app) = auth_test_app(legacy_auth("secret-key-123"));
 
         let response = auth_response(app, |req| {
             req.header(AUTHORIZATION, "Bearer secret-key-123")
@@ -1715,7 +1735,7 @@ mod tests {
 
     #[tokio::test]
     async fn require_api_key_rejects_missing_credentials() {
-        let app = auth_test_app(legacy_auth("secret-key-123"));
+        let (_workspace, app) = auth_test_app(legacy_auth("secret-key-123"));
 
         let response = auth_response(app, |req| req).await;
         let status = response.status();
@@ -1731,7 +1751,7 @@ mod tests {
 
     #[tokio::test]
     async fn require_api_key_rejects_invalid_bearer_token() {
-        let app = auth_test_app(legacy_auth("secret-key-123"));
+        let (_workspace, app) = auth_test_app(legacy_auth("secret-key-123"));
 
         let response =
             auth_response(app, |req| req.header(AUTHORIZATION, "Bearer wrong-key")).await;
@@ -1747,7 +1767,7 @@ mod tests {
 
     #[tokio::test]
     async fn require_api_key_prefers_x_api_key_when_both_headers_are_present() {
-        let app = auth_test_app(legacy_auth("secret-key-123"));
+        let (_workspace, app) = auth_test_app(legacy_auth("secret-key-123"));
 
         let response = auth_response(app, |req| {
             req.header("X-Api-Key", "wrong-key")
@@ -2201,7 +2221,7 @@ mod tests {
             privy_app_id: Some("app-id-123".to_string()),
             ..Default::default()
         };
-        let app = auth_test_app(auth);
+        let (_workspace, app) = auth_test_app(auth);
         // Send a structurally valid JWT that won't pass signature verification.
         let fake_jwt = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InRlc3Qta2V5In0.\
                          eyJzdWIiOiJkaWQ6cHJpdnk6dGVzdCIsImlzcyI6InByaXZ5LmlvIn0.\
@@ -2235,7 +2255,7 @@ mod tests {
             privy_allowed_roles: vec!["admin".to_string()],
             ..Default::default()
         };
-        let state = make_test_state(auth.clone());
+        let (_workspace, state) = make_test_state(auth.clone());
 
         // A structurally valid JWT (3 base64url segments) that will fail JWKS
         // signature verification — should return None.
@@ -2252,7 +2272,7 @@ mod tests {
 
         // Verify the full middleware also rejects: the auth-test-app round-trip
         // should produce 401 even with membership config present.
-        let app = auth_test_app(auth);
+        let (_workspace, app) = auth_test_app(auth);
         let response = auth_response(app, |req| {
             req.header(AUTHORIZATION, format!("Bearer {fake_jwt}"))
         })
@@ -2290,7 +2310,7 @@ mod tests {
 
     /// A test state whose JWKS cache already trusts the test signing key.
     async fn privy_test_state(auth: ServeAuthConfig) -> Arc<AppState> {
-        let mut state = make_test_state(auth);
+        let (_workspace, mut state) = make_test_state(auth);
         Arc::get_mut(&mut state)
             .expect("invariant: a fresh test state is unshared")
             .jwks_cache = crate::jwks::test_support::seeded_cache("privy.io", PRIVY_TEST_KID).await;
@@ -2541,7 +2561,7 @@ mod tests {
     // --- scope enforcement tests ---
 
     fn scope_test_app(scope: &str) -> Router {
-        let state = make_test_state(ServeAuthConfig::default());
+        let (_workspace, state) = make_test_state(ServeAuthConfig::default());
         let handler = || async { StatusCode::NO_CONTENT };
         Router::new()
             .route("/api/config", post(handler))
@@ -2839,7 +2859,7 @@ mod tests {
 
     #[tokio::test]
     async fn auth_method_header_set_to_api_key() {
-        let app = auth_test_app(legacy_auth("secret-key-123"));
+        let (_workspace, app) = auth_test_app(legacy_auth("secret-key-123"));
         let response = auth_response(app, |req| req.header("X-Api-Key", "secret-key-123")).await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         assert_eq!(
@@ -2855,7 +2875,7 @@ mod tests {
 
     #[tokio::test]
     async fn auth_method_header_set_to_bearer() {
-        let app = auth_test_app(legacy_auth("secret-key-123"));
+        let (_workspace, app) = auth_test_app(legacy_auth("secret-key-123"));
         let response = auth_response(app, |req| {
             req.header(AUTHORIZATION, "Bearer secret-key-123")
         })
@@ -2876,7 +2896,7 @@ mod tests {
     async fn auth_method_header_set_to_jwt() {
         // Use a JWT-shaped token (3 dot-separated base64url segments) as the api_key
         let jwt_key = "eyJhbGci.eyJzdWIi.abc123";
-        let app = auth_test_app(legacy_auth(jwt_key));
+        let (_workspace, app) = auth_test_app(legacy_auth(jwt_key));
         let response = auth_response(app, |req| {
             req.header(AUTHORIZATION, format!("Bearer {jwt_key}"))
         })
@@ -2899,7 +2919,7 @@ mod tests {
     async fn read_scope_denied_on_mutation() {
         // A read-scoped key must get 403 on POST to a route that needs
         // `write`.
-        let state = make_test_state(ServeAuthConfig::default());
+        let (_workspace, state) = make_test_state(ServeAuthConfig::default());
         let handler = || async { StatusCode::NO_CONTENT };
         let app = Router::new()
             .route("/api/jobs", post(handler))
@@ -3406,7 +3426,7 @@ mod tests {
         scope: &str,
         user_id: Option<String>,
     ) -> Router {
-        let state = make_test_state(auth_with_enforcement(mode));
+        let (_workspace, state) = make_test_state(auth_with_enforcement(mode));
         let handler = || async { StatusCode::NO_CONTENT };
         Router::new()
             .route("/api/config", post(handler))
@@ -3751,18 +3771,20 @@ mod tests {
     // ── Launch token and session cookie tests ────────────────────────────────
 
     /// Build a test state with a launch token wired in.
-    fn make_test_state_with_launch_token(token: &str) -> Arc<AppState> {
-        let tempdir = tempdir().expect("invariant: tempdir creates");
+    /// An AppState whose launch token is `token`, with its workspace as
+    /// [`make_test_state`] keeps it.
+    fn make_test_state_with_launch_token(token: &str) -> (TempDir, Arc<AppState>) {
+        let workspace = tempdir().expect("invariant: tempdir creates");
         let config = RokoConfig::default();
         let mut state = AppState::new(
-            tempdir.path().to_path_buf(),
+            workspace.path().to_path_buf(),
             Arc::new(NoOpRuntime),
             config,
             Arc::new(ManualBackend::default()),
         )
         .expect("AppState::new");
         state.local_access = crate::state::LocalAccess::new(Some(token.to_string()));
-        Arc::new(state)
+        (workspace, Arc::new(state))
     }
 
     /// Build a test router for launch-token and session-cookie tests.
@@ -3885,7 +3907,7 @@ mod tests {
     #[tokio::test]
     async fn launch_token_via_x_api_key_is_authenticated_as_admin() {
         let token = "my-launch-token-123";
-        let state = make_test_state_with_launch_token(token);
+        let (_workspace, state) = make_test_state_with_launch_token(token);
         let app = local_access_test_app(state);
 
         let resp = app
@@ -3905,7 +3927,7 @@ mod tests {
 
     #[tokio::test]
     async fn launch_token_wrong_value_via_x_api_key_is_rejected() {
-        let state = make_test_state_with_launch_token("real-token");
+        let (_workspace, state) = make_test_state_with_launch_token("real-token");
         let app = local_access_test_app(state);
 
         let resp = app
@@ -3927,9 +3949,10 @@ mod tests {
     const SHOWCASE_ADMIN_KEY: &str = "showcase-admin-key";
     const SHOWCASE_LAUNCH_TOKEN: &str = "showcase-launch-token";
 
-    /// A showcase-mode server with an admin key and a launch token.
-    fn showcase_test_state() -> Arc<AppState> {
-        let tempdir = tempdir().expect("invariant: tempdir creates");
+    /// A showcase-mode server with an admin key and a launch token, with its
+    /// workspace as [`make_test_state`] keeps it.
+    fn showcase_test_state() -> (TempDir, Arc<AppState>) {
+        let workspace = tempdir().expect("invariant: tempdir creates");
         let mut config = RokoConfig::default();
         config.serve.auth = ServeAuthConfig {
             enabled: true,
@@ -3939,7 +3962,7 @@ mod tests {
         config.showcase.enabled = true;
         config.showcase.public_origin = Some("https://showcase.test".to_string());
         let mut state = AppState::new(
-            tempdir.path().to_path_buf(),
+            workspace.path().to_path_buf(),
             Arc::new(NoOpRuntime),
             config,
             Arc::new(ManualBackend::default()),
@@ -3947,7 +3970,7 @@ mod tests {
         .expect("AppState::new");
         state.local_access =
             crate::state::LocalAccess::new(Some(SHOWCASE_LAUNCH_TOKEN.to_string()));
-        Arc::new(state)
+        (workspace, Arc::new(state))
     }
 
     /// Routes standing in for the API, behind `require_api_key`.
@@ -3964,7 +3987,7 @@ mod tests {
 
     #[tokio::test]
     async fn showcase_scope_session_gets_403_on_config_and_secrets() {
-        let state = showcase_test_state();
+        let (_workspace, state) = showcase_test_state();
         let config = state.load_roko_config();
         let grant = crate::state::SessionGrant::showcase(&config.showcase.session, None);
         let access = &state.local_access;
@@ -4018,7 +4041,8 @@ mod tests {
 
     #[tokio::test]
     async fn showcase_scope_rejects_privy_and_agent_tokens() {
-        let app = showcase_test_app(showcase_test_state());
+        let (_workspace, state) = showcase_test_state();
+        let app = showcase_test_app(state);
         let bearer = |token: &str| {
             Request::builder()
                 .uri("/showcase/manifest")
@@ -4066,7 +4090,7 @@ mod tests {
     #[tokio::test]
     async fn launch_token_via_bearer_is_authenticated_as_admin() {
         let token = "my-launch-bearer-token";
-        let state = make_test_state_with_launch_token(token);
+        let (_workspace, state) = make_test_state_with_launch_token(token);
         let app = local_access_test_app(state);
 
         let resp = app
@@ -4086,7 +4110,7 @@ mod tests {
 
     #[tokio::test]
     async fn launch_token_wrong_value_via_bearer_is_rejected() {
-        let state = make_test_state_with_launch_token("real-token");
+        let (_workspace, state) = make_test_state_with_launch_token("real-token");
         // No api_key configured so the fallback chain fails with Privy/no-match.
         let app = local_access_test_app(state);
 
@@ -4108,7 +4132,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_cookie_authenticates_get_request() {
-        let state = make_test_state(ServeAuthConfig::default());
+        let (_workspace, state) = make_test_state(ServeAuthConfig::default());
         let session_id = state.local_access.create_session();
         let app = local_access_test_app(Arc::clone(&state));
 
@@ -4130,7 +4154,7 @@ mod tests {
     /// 9322: the cookie branch takes the scope from the session's record, not a fixed `admin`.
     #[tokio::test]
     async fn session_scope_comes_from_the_session_record() {
-        let state = make_test_state(ServeAuthConfig::default());
+        let (_workspace, state) = make_test_state(ServeAuthConfig::default());
         let access = &state.local_access;
         let showcase = crate::state::SessionGrant::showcase(
             &roko_core::config::showcase::ShowcaseSessionConfig::default(),
@@ -4180,7 +4204,7 @@ mod tests {
     async fn rotating_the_passphrase_hash_revokes_sessions() {
         const FIRST: &str = "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHQ$Zmlyc3Q";
         const SECOND: &str = "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHQ$c2Vjb25k";
-        let state = make_test_state(ServeAuthConfig::default());
+        let (_workspace, state) = make_test_state(ServeAuthConfig::default());
         let access = &state.local_access;
         access.set_passphrase_hash(Some(FIRST.to_string()));
         let grant = crate::state::SessionGrant::showcase(
@@ -4218,7 +4242,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_cookie_authenticates_same_origin_post() {
-        let state = make_test_state(ServeAuthConfig::default());
+        let (_workspace, state) = make_test_state(ServeAuthConfig::default());
         let session_id = state.local_access.create_session();
         let app = local_access_test_app(Arc::clone(&state));
 
@@ -4241,7 +4265,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_cookie_rejects_cross_origin_post() {
-        let state = make_test_state(ServeAuthConfig::default());
+        let (_workspace, state) = make_test_state(ServeAuthConfig::default());
         let session_id = state.local_access.create_session();
         let app = local_access_test_app(Arc::clone(&state));
 
@@ -4269,7 +4293,7 @@ mod tests {
     async fn cookie_websocket_upgrades_are_origin_checked() {
         const EVIL: &str = "http://evil.example.com";
         const SAME: &str = "http://localhost:6677";
-        let state = make_test_state(ServeAuthConfig::default());
+        let (_workspace, state) = make_test_state(ServeAuthConfig::default());
         let session_id = state.local_access.create_session();
         let app = local_access_test_app(Arc::clone(&state));
         let send = |upgrade: Option<&str>, origin: Option<&str>| {
@@ -4314,7 +4338,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_cookie_rejects_invalid_session_id() {
-        let state = make_test_state(ServeAuthConfig::default());
+        let (_workspace, state) = make_test_state(ServeAuthConfig::default());
         let app = local_access_test_app(Arc::clone(&state));
 
         let resp = app
@@ -4333,7 +4357,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_cookie_amid_other_cookies_is_found() {
-        let state = make_test_state(ServeAuthConfig::default());
+        let (_workspace, state) = make_test_state(ServeAuthConfig::default());
         let session_id = state.local_access.create_session();
         let app = local_access_test_app(Arc::clone(&state));
 

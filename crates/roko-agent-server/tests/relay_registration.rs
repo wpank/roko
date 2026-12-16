@@ -106,14 +106,19 @@ impl DispatchLike for MockDispatcher {
 struct RunningAgent {
     base_url: String,
     task: JoinHandle<()>,
+    /// Where the sidecar logs the messages it answers; its default log is
+    /// relative to the current directory, the crate's own (bug-5971dc).
+    _logs: tempfile::TempDir,
 }
 
 impl RunningAgent {
     async fn spawn(agent_id: &str, registration: AgentRegistration, response: &str) -> Self {
         let (addr_tx, addr_rx) = oneshot::channel();
         let addr_tx = Arc::new(std::sync::Mutex::new(Some(addr_tx)));
+        let logs = tempfile::tempdir().expect("tempdir");
         let server = AgentServer::builder()
             .agent_id(agent_id)
+            .log_path(logs.path().join("log"))
             .bind("127.0.0.1:0")
             .messaging()
             .with_message_dispatcher(Arc::new(MockDispatcher {
@@ -132,7 +137,11 @@ impl RunningAgent {
         let addr = addr_rx.await.expect("agent start addr");
         let base_url = format!("http://{addr}");
         wait_for_http_ready(&base_url).await;
-        Self { base_url, task }
+        Self {
+            base_url,
+            task,
+            _logs: logs,
+        }
     }
 }
 

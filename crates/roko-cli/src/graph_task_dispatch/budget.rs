@@ -3169,6 +3169,7 @@ exit 1
             ),
             "got {error:?}"
         );
+        crate::background_writes::settled(temp.path()).await;
     }
 
     /// `--no-budget` turns the daily check off, and a daily ceiling of `0.0`
@@ -3199,6 +3200,9 @@ exit 1
                 .await
                 .unwrap_or_else(|error| panic!("{label}: the call is admitted: {error}"));
             assert!(provider_ran(&temp), "{label}");
+            // The call's cost row is written in the background: it lands
+            // before `temp` goes, not after (bug-6f70e8).
+            crate::background_writes::settled(temp.path()).await;
         }
     }
 
@@ -3261,6 +3265,7 @@ exit 1
             .await
             .expect_err("the first call used tokens at $0");
         assert!(matches!(error, RokoError::Config(_)), "got {error:?}");
+        crate::background_writes::settled(temp.path()).await;
     }
 
     /// backlog 2111 (decision 2110, option a): once a call of a plan with a
@@ -3287,6 +3292,9 @@ exit 1
             let next = dispatcher
                 .dispatch(&make_spec(&other), Vec::new(), &batch_ctx())
                 .await;
+            // The calls' cost rows are written in the background: they land
+            // before `temp` goes, not after (bug-6f70e8).
+            crate::background_writes::settled(temp.path()).await;
             if ceiling.is_none() {
                 assert_eq!(stop, None);
                 next.expect("without a ceiling the plan dispatches on");
@@ -3434,6 +3442,7 @@ exit 1
             .expect("today's log holds nothing");
         let baseline = (*dispatcher.daily_budget.baseline.lock()).expect("read today");
         assert_eq!(baseline.day, today);
+        crate::background_writes::settled(temp.path()).await;
     }
 
     /// bug-f03b0d: a call whose spend the plan budget cannot settle (here a

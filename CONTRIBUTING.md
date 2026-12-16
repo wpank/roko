@@ -312,9 +312,13 @@ these stand-ins:
   workspace. A `/tmp/.roko` is found by every temporary workspace below it, and it broke unrelated tests
   (bug-234204). The immune store refuses the temp directory as a workspace root.
 - Keep the `TempDir` value alive until the code under test has finished writing. Work that roko runs in the
-  background, such as learning writes, can recreate a deleted directory and leave it behind (bug-0e081d).
+  background, such as learning writes, can recreate a deleted directory and leave it behind (bug-0e081d,
+  bug-6f70e8).
 - Don't write into the crate directory or anywhere else in the repository. A test runs in its crate's directory,
-  and a `.roko` left there is state the next run inherits (bug-5971dc, still open).
+  and a `.roko` left there is state the next run inherits. Code that falls back to the current directory when it
+  is given no workspace, such as an agent's immune root, a tool loop's worktree or the sidecar's log, gets a temp
+  directory from the test. CI's Test job fails when the suite leaves anything in a `.roko` of the checkout that
+  git does not track (bug-5971dc).
 
 ### Running a plan with no API key
 

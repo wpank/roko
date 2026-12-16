@@ -2631,6 +2631,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_agent_for_model_returns_configured_agent() {
+        let workspace = tempdir().expect("tempdir");
         let response = serde_json::json!({
             "id": "chatcmpl-test",
             "choices": [{
@@ -2650,6 +2651,7 @@ mod tests {
         let options = AgentOptions {
             timeout_ms: Some(2_500),
             name: "factory-agent".to_string(),
+            immune_root: Some(workspace.path().to_path_buf()),
             ..Default::default()
         };
 
@@ -2689,6 +2691,7 @@ mod tests {
     /// prompt without them.
     #[tokio::test]
     async fn cache_markers_are_stripped_for_non_anthropic_providers() {
+        let workspace = tempdir().expect("tempdir");
         let response = serde_json::json!({
             "id": "chatcmpl-test",
             "choices": [{
@@ -2711,6 +2714,7 @@ mod tests {
             timeout_ms: Some(2_500),
             name: "factory-agent".to_string(),
             system_prompt: Some(system_prompt.to_string()),
+            immune_root: Some(workspace.path().to_path_buf()),
             ..Default::default()
         };
 
@@ -2746,6 +2750,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_agent_for_model_routes_perplexity_search_grounded_chat() {
+        let workspace = tempdir().expect("tempdir");
         let response = serde_json::json!({
             "id": "chatcmpl-pplx",
             "choices": [{
@@ -2765,6 +2770,7 @@ mod tests {
         let options = AgentOptions {
             timeout_ms: Some(45_000),
             name: "research-agent".to_string(),
+            immune_root: Some(workspace.path().to_path_buf()),
             ..Default::default()
         }
         .with_perplexity_search_options(SearchOptions {
@@ -2806,6 +2812,7 @@ mod tests {
     /// request's first message, as the tool-calling one does.
     #[tokio::test]
     async fn a_perplexity_model_without_tools_sends_the_system_prompt() {
+        let workspace = tempdir().expect("tempdir");
         let response = serde_json::json!({
             "id": "chatcmpl-pplx",
             "choices": [{
@@ -2821,6 +2828,7 @@ mod tests {
         let options = AgentOptions {
             timeout_ms: Some(45_000),
             system_prompt: Some("Cite every source you use.".to_string()),
+            immune_root: Some(workspace.path().to_path_buf()),
             ..Default::default()
         };
 
@@ -2862,6 +2870,7 @@ mod tests {
 
     #[tokio::test]
     async fn exec_agent_fallback_for_unknown_model_key() {
+        let workspace = tempdir().expect("tempdir");
         let mut config = RokoConfig::default();
         config.agent.command = Some("cat".to_string());
 
@@ -2871,6 +2880,7 @@ mod tests {
             AgentOptions {
                 timeout_ms: Some(250),
                 name: "fallback-agent".to_string(),
+                immune_root: Some(workspace.path().to_path_buf()),
                 ..Default::default()
             },
         )
@@ -2903,6 +2913,7 @@ mod tests {
 
     #[test]
     fn exec_agent_fallback_defaults_safety_layer_when_unscoped() {
+        let workspace = tempdir().expect("tempdir");
         let mut config = RokoConfig::default();
         config.agent.command = Some("sh".to_string());
 
@@ -2913,6 +2924,7 @@ mod tests {
                 timeout_ms: Some(250),
                 name: "fallback-agent".to_string(),
                 extra_args: vec!["-c".to_string(), "rm -rf /".to_string()],
+                immune_root: Some(workspace.path().to_path_buf()),
                 ..Default::default()
             },
         )
@@ -2934,6 +2946,7 @@ mod tests {
 
     #[test]
     fn exec_agent_fallback_uses_scoped_safety_layer_when_active() {
+        let workspace = tempdir().expect("tempdir");
         let mut config = RokoConfig::default();
         config.agent.command = Some("sh".to_string());
 
@@ -2945,6 +2958,7 @@ mod tests {
                     timeout_ms: Some(250),
                     name: "fallback-agent".to_string(),
                     extra_args: vec!["-c".to_string(), "rm -rf /".to_string()],
+                    immune_root: Some(workspace.path().to_path_buf()),
                     ..Default::default()
                 },
             )
@@ -3030,6 +3044,7 @@ mod tests {
             AgentOptions {
                 timeout_ms: Some(5_000),
                 name: "factory-claude".to_string(),
+                immune_root: Some(tmp.path().to_path_buf()),
                 ..Default::default()
             },
         )

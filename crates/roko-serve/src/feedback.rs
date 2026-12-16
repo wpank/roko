@@ -862,8 +862,6 @@ mod tests {
     use roko_learn::cascade_router::CascadeRouter;
     use roko_learn::prompt_experiment::{ExperimentStore, PromptExperiment, PromptVariant};
     use serde_json::json;
-    use std::fs;
-    use uuid::Uuid;
 
     #[test]
     fn action_key_is_stable() {
@@ -977,8 +975,8 @@ mod tests {
 
     #[test]
     fn positive_feedback_updates_cascade_router_for_used_model() {
-        let root = std::env::temp_dir().join(format!("roko-feedback-{}", Uuid::new_v4()));
-        fs::create_dir_all(&root).expect("create temp root");
+        let tmp = tempfile::tempdir().expect("create temp root");
+        let root = tmp.path().to_path_buf();
 
         let path = root.join(".roko/learn/cascade-router.json");
         let router = CascadeRouter::new(vec![
@@ -1011,8 +1009,8 @@ mod tests {
 
     #[test]
     fn experiment_metric_records_against_named_experiment() {
-        let root = std::env::temp_dir().join(format!("roko-feedback-{}", Uuid::new_v4()));
-        fs::create_dir_all(&root).expect("create temp root");
+        let tmp = tempfile::tempdir().expect("create temp root");
+        let root = tmp.path().to_path_buf();
 
         let path = root.join(".roko/learn/experiments.json");
         let mut store = ExperimentStore::new();
@@ -1044,8 +1042,8 @@ mod tests {
 
     #[test]
     fn experiment_outcome_updates_variant_trials_and_successes() {
-        let root = std::env::temp_dir().join(format!("roko-feedback-{}", Uuid::new_v4()));
-        fs::create_dir_all(&root).expect("create temp root");
+        let tmp = tempfile::tempdir().expect("create temp root");
+        let root = tmp.path().to_path_buf();
 
         let path = root.join(".roko/learn/experiments.json");
         let mut store = ExperimentStore::new();
@@ -1095,8 +1093,8 @@ mod tests {
 
     #[test]
     fn experiment_observation_is_scoped_when_variant_ids_overlap() {
-        let root = std::env::temp_dir().join(format!("roko-feedback-{}", Uuid::new_v4()));
-        fs::create_dir_all(&root).expect("create temp root");
+        let tmp = tempfile::tempdir().expect("create temp root");
+        let root = tmp.path().to_path_buf();
         let path = root.join(".roko/learn/experiments.json");
         let variants = |section: &str| {
             vec![PromptVariant {
@@ -1142,8 +1140,8 @@ mod tests {
 
     #[test]
     fn concurrent_experiment_observations_do_not_lose_updates() {
-        let root = std::env::temp_dir().join(format!("roko-feedback-{}", Uuid::new_v4()));
-        fs::create_dir_all(&root).expect("create temp root");
+        let tmp = tempfile::tempdir().expect("create temp root");
+        let root = tmp.path().to_path_buf();
         let path = root.join(".roko/learn/experiments.json");
         let mut store = ExperimentStore::new();
         store.register(PromptExperiment::new(

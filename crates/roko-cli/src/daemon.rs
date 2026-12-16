@@ -887,11 +887,10 @@ fn bind_daemon_socket(workdir: &Path) -> Result<(UnixListener, PathBuf)> {
 }
 
 /// Remove the daemon's control socket, wherever it is bound, and its
-/// pointer file.
+/// pointer file (`state_hub_ipc::remove_bound_socket`).
 fn remove_daemon_socket(workdir: &Path) {
     let home = daemon_socket_path(workdir);
-    let _ = fs::remove_file(daemon_bound_socket_path(workdir));
-    let _ = fs::remove_file(crate::state_hub_ipc::socket_pointer_path(&home));
+    crate::state_hub_ipc::remove_bound_socket(&home, &daemon_bound_socket_path(workdir));
     let _ = fs::remove_file(home);
 }
 
@@ -2320,7 +2319,8 @@ mod tests {
     /// gap-604ff6: under a workdir too deep for `sun_path`, the daemon's
     /// control socket binds in a short private directory that
     /// `daemon.sock.path` names, a client reaches it there, and removing the
-    /// socket removes the pointer too, as for the StateHub socket (1224).
+    /// socket removes the pointer and that directory too, as for the
+    /// StateHub socket (1224).
     #[tokio::test]
     async fn daemon_socket_binds_under_a_deep_workdir() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -2344,6 +2344,15 @@ mod tests {
         assert!(!bound.exists(), "the socket is removed");
         let pointer = crate::state_hub_ipc::socket_pointer_path(&home);
         assert!(!pointer.exists(), "the pointer is removed");
+        // The short directory goes with its last socket (bug-d5cddf).
+        let short_dir = bound.parent().expect("the short directory");
+        assert!(!short_dir.exists(), "{} is removed", short_dir.display());
+
+        // A socket bound again after that makes the directory again.
+        let (_listener, again) = bind_daemon_socket(&workdir).expect("bind again");
+        assert_eq!(again, bound);
+        remove_daemon_socket(&workdir);
+        assert!(!short_dir.exists());
     }
 
     /// Verify that a dead PID results in `Stale` and that stale runtime files

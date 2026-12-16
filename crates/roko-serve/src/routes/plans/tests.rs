@@ -4143,3 +4143,238 @@ required = false
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     assert_eq!(body["workspace_rung_names"], json!([]), "{body}");
 }
+
+// ── The portal's golden plan replies (gap-03c060) ────────────────────
+
+/// The portal's golden plan (`apps/portal/src/test/wire/`): `greeting`, two tasks and a two-step
+/// plan check, whose one run passed both tasks. roko-core's `tests/portal_wire.rs` writes that
+/// run's events and snapshot; this runtime gives the routes the plan's tasks, summary and
+/// checkpoint, so [`the_portal_s_golden_plan_replies_match_what_serve_sends`] can write the plan
+/// replies from what the routes send.
+struct GoldenPlanRuntime;
+
+impl GoldenPlanRuntime {
+    /// The run the plan's checkpoint records.
+    const RUN_ID: &'static str = "31e52490-4366-4ca8-9aa5-7e1e81b45fc1";
+}
+
+#[async_trait::async_trait]
+impl CliRuntime for GoldenPlanRuntime {
+    async fn run_once(
+        &self,
+        _workdir: &std::path::Path,
+        _prompt: &str,
+    ) -> anyhow::Result<RunResult> {
+        anyhow::bail!("the golden plan only answers reads")
+    }
+
+    async fn load_plan_summary(
+        &self,
+        _workdir: &std::path::Path,
+        plan_id: &str,
+    ) -> anyhow::Result<Option<crate::plan_types::PlanSummaryDto>> {
+        Ok(Some(crate::plan_types::PlanSummaryDto {
+            id: plan_id.to_string(),
+            title: "Say hello from the command line".to_string(),
+            task_count: 2,
+            tasks_done: 2,
+            tasks_failed: 0,
+            completed: true,
+            status: "completed".to_string(),
+            superseded_by: None,
+            fixture: false,
+            old_format: false,
+            last_error: None,
+            group: None,
+            estimated_minutes: Some(12),
+        }))
+    }
+
+    async fn load_plan_tasks(
+        &self,
+        _workdir: &std::path::Path,
+        plan_id: &str,
+    ) -> anyhow::Result<Option<crate::plan_types::PlanTasksDto>> {
+        use crate::plan_types::{PlanTaskDto, PlanTaskVerifyDto};
+
+        let step = |phase: &str, command: &str| PlanTaskVerifyDto {
+            phase: phase.to_string(),
+            command: command.to_string(),
+            fail_msg: None,
+            timeout_ms: None,
+        };
+        let tasks = vec![
+            PlanTaskDto {
+                id: "T1".to_string(),
+                title: "Write the greeting module".to_string(),
+                description: Some(
+                    "Write src/greeting.rs with a greet() that says hello.".to_string(),
+                ),
+                role: Some("implementer".to_string()),
+                tier: "focused".to_string(),
+                status: "pending".to_string(),
+                depends_on: Vec::new(),
+                files: vec!["src/greeting.rs".to_string()],
+                completed: false,
+                verify_phases: vec!["test".to_string()],
+                model_hint: None,
+                estimated_minutes: Some(5),
+                verify: vec![PlanTaskVerifyDto {
+                    fail_msg: Some("the greeting tests fail".to_string()),
+                    timeout_ms: Some(600_000),
+                    ..step("test", "cargo test -p greeting")
+                }],
+            },
+            PlanTaskDto {
+                id: "T2".to_string(),
+                title: "Add the command-line entry point".to_string(),
+                description: None,
+                role: None,
+                tier: "focused".to_string(),
+                status: "pending".to_string(),
+                depends_on: vec!["T1".to_string()],
+                files: vec!["src/main.rs".to_string()],
+                completed: false,
+                verify_phases: vec!["build".to_string()],
+                model_hint: None,
+                estimated_minutes: None,
+                verify: vec![step("build", "cargo build")],
+            },
+        ];
+        Ok(Some(crate::plan_types::PlanTasksDto {
+            plan_id: plan_id.to_string(),
+            task_count: tasks.len(),
+            tasks,
+            title: Some("Say hello from the command line".to_string()),
+            max_parallel: 2,
+            plan_checks: vec![
+                step("plan", "cargo build --workspace"),
+                step("plan", "cargo test --workspace"),
+            ],
+            workspace_rungs: false,
+            workspace_rung_names: Vec::new(),
+        }))
+    }
+
+    async fn checkpoint_run(
+        &self,
+        _workdir: &std::path::Path,
+        _plan_dir: &std::path::Path,
+    ) -> anyhow::Result<Option<crate::runtime::CheckpointRun>> {
+        Ok(Some(crate::runtime::CheckpointRun {
+            run_id: Self::RUN_ID.to_string(),
+            status: "succeeded".to_string(),
+            passed_tasks: vec!["T1".to_string(), "T2".to_string()],
+            tasks_left: Vec::new(),
+            resumable: false,
+            delivery_pending: false,
+            continues: false,
+            reason: None,
+            spent_usd: Some(0.875),
+        }))
+    }
+
+    fn session_status(&self, workdir: PathBuf) -> SessionStatusInfo {
+        SessionStatusInfo {
+            session_id: None,
+            workdir,
+            daemon_running: false,
+            signal_count: None,
+            episode_count: None,
+            last_episode_passed: None,
+        }
+    }
+
+    fn dashboard_scaffold(&self, _workdir: &std::path::Path) -> DashboardInfo {
+        DashboardInfo {
+            rendered: String::new(),
+        }
+    }
+}
+
+/// Rewrites the portal's golden files instead of comparing with them, as roko-core's
+/// `tests/portal_wire.rs` does.
+const UPDATE_PORTAL_WIRE: &str = "ROKO_UPDATE_PORTAL_WIRE";
+
+/// `value` with every object's keys sorted, so a golden file reads the same whichever map order
+/// a build of serde_json keeps.
+fn sorted_keys(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key, sorted_keys(value)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted_keys).collect()),
+        other => other,
+    }
+}
+
+/// Compare `reply` with the portal's golden file `name`, or rewrite the file when
+/// [`UPDATE_PORTAL_WIRE`] is set.
+fn check_portal_golden(name: &str, reply: Value) {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/portal/src/test/wire");
+    let path = dir.join(name);
+    if std::env::var_os(UPDATE_PORTAL_WIRE).is_some() {
+        let mut document =
+            serde_json::to_string_pretty(&sorted_keys(reply)).expect("format the reply");
+        document.push('\n');
+        std::fs::write(&path, document).expect("write the golden file");
+        return;
+    }
+    let golden: Value = serde_json::from_str(
+        &std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display())),
+    )
+    .expect("the golden file is JSON");
+    // Compared as JSON, not text: a map's key order is not part of the wire.
+    assert!(
+        golden == reply,
+        "{} no longer matches what roko serve sends:\n{}\nIf the change is deliberate, rewrite \
+         it with {UPDATE_PORTAL_WIRE}=1 cargo test -p roko-serve --lib \
+         the_portal_s_golden_plan_replies_match_what_serve_sends, then run the portal's tests \
+         (npx vitest run src/test/wire.test.ts in apps/portal); the portal may need the change \
+         too.",
+        path.display(),
+        serde_json::to_string_pretty(&reply).unwrap_or_default()
+    );
+}
+
+/// gap-03c060: the portal's golden plan replies are what `GET /api/plans/{id}/tasks` and
+/// `GET /api/plans/{id}` send for its golden run, written by this test
+/// (`ROKO_UPDATE_PORTAL_WIRE=1`) and compared with on every run, so a serve change to either
+/// reply fails here, naming the portal's file, instead of passing both CI jobs. The run's
+/// cap and the time serve accepted it come from its run handle, pinned here: the run started
+/// 500 ms before its first event (roko-core's `tests/portal_wire.rs`, `T0`).
+#[tokio::test]
+async fn the_portal_s_golden_plan_replies_match_what_serve_sends() {
+    let (_dir, state) = test_state_with_runtime(Arc::new(GoldenPlanRuntime));
+    let started_at =
+        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(1_779_999_999_500).expect("a time");
+    state.active_plans.write().await.insert(
+        "greeting".to_string(),
+        PlanHandle {
+            id: GoldenPlanRuntime::RUN_ID.to_string(),
+            plan_dir: state.workdir.join("plans/greeting"),
+            members: vec!["greeting".to_string()],
+            status: crate::state::PlanRunStatus::ended(crate::state::RunState::Succeeded, None),
+            handle: tokio::spawn(async {}),
+            cancel: CancelToken::new(),
+            max_usd: Some(3.0),
+            started_at,
+        },
+    );
+
+    let (status, tasks) = route_json(&state, "GET", "/api/plans/greeting/tasks").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{tasks}");
+    check_portal_golden("plan-tasks.json", tasks);
+
+    let (status, detail) = route_json(&state, "GET", "/api/plans/greeting").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{detail}");
+    check_portal_golden("plan-detail.json", detail);
+}

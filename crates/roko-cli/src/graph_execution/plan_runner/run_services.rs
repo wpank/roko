@@ -467,14 +467,11 @@ pub(super) async fn build(
         // Each attempt reserves its worktree's disk headroom before it
         // starts, and attempts serialise under disk pressure (reg-7cf6f9).
         let counted = worktree_manager.clone();
-        let mut disk_admission = crate::graph_execution::disk_admission::DiskAdmission::new(
+        let disk_admission = crate::graph_execution::disk_admission::DiskAdmission::new(
             workdir,
             &roko_config.resources,
         )
         .with_worktree_count(move || counted.active_count());
-        if let Some(ring) = graph_run_config.conductor_ring.clone() {
-            disk_admission = disk_admission.with_ring(ring);
-        }
         let provider = Arc::new(
             crate::graph_execution::WorktreeExecutionWorkspaceProvider::new(worktree_manager)
                 .with_warm_build_dirs(roko_config.gates.warm_build_dirs.clone()),

@@ -2018,11 +2018,12 @@ impl Default for ConductorConfig {
 /// built-in default. `Conductor::from_config` (roko-conductor) builds the
 /// watchers a Graph run's supervision evaluates from these thresholds.
 ///
-/// `context_window_pressure`, `review_loop`, `spec_drift`, `stuck_pattern`
-/// and `time_overrun` are inert: their watchers were removed because no Graph
-/// run produces the signals they read (find-06bbc6). They still parse, so
-/// older roko.toml files load, and `plan run` and `roko config doctor`
-/// report them as inert.
+/// `context_window_pressure`, `cost_overrun`, `review_loop`, `spec_drift`,
+/// `stuck_pattern`, `time_overrun` and `worktree_count` are inert: their
+/// watchers were removed because no Graph run brings the signals they read to
+/// an evaluation (find-06bbc6, find-a2f66a). They still parse, so older
+/// roko.toml files load, and `plan run` and `roko config doctor` report them
+/// as inert.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatcherThresholds {
@@ -2031,6 +2032,7 @@ pub struct WatcherThresholds {
     /// Inert (find-06bbc6): the removed context-window-pressure watcher.
     #[serde(default)]
     pub context_window_pressure: Option<ContextWindowPressureConfig>,
+    /// Inert (find-a2f66a): the removed cost-overrun watcher.
     #[serde(default)]
     pub cost_overrun: Option<CostOverrunConfig>,
     #[serde(default)]
@@ -2051,7 +2053,7 @@ pub struct WatcherThresholds {
     /// Inert (find-06bbc6): the removed time-overrun watcher.
     #[serde(default)]
     pub time_overrun: Option<TimeOverrunConfig>,
-    /// Worktree-count watcher threshold override.
+    /// Inert (find-a2f66a): the removed worktree-count watcher.
     #[serde(default)]
     pub worktree_count: Option<WorktreeCountConfig>,
 }
@@ -2084,6 +2086,8 @@ const fn default_context_pressure_critical() -> f64 {
     0.90
 }
 
+/// `[conductor.watchers.cost_overrun]`: the threshold of the removed
+/// cost-overrun watcher. It parses and does nothing (find-a2f66a).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CostOverrunConfig {
@@ -2172,11 +2176,8 @@ const fn default_time_overrun_alert_ratio() -> f64 {
     0.80
 }
 
-/// Configuration for the worktree-count conductor watcher.
-///
-/// Controls the maximum number of live git worktrees before the conductor
-/// emits a `severity=warning` intervention. The metric is produced by the
-/// E47-T09 WorktreeManager adapter.
+/// `[conductor.watchers.worktree_count]`: the threshold of the removed
+/// worktree-count watcher. It parses and does nothing (find-a2f66a).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorktreeCountConfig {

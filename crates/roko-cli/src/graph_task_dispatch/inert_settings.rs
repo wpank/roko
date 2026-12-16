@@ -33,7 +33,7 @@ pub fn graph_engine_inert_settings(config: &RokoConfig) -> Vec<InertGraphSetting
     const PIPELINE_BAND: &str = "only `max_turns` in [pipeline.<tier>] affects plan run";
     const EVAL_WRITE_REMOVED: &str = "removed: audits author hidden tests in the vault";
     const WATCHER_REMOVED: &str = "removed with its conductor watcher, whose signal no Graph \
-                                   run produces (find-06bbc6)";
+                                   run brings to an evaluation (find-06bbc6, find-a2f66a)";
 
     let defaults = RokoConfig::default();
     let (gates, default_gates) = (&config.gates, &defaults.gates);
@@ -170,6 +170,16 @@ pub fn graph_engine_inert_settings(config: &RokoConfig) -> Vec<InertGraphSetting
             WATCHER_REMOVED,
         ),
         (
+            watchers.cost_overrun.is_some(),
+            "conductor.watchers.cost_overrun",
+            WATCHER_REMOVED,
+        ),
+        (
+            watchers.worktree_count.is_some(),
+            "conductor.watchers.worktree_count",
+            WATCHER_REMOVED,
+        ),
+        (
             conductor.context_window_small_tokens != default_conductor.context_window_small_tokens,
             "conductor.context_window_small_tokens",
             WATCHER_REMOVED,
@@ -277,7 +287,9 @@ mod tests {
         let config = RokoConfig::from_toml(
             "[conductor]\ncontext_pressure_lookback = 5\n\
              [conductor.watchers.review_loop]\nmax_rejections = 4\n\
-             [conductor.watchers.stuck_pattern]\n",
+             [conductor.watchers.stuck_pattern]\n\
+             [conductor.watchers.cost_overrun]\ncritical_usd = 2.0\n\
+             [conductor.watchers.worktree_count]\nmax_live = 3\n",
         )
         .expect("the removed watchers' keys parse");
         let inert: Vec<&str> = graph_engine_inert_settings(&config)
@@ -289,6 +301,8 @@ mod tests {
             [
                 "conductor.watchers.review_loop",
                 "conductor.watchers.stuck_pattern",
+                "conductor.watchers.cost_overrun",
+                "conductor.watchers.worktree_count",
                 "conductor.context_pressure_lookback",
             ]
         );

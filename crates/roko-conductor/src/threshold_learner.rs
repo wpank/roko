@@ -268,11 +268,11 @@ mod tests {
     #[test]
     fn ineffective_interventions_raise_threshold() {
         let mut learner = ThresholdLearner::new();
-        let initial = learner.restart_threshold("cost-overrun");
+        let initial = learner.restart_threshold("compile-fail-repeat");
 
         for i in 0..20 {
             learner.record_outcome(InterventionOutcome {
-                watcher_name: "cost-overrun".to_string(),
+                watcher_name: "compile-fail-repeat".to_string(),
                 severity_at_fire: 0.7,
                 decision_label: "restart".to_string(),
                 task_improved: false,
@@ -280,7 +280,7 @@ mod tests {
             });
         }
 
-        let after = learner.restart_threshold("cost-overrun");
+        let after = learner.restart_threshold("compile-fail-repeat");
         assert!(
             after > initial,
             "threshold should increase after ineffective interventions: {after} > {initial}"

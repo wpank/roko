@@ -10,7 +10,7 @@
 > host ticks every 5 s (`SUPERVISION_INTERVAL`; `GraphTaskDispatcher::with_conductor` and
 > `spawn_conductor_ticker` in `crates/roko-cli/src/graph_task_dispatch/supervision.rs`,
 > started by the Graph plan runner).
-> Each tick runs `Conductor::evaluate_full`, with the six watchers `Conductor::from_config`
+> Each tick runs `Conductor::evaluate_full`, with the four watchers `Conductor::from_config`
 > builds, the plan circuit breaker and the pattern detector, over each running attempt's own
 > signals (its start, and the messages and tool calls of its live output), and acts on the
 > decision:
@@ -40,12 +40,13 @@
 > `max_parallel_plans` and `plan_failure_policy` apply as well: the Graph plan runner reads
 > them directly.
 >
-> Of the six watchers, `ghost-turn` reads an attempt's live output and `iteration-loop`,
-> `test-failure-budget` and `compile-fail-repeat` read the task's verify runs; `cost-overrun`
-> and `worktree-count` read metrics that no evaluation sees on a Graph run (find-a2f66a). Seven
-> more watchers, whose signals no Graph run produces, were removed: review-loop, disk-pressure,
-> retrieval-precision, spec-drift, time-overrun, context-window-pressure and stuck-pattern
-> (find-06bbc6). Their `[conductor.watchers.*]` keys still parse, and `plan run` and
+> Of the four watchers, `ghost-turn` reads an attempt's live output and `iteration-loop`,
+> `test-failure-budget` and `compile-fail-repeat` read the task's verify runs. Nine more
+> watchers, whose signals no Graph run brings to an evaluation, were removed: review-loop,
+> disk-pressure, retrieval-precision, spec-drift, time-overrun, context-window-pressure and
+> stuck-pattern (find-06bbc6), and cost-overrun and worktree-count (find-a2f66a; a plan's
+> spend is held to its budget before each model call, and disk admission serialises attempts
+> under disk pressure). Their `[conductor.watchers.*]` keys still parse, and `plan run` and
 > `roko config doctor` report them as inert.
 
 ### Implementation sources
@@ -53,7 +54,7 @@
 | Surface | Authority | Shipped boundary |
 |---------|-----------|-----------------|
 | Conductor struct | `crates/roko-conductor/src/conductor.rs` | `Conductor`, `evaluate()`, `RoutingBias` |
-| 6 watchers | `crates/roko-conductor/src/watchers/` | The six watcher modules, each a `React` impl (find-06bbc6 removed seven) |
+| 4 watchers | `crates/roko-conductor/src/watchers/` | The four watcher modules, each a `React` impl (find-06bbc6 and find-a2f66a removed nine) |
 | Plan-run supervision | `crates/roko-cli/src/graph_task_dispatch/supervision.rs` | `GraphConductor`, `SUPERVISION_INTERVAL`, `spawn_conductor_ticker`; off with `[conductor] supervise = false` |
 | Stall watchdog | `crates/roko-cli/src/graph_task_dispatch/watchdog.rs` | `StallThresholds` (`silence_timeout_secs`, `task_stall_secs`); runs with or without the Conductor |
 | Circuit breaker | `crates/roko-conductor/src/circuit_breaker.rs` | `CircuitBreaker`, `HoltForecaster`, `ProactiveTripSignal` |
@@ -112,7 +113,7 @@ produces graduated interventions on processes.
 
 **It is not a timeout manager.** The stall watchdog handles an attempt that stops making
 progress. The Conductor's scope is ghost turns, tasks whose checks keep failing, repeated
-compile errors, test regressions, cost overruns and worktree proliferation.
+compile errors and test regressions.
 
 **It does not nudge.** A nudge is "please fix yourself" -- which does not work on
 confused agents. The Conductor has exactly three actions: Continue (everything is
@@ -163,7 +164,7 @@ orchestrator's event loop. This is negligible compared to agent turn times
 
 ## 2. The Watchers
 
-Six independent detectors, each focused on one failure mode, each
+Four independent detectors, each focused on one failure mode, each
 implementing the `React` trait, each testable in isolation.
 
 ### Watcher catalog
@@ -177,8 +178,6 @@ The conductor runs them in this order (`default_watchers`, general before specif
 | 2 | Iteration Loop | `iteration_loop.rs` | `MAX_ITERATION_LOOP = 3` | Warning | A task's verify runs failing again and again, with no pass between |
 | 3 | Test Failure Budget | `test_failure_budget.rs` | `MIN_FAILURE_INCREASE = 1` | Warning | Test failure count increasing beyond baseline |
 | 4 | Compile Fail Repeat | `compile_fail_repeat.rs` | `MAX_COMPILE_FAIL_REPEAT = 3` | Warning | Same compile error repeating across consecutive gate verdicts |
-| 5 | Cost Overrun | `cost_overrun.rs` | `DEFAULT_BUDGET_USD = 10.0` | Warning | Plan cost exceeding allocated budget |
-| 6 | Worktree Count | `worktree_count.rs` | (configurable) | Warning | Excessive worktree proliferation consuming disk |
 
 Every watcher produces Warning, giving the attempt one chance to recover
 through a restart. Iteration Loop was Critical while it read Runner-v2's
@@ -186,11 +185,15 @@ through a restart. Iteration Loop was Critical while it read Runner-v2's
 at Critical it would have masked the cause the specific watchers name for the
 same runs (find-06bbc6).
 
-Removed watchers (find-06bbc6), whose signal no Graph run produces:
+Removed watchers, whose signal no Graph run brings to an evaluation:
 review-loop (a review phase), disk-pressure (disk admission in
 `graph_execution/disk_admission.rs` owns disk pressure), retrieval-precision,
 spec-drift, time-overrun, context-window-pressure (token usage) and
-stuck-pattern (identical actions; the stall watchdog covers a stuck attempt).
+stuck-pattern (identical actions; the stall watchdog covers a stuck attempt)
+(find-06bbc6); cost-overrun (no `plan_cost` or `plan_budget` metric reached an
+evaluation, and the plan budget is enforced before each model call in
+`graph_task_dispatch/budget.rs`) and worktree-count (its metric carried no
+attempt's tag, so no tick read it) (find-a2f66a).
 
 ### Watcher independence
 
@@ -219,7 +222,7 @@ says nothing useful and the task's checks keep failing.
 
 ```mermaid
 mindmap
-  root((6 Watchers))
+  root((4 Watchers))
     **Quality family**
       compile_fail_repeat
         Same error x3
@@ -230,11 +233,6 @@ mindmap
         Empty output x3
       iteration_loop
         Failed verify runs x3
-    **No family**
-      cost_overrun
-        Budget USD
-      worktree_count
-        Worktree proliferation
 ```
 
 **Cross-family correlation**: If watchers from different families fire
@@ -1426,13 +1424,13 @@ coordination monitoring at every granularity (turn, task, plan, fleet).
 # Conductor crate compiles and tests pass
 cargo test -p roko-conductor
 
-# Watcher count matches (six watchers since find-06bbc6)
+# Watcher count matches (four watchers: find-06bbc6, find-a2f66a)
 grep -c "pub mod" crates/roko-conductor/src/watchers/mod.rs
-# Expected: 6
+# Expected: 4
 
 # All watcher modules exist
 ls crates/roko-conductor/src/watchers/*.rs | wc -l
-# Expected: 7 (6 watchers + mod.rs)
+# Expected: 5 (4 watchers + mod.rs)
 
 # Core re-exports are present
 grep "ConductorDecision\|CognitiveSignal\|ConductorEvaluation" \
@@ -1447,13 +1445,11 @@ grep "circuit_breaker\|CircuitBreaker" \
   crates/roko-conductor/src/conductor.rs
 ```
 
-### Canonical watcher list (12 modules)
+### Canonical watcher list (4 modules)
 
 ```
-compile_fail_repeat.rs      ghost_turn.rs          review_loop.rs
-context_window_pressure.rs  iteration_loop.rs      spec_drift.rs
-cost_overrun.rs             stuck_pattern.rs       test_failure_budget.rs
-disk_pressure.rs            time_overrun.rs        worktree_count.rs
+compile_fail_repeat.rs      ghost_turn.rs
+iteration_loop.rs           test_failure_budget.rs
 ```
 
 ---

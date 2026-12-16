@@ -2,19 +2,33 @@
 id = "find-018585"
 kind = "finding"
 title = "roko daemon is a second, hand-assembled roko serve with its own lifecycle files: three serve launchers, and the dream loop the gap-4d1bff hold keeps out of serve decides the design"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "L"
 subsystem = ["roko-cli/daemon"]
 created = 2026-12-11
-updated = 2026-12-11
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "2f549b6b1"
 source = "tmp/refactor-2026-12-09/audit/cli-misc.md#MISC-09"
 anchors = ["crates/roko-cli/src/daemon.rs::daemon_start", "crates/roko-cli/src/daemon.rs::run_daemon_http_server", "crates/roko-cli/src/unified.rs::spawn_background_serve", "crates/roko-cli/src/serve_lifecycle.rs"]
 links = { depends_on = [], blocks = [], related = ["bug-6d651d", "bug-96b6d9", "gap-4d1bff", "spec-13c7ba"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rq 'new_with_daimon_strategy_and_state_hub' crates/roko-cli/src && cargo test -p roko-cli --lib daemon"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T20:22:59Z"
+commit = "2f549b6b1"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "L"
+claimed_at = "2026-12-16T18:24:09Z"
+forced = false
+evidence = "2f549b6b1 (option B, gap-4d1bff's hold kept): serve_runtime::build_server is the one way roko serve and roko daemon start build the server; the daemon adds only its scheduler, watchers, dream loop, IPC, SIGHUP reload and daemon.json; run_daemon_http_server and the hand-built AppState (new_with_daimon_strategy_and_state_hub) are gone from roko-cli; one load_repo_registry with a visible warning; Config::dream_loop_config and From<&ExecAgentConfig> for DreamAgentConfig. Verify passes (daemon lib tests). Smoke (scratch HOME, free port): serve.json with the daemon's pid/port, roko serve status --json running, roko daemon status healthy, SIGTERM exit 0 with serve.json removed."
 +++
 
 ## Problem

@@ -38,8 +38,10 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
   effects. `WorkflowTemplate` picks the phases: `Express`, `Standard` or `Full`. The check phase runs the
   workspace's required `[[gates.rungs]]`, the checks `roko run` makes its task's verify steps; a Cargo workspace that
   declares none gets roko-gate's compile, test and clippy gates, and any other workspace no check.
-- `acp_builtin_tools` and `execute_acp_builtin_tool` (`src/builtin_tools.rs`): the session's own file, search and
-  `bash` tools.
+- `acp_builtin_tools` (`src/builtin_tools.rs`): the session's tools: roko-std's `read_file`, `write_file`,
+  `edit_file`, `glob`, `grep`, `bash`, `ls` and `web_fetch`, run by roko-std's handlers, and ACP's own `retrieve`.
+  `AcpBuiltinToolHandler` (`src/bridge_events/tools.rs`) adds what an editor needs: its approval before a tool that
+  writes or runs a command, and the tool call it shows.
 - `forward_slash_command_streams` (`src/bridge_events/slash_commands.rs`): turns a `roko` subprocess's
   `ROKO_PROGRESS:` lines into task cards in the editor. The writer is
   `crates/roko-cli/src/graph_execution/acp_progress.rs`, switched on by `ROKO_ACP_PROGRESS=1`.
@@ -73,7 +75,7 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
    is one.
 5. **Safety.** A `SafetyLayer` built for the session's mode runs `pre_dispatch_check_with_context` on the prompt; a
    missing contract fails closed, and a blocking violation ends the prompt with the reason before any provider
-   starts. The session's own `bash` tool then applies roko's shell policy to every command it runs.
+   starts. The session's `bash`, roko-std's, then applies roko's shell policy to every command it runs.
 6. **Dispatch.** One spawned task runs the prompt: a slash command (`run_slash_command`), a workflow template's
    pipeline (`run_workflow_pipeline`, `src/runner.rs`), or one agent dispatch with failover
    (`src/bridge_events/failover.rs`): unless the model is pinned, a provider that cannot take the prompt is passed
@@ -93,9 +95,9 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
 
 - Nothing but JSON-RPC goes to stdout. Logs go to the log file, `.roko/acp.log` by default (`roko acp --log-file`).
 - Model and user text is cut on character boundaries, never at a fixed byte offset.
-- The built-in tools refuse key files such as `.roko/.env`. `bash` runs with the gate policy's environment, refuses
-  the git commands that discard work or move branches, and marks its processes as the session agent's
-  (`ROKO_AGENT_ID`).
+- The built-in tools are roko-std's, so they refuse key files such as `.roko/.env`. `bash` runs with the gate
+  policy's environment, refuses the git commands that discard work or move branches, and marks its processes as the
+  session agent's (`ROKO_AGENT_ID`).
 - An explicit model selection or an experiment's model pins a prompt. Otherwise a provider that cannot take the
   prompt is passed over, and one that refuses it hands it to the next usable model in the same turn.
 - A prompt's learning writes land before `handle_session_prompt` returns. The model-backed work it starts, its
@@ -141,6 +143,9 @@ cargo test -p roko-acp --test provider_failover
 - The crate does not depend on roko-serve, which it never used, so a serve change does not rebuild it
   (find-bd233f, `253671b1b`).
 - A prompt fails over like a Graph task (gap-28ceb9).
+- The session's tools are roko-std's, run by roko-std's handlers, so a tool-safety fix lands once and a model sees
+  the same tools in an editor as in a plan run (find-b0ab90). What the dispatcher checks (the role's contract, the
+  call's tool lists, the session's capabilities, the network policy) is not checked again here.
 - Text slicing respects character boundaries, because byte slicing panicked on multibyte text (bug-24cffc).
 - Gate thresholds are written under the lock with the Graph path's schema, so neither writer drops the other's
   observations (bug-7f0dc8, bug-35c901).

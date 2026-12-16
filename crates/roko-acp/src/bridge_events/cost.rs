@@ -494,7 +494,7 @@ pub(crate) async fn emit_acp_efficiency_event(workdir: &Path, event: AgentEffici
 }
 
 /// Intersect the ACP client's session declarations with the selected role's
-/// permission ceiling. Interactive allow/always-allow decisions remain a
+/// permission ceiling. The editor's allow and always-allow decisions remain a
 /// separate per-call gate in `AcpBuiltinToolHandler`.
 pub(crate) fn derive_acp_tool_capabilities(
     mode: AcpMode,

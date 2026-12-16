@@ -15,6 +15,9 @@ source = "audit compose-acp COMP-14 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE2 (compose)"
 anchors = ["crates/roko-acp/src/builtin_tools.rs::execute_acp_builtin_tool"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "! grep -qE 'fn exec_(bash|read_file|write_file|edit_file|glob|grep|ls|web_fetch)' crates/roko-acp/src/builtin_tools.rs && grep -qw 'fn the_tool_list_keeps_its_names_and_takes_roko_std_definitions' crates/roko-acp/src/builtin_tools.rs && cargo test -p roko-acp --lib the_tool_list_keeps_its_names_and_takes_roko_std_definitions"
 +++
 
 ## Problem

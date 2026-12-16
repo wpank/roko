@@ -595,7 +595,7 @@ once, in `crates/roko-std/src/tool/builtin/sandbox/shell.rs` (`check_shell_comma
 as the shell runs them: recursive deletes (`rm -r`, `find -delete`, `rm` run by `xargs`), git commands that discard
 work, move branches or push, `sudo` and its kind, a shell running what `curl` fetched, disks, `roko safety release`,
 and reads of key files, secret-holding configs and the audit vault. Every path applies it: the `SafetyLayer` and
-roko-std's `bash` tool, ACP's `bash` tool, the Codex broker, and the Claude CLI hook.
+roko-std's `bash` tool, which ACP sessions run too, the Codex broker, and the Claude CLI hook.
 `crates/roko-agent/src/safety/shell_policy_cases.txt` is the table of commands each path is tested on (gap-90a7b3;
 before it, a Python hook and a substring denylist each refused what the other let through).
 
@@ -759,11 +759,12 @@ it starts (`crates/roko-serve/src/state.rs`).
 **ACP is its own path.** roko-acp (`crates/roko-acp/`) answers an editor's prompt in `handle_session_prompt`
 (`bridge_events/mod.rs`). It does not use the Graph engine. It dispatches a single agent with provider failover, or
 runs its own workflow pipeline (`runner.rs`), whose checks are the workspace's required `[[gates.rungs]]` (Cargo's
-compile, test and clippy gates in a Cargo workspace that declares none). It builds its
-own provider health registry and rate limiter (`session.rs`), and has its own tools and learning writes. Its system
-prompt comes from the same constructor as a plan task's, `RoleSystemPromptSpec`, for the editor surface
-(`AcpSession::build_system_prompt`; roko's chat, plain `roko`, uses the chat surface): the identity is the editor
-one for the role of the session's mode, and the sections are not capped per role.
+compile, test and clippy gates in a Cargo workspace that declares none). It builds its own provider health registry
+and rate limiter (`session.rs`), and has its own learning writes; its file, search, shell and fetch tools are
+roko-std's, run by roko-std's handlers. Its system prompt comes from the same constructor as a plan task's,
+`RoleSystemPromptSpec`, for the editor surface (`AcpSession::build_system_prompt`; roko's chat, plain `roko`, uses the
+chat surface): the identity is the editor one for the role of the session's mode, and the sections are not capped per
+role.
 
 **Contracts that must stay compatible.** Other programs depend on these:
 

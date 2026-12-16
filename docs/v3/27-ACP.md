@@ -29,7 +29,7 @@
 | Bridge events | `crates/roko-acp/src/bridge_events/` | Cognitive event streaming, dispatch, cost, experiments, permissions, provenance, slash commands |
 | Pipeline runner | `crates/roko-acp/src/runner.rs` | Workflow state machine execution, safety-layer-per-dispatch, worktree change detection |
 | Pipeline state machine | `crates/roko-acp/src/pipeline.rs` | Pure `PipelinePhase`/`PipelineEvent`/`PipelineAction` state machine (side-effect-free) |
-| Builtin tools | `crates/roko-acp/src/builtin_tools.rs` | 8 tools, fail-closed permission derivation, session capability ceiling |
+| Builtin tools | `crates/roko-acp/src/builtin_tools.rs`, `src/bridge_events/tools.rs` | roko-std's eight file, search, shell and fetch tools, run by roko-std's handlers, and ACP's `retrieve`; editor approval and tool-call notifications |
 | Workflow run state | `crates/roko-acp/src/workflow.rs` | `WorkflowRun` with cost, tokens, timing, template |
 | Server config | `crates/roko-acp/src/config.rs` | `AcpConfig`, config source prefixes, multi-layer config loading |
 | Config watcher | `crates/roko-acp/src/config_watch.rs` | `ConfigWatcher`, hot-reload on roko.toml changes |
@@ -240,22 +240,15 @@ sequenceDiagram
 
 ### 3.2 Permission Actions
 
-```rust
-// Derived in crates/roko-acp/src/builtin_tools.rs
-
-pub fn derive_tool_permissions(tool_name: &str) -> ToolPermission {
-    match tool_name {
-        "read_file" | "glob" | "grep" | "ls" => ToolPermission::read_only(),
-        "write_file" | "edit_file"            => ToolPermission::writes(),
-        "bash"                                => ToolPermission::executes(),
-        "web_fetch" | "web_search"            => ToolPermission::networked(),
-        _                                     => ToolPermission::deny_all(), // fail closed
-    }
-}
-```
-
-Unknown tools are denied everything. The session capability ceiling is computed
-as the union of all registered tool permissions -- nothing more.
+An ACP session's built-in tools are roko-std's `read_file`, `write_file`,
+`edit_file`, `glob`, `grep`, `bash`, `ls` and `web_fetch`, run by roko-std's own
+handlers, and ACP's `retrieve` (`crates/roko-acp/src/builtin_tools.rs`). Each
+declares the permission it needs in its definition. The tool loop's dispatcher
+holds every call to the session role's contract, the call's tool lists and the
+session's capabilities (`EffectiveToolPolicy`) before a handler runs; a tool
+nothing grants is denied. Of the built-in tools, three ask the editor first
+(`tool_permission_request`): `write_file` (`file_create`), `edit_file`
+(`file_edit`) and `bash` (`terminal_command`).
 
 ### 3.3 Decision Outcomes
 
@@ -586,8 +579,8 @@ launches stdio MCP servers, runs `tools/list`, and merges the results with the
 8 builtin ACP tools. The combined tool set is registered with the `ToolDispatcher`
 for the provider's tool loop.
 
-Each MCP tool goes through the same permission derivation as builtin tools. Unknown
-tool names from MCP servers are denied all permissions (fail-closed).
+Each MCP tool goes through the dispatcher's tool policy, as the builtin tools do,
+and its server's plugin tier. A tool that nothing grants is denied (fail-closed).
 
 ---
 

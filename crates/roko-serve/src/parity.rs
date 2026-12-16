@@ -203,7 +203,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
             tui_tab: Some("F1 Dashboard".into()),
             tui_subview: Some("Health gauges".into()),
             cli_fallback: Some("roko status".into()),
-            backend_source: "AppState (uptime, active_plans, active_agents)".into(),
+            backend_source: "AppState (uptime, runs, active_agents)".into(),
             status: ParityStatus::Full,
         },
         // -- Plan list --
@@ -233,7 +233,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
             tui_tab: Some("F2 Plans".into()),
             tui_subview: Some("Wave progress bars".into()),
             cli_fallback: Some("roko plan run <dir> (live output)".into()),
-            backend_source: "AppState::active_plans + executor snapshots".into(),
+            backend_source: "AppState::runs + executor snapshots".into(),
             status: ParityStatus::Partial,
         },
         // -- Agent roster --

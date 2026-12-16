@@ -248,7 +248,7 @@ pub struct PlanHandle {
     ///
     /// Single-plan executions contain exactly one entry (`[plan_id]`).
     /// Multi-plan executions (future) would list every member plan id so that
-    /// `active_run_for` can resolve the entry from any member's id.
+    /// `RunTable::live_plan_for` can resolve the entry from any member's id.
     pub members: Vec<String>,
     /// Current execution status: `running` until the run's task records how
     /// the run ended (G43).
@@ -268,6 +268,13 @@ pub struct PlanHandle {
 }
 
 impl PlanHandle {
+    /// Whether `id` names the run kept under `key`: the key, the run's id or
+    /// one of its member plans.
+    #[must_use]
+    pub fn is_named(&self, key: &str, id: &str) -> bool {
+        key == id || self.id == id || self.members.iter().any(|m| m == id)
+    }
+
     /// Whether the run is still going: its task has not ended and it has not
     /// recorded how the run ended.
     #[must_use]
@@ -465,7 +472,7 @@ impl RunState {
 }
 
 /// How long the handle of a plan run that ended stays in
-/// `AppState::active_plans`, answering `GET /api/plans/{id}/status`, before
+/// `AppState::runs`, answering `GET /api/plans/{id}/status`, before
 /// the handle GC drops it (G43).
 pub const FINISHED_PLAN_RUN_RETENTION_SECS: i64 = 60 * 60;
 
@@ -480,7 +487,7 @@ pub const PLAN_RUN_QUEUE_CAPACITY: usize = 8;
 pub struct PlanRunSpec {
     /// The id the route's 202 returned; the run takes it.
     pub run_id: String,
-    /// The run's key in `active_plans`: the plan id of a single-plan run, the
+    /// The run's key in `AppState::runs`: the plan id of a single-plan run, the
     /// run id of a plan-set run.
     pub key: String,
     /// The plan ids the run executes, in order.
@@ -535,13 +542,37 @@ pub struct QueuedPromptRun {
     pub queued_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// The oldest waiting run, taken off its queue by [`AppState::pop_queued_run`].
+/// A run waiting in the run table's queue (decision 9105, gap-9a8d66).
 #[derive(Debug)]
 pub enum QueuedRun {
     /// A plan run.
     Plan(QueuedPlanRun),
     /// A gated prompt run.
     Prompt(QueuedPromptRun),
+}
+
+impl QueuedRun {
+    /// The id the run was given when it was queued, which it runs under.
+    #[must_use]
+    pub fn run_id(&self) -> &str {
+        match self {
+            Self::Plan(queued) => &queued.spec.run_id,
+            Self::Prompt(queued) => &queued.run_id,
+        }
+    }
+
+    /// Whether `id` names the run: its run id, or, for a plan run, its key or
+    /// one of its member plans.
+    #[must_use]
+    pub fn names(&self, id: &str) -> bool {
+        match self {
+            Self::Plan(queued) => {
+                let spec = &queued.spec;
+                spec.key == id || spec.run_id == id || spec.members.iter().any(|m| m == id)
+            }
+            Self::Prompt(queued) => queued.run_id == id,
+        }
+    }
 }
 
 /// A recorded template run outcome used by the metrics summary endpoint.
@@ -1029,31 +1060,18 @@ pub struct AppState {
     pub latency_registry: LatencyRegistry,
     // -- Lock acquisition order (acquire outer before inner) ---------------
     //
-    //  1. active_runs          6. template_runs         11. feeds
-    //  2. active_plans         7. discovered_agents     12. cascade_router
-    //  3. operations           8. aggregator_cache
-    //  4. templates            9. heartbeats
-    //  5. deployments
+    //  1. runs                 5. discovered_agents      9. cascade_router
+    //  2. templates            6. aggregator_cache
+    //  3. deployments          7. heartbeats
+    //  4. template_runs        8. feeds
     //
     // Handlers that need multiple locks MUST acquire them in this order.
     // Read-heavy maps (discovered_agents, aggregator_cache, heartbeats)
     // are candidates for DashMap conversion in a future wave.
     // ------------------------------------------------------------------
-    /// Active one-shot runs.
-    pub active_runs: RwLock<HashMap<String, RunHandle>>,
-    /// Active plan executions.
-    pub active_plans: RwLock<HashMap<String, PlanHandle>>,
-    /// Plan runs waiting for the live one to end, oldest first (decision
-    /// 9105). Changed only under the `active_runs` and `active_plans` write
-    /// locks, so starting or queueing a run is one step; locked after
-    /// `active_plans`.
-    pub plan_queue: std::sync::Mutex<VecDeque<QueuedPlanRun>>,
-    /// Gated prompt runs waiting for the live run to end, oldest first
-    /// (gap-9a8d66). Changed under the same locks as `plan_queue`, and locked
-    /// after it.
-    pub prompt_queue: std::sync::Mutex<VecDeque<QueuedPromptRun>>,
-    /// Active generic operations.
-    pub operations: RwLock<HashMap<String, OperationHandle>>,
+    /// Every run serve holds, prompt runs, plan runs and operations, and the
+    /// runs waiting to start ([`crate::run_table`], gap-52efa3).
+    pub runs: RwLock<crate::run_table::RunTable>,
     /// Agent template registry.
     pub templates: RwLock<TemplateRegistry>,
     /// Cloud deploy backend (Railway, CLI, manual).
@@ -1599,11 +1617,7 @@ impl AppState {
             provider_health_registry,
             provider_health,
             latency_registry: LatencyRegistry::new(),
-            active_runs: RwLock::new(HashMap::new()),
-            active_plans: RwLock::new(HashMap::new()),
-            plan_queue: std::sync::Mutex::new(VecDeque::new()),
-            prompt_queue: std::sync::Mutex::new(VecDeque::new()),
-            operations: RwLock::new(HashMap::new()),
+            runs: RwLock::new(crate::run_table::RunTable::default()),
             templates: RwLock::new(template_registry),
             deploy_backend,
             deployments: RwLock::new(HashMap::new()),
@@ -2112,110 +2126,30 @@ impl AppState {
             .retain(|key, _| !key.starts_with("aggregator:"));
     }
 
-    /// Remove completed/failed handles from active collections (§15.6).
+    /// Drop the runs whose task has ended from the run table (§15.6), keeping
+    /// a plan run that ended for an hour (G43).
     ///
     /// Should be called periodically (e.g. from a background interval task)
     /// to prevent unbounded memory growth from accumulated handles. A
     /// finished operation's status stays readable after its handle goes:
     /// the kept record of finished operations holds it (bug-a0f01e).
     pub async fn gc_completed_handles(&self) {
-        self.active_runs
-            .write()
-            .await
-            .retain(|_, handle| !handle.handle.is_finished());
-        // A plan run that ended keeps its handle for a while, so its status
-        // route still reports how it ended (G43).
-        let now = chrono::Utc::now();
-        self.active_plans.write().await.retain(|_, handle| {
-            handle.is_live()
-                || handle.status.finished_at.is_some_and(|finished_at| {
-                    now.signed_duration_since(finished_at).num_seconds()
-                        < FINISHED_PLAN_RUN_RETENTION_SECS
-                })
-        });
-        self.operations
-            .write()
-            .await
-            .retain(|_, handle| !handle.handle.is_finished());
+        self.runs.write().await.collect_ended(chrono::Utc::now());
     }
 
-    /// How many runs wait in the queues, plan and prompt runs together.
-    pub fn queued_runs(&self) -> usize {
-        let plans = self
-            .plan_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len();
-        let prompts = self
-            .prompt_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len();
-        plans + prompts
-    }
-
-    /// Run `run_id`'s place in the queue, 1 being next: plan and prompt runs
-    /// wait in one order, oldest first (decision 9105, gap-9a8d66). `None`
-    /// when no queued run has that id.
-    pub fn queue_position(&self, run_id: &str) -> Option<usize> {
-        let plans = self
-            .plan_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let prompts = self
-            .prompt_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (mut plan, mut prompt) = (plans.iter().peekable(), prompts.iter().peekable());
-        let mut position = 0;
-        loop {
-            // Each queue keeps its own order; between them the older run goes first.
-            let next = match (plan.peek(), prompt.peek()) {
-                (Some(p), Some(q)) if p.queued_at <= q.queued_at => {
-                    plan.next().map(|p| p.spec.run_id.as_str())
-                }
-                (Some(_), Some(_)) | (None, Some(_)) => prompt.next().map(|q| q.run_id.as_str()),
-                (Some(_), None) => plan.next().map(|p| p.spec.run_id.as_str()),
-                (None, None) => return None,
-            };
-            position += 1;
-            if next == Some(run_id) {
-                return Some(position);
-            }
-        }
-    }
-
-    /// Take the oldest waiting run, of either kind, off its queue.
-    pub fn pop_queued_run(&self) -> Option<QueuedRun> {
-        let mut plans = self
-            .plan_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut prompts = self
-            .prompt_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let plan_first = match (plans.front(), prompts.front()) {
-            (Some(plan), Some(prompt)) => plan.queued_at <= prompt.queued_at,
-            (Some(_), None) => true,
-            (None, Some(_)) => false,
-            (None, None) => return None,
-        };
-        if plan_first {
-            plans.pop_front().map(QueuedRun::Plan)
-        } else {
-            prompts.pop_front().map(QueuedRun::Prompt)
-        }
+    /// How many runs wait in the queue, plan and prompt runs together.
+    pub async fn queued_runs(&self) -> usize {
+        self.runs.read().await.queued()
     }
 
     /// The number of plan runs still going. The handle of a run that ended
-    /// stays in `active_plans` for a while (G43) and is not counted.
+    /// stays in the run table for a while (G43) and is not counted.
     pub async fn live_plan_runs(&self) -> usize {
-        self.active_plans
+        self.runs
             .read()
             .await
-            .values()
-            .filter(|handle| handle.is_live())
+            .plans()
+            .filter(|(_, handle)| handle.is_live())
             .count()
     }
 }

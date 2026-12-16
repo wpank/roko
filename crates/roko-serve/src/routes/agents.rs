@@ -1648,8 +1648,8 @@ async fn wait_for_background_run(
 }
 
 async fn background_run_completion(state: &AppState, run_id: &str) -> Option<RunCompletion> {
-    let runs = state.active_runs.read().await;
-    let handle = runs.get(run_id)?;
+    let table = state.runs.read().await;
+    let handle = table.prompt(run_id)?;
     match &handle.status {
         OperationStatus::Completed { result } => {
             let response = handle
@@ -2427,7 +2427,7 @@ mode = "self_hosted"
 
         tokio::time::sleep(Duration::from_millis(20)).await;
 
-        assert!(state.active_runs.read().await.contains_key(&run_id));
+        assert!(state.runs.read().await.prompt(&run_id).is_some());
         let events = state.event_bus.replay_from(0);
         assert!(events.iter().any(|event| matches!(
             &event.payload,

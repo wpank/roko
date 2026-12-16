@@ -2,6 +2,7 @@
 //! read, write and validate a plan's source.
 
 use super::*;
+use crate::run_table::Run;
 use crate::runtime::{ProgressReporter, RunOrigin};
 
 #[derive(Deserialize, Validate)]
@@ -289,9 +290,9 @@ pub(crate) fn plan_request_text(
 /// only when plan `slug` loads afterwards. A generation that fails, or that
 /// finishes without writing that plan, ends it `Failed { error }`.
 ///
-/// The operation's task is started while `state.operations` is locked for
-/// writing, and its handle is in the map before the lock is released; the
-/// task records how it ended through the same lock, so polling
+/// The operation's task is started in the run table
+/// ([`crate::run_table::RunTable::spawn`]), so
+/// its handle is in before the task can record how it ended, and polling
 /// `GET /api/operations/{id}` is race-free from the moment this handler returns.
 pub(super) async fn generate_plan(
     State(state): State<Arc<AppState>>,
@@ -401,11 +402,7 @@ pub(crate) async fn start_plan_generation(
     // bug-36ce72: a cancel stops the write while its planner works.
     let cancel = tokio_util::sync::CancellationToken::new();
 
-    // The task starts while the operations are locked, and its handle is in
-    // before they unlock: it records how it ended through the same lock, so
-    // never before its handle is there.
-    let mut operations = state.operations.write().await;
-    let handle = tokio::spawn({
+    let task = {
         let op_id = op_id.clone();
         let cancel = cancel.clone();
         let stage = progress_rx.clone();
@@ -552,25 +549,29 @@ pub(crate) async fn start_plan_generation(
                 }
             }
         }
-    });
-
-    let op = OperationHandle {
-        id: op_id.clone(),
-        kind,
-        status: OperationStatus::Running,
-        handle,
-        started: std::time::Instant::now(),
-        progress: Some(progress_rx),
-        write: Some(crate::state::PlanWrite {
-            plan_id: slug.clone(),
-            title: row_title,
-            max_usd: cap.max_usd,
-            cancel,
-        }),
     };
 
-    operations.insert(op_id.clone(), op);
-    drop(operations);
+    let write = crate::state::PlanWrite {
+        plan_id: slug.clone(),
+        title: row_title,
+        max_usd: cap.max_usd,
+        cancel,
+    };
+    state
+        .runs
+        .write()
+        .await
+        .spawn(op_id.clone(), task, |handle| {
+            Run::Operation(OperationHandle {
+                id: op_id.clone(),
+                kind,
+                status: OperationStatus::Running,
+                handle,
+                started: std::time::Instant::now(),
+                progress: Some(progress_rx),
+                write: Some(write),
+            })
+        });
 
     (op_id, slug)
 }
@@ -671,12 +672,12 @@ pub(crate) async fn cancel_plan_write(
     id: &str,
 ) -> Option<Result<Value, ApiError>> {
     let found = {
-        let operations = state.operations.read().await;
-        let named = operations
-            .get(id)
+        let table = state.runs.read().await;
+        let named = table
+            .operation(id)
             .filter(|operation| operation.write.is_some());
         let running = || {
-            operations.values().find(|operation| {
+            table.operations().find(|operation| {
                 matches!(operation.status, OperationStatus::Running)
                     && operation
                         .write
@@ -713,7 +714,7 @@ pub(crate) async fn cancel_plan_write(
     cancel.cancel();
     let deadline = tokio::time::Instant::now() + WRITE_CANCEL_WAIT;
     loop {
-        let held = state.operations.read().await.get(&op_id).map(|operation| {
+        let held = state.runs.read().await.operation(&op_id).map(|operation| {
             (
                 operation.status.clone(),
                 crate::operations::latest_progress(operation),
@@ -836,8 +837,8 @@ pub(super) async fn revise_plan(
 
     // 409 — active plan run includes this plan.
     {
-        let active = state.active_plans.read().await;
-        if let Some(conflict_key) = active_run_for(&active, &id) {
+        let table = state.runs.read().await;
+        if let Some(conflict_key) = table.live_plan_for(&id) {
             return Err(ApiError::conflict(format!(
                 "plan '{id}' is part of an active run (run key: {conflict_key}); \
                  finish or cancel the run before revising the plan"
@@ -847,10 +848,10 @@ pub(super) async fn revise_plan(
 
     // 409 — another revision for the same plan is already in progress.
     {
-        let ops = state.operations.read().await;
+        let table = state.runs.read().await;
         let revision_kind = format!("plan_revise:{id}");
-        let already_running = ops
-            .values()
+        let already_running = table
+            .operations()
             .any(|op| op.kind == revision_kind && matches!(op.status, OperationStatus::Running));
         if already_running {
             return Err(ApiError::conflict(format!(
@@ -868,10 +869,7 @@ pub(super) async fn revise_plan(
     let feedback = req.feedback.clone();
     let state_for_task = Arc::clone(&state);
 
-    // The task starts while the operations are locked, and its handle is in
-    // before they unlock, as a plan generation's is.
-    let mut operations = state.operations.write().await;
-    let handle = tokio::spawn({
+    let task = {
         let op_id = op_id.clone();
         async move {
             // Announce start.
@@ -1013,20 +1011,23 @@ pub(super) async fn revise_plan(
                 }
             }
         }
-    });
-
-    let op = OperationHandle {
-        id: op_id.clone(),
-        kind,
-        status: OperationStatus::Running,
-        handle,
-        started: std::time::Instant::now(),
-        progress: None,
-        write: None,
     };
 
-    operations.insert(op_id.clone(), op);
-    drop(operations);
+    state
+        .runs
+        .write()
+        .await
+        .spawn(op_id.clone(), task, |handle| {
+            Run::Operation(OperationHandle {
+                id: op_id.clone(),
+                kind,
+                status: OperationStatus::Running,
+                handle,
+                started: std::time::Instant::now(),
+                progress: None,
+                write: None,
+            })
+        });
 
     Ok((
         axum::http::StatusCode::ACCEPTED,
@@ -1089,14 +1090,14 @@ pub(super) async fn put_plan_source(
     validate_path_segment(&id, "plan id")?;
 
     // 409 when a live run includes this plan (source is read mid-flight).
-    let active = state.active_plans.read().await;
-    if let Some(conflict_key) = active_run_for(&active, &id) {
+    let table = state.runs.read().await;
+    if let Some(conflict_key) = table.live_plan_for(&id) {
         return Err(ApiError::conflict(format!(
             "plan '{id}' is part of an active run (run key: {conflict_key}); \
              finish or cancel the run before editing its source"
         )));
     }
-    drop(active);
+    drop(table);
 
     // Parse the request body.
     let req: PutPlanSourceRequest = serde_json::from_slice(&body).map_err(ApiError::parse)?;

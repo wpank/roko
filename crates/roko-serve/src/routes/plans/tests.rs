@@ -18,6 +18,7 @@ use tower::ServiceExt;
 
 use crate::deploy::create_backend;
 use crate::routes::build_router;
+use crate::run_table::Run;
 use crate::runtime::{
     CliRuntime, DashboardInfo, NoOpRuntime, PlanExecutionResult, RunResult, SessionStatusInfo,
 };
@@ -1366,7 +1367,7 @@ async fn generate_plan_that_writes_no_plan_fails_its_operation() {
 
     let status = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let Some(op) = state.operations.read().await.get(&op_id)
+            if let Some(op) = state.runs.read().await.operation(&op_id)
                 && !matches!(op.status, OperationStatus::Running)
             {
                 return op.status.clone();
@@ -1817,10 +1818,10 @@ async fn plan_completions_of_single_plan_run(fail_before_start: bool) -> Vec<boo
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let finished = state
-                .active_plans
+                .runs
                 .read()
                 .await
-                .get("hello")
+                .plan("hello")
                 .is_none_or(|run| run.handle.is_finished());
             if finished {
                 break;
@@ -1909,10 +1910,10 @@ async fn plan_run_completion_reaches_ws_with_its_run_id() {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let finished = state
-                    .active_plans
+                    .runs
                     .read()
                     .await
-                    .get("hello")
+                    .plan("hello")
                     .is_none_or(|run| run.handle.is_finished());
                 if finished {
                     break;
@@ -1924,10 +1925,10 @@ async fn plan_run_completion_reaches_ws_with_its_run_id() {
         .expect("the run task should finish");
 
         let recorded = state
-            .active_plans
+            .runs
             .read()
             .await
-            .get("hello")
+            .plan("hello")
             .map(|run| run.status.state)
             .expect("the run's handle");
         let mut ends = Vec::new();
@@ -2439,10 +2440,10 @@ async fn rest_pause_holds_the_run_without_cancelling() {
         started_at: chrono::Utc::now(),
     };
     state
-        .active_plans
+        .runs
         .write()
         .await
-        .insert("held-plan".to_string(), plan_handle);
+        .insert("held-plan".to_string(), Run::Plan(plan_handle));
 
     // The commands the run took, in the order it took them.
     let controls = || {
@@ -2463,8 +2464,8 @@ async fn rest_pause_holds_the_run_without_cancelling() {
     assert_eq!(controls(), ["pause"]);
     assert!(!cancel.is_cancelled(), "pause cancelled the run");
     {
-        let active = state.active_plans.read().await;
-        let run = active.get("held-plan").expect("the run is still active");
+        let table = state.runs.read().await;
+        let run = table.plan("held-plan").expect("the run is still active");
         assert!(!run.handle.is_finished(), "pause stopped the run");
     }
 
@@ -3059,10 +3060,10 @@ async fn put_plan_source_returns_409_when_run_is_active() {
         started_at: chrono::Utc::now(),
     };
     state
-        .active_plans
+        .runs
         .write()
         .await
-        .insert("active-plan".to_string(), plan_handle);
+        .insert("active-plan".to_string(), Run::Plan(plan_handle));
 
     let body = axum::body::Bytes::from(r#"{"toml":"[meta]\ntitle=\"x\"\n"}"#);
     let result = put_plan_source(State(state), Path("active-plan".into()), body).await;
@@ -3414,7 +3415,7 @@ async fn plan_generation_status_reports_its_cost() {
 
     let status = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let Some(op) = state.operations.read().await.get(&op_id)
+            if let Some(op) = state.runs.read().await.operation(&op_id)
                 && !matches!(op.status, OperationStatus::Running)
             {
                 return op.status.clone();
@@ -3621,7 +3622,7 @@ async fn plan_generation_status_outlives_its_handle() {
     )
     .await;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while state.operations.read().await.contains_key(&op_id) {
+        while state.runs.read().await.operation(&op_id).is_some() {
             state.gc_completed_handles().await;
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -4356,9 +4357,9 @@ async fn the_portal_s_golden_plan_replies_match_what_serve_sends() {
     let (_dir, state) = test_state_with_runtime(Arc::new(GoldenPlanRuntime));
     let started_at =
         chrono::DateTime::<chrono::Utc>::from_timestamp_millis(1_779_999_999_500).expect("a time");
-    state.active_plans.write().await.insert(
+    state.runs.write().await.insert(
         "greeting".to_string(),
-        PlanHandle {
+        Run::Plan(PlanHandle {
             id: GoldenPlanRuntime::RUN_ID.to_string(),
             plan_dir: state.workdir.join("plans/greeting"),
             members: vec!["greeting".to_string()],
@@ -4367,7 +4368,7 @@ async fn the_portal_s_golden_plan_replies_match_what_serve_sends() {
             cancel: CancelToken::new(),
             max_usd: Some(3.0),
             started_at,
-        },
+        }),
     );
 
     let (status, tasks) = route_json(&state, "GET", "/api/plans/greeting/tasks").await;

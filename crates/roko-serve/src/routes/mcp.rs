@@ -953,7 +953,7 @@ async fn run_or_operation(state: &Arc<AppState>, id: &str) -> Result<Value, ApiE
 /// finished one whose handle is gone is read from the kept record of
 /// finished operations (bug-a0f01e).
 async fn operation_state(state: &AppState, id: &str) -> Option<Value> {
-    let held = state.operations.read().await.get(id).map(|operation| {
+    let held = state.runs.read().await.operation(id).map(|operation| {
         let elapsed_secs = matches!(operation.status, OperationStatus::Running)
             .then(|| operation.started.elapsed().as_secs());
         (
@@ -1857,7 +1857,7 @@ mod tests {
         let (_, body) = post_mcp(&open, &cancel, &[]).await;
         let cancelled = &body["result"]["structuredContent"];
         assert_eq!(cancelled["state"], "cancelled", "{body}");
-        assert!(state.plan_queue.lock().expect("lock the queue").is_empty());
+        assert_eq!(state.queued_runs().await, 0);
         runtime.gate.add_permits(1);
     }
 
@@ -2422,7 +2422,7 @@ mod tests {
         let status = call(7, "run_status", json!({ "run_id": third_id }));
         let (_, body) = post_mcp(&open, &status, &[]).await;
         assert_eq!(structured(&body)["state"], "cancelled", "{body}");
-        assert_eq!(state.queued_runs(), 2);
+        assert_eq!(state.queued_runs().await, 2);
 
         // The first run ends: the oldest queued run, the second prompt, starts
         // under the id it was handed; the plan run starts after it.
@@ -2444,7 +2444,7 @@ mod tests {
 
         // A run outside the server holds the workspace: refused before any id.
         tokio::time::timeout(Duration::from_secs(5), async {
-            while state.live_plan_runs().await > 0 || state.queued_runs() > 0 {
+            while state.live_plan_runs().await > 0 || state.queued_runs().await > 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -2492,8 +2492,7 @@ mod tests {
             let (_, body) = post_mcp(&open, &call(id, name, arguments), &[]).await;
             assert!(body["error"]["message"].is_string(), "{body}");
         }
-        assert!(state.active_runs.read().await.is_empty());
-        assert!(state.active_plans.read().await.is_empty());
+        assert!(state.runs.read().await.is_empty());
         assert!(runtime.prompts.lock().expect("lock prompt runs").is_empty());
 
         let prompt = json!({ "prompt": "fix the parser", "max_usd": 2.5 });
@@ -2578,8 +2577,7 @@ mod tests {
                 .unwrap_or_default();
             assert!(reason.contains("[agent.data_llm]"), "{body}");
         }
-        assert!(state.active_runs.read().await.is_empty());
-        assert!(state.active_plans.read().await.is_empty());
+        assert!(state.runs.read().await.is_empty());
 
         // A data model roko calls over an API, with its key set.
         config.agent.data_llm = Some(roko_core::config::DataLlmConfig {
@@ -2619,7 +2617,7 @@ mod tests {
             .unwrap_or_default();
         assert!(text.contains("(api-model)"), "{text}");
         assert!(text.contains("cost_input_per_m"), "{text}");
-        assert!(state.active_plans.read().await.is_empty());
+        assert_eq!(state.runs.read().await.plans().count(), 0);
 
         add_tool_loop_model(&mut config);
         state.store_roko_config(config);
@@ -2671,8 +2669,7 @@ mod tests {
             assert!(!text.to_lowercase().contains("not found"), "{text}");
             assert!(!text.to_lowercase().starts_with("no "), "{text}");
         }
-        assert!(state.active_runs.read().await.is_empty());
-        assert!(state.active_plans.read().await.is_empty());
+        assert!(state.runs.read().await.is_empty());
 
         // Without the boundary as well, both blockers apply, the boundary
         // first and in the words older hosts match.
@@ -2881,7 +2878,7 @@ mod tests {
         )
         .await;
         tokio::time::timeout(Duration::from_secs(5), async {
-            while state.operations.read().await.contains_key("op-1") {
+            while state.runs.read().await.operation("op-1").is_some() {
                 state.gc_completed_handles().await;
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -3071,11 +3068,11 @@ mod tests {
         runtime.gate.add_permits(1);
         tokio::time::timeout(Duration::from_secs(5), async {
             while state
-                .active_plans
+                .runs
                 .read()
                 .await
-                .values()
-                .any(crate::state::PlanHandle::is_live)
+                .plans()
+                .any(|(_, plan)| plan.is_live())
             {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -3131,11 +3128,11 @@ mod tests {
         runtime.gate.add_permits(1);
         tokio::time::timeout(Duration::from_secs(5), async {
             while state
-                .active_plans
+                .runs
                 .read()
                 .await
-                .values()
-                .any(crate::state::PlanHandle::is_live)
+                .plans()
+                .any(|(_, plan)| plan.is_live())
             {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -3322,7 +3319,7 @@ mod tests {
         cancelled(20, queued_plan).await;
         cancelled(30, write).await;
         cancelled(40, plan).await;
-        assert_eq!(state.queued_runs(), 0);
+        assert_eq!(state.queued_runs().await, 0);
         assert_eq!(
             runtime.plans().len(),
             1,

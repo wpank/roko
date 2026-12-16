@@ -62,6 +62,7 @@ pub mod relay;
 pub mod retention;
 pub mod routes;
 pub mod run_end;
+pub mod run_table;
 pub mod runtime;
 pub mod runtime_event_bridge;
 mod runtime_projection;
@@ -2609,10 +2610,10 @@ fn start_cascade_router_saver(state: Arc<AppState>) -> JoinHandle<()> {
     })
 }
 
-/// Periodic GC for completed/failed operation handles (§15.6).
+/// Periodic GC of the run table's ended runs (§15.6).
 ///
-/// Without this, `active_runs`, `active_plans`, and `operations` HashMaps
-/// grow unboundedly as completed JoinHandles accumulate.
+/// Without this, the run table (`AppState::runs`) grows unboundedly as the
+/// handles of ended runs accumulate.
 fn start_handle_gc(state: Arc<AppState>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));

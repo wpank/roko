@@ -531,30 +531,27 @@ fn text_block(text: String) -> ContentBlock {
     ContentBlock::Text { text }
 }
 
-/// Build a restrictive `SafetyLayer` for an ACP session mode.
-fn safety_layer_for_mode(mode: &str) -> SafetyLayer {
-    let mode = mode.trim().to_ascii_lowercase();
-    if mode.is_empty() {
+/// The `SafetyLayer` of a pipeline phase, by the phase's role name
+/// (`Strategist`, `Implementer`, `AutoFixer`, `Reviewer`, `Architect`,
+/// `Auditor`): the contract of that role. A role without a bundled contract
+/// gets the deny-all restricted fallback.
+fn safety_layer_for_pipeline_role(role: &str) -> SafetyLayer {
+    let role = role.trim().to_ascii_lowercase();
+    if role.is_empty() {
         return SafetyLayer::with_defaults().with_contract(AgentContract::restricted("default"));
     }
-    let role = match mode.as_str() {
+    let role = match role.as_str() {
         "autofixer" | "auto_fixer" => "auto-fixer",
         other => other,
     };
     SafetyLayer::with_defaults().with_role(role)
 }
 
-/// Build a restrictive `SafetyLayer` for a pipeline phase role.
-#[cfg(test)]
-fn safety_layer_for_pipeline_role(role: &str) -> SafetyLayer {
-    safety_layer_for_mode(role)
-}
-
 fn safety_layer_for_pipeline_role_with_sandbox(
     role: &str,
     sandbox_level: RunnerSandboxLevel,
 ) -> SafetyLayer {
-    safety_layer_for_mode(role).with_sandbox_level(sandbox_level.into())
+    safety_layer_for_pipeline_role(role).with_sandbox_level(sandbox_level.into())
 }
 
 fn log_safety_violations(role: &str, violations: &[SafetyViolation]) {

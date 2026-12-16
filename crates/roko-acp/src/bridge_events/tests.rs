@@ -283,7 +283,8 @@ async fn capabilities_reflect_session() {
         terminal: Some(false),
         mcp_servers: Some(false),
     };
-    let capabilities = derive_acp_tool_capabilities("code", &declined, false, &HashSet::new());
+    let capabilities =
+        derive_acp_tool_capabilities(AcpMode::Code, &declined, false, &HashSet::new());
     assert!(capabilities.read);
     assert!(!capabilities.write);
     assert!(!capabilities.exec);
@@ -319,7 +320,7 @@ async fn capabilities_reflect_session() {
     assert!(!tmp.path().join("blocked.txt").exists());
 
     let missing = derive_acp_tool_capabilities(
-        "code",
+        AcpMode::Code,
         &ClientCapabilities::default(),
         false,
         &HashSet::new(),
@@ -334,7 +335,7 @@ async fn capabilities_reflect_session() {
         terminal: Some(true),
         mcp_servers: Some(true),
     };
-    let plan = derive_acp_tool_capabilities("plan", &elevated_client, true, &HashSet::new());
+    let plan = derive_acp_tool_capabilities(AcpMode::Plan, &elevated_client, true, &HashSet::new());
     assert!(plan.read);
     assert!(!plan.write);
     assert!(!plan.exec);
@@ -410,7 +411,7 @@ async fn acp_conformance() {
     ));
     store.save(&experiment_path).expect("save experiments");
     let assignment =
-        assign_acp_experiment(&experiment_path, "code", "test-session").expect("assignment");
+        assign_acp_experiment(&experiment_path, AcpMode::Code, "test-session").expect("assignment");
     let mut config = RokoConfig::default();
     config.models.insert(
         "vision-key".into(),
@@ -512,7 +513,8 @@ async fn acp_conformance() {
         terminal: Some(false),
         mcp_servers: Some(false),
     };
-    let capabilities = derive_acp_tool_capabilities("code", &declined, false, &HashSet::new());
+    let capabilities =
+        derive_acp_tool_capabilities(AcpMode::Code, &declined, false, &HashSet::new());
     let registry = Arc::new(VecToolRegistry::from_tools(acp_builtin_tools()));
     let resolver: Arc<dyn HandlerResolver> = Arc::new(AcpBuiltinHandlerResolver {
         handlers: HashMap::new(),
@@ -572,7 +574,7 @@ fn experiment_assignment_selects_applies_and_records_acp_variant() {
     store.save(&path).expect("save experiments");
 
     let assignment =
-        assign_acp_experiment(&path, "code", "test-session-2").expect("active assignment");
+        assign_acp_experiment(&path, AcpMode::Code, "test-session-2").expect("active assignment");
     assert_eq!(assignment.experiment_id, "exp-a");
     assert_eq!(assignment.variant_id, "a");
     assert!(render_experiment_context(&assignment).contains("Use the selected constraint."));
@@ -701,7 +703,8 @@ fn record_acp_experiment_outcome_does_not_double_count_trials_with_receipt_proto
     store.save(&path).expect("save experiments");
 
     // Full three-phase lifecycle: prepare → dispatch → settle.
-    let assignment = assign_acp_experiment(&path, "code", "no-dup-session").expect("assignment");
+    let assignment =
+        assign_acp_experiment(&path, AcpMode::Code, "no-dup-session").expect("assignment");
     assert!(assignment.attempt_key.is_some(), "attempt_key must be set");
 
     let prompt_hash = roko_core::ContentHash::of(b"no-dup-prompt").to_hex();
@@ -797,7 +800,7 @@ fn acp_settles_the_same_variant_it_served() {
     let mut served = HashSet::new();
     let mut attempts = HashSet::new();
     for turn in 0..40 {
-        let assignment = assign_acp_experiment(&path, "code", "draws").expect("assignment");
+        let assignment = assign_acp_experiment(&path, AcpMode::Code, "draws").expect("assignment");
         let attempt_key = assignment.attempt_key.clone().expect("a receipt");
         assert!(
             attempts.insert(attempt_key.clone()),
@@ -864,7 +867,7 @@ fn dropped_acp_assignment_settles_as_abandoned() {
     // The session picked its own model; then no model has the variant's slug.
     let cases = [(&config, true), (&RokoConfig::default(), false)];
     for (turn, (config, explicit)) in cases.into_iter().enumerate() {
-        let assignment = assign_acp_experiment(&path, "code", "drops").expect("assignment");
+        let assignment = assign_acp_experiment(&path, AcpMode::Code, "drops").expect("assignment");
         let attempt_key = assignment.attempt_key.clone().expect("a receipt");
 
         let (served, model_override) =
@@ -948,7 +951,7 @@ fn first_receipt(
     let key = PromptAttemptKey::new(
         &session.session_id,
         "acp",
-        &session.config_state.agent_mode,
+        session.config_state.agent_mode.id(),
         1,
     );
     let store = ExperimentStore::load_or_new(path);
@@ -1106,11 +1109,11 @@ fn open_experiment_receipt_abandons_unless_settled() {
         store.assignments_for_attempt(key).expect("receipts")[0].state
     };
 
-    let dropped = assign_acp_experiment(&path, "code", "receipts").expect("assignment");
+    let dropped = assign_acp_experiment(&path, AcpMode::Code, "receipts").expect("assignment");
     drop(OpenExperimentReceipt::new(&path, Some(&dropped)));
     assert_eq!(state(&dropped), PromptAssignmentState::Abandoned);
 
-    let kept = assign_acp_experiment(&path, "code", "receipts").expect("assignment");
+    let kept = assign_acp_experiment(&path, AcpMode::Code, "receipts").expect("assignment");
     OpenExperimentReceipt::new(&path, Some(&kept)).settled();
     assert_eq!(state(&kept), PromptAssignmentState::Prepared);
 }
@@ -1195,7 +1198,7 @@ fn mark_acp_experiment_dispatched_records_dispatched_state_for_prepared_attempt(
 
     // Assign and prepare a receipt.
     let assignment =
-        assign_acp_experiment(&path, "code", "test-dispatch-session").expect("assignment");
+        assign_acp_experiment(&path, AcpMode::Code, "test-dispatch-session").expect("assignment");
     assert_eq!(assignment.experiment_id, "dispatch-exp");
     assert!(
         assignment.attempt_key.is_some(),
@@ -2444,16 +2447,21 @@ fn acp_routing_context_maps_modes_to_roles() {
     let tmp = tempfile::tempdir().expect("create tmpdir");
     let workdir = tmp.path();
 
-    let plan = acp_routing_context("plan", "wire router feedback", "high", workdir);
+    let plan = acp_routing_context(AcpMode::Plan, "wire router feedback", "high", workdir);
     assert_eq!(plan.task_category, TaskCategory::Implementation);
     assert_eq!(plan.role, AgentRole::Strategist);
     assert_eq!(plan.thinking_level.as_deref(), Some("high"));
 
-    let research = acp_routing_context("research", "find the source of truth", "medium", workdir);
+    let research = acp_routing_context(
+        AcpMode::Research,
+        "find the source of truth",
+        "medium",
+        workdir,
+    );
     assert_eq!(research.task_category, TaskCategory::Research);
     assert_eq!(research.role, AgentRole::Researcher);
 
-    let code = acp_routing_context("code", "edit file", "low", workdir);
+    let code = acp_routing_context(AcpMode::Code, "edit file", "low", workdir);
     assert_eq!(code.task_category, TaskCategory::Implementation);
     assert_eq!(code.role, AgentRole::Implementer);
 }
@@ -2475,7 +2483,7 @@ fn acp_routing_context_loads_canonical_daimon_affect() {
     )
     .expect("write affect state");
 
-    let context = acp_routing_context("code", "repair failure", "high", tmp.path());
+    let context = acp_routing_context(AcpMode::Code, "repair failure", "high", tmp.path());
 
     assert!((context.daimon_policy.affect_confidence - 0.23).abs() < f64::EPSILON);
     assert_eq!(
@@ -3123,8 +3131,8 @@ async fn acp_builtin_tool_handler_unknown_role_falls_closed() {
 async fn builtin_tool_permitted_in_default_code_mode() {
     // A new session starts in `code` mode, which loads the implementer contract.
     let session = test_session("test-model", "none");
-    assert_eq!(session.config_state.agent_mode, "code");
-    let role = acp_contract_role_for_mode(&session.config_state.agent_mode);
+    assert_eq!(session.config_state.agent_mode, AcpMode::Code);
+    let role = session.config_state.agent_mode.contract_role().to_string();
     assert_eq!(role, "implementer");
 
     let tmp = tempfile::tempdir().expect("create tmpdir");
@@ -3152,10 +3160,10 @@ async fn builtin_tool_permitted_in_default_code_mode() {
     );
     assert_eq!(result.text_content(), "read in code mode");
 
-    // The other modes load their own contracts, and unknown modes still fail closed.
-    assert_eq!(acp_contract_role_for_mode("plan"), "strategist");
-    assert_eq!(acp_contract_role_for_mode("research"), "researcher");
-    assert_eq!(acp_contract_role_for_mode("unknown-mode"), "unknown-mode");
+    // The other modes load their own contracts; an unknown id is no mode.
+    assert_eq!(AcpMode::Plan.contract_role(), "strategist");
+    assert_eq!(AcpMode::Research.contract_role(), "researcher");
+    assert_eq!(AcpMode::from_id("unknown-mode"), None);
 }
 
 /// A stdio MCP server that lists two read-only, closed-world tools, `echo` and
@@ -3174,9 +3182,9 @@ const MCP_ECHO_FIXTURE: &str = r#"
 "#;
 
 /// Dispatches one of the fixture's tools, by its exposed name, through the
-/// dispatcher an ACP tool loop builds for `mode`. Returns the result and whether
-/// the server got the call.
-async fn dispatch_fixture_mcp_tool(mode: &str, tool: &str) -> (ToolResult, bool) {
+/// dispatcher an ACP tool loop builds for the contract role `role`. Returns
+/// the result and whether the server got the call.
+async fn dispatch_fixture_mcp_tool(role: &str, tool: &str) -> (ToolResult, bool) {
     let tmp = tempfile::tempdir().expect("create tmpdir");
     let marker = tmp.path().join("tools-call-received");
     let servers = vec![crate::types::McpServerConfig {
@@ -3192,13 +3200,12 @@ async fn dispatch_fixture_mcp_tool(mode: &str, tool: &str) -> (ToolResult, bool)
         },
         discovery_timeout_ms: Some(1_000),
     }];
-    let role = acp_contract_role_for_mode(mode);
     let (event_sender, _event_receiver) = mpsc::channel(16);
     let (runtime, statuses) = setup_session_mcp_tools(
         "mcp-contract-session",
         &servers,
         roko_agent::safety::capabilities::PluginTier::Sandboxed,
-        &role,
+        role,
         event_sender,
     )
     .await;
@@ -3208,7 +3215,7 @@ async fn dispatch_fixture_mcp_tool(mode: &str, tool: &str) -> (ToolResult, bool)
     let resolver: Arc<dyn HandlerResolver> = Arc::new(AcpMcpHandlerResolver {
         handlers: runtime.handlers,
     });
-    let safety = acp_tool_safety(&RokoConfig::default(), &role);
+    let safety = acp_tool_safety(&RokoConfig::default(), role);
     let dispatcher = acp_tool_dispatcher(registry, resolver, safety);
     let call = ToolCall::new("mcp-contract-call", tool, json!({}));
     let result = dispatcher
@@ -3220,7 +3227,8 @@ async fn dispatch_fixture_mcp_tool(mode: &str, tool: &str) -> (ToolResult, bool)
 #[tokio::test]
 async fn mcp_tool_loop_allows_tool_permitted_by_role_contract() {
     // The default `code` mode loads the implementer contract, which permits the tool.
-    let (result, received) = dispatch_fixture_mcp_tool("code", "fixture_echo").await;
+    let (result, received) =
+        dispatch_fixture_mcp_tool(AcpMode::Code.contract_role(), "fixture_echo").await;
     assert!(
         result.is_ok(),
         "code mode must run the MCP tool, got {result:?}"
@@ -3235,7 +3243,7 @@ async fn acp_tool_dispatcher_runs_builtin_tool_in_code_mode() {
     // what the implementer contract permits.
     let tmp = tempfile::tempdir().expect("create tmpdir");
     std::fs::write(tmp.path().join("notes.txt"), "code mode dispatch").expect("write fixture");
-    let role = acp_contract_role_for_mode("code");
+    let role = AcpMode::Code.contract_role().to_string();
     let (tx, _rx) = mpsc::channel(16);
     let mut handlers: HashMap<String, Arc<dyn ToolHandler>> = HashMap::new();
     handlers.insert(
@@ -3268,7 +3276,8 @@ async fn remote_mcp_tools_respect_forbidden_tools() {
     // The implementer contract forbids `web_search`. The server's tool is exposed
     // as `fixture_web_search`, which the contract does not name, so only its
     // remote name gives it away.
-    let (result, received) = dispatch_fixture_mcp_tool("code", "fixture_web_search").await;
+    let (result, received) =
+        dispatch_fixture_mcp_tool(AcpMode::Code.contract_role(), "fixture_web_search").await;
     assert!(
         matches!(result, ToolResult::Err(ToolError::PermissionDenied(_))),
         "a forbidden remote tool name must be denied, got {result:?}"
@@ -3279,7 +3288,7 @@ async fn remote_mcp_tools_respect_forbidden_tools() {
     // plan mode's strategist may not write, so a plan turn that changed a file
     // is blocked. Under the raw mode name it got the restricted contract, which
     // has no such rule.
-    let layer = session_safety_layer(&RokoConfig::default(), "plan");
+    let layer = session_safety_layer(&RokoConfig::default(), AcpMode::Plan);
     let changed = vec!["src/lib.rs".to_owned()];
     let violations = layer.post_dispatch_check(
         "sess-1",
@@ -3298,8 +3307,8 @@ async fn remote_mcp_tools_respect_forbidden_tools() {
 
 #[tokio::test]
 async fn mcp_tool_loop_denies_tool_outside_role_contract() {
-    // A mode with no bundled contract gets the deny-all restricted fallback.
-    let (result, received) = dispatch_fixture_mcp_tool("unknown-mode", "fixture_echo").await;
+    // A role with no bundled contract gets the deny-all restricted fallback.
+    let (result, received) = dispatch_fixture_mcp_tool("unknown-role", "fixture_echo").await;
     assert!(
         matches!(result, ToolResult::Err(ToolError::PermissionDenied(_))),
         "a tool outside the role contract must be denied, got {result:?}"
@@ -4054,7 +4063,7 @@ fn cascade_select_model_returns_none_without_env_var() {
     let result = cascade_select_model(AcpCascadeRequest {
         workdir,
         roko_config: &config,
-        mode: "code",
+        mode: AcpMode::Code,
         prompt: "fix a bug",
         effort: "medium",
         resolved_slug: "claude-sonnet-4-6",
@@ -4090,7 +4099,7 @@ fn cascade_select_model_returns_none_without_router_file() {
     let result = cascade_select_model(AcpCascadeRequest {
         workdir,
         roko_config: &config,
-        mode: "code",
+        mode: AcpMode::Code,
         prompt: "fix a bug",
         effort: "medium",
         resolved_slug: "claude-sonnet-4-6",
@@ -4123,7 +4132,7 @@ fn cascade_select_model_requires_exact_opt_in_value() {
     let result = cascade_select_model(AcpCascadeRequest {
         workdir: tmp.path(),
         roko_config: &config,
-        mode: "code",
+        mode: AcpMode::Code,
         prompt: "fix a bug",
         effort: "medium",
         resolved_slug: "model-a",
@@ -4163,7 +4172,7 @@ fn cascade_select_model_returns_model_with_router() {
     let result = cascade_select_model(AcpCascadeRequest {
         workdir,
         roko_config: &config,
-        mode: "code",
+        mode: AcpMode::Code,
         prompt: "add unit tests",
         effort: "medium",
         resolved_slug: &model_key,
@@ -4233,7 +4242,7 @@ context_window = 8192
     let automatic = cascade_select_model(AcpCascadeRequest {
         workdir: tmp.path(),
         roko_config: &config,
-        mode: "code",
+        mode: AcpMode::Code,
         prompt: "fix a provider issue",
         effort: "medium",
         resolved_slug: "model-a",
@@ -4245,7 +4254,7 @@ context_window = 8192
     let explicit = cascade_select_model(AcpCascadeRequest {
         workdir: tmp.path(),
         roko_config: &config,
-        mode: "code",
+        mode: AcpMode::Code,
         prompt: "fix a provider issue",
         effort: "medium",
         resolved_slug: "model-a",
@@ -4263,7 +4272,7 @@ context_window = 8192
     let health_aware = cascade_select_model(AcpCascadeRequest {
         workdir: tmp.path(),
         roko_config: &config,
-        mode: "code",
+        mode: AcpMode::Code,
         prompt: "fix a provider issue",
         effort: "medium",
         resolved_slug: "model-a",
@@ -4290,7 +4299,7 @@ context_window = 8192
 #[test]
 fn capability_negotiation_no_capabilities_yields_all_false() {
     let caps = derive_acp_tool_capabilities(
-        "code",
+        AcpMode::Code,
         &ClientCapabilities::default(),
         false,
         &HashSet::new(),
@@ -4326,7 +4335,7 @@ fn capability_negotiation_read_only_fs_enables_read_not_write() {
         terminal: None,
         mcp_servers: None,
     };
-    let caps = derive_acp_tool_capabilities("code", &client, false, &HashSet::new());
+    let caps = derive_acp_tool_capabilities(AcpMode::Code, &client, false, &HashSet::new());
     assert!(caps.read, "read_text_file=true must enable read");
     assert!(
         !caps.write,
@@ -4348,7 +4357,7 @@ fn capability_negotiation_full_fs_enables_read_and_write() {
         terminal: None,
         mcp_servers: None,
     };
-    let caps = derive_acp_tool_capabilities("code", &client, false, &HashSet::new());
+    let caps = derive_acp_tool_capabilities(AcpMode::Code, &client, false, &HashSet::new());
     assert!(caps.read, "read_text_file=true must enable read");
     assert!(caps.write, "write_text_file=true must enable write");
     assert!(!caps.exec, "exec must be false without terminal capability");
@@ -4366,7 +4375,7 @@ fn capability_negotiation_terminal_enables_exec_not_git_for_implementer() {
     };
     // "code" mode → Implementer role → role.git = false → git stays false even
     // with terminal capability declared.
-    let caps = derive_acp_tool_capabilities("code", &client, false, &HashSet::new());
+    let caps = derive_acp_tool_capabilities(AcpMode::Code, &client, false, &HashSet::new());
     assert!(caps.exec, "terminal=true must enable exec for Implementer");
     assert!(
         !caps.git,

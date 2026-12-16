@@ -15,6 +15,9 @@ source = "audit compose-acp COMP-13 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE2 (compose)"
 anchors = ["crates/roko-acp/src/bridge_events/cost.rs::acp_role_for_mode", "crates/roko-acp/src/bridge_events/cost.rs::acp_contract_role_for_mode", "crates/roko-acp/src/runner.rs::safety_layer_for_mode"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qw 'fn test_session_set_mode' crates/roko-acp/tests/protocol_conformance.rs && cargo test -p roko-acp --test protocol_conformance test_session_set_mode"
 +++
 
 ## Problem

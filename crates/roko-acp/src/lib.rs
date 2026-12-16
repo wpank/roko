@@ -12,6 +12,7 @@ pub mod config_watch;
 pub mod event_forward;
 pub mod handler;
 pub(crate) mod knowledge;
+pub mod mode;
 pub mod pipeline;
 pub mod runner;
 pub mod session;
@@ -21,3 +22,4 @@ pub mod workflow;
 
 pub use config::AcpConfig;
 pub use handler::run_acp_server;
+pub use mode::AcpMode;

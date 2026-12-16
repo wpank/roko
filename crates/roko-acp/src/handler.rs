@@ -18,6 +18,7 @@ use crate::{
     bridge_events::{BridgeEventsError, run_begun_prompt},
     config::AcpConfig,
     config_watch::ConfigWatcher,
+    mode::AcpMode,
     session::{AcpSession, CancelToken, SessionManager},
     transport::{StdioTransport, TransportError},
     types::{
@@ -707,7 +708,13 @@ async fn handle_request(
                 Ok(session) => session,
                 Err(error) => return send_error_response(transport, id, error).await,
             };
-            session.set_mode(params.mode_id);
+            let Some(mode) = AcpMode::from_id(&params.mode_id) else {
+                let modes = AcpMode::ALL.map(AcpMode::id).join(", ");
+                let message = format!("unknown mode '{}': expected one of {modes}", params.mode_id);
+                return send_error_response(transport, id, json_rpc_error(INVALID_PARAMS, message))
+                    .await;
+            };
+            session.set_mode(mode);
             let result = ConfigUpdateResult {
                 config_options: session.config_options(),
             };

@@ -14,7 +14,7 @@ use roko_agent::ModelCallService;
 use roko_agent::provider::error_classify::classify_failure_text;
 use roko_core::ContentHash;
 use roko_core::DaimonPolicy;
-use roko_core::agent::{AgentRole, ResolvedModel, resolve_model};
+use roko_core::agent::{ResolvedModel, resolve_model};
 use roko_core::config::schema::RokoConfig;
 use roko_core::defaults::DEFAULT_REQUEST_TIMEOUT_MS;
 use roko_core::task::{TaskCategory, TaskComplexityBand};
@@ -28,6 +28,7 @@ use roko_neuro::KnowledgeTier;
 use tokio::task;
 use tracing::{debug, error, info, warn};
 
+use crate::mode::AcpMode;
 use crate::session::AcpSession;
 use crate::types::{ClientCapabilities, PermissionAction, StopReason};
 use roko_core::tool::ToolPermission;
@@ -110,15 +111,15 @@ pub(crate) async fn append_acp_episode(
         .or(stream_error)
         .unwrap_or("");
     let output_hash = ContentHash::of(output_source.as_bytes()).to_hex();
-    let mode = session.config_state.agent_mode.clone();
-    let mut episode = Episode::new(mode.clone(), session.session_id.clone());
+    let mode = session.config_state.agent_mode.id();
+    let mut episode = Episode::new(mode, session.session_id.clone());
 
     episode.kind = if is_pipeline_dispatch {
         format!("acp-pipeline-{workflow_config}")
     } else {
         "acp-dispatch".to_string()
     };
-    episode.agent_template = mode.clone();
+    episode.agent_template = mode.to_string();
     episode.model = resolved.slug.clone();
     episode.backend = resolved.provider_kind.label().to_string();
     episode.trigger_kind = if is_pipeline_dispatch {
@@ -485,35 +486,16 @@ pub(crate) async fn emit_acp_efficiency_event(workdir: &Path, event: AgentEffici
     }
 }
 
-pub(crate) fn acp_role_for_mode(mode: &str) -> AgentRole {
-    match mode {
-        "plan" => AgentRole::Strategist,
-        "research" => AgentRole::Researcher,
-        _ => AgentRole::Implementer,
-    }
-}
-
-/// The role whose bundled `AgentContract` gates an ACP session's tools. Contracts are
-/// named after roles, not modes, so `code` maps to `implementer`, `plan` to
-/// `strategist` and `research` to `researcher`. Any other mode keeps its name, finds no
-/// contract, and gets the deny-all restricted fallback.
-pub(crate) fn acp_contract_role_for_mode(mode: &str) -> String {
-    match mode.trim() {
-        mode @ ("code" | "plan" | "research") => acp_role_for_mode(mode).to_string(),
-        other => other.to_owned(),
-    }
-}
-
 /// Intersect the ACP client's session declarations with the selected role's
 /// permission ceiling. Interactive allow/always-allow decisions remain a
 /// separate per-call gate in `AcpBuiltinToolHandler`.
 pub(crate) fn derive_acp_tool_capabilities(
-    mode: &str,
+    mode: AcpMode,
     client: &ClientCapabilities,
     has_session_mcp: bool,
     trusted_actions: &HashSet<PermissionAction>,
 ) -> ToolPermission {
-    let role = acp_role_for_mode(mode).tool_permissions();
+    let role = mode.role().tool_permissions();
     let fs = client.fs.as_ref();
     let mcp = client.mcp_servers == Some(true) && has_session_mcp;
     let write = fs.map_or_else(
@@ -539,19 +521,19 @@ pub(crate) fn derive_acp_tool_capabilities(
 }
 
 pub(crate) fn acp_routing_context(
-    mode: &str,
+    mode: AcpMode,
     prompt: &str,
     effort: &str,
     workdir: &Path,
 ) -> RoutingContext {
     let _prompt_len = prompt.len();
-    let task_category = if mode == "research" {
+    let task_category = if mode == AcpMode::Research {
         TaskCategory::Research
     } else {
         TaskCategory::Implementation
     };
 
-    let role = acp_role_for_mode(mode);
+    let role = mode.role();
 
     // T4: Load DaimonState from disk so affect-based routing actually works.
     // Canonical path is .roko/daimon/affect.json; fall back to legacy

@@ -161,7 +161,7 @@ The `SessionConfigState` maps directly to the editor's dropdown controls:
 // crates/roko-acp/src/session.rs
 
 pub struct SessionConfigState {
-    pub agent_mode: String,        // "code"
+    pub agent_mode: AcpMode,       // code, plan or research
     pub provider: String,          // maps to [providers.*] in roko.toml
     pub model: String,             // maps to [models.*] in roko.toml
     pub model_selection_explicit: bool, // true if user picked it
@@ -177,6 +177,13 @@ pub struct SessionConfigState {
 Config updates flow through `session/config/update` (or the alias
 `session/set_config_option`) and trigger a `config_option_update` notification
 back to the editor so dropdowns reflect the new state.
+
+The mode is `AcpMode` (`crates/roko-acp/src/mode.rs`), read once from the id the
+editor sends: `session/set_mode` takes the ids `session/new` lists (`code`,
+`plan`, `research`) and refuses any other with `INVALID_PARAMS`, leaving the mode
+as it was. Everything a mode decides follows from its role (`AcpMode::role`):
+the system prompt's identity, and the `AgentContract` that gates the session's
+tools and its pre- and post-dispatch checks (`AcpMode::contract_role`).
 
 ### 2.4 Garbage Collection
 
@@ -498,7 +505,7 @@ fn safety_layer_for_pipeline_role_with_sandbox(
     role: &str,
     sandbox_level: RunnerSandboxLevel,
 ) -> SafetyLayer {
-    safety_layer_for_mode(role).with_sandbox_level(sandbox_level.into())
+    safety_layer_for_pipeline_role(role).with_sandbox_level(sandbox_level.into())
 }
 ```
 

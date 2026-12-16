@@ -25,6 +25,9 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
 - `SessionManager` and `AcpSession` (`src/session.rs`): per-session mode, model, history, pinned files, budget and
   permissions. `AcpSession::build_system_prompt` builds the system prompt with roko-compose's `RoleSystemPromptSpec`
   for the editor surface (`PromptSurface::Editor`).
+- `AcpMode` (`src/mode.rs`): a session's mode, `code`, `plan` or `research`, read once from the editor's id. Its
+  role (`AcpMode::role`) gives the system prompt's identity, and its contract role the `AgentContract` that gates the
+  session's tools and checks.
 - `handle_session_prompt` (`src/bridge_events/mod.rs`): answers one `session/prompt` and streams `session/update`
   notifications back (`stream_events_to_editor`). Failover is in `src/bridge_events/failover.rs`.
 - `run_workflow_pipeline` (`src/runner.rs`) drives `PipelineState` (`src/pipeline.rs`), a state machine with no side
@@ -40,7 +43,8 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
 
 1. **Transport and sessions.** `run_acp_server` (`src/handler.rs`) reads line-delimited JSON-RPC from stdin through
    `StdioTransport` and answers `initialize`, `session/new` and the other session methods from the
-   `SessionManager`, which keeps one `AcpSession` per editor session. A `session/prompt` takes its session out of the
+   `SessionManager`, which keeps one `AcpSession` per editor session. `session/set_mode` takes the mode ids
+   `session/new` lists and refuses any other (`INVALID_PARAMS`). A `session/prompt` takes its session out of the
    manager and runs as its own task (`start_prompt`, then `run_begun_prompt`, the body `handle_session_prompt`
    wraps). The loop keeps reading stdin: it routes that session's `session/cancel` and the editor's replies (to a
    permission request, say) to the task, holds the session's other requests until the prompt finishes, and serves
@@ -87,6 +91,7 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
 - An explicit model selection or an experiment's model pins a prompt. Otherwise a provider that cannot take the
   prompt is passed over, and one that refuses it hands it to the next usable model in the same turn.
 - A prompt's learning writes land before `handle_session_prompt` returns.
+- A mode is one of the ids `session/new` lists; no other id becomes a mode, and none becomes `code`.
 
 Files under `.roko/`:
 
@@ -112,7 +117,7 @@ cargo test -p roko-acp --test provider_failover
 ```
 
 - `tests/protocol_conformance.rs`: the protocol methods over an in-memory transport: initialize, new, list, prompt
-  and cancel a session, errors, and config warnings.
+  and cancel a session, set its mode, errors, and config warnings.
 - `tests/provider_failover.rs`: failover between fake Claude CLIs, and a quarantined provider skipped next time.
 - `tests/telemetry_integration.rs`: a prompt writes its episode, router observation and usage update; a failed
   dispatch still logs its episode.

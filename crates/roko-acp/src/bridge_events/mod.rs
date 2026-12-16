@@ -29,9 +29,9 @@ pub(crate) use context::{
 };
 pub use cost::calculate_cost_for_model_slug;
 pub(crate) use cost::{
-    acp_contract_role_for_mode, acp_dispatch_succeeded, acp_efficiency_event, acp_learning_success,
-    append_acp_episode, derive_acp_tool_capabilities, emit_acp_efficiency_event,
-    truncate_assistant_history, truncate_to_title,
+    acp_dispatch_succeeded, acp_efficiency_event, acp_learning_success, append_acp_episode,
+    derive_acp_tool_capabilities, emit_acp_efficiency_event, truncate_assistant_history,
+    truncate_to_title,
 };
 pub(crate) use dispatch::{run_anthropic_cognitive_task, run_openai_compat_cognitive_task};
 pub(crate) use experiments::{
@@ -72,6 +72,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::event_forward::AcpEventForwarder;
 use crate::knowledge::{DispatchKnowledge, append_context, query_dispatch_knowledge};
+use crate::mode::AcpMode;
 use crate::{
     session::{AcpSession, CancelToken},
     transport::{StdioTransport, TransportResult},
@@ -93,8 +94,8 @@ pub(crate) mod knowledge_helpers {
 /// The safety layer for a prompt's pre- and post-dispatch checks: the configured
 /// policies plus the contract of the session mode's role. Missing contracts fall
 /// closed.
-fn session_safety_layer(roko_config: &RokoConfig, mode: &str) -> SafetyLayer {
-    SafetyLayer::from_config(roko_config).with_role(acp_contract_role_for_mode(mode))
+fn session_safety_layer(roko_config: &RokoConfig, mode: AcpMode) -> SafetyLayer {
+    SafetyLayer::from_config(roko_config).with_role(mode.contract_role())
 }
 
 /// Maps cognitive events to ACP `session/update` notifications and streams them to the editor.
@@ -370,9 +371,9 @@ where
         // assign_acp_experiment acquires a std::sync::Mutex and reads from disk,
         // so run it on a blocking thread to avoid stalling the tokio runtime.
         let path = experiment_path.clone();
-        let mode = session.config_state.agent_mode.clone();
+        let mode = session.config_state.agent_mode;
         let sid = session.session_id.clone();
-        tokio::task::spawn_blocking(move || assign_acp_experiment(&path, &mode, &sid))
+        tokio::task::spawn_blocking(move || assign_acp_experiment(&path, mode, &sid))
             .await
             .unwrap_or_else(|error| {
                 warn!(
@@ -417,7 +418,7 @@ where
         cascade_select_model(AcpCascadeRequest {
             workdir,
             roko_config,
-            mode: &session.config_state.agent_mode,
+            mode: session.config_state.agent_mode,
             prompt: &prompt_text,
             effort: &session.config_state.effort,
             resolved_slug: &requested_resolved.slug,
@@ -645,9 +646,9 @@ where
     let session_mcp_servers = session.mcp_servers.clone();
     let session_mcp_config_path = session.mcp_config_path.clone();
     let session_tools_enabled = session.tools_enabled;
-    let session_agent_role = acp_contract_role_for_mode(&session.config_state.agent_mode);
+    let session_agent_role = session.config_state.agent_mode.contract_role().to_string();
     let session_tool_capabilities = derive_acp_tool_capabilities(
-        &session.config_state.agent_mode,
+        session.config_state.agent_mode,
         &session.client_capabilities,
         !session_mcp_servers.is_empty(),
         &session.always_allowed,
@@ -661,7 +662,7 @@ where
     let shared_run = session.shared_run.clone();
     // SP-1: build a restrictive layer per dispatch; missing contracts fall closed.
     let pre_dispatch_violation = {
-        let safety = session_safety_layer(&roko_config, &session.config_state.agent_mode);
+        let safety = session_safety_layer(&roko_config, session.config_state.agent_mode);
         match safety.pre_dispatch_check_with_context(
             &session.session_id,
             "session-prompt",
@@ -986,12 +987,12 @@ where
         && !sr.assistant_text.is_empty()
     {
         let changed_files = worktree_before.changed_files(&workdir_for_logging);
-        let mode = &session.config_state.agent_mode;
+        let mode = session.config_state.agent_mode;
         let safety = session_safety_layer(&roko_config_for_logging, mode);
         let violations = safety.post_dispatch_check(
             &session.session_id,
             "session-prompt",
-            &acp_contract_role_for_mode(mode),
+            mode.contract_role(),
             &sr.assistant_text,
             &changed_files,
         );

@@ -24,8 +24,8 @@ features:
     details: DAG-of-Cells execution with parallel waves, conditional routing, cost budgets, and checkpoint resume.
     link: /03-GRAPH
     linkText: Explore
-  - title: 19-Gate Pipeline
-    details: Seven rungs of automated verification with adaptive EMA thresholds and continuous progress signals.
+  - title: Gates and Verification
+    details: Every try is checked by its task's own verify steps and the workspace's rungs; a seven-rung gate ladder with adaptive EMA thresholds.
     link: /07-GATES
     linkText: Details
   - title: Learning and Memory

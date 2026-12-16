@@ -516,16 +516,14 @@ pub(super) fn manifest_target_for_path(
 
 // ── Targeted cargo check ────────────────────────────────────────────────
 
-/// Select a single Cargo target only when FAST mode can prove every changed
-/// Rust file belongs to that exact target.  Module files are intentionally
-/// ambiguous because Cargo metadata does not reveal which roots include them.
+/// Select a single Cargo target for a FAST rung only when every changed
+/// Rust file provably belongs to that exact target.  Module files are
+/// intentionally ambiguous because Cargo metadata does not reveal which roots
+/// include them.
 pub(super) fn targeted_cargo_check(
     workdir: &Path,
     target_crates: &[String],
 ) -> Option<TargetedCargoCheck> {
-    if !super::gate_dispatch::fast_mode_enabled() {
-        return None;
-    }
     let packages = target_crates
         .iter()
         .filter(|package| package.as_str() != "workspace")

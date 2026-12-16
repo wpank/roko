@@ -12,7 +12,7 @@
 
 1. [Everything is a Signal](#1-everything-is-a-signal)
 2. [Graph Engine as Sole Executor](#2-graph-engine-as-sole-executor)
-3. [Nineteen Gates in a Seven-Rung Pipeline](#3-nineteen-gates-in-a-seven-rung-pipeline)
+3. [Gates in a Seven-Rung Pipeline](#3-gates-in-a-seven-rung-pipeline)
 4. [Cascade Model Routing](#4-cascade-model-routing)
 5. [Affect-Aware Dispatch (Daimon)](#5-affect-aware-dispatch-daimon)
 6. [JSONL-Based Durable State](#6-jsonl-based-durable-state)
@@ -161,9 +161,9 @@ The convergence to one engine was a hard-won lesson. Here is the timeline:
 
 ---
 
-## 3. Nineteen Gates in a Seven-Rung Pipeline
+## 3. Gates in a Seven-Rung Pipeline
 
-**Decision**: Agent output is verified by up to 19 gate types organized into 7
+**Decision**: Agent output is verified by gates, the costlier ones organized into 7
 rungs. Rungs execute in order of increasing cost; failure at any rung can halt the
 pipeline. Gate thresholds adapt automatically using exponential moving averages.
 
@@ -181,7 +181,7 @@ waste:
 - **Rung 6 (Integration + LLM Judge)** is expensive (minutes + API cost) but catches
   subtle semantic issues that cheaper gates miss.
 
-**The 19 gates**:
+**The gates** ([roko-gate's README](../../../../crates/roko-gate/README.md) says which caller runs which):
 
 | Gate | Rung | What it checks |
 |------|------|---------------|
@@ -196,11 +196,8 @@ waste:
 | IntegrationGate | 6 | Do full integration scenarios pass? |
 | LlmJudgeGate | 6 | Does an LLM evaluator rate the code as good? |
 | DiffGate | -- | Post-task diff analysis (standalone) |
-| CodeExecutionGate | -- | Sandboxed code execution (standalone) |
-| ShellGate | -- | Arbitrary shell command verification (standalone) |
+| ShellGate | -- | One shell command: every plan task's verify steps and `[[gates.rungs]]` (standalone) |
 | BenchmarkRegressionGate | -- | Performance regression check (standalone) |
-| FormatCheckGate | -- | Code formatting (cargo fmt) check (standalone) |
-| SecurityScanGate | -- | Security vulnerability scanning (standalone) |
 
 **Why adaptive thresholds**: Fixed thresholds create a dilemma. Set them too high
 and you reject too much (wasting money on retries of slightly imperfect code). Set
@@ -563,7 +560,7 @@ the mapping influenced real design choices about how to decompose agent capabili
 | Action | AgentDispatcher (12 LLM backends) | roko-agent |
 | Perception | Conductor observers (12 watchers) | roko-conductor |
 | Learning | Online (feedback) + Offline (dreams) | roko-learn + roko-dreams |
-| Grounding | GatePipeline (19 gates verify against reality) | roko-gate |
+| Grounding | Gates verify against reality | roko-gate |
 
 **Why CoALA?** Because it provides a principled decomposition of agent capabilities
 that prevented ad-hoc feature accumulation. Without a cognitive architecture, agent
@@ -599,7 +596,7 @@ action. This produced several concrete design improvements:
 - `crates/roko-dreams/` (offline learning with 7-phase consolidation cycle)
 - `crates/roko-conductor/` (perception: 12 watchers with circuit breaker)
 - `crates/roko-agent/` (action: 12 LLM backends with tool loop)
-- `crates/roko-gate/` (grounding: 19 gates verify against reality)
+- `crates/roko-gate/` (grounding: gates verify against reality)
 
 ---
 
@@ -879,7 +876,7 @@ interface.
 |---|----------|---------------|-----------|
 | 1 | Everything is a Signal | Uniform operations across all domains | signal.rs, kind.rs |
 | 2 | Graph sole executor | One engine, one checkpoint format, one bug surface | engine.rs, topo.rs |
-| 3 | 19 gates / 7 rungs | LLM output is unreliable; cheap gates first | gate_pipeline.rs |
+| 3 | Gates in 7 rungs | LLM output is unreliable; cheap gates first | gate_pipeline.rs |
 | 4 | Cascade routing | Cold-start-safe model selection with learning | cascade_router.rs |
 | 5 | Affect dispatch | Adapt to failure patterns, avoid blind retries | lib.rs (daimon) |
 | 6 | JSONL state | Human-readable, no server, append-only, portable | file_substrate.rs |

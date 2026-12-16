@@ -853,6 +853,15 @@ pub fn resolve_worktree_per_task(flag: Option<bool>, workdir: &Path) -> bool {
         .unwrap_or_default()
         .runner
         .worktree_per_task;
+    isolates_when_configured(configured, workdir)
+}
+
+/// Whether a run in `workdir` isolates each task when `[runner]
+/// worktree_per_task` reads `configured`: only where the workdir can be
+/// isolated ([`worktree_isolation_blocker`]); a setting that cannot be
+/// honoured is logged, and the tasks run in the shared working tree.
+#[must_use]
+pub fn isolates_when_configured(configured: bool, workdir: &Path) -> bool {
     if configured && let Some(blocker) = worktree_isolation_blocker(workdir) {
         tracing::warn!(
             workdir = %workdir.display(),

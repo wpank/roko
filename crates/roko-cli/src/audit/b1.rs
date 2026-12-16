@@ -364,7 +364,7 @@ impl Layout {
             return Run::Passed;
         }
         let failed = match self {
-            Self::Rust { .. } => output.contains("test result: FAILED"),
+            Self::Rust { .. } => roko_gate::tool_output::libtest::failed(output),
             Self::Python => code == Some(1),
             Self::Shell => true,
         };

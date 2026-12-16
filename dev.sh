@@ -1295,15 +1295,16 @@ create_pipeline_workspace() {
   PIPELINE_STEP_TIMES=()
   PIPELINE_STEP_RESULTS=()
 
-  # Init workspace
+  # Init workspace. `roko init` initializes the directory it is given, not
+  # --repo; --repo keeps roko's own log in the workspace too.
   info "Creating workspace: $PIPELINE_WORKSPACE"
   if $PIPELINE_DRY_RUN; then
-    info "(dry-run) would run: $roko --repo $PIPELINE_WORKSPACE init"
+    info "(dry-run) would run: $roko --repo $PIPELINE_WORKSPACE init $PIPELINE_WORKSPACE"
     ok "Workspace ready (dry-run): $PIPELINE_WORKSPACE"
     return 0
   fi
 
-  if ! $roko --repo "$PIPELINE_WORKSPACE" init 2>&1; then
+  if ! $roko --repo "$PIPELINE_WORKSPACE" init "$PIPELINE_WORKSPACE" 2>&1; then
     err "roko init failed in $PIPELINE_WORKSPACE"
     return 1
   fi
@@ -1722,19 +1723,21 @@ pipeline_cost_race() {
   local start_time=$SECONDS
 
   echo ""
-  echo "${BOLD}Cost Race${RESET}: naive (no replan) vs cascade (full pipeline)"
+  echo "${BOLD}Cost Race${RESET}: naive (--no-cascade, the default model) vs cascade routing"
   [ -n "$PIPELINE_MODEL" ] && echo "${DIM}Model: $PIPELINE_MODEL${RESET}"
   [ -n "$PIPELINE_PROVIDER" ] && echo "${DIM}Provider: $PIPELINE_PROVIDER${RESET}"
   echo "${DIM}Workspace: $PIPELINE_WORKSPACE${RESET}"
   echo ""
+  # The global --model skips the cascade router, so both runs would use one model.
+  [ -n "$PIPELINE_MODEL" ] && warn "--model pins both runs to $PIPELINE_MODEL: the cascade run is not routed"
 
   local prompt='Build a CLI calculator in Rust'
 
-  run_step 1 $total "Naive run (--no-replan)" \
-    "run \"$prompt\" --no-replan" \
+  run_step 1 $total "Naive run (--no-cascade)" \
+    "run \"$prompt\" --no-cascade" \
     180 || failed=1
 
-  run_step 2 $total "Cascade run (full pipeline)" \
+  run_step 2 $total "Cascade run (routed)" \
     "run \"$prompt\"" \
     180 || failed=1
 
@@ -1753,7 +1756,7 @@ pipeline_gate_retry() {
   local start_time=$SECONDS
 
   echo ""
-  echo "${BOLD}Gate Retry${RESET}: run → fail gates → classify → replan → retry"
+  echo "${BOLD}Gate Retry${RESET}: run → fail gates → classify → retry with feedback"
   [ -n "$PIPELINE_MODEL" ] && echo "${DIM}Model: $PIPELINE_MODEL${RESET}"
   [ -n "$PIPELINE_PROVIDER" ] && echo "${DIM}Provider: $PIPELINE_PROVIDER${RESET}"
   echo "${DIM}Workspace: $PIPELINE_WORKSPACE${RESET}"
@@ -1999,9 +2002,6 @@ cmd_pipeline() {
   case "$scenario" in
     plan|plan-pipeline)
       pipeline_plan $keep ;;
-    prd|prd-pipeline)
-      err "The prd pipeline went with roko prd (2026-10-02); use: ./dev.sh pipeline plan"
-      return 1 ;;
     research|research-loop)
       pipeline_research $keep ;;
     race|cost-race)
@@ -2036,8 +2036,8 @@ cmd_pipeline() {
       echo ""
       echo "  ${CYAN}plan${RESET}        Plan Pipeline: prompt → plan → validate → execute → status"
       echo "  ${CYAN}research${RESET}    Research Loop: research → plan → research-enhance → execute → learn"
-      echo "  ${CYAN}race${RESET}        Cost Race: naive (no replan) vs cascade (full pipeline)"
-      echo "  ${CYAN}gate${RESET}        Gate Retry: run → fail gates → classify → replan → retry"
+      echo "  ${CYAN}race${RESET}        Cost Race: naive (--no-cascade) vs cascade routing"
+      echo "  ${CYAN}gate${RESET}        Gate Retry: run → fail gates → classify → retry with feedback"
       echo "  ${CYAN}providers${RESET}   Provider Test: same prompt to N providers"
       echo "  ${CYAN}all${RESET}         Run all pipelines sequentially"
       echo ""
@@ -2054,7 +2054,7 @@ cmd_pipeline() {
       echo "  ./dev.sh pipeline plan --model glm-4-plus          Run with specific model"
       echo "  ./dev.sh pipeline plan --provider anthropic        Force anthropic for run steps"
       echo "  ./dev.sh pipeline gate --model gpt-4o --keep       Gate retry with GPT-4o, keep workspace"
-      echo "  ./dev.sh pipeline race --model claude-sonnet-4-20250514   Compare naive vs cascade with Sonnet"
+      echo "  ./dev.sh pipeline race --keep                      Compare naive vs cascade routing, keep workspace"
       echo "  ./dev.sh pipeline providers --providers anthropic,openai  Test only 2 providers"
       echo "  ./dev.sh pipeline all --model glm-4-plus           Full suite with one model"
       echo "  ./dev.sh pipeline plan --dry-run                   Preview commands without running"
@@ -2218,7 +2218,7 @@ PIPELINES (./dev.sh pipeline <name>)
   plan          Plan Pipeline: prompt → plan → validate → execute → status
   research      Research Loop: research → plan → research-enhance → execute → learn
   race          Cost Race: naive vs cascade routing
-  gate          Gate Retry: fail → classify → replan → retry
+  gate          Gate Retry: fail → classify → retry with feedback
   providers     Provider Test: same prompt to N providers
   all           Run all pipelines sequentially
 

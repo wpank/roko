@@ -76,7 +76,7 @@ fn extract_ghost_turn_event(signal: &Signal) -> Option<GhostTurnEvent> {
 
 impl roko_core::Cell for GhostTurnWatcher {
     fn cell_id(&self) -> &str {
-        "LGhost-LTurn-LWatcher"
+        WATCHER_NAME
     }
     fn cell_name(&self) -> &str {
         "GhostTurnWatcher"

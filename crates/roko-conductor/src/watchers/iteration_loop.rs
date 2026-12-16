@@ -1,24 +1,38 @@
-//! Iteration loop watcher: detects repeated gate-fail retries without progress.
+//! Iteration-loop watcher: a task whose verify runs keep failing.
 //!
-//! When the same plan repeatedly cycles through gate failures without
-//! advancing to a later phase, this watcher fires a critical signal to abort.
+//! It reads the `GateVerdict` signals of a task's settled verify runs, as
+//! roko-cli's `gate_verdict_signal` writes them (`plan_id`, `task` and
+//! `passed` in the body), and fires once the latest task's last runs failed
+//! [`MAX_IMPLEMENTER_ATTEMPTS`] times in a row, or the configured count; a
+//! pass starts the count again.
+//!
+//! It fires at `warning`, not `critical`: the task's retry budget and the
+//! model ladder already bound its retries, so the watcher only says that the
+//! task is looping. The conductor lists it before the watchers that name a
+//! failure's cause (`test-failure-budget`, `compile-fail-repeat`), and the
+//! worst-severity policy gives a tie to the later watcher, so their advice
+//! wins when they fire on the same runs (find-06bbc6).
 
 use roko_core::{Body, Context, Kind, React, Signal};
 
-/// Maximum implementer attempts before firing.
+/// Failed verify runs in a row before the watcher fires.
 pub const MAX_IMPLEMENTER_ATTEMPTS: usize = 3;
 /// Docs-compatible alias for [`MAX_IMPLEMENTER_ATTEMPTS`].
 pub const MAX_ITERATION_LOOP: usize = MAX_IMPLEMENTER_ATTEMPTS;
 
 /// Tag key marking signals from this watcher.
 pub const WATCHER_NAME: &str = "iteration-loop";
-const PLAN_ID_TAG: &str = "plan_id";
-const PLAN_EVENT_FIELD: &str = "event";
+/// JSON field naming a verdict's plan.
+const PLAN_ID_FIELD: &str = "plan_id";
+/// JSON field naming a verdict's task.
+const TASK_FIELD: &str = "task";
+/// JSON field saying whether the verify run passed.
+const PASSED_FIELD: &str = "passed";
 
-/// Detects repeated gate-fail cycles for a single plan.
+/// Detects a task whose verify runs fail again and again.
 #[derive(Debug, Clone)]
 pub struct IterationLoopWatcher {
-    /// Max implementer restarts before firing.
+    /// Failed runs in a row before firing.
     max_attempts: usize,
 }
 
@@ -38,47 +52,25 @@ impl IterationLoopWatcher {
     }
 }
 
-fn signal_plan_id(signal: &Signal) -> Option<String> {
-    signal.tag(PLAN_ID_TAG).map(str::to_owned).or_else(|| {
-        if signal.kind != Kind::PlanPhase {
-            return None;
-        }
-
-        signal
-            .body
-            .as_json::<serde_json::Value>()
-            .ok()
-            .and_then(|body| {
-                body.get(PLAN_ID_TAG)
-                    .and_then(|plan_id| plan_id.as_str())
-                    .map(str::to_owned)
-            })
-    })
-}
-
-fn latest_plan_id(stream: &[Signal]) -> Option<String> {
-    stream.iter().rev().find_map(signal_plan_id)
-}
-
-fn plan_event(signal: &Signal) -> Option<String> {
-    if signal.kind != Kind::PlanPhase {
+/// A verify run's task (`plan_id`, `task`) and whether it passed, when
+/// `signal` is a gate verdict that says so.
+fn verify_run(signal: &Signal) -> Option<((String, String), bool)> {
+    if signal.kind != Kind::GateVerdict {
         return None;
     }
-
-    signal
-        .body
-        .as_json::<serde_json::Value>()
-        .ok()
-        .and_then(|body| {
-            body.get(PLAN_EVENT_FIELD)
-                .and_then(|event| event.as_str())
-                .map(str::to_owned)
-        })
+    let body = signal.body.as_json::<serde_json::Value>().ok()?;
+    let field = |name: &str| body.get(name).and_then(serde_json::Value::as_str);
+    let task = (
+        field(PLAN_ID_FIELD)?.to_owned(),
+        field(TASK_FIELD).unwrap_or_default().to_owned(),
+    );
+    let passed = body.get(PASSED_FIELD)?.as_bool()?;
+    Some((task, passed))
 }
 
 impl roko_core::Cell for IterationLoopWatcher {
     fn cell_id(&self) -> &str {
-        "LIteration-LLoop-LWatcher"
+        WATCHER_NAME
     }
     fn cell_name(&self) -> &str {
         "IterationLoopWatcher"
@@ -90,51 +82,32 @@ impl roko_core::Cell for IterationLoopWatcher {
 
 impl React for IterationLoopWatcher {
     fn decide(&self, stream: &[Signal], _ctx: &Context) -> Vec<Signal> {
-        let Some(plan_id) = latest_plan_id(stream) else {
+        let runs: Vec<((String, String), bool)> = stream.iter().filter_map(verify_run).collect();
+        let Some((latest, _)) = runs.last() else {
             return Vec::new();
         };
-
-        let mut gate_failures = 0usize;
-
-        for signal in stream {
-            if signal_plan_id(signal).as_deref() != Some(plan_id.as_str()) {
-                continue;
-            }
-
-            if signal.kind != Kind::PlanPhase {
-                continue;
-            }
-
-            match plan_event(signal).as_deref() {
-                Some("GateFailed") => {
-                    gate_failures += 1;
-                    if gate_failures >= self.max_attempts {
-                        return vec![
-                            Signal::builder(Kind::Custom("conductor.intervention".into()))
-                                .body(Body::text(format!(
-                                    "plan {plan_id} repeated gate failures {gate_failures} times without progress"
-                                )))
-                                .tag("watcher", WATCHER_NAME)
-                                .tag("severity", "critical")
-                                .tag("plan_id", plan_id)
-                                .tag("attempts", gate_failures.to_string())
-                                .build(),
-                        ];
-                    }
-                }
-                Some("GatePassed")
-                | Some("ImplementationDone")
-                | Some("ReviewApproved")
-                | Some("DocRevisionDone")
-                | Some("MergeSucceeded")
-                | Some("VerifyPassed") => {
-                    gate_failures = 0;
-                }
-                _ => {}
-            }
+        let failed_in_a_row = runs
+            .iter()
+            .rev()
+            .filter(|(task, _)| task == latest)
+            .take_while(|(_, passed)| !passed)
+            .count();
+        if failed_in_a_row < self.max_attempts {
+            return Vec::new();
         }
-
-        Vec::new()
+        let (plan_id, task) = latest;
+        vec![
+            Signal::builder(Kind::Custom("conductor.intervention".into()))
+                .body(Body::text(format!(
+                    "task {plan_id}/{task} failed its checks {failed_in_a_row} times in a row"
+                )))
+                .tag("watcher", WATCHER_NAME)
+                .tag("severity", "warning")
+                .tag("plan_id", plan_id.as_str())
+                .tag("task", task.as_str())
+                .tag("attempts", failed_in_a_row.to_string())
+                .build(),
+        ]
     }
 
     fn name(&self) -> &str {
@@ -146,13 +119,23 @@ impl React for IterationLoopWatcher {
 mod tests {
     use super::*;
 
-    fn plan_phase_signal(event: &str) -> Signal {
-        Signal::builder(Kind::PlanPhase)
+    /// A settled verify run of `task` in plan `plan-1`, as roko-cli's
+    /// `gate_verdict_signal` reports it.
+    fn verdict(task: &str, passed: bool) -> Signal {
+        Signal::builder(Kind::GateVerdict)
             .body(Body::Json(serde_json::json!({
                 "plan_id": "plan-1",
-                "event": event,
+                "task": task,
+                "gate": "verify[0:test]",
+                "rung": 2,
+                "passed": passed,
+                "failure_kind": null,
+                "failure_class": null,
+                "duration_ms": 10,
+                "test_count": null,
             })))
-            .tag(PLAN_ID_TAG, "plan-1")
+            .tag("plan_id", "plan-1")
+            .tag("task", task)
             .build()
     }
 
@@ -165,58 +148,80 @@ mod tests {
     #[test]
     fn below_threshold_no_fire() {
         let w = IterationLoopWatcher::default();
-        let stream = vec![
-            plan_phase_signal("GateFailed"),
-            plan_phase_signal("GateFailed"),
-        ];
+        let stream = vec![verdict("T1", false), verdict("T1", false)];
         assert!(w.decide(&stream, &Context::at(0)).is_empty());
     }
 
     #[test]
-    fn at_threshold_fires() {
+    fn at_threshold_fires_a_warning() {
         let w = IterationLoopWatcher::default();
         let stream = vec![
-            plan_phase_signal("GateFailed"),
-            plan_phase_signal("GateFailed"),
-            plan_phase_signal("GateFailed"),
+            verdict("T1", false),
+            verdict("T1", false),
+            verdict("T1", false),
         ];
         let out = w.decide(&stream, &Context::at(0));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].tag("watcher"), Some(WATCHER_NAME));
-        assert_eq!(out[0].tag("severity"), Some("critical"));
+        assert_eq!(out[0].tag("severity"), Some("warning"));
+        assert_eq!(out[0].tag("task"), Some("T1"));
+        assert_eq!(
+            out[0].body.as_text().expect("a text body"),
+            "task plan-1/T1 failed its checks 3 times in a row"
+        );
     }
 
     #[test]
-    fn non_restart_signals_ignored() {
-        let w = IterationLoopWatcher::default();
+    fn a_pass_starts_the_count_again() {
+        let w = IterationLoopWatcher::new(2);
         let stream = vec![
-            plan_phase_signal("ImplementationDone"),
-            plan_phase_signal("GatePassed"),
+            verdict("T1", false),
+            verdict("T1", false),
+            verdict("T1", true),
+            verdict("T1", false),
         ];
         assert!(w.decide(&stream, &Context::at(0)).is_empty());
     }
 
     #[test]
-    fn mixed_signals_only_count_restarts() {
+    fn counts_only_the_latest_task() {
         let w = IterationLoopWatcher::new(2);
         let stream = vec![
-            plan_phase_signal("GatePassed"),
-            plan_phase_signal("GateFailed"),
-            plan_phase_signal("AutoFixDone"),
-            plan_phase_signal("GateFailed"),
+            verdict("T1", false),
+            verdict("T2", false),
+            verdict("T1", false),
         ];
         let out = w.decide(&stream, &Context::at(0));
         assert_eq!(out.len(), 1);
+        assert_eq!(out[0].tag("task"), Some("T1"));
+        let stream = vec![
+            verdict("T1", false),
+            verdict("T1", false),
+            verdict("T2", false),
+        ];
+        assert!(w.decide(&stream, &Context::at(0)).is_empty());
+    }
+
+    #[test]
+    fn other_signals_are_ignored() {
+        let w = IterationLoopWatcher::new(1);
+        let phase = Signal::builder(Kind::PlanPhase)
+            .body(Body::Json(serde_json::json!({
+                "plan_id": "plan-1",
+                "event": "GateFailed",
+            })))
+            .tag("plan_id", "plan-1")
+            .build();
+        assert!(w.decide(&[phase], &Context::at(0)).is_empty());
     }
 
     #[test]
     fn custom_threshold() {
         let w = IterationLoopWatcher::new(5);
-        let stream: Vec<Signal> = (0..4).map(|_| plan_phase_signal("GateFailed")).collect();
+        let stream: Vec<Signal> = (0..4).map(|_| verdict("T1", false)).collect();
         assert!(w.decide(&stream, &Context::at(0)).is_empty());
         let mut stream5 = stream;
-        stream5.push(plan_phase_signal("GateFailed"));
-        let out = w.decide(&stream5, &Context::at(0));
-        assert_eq!(out.len(), 1);
+        stream5.push(verdict("T1", false));
+        assert_eq!(w.decide(&stream5, &Context::at(0)).len(), 1);
     }
 }

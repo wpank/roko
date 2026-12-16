@@ -9,7 +9,7 @@
 > this chapter are live. Auth middleware, secret scrubbing, CORS, rate limiting,
 > and the trace layer are production-grade. StateHub push-based event
 > distribution, named surface projections (E37), and run-scoped observability
-> are all wired. The 19-gate pipeline and per-agent sidecar routes are live.
+> are all wired. The per-agent sidecar routes are live.
 > See `.roko/GAPS.md` for remaining product residuals.
 
 ### Implementation sources
@@ -1301,7 +1301,7 @@ Detailed sub-topic files for this chapter live in `depth/26-http/`:
   callbacks, scoped IDs
 - **Safety**: [12-SAFETY.md](12-SAFETY.md) -- Capability enforcement, taint
   tracking, immune graph
-- **Gates**: [07-GATES.md](07-GATES.md) -- 19 gates, 7-rung pipeline, adaptive
+- **Gates**: [07-GATES.md](07-GATES.md) -- gates, 7-rung pipeline, adaptive
   thresholds
 - **Agent sidecar**: `crates/roko-agent-server/` -- 14-route per-agent HTTP
   server

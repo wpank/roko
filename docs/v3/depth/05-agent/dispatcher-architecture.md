@@ -315,18 +315,20 @@ conversation state; the dispatcher processes each batch independently.
 ## Interaction with SafetyLayer
 
 The dispatcher holds a reference to a `SafetyLayer` configured at
-construction time. The SafetyLayer's `check_pre_execution` method is
-called in Step 3 (SAFETY) and applies all six policy families:
+construction time. In Step 3 (SAFETY) it calls the SafetyLayer's
+`check_pre_execution_with_def`, which applies:
 
-1. **BashPolicy** -- command allowlist/denylist for bash tool calls.
+1. **The shell-command policy** -- roko-std's `check_shell_command` on the
+   `command` argument of `bash` and `run_tests`: the one policy every agent
+   path applies, the Claude CLI hook (`roko hook pre-tool-use`) included
+   ([12-SAFETY section 17.3](../../12-SAFETY.md#173-the-shell-command-policy)).
 2. **PathPolicy** -- worktree escape prevention for file tools.
 3. **NetworkPolicy** -- destination allowlist for network tools.
-4. **GitPolicy** -- branch protection rules.
+4. **RateLimiter** -- per-tool/per-role rate limits.
 5. **ScrubPolicy** -- secrets removal from outputs (applied in Step 5).
-6. **RateLimiter** -- per-tool/per-role rate limits.
 
-Additionally, the `AgentContract` and `AgentWarrant` from the
-SafetyLayer enforce role-level tool access control.
+Before these it checks the sandbox level, the role's tool list and the tool
+permission list; after them, the role's `AgentContract`.
 
 ---
 

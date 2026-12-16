@@ -1,10 +1,26 @@
-//! Graph plan execution entry point for library-callable use.
+//! A Graph plan run, from what its host asks to how it ends: the entry
+//! points every host calls (`run_graph_plan`, `run_graph_plan_in_run`; serve,
+//! the cloud worker and the trigger cells call them from the library), the
+//! run's body, and each plan's run (`run_one_plan`) with its delivery into the
+//! run's batch and its whole-plan check.
 //!
-//! This module contains the primary graph plan execution function, extracted
-//! from the binary-side `cmd_plan_run_engine` so that `serve_runtime` and
-//! other library callers can invoke it without depending on the binary crate.
+//! The body (`run_graph_plan_body`) is the run's phases in order, each a
+//! module of its own that says what it owns: the setup (`run_setup`: plans,
+//! config with the run's switches, time limit, the checks' environment, the
+//! live view, the ladder pre-check and the plan-load spec gate), the services
+//! (`run_services`: the object graph every plan shares), the plan-set driver
+//! (`plan_set_driver`: it starts, steers and settles the plans), and the
+//! close (`run_close::close_run`: batch, learning, metrics, summary). A phase
+//! hands the next one what it built, and the guards that must live as long as
+//! the run (the time limit, the checks' environment, the conductor's ticker)
+//! travel in those structs, so they drop when the run ends, after its
+//! summary. Whatever path the body leaves by, `run_graph_plan_observed`
+//! publishes the run's `RunCompleted`.
+//!
+//! The module also holds what a stop request needs (`PlanRunInterrupt`, the
+//! CLI's signal guard and its forced exit) and the TUI session.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,11 +34,21 @@ use roko_core::config::learning::GuardedCommitMode;
 use roko_fs::RokoLayout;
 
 use super::plan_set::{BlockReason, PlanConflicts, PlanOutcome, PlanSetOrder, PlanSetScheduler};
+pub use super::run_params::GraphPlanRunParams;
+use super::run_params::RunOutput;
 use crate::execution_control::{
     CommandAckReceiver, CommandAckStatus, ExecutionCommandKind, ExecutionCommandSender, ack_for,
 };
-use crate::exit_codes::{EXIT_FAILURE, EXIT_SUCCESS};
+use crate::exit_codes::EXIT_SUCCESS;
 use crate::graph_checkpoint::{GraphCheckpointStatus, TaskOutcomeSummary};
+
+mod plan_set_driver;
+mod run_services;
+mod run_setup;
+
+pub(crate) use plan_set_driver::PlanSetRun;
+pub(crate) use run_services::RunServices;
+pub(crate) use run_setup::RunSetup;
 
 // ── Private helpers ──────────────────────────────────────────────────────
 
@@ -148,6 +174,13 @@ pub enum PlanRunInterrupt {
 }
 
 impl PlanRunInterrupt {
+    /// Whether the run's own time limit asked for the stop: `[timeouts]
+    /// plan_total_secs`, or a FAST run's deadline ([`super::time_limit`]).
+    #[must_use]
+    pub const fn is_time_limit(self) -> bool {
+        matches!(self, Self::Deadline | Self::TimeLimit)
+    }
+
     /// Every stop cause, e.g. to tell a stopped run's exit status apart.
     pub const ALL: [Self; 8] = [
         Self::Interrupt,
@@ -288,11 +321,6 @@ const ROW_WRITES_TIMEOUT: Duration = Duration::from_secs(1);
 /// SIGHUP was ignored when the run started, as under `nohup`.
 static CLI_OWNS_HANGUP_SIGNAL: AtomicBool = AtomicBool::new(false);
 
-/// Checkpoint manifests of the plans this process is running, which a forced
-/// exit marks `interrupted` (bug-4641e3).
-static RUNNING_PLAN_CHECKPOINTS: std::sync::Mutex<BTreeSet<PathBuf>> =
-    std::sync::Mutex::new(BTreeSet::new());
-
 /// Original stderr while it is redirected to the runner log for the TUI.
 static REDIRECTED_STDERR_ORIGINAL: AtomicI32 = AtomicI32::new(-1);
 
@@ -327,7 +355,9 @@ impl Drop for PlanRunSignalGuard {
 /// terminal, and the run returns [`PlanRunInterrupt::exit_code`]. A second
 /// signal, or [`FORCED_EXIT_GRACE`] after the first, forces the process out
 /// with the same non-zero status, so shutdown can never hang; the forced
-/// exit marks the running plans' checkpoints `interrupted` first.
+/// exit marks the running plans' checkpoints `interrupted` first. A stop the
+/// run's time limit asks for ([`super::time_limit`]) gets the same grace
+/// (find-493ee1).
 ///
 /// Only the CLI installs this; library callers such as `roko serve` keep
 /// their own signal handling.
@@ -349,11 +379,21 @@ pub fn install_plan_run_signal_handlers(
     let claim = crate::cli_signals::claim_termination_signals();
     CLI_OWNS_HANGUP_SIGNAL.store(sighup.is_some(), Ordering::SeqCst);
     let listener = tokio::spawn(async move {
+        // Whether the run has asked to stop yet, and so has its backstop if
+        // it gets one.
+        let mut stopping = false;
         loop {
             let received = tokio::select! {
                 Some(()) = sigint.recv() => PlanRunInterrupt::Interrupt,
                 Some(()) = sigterm.recv() => PlanRunInterrupt::Terminate,
                 Some(()) = next_signal(sighup.as_mut()) => PlanRunInterrupt::Hangup,
+                stop = interrupt.stopped(), if !stopping => {
+                    stopping = true;
+                    if stop.is_time_limit() {
+                        spawn_forced_exit_deadline(stop);
+                    }
+                    continue;
+                }
                 else => return,
             };
             if interrupt.request(received) {
@@ -362,6 +402,7 @@ pub fn install_plan_run_signal_handlers(
                     "stopping plan run: cancelling in-flight work and finalizing checkpoints; \
                      signal again to force exit"
                 );
+                stopping = true;
                 spawn_forced_exit_deadline(received);
             } else {
                 force_exit(
@@ -421,9 +462,10 @@ fn force_exit(interrupt: PlanRunInterrupt, reason: &str) -> ! {
         roko_agent::process::collect_descendants(std::process::id()),
         libc::SIGKILL,
     );
-    let running: Vec<PathBuf> = running_plan_checkpoints().iter().cloned().collect();
-    let by = interrupt.label();
-    let interrupted = mark_checkpoints_interrupted(running, by, FORCED_EXIT_CHECKPOINT_TIMEOUT);
+    let interrupted = crate::graph_checkpoint::mark_open_checkpoints_interrupted(
+        interrupt.label(),
+        FORCED_EXIT_CHECKPOINT_TIMEOUT,
+    );
     tracing::error!(
         signal = interrupt.label(),
         reason,
@@ -438,75 +480,6 @@ fn force_exit(interrupt: PlanRunInterrupt, reason: &str) -> ! {
         interrupt.label()
     );
     std::process::exit(interrupt.exit_code());
-}
-
-/// The checkpoint manifests in [`RUNNING_PLAN_CHECKPOINTS`].
-fn running_plan_checkpoints() -> std::sync::MutexGuard<'static, BTreeSet<PathBuf>> {
-    RUNNING_PLAN_CHECKPOINTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Lists a running plan's checkpoint for a forced exit until it drops, after
-/// the plan has written its own terminal status.
-struct RunningPlanCheckpoint(PathBuf);
-
-impl RunningPlanCheckpoint {
-    fn register(manifest: &Path) -> Self {
-        running_plan_checkpoints().insert(manifest.to_path_buf());
-        Self(manifest.to_path_buf())
-    }
-}
-
-impl Drop for RunningPlanCheckpoint {
-    fn drop(&mut self) {
-        running_plan_checkpoints().remove(&self.0);
-    }
-}
-
-/// Mark each checkpoint in `manifests` that still reads `running` as
-/// `interrupted` by the stop request `by`, on a thread of its own so a stuck
-/// disk cannot hold a forced exit past `timeout`. Returns how many were
-/// marked in time.
-fn mark_checkpoints_interrupted(
-    manifests: Vec<PathBuf>,
-    by: &'static str,
-    timeout: Duration,
-) -> usize {
-    use crate::graph_checkpoint::mark_running_checkpoint_interrupted;
-
-    if manifests.is_empty() {
-        return 0;
-    }
-    let (marked_tx, marked_rx) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new()
-        .name("roko-plan-run-exit-checkpoints".to_string())
-        .spawn(move || {
-            for manifest in manifests {
-                match mark_running_checkpoint_interrupted(&manifest, by) {
-                    Ok(marked) => {
-                        let _ = marked_tx.send(marked);
-                    }
-                    Err(error) => tracing::warn!(
-                        manifest = %manifest.display(),
-                        error = %format!("{error:#}"),
-                        "could not mark a running plan's checkpoint interrupted"
-                    ),
-                }
-            }
-        });
-    if let Err(error) = spawned {
-        tracing::warn!(%error, "could not mark the running plans' checkpoints interrupted");
-        return 0;
-    }
-    let deadline = Instant::now() + timeout;
-    std::iter::from_fn(|| {
-        marked_rx
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .ok()
-    })
-    .filter(|marked| *marked)
-    .count()
 }
 
 /// This run's agent processes that are still descendants of this process,
@@ -614,7 +587,7 @@ fn restore_redirected_stderr() {
 /// Dropping the session (including on an early `?` return) stops the TUI,
 /// joins it so the terminal is restored, and points stderr back at the
 /// terminal before the caller reports anything.
-struct TuiSession {
+pub(crate) struct TuiSession {
     shutdown: Option<std::sync::mpsc::Sender<()>>,
     handle: Option<std::thread::JoinHandle<anyhow::Result<crate::tui::TuiExit>>>,
 }
@@ -654,7 +627,7 @@ impl TuiSession {
     }
 
     /// Ask the TUI to exit and wait until it has restored the terminal.
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
@@ -863,109 +836,6 @@ pub(crate) fn compute_plan_run_set(
     Ok(plans)
 }
 
-/// Parameters for running plans through the Graph Engine.
-///
-/// Mirrors the arguments of the binary-side `cmd_plan_run_engine`, but
-/// replaces the `cli: &Cli` reference with plain boolean fields for the
-/// flags the engine actually inspects.
-#[derive(Debug)]
-pub struct GraphPlanRunParams {
-    pub plans_dir: PathBuf,
-    pub workdir: PathBuf,
-    /// Suppress all non-error output.
-    pub quiet: bool,
-    /// Emit structured JSON output instead of human-readable text.
-    pub json: bool,
-    pub resume_plan: Option<PathBuf>,
-    pub fresh: bool,
-    pub force_resume: bool,
-    pub max_retries: Option<u32>,
-    pub max_tasks: usize,
-    pub budget_override: Option<f64>,
-    pub no_budget: bool,
-    pub cli_model_override: Option<String>,
-    pub dangerously_skip_permissions: bool,
-    pub log_file: Option<PathBuf>,
-    pub worktree_per_task: bool,
-    /// Whether `--worktree-per-task` asked for [`Self::worktree_per_task`],
-    /// rather than `[runner] worktree_per_task` or its default (gap-4ec59f).
-    /// The run says which when it turns isolation on.
-    pub worktree_per_task_explicit: bool,
-    pub rich_topology: bool,
-    /// With `worktree_per_task`: once every plan is delivered into the run's
-    /// batch branch, promote the batch into this branch and tag the run
-    /// `roko/run/<run-id>` (spec-f830c4). Never pushes.
-    pub promote: Option<String>,
-    pub no_tui: bool,
-    /// Hub that receives every dashboard event of this run (plan set,
-    /// lifecycle, agent, and gate events). `None` creates a private
-    /// in-process hub; `roko serve` passes its own so API/SSE clients see
-    /// server-started runs.
-    pub state_hub: Option<crate::state_hub::SharedStateHub>,
-    /// Stop request for this run (see [`install_plan_run_signal_handlers`]).
-    /// A requested run cancels the running graph, finalizes that plan's
-    /// checkpoint as `interrupted`, leaves later plans unstarted, and returns
-    /// [`PlanRunInterrupt::exit_code`]. `None` stops early only when the
-    /// operator closes the TUI.
-    pub interrupt: Option<PlanRunInterruptHandle>,
-    /// How many independent plans of the selected set may run at once.
-    /// `None` uses `[conductor] max_parallel_plans` (default 1, which runs
-    /// the set one plan at a time in execution order). A per-run override:
-    /// it is never written into the config, which every checkpoint
-    /// fingerprint includes.
-    pub max_parallel_plans: Option<usize>,
-    /// Start no further plans after the first plan fails. Plans already
-    /// running finish; the rest end blocked. `false` keeps running every
-    /// plan whose prerequisites succeeded.
-    pub fail_fast: bool,
-    /// Restrict execution to these plan ids; `None` means run the whole
-    /// discovered set. Any id listed here that is not present in `plans_dir`
-    /// causes an immediate error.
-    pub only_plans: Option<Vec<String>>,
-    /// Which live events the dispatcher forwards to the TUI while an agent
-    /// runs.  `ToolSteps` (safe default) forwards only the tool name and
-    /// target; `Trusted` additionally forwards unscreened text and tool
-    /// results and should only be used on loopback-bound servers or in
-    /// standalone CLI runs where there is no remote attack surface.
-    pub live_agent_output: crate::graph_task_dispatch::LiveAgentOutput,
-    /// Start the run even when the workdir has less free disk than
-    /// `[resources] min_free_disk_mb` (`plan run --force`, reg-7cf6f9).
-    pub force_disk_check: bool,
-    /// Reasoning effort of this run's dispatches in place of `[agent]
-    /// default_effort` (`roko run --effort`, gap-9980c6); `None` keeps the
-    /// config's.
-    pub effort: Option<String>,
-    /// Pick models without the cascade router (`roko run --no-cascade`,
-    /// gap-9980c6): the routing ladder, else the default model, routes each
-    /// task. The run's outcomes still teach the router.
-    pub no_cascade: bool,
-    /// Hold learned state fixed for this run alone (`roko plan run
-    /// --frozen-learning`, decision 2218): the run's config reads
-    /// `[learning] frozen = true` whatever `roko.toml` says.
-    pub frozen_learning: bool,
-    /// Maximize mode for this run alone (`roko plan run --no-holdout`,
-    /// decision 4115): the run's config reads `[experiments] maximize =
-    /// true`, so no loop is withheld and no route explores.
-    pub no_holdout: bool,
-    /// No audits for this run alone (`roko plan run --no-audit`, decision
-    /// 7103): the run's config reads `[audit] enabled = false`, so no green
-    /// attempt is drawn and no audit spends.
-    pub no_audit: bool,
-    /// Registry that counts this run's verify verdicts and durations
-    /// (`roko_gate_verdicts_total`, `roko_gate_duration_seconds`) beside the
-    /// tracing fields: serve passes the one `/metrics` renders (gap-d8c39a).
-    /// `None` keeps the tracing fields only.
-    pub metrics: Option<Arc<roko_core::obs::metrics::MetricRegistry>>,
-    /// The least strict policy every task of the run gets for tool calls
-    /// that act on the outside world (9131), whatever its plan's `[meta]
-    /// outbound` or its domain says: [`outbound_floor`] of where the run's
-    /// request came from. A chat host's run stages them (decision 9107), so a
-    /// plan it submits directly holds them for approval as the plan `roko
-    /// run` writes for it does (gap-1a4563). `None` leaves the plan and domain
-    /// to decide.
-    pub outbound_floor: Option<roko_core::tool::OutboundPolicy>,
-}
-
 /// The outbound floor ([`GraphPlanRunParams::outbound_floor`]) of a run that
 /// `origin` started: `stage` for a chat host's run (decision 9107), none
 /// for the CLI's or the HTTP API's.
@@ -982,8 +852,8 @@ pub const fn outbound_floor(
 
 /// Execute plans via the Graph Engine path.
 ///
-/// Loads plans using the Runner v2 plan_loader, converts each to a Graph
-/// via `roko_graph::convert::plan_to_graph` (default) or
+/// Loads the plans under `plans_dir` (`runner::plan_loader`), converts each
+/// to a Graph via `roko_graph::convert::plan_to_graph` (default) or
 /// `roko_graph::topology::ProductionPlanTopology` (when `rich_topology` is
 /// true), and runs them through the GraphEngine with the default cell registry.
 pub async fn run_graph_plan(params: GraphPlanRunParams) -> anyhow::Result<i32> {
@@ -993,17 +863,18 @@ pub async fn run_graph_plan(params: GraphPlanRunParams) -> anyhow::Result<i32> {
 /// [`run_graph_plan`] for a caller whose run already has an id: a single
 /// plan's fresh checkpoint takes `run_id`, so the run's attempt records and
 /// manifest land in the caller's own `.roko/runs/<run_id>/` (`roko run`,
-/// bug-ccc7c4). A resumed checkpoint keeps its recorded run, a set of several
-/// plans mints one run per plan, and a `--log-file` run mints its own. A run
-/// no caller names takes the id its events go under ([`run_graph_plan_observed`]).
+/// bug-ccc7c4), with a `--log-file` too (bug-fa4d25). A resumed checkpoint
+/// keeps its recorded run, and a set of several plans mints one run per plan.
+/// A run no caller names takes the id its events go under
+/// ([`run_graph_plan_observed`]).
 pub async fn run_graph_plan_in_run(
     params: GraphPlanRunParams,
     run_id: Option<String>,
 ) -> anyhow::Result<i32> {
     // `--log-file`: delegates entirely to `event_log::run_recorded`, which is
     // responsible for publishing its own terminal events.
-    if params.log_file.is_some() {
-        return super::event_log::run_recorded(params).await;
+    if params.output.log_file.is_some() {
+        return super::event_log::run_recorded(params, run_id).await;
     }
     let observed_run_id = super::event_log::graph_run_id(run_id.as_deref());
     run_graph_plan_observed(params, run_id, observed_run_id).await
@@ -1011,8 +882,9 @@ pub async fn run_graph_plan_in_run(
 
 /// [`run_graph_plan_in_run`] without a `log_file`, whose `status.json` and
 /// workspace event log name the run `observed_run_id`. A run no caller named
-/// (`run_id` is `None`: the terminal's `roko plan run`, and a `--log-file`
-/// run) takes that id for its records, its batch and its knowledge batch too:
+/// (`run_id` is `None`: the terminal's `roko plan run`, with or without a
+/// `--log-file`) takes that id for its records, its batch and its knowledge
+/// batch too:
 /// a single plan's fresh checkpoint used to mint a `graph-<plan>-<uuid>` of
 /// its own, so the run's attempt records and its events, which serve's
 /// summary reads, had two unrelated ids (bug-c872f6). `--json` reports the
@@ -1092,11 +964,11 @@ pub(crate) async fn run_graph_plan_observed(
 
 /// How the body of a plan run ended: its exit code, and whether it failed
 /// only because a plan ended unverified (bug-db89d4).
-struct RunExit {
-    code: i32,
+pub(crate) struct RunExit {
+    pub(crate) code: i32,
     /// Every plan succeeded or ended unverified, at least one unverified,
     /// and nothing stopped the run.
-    unverified: bool,
+    pub(crate) unverified: bool,
 }
 
 impl From<i32> for RunExit {
@@ -1172,30 +1044,29 @@ async fn run_graph_plan_body(
     params: GraphPlanRunParams,
     run_id: String,
 ) -> anyhow::Result<RunExit> {
-    use roko_graph::cells::TaskDispatcher;
-
     let GraphPlanRunParams {
         plans_dir,
         workdir,
-        quiet,
-        json,
+        output:
+            RunOutput {
+                quiet,
+                json,
+                tui,
+                // A `--log-file` run reaches this body through
+                // `event_log::run_recorded`, which records it and clears the
+                // field.
+                log_file: _,
+            },
+        checkpoint,
         resume_plan,
-        fresh,
-        force_resume,
         max_retries,
         max_tasks,
-        budget_override,
-        no_budget,
+        budget,
         cli_model_override,
         dangerously_skip_permissions,
-        // A `--log-file` run reaches this body through
-        // `event_log::run_recorded`, which records it and clears the field.
-        log_file: _,
-        worktree_per_task,
-        worktree_per_task_explicit,
+        worktrees: worktree_mode,
         rich_topology,
         promote,
-        no_tui,
         state_hub,
         interrupt,
         max_parallel_plans,
@@ -1205,1309 +1076,118 @@ async fn run_graph_plan_body(
         force_disk_check,
         effort,
         no_cascade,
-        frozen_learning,
-        no_holdout,
-        no_audit,
+        switches,
         metrics,
         outbound_floor,
     } = params;
+    let budget_override = budget.override_usd();
+    let no_budget = budget.is_unlimited();
+    let worktree_per_task = worktree_mode.per_task();
     let interrupt = interrupt.unwrap_or_default();
-    // FAST lane (`./dev.sh fast`): stop the run when its deadline elapses.
-    let fast_deadline = super::fast_lane::arm_plan_deadline(&interrupt);
 
     let plans_dir: &Path = &plans_dir;
     let workdir: &Path = &workdir;
-    let resume_plan: Option<PathBuf> = resume_plan;
-    // Each task's plan gate judges the worktree its attempt ran in, never the
-    // shared working tree (bug-50caf2), so the rich topology needs them.
-    if rich_topology && !worktree_per_task {
-        anyhow::bail!(
-            "--rich-topology needs --worktree-per-task: each task's plan gate judges the \
-             worktree its attempt ran in, never the shared working tree"
-        );
-    }
-
-    let run_start = std::time::Instant::now();
-    // The rung probes trust a billing failure only from this run, so a
-    // recharged provider is probed again on resume (bug-374384).
-    let run_started_ms = chrono::Utc::now().timestamp_millis();
-    let plans = crate::runner::plan_loader::load_plans(plans_dir)?;
-    // Apply only_plans filter: keep exactly the named ids, in name order, and
-    // fail immediately if any listed id does not exist in the directory.
-    let mut plans = filter_only_plans(plans, only_plans.as_deref(), plans_dir)?;
-    // Pin planner-written acceptance tests outside the working tree and run
-    // them first, before anything is dispatched (gap-d14a43).
-    crate::task_accept::pin_plans(&mut plans, workdir)?;
-    // A plan that holds each verified task for a person's approval
-    // (gap-0d64d5) needs per-task worktrees: the hold sits between a task's
-    // verified attempt and its acceptance onto the plan branch. The rich
-    // topology's plan gate accepts on its own, so it cannot hold.
-    let held_plans: Vec<String> = plans
-        .iter()
-        .filter(|plan| plan.tasks.meta.holds_each_task_for_approval())
-        .map(|plan| plan.id.clone())
-        .collect();
-    if !held_plans.is_empty() && (!worktree_per_task || rich_topology) {
-        anyhow::bail!(
-            "plan(s) {} hold each task for approval ([meta] approval = \"per_task\"), which \
-             needs --worktree-per-task and the default topology",
-            held_plans.join(", ")
-        );
-    }
-    // Validate the complete selected set before initializing extensions or
-    // launching a provider. This makes missing, incomplete, and cyclic
-    // cross-plan dependencies fail closed without partially executing the
-    // batch. `compute_plan_run_set` selects and orders the plans as the lines
-    // from `load_plans` to here do, before a run starts (serve's member
-    // list, `run.started`): keep them in step.
-    let plan_order = super::plan_set::plan_set_order(workdir, plans_dir, &plans)?;
-    let plan_execution_order = plan_order.order.clone();
-
-    // Build the same provider/config/extension foundation used by runner-v2.
-    // Graph tasks are Activities, but they must still share rate limits,
-    // health state, prompt context, MCP/plugin handlers, and safety contracts.
-    let mut roko_config = roko_core::config::loader::load_config_validated(workdir)
-        .map_err(|error| anyhow!("load Graph runtime config: {error}"))?
-        .into_config();
-    // `--effort` sets this run's reasoning effort (gap-9980c6).
-    if let Some(effort) = effort {
-        roko_config.agent.default_effort = effort;
-    }
-    // `--frozen-learning`, `--no-holdout` and `--no-audit` apply to this run
-    // alone, before the manifest, the feedback facade and the dispatcher are
-    // built, so every reader sees one value.
-    apply_run_switches(&mut roko_config, frozen_learning, no_holdout, no_audit);
-    // `[timeouts] plan_total_secs` bounds the run's wall-clock time
-    // (bug-bfb75a); a FAST run keeps its own, shorter deadline.
-    let _time_limit = fast_deadline
-        .is_none()
-        .then(|| super::time_limit::arm(&interrupt, &roko_config, run_start.elapsed()))
-        .flatten();
-    // Every check the run starts builds with a job cap at a lower priority
-    // (bug-b3849c): `[gates] cargo_jobs` and `[gates] nice`.
-    let gate_limits = roko_config.gates.gate_limits();
-    roko_core::child_env::set_gate_limits(gate_limits);
-    tracing::info!(
-        cargo_jobs = ?gate_limits.cargo_jobs,
-        nice = gate_limits.nice,
-        cargo_build_jobs_from_env = ?std::env::var("CARGO_BUILD_JOBS").ok(),
-        "gate commands run with a job cap at a lower priority"
-    );
-    // ... and without the person's credentials (bug-3c4600): `[gates]
-    // env_passthrough` and `strip_env`, and an empty GH_CONFIG_DIR for this
-    // run, removed when it ends. The first check logs what it left out.
-    let _check_run = roko_core::child_env::begin_check_run(roko_config.gates.check_env_settings());
-    if roko_config.learning.frozen {
-        tracing::info!(
-            "learning is frozen for this run: it reads learned state and writes none \
-             (decision 2218)"
-        );
-    }
-    if roko_config.experiments.maximize {
-        tracing::info!(
-            "maximize mode: no learning loop is withheld and no route explores in this run, \
-             though every decision is logged (decision 4115)"
-        );
-    }
-    roko_core::config::loader::normalize_and_validate_dispatch_models(&mut roko_config)
-        .context("validate model configuration before Graph dispatch")?;
-    // A run refuses to start on a nearly full disk (reg-7cf6f9).
-    super::disk_admission::check_free_disk(workdir, &roko_config.resources, force_disk_check)?;
-    // On a terminal the run shows its live view; the dashboard TUI takes the
-    // terminal instead when asked for (`--tui`), and for a plan that holds
-    // its tasks for approval, which it answers (gap-2c87f0).
-    let launch_tui =
-        (!no_tui || !held_plans.is_empty()) && !quiet && !json && std::io::stdout().is_terminal();
-    // The run view starts before the ladder probes and the spec gate, whose
-    // checks on the base can take minutes: a header, then one line per task,
-    // redrawn in place on a terminal or appended in a pipe. Under the TUI it
-    // only keeps count, for the summary.
-    let mut run_view = state_hub.as_ref().filter(|_| !quiet && !json).map(|hub| {
-        let style = crate::term_style::Style::stderr();
-        let cap = budget_override.unwrap_or_else(|| f64::from(roko_config.budget.max_plan_usd));
-        let header = super::run_view::RunHeader::for_plans(
-            &plans,
-            plans_dir,
-            workdir,
-            max_tasks,
-            Some(cap),
-            style,
-        );
-        super::run_view::RunView::start(hub, header, style, launch_tui)
-    });
-    // The rung probes run before the spec gate, whose red-on-base pre-check
-    // can build and run every task's steps on the base for minutes: a run
-    // whose ladder can't serve any of its tasks stops here, in the probes'
-    // own words (gap-c96097).
-    if let Some(stop) = unrunnable_ladder(
-        &roko_config,
+    let prepared = run_setup::prepare(run_setup::SetupInputs {
+        plans_dir,
         workdir,
-        &plans,
-        no_budget,
-        cli_model_override.as_deref(),
-        run_started_ms,
-    )
-    .await
-    {
-        anyhow::bail!(stop);
-    }
-    // 3231: the plan-load spec gate, which every run passes (plan run,
-    // serve, ACP, roko run): score each task, prove its shell checks red on
-    // the base when `[spec_quality] red_on_base` is on, and refuse the plans
-    // before any dispatch when a task is blocked (decision 3201). Each
-    // plan's run records the decisions before its first task starts.
-    let spec_files: Vec<PathBuf> = plans
-        .iter()
-        .map(|plan| plan.dir.join("tasks.toml"))
-        .collect();
-    // The hub hears the gate start and end, so the minutes its checks can
-    // take on the base before any agent starts show (gap-6a319c).
-    let gating = std::time::Instant::now();
-    if let Some(hub) = &state_hub {
-        let (tasks_total, steps_total) = red_on_base_work(&plans, &roko_config.spec_quality);
-        hub.sender()
-            .publish(roko_core::DashboardEvent::SpecGateStarted {
-                plan_ids: plans.iter().map(|plan| plan.id.clone()).collect(),
-                tasks_total,
-                steps_total,
-            });
-    }
-    // Each step the red-on-base check runs on the base, or takes from the
-    // cache, shows as it ends (gap-e02ec4). The check is synchronous: what
-    // it borrows is gone before the next await.
-    let gated = {
-        let on_step = |step: &crate::spec_red_on_base::StepDone| {
-            if let Some(hub) = &state_hub {
-                hub.sender()
-                    .publish(roko_core::DashboardEvent::SpecGateStep {
-                        plan_id: step.plan_id.clone(),
-                        task_id: step.task_id.clone(),
-                        run: u32::try_from(step.run).unwrap_or(u32::MAX),
-                        step: u32::try_from(step.step).unwrap_or(u32::MAX),
-                        passed: step.passed,
-                        ms: step.ms,
-                        cached: step.cached,
-                    });
-            }
-        };
-        let gate_run = crate::spec_gate::GateRun {
-            warm_build_dirs: roko_config.gates.warm_build_dirs.as_deref(),
-            on_step: Some(&on_step),
-        };
-        crate::spec_gate::gate_plans_with(
-            &spec_files,
-            workdir,
-            &roko_config.spec_quality,
-            &gate_run,
-        )
-    };
-    let (spec_gate, checked) = match gated {
-        Ok(gated) => gated,
-        Err(interrupted) => {
-            tracing::error!("{interrupted}");
-            return Ok(RunExit::from(128 + interrupted.signal));
-        }
-    };
-    if let Some(hub) = &state_hub {
-        hub.sender()
-            .publish(roko_core::DashboardEvent::SpecGateFinished {
-                elapsed_ms: u64::try_from(gating.elapsed().as_millis()).unwrap_or(u64::MAX),
-                tasks_checked: Some(checked.tasks_checked),
-                steps_run: Some(checked.steps_run),
-                cached: Some(checked.cached),
-                blocked: u32::try_from(spec_gate.blocked().count()).unwrap_or(u32::MAX),
-            });
-    }
-    if spec_gate.blocks() {
-        crate::spec_gate::log_blocked(&spec_gate);
-        // The run's event log and SSE show the refusal too.
-        if let Some(hub) = &state_hub {
-            let sender = hub.sender();
-            for event in crate::spec_gate::blocked_events(&spec_gate) {
-                sender.publish(event);
-            }
-        }
-        return Ok(RunExit::from(1));
-    }
-
-    // Merge CLI flag with config (same logic as runner-v2).
-    let dangerously_skip_permissions =
-        dangerously_skip_permissions || roko_config.runner.dangerously_skip_permissions;
-
-    // How many independent plans may run at once: the per-run override, else
-    // `[conductor] max_parallel_plans`. Never written back into the config,
-    // which every checkpoint fingerprint includes.
-    // Per-task worktrees run plans side by side too (backlog 3104): each
-    // plan's attempts fork from its own branch, and the plans are delivered
-    // into the run's batch branch one at a time, each merged into the tip
-    // the last one left.
-    let max_parallel_plans = max_parallel_plans
-        .unwrap_or(roko_config.conductor.max_parallel_plans)
-        .max(1);
-
-    let (plan_budget_ceiling, budget_bypassed) = resolve_budget_ceiling(
-        budget_override,
-        no_budget,
-        f64::from(roko_config.budget.max_plan_usd),
-    );
-    if !roko_config.agent.default_model.trim().is_empty() {
-        preflight_provider_for_model(&roko_config, &roko_config.agent.default_model)?;
-    }
-    let graph_run_config = crate::runner::RunConfig::from_roko_config(
-        workdir.to_path_buf(),
-        plans_dir.to_path_buf(),
-        roko_config.clone(),
-    );
-    crate::runner::extension_loader::initialize_extensions(
-        graph_run_config.extension_chain.as_ref(),
-    )
-    .await?;
-
-    let roko_config = Arc::new(roko_config);
-    // S01 P0-2: the harness build and config fingerprint every checkpoint
-    // run's manifest records.
-    let mut run_manifests = super::run_manifest::RunManifests::capture(workdir, &roko_config);
-    run_manifests.set_plan_cap(plan_budget_ceiling);
-    let prompt_cache = Arc::new(crate::dispatch::PromptCache::load(workdir));
-    // `--no-cascade`: the router picks no model; the run's feedback still
-    // trains it.
-    let routing_cascade = if no_cascade {
-        None
-    } else {
-        graph_run_config.cascade_router.clone()
-    };
-    let health_registry = roko_learn::provider_health::ProviderHealthRegistry::load_or_new(
-        &RokoLayout::for_project(workdir)
-            .learn_dir()
-            .join("provider-health.json"),
-    );
-    // A run that serve hosts counts its provider failures on `/metrics`
-    // (gap-a95898).
-    if let Some(metrics) = &metrics {
-        health_registry.attach_metrics(Arc::clone(metrics));
-    }
-    let shared_factory = crate::dispatch::SharedAgentFactory::new(
-        Arc::clone(&roko_config),
-        roko_config.agent.mcp_config.as_ref(),
-        routing_cascade,
-        Some(prompt_cache),
-    )
-    .await
-    .with_health_registry(Arc::new(health_registry))
-    .with_error_patterns_from_disk(workdir)
-    .with_knowledge_routing(workdir);
-    let mut shared_factory = attach_tool_observability(shared_factory, workdir).await;
-    // Each plan registers its run's safety provenance sink here (gap-ff95f5).
-    let provenance_sinks = crate::safety_provenance::ProvenanceSinks::default();
-    shared_factory = shared_factory.with_provenance_sinks(provenance_sinks.clone());
-    let plugin_catalog = crate::runner::extension_loader::resolve_plugin_tool_catalog(
-        workdir,
-        &roko_config.agent.extensions,
-        &[],
-    )?;
-    if !plugin_catalog.plugin_tools().is_empty() {
-        shared_factory = shared_factory.with_local_tool_runtime(plugin_catalog.local_runtime());
-    }
-    // Decision 1119 (3-A): give each API rung of the model ladder one
-    // tool-use call at most once a day, and skip a rung that cannot do agent
-    // work (backlog 1121). FAST and `--no-budget` runs never probe.
-    let probe_rungs = roko_config.routing.ladder.probe
-        && !no_budget
-        && super::fast_lane::FastAttemptBounds::from_env(workdir).is_none();
-    // The rungs the probes skip: each plan's `rung_skipped` events name them
-    // once the plan set is announced, and the run's readout lists them at its
-    // end (gap-20301d).
-    let mut skipped_rungs = Vec::new();
-    if probe_rungs && let Some(ladder) = shared_factory.dispatcher().routing_ladder().cloned() {
-        let failed = crate::dispatch::rung_probe::probe_ladder(
-            &roko_config,
-            &ladder,
-            workdir,
-            run_started_ms,
-        )
-        .await;
-        skipped_rungs =
-            crate::dispatch::rung_probe::skipped_rungs(&roko_config, &ladder, &failed, workdir);
-        // A rung that passed its probe in this run shows its provider can
-        // pay, so helper calls take that provider again (bug-e33b7e).
-        let resolver = crate::dispatch::ProviderDispatchResolver::new(Arc::clone(&roko_config));
-        let models = ladder.rung_models();
-        for model in crate::dispatch::rung_probe::passed_in_run(&models, workdir, run_started_ms) {
-            let provider = resolver.resolve(&model).provider_id;
-            shared_factory.health_registry.record_success(&provider);
-        }
-        shared_factory = shared_factory.skip_failed_rungs(&failed);
-    }
-    // A chat host's run holds its tasks' outbound tool calls for approval
-    // (decision 9107), which only roko's own tool loop can do: its ladder
-    // keeps only the rungs that run there, so no task starts or climbs onto a
-    // CLI agent that would be refused at dispatch (gap-cf427e).
-    if outbound_floor.is_some_and(|floor| floor != roko_core::tool::OutboundPolicy::Allow) {
-        shared_factory = shared_factory.keep_tool_loop_rungs();
-    }
-    let shared_factory = Arc::new(shared_factory);
-    if dangerously_skip_permissions {
-        tracing::warn!(
-            "running Graph Engine with --dangerously-skip-permissions: agents will execute tools without approval"
-        );
-    }
-
-    // ── Learning/feedback subsystem wiring ─────────────────────────────
-    //
-    // The learning sinks and stores every settled task attempt feeds; the
-    // learning wiring census inspects the same object graph.
-    let graph_layout = RokoLayout::for_project(workdir);
-    let graph_learn_dir = graph_layout.learn_dir();
-    // Routing outcomes are journaled in the learning WAL until the run saves
-    // the router at its end, so a crash keeps them (bug-dfb28f).
-    let cascade_journal = graph_run_config.cascade_router.as_ref().map(|_| {
-        Arc::new(
-            roko_learn::model_call_feedback::ModelCallJournal::for_snapshot(
-                &graph_layout.cascade_router_path(),
-            ),
-        )
-    });
-    // P21 (8138): what the run adds to the knowledge store waits in the
-    // run's batch until the run's end proposes it to the store's guard; an
-    // unguarded or frozen run adds straight to the store.
-    let guarded = roko_config.learning.guarded_commit != GuardedCommitMode::Off;
-    let knowledge_batch = (guarded && !roko_config.learning.frozen).then(|| run_id.clone());
-    // Keep the full SharedStateHub alive so the TUI can subscribe to the
-    // live event stream. Previously this path only extracted sender().
-    // Every publisher of this run (plan set, TUI bridges, telemetry, the
-    // TUI itself, the knowledge it writes) shares this one hub.
-    let state_hub = state_hub.unwrap_or_else(crate::state_hub::shared_state_hub);
-    let state_hub_sender = state_hub.sender();
-    let mut graph_feedback = build_graph_feedback_context(
-        workdir,
-        &roko_config,
-        graph_run_config.cascade_router.as_ref(),
-        cascade_journal.as_ref(),
-        shared_factory.error_pattern_store(),
-        knowledge_batch.as_deref(),
-        Some(state_hub_sender.clone()),
-    );
-    // CLI dispatch turns record with their run's provenance sink (gap-ca8022).
-    graph_feedback.provenance_sinks = Some(provenance_sinks.clone());
-    // What the run's attempts teach the section bandit, saved at its end.
-    let section_outcomes = graph_feedback.section_outcomes.clone();
-    // The self-model the run's verdicts teach, saved at its end (6129).
-    let self_model = graph_feedback.self_model.clone();
-    // M1's sink, whose open chains resolve and whose controller state is
-    // saved at the run's end (8122).
-    let homeostasis = graph_feedback.homeostasis.clone();
-    // The facade the dispatcher takes hears each plan's completion too
-    // (q-6b7cca option 2, gap-a960a1).
-    let plan_feedback = graph_feedback.feedback_facade.clone();
-    // Its runs' manifests name the θ M1 dispatches with (8123).
-    run_manifests.set_params_digest(homeostasis.as_ref().map(|sink| sink.params_digest()));
-
-    // P21 (gap-6ff99a): a knowledge batch an earlier run left unproposed, as a
-    // run that crashed leaves it, goes through the guard now instead of staying
-    // hidden; this process holds the runner lock, so no other run owns one.
-    super::learning_commit::recover_orphaned_knowledge(
-        workdir,
-        &roko_config,
-        knowledge_batch.as_deref(),
-        Some(&state_hub),
-    );
-    // Plans whose footprints overlap never share the working tree at the
-    // same time. Only needed when more than one plan may run at once.
-    let plan_conflicts = if max_parallel_plans > 1 && plans.len() > 1 {
-        super::plan_set::plan_set_conflicts(workdir, &plans).await
-    } else {
-        PlanConflicts::new()
-    };
-    // Announce the whole selected set before any plan starts, so the TUI and
-    // StateHub consumers show every plan, the whole-set task total, and one
-    // run clock across plan boundaries.
-    let plan_set = plan_set_entries(
-        &crate::plan::plans_dir(workdir),
-        &plans,
-        &plan_order,
-        &plan_conflicts,
-    );
-    let plan_ids: Vec<String> = plan_set.iter().map(|plan| plan.plan_id.clone()).collect();
-    state_hub_sender.publish(roko_core::DashboardEvent::PlanSetLoaded { plans: plan_set });
-    // Each plan's view of the ladder shows the rungs the probes skipped, and
-    // until when (gap-20301d).
-    for plan_id in &plan_ids {
-        for rung in &skipped_rungs {
-            state_hub_sender.publish(rung.event(plan_id));
-        }
-    }
-    let state_hub_sink: Arc<dyn roko_core::TelemetryEventSink> = Arc::new(
-        crate::runner::graph_tui_bridge::StateHubTelemetrySink::new(state_hub_sender.clone()),
-    );
-
-    // What the run shows on the terminal is the run view's, from the hub's
-    // events (gap-2c87f0).
-    let graph_telemetry = state_hub_sink;
-
-    // Wire graph engine execution into the TUI dashboard event stream.
-    // Create separate TUI bridges for the task dispatcher (agent output
-    // streaming) and the graph lifecycle bridge (plan/node events).
-    let dispatcher_tui_bridge = crate::runner::tui_bridge::TuiBridge::new(state_hub_sender.clone());
-    // M1 shows its EVs and episode moves on the run's StateHub (8130).
-    if let Some(sink) = &homeostasis {
-        sink.publish_to(dispatcher_tui_bridge.clone());
-    }
-    // The agent slot pool logs its live resizes there too (8134).
-    let slot_events = dispatcher_tui_bridge.clone();
-    let graph_tui_bridge = crate::runner::graph_tui_bridge::GraphTuiBridge::new(
-        crate::runner::tui_bridge::TuiBridge::new(state_hub_sender),
-    );
-    // A plan's time left learns from how long the workspace's past tasks took,
-    // with half the attempt timeout as the guess for a task they don't cover
-    // (gap-c1045f).
-    let past_runs = roko_learn::telemetry::rung_stats::load_runs(
-        &graph_layout.runs_dir(),
-        Some(crate::runner::eta::HISTORY_RUNS),
-    );
-    graph_tui_bridge.use_eta_history(
-        crate::runner::eta::TaskDurations::new(
-            roko_learn::telemetry::rung_stats::task_times(&past_runs),
-            roko_config.timeouts.agent_dispatch_secs as f64 / 2.0,
-        ),
-        roko_config.conductor.max_agents,
-    );
-
-    // ── T0 reflex store ───────────────────────────────────────────────
-    //
-    // Open the persisted reflex store so the dispatcher can check for
-    // deterministic condition-action rules before invoking the LLM.
-    // The store is cheap to open (reads one JSONL file); rules are
-    // matched in-memory at sub-millisecond latency.
-    let reflex_store_path = graph_learn_dir.join("reflexes.jsonl");
-    let reflex_store = roko_learn::reflex_store::ReflexStore::open(&reflex_store_path);
-    tracing::debug!(
-        path = %reflex_store_path.display(),
-        rules = reflex_store.len(),
-        "T0 reflex store opened for graph plan run"
-    );
-
-    let mut dispatcher_builder = crate::graph_task_dispatch::GraphTaskDispatcher::new(
-        Arc::clone(&shared_factory),
-        Arc::clone(&roko_config),
-        workdir.to_path_buf(),
-    )
-    .with_plan_budget(
-        plan_budget_ceiling,
-        f64::from(roko_config.budget.max_turn_usd),
-        budget_bypassed,
-    )
-    // The agent slots below cap the calls in flight at `max_agents`.
-    .with_concurrent_calls(roko_config.conductor.max_agents)
-    .with_cli_model_override(cli_model_override)
-    .with_dangerously_skip_permissions(dangerously_skip_permissions)
-    // FAST lane (`./dev.sh fast`): bound each attempt (gap-4a6dcb).
-    .with_fast_bounds(super::fast_lane::FastAttemptBounds::from_env(workdir))
-    .with_feedback(graph_feedback)
-    .with_reflex_store(reflex_store)
-    .with_tui_bridge(dispatcher_tui_bridge)
-    .with_live_agent_output(live_agent_output)
-    .with_outbound_floor(outbound_floor)
-    .with_metrics(metrics.clone());
-
-    // ── Whole-plan checks (gap-60233f) ──
-    // Each plan's `[meta] verify`, or the default for a Cargo workspace,
-    // runs on the plan's integrated result once its tasks all passed.
-    let rust_workspace = workdir.join("Cargo.toml").is_file();
-    let cargo = if rust_workspace && plans.iter().any(|plan| plan.tasks.meta.verify.is_empty()) {
-        super::plan_set::CargoWorkspace::load(workdir).await
-    } else {
-        None
-    };
-    let plan_checks: HashMap<String, Vec<crate::task_parser::VerifyStep>> = plans
-        .iter()
-        .map(|plan| {
-            let footprint = rust_workspace
-                .then(|| super::plan_set::PlanFootprint::of(plan, workdir, cargo.as_ref()));
-            (
-                plan.id.clone(),
-                super::plan_verify::plan_verify_steps(plan, footprint.as_ref()),
-            )
-        })
-        .collect();
-
-    // ── Batch integration (spec-f830c4) ──
-    // Under --worktree-per-task every plan whose tasks all passed is
-    // delivered into one batch branch, and every plan's attempts start from
-    // it. A resumed run continues the batch an earlier process recorded; a
-    // new run's batch is named from its plans, `roko/work/<slug>`
-    // (gap-b67fdd).
-    let batch = if worktree_per_task {
-        let resumed = if resume_plan.is_some() {
-            let plan_ids: Vec<&str> = plans.iter().map(|plan| plan.id.as_str()).collect();
-            super::batch::resumed_batch(workdir, &plan_ids).await
-        } else {
-            None
-        };
-        let batch = match resumed {
-            Some((batch_run, branch)) => {
-                super::batch::BatchIntegration::open(workdir, &batch_run, &branch).await
-            }
-            None => {
-                let slug = super::batch::batch_slug(&plans, plans_dir, workdir);
-                super::batch::BatchIntegration::create(workdir, &run_id, &slug).await
-            }
-        }
-        .map_err(|error| anyhow!("open the run's batch branch: {error}"))?;
-        // The branch says which run it is for, as `git branch -v` and hosts
-        // show it (gap-c2efe7).
-        let titles = plans.iter().map(plan_title).collect::<Vec<_>>();
-        batch.describe(&titles.join("; ")).await;
-        if !quiet && !json {
-            tracing::info!(
-                branch = batch.branch(),
-                "finished plans are delivered into the run's batch branch"
-            );
-        }
-        Some(batch)
-    } else {
-        None
-    };
-
-    // ── Per-task worktree isolation (opt-in via --worktree-per-task) ──
-    let mut workspace_provider: Option<Arc<dyn roko_graph::workspace::ExecutionWorkspaceProvider>> =
-        None;
-    // The attempt checkouts' manager, which each plan tells its run
-    // (bug-056b40).
-    let mut worktrees: Option<crate::orchestrator::worktree::WorktreeManager> = None;
-    if worktree_per_task {
-        use crate::orchestrator::worktree::{WorktreeConfig, WorktreeManager};
-        let worktree_manager = WorktreeManager::new(WorktreeConfig {
-            repo_root: workdir.to_path_buf(),
-            base_branch: batch
-                .as_ref()
-                .map_or_else(|| "HEAD".to_string(), |batch| batch.branch().to_string()),
-            worktrees_root: workdir.join(".roko").join("worktrees"),
-            max_live: None,
-            idle_ttl: std::time::Duration::from_hours(1),
-        });
-        worktrees = Some(worktree_manager.clone());
-        repair_worktree_state(&worktree_manager).await;
-        // Each attempt reserves its worktree's disk headroom before it
-        // starts, and attempts serialise under disk pressure (reg-7cf6f9).
-        let counted = worktree_manager.clone();
-        let mut disk_admission =
-            super::disk_admission::DiskAdmission::new(workdir, &roko_config.resources)
-                .with_worktree_count(move || counted.active_count());
-        if let Some(ring) = graph_run_config.conductor_ring.clone() {
-            disk_admission = disk_admission.with_ring(ring);
-        }
-        let provider = Arc::new(
-            crate::graph_execution::WorktreeExecutionWorkspaceProvider::new(worktree_manager)
-                .with_warm_build_dirs(roko_config.gates.warm_build_dirs.clone()),
-        );
-        if !quiet && !json {
-            let asked_by = if worktree_per_task_explicit {
-                "--worktree-per-task"
-            } else {
-                "[runner] worktree_per_task"
-            };
-            tracing::info!(asked_by, "per-task worktree isolation enabled");
-        }
-        dispatcher_builder = dispatcher_builder
-            .with_workspace_provider(provider.clone())
-            .with_disk_admission(disk_admission);
-        workspace_provider = Some(provider);
-    }
-    // The same provider settles the worktrees the rich topology's executors
-    // hand on to their gates.
-    let cell_resources = plan_cell_resources(rich_topology, &roko_config.gates, workspace_provider);
-
-    // ── Conductor supervision (spec-a0403b) ───────────────────────────
-    //
-    // The run's conductor watches each running attempt's live output, and
-    // the ticker evaluates it every `SUPERVISION_INTERVAL`: a `Restart`
-    // cancels that attempt, which retries; a `Fail` stops the run the way
-    // SIGTERM does, and the run returns an error naming the watcher. With
-    // `[conductor] supervise = false` (1210), or `silence_timeout_secs` and
-    // `task_stall_secs` both 0, there is no conductor and no ticker.
-    if let (Some(conductor), Some(ring)) = (
-        graph_run_config.conductor.clone(),
-        graph_run_config.conductor_ring.clone(),
-    ) {
-        // A run that serve hosts counts its evaluations on `/metrics`
-        // (gap-a95898).
-        if let Some(metrics) = &metrics {
-            conductor.attach_metrics(Arc::clone(metrics));
-        }
-        dispatcher_builder = dispatcher_builder.with_conductor(conductor, ring);
-    }
-    let graph_task_dispatcher = Arc::new(dispatcher_builder);
-    if !quiet && !json {
-        graph_task_dispatcher.announce_call_reservation();
-    }
-    // `budget.max_daily_usd`: today's spend before this run, read once, so a
-    // run whose day is already spent starts no task (bug-ae28ac).
-    graph_task_dispatcher.prime_daily_budget().await;
-    for plan_id in &held_plans {
-        graph_task_dispatcher.hold_for_approval(plan_id);
-    }
-    // The accepted commit of a named one-task plan, such as a prompt run's,
-    // takes the plan's title (gap-c2efe7).
-    for plan in &plans {
-        if let ([_], Some(title)) = (
-            plan.tasks.tasks.as_slice(),
-            plan.tasks.meta.title.as_deref(),
-        ) {
-            graph_task_dispatcher.name_commits(&plan.id, title);
-        }
-    }
-    let conductor_stop = Arc::new(parking_lot::Mutex::new(
-        None::<crate::graph_task_dispatch::ConductorStop>,
-    ));
-    let _conductor_ticker = graph_task_dispatcher.spawn_conductor_ticker(
-        crate::graph_task_dispatch::SUPERVISION_INTERVAL,
-        {
-            let conductor_stop = Arc::clone(&conductor_stop);
-            let interrupt = interrupt.clone();
-            move |stop| {
-                tracing::error!(%stop, "the conductor is stopping the plan run");
-                *conductor_stop.lock() = Some(stop);
-                interrupt.request(PlanRunInterrupt::Conductor);
-            }
-        },
-    );
-    // `[conductor] max_agents` caps concurrently executing tasks across
-    // every plan of the run. With M1 on, θ's B5 knob sizes the pool within
-    // that cap (8134); in shadow mode the pool stays at the cap.
-    let mut agent_slots = super::agent_slots::AgentSlotDispatcher::new(
-        graph_task_dispatcher.clone(),
-        roko_config.conductor.max_agents,
-    );
-    let live_limit = homeostasis
-        .as_ref()
-        .filter(|sink| sink.mode() == HomeostasisMode::On);
-    if let Some(sink) = live_limit {
-        agent_slots = agent_slots.with_live_limit(sink.handle().clone(), slot_events);
-    }
-    let task_dispatcher: Arc<dyn TaskDispatcher> = Arc::new(agent_slots);
-
-    // ── TUI execution command channel (P2-TUI-3) ─────────────────────
-    //
-    // Create the bi-directional command/ack channel before spawning the TUI
-    // so we can wire both ends: sender+ack_rx go to the TUI, cmd_rx+ack_tx
-    // stay in the async execution path. The run_id "graph-engine" is a
-    // placeholder; per-plan run IDs are substituted when each plan begins.
-    // Using tokio::sync::mpsc directly here because ExecutionCommandSender
-    // wraps a bounded Tokio sender and we need the raw receiver.
-    let (tui_cmd_sender, mut exec_cmd_rx, tui_ack_tx, tui_ack_rx) =
-        ExecutionCommandSender::channel("graph-engine");
-    let tui_ack_receiver = CommandAckReceiver::new(tui_ack_rx);
-
-    // `roko plan pause/resume/cancel/retry` in another terminal write
-    // `.roko/state/control.json`; the plan-set driver routes what they write
-    // through this channel, like a TUI command (bug-8208a6). A command left
-    // from before this run is dropped.
-    let control_file_sender = tui_cmd_sender.clone();
-    let control_state_dir = RokoLayout::for_project(workdir).state_dir();
-    if let Some(stale) = crate::runner::types::ControlCommand::poll(&control_state_dir) {
-        tracing::warn!(
-            command = ?stale.command,
-            "dropping a plan control command written before this run"
-        );
-    }
-
-    // Shared pause flag: set and cleared by the Pause and Resume commands of
-    // every control surface. Pause holds (decision 1206): while it is set the
-    // plan-set driver starts no plan and each task's dispatch starts no
-    // attempt, a retry included (`hold_while_paused`); running attempts
-    // finish, and the deadline keeps running.
-    let shared_pause_flag: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
-
-    // ── Spawn interactive TUI thread ─────────────────────────────────
-    //
-    // Replicates the runner-v2 approval TUI pattern: spawn the App on a
-    // dedicated OS thread so it owns the terminal while the async engine
-    // drives execution on the current task.
-    let mut tui_session: Option<TuiSession> = None;
-    if launch_tui {
-        // Redirect stderr to a log file so tracing output does not
-        // corrupt the TUI's raw terminal display. `TuiSession::stop`
-        // points it back at the terminal.
-        let layout = RokoLayout::for_project(workdir);
-        let stderr_log_path = layout.runner_stderr_log();
-        let _ = std::fs::create_dir_all(stderr_log_path.parent().unwrap_or(workdir));
-        redirect_stderr_to(&stderr_log_path);
-
-        let (tui_shutdown_tx, tui_shutdown_rx) = std::sync::mpsc::channel();
-        // When the CLI routes SIGINT/SIGTERM (and SIGHUP) to this run, keep
-        // the TUI's terminal-reset handler off them so they stop the run
-        // gracefully instead of killing the process.
-        let host_owns_signals = crate::cli_signals::cli_owns_termination_signals();
-        let host_owns_hangup = plan_run_owns_hangup_signal();
-        let state_hub_for_tui = state_hub.clone();
-        let workdir_for_tui = workdir.to_path_buf();
-        let handle = std::thread::Builder::new()
-            .name("roko-graph-engine-tui".to_string())
-            .spawn(move || {
-                let app = crate::tui::App::new_connected_with_page(
-                    &workdir_for_tui,
-                    None, // Default page = Tab::Dashboard
-                    &state_hub_for_tui,
-                )
-                .without_mouse_capture()
-                // Close once the whole selected plan set is terminal; the
-                // runner also stops it explicitly when the run ends early.
-                .with_exit_on_plan_completion()
-                .with_shutdown_receiver(tui_shutdown_rx);
-                let app = if host_owns_signals {
-                    app.with_host_termination_signals()
-                } else {
-                    app
-                };
-                let app = if host_owns_hangup {
-                    app.with_host_hangup_signal()
-                } else {
-                    app
-                };
-                // P2-TUI-3: Wire the execution command sender so TUI recovery
-                // keybindings (s=soft-retry, S=repair, c=reverify, F=force-advance,
-                // V=reverify-plan, p=pause/resume) forward commands to this loop.
-                app.with_execution_command_sender(tui_cmd_sender, tui_ack_receiver)
-                    .run_to_exit()
-            });
-        let handle = match handle {
-            Ok(handle) => handle,
-            Err(error) => {
-                restore_redirected_stderr();
-                return Err(error).context("spawn Graph Engine TUI thread");
-            }
-        };
-        tui_session = Some(TuiSession {
-            shutdown: Some(tui_shutdown_tx),
-            handle: Some(handle),
-        });
-    }
-
-    let total_tasks: usize = plans.iter().map(|p| p.tasks.tasks.len()).sum();
-    let plan_count = plans.len();
-
-    if !quiet && !json && !launch_tui {
-        let plan_names: Vec<&str> = plan_execution_order.iter().map(String::as_str).collect();
-        tracing::info!(
-            plan_count,
-            total_tasks,
-            max_parallel_plans,
-            plans = plan_names.join(", "),
-            "running plans via Graph Engine"
-        );
-        if max_parallel_plans > 1 && plan_count > 1 {
-            let ceiling = f64::from(roko_config.budget.max_plan_usd);
-            for (plan_id, others) in &plan_conflicts {
-                tracing::info!(
-                    plan_id = %plan_id,
-                    never_beside = %others.keys().cloned().collect::<Vec<_>>().join(", "),
-                    "plan shares part of the working tree with other plans; they run one at a time"
-                );
-            }
-            if ceiling > 0.0 {
-                tracing::info!(
-                    in_flight_ceiling_usd = ceiling * max_parallel_plans.min(plan_count) as f64,
-                    "up to {} plans run at once, each under its own max_plan_usd ceiling",
-                    max_parallel_plans.min(plan_count)
-                );
-            }
-        }
-    }
-    for (prerequisite, evidence) in &plan_order.satisfied_outside {
-        tracing::info!(
-            prerequisite = %prerequisite,
-            evidence = %evidence,
-            "prerequisite plan outside the selected set is complete"
-        );
-    }
-
-    let mut all_succeeded = true;
-    let mut total_output_count = 0usize;
-    let mut plan_outcomes = std::collections::BTreeMap::<String, bool>::new();
-    // How the tasks of each plan that ran settled, for the run metrics.
-    let mut plan_task_verdicts = std::collections::BTreeMap::<String, TaskVerdictCounts>::new();
-    // The work each plan that was not delivered left that no check ran on
-    // (bug-db89d4).
-    let mut plan_unverified_work = std::collections::BTreeMap::<String, UnverifiedWork>::new();
-    // Set once a stop request (a signal, closing the TUI, the FAST deadline
-    // or the conductor) stops the run; later plans are left unstarted.
-    let mut stopped_by: Option<PlanRunInterrupt> = None;
-
-    let failure_issues = graph_run_config.github_ops.clone().map(|ops| {
-        super::failure_issues::FailureIssues::new(ops, &roko_config.github.label_prefix)
-    });
-    let run_context = PlanRunContext {
-        workdir,
-        provenance_sinks: &provenance_sinks,
-        resume_plan: resume_plan.as_deref(),
-        plan_count,
-        fresh,
-        force_resume,
-        max_retries,
-        max_tasks,
-        rich_topology,
+        only_plans,
         worktree_per_task,
-        cell_resources: &cell_resources,
-        batch: batch.as_ref(),
-        plan_checks: &plan_checks,
-        gate_env_passthrough: &roko_config.gates.env_passthrough,
-        warm_build_dirs: roko_config.gates.warm_build_dirs.as_deref(),
-        worktrees: worktrees.as_ref(),
-        delete_attempt_branches: roko_config.runner.delete_attempt_branches,
+        rich_topology,
+        effort,
+        switches,
+        interrupt: &interrupt,
+        force_disk_check,
+        tui,
         quiet,
         json,
-        launch_tui,
-        task_dispatcher: &task_dispatcher,
-        graph_task_dispatcher: &graph_task_dispatcher,
-        feedback: plan_feedback.as_ref(),
-        plan_failure_policy: roko_config.conductor.plan_failure_policy,
-        graph_tui_bridge: &graph_tui_bridge,
-        graph_telemetry: &graph_telemetry,
-        shared_pause_flag: &shared_pause_flag,
-        interrupt: &interrupt,
-        run_manifests: &run_manifests,
-        learning: &roko_config.learning,
-        caller_run_id: Some(&run_id),
-        failure_issues: failure_issues.as_ref(),
-        spec_gate: &spec_gate,
+        state_hub: state_hub.as_ref(),
+        budget_override,
+        max_tasks,
+        no_budget,
+        cli_model_override: cli_model_override.as_deref(),
+    })
+    .await?;
+    let mut setup = match prepared {
+        run_setup::Prepared::Ready(setup) => *setup,
+        run_setup::Prepared::Exit(exit) => return Ok(exit),
     };
-    let mut scheduler = super::plan_set::PlanSetScheduler::new(
-        &plan_order,
-        plan_conflicts,
-        max_parallel_plans,
-        fail_fast,
-    );
-    let mut running = futures::stream::FuturesUnordered::new();
-    let mut controls = std::collections::HashMap::<String, PlanControl>::new();
-    // A TUI skip stops one task's running agent (gap-c002bb).
-    let task_stops = graph_task_dispatcher.operator_stops();
-    // `roko inject` reaches the run through a socket of its own, and what it
-    // sends is routed like a TUI command (gap-f118b3).
-    let operator_directives = graph_task_dispatcher.operator_directives();
-    // `roko plan budget raise` raises a running plan's ceiling (backlog 2118).
-    let budget_control = graph_task_dispatcher.plan_budget_control();
-    let (inject_sender, mut inject_rx, inject_ack_tx, inject_acks) =
-        ExecutionCommandSender::channel("graph-engine");
-    let inject_target = Arc::clone(&graph_task_dispatcher);
-    let inject_server = crate::inject::listen_for_inject(
-        workdir,
-        crate::inject::InjectLink {
-            commands: inject_sender,
-            acks: inject_acks,
-            target: Arc::new(move |session: &str| inject_target.inject_target(session)),
-            answer_timeout: crate::inject::INJECT_ANSWER_TIMEOUT,
+    let mut services = run_services::build(
+        run_services::ServiceInputs {
+            plans_dir,
+            workdir,
+            run_id: &run_id,
+            budget_override,
+            no_budget,
+            no_cascade,
+            cli_model_override,
+            dangerously_skip_permissions,
+            max_parallel_plans,
+            metrics,
+            outbound_floor,
+            live_agent_output,
+            state_hub,
+            worktree_mode,
+            worktree_per_task,
+            resume_plan: resume_plan.as_deref(),
+            rich_topology,
+            quiet,
+            json,
+            interrupt: &interrupt,
         },
-    );
-    // Plans the operator asked to run again, until they start, and whether
-    // any was: the run then settles by each plan's last run.
-    let mut pending_reruns = std::collections::HashMap::<String, PlanRerun>::new();
-    let mut reran_plans = false;
-    // A checkpoint or budget-ledger error in one plan stops the run once the
-    // plans still running have finished.
-    let mut first_error: Option<anyhow::Error> = None;
-
-    // ── Plan-set driver ──────────────────────────────────────────────
-    //
-    // Start plans as the scheduler admits them, route TUI commands to the
-    // running plans, and settle each plan as it finishes. Every plan that
-    // does not run to a PlanCompleted of its own (blocked, cancelled before
-    // it started, unconvertible, invalid) still gets a terminal
-    // PlanCompleted, so the announced plan set can complete.
-    loop {
-        if stopped_by.is_none()
-            && let Some(reason) = pending_interrupt(&interrupt, &mut tui_session)
-        {
-            stopped_by = Some(reason);
-            scheduler.stop();
-        }
-        forward_control_file(&control_state_dir, &control_file_sender);
-        let mut routed = route_execution_commands(
-            &mut exec_cmd_rx,
-            &tui_ack_tx,
-            &controls,
-            &mut scheduler,
-            &shared_pause_flag,
-            &task_stops,
-            &operator_directives,
-            &budget_control,
+        &mut setup,
+    )
+    .await?;
+    let mut plan_set = plan_set_driver::drive(
+        plan_set_driver::DriveInputs {
             workdir,
-        );
-        routed.merge(route_execution_commands(
-            &mut inject_rx,
-            &inject_ack_tx,
-            &controls,
-            &mut scheduler,
-            &shared_pause_flag,
-            &task_stops,
-            &operator_directives,
-            &budget_control,
-            workdir,
-        ));
-        for plan_id in routed.cancelled_before_start {
-            graph_tui_bridge.log_event(
-                "graph.plan_cancelled",
-                &format!("plan '{plan_id}' cancelled before it started"),
-            );
-            graph_tui_bridge.plan_completed(&plan_id, false);
-            plan_outcomes.insert(plan_id, false);
-            all_succeeded = false;
-        }
-        for (plan_id, rerun) in routed.reruns {
-            graph_tui_bridge.log_event("graph.plan_rerun", &rerun.describe(&plan_id));
-            pending_reruns.insert(plan_id, rerun);
-            reran_plans = true;
-        }
-        // The event log and the plan's run manifest say who raised a plan's
-        // ceiling, and to what (backlog 2118); its checkpoint keeps it.
-        for raised in routed.budget_raises {
-            graph_tui_bridge.log_event("graph.plan_budget_raised", &raised.describe());
-            if let Some(run_id) = graph_task_dispatcher.plan_run_id(&raised.plan_id) {
-                run_manifests.record_budget_raise(
-                    &run_id,
-                    &raised.plan_id,
-                    &raised.raise,
-                    &raised.requested_by,
-                );
-            }
-        }
-
-        // A paused run starts no plan (decision 1206).
-        let paused = shared_pause_flag.load(Ordering::Acquire);
-        let admission = if paused {
-            super::plan_set::Admission::default()
-        } else {
-            scheduler.admit()
-        };
-        for (plan_id, reason) in admission.blocked {
-            report_blocked_plan(&graph_tui_bridge, &plan_id, &reason);
-            plan_outcomes.insert(plan_id, false);
-            all_succeeded = false;
-        }
-        for (plan_id, holder, reason) in admission.waiting {
-            tracing::info!(
-                plan_id = %plan_id,
-                waits_for = %holder,
-                reason = %reason,
-                "plan waits: it cannot share the working tree with a running plan"
-            );
-            graph_tui_bridge.log_event(
-                "graph.plan_waiting",
-                &format!("plan '{plan_id}' waits for '{holder}': {reason}"),
-            );
-        }
-        for plan_id in admission.start {
-            let plan = plans
-                .iter()
-                .find(|plan| plan.id == plan_id)
-                .ok_or_else(|| {
-                    anyhow!("Graph execution order references unloaded plan '{plan_id}'")
-                })?;
-            let control = PlanControl {
-                rerun: pending_reruns.remove(&plan_id),
-                ..PlanControl::default()
-            };
-            controls.insert(plan_id, control.clone());
-            // Agents of the run's other plans hear what this one writes (gap-c09fc7).
-            let footprint = super::plan_set::PlanFootprint::of(plan, workdir, cargo.as_ref());
-            let writes = footprint.writes.iter().map(ToString::to_string).collect();
-            graph_task_dispatcher.plan_started(&plan.id, writes);
-            running.push(run_admitted_plan(&run_context, plan, control));
-        }
-
-        // A paused run with plans still to start waits for resume.
-        if running.is_empty() && (!paused || scheduler.is_settled()) {
-            break;
-        }
-        tokio::select! {
-            Some((plan_id, result)) = running.next() => {
-                controls.remove(&plan_id);
-                let outcome = match result {
-                    Ok(result) => {
-                        total_output_count += result.output_count;
-                        plan_task_verdicts.insert(plan_id.clone(), result.tasks);
-                        match result.unverified_work {
-                            Some(work) => plan_unverified_work.insert(plan_id.clone(), work),
-                            None => plan_unverified_work.remove(&plan_id),
-                        };
-                        result.outcome
-                    }
-                    Err(error) => {
-                        tracing::error!(
-                            plan_id = %plan_id,
-                            error = %error,
-                            "plan run failed; starting no further plans"
-                        );
-                        scheduler.stop();
-                        first_error.get_or_insert(error);
-                        PlanOutcome::Failed
-                    }
-                };
-                if !outcome.succeeded() {
-                    all_succeeded = false;
-                }
-                plan_outcomes.insert(plan_id.clone(), outcome.succeeded());
-                scheduler.finish(&plan_id, outcome);
-                graph_task_dispatcher.plan_finished(&plan_id);
-                // A pause outlives the plan that was running: the next plan
-                // waits for resume.
-            }
-            () = tokio::time::sleep(PLAN_WATCH_INTERVAL) => {}
-        }
-    }
-    drop(running);
-    // A plan the operator ran again settles by its last run.
-    if reran_plans {
-        all_succeeded = plan_execution_order
-            .iter()
-            .all(|plan_id| plan_outcomes.get(plan_id) == Some(&true));
-    }
-
-    // Commands that arrived after the last plan finished have nothing left
-    // to act on. The inject socket stops listening first.
-    drop(inject_server);
-    for (commands, acks) in [
-        (&mut exec_cmd_rx, &tui_ack_tx),
-        (&mut inject_rx, &inject_ack_tx),
-    ] {
-        while let Ok(cmd) = commands.try_recv() {
-            let ack = ack_for(
-                &cmd,
-                CommandAckStatus::Rejected,
-                Some("the plan run has finished".into()),
-            );
-            let _ = acks.try_send(ack);
-        }
-    }
+            run_id: &run_id,
+            resume_plan: resume_plan.as_deref(),
+            checkpoint,
+            max_retries,
+            max_tasks,
+            rich_topology,
+            worktree_per_task,
+            fail_fast,
+            quiet,
+            json,
+            interrupt: &interrupt,
+        },
+        &setup,
+        &mut services,
+    )
+    .await?;
     // A conductor `Fail` stopped the run: it fails, naming the watcher. A
     // run that ends with an error delivered nothing, so its knowledge batch
     // is rolled back now, with the error as the reason (bug-2ad4fa).
-    let conductor_failure = conductor_stop.lock().take().map(|stop| anyhow!("{stop}"));
-    if let Some(error) = conductor_failure.or(first_error) {
+    let conductor_failure = services
+        .conductor_stop
+        .lock()
+        .take()
+        .map(|stop| anyhow!("{stop}"));
+    if let Some(error) = conductor_failure.or(plan_set.first_error.take()) {
         super::learning_commit::settle_errored_run_knowledge(
             workdir,
-            &roko_config,
-            knowledge_batch.as_deref(),
+            &services.roko_config,
+            services.knowledge_batch.as_deref(),
             &error,
-            Some(&state_hub),
+            Some(&services.state_hub),
         );
         return Err(error);
     }
-
-    if let Some(reason) = stopped_by {
-        all_succeeded = false;
-        let unstarted = plan_execution_order
-            .iter()
-            .filter(|plan_id| !plan_outcomes.contains_key(*plan_id))
-            .count();
-        tracing::warn!(
-            signal = reason.label(),
-            unstarted,
-            "plan run stopped early; resume with --resume-plan"
-        );
-        let not_started = if unstarted > 0 {
-            format!("; {unstarted} plan(s) not started")
-        } else {
-            String::new()
-        };
-        graph_tui_bridge.log_event(
-            "graph.run_interrupted",
-            &format!("{} stopped the run{not_started}", reason.cause()),
-        );
-    }
-
-    let batch_close = super::run_close::close_batch(
-        batch.as_ref(),
-        &plans,
-        &graph_task_dispatcher,
-        promote.as_deref(),
-        &mut all_succeeded,
-        &graph_tui_bridge,
-    )
-    .await;
-
-    let plan_outcome_labels = plan_execution_order
-        .iter()
-        .map(|plan_id| {
-            let label = scheduler
-                .outcome(plan_id)
-                .map_or("not started", PlanOutcome::label);
-            (plan_id.clone(), serde_json::Value::from(label))
-        })
-        .collect::<serde_json::Map<_, _>>();
-    let plan_budgets = plans
-        .iter()
-        .map(|plan| {
-            let budget = graph_task_dispatcher.plan_budget_snapshot(&plan.id);
-            serde_json::json!({
-                "plan_id": plan.id,
-                "spent_usd": budget.spent_usd,
-                // Of it, what earlier processes of the run spent (bug-b7f6a8).
-                "carried_usd": budget.carried_usd,
-                "reserved_usd": budget.reserved_usd,
-                "ceiling_usd": budget.ceiling_usd,
-                "exhausted": budget.exhausted,
-                "dispatch_blocked": budget.dispatch_blocked,
-            })
-        })
-        .collect::<Vec<_>>();
-    let total_cost_usd = plans
-        .iter()
-        .map(|plan| {
-            graph_task_dispatcher
-                .plan_budget_snapshot(&plan.id)
-                .spent_usd
-        })
-        .sum::<f64>();
-
-    if let Some(extension_chain) = graph_run_config.extension_chain.as_ref() {
-        let mut chain = extension_chain.lock().await;
-        for (name, error) in chain.shutdown_all().await {
-            tracing::warn!(extension = %name, %error, "extension shutdown failed");
-            all_succeeded = false;
-        }
-    }
-
-    // ── Run summary for the TUI ────────────────────────────────────
-    // The TUI closes on its own once the whole plan set is terminal; it is
-    // stopped explicitly below once post-run persistence finishes. The tally
-    // names how each plan ended, and is an error only when one failed: an
-    // unverified, cancelled or blocked plan did not fail (bug-db89d4).
-    if !all_succeeded {
-        let outcomes = plan_execution_order
-            .iter()
-            .map(|plan_id| scheduler.outcome(plan_id))
-            .collect::<Vec<_>>();
-        let message = format!(
-            "Graph Engine: {plan_count} plan(s): {}",
-            outcome_tally(&outcomes)
-        );
-        if outcomes.contains(&Some(PlanOutcome::Failed)) {
-            state_hub
-                .sender()
-                .publish(roko_core::DashboardEvent::Error { message });
-        } else {
-            graph_tui_bridge.log_event("graph.run_outcome", &message);
-        }
-    }
-    super::run_close::save_run_learning(
-        &super::run_close::RunLearned {
+    Ok(super::run_close::close_run(
+        super::run_close::CloseInputs {
             workdir,
-            roko_config: &roko_config,
-            knowledge_batch: knowledge_batch.as_deref(),
-            router: graph_run_config
-                .cascade_router
-                .as_deref()
-                .zip(cascade_journal.as_deref()),
-            section_outcomes: section_outcomes.as_deref(),
-            self_model: self_model.as_deref(),
-            homeostasis: homeostasis.as_deref(),
-            graph_layout: &graph_layout,
-            state_hub: &state_hub,
+            plans_dir,
+            run_id,
+            promote,
+            quiet,
+            json,
         },
-        &plans,
-        &graph_task_dispatcher,
-        &plan_execution_order,
-        &scheduler,
-        stopped_by,
-    );
-    super::run_close::persist_run_metrics(
-        &super::run_close::PlanSetResults {
-            plan_outcomes: &plan_outcomes,
-            plan_task_verdicts: &plan_task_verdicts,
-        },
-        &plans,
-        &graph_task_dispatcher,
-        &run_id,
-        run_start,
-        total_tasks,
-        total_cost_usd,
-        &graph_learn_dir,
-        &graph_tui_bridge,
-    );
-
-    // Restores the terminal (and stderr) before the summary is printed.
-    if let Some(mut tui) = tui_session.take() {
-        tui.stop();
-    }
-    // The view leaves its table as the run ended (gap-2c87f0).
-    let view = match run_view.take() {
-        Some(view) => view.finish().await,
-        None => None,
-    };
-
-    let rungs = super::run_close::rung_report(&graph_layout, &plans, &graph_task_dispatcher);
-
-    // Each plan's run, by which its records are kept: the run's own id for a
-    // single plan's fresh checkpoint, a resumed checkpoint's recorded run, or
-    // one run per plan of a set (bug-c872f6).
-    let plan_runs: std::collections::BTreeMap<String, String> = plans
-        .iter()
-        .filter_map(|plan| {
-            graph_task_dispatcher
-                .plan_run_id(&plan.id)
-                .map(|plan_run| (plan.id.clone(), plan_run))
-        })
-        .collect();
-    // An unverified plan is not a failure: the run ends unverified when every
-    // plan succeeded or ended unverified (bug-db89d4).
-    let outcomes = plan_execution_order
-        .iter()
-        .map(|plan_id| scheduler.outcome(plan_id))
-        .collect::<Vec<_>>();
-    let unverified = stopped_by.is_none()
-        && !all_succeeded
-        && outcomes.contains(&Some(PlanOutcome::Unverified))
-        && outcomes.iter().all(|outcome| {
-            matches!(
-                outcome,
-                Some(PlanOutcome::Succeeded | PlanOutcome::Unverified)
-            )
-        });
-    let report = super::run_close::RunReport {
-        workdir,
-        plans_dir,
-        plans: &plans,
-        plan_execution_order: &plan_execution_order,
-        results: super::run_close::PlanSetResults {
-            plan_outcomes: &plan_outcomes,
-            plan_task_verdicts: &plan_task_verdicts,
-        },
-        plan_unverified_work: &plan_unverified_work,
-        scheduler: &scheduler,
-        graph_task_dispatcher: &graph_task_dispatcher,
-        run_id,
-        plan_runs,
-        all_succeeded,
-        unverified,
-        stopped_by,
-        plan_count,
-        total_tasks,
-        total_output_count,
-        total_cost_usd,
-        plan_budgets,
-        max_parallel_plans,
-        plan_outcome_labels,
-        rungs,
-        skipped_rungs: &skipped_rungs,
-        batch: batch.as_ref(),
-        batch_close,
-        view,
-        run_start,
-    };
-    if json {
-        report.print_json();
-    } else if !quiet {
-        report.print_summary().await;
-    }
-
-    Ok(RunExit {
-        code: match stopped_by {
-            Some(reason) => reason.exit_code(),
-            None if all_succeeded => EXIT_SUCCESS,
-            None => EXIT_FAILURE,
-        },
-        unverified,
-    })
+        setup,
+        services,
+        plan_set,
+    )
+    .await)
 }
 
 /// Apply a run's switches to its config: `frozen_learning`
@@ -2546,10 +1226,9 @@ pub fn apply_run_switches(
 /// saves `cascade_router` through; `error_patterns` is the dispatch
 /// factory's error-pattern store, which prompts read.
 ///
-/// It builds the same feedback infrastructure that Runner-v2 used, so Graph
-/// engine runs produce episodes, efficiency events, playbook outcomes,
-/// routing observations, experiment settlements, and daimon feedback; their
-/// verified passes also write playbooks (gap-89f985).
+/// Graph engine runs produce episodes, efficiency events, playbook outcomes,
+/// routing observations, experiment settlements, and daimon feedback through
+/// it; their verified passes also write playbooks (gap-89f985).
 /// [`run_graph_plan`] wires its dispatcher with it, and the learning wiring
 /// census (`tests/learning_wiring_census.rs`, S01 §4.8) inspects the same
 /// object graph through `GraphTaskDispatcher::wiring_report`.
@@ -2578,7 +1257,7 @@ pub fn build_graph_feedback_context(
     // ── P0-04: CodingOracle ─────────────────────────────────────────────
     //
     // Persists across the plan run, accumulating build/test observations
-    // for predictive gate feedback. Mirrors Runner-v2's CodingOracle.
+    // for predictive gate feedback.
     let coding_oracle = std::sync::Arc::new(roko_learn::oracles::coding::CodingOracle::new());
     // M3 (S04): the self-model, loaded when `[self_model] mode` is not off,
     // shadow by default (decision 2 of 2026-10-15, superseding decision
@@ -3130,7 +1809,7 @@ impl PlanRunResult {
 /// check ran on (bug-db89d4). It is never delivered; the run's summary says
 /// where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct UnverifiedWork {
+pub(crate) struct UnverifiedWork {
     /// The plan branch, `roko/plan/<plan>`.
     pub(super) branch: String,
     /// The commit the work ends at.
@@ -3201,7 +1880,7 @@ const fn plan_outcome(
 /// How many plans ended each way, in a fixed order and leaving out the ways
 /// none did, such as "1 succeeded, 1 unverified" (bug-db89d4). `None` is a
 /// plan that never started.
-fn outcome_tally(outcomes: &[Option<PlanOutcome>]) -> String {
+pub(super) fn outcome_tally(outcomes: &[Option<PlanOutcome>]) -> String {
     const LABELS: [Option<PlanOutcome>; 7] = [
         Some(PlanOutcome::Succeeded),
         Some(PlanOutcome::Unverified),
@@ -3474,20 +2153,6 @@ fn reject_command(
         "TUI command rejected"
     );
     (CommandAckStatus::Rejected, Some(reason.to_string()))
-}
-
-/// Forward the command `roko plan pause/resume/cancel/retry` wrote to
-/// `<state_dir>/control.json`, if any, into the run's command channel, where
-/// [`route_execution_commands`] routes it like a TUI command (bug-8208a6).
-/// The file is consumed.
-fn forward_control_file(state_dir: &Path, commands: &ExecutionCommandSender) {
-    let Some(control) = crate::runner::types::ControlCommand::poll(state_dir) else {
-        return;
-    };
-    let command = crate::execution_control::control_command_to_execution(&control, "graph-engine");
-    if let Err(error) = commands.try_send(command) {
-        tracing::warn!(%error, "could not route a plan control command to the run");
-    }
 }
 
 /// [`run_one_plan`], tagged with the plan's ID for the plan-set driver.
@@ -3841,7 +2506,7 @@ async fn run_one_plan(
         );
     }
 
-    // Convert Runner v2 tasks into PlanTaskInfo for the converter, with the
+    // Convert the plan's tasks into PlanTaskInfo for the converter, with the
     // mapping the resume preview uses (gap-be7368). Each task's retry budget
     // is `--max-retries`, else what it authors, else set by the adaptive gate
     // thresholds.
@@ -3991,8 +2656,7 @@ async fn run_one_plan(
             });
     }
     // Until the plan writes its terminal status, a forced exit marks its
-    // checkpoint `interrupted` (bug-4641e3).
-    let _running = RunningPlanCheckpoint::register(&checkpoint.paths().manifest);
+    // open checkpoint `interrupted` (bug-4641e3).
     let run_id = checkpoint.run_id().to_string();
     // The run's tool calls leave durable safety provenance, and a resumed
     // run's taint lineage comes back before any task runs (gap-ff95f5).
@@ -4683,13 +3347,11 @@ async fn unrunnable_ladder(
     config: &roko_core::config::schema::RokoConfig,
     workdir: &Path,
     plans: &[crate::runner::plan_loader::Plan],
-    no_budget: bool,
+    probes_off: bool,
     cli_model_override: Option<&str>,
     run_started_ms: i64,
 ) -> Option<String> {
-    let probes = config.routing.ladder.probe
-        && !no_budget
-        && super::fast_lane::FastAttemptBounds::from_env(workdir).is_none();
+    let probes = config.routing.ladder.probe && !probes_off;
     if !probes || cli_model_override.is_some() {
         return None;
     }
@@ -5938,7 +4600,7 @@ const TASK_EXECUTOR_CELL_TYPE: &str = "task-executor";
 /// How a plan's tasks settled in one run, each counted by its node status
 /// and gate verdict (epic spec-e9d7ec).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct TaskVerdictCounts {
+pub(crate) struct TaskVerdictCounts {
     /// Completed with a `passed` gate verdict: every verify step passed. A
     /// `passed_with_preexisting_failures` verdict counts here too: its steps
     /// failed only on tests that failed before the run (gap-161be1), which
@@ -6049,6 +4711,8 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
+    use crate::exit_codes::EXIT_FAILURE;
+    use crate::graph_execution::run_params::{BudgetMode, RunSwitches, WorktreeMode};
 
     fn test_plan(id: &str, title: &str, task_count: usize) -> crate::runner::plan_loader::Plan {
         let task_blocks = (0..task_count)
@@ -6071,8 +4735,6 @@ mod tests {
         }
     }
 
-    /// bug-8208a6: a command `roko plan cancel` writes to control.json reaches
-    /// the run's command channel, as a TUI command would, and is consumed.
     /// gap-4ec59f: before the first dispatch, a worktree run clears what a
     /// crashed run left behind, here a stale `index.lock`.
     #[tokio::test]
@@ -6122,30 +4784,6 @@ mod tests {
         repair_worktree_state(&manager).await;
 
         assert!(!lock.exists(), "the stale index.lock was cleared");
-    }
-
-    #[test]
-    fn a_control_file_command_reaches_the_run() {
-        let state_dir = tempfile::tempdir().expect("tempdir");
-        crate::runner::types::ControlCommand {
-            command: crate::runner::types::ControlAction::Cancel,
-            plan_id: Some("p1".to_string()),
-            task_id: None,
-            budget_usd: None,
-        }
-        .write(state_dir.path())
-        .expect("write control.json");
-        let (sender, mut commands, _acks, _ack_rx) =
-            ExecutionCommandSender::channel("graph-engine");
-
-        forward_control_file(state_dir.path(), &sender);
-
-        let command = commands.try_recv().expect("the command is routed");
-        assert_eq!(command.kind, ExecutionCommandKind::Cancel);
-        assert_eq!(command.plan_id.as_deref(), Some("p1"));
-        assert!(!state_dir.path().join("control.json").exists());
-        forward_control_file(state_dir.path(), &sender);
-        assert!(commands.try_recv().is_err(), "nothing more to route");
     }
 
     /// 1211: affect is held (dec-e70592), so a default plan run builds no
@@ -6375,39 +5013,10 @@ files = ["README.md"]
         let hub = crate::state_hub::shared_state_hub();
 
         let exit_code = run_graph_plan(GraphPlanRunParams {
-            plans_dir: dir.path().join("plans"),
-            workdir: dir.path().to_path_buf(),
-            quiet: true,
-            json: false,
-            resume_plan: None,
-            fresh: false,
-            force_resume: false,
-            max_retries: None,
-            max_tasks: 0,
-            budget_override: None,
-            no_budget: true,
-            cli_model_override: None,
-            dangerously_skip_permissions: false,
-            log_file: None,
-            worktree_per_task: false,
-            worktree_per_task_explicit: false,
-            rich_topology: false,
-            promote: None,
-            no_tui: true,
+            output: RunOutput::quiet(),
+            budget: BudgetMode::Unlimited,
             state_hub: Some(hub.clone()),
-            interrupt: None,
-            max_parallel_plans: None,
-            fail_fast: false,
-            only_plans: None,
-            live_agent_output: crate::graph_task_dispatch::LiveAgentOutput::ToolSteps,
-            force_disk_check: false,
-            effort: None,
-            no_cascade: false,
-            frozen_learning: false,
-            no_holdout: false,
-            no_audit: false,
-            metrics: None,
-            outbound_floor: None,
+            ..GraphPlanRunParams::new(dir.path().join("plans"), dir.path().to_path_buf())
         })
         .await
         .expect("run plan set");
@@ -6710,39 +5319,16 @@ max_retries = 0
     ) -> (i32, Vec<String>, crate::state_hub::SharedStateHub) {
         let hub = crate::state_hub::shared_state_hub();
         let exit_code = run_graph_plan(GraphPlanRunParams {
-            plans_dir: dir.join("plans"),
-            workdir: dir.to_path_buf(),
-            quiet: true,
-            json: false,
-            resume_plan: None,
-            fresh: false,
-            force_resume: false,
-            max_retries: None,
-            max_tasks: 0,
-            budget_override: None,
-            no_budget,
-            cli_model_override: None,
-            dangerously_skip_permissions: false,
-            log_file: None,
-            worktree_per_task: false,
-            worktree_per_task_explicit: false,
-            rich_topology: false,
-            promote: None,
-            no_tui: true,
+            output: RunOutput::quiet(),
+            budget: BudgetMode::from_flags(no_budget, None),
+            switches: RunSwitches {
+                frozen_learning,
+                ..RunSwitches::default()
+            },
             state_hub: Some(hub.clone()),
             interrupt,
             max_parallel_plans,
-            fail_fast: false,
-            only_plans: None,
-            live_agent_output: crate::graph_task_dispatch::LiveAgentOutput::ToolSteps,
-            force_disk_check: false,
-            effort: None,
-            no_cascade: false,
-            frozen_learning,
-            no_holdout: false,
-            no_audit: false,
-            metrics: None,
-            outbound_floor: None,
+            ..GraphPlanRunParams::new(dir.join("plans"), dir.to_path_buf())
         })
         .await
         .expect("run plan set");
@@ -9031,11 +7617,13 @@ exec sleep 60
 
     /// bug-4641e3: a forced exit marks the checkpoints of the plans still
     /// running `interrupted` and leaves finalized ones alone; a plan's
-    /// checkpoint is listed for it only while the plan runs.
+    /// checkpoint is open, and so marked, only while the plan holds it
+    /// (find-03223a: the commit points are the one list).
     #[test]
     fn a_forced_exit_marks_running_checkpoints_interrupted() {
         use crate::graph_checkpoint::{
-            canonical_checkpoint_status, canonical_stop_cause, start_plan_checkpoint,
+            canonical_checkpoint_status, canonical_stop_cause,
+            mark_open_checkpoints_interrupted_where, start_plan_checkpoint,
         };
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -9046,17 +7634,21 @@ exec sleep 60
         finished
             .finish_with_status(GraphCheckpointStatus::Succeeded)
             .expect("finish");
-        let manifest = running.paths().manifest.clone();
-        {
-            let _running = RunningPlanCheckpoint::register(&manifest);
-            assert!(running_plan_checkpoints().contains(&manifest));
-        }
-        assert!(!running_plan_checkpoints().contains(&manifest));
+        // A checkpoint no plan holds any more is not open.
+        drop(
+            start_plan_checkpoint(dir.path(), &test_plan("dropped", "Dropped", 1))
+                .expect("dropped checkpoint"),
+        );
+        // Other tests of this process hold checkpoints of their own.
+        let ours = |manifest: &Path| manifest.starts_with(dir.path());
 
-        let manifests = vec![manifest, finished.paths().manifest.clone()];
         assert_eq!(
-            mark_checkpoints_interrupted(manifests, "SIGTERM", Duration::from_secs(5)),
+            mark_open_checkpoints_interrupted_where("SIGTERM", Duration::from_secs(5), ours),
             1
+        );
+        assert_eq!(
+            canonical_checkpoint_status(dir.path(), "dropped"),
+            Some(GraphCheckpointStatus::Running)
         );
         assert_eq!(
             canonical_checkpoint_status(dir.path(), "running"),
@@ -9071,8 +7663,9 @@ exec sleep 60
             Some(GraphCheckpointStatus::Succeeded)
         );
         assert_eq!(canonical_stop_cause(dir.path(), "finished"), None);
+        drop(running);
         assert_eq!(
-            mark_checkpoints_interrupted(Vec::new(), "SIGTERM", Duration::ZERO),
+            mark_open_checkpoints_interrupted_where("SIGTERM", Duration::ZERO, ours),
             0
         );
     }
@@ -9156,6 +7749,71 @@ exec sleep 60
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(interrupt.requested(), Some(PlanRunInterrupt::Hangup));
+    }
+
+    /// Set by [`a_hung_stop_at_the_time_limit_is_forced_out`] for its child
+    /// test process.
+    #[cfg(unix)]
+    const HUNG_STOP_CHILD: &str = "ROKO_PLAN_RUN_HUNG_STOP_CHILD";
+
+    /// find-493ee1: a CLI run that its time limit stops, but whose stop then
+    /// hangs, is forced out [`FORCED_EXIT_GRACE`] later with the time limit's
+    /// exit status, as a run a signal stopped is; it used to outlive its
+    /// limit for as long as the stop hung. The run is a child test process,
+    /// since a forced exit ends its process.
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_stop_at_the_time_limit_is_forced_out() {
+        let started = Instant::now();
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "graph_execution::plan_runner::tests::hung_stop_plan_run_child",
+                "--nocapture",
+            ])
+            .env(HUNG_STOP_CHILD, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("run the child test");
+        // The limit (1 s), the grace, and room for a slow machine.
+        let patience = FORCED_EXIT_GRACE + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("wait for the child") {
+                break Some(status);
+            }
+            if started.elapsed() > patience {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let status = status
+            .unwrap_or_else(|| panic!("the run outlived its time limit by more than {patience:?}"));
+        assert_eq!(
+            status.code(),
+            Some(PlanRunInterrupt::TimeLimit.exit_code()),
+            "{status}"
+        );
+    }
+
+    /// The child of [`a_hung_stop_at_the_time_limit_is_forced_out`]: a CLI
+    /// run, its signal handlers installed, whose time limit of 1 s elapses
+    /// while its stop hangs. Outside that test it does nothing.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hung_stop_plan_run_child() {
+        if std::env::var_os(HUNG_STOP_CHILD).is_none() {
+            return;
+        }
+        let interrupt = PlanRunInterruptHandle::default();
+        let _signals = install_plan_run_signal_handlers(interrupt.clone()).expect("handlers");
+        let config = roko_core::config::RokoConfig::from_toml("[timeouts]\nplan_total_secs = 1\n")
+            .expect("roko.toml");
+        let _limit = super::super::time_limit::arm(&interrupt, &config, None, Duration::ZERO);
+        // Nothing looks at the stop request: the stop hangs.
+        tokio::time::sleep(Duration::from_secs(120)).await;
     }
 
     #[test]
@@ -10362,7 +9020,13 @@ exec sleep 60
         .expect("tasks.toml");
         for (worktree_per_task, rich_topology) in [(false, false), (true, true)] {
             let error = run_graph_plan(GraphPlanRunParams {
-                worktree_per_task,
+                worktrees: if worktree_per_task {
+                    WorktreeMode::PerTask {
+                        asked_by_flag: false,
+                    }
+                } else {
+                    WorktreeMode::Shared
+                },
                 rich_topology,
                 ..worktree_run_params(dir.path())
             })
@@ -10381,39 +9045,10 @@ exec sleep 60
     async fn rich_topology_needs_worktree_per_task() {
         let dir = tempfile::tempdir().expect("tempdir");
         let error = run_graph_plan(GraphPlanRunParams {
-            plans_dir: dir.path().join("plans"),
-            workdir: dir.path().to_path_buf(),
-            quiet: true,
-            json: false,
-            resume_plan: None,
-            fresh: false,
-            force_resume: false,
-            max_retries: None,
-            max_tasks: 0,
-            budget_override: None,
-            no_budget: true,
-            cli_model_override: None,
-            dangerously_skip_permissions: false,
-            log_file: None,
-            worktree_per_task: false,
-            worktree_per_task_explicit: false,
+            output: RunOutput::quiet(),
+            budget: BudgetMode::Unlimited,
             rich_topology: true,
-            promote: None,
-            no_tui: true,
-            state_hub: None,
-            interrupt: None,
-            max_parallel_plans: None,
-            fail_fast: false,
-            only_plans: None,
-            live_agent_output: crate::graph_task_dispatch::LiveAgentOutput::ToolSteps,
-            force_disk_check: false,
-            effort: None,
-            no_cascade: false,
-            frozen_learning: false,
-            no_holdout: false,
-            no_audit: false,
-            metrics: None,
-            outbound_floor: None,
+            ..GraphPlanRunParams::new(dir.path().join("plans"), dir.path().to_path_buf())
         })
         .await
         .expect_err("the rich topology needs per-task worktrees");
@@ -10443,7 +9078,7 @@ printf '%s\n' '{"type":"result","session_id":"fake","model":"claude-sonnet-4-6",
         write_verify_plan(dir.path(), "effort", "", &[("T1", &[], "true")]);
 
         let exit_code = run_graph_plan(GraphPlanRunParams {
-            worktree_per_task: false,
+            worktrees: WorktreeMode::Shared,
             effort: Some("low".to_string()),
             ..worktree_run_params(dir.path())
         })
@@ -10468,7 +9103,7 @@ printf '%s\n' '{"type":"result","session_id":"fake","model":"claude-sonnet-4-6",
         roko_core::obs::metrics::register_standard_metrics(&registry);
 
         let exit_code = run_graph_plan(GraphPlanRunParams {
-            worktree_per_task: false,
+            worktrees: WorktreeMode::Shared,
             metrics: Some(Arc::clone(&registry)),
             ..worktree_run_params(dir.path())
         })
@@ -10570,39 +9205,12 @@ printf '%s\n' '{"type":"result","session_id":"sess-batch","model":"claude-sonnet
 
     fn worktree_run_params(repo: &Path) -> GraphPlanRunParams {
         GraphPlanRunParams {
-            plans_dir: repo.join("plans"),
-            workdir: repo.to_path_buf(),
-            quiet: true,
-            json: false,
-            resume_plan: None,
-            fresh: false,
-            force_resume: false,
-            max_retries: None,
-            max_tasks: 0,
-            budget_override: None,
-            no_budget: true,
-            cli_model_override: None,
-            dangerously_skip_permissions: false,
-            log_file: None,
-            worktree_per_task: true,
-            worktree_per_task_explicit: false,
-            rich_topology: false,
-            promote: None,
-            no_tui: true,
-            state_hub: None,
-            interrupt: None,
-            max_parallel_plans: None,
-            fail_fast: false,
-            only_plans: None,
-            live_agent_output: crate::graph_task_dispatch::LiveAgentOutput::ToolSteps,
-            force_disk_check: false,
-            effort: None,
-            no_cascade: false,
-            frozen_learning: false,
-            no_holdout: false,
-            no_audit: false,
-            metrics: None,
-            outbound_floor: None,
+            output: RunOutput::quiet(),
+            budget: BudgetMode::Unlimited,
+            worktrees: WorktreeMode::PerTask {
+                asked_by_flag: false,
+            },
+            ..GraphPlanRunParams::new(repo.join("plans"), repo.to_path_buf())
         }
     }
 
@@ -10652,6 +9260,39 @@ printf '%s\n' '{"type":"result","session_id":"sess-batch","model":"claude-sonnet
         let batch = &checkpoint["extensions"]["roko.batch@1"]["value"];
         assert_eq!(batch["run_id"], run_id.as_str(), "{batch}");
         assert_eq!(batch["branch"], "roko/work/01-alpha", "{batch}");
+    }
+
+    /// bug-fa4d25: a run its caller names keeps that name with a
+    /// `--log-file` too: its attempt records land in the caller's
+    /// `.roko/runs/<id>/`, and every line of its log carries the id. The log
+    /// used to mint an id of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_logged_run_keeps_its_callers_run_id() {
+        let dir = repo_with_file_plans(&["alpha"], None);
+        let repo = dir.path();
+        let params = GraphPlanRunParams {
+            output: RunOutput {
+                log_file: Some(PathBuf::from("run-log.jsonl")),
+                ..RunOutput::quiet()
+            },
+            ..worktree_run_params(repo)
+        };
+
+        let exit_code = run_graph_plan_in_run(params, Some("run-logged".into()))
+            .await
+            .expect("run the plan");
+
+        assert_eq!(exit_code, EXIT_SUCCESS);
+        assert!(
+            repo.join(".roko/runs/run-logged/manifest.json").is_file(),
+            "the run's records are under the caller's id"
+        );
+        let log = std::fs::read_to_string(repo.join("run-log.jsonl")).expect("the run's log");
+        assert!(log.lines().count() >= 2, "{log}");
+        for line in log.lines() {
+            let record: serde_json::Value = serde_json::from_str(line).expect("a JSON line");
+            assert_eq!(record["run_id"], "run-logged", "{record}");
+        }
     }
 
     /// bug-8bc0c6: a run of two plans writes its run-metrics row under the
@@ -10847,8 +9488,8 @@ printf '%s\n' '{"type":"result","session_id":"sess-batch","model":"claude-sonnet
             let repo = dir.path();
             let hub = crate::state_hub::shared_state_hub();
             let params = GraphPlanRunParams {
-                max_parallel_plans: Some(width),
                 state_hub: Some(hub.clone()),
+                max_parallel_plans: Some(width),
                 ..worktree_run_params(repo)
             };
             let run_id = format!("run-width-{width}");
@@ -10944,7 +9585,13 @@ printf '%s\n' '{"type":"result","session_id":"sess-batch","model":"claude-sonnet
             let repo = dir.path();
             let head = git_stdout(repo, &["rev-parse", "HEAD"]);
             let params = GraphPlanRunParams {
-                worktree_per_task,
+                worktrees: if worktree_per_task {
+                    WorktreeMode::PerTask {
+                        asked_by_flag: false,
+                    }
+                } else {
+                    WorktreeMode::Shared
+                },
                 ..worktree_run_params(repo)
             };
 
@@ -11009,7 +9656,13 @@ printf '%s\n' '{"type":"result","session_id":"sess-batch","model":"claude-sonnet
             std::fs::write(&tasks, text).expect("tasks.toml");
             git_in(repo, &["commit", "-qam", "a plan check that hangs"]);
             let params = GraphPlanRunParams {
-                worktree_per_task,
+                worktrees: if worktree_per_task {
+                    WorktreeMode::PerTask {
+                        asked_by_flag: false,
+                    }
+                } else {
+                    WorktreeMode::Shared
+                },
                 ..worktree_run_params(repo)
             };
 
@@ -11099,8 +9752,8 @@ printf '%s\n' '{"type":"result","session_id":"sess-batch","model":"claude-sonnet
         std::fs::create_dir_all(path.parent().expect("the learn directory")).expect("mkdir");
         std::fs::write(&path, serde_json::to_vec(&probes).expect("json")).expect("probes");
         let params = GraphPlanRunParams {
-            worktree_per_task: false,
-            no_budget: false,
+            budget: BudgetMode::Config,
+            worktrees: WorktreeMode::Shared,
             ..worktree_run_params(repo)
         };
 
@@ -11289,7 +9942,13 @@ printf '%s\n' '{{"type":"result","session_id":"sess-handback","model":"claude-so
             let repo = dir.path();
             let head = git_stdout(repo, &["rev-parse", "HEAD"]);
             let params = GraphPlanRunParams {
-                worktree_per_task,
+                worktrees: if worktree_per_task {
+                    WorktreeMode::PerTask {
+                        asked_by_flag: false,
+                    }
+                } else {
+                    WorktreeMode::Shared
+                },
                 ..worktree_run_params(repo)
             };
 
@@ -11440,7 +10099,13 @@ printf '%s\n' '{{"type":"result","session_id":"sess-handback","model":"claude-so
             let dir = repo_with_file_plans(&["alpha", "beta"], Some("true"));
             let repo = dir.path();
             let params = GraphPlanRunParams {
-                worktree_per_task,
+                worktrees: if worktree_per_task {
+                    WorktreeMode::PerTask {
+                        asked_by_flag: false,
+                    }
+                } else {
+                    WorktreeMode::Shared
+                },
                 ..worktree_run_params(repo)
             };
 
@@ -11529,7 +10194,13 @@ printf '%s\n' '{{"type":"result","session_id":"sess-handback","model":"claude-so
             let repo = dir.path();
             let head = git_stdout(repo, &["rev-parse", "HEAD"]);
             let params = GraphPlanRunParams {
-                worktree_per_task,
+                worktrees: if worktree_per_task {
+                    WorktreeMode::PerTask {
+                        asked_by_flag: false,
+                    }
+                } else {
+                    WorktreeMode::Shared
+                },
                 ..worktree_run_params(repo)
             };
 
@@ -11588,7 +10259,13 @@ printf '%s\n' '{{"type":"result","session_id":"sess-handback","model":"claude-so
             );
             let repo = dir.path();
             let params = GraphPlanRunParams {
-                worktree_per_task,
+                worktrees: if worktree_per_task {
+                    WorktreeMode::PerTask {
+                        asked_by_flag: false,
+                    }
+                } else {
+                    WorktreeMode::Shared
+                },
                 ..worktree_run_params(repo)
             };
 
@@ -11633,7 +10310,13 @@ printf '%s\n' '{{"type":"result","session_id":"sess-handback","model":"claude-so
             );
             let repo = dir.path();
             let params = GraphPlanRunParams {
-                worktree_per_task,
+                worktrees: if worktree_per_task {
+                    WorktreeMode::PerTask {
+                        asked_by_flag: false,
+                    }
+                } else {
+                    WorktreeMode::Shared
+                },
                 ..worktree_run_params(repo)
             };
 
@@ -11713,7 +10396,13 @@ printf '%s\n' '{{"type":"result","session_id":"sess-handback","model":"claude-so
             .expect("agent");
             git_in(repo, &["commit", "-qam", "two tasks draw the panel"]);
             let params = GraphPlanRunParams {
-                worktree_per_task,
+                worktrees: if worktree_per_task {
+                    WorktreeMode::PerTask {
+                        asked_by_flag: false,
+                    }
+                } else {
+                    WorktreeMode::Shared
+                },
                 ..worktree_run_params(repo)
             };
 
@@ -11898,7 +10587,13 @@ printf '%s\n' '{{"type":"result","session_id":"sess-handback","model":"claude-so
             let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
             let interrupt = PlanRunInterruptHandle::default();
             let params = GraphPlanRunParams {
-                worktree_per_task,
+                worktrees: if worktree_per_task {
+                    WorktreeMode::PerTask {
+                        asked_by_flag: false,
+                    }
+                } else {
+                    WorktreeMode::Shared
+                },
                 interrupt: Some(interrupt.clone()),
                 ..worktree_run_params(&repo)
             };

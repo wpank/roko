@@ -579,8 +579,9 @@ requests are those whose head is a plan branch (`roko/plan/<plan>`) or a run's b
 roko [--json] github status [--workdir <path>]
 ```
 
-The `--json` global flag must precede `github` for structured output. The command exits
-successfully with a local diagnostic when `GITHUB_TOKEN` is missing.
+`--json` is a global flag, so it may come before or after `github status`. The command exits
+successfully with a local diagnostic when `GITHUB_TOKEN` is missing. What the integration does and how to set it
+up: [depth/19-tools/github-integration.md](depth/19-tools/github-integration.md).
 
 ---
 
@@ -958,9 +959,7 @@ Raise the budget ceiling of a running plan for the rest of its run. The command 
 refuses an amount that is not above what the plan's checkpoint says it has spent, and the run refuses one that is not
 above the plan's ceiling. The run keeps the new ceiling in the plan's checkpoint, so a resume keeps it; its event
 log (`graph.plan_budget_raised`) and the run's `.roko/runs/<run>/manifest.json` (`budget_raises`) record who raised
-it and to what, and the plan's budget alerts (`[budget] alert_at_percent`) are armed again against it. A plan run
-also takes a raise written to `.roko/state/control.json`:
-`{"command": "raise_budget", "plan_id": "<id>", "budget_usd": <usd>}`.
+it and to what, and the plan's budget alerts (`[budget] alert_at_percent`) are armed again against it.
 
 ```
 roko plan budget raise <plan-id> --to <usd> [--workdir <path>]
@@ -2598,7 +2597,6 @@ All runtime data lives under `.roko/` in the workspace root.
 +-- notes/                  # Quick notes (roko note)
 +-- state/
 |   +-- graph/              # Graph engine checkpoints (resume state)
-|   +-- control.json        # Pause/cancel/retry control signals
 |   +-- status.json         # Lightweight runner status (<500 bytes)
 +-- research/               # Research artifacts (.md files)
 +-- learn/

@@ -138,7 +138,9 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
         .map(|entries| entries.flatten().collect::<Vec<_>>())
         .unwrap_or_default();
     for entry in entries {
-        let Ok(bytes) = std::fs::read(entry.path().join("checkpoint.json")) else {
+        let manifest =
+            crate::graph_checkpoint::GraphCheckpointPaths::in_dir(&entry.path()).manifest;
+        let Ok(bytes) = std::fs::read(manifest) else {
             continue;
         };
         let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else {

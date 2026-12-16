@@ -5,8 +5,7 @@
     "NoNetworkAccess"
   ],
   "governance": [
-    { "MaxToolCallsPerTurn": 10 },
-    { "ForbiddenTools": ["bash", "run_tests"] }
+    { "MaxToolCallsPerTurn": 10 }
   ],
   "recovery": [
     { "trigger": "contract_violation", "action": "Alert" }

@@ -65,8 +65,12 @@ See `sandboxing-5-level.md` for the full specification.
 
 The `SafetyLayer` in `roko-agent/src/safety/mod.rs` is a composite policy that chains:
 
-- `BashPolicy` -- deny dangerous shell commands.
-- `GitPolicy` -- deny force-push, protected branches.
+- the shell-command policy (`check_shell_command`, in roko-std) -- deny recursive
+  deletes, git commands that discard work, move branches or push, privilege
+  escalation, `curl | sh`, `mkfs` and `dd` on devices, and reads of secrets. It is roko's one
+  shell policy: the Claude CLI hook (`roko hook pre-tool-use`), ACP's `bash` tool
+  and the Codex stream broker apply the same check
+  ([12-SAFETY section 17.3](../../12-SAFETY.md#173-the-shell-command-policy)).
 - `NetworkPolicy` -- deny private networks, enforce HTTPS.
 - `PathPolicy` -- deny paths outside worktree.
 - `RateLimiter` -- deny if rate limit exceeded.
@@ -233,7 +237,7 @@ The rest of the safety chapter decomposes the spine:
 | `capability-tokens.md` | Token-based access enforcement |
 | `audit-chain.md` | SafetyHook, audit records, custody |
 | `taint-tracking-ifc.md` | Trust-origin lattice, information flow control |
-| `permits-allowlists.md` | ToolPermissionPolicy, role matrix |
+| `permits-allowlists.md` | ToolPermission, the tool policy (`EffectiveToolPolicy`), role matrix |
 | `loop-detection.md` | Non-widening validation, circuit breakers |
 | `sandboxing-5-level.md` | Five sandbox levels, plugin tier mapping |
 | `prompt-security.md` | Hallucination detection, injection defense |

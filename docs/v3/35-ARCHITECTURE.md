@@ -202,7 +202,7 @@ graph TB
     subgraph Operations ["Operational Core"]
         AGENT["roko-agent<br/><i>12 LLM providers,<br/>tool loop, MCP, safety</i>"]
         COMPOSE["roko-compose<br/><i>9-layer prompt builder,<br/>11 role templates</i>"]
-        GATE["roko-gate<br/><i>19 gates, 7 rungs,<br/>adaptive thresholds</i>"]
+        GATE["roko-gate<br/><i>gates, 7 rungs,<br/>adaptive thresholds</i>"]
         CONDUCTOR["roko-conductor<br/><i>12 watchers,<br/>circuit breaker</i>"]
     end
 
@@ -997,9 +997,10 @@ Each subsystem has a chapter in this tree ([00-INDEX](00-INDEX.md) lists them), 
 - [Memory](09-MEMORY.md) -- knowledge entries, tiers, distillation
 - [Safety](12-SAFETY.md) -- trust origin, immune graph, capabilities
 
-Two guides have no chapter here yet and stay in the superseded `docs/v2`:
-[GitHub Integration](../v2/GITHUB-INTEGRATION.md) (PRs, CI, webhooks) and
-[Fast Development](../v2/29-FAST-DEVELOPMENT.md) (the FAST self-development lane).
+Three guides live in chapter depth folders:
+[GitHub Integration](depth/19-tools/github-integration.md) (credentials, issues, MCP, webhooks, CI),
+[FAST Development](depth/31-self-hosting/07-fast-development.md) (the FAST self-development lane) and
+[Run Evidence Bundles](depth/31-self-hosting/08-evidence-bundles.md).
 
 ### Key files to read
 
@@ -1034,9 +1035,9 @@ Two guides have no chapter here yet and stay in the superseded `docs/v2`:
 | `README.md` | Quick start, configuration, deployment, gate pipeline, multi-provider setup. |
 | `docs/v2/ARCHITECTURE-GUIDE.md` | Detailed v2 architecture: trait signatures, state machines, data flow. |
 | `docs/v2/CLI-REFERENCE.md` | Complete CLI command reference with all flags and examples. |
-| `docs/v2/GITHUB-INTEGRATION.md` | GitHub workflow automation setup and troubleshooting. |
-| `docs/v2/29-FAST-DEVELOPMENT.md` | FAST self-development lane contract and boundaries. |
-| `docs/v2/30-EVIDENCE-BUNDLES.md` | Run evidence bundle format and collection. |
+| `docs/v3/depth/19-tools/github-integration.md` | GitHub integration: setup, what plan runs do, webhooks, troubleshooting. |
+| `docs/v3/depth/31-self-hosting/07-fast-development.md` | FAST self-development lane contract and boundaries. |
+| `docs/v3/depth/31-self-hosting/08-evidence-bundles.md` | Run evidence bundle format and collection. |
 | `tmp/docs-audit/01-CODEBASE-TRUTH.md` | Ground truth audit of all 39 workspace crates. |
 
 ### Project coordinates

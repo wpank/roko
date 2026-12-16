@@ -179,6 +179,24 @@ impl CliRuntime for RecordingRuntime {
         }))
     }
 
+    /// A run that takes every control command: `("control", workdir,
+    /// command)`.
+    async fn send_run_control(
+        &self,
+        workdir: &std::path::Path,
+        command: crate::runtime::RunControl,
+    ) -> anyhow::Result<Option<crate::runtime::RunControlReply>> {
+        self.calls.lock().expect("lock calls").push(RecordedCall {
+            kind: "control",
+            workdir: workdir.to_path_buf(),
+            arg: command.label().to_string(),
+        });
+        Ok(Some(crate::runtime::RunControlReply {
+            accepted: true,
+            message: format!("{} taken", command.label()),
+        }))
+    }
+
     /// Override the default so that tests can inspect the options received
     /// by the executor (e.g. `force_resume`, `fresh`).
     async fn run_plan_with_options(
@@ -373,7 +391,9 @@ fn test_state() -> (tempfile::TempDir, Arc<AppState>) {
     (dir, state)
 }
 
-fn test_state_with_runtime(runtime: Arc<dyn CliRuntime>) -> (tempfile::TempDir, Arc<AppState>) {
+pub(super) fn test_state_with_runtime(
+    runtime: Arc<dyn CliRuntime>,
+) -> (tempfile::TempDir, Arc<AppState>) {
     let dir = tempdir().expect("tempdir");
     let workdir = dir.path().to_path_buf();
     let deploy_backend =
@@ -2391,9 +2411,11 @@ async fn resume_plan_runs_the_plan_directory() {
 }
 
 /// 1208 (decision 1206: pause holds): `POST /api/plans/{id}/pause` sends
-/// the run's plan-set driver a pause through its control file and leaves the
-/// run going, uncancelled; `POST /api/plans/{id}/resume` sends the held run a
-/// resume instead of starting the plan again.
+/// the run's plan-set driver a pause through its control socket and leaves
+/// the run going, uncancelled; `POST /api/plans/{id}/resume` sends the held
+/// run a resume instead of starting the plan again. A pause, a resume and a
+/// pause sent one after the other reach the run in that order, each answered
+/// (find-9e63e0: the control file could lose one).
 #[tokio::test]
 async fn rest_pause_holds_the_run_without_cancelling() {
     use crate::state::PlanHandle;
@@ -2422,32 +2444,23 @@ async fn rest_pause_holds_the_run_without_cancelling() {
         .await
         .insert("held-plan".to_string(), plan_handle);
 
-    // The run's plan-set driver takes each command written to its control
-    // file, as `forward_control_file` does.
-    let control = roko_fs::RokoLayout::for_project(&state.workdir)
-        .state_dir()
-        .join("control.json");
-    let (taken_tx, mut taken) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let driver = tokio::spawn(async move {
-        loop {
-            if let Ok(text) = tokio::fs::read_to_string(&control).await {
-                let _ = tokio::fs::remove_file(&control).await;
-                let command: Value = serde_json::from_str(&text).expect("a control command");
-                let action = command["command"].as_str().unwrap_or_default();
-                if taken_tx.send(action.to_string()).is_err() {
-                    break;
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    });
+    // The commands the run took, in the order it took them.
+    let controls = || {
+        calls
+            .lock()
+            .expect("lock calls")
+            .iter()
+            .filter(|call| call.kind == "control")
+            .map(|call| call.arg.clone())
+            .collect::<Vec<_>>()
+    };
 
     let paused = pause_plan(State(Arc::clone(&state)), Path("held-plan".into()))
         .await
         .expect("pause the run");
     assert_eq!(paused.0["paused"], true);
     assert_eq!(paused.0["run_id"], "run-1");
-    assert_eq!(taken.recv().await.as_deref(), Some("pause"));
+    assert_eq!(controls(), ["pause"]);
     assert!(!cancel.is_cancelled(), "pause cancelled the run");
     {
         let active = state.active_plans.read().await;
@@ -2459,13 +2472,20 @@ async fn rest_pause_holds_the_run_without_cancelling() {
         .await
         .expect("resume the run");
     assert_eq!(resumed.status(), axum::http::StatusCode::OK);
-    assert_eq!(taken.recv().await.as_deref(), Some("resume"));
     assert!(!cancel.is_cancelled(), "resume cancelled the run");
+    let paused_again = pause_plan(State(Arc::clone(&state)), Path("held-plan".into()))
+        .await
+        .expect("pause the run again");
+    assert_eq!(paused_again.0["paused"], true);
+    assert_eq!(controls(), ["pause", "resume", "pause"]);
     assert!(
-        calls.lock().expect("lock calls").is_empty(),
+        calls
+            .lock()
+            .expect("lock calls")
+            .iter()
+            .all(|call| call.kind == "control"),
         "resuming a held run must not start the plan again"
     );
-    driver.abort();
 }
 
 /// `GET /api/plans/{id}/costs` and `GET /api/plans/{id}/gates` return 200

@@ -1,7 +1,6 @@
 //! Command group helpers for `roko`.
 
 pub mod agent;
-pub mod attempts;
 pub mod audit;
 pub mod auth;
 pub mod backlog;

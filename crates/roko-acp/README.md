@@ -36,6 +36,47 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
   `ROKO_PROGRESS:` lines into task cards in the editor. The writer is
   `crates/roko-cli/src/graph_execution/acp_progress.rs`, switched on by `ROKO_ACP_PROGRESS=1`.
 
+## How a request flows
+
+1. **Transport and sessions.** `run_acp_server` (`src/handler.rs`) reads line-delimited JSON-RPC from stdin through
+   `StdioTransport` and answers `initialize`, `session/new` and the other session methods from the
+   `SessionManager`, which keeps one `AcpSession` per editor session. A `session/prompt` takes its session out of the
+   manager and runs as its own task (`start_prompt`, then `run_begun_prompt`, the body `handle_session_prompt`
+   wraps). The loop keeps reading stdin: it routes that session's `session/cancel` and the editor's replies (to a
+   permission request, say) to the task, holds the session's other requests until the prompt finishes, and serves
+   other sessions beside it. A second prompt for a busy session is refused (`SessionBusy`).
+2. **Provider runtime.** All sessions share the manager's `ProviderHealthRegistry`, loaded from
+   `.roko/learn/provider-health.json`, and one `ProviderRateLimiter` built from the config's providers and gated by
+   that registry (`build_provider_rate_limiter`, `src/session.rs`). A config reload that changes the providers
+   rebuilds the limiter.
+3. **Experiment and model** (`src/bridge_events/experiments.rs`). Unless the prompt is a slash command, an
+   experiment that applies to the session's mode assigns it an arm (`assign_acp_experiment`,
+   `.roko/learn/experiments.json`). The model is an explicit
+   selection or the experiment's model, which pins the prompt; else, only with `ROKO_ACP_CASCADE_SELECT=1` and an
+   existing `.roko/learn/cascade-router.json`, the cascade router's choice among providers that are healthy and not
+   near their rate limits (`cascade_select_model`; a prompt reads the router and trains none); else the session's
+   configured model (`resolve_acp_dispatch_model`). Slash commands and workflow templates keep their configured
+   model.
+4. **Context and system prompt**, for a single-agent prompt: knowledge from the durable store and the playbooks
+   (`query_dispatch_knowledge`, `src/knowledge.rs`), resource blocks and, when prompt-time context is on,
+   @-mentions, appended to the system prompt `AcpSession::build_system_prompt` builds; an experiment arm replaces
+   its section of that prompt. A workflow pipeline gets the user's text, with the arm's context appended when there
+   is one.
+5. **Safety.** A `SafetyLayer` built for the session's mode runs `pre_dispatch_check_with_context` on the prompt; a
+   missing contract fails closed, and a blocking violation ends the prompt with the reason before any provider
+   starts. The session's own `bash` tool then applies roko's shell policy to every command it runs.
+6. **Dispatch.** One spawned task runs the prompt: a slash command (`run_slash_command`), a workflow template's
+   pipeline (`run_workflow_pipeline`, `src/runner.rs`), or one agent dispatch with failover
+   (`src/bridge_events/failover.rs`): unless the model is pinned, a provider that cannot take the prompt is passed
+   over, and one that refuses it hands it to the next usable model in the same turn (gap-28ceb9). Its events stream
+   to the editor as `session/update` notifications (`stream_events_to_editor`).
+7. **Learning writes.** Before `handle_session_prompt` returns, the prompt's episode (`.roko/episodes.jsonl`), its
+   efficiency row (`.roko/learn/efficiency.jsonl`) and its experiment receipt are written. The receipt is prepared
+   at assignment, marked dispatched only once the prompt is launched (past the safety check and provider failover),
+   abandoned when the prompt never reaches a model or a provider failure says nothing about the prompt, and settled
+   with the outcome otherwise (bug-897879, bug-7e8dae). The episode's distillation, and a dream when
+   `[learning.dreams] trigger_on_acp_episodes` is on, run detached.
+
 ## Invariants and files
 
 - Nothing but JSON-RPC goes to stdout. Logs go to the log file, `.roko/acp.log` by default (`roko acp --log-file`).
@@ -81,8 +122,8 @@ cargo test -p roko-acp --test provider_failover
 
 - A workflow template runs this crate's pipeline directly. The graph controller it once fell back to was never
   driven (gap-38a529).
-- Plan tasks, `roko chat` and editor sessions build their system prompts with one constructor, so a pinned file
-  keeps the working directory and session line in the prompt (find-abe4be, `8b113e7fe`).
+- Plan tasks, roko's chat (plain `roko`) and editor sessions build their system prompts with one constructor, so a
+  pinned file keeps the working directory and session line in the prompt (find-abe4be, `8b113e7fe`).
 - The crate does not depend on roko-serve, which it never used, so a serve change does not rebuild it
   (find-bd233f, `253671b1b`).
 - A prompt fails over like a Graph task (gap-28ceb9).

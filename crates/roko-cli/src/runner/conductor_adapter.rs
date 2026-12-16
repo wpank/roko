@@ -49,9 +49,7 @@ pub const ATTEMPT_TAG: &str = "attempt";
 ///   plan for the circuit breaker;
 /// - `Text` becomes a turn in the ghost-turn watcher's schema, meaningful
 ///   unless it is empty ([`graph_text_turn_signal`] also marks repeats);
-/// - `ToolCall` becomes a meaningful turn: acting ends a run of ghost turns.
-///   It is not mapped to an agent action: carrying only the tool name, a few
-///   reads in a row would look like a loop to the stuck-pattern watcher;
+/// - `ToolCall` becomes a meaningful turn: acting ends a run of ghost turns;
 /// - `Usage` with a cost becomes a `plan_cost` metric of that cost;
 /// - `AttemptTerminal` becomes a plan phase naming the outcome.
 ///

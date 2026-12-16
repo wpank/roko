@@ -13,9 +13,8 @@ use async_trait::async_trait;
 use roko_agent::{GatewayEventWriter, InferenceObserver, ModelCallService, ProviderRateLimiter};
 use roko_core::agent::resolve_model;
 use roko_core::config::schema::RokoConfig;
-use roko_core::foundation::{FeedbackEvent, FeedbackSink, GateRunner};
+use roko_core::foundation::{FeedbackEvent, FeedbackSink};
 use roko_core::{AgentRole, Result, RokoError, RuntimeEvent};
-use roko_gate::gate_service::GateService;
 use roko_learn::cascade_router::CascadeRouter;
 use roko_learn::feedback_service::FeedbackService;
 use roko_learn::model_call_feedback::{ModelCallJournal, load_recovered_router};
@@ -196,8 +195,6 @@ pub struct ServiceBundle {
     pub provider_health_registry: Arc<ProviderHealthRegistry>,
     /// Feedback service exposed as the foundation trait.
     pub feedback_sink: Arc<dyn FeedbackSink>,
-    /// Gate execution service exposed as the foundation trait.
-    pub gate_runner: Arc<dyn GateRunner>,
     /// Cascade router the model-call service routes with, and that its
     /// feedback observes each call's outcome into; `None` when cascade
     /// routing is off. Hand it to every other surface that routes or
@@ -290,7 +287,6 @@ impl ServiceFactory {
         );
         let routing_config = workspace_config.clone();
         let routing_health_registry = Arc::clone(&provider_health_registry);
-        let gate_env_passthrough = workspace_config.gates.env_passthrough.clone();
         let mut model_call_service = ModelCallService::new(model.clone())
             .with_config(workspace_config)
             .with_working_dir(&config.workdir)
@@ -328,15 +324,11 @@ impl ServiceFactory {
         }
         let model_call_service = Arc::new(model_call_service);
 
-        let gate_runner: Arc<dyn GateRunner> =
-            Arc::new(GateService::new().with_env_passthrough(gate_env_passthrough));
-
         Ok(ServiceBundle {
             model,
             model_call_service,
             provider_health_registry,
             feedback_sink,
-            gate_runner,
             cascade_router,
             cascade_journal,
         })

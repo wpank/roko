@@ -232,8 +232,10 @@ Gates are composed into pipelines (`GatePipeline`) that may be shared across
 tasks in the plan executor. The `Send + Sync` bounds ensure gates can be
 stored in `Vec<Box<dyn Gate>>` and passed between threads safely.
 
-This is a load-bearing requirement: the graph engine's `GatePipelineCell`
-(#250) holds gates across await points in a multi-threaded Tokio runtime.
+This is a load-bearing requirement: the production gate service, which the
+rich topology's `plan.gate` cell (`PlanGateCell`) reaches through roko-cli's
+`RunnerProductionGateAdapter`, holds gates across await points in a
+multi-threaded Tokio runtime.
 
 ---
 
@@ -323,8 +325,8 @@ generator is strong.** The Variance Inequality shows that an oracle verifier
 arbitrarily high generation noise.
 
 Compilers and test suites are oracle verifiers for their respective
-properties -- zero false positive rate. This is why Roko invests in 19 gates
-and 7 rungs rather than relying solely on better prompts: **the returns to
+properties -- zero false positive rate. This is why Roko invests in gates
+and a 7-rung ladder rather than relying solely on better prompts: **the returns to
 stronger verification compound, while the returns to stronger generation
 plateau.**
 

@@ -760,7 +760,7 @@ impl GraphTaskDispatcher {
     ) -> Option<Judgement> {
         if !self.config.gates.baseline_filter
             || unchanged_tree
-            || crate::runner::gate_dispatch::fast_mode_enabled()
+            || self.fast.is_some()
             || !TestRunner::any_in(&step.command)
         {
             return None;
@@ -1375,8 +1375,9 @@ pub(crate) async fn prompt_base_checks(
     workdir: &Path,
     steps: &[VerifyStep],
     gates: &roko_core::config::GatesConfig,
+    fast_mode: bool,
 ) -> Vec<BaseCheck> {
-    if !gates.baseline_filter || crate::runner::gate_dispatch::fast_mode_enabled() {
+    if !gates.baseline_filter || fast_mode {
         return Vec::new();
     }
     let checks: Vec<(usize, &VerifyStep, TestCommand)> = steps

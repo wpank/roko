@@ -55,7 +55,7 @@ impl TestFailureBudgetWatcher {
 
 impl roko_core::Cell for TestFailureBudgetWatcher {
     fn cell_id(&self) -> &str {
-        "LTest-LFailure-LBudget-LWatcher"
+        WATCHER_NAME
     }
     fn cell_name(&self) -> &str {
         "TestFailureBudgetWatcher"

@@ -274,7 +274,7 @@ pub use dispatch_plan::{
     TransportAuth, TransportPlan,
 };
 pub use duration::{DurationParseError, parse_duration, parse_duration_ms};
-pub use error::{Result, RokoError};
+pub use error::{HarnessStop, Result, RokoError};
 pub use feed::{
     FeedAccess, FeedInfo, FeedKind, FeedPricingConfig, FeedRegistry, FeedRuntimeStatus,
     PaymentProtocol, PricingTier, SessionPricing,
@@ -292,7 +292,7 @@ pub use feeds::{
 pub use foundation::{
     BoxModelStream, ChatMessage as FoundationChatMessage, Effect, EffectExecutor, EffectOutcome,
     EventConsumer, FeedbackEvent, FeedbackSink, GateClassification, GateConfig, GateReport,
-    GateRunner, GateVerdict, GenerationSettings, KnowledgeQuery, MessageRole, ModelCallRequest,
+    GateVerdict, GenerationSettings, KnowledgeQuery, MessageRole, ModelCallRequest,
     ModelCallResponse, ModelCaller, ModelInputBlock, ModelInputImage, ModelInputMessage,
     ModelStreamEvent, SharedGateError, SharedGateEvaluator, SharedGateRequest, SharedGateVerdict,
     ShellGateCommand, TokenUsage, model_call_failure_to_stream, model_call_response_to_stream,

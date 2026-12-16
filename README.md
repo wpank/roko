@@ -702,9 +702,10 @@ roko github status
 roko --json github status
 ```
 
-Inbound webhooks use a separate `GITHUB_WEBHOOK_SECRET`. The
-[GitHub integration guide](docs/v2/GITHUB-INTEGRATION.md) covers what the integration automates,
-least-privilege setup, MCP configuration, branch naming, CI validation, and troubleshooting.
+Inbound webhooks are verified with `[webhooks.github] secret`, given as a `${VAR}` reference such as
+`${GITHUB_WEBHOOK_SECRET}`. The
+[GitHub integration guide](docs/v3/depth/19-tools/github-integration.md) covers what the integration does and
+what it does not, credentials, MCP configuration, branch naming, webhooks, CI validation, and troubleshooting.
 
 ### Fast self-development lane (opt-in)
 
@@ -730,9 +731,9 @@ python3 scripts/dev_benchmark.py list           # inspect fixed-SHA benchmark la
 
 FAST is an interactive feedback lane, not release proof. Do not use it for migrations, auth,
 safety, persistence, payment, or other high-risk changes, and still run the contribution checks
-below before merging. See [Fast development](docs/v2/29-FAST-DEVELOPMENT.md) for the contract and
-security boundaries, and [run evidence bundles](docs/v2/30-EVIDENCE-BUNDLES.md) for optional proof
-collection.
+below before merging. See [FAST development](docs/v3/depth/31-self-hosting/07-fast-development.md) for the
+contract and its boundaries, and [run evidence bundles](docs/v3/depth/31-self-hosting/08-evidence-bundles.md)
+for what a run's bundle holds and how it is checked.
 
 ## CLI quick reference
 

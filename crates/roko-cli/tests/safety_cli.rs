@@ -138,8 +138,9 @@ async fn safety_release_clears_a_tool_control() {
         ToolPermission::read_only(),
     );
     let registry: Arc<dyn ToolRegistry> = Arc::new(VecToolRegistry::from_tools(vec![def]));
+    // A contract that restricts no tool, so the control is what refuses.
     let safety = roko_agent::SafetyLayer::with_defaults()
-        .with_tool_permission_policy(roko_agent::ToolPermissionPolicy::DenyExplicit, Vec::new());
+        .with_contract(roko_agent::safety::contract::AgentContract::default());
     let dispatcher = ToolDispatcher::new(registry, resolver).with_safety(safety);
     let context = ToolContext::testing(workdir.path());
     for id in ["withheld", "refused"] {

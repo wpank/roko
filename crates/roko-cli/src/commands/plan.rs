@@ -3131,7 +3131,7 @@ fn graph_unsupported_flags(
 
 /// Execute plans via the Graph Engine path.
 ///
-/// Loads plans using the Runner v2 plan_loader, converts each to a Graph
+/// Loads the plans under `plans_dir` (`runner::plan_loader`), converts each to a Graph
 /// via `roko_graph::convert::plan_to_graph` (default) or
 /// `roko_graph::topology::ProductionPlanTopology` (when `rich_topology` is
 /// true), and runs them through the GraphEngine with the default cell registry.
@@ -3164,8 +3164,8 @@ async fn cmd_plan_run_engine(
         PlanRunInterruptHandle, install_plan_run_signal_handlers, run_graph_plan,
     };
 
-    let worktree_per_task = resolve_worktree_per_task(worktree_flag, workdir);
-    if promote.is_some() && !worktree_per_task {
+    let worktrees = roko_cli::graph_execution::WorktreeMode::resolve(worktree_flag, workdir);
+    if promote.is_some() && !worktrees.per_task() {
         anyhow::bail!(
             "--promote needs per-task worktrees: pass --worktree-per-task or set \
              [runner] worktree_per_task = true"
@@ -3203,42 +3203,40 @@ async fn cmd_plan_run_engine(
         }
     };
 
-    let params = roko_cli::graph_execution::GraphPlanRunParams {
-        plans_dir: plans_dir.to_path_buf(),
-        workdir: workdir.to_path_buf(),
-        quiet: cli.quiet,
-        json: cli.json,
-        resume_plan: resume_plan.map(|p| p.to_path_buf()),
-        fresh,
-        force_resume,
+    use roko_cli::graph_execution::{
+        BudgetMode, CheckpointMode, GraphPlanRunParams, RunOutput, RunSwitches,
+    };
+    let params = GraphPlanRunParams {
+        output: RunOutput {
+            quiet: cli.quiet,
+            json: cli.json,
+            tui: !no_tui,
+            log_file: log_file.map(std::path::Path::to_path_buf),
+        },
+        checkpoint: CheckpointMode::from_flags(fresh, force_resume),
+        resume_plan: resume_plan.map(std::path::Path::to_path_buf),
         max_retries,
         max_tasks,
-        budget_override,
-        no_budget,
+        budget: BudgetMode::from_flags(no_budget, budget_override),
         cli_model_override,
         dangerously_skip_permissions,
-        log_file: log_file.map(|p| p.to_path_buf()),
-        worktree_per_task,
-        worktree_per_task_explicit: worktree_flag == Some(true),
+        worktrees,
         rich_topology,
         promote,
-        no_tui,
         state_hub: Some(state_hub),
         interrupt: Some(interrupt),
         max_parallel_plans,
         fail_fast,
-        only_plans: None,
         live_agent_output,
         force_disk_check: force,
-        effort: None,
-        no_cascade: false,
-        // `--frozen-learning` holds learned state fixed for this run alone.
-        frozen_learning,
-        // `--no-holdout` runs it in maximize mode (decision 4115).
-        no_holdout,
-        no_audit,
-        metrics: None,
-        outbound_floor: None,
+        switches: RunSwitches {
+            // `--frozen-learning` holds learned state fixed for this run alone.
+            frozen_learning,
+            // `--no-holdout` runs it in maximize mode (decision 4115).
+            no_holdout,
+            no_audit,
+        },
+        ..GraphPlanRunParams::new(plans_dir, workdir)
     };
     let exit_code = run_graph_plan(params).await;
 
@@ -3251,13 +3249,6 @@ async fn cmd_plan_run_engine(
         }
     }
     exit_code
-}
-
-/// Whether a plan run in `workdir` isolates each task in its own git
-/// worktree: [`roko_cli::graph_execution::batch::resolve_worktree_per_task`],
-/// the one resolver `roko run` uses too (backlog 3112).
-fn resolve_worktree_per_task(flag: Option<bool>, workdir: &std::path::Path) -> bool {
-    roko_cli::graph_execution::batch::resolve_worktree_per_task(flag, workdir)
 }
 
 #[cfg(test)]

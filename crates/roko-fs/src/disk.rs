@@ -44,8 +44,7 @@ pub struct DiskUsage {
 
 /// Pressure severity level for disk space, with four distinct bands.
 ///
-/// Maps to the bands used by [`DiskMonitor`] and the conductor
-/// `DiskPressureWatcher` (E47-T08):
+/// Maps to the bands used by [`DiskMonitor`]:
 ///
 /// | Level      | Condition                       |
 /// |------------|---------------------------------|

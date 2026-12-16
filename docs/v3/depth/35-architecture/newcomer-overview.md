@@ -330,7 +330,7 @@ and work down only when you need to.
 | **roko-core** | The kernel: Signal type, 8 kernel traits, config schema, errors |
 | **roko-graph** | The sole execution engine: DAG cells, parallel waves, checkpoints |
 | **roko-agent** | 12 LLM backends, tool loop, safety layer |
-| **roko-gate** | 19 gates, 7-rung pipeline, adaptive thresholds |
+| **roko-gate** | Gates, 7-rung pipeline, adaptive thresholds |
 | **roko-compose** | 9-layer prompt builder, 11 role templates |
 | **roko-cli** | The `roko` binary: all commands, plan runner, TUI dashboard |
 

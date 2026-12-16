@@ -6,11 +6,14 @@
 //! dispatch). The names are the internal `snake_case` tool identifiers from
 //! `roko-std`'s built-in registry.
 //!
-//! roko-agent's bundled role contracts (`safety/contracts/<role>.yaml`,
-//! enforced by its `SafetyLayer` for in-process tool loops) forbid the same
-//! tools for each role these profiles cover; roko-agent's
-//! `role_contracts_forbid_what_role_profiles_deny` test keeps the two in
-//! step, so a role is restricted alike whichever provider runs it.
+//! These profiles are the one place a role's tool restrictions are written.
+//! roko-agent's bundled role contracts (`safety/contracts/<role>.yaml`) name
+//! no tools: a contract takes its role's denied tools from here when it
+//! loads, and roko-agent's tool policy enforces them for in-process tool
+//! loops, so a role is restricted alike whichever provider runs it. The same
+//! policy holds a tool these names do not cover (an MCP server's, a
+//! plugin's) to the capabilities the role's profile lets it use: a role that
+//! may not run the file editors may not write through any other tool either.
 
 use crate::tool::builtin::{
     apply_patch, bash, edit_file, exit_plan_mode, glob, grep, multi_edit, notebook_edit, read_file,

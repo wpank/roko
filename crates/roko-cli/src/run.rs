@@ -501,10 +501,12 @@ pub struct PromptRun<'a> {
 /// override is not a plan task role, and when the Graph engine cannot start
 /// the run.
 pub async fn run_prompt(run: PromptRun<'_>) -> Result<WorkflowRunReport> {
-    use crate::graph_execution::GraphPlanRunParams;
     use crate::graph_execution::plan_runner::{
         PlanRunInterrupt, PlanRunInterruptHandle, install_plan_run_signal_handlers,
         run_graph_plan_in_run,
+    };
+    use crate::graph_execution::{
+        BudgetMode, GraphPlanRunParams, RunOutput, RunSwitches, WorktreeMode,
     };
     use crate::graph_task_dispatch::baseline_verify::{BaseCheck, prompt_base_checks};
 
@@ -577,7 +579,12 @@ pub async fn run_prompt(run: PromptRun<'_>) -> Result<WorkflowRunReport> {
     // fails there is judged by the failures the change adds, and the agent
     // is told which tests already fail.
     let base_checks = tokio::select! {
-        checks = prompt_base_checks(run.workdir, &verify, &model_config.gates) => checks,
+        checks = prompt_base_checks(
+            run.workdir,
+            &verify,
+            &model_config.gates,
+            crate::graph_execution::fast_lane::fast_mode_on(),
+        ) => checks,
         _ = interrupt.stopped() => Vec::new(),
     };
     if !run.quiet {
@@ -641,47 +648,31 @@ pub async fn run_prompt(run: PromptRun<'_>) -> Result<WorkflowRunReport> {
     // land in `run_dir` beside the plan (bug-ccc7c4).
     let exit_code = run_graph_plan_in_run(
         GraphPlanRunParams {
-            plans_dir: run_dir.clone(),
-            workdir: run.workdir.to_path_buf(),
-            quiet: run.quiet,
-            json: false,
-            resume_plan: None,
-            fresh: false,
-            force_resume: false,
+            output: RunOutput {
+                quiet: run.quiet,
+                ..RunOutput::default()
+            },
             max_retries: run.max_retries,
-            max_tasks: 0,
-            budget_override: run.max_usd,
-            no_budget: false,
+            budget: run.max_usd.map_or(BudgetMode::Config, BudgetMode::Ceiling),
             cli_model_override,
-            dangerously_skip_permissions: false,
-            log_file: None,
             // `[runner] worktree_per_task`, resolved as `roko plan run`
             // resolves it with no flag (backlog 3112).
-            worktree_per_task: crate::graph_execution::batch::resolve_worktree_per_task(
-                None,
-                run.workdir,
-            ),
-            worktree_per_task_explicit: false,
-            rich_topology: false,
-            promote: None,
-            no_tui: true,
+            worktrees: WorktreeMode::resolve(None, run.workdir),
             state_hub: Some(hub.clone()),
             interrupt: Some(interrupt),
-            max_parallel_plans: None,
-            fail_fast: false,
-            only_plans: None,
             live_agent_output: run.live_agent_output,
-            force_disk_check: false,
             effort: run.overrides.effort.clone(),
             no_cascade: run.overrides.cascade_enabled == Some(false),
-            // `[learning] frozen` freezes a `roko run`.
-            frozen_learning: false,
-            no_holdout: run.no_holdout,
-            no_audit: run.no_audit,
-            metrics: None,
+            // `[learning] frozen` freezes a `roko run`; there is no switch.
+            switches: RunSwitches {
+                no_holdout: run.no_holdout,
+                no_audit: run.no_audit,
+                ..RunSwitches::default()
+            },
             // A chat host's run holds outbound effects whatever its plan says
             // (gap-1a4563).
             outbound_floor: crate::graph_execution::outbound_floor(&run.origin),
+            ..GraphPlanRunParams::new(run_dir.clone(), run.workdir)
         },
         Some(run_id.clone()),
     )
@@ -719,7 +710,13 @@ pub async fn run_prompt(run: PromptRun<'_>) -> Result<WorkflowRunReport> {
         input_tokens: episodes.iter().map(|e| e.usage.input_tokens).sum(),
         output_tokens: episodes.iter().map(|e| e.usage.output_tokens).sum(),
         cache_read_tokens: episodes.iter().map(|e| e.usage.cache_read_tokens).sum(),
-        cost: Some(episodes.iter().map(|e| e.usage.cost_usd).sum()),
+        // SPENT (design system §4.8), as every surface reads it: the run's
+        // plan as its hub counted it, calls refused before failover and side
+        // calls included, which no episode holds (find-43f45b).
+        cost: Some(crate::graph_execution::run_close::run_spent_usd(
+            &snapshot,
+            [run_id.as_str()],
+        )),
         duration_secs: duration.as_secs_f64(),
         gates: gate_outcomes(&snapshot, &run_id),
         events: Vec::new(),
@@ -1737,6 +1734,99 @@ printf '%s\n' '{"type":"result","session_id":"run","model":"claude-sonnet-4-6","
             let in_root = tmp.path().join(".roko/episodes.jsonl").exists();
             assert_eq!(in_root, !frozen, "frozen = {frozen}");
         }
+    }
+
+    /// find-43f45b: `roko run`'s report reads SPENT as every other surface
+    /// does (design system §4.8): its plan's spend as the run's hub counts it,
+    /// which takes in the calls a provider refused before failover, booked as
+    /// side calls of the running try (bug-8bcd98). The report summed the
+    /// run's episodes, which hold each try's answered calls alone, so it read
+    /// less than the run spent.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn roko_run_reports_the_spend_its_hub_counts() {
+        use roko_core::DashboardEvent;
+        use roko_core::dashboard_snapshot::{FAILOVER_REFUSED_SIDE_CALL, side_call_usd_metric};
+
+        let tmp = fake_agent_workspace(
+            r#"
+[[gates.rungs]]
+name = "check"
+command = "test -f README.md"
+"#,
+        );
+        // The agent takes a moment, so the refused call lands while its try
+        // runs.
+        std::fs::write(
+            tmp.path().join("fake-provider.sh"),
+            r#"#!/bin/sh
+set -eu
+cat >/dev/null
+sleep 1
+printf '%s\n' '{"type":"content_block_delta","delta":{"text":"done"}}'
+printf '%s\n' '{"type":"result","session_id":"run","model":"claude-sonnet-4-6","total_cost_usd":0.25,"num_turns":1,"usage":{"input_tokens":12,"output_tokens":3},"is_error":false}'
+"#,
+        )
+        .expect("provider script");
+        let hub = crate::state_hub::shared_state_hub();
+        let run_id = "run-refused-spend".to_string();
+        // A call the routed model's provider refused once it had cost $0.10,
+        // as the dispatcher books one: a side call of the running try.
+        let refused = {
+            let hub = hub.clone();
+            let mut events = hub.subscribe_events();
+            let plan_id = run_id.clone();
+            tokio::spawn(async move {
+                while let Ok(envelope) = events.recv().await {
+                    if let DashboardEvent::TaskStarted {
+                        plan_id: started,
+                        task_id,
+                        ..
+                    } = &envelope.payload
+                        && *started == plan_id
+                    {
+                        hub.sender().publish(DashboardEvent::EfficiencyEvent {
+                            plan_id: plan_id.clone(),
+                            task_id: task_id.clone(),
+                            attempt: Some(1),
+                            metric: side_call_usd_metric(FAILOVER_REFUSED_SIDE_CALL),
+                            value: 0.1,
+                        });
+                        return;
+                    }
+                }
+            })
+        };
+
+        let report = run_prompt(PromptRun {
+            prompt: "Say done",
+            workdir: tmp.path(),
+            tier: "focused",
+            overrides: &CliOverrides::default(),
+            max_retries: Some(0),
+            quiet: true,
+            state_hub: Some(hub.clone()),
+            run_id: Some(run_id.clone()),
+            cancel: None,
+            domain: None,
+            max_usd: None,
+            origin: RunOrigin::Cli,
+            no_holdout: false,
+            no_audit: false,
+            live_agent_output: crate::graph_task_dispatch::LiveAgentOutput::ToolSteps,
+            title: None,
+        })
+        .await
+        .expect("roko run completes");
+        refused.await.expect("the refused call was booked");
+
+        assert!(report.success);
+        let snapshot = hub.current_snapshot();
+        let spent = snapshot.plans[&run_id].spent_usd();
+        assert!((spent - 0.35).abs() < 1e-9, "the hub counts both: {spent}");
+        let one_definition =
+            crate::graph_execution::run_close::run_spent_usd(&snapshot, [run_id.as_str()]);
+        assert_eq!(report.cost, Some(one_definition));
     }
 
     /// gap-29fe0a: `roko run --no-holdout` reaches the run. With it, every

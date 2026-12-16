@@ -57,8 +57,10 @@ DEFAULT_APPEND_LOGS = (
     ".roko/state/run-ledger.jsonl",
     ".roko/run-ledger.jsonl",
 )
-# A Graph plan run (the only plan engine) keeps each plan's checkpoint.json,
-# activities.jsonl and costs.json under state/graph/<plan>/.
+# A Graph plan run (the only plan engine) keeps each plan's checkpoint.json and
+# activities.jsonl under state/graph/<plan>/. The plan's spend is in the
+# checkpoint's committed generation; a checkpoint older than schema v5 also has
+# a costs.json, which before schema v4 held the spend alone.
 GRAPH_STATE_DIR = ".roko/state/graph"
 # Append-only ledgers a Graph run writes. Their rows name plans and tasks but
 # not the run, so they are sliced by offset and by the plans the run touched.
@@ -328,6 +330,23 @@ def collect_named_values(value: Any, key_name: str) -> set[str]:
         for item in value:
             found.update(collect_named_values(item, key_name))
     return found
+
+
+def line_run_ids(value: Any) -> set[str]:
+    """The runs one log line belongs to: its own `run_id` and, for a line that wraps a hub event
+    (`dashboard.<kind>`), that event's own `run_id`.
+
+    A run ID deeper in a payload is data, not ownership: the run trend a Graph run publishes as it
+    ends names the workspace's earlier runs in its buckets. A line in a shape with neither field (an
+    older binary's) falls back to every `run_id` it holds."""
+    if isinstance(value, dict):
+        own = {str(value["run_id"])} if isinstance(value.get("run_id"), (str, int)) else set()
+        wrapped = value.get("event")
+        if isinstance(wrapped, dict) and isinstance(wrapped.get("run_id"), (str, int)):
+            own.add(str(wrapped["run_id"]))
+        if own:
+            return own
+    return collect_named_values(value, "run_id")
 
 
 def sha256_file(path: pathlib.Path) -> str | None:
@@ -909,7 +928,7 @@ def validate_events_jsonl(path: pathlib.Path) -> dict[str, Any]:
                     }
                     break
 
-                event_run_ids = collect_named_values(event, "run_id")
+                event_run_ids = line_run_ids(event)
                 if event_run_ids:
                     run_ids.update(event_run_ids)
                 else:
@@ -1331,7 +1350,7 @@ def filter_append_logs(
                     except (json.JSONDecodeError, UnicodeDecodeError):
                         record["parse_errors"] += 1
                         continue
-                    if collect_named_values(value, "run_id").intersection(run_ids):
+                    if line_run_ids(value).intersection(run_ids):
                         redacted_value = redact_json(value)
                         encoded_size = len(json.dumps(redacted_value, separators=(",", ":")).encode("utf-8")) + 1
                         if selected_bytes + encoded_size > MAX_FILTERED_LOG_BYTES:
@@ -1479,6 +1498,17 @@ def slice_graph_activities(
     write_jsonl_records(artifact, selected)
     record["lines_selected"] = len(selected)
     return record
+
+
+def graph_plan_spend(manifest: dict[str, Any], plan_dir: pathlib.Path) -> int | float | None:
+    """A plan's recorded spend in micro-USD: the checkpoint's committed generation
+    (schema v4 and later), else the costs.json a v2 or v3 checkpoint keeps it in."""
+    committed = manifest.get("committed")
+    if isinstance(committed, dict) and isinstance(committed.get("spent_micro_usd"), (int, float)):
+        return committed["spent_micro_usd"]
+    costs = read_bounded_json(plan_dir / "costs.json")
+    spent = costs.get("spent_micro_usd") if isinstance(costs, dict) else None
+    return spent if isinstance(spent, (int, float)) else None
 
 
 def copy_graph_json(source: pathlib.Path, destination: pathlib.Path, bundle: pathlib.Path) -> dict[str, Any]:
@@ -1704,8 +1734,9 @@ def collect_graph_state(
     timeout: float,
 ) -> dict[str, Any]:
     """Collect the Graph state of every plan the command touched: its checkpoint
-    and cost ledger, its Activity records sliced to the checkpoint's run ID,
-    `roko diagnose` output, and the learning-ledger rows naming it."""
+    (and an older checkpoint's costs.json), its Activity records sliced to the
+    checkpoint's run ID, `roko diagnose` output, and the learning-ledger rows
+    naming it."""
     destination = bundle / "graph"
     destination.mkdir(mode=0o700, exist_ok=True)
     root = cwd / GRAPH_STATE_DIR
@@ -1752,8 +1783,7 @@ def collect_graph_state(
         activities["source"] = f"{state_dir}/activities.jsonl"
         activities["artifact"] = str((output / "activities.jsonl").relative_to(bundle))
         activities["sha256"] = sha256_file(output / "activities.jsonl")
-        costs_value = read_bounded_json(plan_dir / "costs.json")
-        spent = costs_value.get("spent_micro_usd") if isinstance(costs_value, dict) else None
+        spent = graph_plan_spend(manifest, plan_dir)
         verdicts: Any = manifest
         for key in ("extensions", "roko.gate.verdict@1", "value", "verdicts"):
             verdicts = verdicts.get(key) if isinstance(verdicts, dict) else None
@@ -2345,7 +2375,7 @@ def event_metrics(events_path: pathlib.Path) -> dict[str, Any]:
     for event in events:
         event_type = normalized_event_type(event) or "missing"
         types[event_type] += 1
-        runner_run_ids.update(collect_named_values(event, "run_id"))
+        runner_run_ids.update(line_run_ids(event))
         plan_ids.update(value for value in collect_named_values(event, "plan_id") if value)
         if not isinstance(event, dict):
             continue

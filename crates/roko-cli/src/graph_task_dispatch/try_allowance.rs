@@ -34,10 +34,12 @@ use super::failover::FailoverChain;
 use super::watchdog::{AttemptInterrupted, AttemptProgress};
 use super::*;
 use crate::dispatch::CallAllowance;
+use roko_core::error::HarnessStop;
 
 /// The failure class of a try its rung's spend allowance or time bound
-/// stopped, which its failure reason and its error lead with.
-pub(super) const RUNG_ALLOWANCE: &str = "rung_allowance";
+/// stopped, which its failure reason leads with: the name of its error's
+/// [`HarnessStop`].
+pub(super) const RUNG_ALLOWANCE: &str = HarnessStop::RungAllowance.as_str();
 
 /// How long a provider call of roko's own tool loop may run past its try's
 /// time bound before the watchdog stops it: the loop makes no model call
@@ -126,14 +128,15 @@ impl TryBound {
     /// The error a try that ended at this bound unjudged fails with on
     /// `backend`: a plan-budget stop is not retried (bug-4fabd0), a rung's
     /// spend or time stop is the try's failure on its rung, which the task
-    /// retries (gap-3e770b, bug-f0007b).
+    /// retries (gap-3e770b, bug-f0007b) at once: it is the harness's stop,
+    /// not a provider's failure, so the Graph engine waits no provider
+    /// backoff before the retry (gap-4f5adb).
     pub(super) fn error(&self, backend: &str) -> RokoError {
         match self {
             Self::PlanBudget(reason) => RokoError::gateway("budget", false, reason.clone()),
-            Self::RungSpend(reason) | Self::RungTime { reason, .. } => RokoError::Agent {
-                backend: backend.to_string(),
-                message: format!("{RUNG_ALLOWANCE}: {reason}"),
-            },
+            Self::RungSpend(reason) | Self::RungTime { reason, .. } => {
+                RokoError::harness(HarnessStop::RungAllowance, reason.clone())
+            }
             Self::Turns(stop) => RokoError::TurnLimitReached {
                 backend: backend.to_string(),
                 limit: stop.cap,
@@ -572,12 +575,15 @@ mod tests {
                 ..
             }
         ));
-        for bound in [&spend, &time] {
-            let RokoError::Agent { backend, message } = bound.error("cli") else {
+        for (bound, reason) in [(&spend, "spent"), (&time, "ran")] {
+            let RokoError::Harness {
+                stop: HarnessStop::RungAllowance,
+                message,
+            } = bound.error("cli")
+            else {
                 panic!("{bound:?} fails on its rung");
             };
-            assert_eq!(backend, "cli");
-            assert!(message.starts_with("rung_allowance: "), "{message}");
+            assert_eq!(message, reason);
         }
         assert!(matches!(
             turns.error("cli"),

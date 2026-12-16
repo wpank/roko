@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 // Gate payloads
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Typed output payload for [`GatePipelineCell`].
+/// Typed output payload of roko-graph's `PlanGateCell`.
 ///
 /// Maps from the internal `ProductionGateVerdictV1` service contract to a
 /// graph-consumable form. Consumers can pattern-match on `passed` without

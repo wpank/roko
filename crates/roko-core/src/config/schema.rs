@@ -1929,27 +1929,22 @@ pub struct ConductorConfig {
     #[serde(default = "default_phase_timeout_secs")]
     pub phase_timeout_secs: u64,
 
-    // ── ContextWindowPressureWatcher tuning (P1-38) ──────────────────────
-    /// Fallback context window token budget for most models (default 200 000).
-    ///
-    /// Used by `ContextWindowPressureWatcher` when a model's window size is not
-    /// listed in `[models]` and the model slug does not contain "opus".
-    /// Set this to match the smallest context window in your model fleet.
+    // ── Removed context-window-pressure watcher (find-06bbc6) ────────────
+    // These three tuned a conductor watcher that no Graph run could feed. They
+    // still parse, so older roko.toml files load, and read nothing; `plan run`
+    // and `roko config doctor` report a non-default value as inert.
+    /// Inert (find-06bbc6): the removed context-window-pressure watcher's
+    /// window for most models (default 200 000).
     #[serde(default = "default_context_window_small_tokens")]
     pub context_window_small_tokens: u64,
 
-    /// Context window token budget for Opus-family models (default 1 000 000).
-    ///
-    /// Used by `ContextWindowPressureWatcher` when a model slug contains "opus"
-    /// and no per-model override is configured.
+    /// Inert (find-06bbc6): the removed context-window-pressure watcher's
+    /// window for Opus-family models (default 1 000 000).
     #[serde(default = "default_context_window_opus_tokens")]
     pub context_window_opus_tokens: u64,
 
-    /// Number of recent `TokenUsage` signals inspected by the context-pressure
-    /// watcher (default 3).
-    ///
-    /// The watcher takes the maximum utilization ratio over this window so that
-    /// brief high-pressure spikes are not masked by subsequent low readings.
+    /// Inert (find-06bbc6): how many `TokenUsage` signals the removed
+    /// context-window-pressure watcher read (default 3).
     #[serde(default = "default_context_pressure_lookback")]
     pub context_pressure_lookback: usize,
 }
@@ -2017,16 +2012,23 @@ impl Default for ConductorConfig {
     }
 }
 
-/// Per-watcher threshold configuration.
+/// Per-watcher threshold configuration (`[conductor.watchers.*]`).
 ///
 /// Every field is optional. A missing field means the watcher uses its
-/// built-in default. Runner-v2 materializes these overrides when it constructs
-/// its live conductor, so this surface is not deprecated.
+/// built-in default. `Conductor::from_config` (roko-conductor) builds the
+/// watchers a Graph run's supervision evaluates from these thresholds.
+///
+/// `context_window_pressure`, `review_loop`, `spec_drift`, `stuck_pattern`
+/// and `time_overrun` are inert: their watchers were removed because no Graph
+/// run produces the signals they read (find-06bbc6). They still parse, so
+/// older roko.toml files load, and `plan run` and `roko config doctor`
+/// report them as inert.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatcherThresholds {
     #[serde(default)]
     pub compile_fail_repeat: Option<CompileFailRepeatConfig>,
+    /// Inert (find-06bbc6): the removed context-window-pressure watcher.
     #[serde(default)]
     pub context_window_pressure: Option<ContextWindowPressureConfig>,
     #[serde(default)]
@@ -2035,14 +2037,18 @@ pub struct WatcherThresholds {
     pub ghost_turn: Option<GhostTurnConfig>,
     #[serde(default)]
     pub iteration_loop: Option<IterationLoopConfig>,
+    /// Inert (find-06bbc6): the removed review-loop watcher.
     #[serde(default)]
     pub review_loop: Option<ReviewLoopConfig>,
+    /// Inert (find-06bbc6): the removed spec-drift watcher.
     #[serde(default)]
     pub spec_drift: Option<SpecDriftConfig>,
+    /// Inert (find-06bbc6): the removed stuck-pattern watcher.
     #[serde(default)]
     pub stuck_pattern: Option<StuckPatternConfig>,
     #[serde(default)]
     pub test_failure_budget: Option<TestFailureBudgetConfig>,
+    /// Inert (find-06bbc6): the removed time-overrun watcher.
     #[serde(default)]
     pub time_overrun: Option<TimeOverrunConfig>,
     /// Worktree-count watcher threshold override.

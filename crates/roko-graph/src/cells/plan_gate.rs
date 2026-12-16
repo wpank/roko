@@ -49,10 +49,8 @@ use crate::workspace::{
 
 /// Canonical gate rungs executed in order.
 ///
-/// These match the production gate pipeline's core rungs. Additional rungs
-/// (diff, fmt, shell, judge) are available in the full `GatePipelineCell`
-/// from `roko-gate`; this cell covers the three rungs that every plan task
-/// must pass.
+/// These match the production gate pipeline's core rungs; this cell covers
+/// the three rungs that every plan task must pass.
 const CANONICAL_RUNGS: &[&str] = &["compile", "lint", "test"];
 
 /// Bytes of each failed rung's evidence kept in a failed gate's error.

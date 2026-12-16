@@ -71,7 +71,7 @@ controller. roko-runtime provides the process supervisor, event bus, and cancell
 tokens.
 
 **Tier 3: Agent, Composition & Verification** -- The operational core. LLM dispatch
-(12 backends), prompt assembly (9 layers), gate verification (19 gates in 7 rungs),
+(12 backends), prompt assembly (9 layers), gate verification (a 7-rung gate ladder),
 and orchestration monitoring (12 watchers with circuit breaker).
 
 **Tier 4: Learning & Memory** -- The feedback loop. Episodes, model routing, playbooks,

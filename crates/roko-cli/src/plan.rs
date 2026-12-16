@@ -416,19 +416,10 @@ pub fn overlay_graph_checkpoint_status(workdir: &Path, summaries: &mut [PlanSumm
         return;
     }
     for summary in summaries.iter_mut() {
-        // Replicate the plan-id sanitisation from graph_checkpoint.rs.
-        let safe_id: String = summary
-            .id
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let manifest_path = graph_root.join(&safe_id).join("checkpoint.json");
+        let manifest_path = crate::graph_checkpoint::GraphCheckpointPaths::in_dir(
+            &crate::graph_checkpoint::canonical_plan_dir(workdir, &summary.id),
+        )
+        .manifest;
         if !manifest_path.is_file() {
             continue;
         }

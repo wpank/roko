@@ -178,7 +178,7 @@ engine does not schedule by layer.
 B and C start together once A finishes, up to `max_concurrent_nodes`, and D
 starts once both have settled. If C is slow and a node E needs only B, E starts
 as soon as B finishes, while C still runs (test
-`a_ready_node_does_not_wait_for_its_wave` in `crates/roko-graph/src/engine.rs`).
+`a_ready_node_does_not_wait_for_its_wave` in `crates/roko-graph/src/engine/tests.rs`).
 
 ### Exclusive Paths
 
@@ -924,9 +924,12 @@ registration includes a `CellDescriptor` with:
 - **Protocol IDs** (what kernel protocols the cell implements).
 - **`is_predictive` flag** (whether the cell supports `predict()`/`correct()`).
 
-`default_registry()` pre-registers all built-in cells: 7 cognitive cells,
-5 immune cells, compose, agent, graduation, and test stubs. Production plan
-topology cells are registered separately via `register_topology_cells()`.
+`default_registry()` (`crates/roko-graph/src/builtin_cells.rs`) pre-registers
+the built-in cells: the cognitive-loop cells and their legacy aliases, the
+corrigibility and immune cells, the operator shell cells (`shell.exec`,
+`verify.command`) and the cargo gates, the task executor, and the `noop` test
+stub. Production plan topology cells are registered separately via
+`register_topology_cells()`.
 
 ---
 

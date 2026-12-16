@@ -58,23 +58,6 @@ textarea:focus-visible,
   border-radius: inherit;
 }
 
-/* ── Intensity variants ── */
-
-.focus-subtle:focus-visible {
-  animation: none;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--rose) 20%, transparent), 0 0 4px color-mix(in srgb, var(--rose) 8%, transparent);
-}
-
-.focus-normal:focus-visible {
-  /* default — same as base rule, explicit for composition */
-  animation: focus-ring-in 200ms var(--ease, cubic-bezier(0.22, 1, 0.36, 1)) forwards;
-}
-
-.focus-strong:focus-visible {
-  animation: none;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--rose) 60%, transparent), 0 0 20px color-mix(in srgb, var(--rose) 35%, transparent);
-}
-
 /* ── Skip-to-content link ── */
 
 .skip-to-content {

@@ -2,15 +2,16 @@
 id = "find-d03284"
 kind = "finding"
 title = "handle_session_prompt_inner is an 840-line function that routes, builds the prompt, launches, streams and writes learning"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "M"
 subsystem = ["roko-acp"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "b6c7860fd"
 source = "audit compose-acp COMP-16 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE2 (compose)"
 anchors = ["crates/roko-acp/src/bridge_events/mod.rs::handle_session_prompt_inner"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "awk '/^(pub(\\(crate\\)|\\(super\\))? )?(async )?fn /{s=FNR} /^}/{if(s&&FNR-s>150){bad=1} s=0} END{exit bad}' crates/roko-acp/src/bridge_events/mod.rs crates/roko-acp/src/bridge_events/prompt.rs crates/roko-acp/src/bridge_events/launch.rs && cargo test -p roko-acp --lib bridge_events"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:37:07Z"
+commit = "c34fc6904"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T15:15:30Z"
+forced = false
+evidence = "c34fc6904 (b6c7860fd boxes the outcome for clippy): handle_session_prompt_inner, 811 lines, is now phases in bridge_events/prompt.rs (route_prompt, admit_prompt_content, run_prompt, build_prompt_messages, settle_prompt, record_prompt_learning) and the dispatch task in launch.rs; stream_events_to_editor is split; every way a prompt ends after the experiment draw goes through settle_prompt. Longest function in mod.rs, prompt.rs and launch.rs: 97 lines. cargo test -p roko-acp passes unchanged. Found bug-33a513 (the prompt reaches the model twice), filed."
 +++
 
 ## Problem

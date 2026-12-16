@@ -2,19 +2,31 @@
 id = "find-f146f8"
 kind = "finding"
 title = "ACP's per-prompt learning writes (cascade observation, efficiency event) are detached tasks with no join point"
-status = "open"
+status = "superseded"
 triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-acp"]
 created = 2026-12-10
-updated = 2026-12-11
-last_verified = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "b6c7860fd"
 source = "audit compose-acp COMP-12 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE2 (compose)"
 anchors = ["crates/roko-acp/src/bridge_events/mod.rs::record_cascade_observation", "crates/roko-acp/src/bridge_events/cost.rs::emit_acp_efficiency_event"]
 links = { depends_on = [], blocks = [], related = ["bug-0e081d", "gap-5f3c21"], supersedes = [], duplicate_of = "" }
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:37:44Z"
+commit = "cac9b3b3a"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T15:15:30Z"
+forced = false
+evidence = "Superseded. find-e6f156 (cac9b3b3a) removed the cascade side: an ACP prompt observes no router, and record_cascade_observation, compute_acp_reward and CASCADE_ROUTER_IO_LOCK are gone. bug-0e081d (7bc1434a7) awaits emit_acp_efficiency_event before the prompt returns. What stayed detached, the distillation and the opt-in dream, is gap-5f3c21 (3eef23a8b): the server owns those tasks and waits for them at shutdown. Re-checked 2026-12-16 (R2-6): no learning write in roko-acp runs as a dropped task."
 +++
 
 ## Problem

@@ -2,15 +2,16 @@
 id = "find-afa3fa"
 kind = "finding"
 title = "ACP renders the whole conversation history as XML on every prompt and throws it away"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-acp"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "b6c7860fd"
 source = "audit compose-acp COMP-04 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RE2 (compose)"
 anchors = ["crates/roko-acp/src/bridge_events/mod.rs::handle_session_prompt_inner", "crates/roko-acp/src/session.rs::build_history_context_for_cli"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate
 
 [[verify]]
 command = "! grep -rq 'build_history_context_for_cli' crates/roko-acp/src && cargo check -p roko-acp --tests"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:37:07Z"
+commit = "e433e59af"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:15:30Z"
+forced = false
+evidence = "e433e59af: the unused _history_context binding, AcpSession::build_history_context_for_cli and its two tests are deleted; history reaches the model only through build_messages_array. Verify passes: no build_history_context_for_cli in crates/roko-acp/src; cargo test -p roko-acp passes (252 lib, 12 protocol, 3 failover, 5 telemetry)."
 +++
 
 ## Problem

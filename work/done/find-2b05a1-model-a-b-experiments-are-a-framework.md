@@ -2,7 +2,7 @@
 id = "find-2b05a1"
 kind = "finding"
 title = "Model A/B experiments are a framework and a CLI (roko experiment model) that no dispatch path consults, so an experiment never changes which model runs"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "M"
@@ -10,12 +10,24 @@ subsystem = ["roko-cli/experiment"]
 created = 2026-12-10
 updated = 2026-12-16
 last_verified = 2026-12-16
+last_verified_rev = "cc741ed36"
 source = "tmp/refactor-2026-12-09/audit/learn.md#LEARN-10"
 anchors = ["crates/roko-learn/src/model_experiment.rs", "crates/roko-cli/src/commands/experiment.rs", "crates/roko-cli/src/graph_task_dispatch/prompt_experiment.rs"]
 links = { depends_on = [], blocks = [], related = ["find-765147"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rqE 'ModelExperiment|mod model_experiment|route_with_experiments|model-experiments\\.json' crates/ --include='*.rs' && grep -q 'retired = { by = \"find-2b05a1\" }' crates/roko-learn/src/loop_audit/loops.toml && grep -rqw 'fn config_experiments_is_gone' crates/roko-cli/src && cargo test -p roko-cli --bin roko config_experiments_is_gone"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T20:23:47Z"
+commit = "cc741ed36"
+executor = "claude-agent"
+via = "manual"
+size = "M"
+claimed_at = "2026-12-16T18:23:50Z"
+forced = false
+evidence = "Deleted, option b (cc741ed36): wiring was neither small nor sound, since model_selection.rs picks the model of captures that no check settles and Graph tasks pick each try by the ladder, so an arm per try settled by a verdict would be a new mechanism. Gone: roko_learn::model_experiment (and its save-time cascade-router sync), CascadeRouter::route_with_experiments and its test, roko config experiments (commands/experiment.rs, ConfigCmd::Experiments), the model rows of roko learn (text and --json experiments.model), docs (28-CLI section, tree and removed-commands row, 21-CONFIG, 08-LEARNING, two depth pages, roko-learn README); the loop census retires L-model-exp by find-2b05a1. No config key to list; no stub (find-8b5295 removed them). Verify: config_experiments_is_gone passes (roko-cli bin 47 passed incl. learn_all_reads_like_roko); cli_fallback 27, roko-learn lib 1244 and integration tests incl. the loop registry test; clippy and rustfmt clean."
 +++
 
 ## Problem

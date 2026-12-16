@@ -2,7 +2,7 @@
 id = "find-c4e0f8"
 kind = "finding"
 title = "Model-call surfaces outside Graph runs still write learned state: the vision loop, serve-runtime's bench dispatch and roko serve observe the cascade router, and ACP prompts and roko serve settle prompt-experiment trials, from unverified call outcomes"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "learning"
@@ -11,12 +11,24 @@ subsystem = ["roko-learn/ownership"]
 created = 2026-12-11
 updated = 2026-12-16
 last_verified = 2026-12-16
+last_verified_rev = "cc741ed36"
 source = "refactor round 2026-12-09 (RH1, closing find-e6f156)"
 anchors = ["crates/roko-cli/src/vision_loop/evaluator.rs::record_model_call_feedback", "crates/roko-cli/src/serve_runtime.rs::call_bench_model", "crates/roko-serve/src/dispatch.rs", "crates/roko-acp/src/bridge_events/experiments.rs::settle_acp_experiment"]
 links = { depends_on = [], blocks = [], related = ["find-e6f156"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rqE 'fn (from_workdir|from_learn_dir)|ModelCallFeedbackRecorder::with_cascade_router' crates/roko-learn/src/model_call_feedback.rs && ! grep -q 'load_recovered_router' crates/roko-cli/src/serve_runtime.rs && ! grep -rqE 'assign_acp_experiment|settle_acp_experiment|record_acp_experiment_outcome' crates/roko-acp/src && ! grep -rqE 'record_cascade_router_observation|record_experiment_observation|save_cascade_router|cascade_journal' crates/roko-serve/src && grep -rqw 'fn an_acp_prompt_leaves_the_experiment_store_unchanged' crates/roko-acp/src && grep -rqw 'fn external_feedback_trains_no_router_and_settles_no_trial' crates/roko-serve/src && cargo test -p roko-acp --lib an_acp_prompt_leaves_the_experiment_store_unchanged && cargo test -p roko-serve --lib -- external_feedback_trains_no_router_and_settles_no_trial a_template_dispatch_leaves_the_router_unchanged a_quality_anomaly_trains_no_router serve_model_calls_train_no_router"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T20:23:40Z"
+commit = "4a1d48fd3"
+executor = "claude-agent"
+via = "manual"
+size = "M"
+claimed_at = "2026-12-16T18:23:50Z"
+forced = false
+evidence = "No model call outside a Graph run writes the cascade router or settles a prompt-experiment trial (4a1d48fd3). roko-learn ModelCallFeedbackRecorder has one constructor, without_cascade_router (from_workdir, from_learn_dir, with_cascade_router gone); the vision evaluator uses it; serve-runtime bench dispatch records through a plain FeedbackService (bench_feedback_sink); roko serve model-call feedback, template dispatch, quality anomalies and the external-feedback loop write no router and settle no trial, and save_cascade_router, its saver, the shutdown save and serve journal are gone; ACP prompts draw no prompt-experiment arm (experiments.rs is routing.rs). The store table in roko-learn names one writer per store. Tests: an_acp_prompt_leaves_the_experiment_store_unchanged, a_launched_prompt_leaves_the_experiment_store_unchanged, external_feedback_trains_no_router_and_settles_no_trial, a_template_dispatch_leaves_the_router_unchanged, a_quality_anomaly_trains_no_router, serve_model_calls_train_no_router, a_bench_call_trains_no_router, the vision evaluator test; roko-learn and roko-acp tests (1518 passed), roko-serve tests (1142 passed), roko-cli lib 59, bin 47, cli_fallback 27, learning_wiring_census 4, phase0_wiring 6, learn_paths 7, tier_ladder_canary 1; clippy -D warnings on roko-learn, roko-acp, roko-serve, roko-cli and nightly rustfmt clean. Filed find-d8b57c and find-12cf1f."
 +++
 
 ## Problem

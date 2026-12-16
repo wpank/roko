@@ -28,7 +28,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use hyper::body::{Body as HttpBody, Bytes, Frame, SizeHint};
 use tracing::info;
 
-use crate::state::{AppState, OperationStatus, PlanHandle, RunHandle};
+use crate::state::{AppState, OperationStatus, RunHandle};
 
 /// How often the timer looks, at most.
 pub const CHECK_EVERY: Duration = Duration::from_secs(30);
@@ -295,13 +295,8 @@ fn hold_file(state: &AppState, hold_file: &str) -> PathBuf {
 /// Whether a run or plan is still going.
 async fn work_in_flight(state: &AppState) -> bool {
     let running = |run: &RunHandle| matches!(run.status, OperationStatus::Running);
-    let runs = state.active_runs.read().await;
-    if runs.values().any(running) {
-        return true;
-    }
-    drop(runs);
-    let plans = state.active_plans.read().await;
-    plans.values().any(PlanHandle::is_live)
+    let table = state.runs.read().await;
+    table.prompts().any(running) || table.plans().any(|(_, plan)| plan.is_live())
 }
 
 #[cfg(test)]
@@ -374,12 +369,15 @@ mod tests {
             handle,
         };
         state
-            .active_runs
+            .runs
             .write()
             .await
-            .insert("r-1".to_string(), run);
+            .insert("r-1".to_string(), crate::run_table::Run::Prompt(run));
         assert!(!should_exit(&state, quiet).await);
-        let finished = state.active_runs.write().await.remove("r-1").expect("run");
+        let Some(crate::run_table::Run::Prompt(finished)) = state.runs.write().await.remove("r-1")
+        else {
+            panic!("the run is in the table");
+        };
         finished.handle.abort();
         assert!(should_exit(&state, quiet).await);
 

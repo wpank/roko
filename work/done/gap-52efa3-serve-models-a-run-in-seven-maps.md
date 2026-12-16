@@ -2,14 +2,16 @@
 id = "gap-52efa3"
 kind = "gap"
 title = "Serve models a run in seven maps with three status types, and every spawn site pastes the same start barrier, so each new kind of work adds a map, a status route and a cancel branch"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "L"
 subsystem = ["roko-serve/runs"]
 created = 2026-12-09
-updated = 2026-12-11
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "c0e3e9b88"
 source = "refactor round 2026-12-09, audit findings SERVE-06 and SERVE-14 (tmp/refactor-2026-12-09/audit/serve.md)"
 discovered_from = "agent:audit-serve (refactor round 2026-12-09)"
 anchors = ["crates/roko-serve/src/state.rs::AppState", "crates/roko-serve/src/routes/run.rs::prepare_run", "crates/roko-serve/src/routes/cancel.rs::cancel_run"]
@@ -17,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["bug-81b194", "bug-7256b9"], 
 
 [[verify]]
 command = "! grep -rq 'start_rx.await' crates/roko-serve/src && grep -rqw 'struct RunTable' crates/roko-serve/src && grep -rqw 'fn run_cancel_stops_every_kind_of_run' crates/roko-serve/src && cargo test -p roko-serve --lib -- run_cancel_stops_every_kind_of_run"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:42:58Z"
+commit = "c0e3e9b88"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "L"
+claimed_at = "2026-12-16T15:15:39Z"
+forced = false
+evidence = "0aeadd7fa removed the three start_rx barriers (each run starts while its map is locked) and added run_cancel_stops_every_kind_of_run (routes/mcp.rs: a plan write, a queued prompt run, a queued plan run, a running plan run and a running prompt run, each cancelled over MCP run_cancel and reported cancelled by run_status). c0e3e9b88 put every run into crates/roko-serve/src/run_table.rs RunTable (one map of Run::{Prompt,Plan,Operation} plus the queue, behind AppState::runs), with RunTable::spawn as the one spawn helper and RunTable::find behind routes::cancel::cancel_run. Status JSON and MCP replies unchanged. roko-serve tests: lib 952 passed, every integration binary and the doctests pass; clippy -p roko-serve clean. Verify passes. Folding the three status types into RunState is filed as find-98b6e4."
 +++
 
 ## Problem

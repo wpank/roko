@@ -23,7 +23,7 @@ use roko_agent::chat_types::FinishReason;
 use roko_agent::mcp::{McpConfig, McpServerConfig, workspace_mcp_config};
 use roko_agent::provider::{AgentOptions, create_agent_for_model};
 use roko_agent::{Agent, AgentResult};
-use roko_compose::SystemPromptBuilder;
+use roko_compose::system_prompt_builder::normalize_for_caching;
 use roko_core::OperatingFrequency;
 use roko_core::agent::{AgentRole, resolve_model};
 use roko_core::config::schema::{
@@ -2210,6 +2210,13 @@ struct TemplateExperimentVariant<'a> {
     content: &'a str,
 }
 
+/// The system prompt a template agent gets: the template's rendered prompt and its output
+/// format's instructions, with the whitespace normalised for prompt caching, and the experiment
+/// variant's section, when one applies.
+///
+/// A template's prompt is its own whole system prompt. It is not one of the role prompts roko
+/// composes for plan tasks (`RoleSystemPromptSpec` over the layered `SystemPromptBuilder`), so
+/// none of the builder's layers applies; only its whitespace rule does (find-4b831a).
 fn build_template_system_prompt(
     template: &AgentTemplate,
     signal: Option<&Signal>,
@@ -2233,7 +2240,7 @@ fn build_template_system_prompt(
             prompt.push_str(&format_instructions);
         }
     }
-    let prompt = SystemPromptBuilder::new(prompt).build();
+    let prompt = normalize_for_caching(&prompt);
 
     // P1-ACP-2: Use canonical section replacement instead of appending a new
     // "## Experiment Variant" heading so that serve template dispatches match
@@ -3156,6 +3163,30 @@ filter = { path = "src/*.rs" }
         let prompt = build_template_system_prompt(&template, None, None);
         assert!(prompt.contains("You are the template role."));
         assert!(prompt.contains("Output valid JSON only"));
+    }
+
+    /// A template's prompt goes out with its whitespace normalised for prompt
+    /// caching (find-4b831a): `\r\n` and `\r` become `\n`, each line loses its
+    /// trailing whitespace, tabs become four spaces and the last newline goes.
+    #[test]
+    fn template_system_prompt_normalises_whitespace_for_caching() {
+        let template = AgentTemplate {
+            name: "whitespace-template".into(),
+            description: "Test template".into(),
+            model: "claude-test".into(),
+            role: "implementer".into(),
+            system_prompt: "Role line  \r\n\tindented\rlast \t\n".into(),
+            max_turns: 4,
+            output_format: crate::templates::TemplateOutputFormat::None,
+            mcp_servers: Vec::new(),
+            allowed_tools: Vec::new(),
+            denied_tools: Vec::new(),
+            experiment: None,
+            provider: None,
+        };
+
+        let prompt = build_template_system_prompt(&template, None, None);
+        assert_eq!(prompt, "Role line\n    indented\nlast");
     }
 
     #[test]

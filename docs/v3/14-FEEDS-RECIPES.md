@@ -648,30 +648,8 @@ Public and private feeds bypass the payment gate.
 
 ### 7.2 Recipe Routes
 
-All recipe routes are under `/api/recipes`.
-
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/api/recipes` | List persisted recipe IDs |
-| `POST` | `/api/recipes` | Save a recipe (validates, auto-increments version) |
-| `GET` | `/api/recipes/{id}` | Load a recipe definition |
-| `DELETE` | `/api/recipes/{id}` | Delete a persisted recipe |
-| `POST` | `/api/recipes/{id}/evaluate` | Evaluate a recipe with JSON input map |
-
-#### Evaluate endpoint
-
-`POST /api/recipes/{id}/evaluate` accepts a JSON body mapping input
-feed names to numeric values:
-
-```json
-{
-  "left": 2.0,
-  "right": 6.0
-}
-```
-
-Returns the recipe output value (scalar or keyed object for multi-sink
-recipes).
+Serve has no recipe routes: `/api/recipes*` had no client and was removed (find-83dd18). `roko recipe
+list/show/validate/run` manages and evaluates recipes from the workspace.
 
 ---
 

@@ -260,7 +260,7 @@ async fn get_run_detail(
 ) -> Result<Json<Value>, ApiError> {
     ensure_observability_allowed(&state)?;
     validate_id(&run_id, "run id")?;
-    let active = state.active_runs.read().await.contains_key(&run_id);
+    let active = state.runs.read().await.prompt(&run_id).is_some();
     if run_state_in_memory(&state, &run_id).await.is_none() {
         settle_if_process_gone(&state, &run_id).await?;
     }
@@ -510,16 +510,14 @@ async fn summary_and_plans(
 /// one-shot or plan-run handle, or `queued` with its place in the run queue,
 /// which plan and prompt runs share (gap-9a8d66).
 async fn run_state_in_memory(state: &AppState, run_id: &str) -> Option<(RunState, Option<usize>)> {
-    if let Some(run) = state.active_runs.read().await.get(run_id) {
+    let table = state.runs.read().await;
+    if let Some(run) = table.prompt(run_id) {
         return Some((super::run::run_handle_state(run).0, None));
     }
-    {
-        let plans = state.active_plans.read().await;
-        if let Some(plan) = plans.values().find(|plan| plan.id == run_id) {
-            return Some((plan.state(), None));
-        }
+    if let Some((_, plan)) = table.plans().find(|(_, plan)| plan.id == run_id) {
+        return Some((plan.state(), None));
     }
-    state
+    table
         .queue_position(run_id)
         .map(|position| (RunState::Queued, Some(position)))
 }
@@ -598,7 +596,7 @@ async fn run_events_sse(
 ) -> Result<Response, ApiError> {
     ensure_observability_allowed(&state)?;
     validate_id(&run_id, "run id")?;
-    let active = state.active_runs.read().await.contains_key(&run_id);
+    let active = state.runs.read().await.prompt(&run_id).is_some();
     let known = if active {
         true
     } else {

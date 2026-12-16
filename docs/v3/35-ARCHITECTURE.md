@@ -718,7 +718,7 @@ Tool ecosystem and inference pipeline.
 | **roko-mcp-github** | GitHub MCP server (shipped binary). Plan PRs, CI integration. | Wired |
 | **roko-mcp-stdio** | Shared JSON-RPC 2.0 transport for all MCP servers. | Wired |
 | **roko-plugin** | Plugin SDK: signed dependency graphs, WASM hooks, strict admission, kernel confinement. | Wired (E32 8/8) |
-| **roko-gateway** | Nine-stage inference gateway: routing/fallback, caching, tool controls, cost accounting, key rotation, backpressure. | Wired (E26 12/12) |
+| **roko-gateway** | Nine-stage inference gateway: routing/fallback, caching, tool controls, cost accounting, key rotation, backpressure. | Built (E26 12/12); nothing depends on it since serve's gateway routes went (find-b54aa9) |
 
 ### Tier 8: Chain and Economy
 

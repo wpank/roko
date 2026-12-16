@@ -1,7 +1,7 @@
 //! Background operations listed by `GET /api/operations/{id}` (bug-a0f01e).
 //!
-//! [`spawn_operation`] starts one. It registers the handle in
-//! `AppState.operations` before the work can finish, records how the work
+//! [`spawn_operation`] starts one. It registers the handle in the run table
+//! (`AppState::runs`) before the work can finish, records how the work
 //! ended (`Completed` or `Failed`; a panic counts as failed), and only then
 //! publishes `OperationCompleted`, so a client reacting to that event never
 //! reads a stale `running` status.
@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::events::ServerEvent;
-use crate::runtime::RunResult;
+use crate::run_table::Run;
 use crate::state::{AppState, OperationHandle, OperationStatus};
 
 /// How a background operation ended: an optional JSON result, or an error.
@@ -30,8 +30,9 @@ pub(crate) type OperationOutcome = Result<Option<Value>, String>;
 
 /// Run `work` in the background as operation `id`, listed under `kind`.
 ///
-/// The handle is inserted while the operations lock is held, so `work` cannot
-/// finish before it is registered. When `work` returns, the operation becomes
+/// The handle goes into the run table as the task starts
+/// ([`crate::run_table::RunTable::spawn`]), so `work` cannot finish before it is
+/// registered. When `work` returns, the operation becomes
 /// `Completed { result }` or `Failed { error }`, and `OperationCompleted` is
 /// published with `event_kind`.
 pub(crate) async fn spawn_operation<F>(
@@ -45,8 +46,7 @@ pub(crate) async fn spawn_operation<F>(
 {
     let task_state = Arc::clone(state);
     let task_id = id.clone();
-    let mut operations = state.operations.write().await;
-    let handle = tokio::spawn(async move {
+    let task = async move {
         let outcome = AssertUnwindSafe(work)
             .catch_unwind()
             .await
@@ -60,10 +60,9 @@ pub(crate) async fn spawn_operation<F>(
                 kind: event_kind.into(),
                 success,
             });
-    });
-    operations.insert(
-        id.clone(),
-        OperationHandle {
+    };
+    state.runs.write().await.spawn(id.clone(), task, |handle| {
+        Run::Operation(OperationHandle {
             id,
             kind,
             status: OperationStatus::Running,
@@ -71,18 +70,8 @@ pub(crate) async fn spawn_operation<F>(
             started: std::time::Instant::now(),
             progress: None,
             write: None,
-        },
-    );
-}
-
-/// Outcome of an operation whose work is one runtime run: it completes when
-/// the run succeeds, and fails with "`what` did not succeed" otherwise.
-pub(crate) fn run_outcome(result: &RunResult, what: &str) -> OperationOutcome {
-    if result.success {
-        Ok(None)
-    } else {
-        Err(format!("{what} did not succeed"))
-    }
+        })
+    });
 }
 
 /// Set a registered operation's terminal status from its outcome.
@@ -122,8 +111,8 @@ pub(crate) struct FinishedOperation {
 /// nothing.
 pub(crate) async fn finish_operation(state: &AppState, id: &str, status: OperationStatus) {
     let finished = {
-        let operations = state.operations.read().await;
-        let Some(operation) = operations.get(id) else {
+        let table = state.runs.read().await;
+        let Some(operation) = table.operation(id) else {
             return;
         };
         FinishedOperation {
@@ -145,7 +134,7 @@ pub(crate) async fn finish_operation(state: &AppState, id: &str, status: Operati
     {
         tracing::warn!(operation = id, %error, "the finished operation is not kept");
     }
-    if let Some(operation) = state.operations.write().await.get_mut(id) {
+    if let Some(operation) = state.runs.write().await.operation_mut(id) {
         operation.status = status;
     }
 }
@@ -238,7 +227,7 @@ mod tests {
     use crate::plan_types::{PlanSummaryDto, PlanTasksDto};
     use crate::routes::build_router;
     use crate::runtime::{
-        CliRuntime, DashboardInfo, NoOpRuntime, PlanGenerationResult, SessionStatusInfo,
+        CliRuntime, DashboardInfo, NoOpRuntime, PlanGenerationResult, RunResult, SessionStatusInfo,
     };
 
     /// Succeeds at every runtime call an operation producer makes, and serves
@@ -337,7 +326,14 @@ mod tests {
     }
 
     async fn status_of(state: &AppState, id: &str) -> OperationStatus {
-        state.operations.read().await[id].status.clone()
+        state
+            .runs
+            .read()
+            .await
+            .operation(id)
+            .expect("the operation")
+            .status
+            .clone()
     }
 
     /// Wait until operation `id` leaves `Running`, and return its status.
@@ -391,7 +387,10 @@ mod tests {
             OperationStatus::Failed { error } => assert_eq!(error, "test operation panicked"),
             other => panic!("panicking work should fail, got {other:?}"),
         }
-        assert_eq!(state.operations.read().await["ok"].kind, "test:ok");
+        assert_eq!(
+            state.runs.read().await.operation("ok").expect("op").kind,
+            "test:ok"
+        );
 
         let completed = state
             .event_bus
@@ -406,7 +405,6 @@ mod tests {
     async fn every_producer_records_terminal_status() {
         let dir = tempdir().expect("tempdir");
         let state = state_with(dir.path(), Arc::new(SucceedingRuntime));
-        state.templates.write().await.seed_builtins();
         let app = build_router(
             Arc::clone(&state),
             &[],
@@ -416,13 +414,9 @@ mod tests {
             },
         );
 
-        // Every route that starts a background operation.
-        // `POST /api/inference/batch` records its own result.
-        let producers = [
-            ("/api/research/topic", json!({ "topic": "retry policies" })),
-            ("/api/templates/pr-review/deploy", json!({})),
-            ("/api/plans/demo/chat", json!({ "message": "split T1" })),
-        ];
+        // Every route that starts a background operation with spawn_operation (a plan write
+        // records its own end).
+        let producers = [("/api/plans/demo/chat", json!({ "message": "split T1" }))];
         let mut started = Vec::new();
         for (uri, body) in producers {
             let id = post_for_operation(&app, uri, body).await;
@@ -459,7 +453,7 @@ mod tests {
             wait_terminal(&state, id).await;
         }
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !state.operations.read().await.is_empty() {
+            while state.runs.read().await.operations().next().is_some() {
                 state.gc_completed_handles().await;
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }

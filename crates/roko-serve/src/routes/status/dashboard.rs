@@ -161,7 +161,7 @@ pub async fn operation_status(
     use crate::operations::{finished_operation, latest_progress, status_json};
     use crate::state::OperationStatus;
 
-    let held = state.operations.read().await.get(&id).map(|handle| {
+    let held = state.runs.read().await.operation(&id).map(|handle| {
         let elapsed_secs = matches!(handle.status, OperationStatus::Running)
             .then(|| handle.started.elapsed().as_secs());
         status_json(

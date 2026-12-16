@@ -480,19 +480,6 @@ async fn episodes_returns_empty_array() {
 }
 
 // ---------------------------------------------------------------------------
-// Research
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn list_research_empty() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/research").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, serde_json::json!([]));
-}
-
-// ---------------------------------------------------------------------------
 // Run
 // ---------------------------------------------------------------------------
 
@@ -899,40 +886,6 @@ async fn registry_events_returns_ok() {
 }
 
 // ---------------------------------------------------------------------------
-// Gateway
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn gateway_stats_returns_ok() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/gateway/stats").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.is_object(), "gateway stats should return an object");
-}
-
-#[tokio::test]
-async fn gateway_models_returns_ok() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/gateway/models").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.is_object() || body.is_array(),
-        "gateway models should return JSON"
-    );
-}
-
-#[tokio::test]
-async fn rate_limits_returns_ok() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/rate-limits").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.is_object(), "rate-limits should return an object");
-}
-
-// ---------------------------------------------------------------------------
 // Team
 // ---------------------------------------------------------------------------
 
@@ -1059,36 +1012,6 @@ async fn auth_audit_returns_ok() {
 }
 
 // ---------------------------------------------------------------------------
-// Gateway inference rejects malformed input
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn gateway_inference_rejects_empty_body() {
-    let (_dir, app) = test_app();
-    let (status, _body) = post_json(&app, "/api/gateway/inference", serde_json::json!({})).await;
-
-    assert!(
-        status.is_client_error() || status == StatusCode::INTERNAL_SERVER_ERROR,
-        "gateway inference with empty body should not return success, got {status}"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Vision loop rejects missing fields
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn vision_loop_rejects_empty_body() {
-    let (_dir, app) = test_app();
-    let (status, _body) = post_json(&app, "/api/vision-loop", serde_json::json!({})).await;
-
-    assert!(
-        status.is_client_error() || status == StatusCode::INTERNAL_SERVER_ERROR,
-        "vision-loop with empty body should not return success, got {status}"
-    );
-}
-
-// ---------------------------------------------------------------------------
 // PRDs (removed: plans come from `POST /api/plans/generate`)
 // ---------------------------------------------------------------------------
 
@@ -1112,22 +1035,6 @@ async fn config_returns_ok() {
 
     assert_eq!(status, StatusCode::OK);
     assert!(body.is_object(), "config should return an object");
-}
-
-// ---------------------------------------------------------------------------
-// Subscriptions
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn subscriptions_returns_ok() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/subscriptions").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.is_array() || body.is_object(),
-        "subscriptions should return JSON"
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1176,22 +1083,6 @@ async fn feeds_returns_ok() {
 }
 
 // ---------------------------------------------------------------------------
-// Recipes
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn recipes_returns_ok() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/recipes").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.is_array() || body.is_object(),
-        "recipes should return JSON"
-    );
-}
-
-// ---------------------------------------------------------------------------
 // Groups
 // ---------------------------------------------------------------------------
 
@@ -1205,35 +1096,6 @@ async fn groups_returns_ok() {
     assert!(
         body.is_array() || body.is_object(),
         "groups should return JSON"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Triggers
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn triggers_returns_ok() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/triggers").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.is_array() || body.is_object(),
-        "triggers should return JSON"
-    );
-}
-
-#[tokio::test]
-async fn connectors_route_is_registered() {
-    let (_dir, app) = test_app();
-    let (status, _body) = get_json(&app, "/api/connectors").await;
-
-    // Connectors may require authorization (403) or return data (200).
-    assert_ne!(
-        status,
-        StatusCode::NOT_FOUND,
-        "connectors should be registered"
     );
 }
 
@@ -1254,38 +1116,6 @@ async fn deployments_returns_ok() {
 }
 
 // ---------------------------------------------------------------------------
-// Integrations
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn integrations_returns_ok() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/integrations").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.is_array() || body.is_object(),
-        "integrations should return JSON"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Secrets
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn secrets_returns_ok() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/secrets").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.is_array() || body.is_object(),
-        "secrets should return JSON"
-    );
-}
-
-// ---------------------------------------------------------------------------
 // Meta health
 // ---------------------------------------------------------------------------
 
@@ -1300,22 +1130,6 @@ async fn meta_health_route_is_registered() {
     assert!(
         status.is_success() || status == StatusCode::NOT_FOUND,
         "meta health should respond, got {status}"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Templates
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn templates_returns_ok() {
-    let (_dir, app) = test_app();
-    let (status, body) = get_json(&app, "/api/templates").await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.is_array() || body.is_object(),
-        "templates should return JSON"
     );
 }
 
@@ -1846,26 +1660,6 @@ async fn run_status_not_found_returns_404() {
         status,
         StatusCode::NOT_FOUND,
         "non-existent run status should return 404"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Gateway inference with valid-looking but incomplete input
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn gateway_inference_with_missing_model_rejects() {
-    let (_dir, app) = test_app();
-    let (status, _body) = post_json(
-        &app,
-        "/api/gateway/inference",
-        serde_json::json!({"prompt": "test", "model": ""}),
-    )
-    .await;
-
-    assert!(
-        status.is_client_error() || status.is_server_error(),
-        "gateway inference with empty model should not succeed, got {status}"
     );
 }
 

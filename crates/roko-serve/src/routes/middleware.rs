@@ -2544,7 +2544,7 @@ mod tests {
         let state = make_test_state(ServeAuthConfig::default());
         let handler = || async { StatusCode::NO_CONTENT };
         Router::new()
-            .route("/api/secrets", post(handler))
+            .route("/api/config", post(handler))
             .route("/api/agents/test", post(handler))
             .route("/api/plans/run", post(handler))
             .route("/api/status", post(handler))
@@ -2562,7 +2562,7 @@ mod tests {
         let app = scope_test_app("read");
         let req = Request::builder()
             .method(Method::POST)
-            .uri("/api/secrets")
+            .uri("/api/config")
             .body(Body::empty())
             .expect("invariant: scope test request builds");
         let resp = app.oneshot(req).await.expect("invariant: router responds");
@@ -2586,7 +2586,7 @@ mod tests {
         let app = scope_test_app("admin");
         let req = Request::builder()
             .method(Method::POST)
-            .uri("/api/secrets")
+            .uri("/api/config")
             .body(Body::empty())
             .expect("invariant: scope test request builds");
         let resp = app.oneshot(req).await.expect("invariant: router responds");
@@ -2606,11 +2606,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_write_scope_blocks_secrets() {
+    async fn agent_write_scope_blocks_config() {
         let app = scope_test_app("agent:write");
         let req = Request::builder()
             .method(Method::POST)
-            .uri("/api/secrets")
+            .uri("/api/config")
             .body(Body::empty())
             .expect("invariant: scope test request builds");
         let resp = app.oneshot(req).await.expect("invariant: router responds");
@@ -3297,15 +3297,12 @@ mod tests {
     #[tokio::test]
     async fn auth_fixture_read_key_denied_on_admin_route() {
         let plaintext = "fixture-read-key-001";
-        let app = full_auth_app(
-            keyed_auth("read-fixture", plaintext, "read"),
-            "/api/secrets",
-        );
-        let resp = fixture_response(app, plaintext, Method::POST, "/api/secrets").await;
+        let app = full_auth_app(keyed_auth("read-fixture", plaintext, "read"), "/api/config");
+        let resp = fixture_response(app, plaintext, Method::POST, "/api/config").await;
         assert_eq!(
             resp.status(),
             StatusCode::FORBIDDEN,
-            "read-scoped key must be denied 403 on POST /api/secrets (admin route)"
+            "read-scoped key must be denied 403 on POST /api/config (admin route)"
         );
     }
 
@@ -3315,13 +3312,13 @@ mod tests {
         let plaintext = "fixture-agent-write-key-001";
         let app = full_auth_app(
             keyed_auth("agent-write-fixture", plaintext, "agent:write"),
-            "/api/secrets",
+            "/api/config",
         );
-        let resp = fixture_response(app, plaintext, Method::POST, "/api/secrets").await;
+        let resp = fixture_response(app, plaintext, Method::POST, "/api/config").await;
         assert_eq!(
             resp.status(),
             StatusCode::FORBIDDEN,
-            "agent:write-scoped key must be denied 403 on POST /api/secrets (admin route)"
+            "agent:write-scoped key must be denied 403 on POST /api/config (admin route)"
         );
     }
 
@@ -3344,13 +3341,13 @@ mod tests {
         let plaintext = "fixture-admin-key-001";
         let app = full_auth_app(
             keyed_auth("admin-fixture", plaintext, "admin"),
-            "/api/secrets",
+            "/api/config",
         );
-        let resp = fixture_response(app, plaintext, Method::POST, "/api/secrets").await;
+        let resp = fixture_response(app, plaintext, Method::POST, "/api/config").await;
         assert_eq!(
             resp.status(),
             StatusCode::NO_CONTENT,
-            "admin-scoped key must succeed (204) on POST /api/secrets"
+            "admin-scoped key must succeed (204) on POST /api/config"
         );
     }
 
@@ -3407,7 +3404,7 @@ mod tests {
         let state = make_test_state(auth_with_enforcement(mode));
         let handler = || async { StatusCode::NO_CONTENT };
         Router::new()
-            .route("/api/secrets", post(handler))
+            .route("/api/config", post(handler))
             .route("/api/agents/test", post(handler))
             .route("/api/status", get(handler))
             .layer(axum::middleware::from_fn_with_state(state, require_scope))
@@ -3425,7 +3422,7 @@ mod tests {
         let app = enforcement_test_app(roko_core::config::EnforcementMode::Enforce, "read", None);
         let req = Request::builder()
             .method(Method::POST)
-            .uri("/api/secrets")
+            .uri("/api/config")
             .body(Body::empty())
             .expect("invariant: request builds");
         let resp = app.oneshot(req).await.expect("invariant: router responds");
@@ -3441,7 +3438,7 @@ mod tests {
         let app = enforcement_test_app(roko_core::config::EnforcementMode::Enforce, "admin", None);
         let req = Request::builder()
             .method(Method::POST)
-            .uri("/api/secrets")
+            .uri("/api/config")
             .body(Body::empty())
             .expect("invariant: request builds");
         let resp = app.oneshot(req).await.expect("invariant: router responds");
@@ -3459,7 +3456,7 @@ mod tests {
         let app = enforcement_test_app(roko_core::config::EnforcementMode::Audit, "read", None);
         let req = Request::builder()
             .method(Method::POST)
-            .uri("/api/secrets")
+            .uri("/api/config")
             .body(Body::empty())
             .expect("invariant: request builds");
         let resp = app.oneshot(req).await.expect("invariant: router responds");
@@ -3475,7 +3472,7 @@ mod tests {
         let app = enforcement_test_app(roko_core::config::EnforcementMode::Audit, "admin", None);
         let req = Request::builder()
             .method(Method::POST)
-            .uri("/api/secrets")
+            .uri("/api/config")
             .body(Body::empty())
             .expect("invariant: request builds");
         let resp = app.oneshot(req).await.expect("invariant: router responds");
@@ -3493,7 +3490,7 @@ mod tests {
         let app = enforcement_test_app(roko_core::config::EnforcementMode::Disabled, "read", None);
         let req = Request::builder()
             .method(Method::POST)
-            .uri("/api/secrets")
+            .uri("/api/config")
             .body(Body::empty())
             .expect("invariant: request builds");
         let resp = app.oneshot(req).await.expect("invariant: router responds");
@@ -3546,7 +3543,7 @@ mod tests {
         );
         let handler = || async { StatusCode::NO_CONTENT };
         let app = Router::new()
-            .route("/api/secrets", post(handler))
+            .route("/api/config", post(handler))
             .layer(axum::middleware::from_fn_with_state(state, require_scope))
             .layer(axum::Extension(AuthContext {
                 method: AuthMethod::ApiKey,
@@ -3556,7 +3553,7 @@ mod tests {
 
         let req = Request::builder()
             .method(Method::POST)
-            .uri("/api/secrets")
+            .uri("/api/config")
             .body(Body::empty())
             .expect("invariant: request builds");
         let resp = app.oneshot(req).await.expect("invariant: router responds");
@@ -3572,7 +3569,7 @@ mod tests {
         );
         assert_eq!(events[0].outcome, crate::auth_audit::AuthOutcome::Denied);
         assert_eq!(events[0].actor, "test-user");
-        assert!(events[0].target.contains("POST /api/secrets"));
+        assert!(events[0].target.contains("POST /api/config"));
         assert_eq!(
             events[0].metadata.get("scope_has").map(|s| s.as_str()),
             Some("read")
@@ -3599,7 +3596,7 @@ mod tests {
         );
         let handler = || async { StatusCode::NO_CONTENT };
         let app = Router::new()
-            .route("/api/secrets", post(handler))
+            .route("/api/config", post(handler))
             .layer(axum::middleware::from_fn_with_state(state, require_scope))
             .layer(axum::Extension(AuthContext {
                 method: AuthMethod::ApiKey,
@@ -3609,7 +3606,7 @@ mod tests {
 
         let req = Request::builder()
             .method(Method::POST)
-            .uri("/api/secrets")
+            .uri("/api/config")
             .body(Body::empty())
             .expect("invariant: request builds");
         let resp = app.oneshot(req).await.expect("invariant: router responds");
@@ -3625,7 +3622,7 @@ mod tests {
         );
         assert_eq!(events[0].outcome, crate::auth_audit::AuthOutcome::Success);
         assert_eq!(events[0].actor, "admin-user");
-        assert!(events[0].target.contains("POST /api/secrets"));
+        assert!(events[0].target.contains("POST /api/config"));
     }
 
     #[tokio::test]
@@ -3644,7 +3641,7 @@ mod tests {
         );
         let handler = || async { StatusCode::NO_CONTENT };
         let app = Router::new()
-            .route("/api/secrets", post(handler))
+            .route("/api/config", post(handler))
             .layer(axum::middleware::from_fn_with_state(state, require_scope))
             .layer(axum::Extension(AuthContext {
                 method: AuthMethod::ApiKey,
@@ -3654,7 +3651,7 @@ mod tests {
 
         let req = Request::builder()
             .method(Method::POST)
-            .uri("/api/secrets")
+            .uri("/api/config")
             .body(Body::empty())
             .expect("invariant: request builds");
         let resp = app.oneshot(req).await.expect("invariant: router responds");
@@ -3693,7 +3690,7 @@ mod tests {
         );
         let handler = || async { StatusCode::NO_CONTENT };
         let app = Router::new()
-            .route("/api/secrets", post(handler))
+            .route("/api/config", post(handler))
             .layer(axum::middleware::from_fn_with_state(state, require_scope))
             .layer(axum::Extension(AuthContext {
                 method: AuthMethod::ApiKey,
@@ -3703,7 +3700,7 @@ mod tests {
 
         let req = Request::builder()
             .method(Method::POST)
-            .uri("/api/secrets")
+            .uri("/api/config")
             .body(Body::empty())
             .expect("invariant: request builds");
         let resp = app.oneshot(req).await.expect("invariant: router responds");

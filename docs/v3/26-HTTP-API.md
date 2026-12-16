@@ -204,7 +204,7 @@ about a route.
 |---|---|
 | GET/HEAD/OPTIONS (any) | `read` (always allowed), except `GET /ws/terminal`, which opens a session (`terminal:write`) |
 | POST `/api/runs/{id}/share` | `admin`: anyone holding a share link can read the run (9328) |
-| `/api/secrets`, `/api/config`, `/api/api-keys`, `/api/safety` | `admin` |
+| `/api/config`, `/api/api-keys`, `/api/safety` | `admin` |
 | `/api/agents/*` | `agent:write` |
 | `/api/plans/*` | `plan:write` |
 | All other POST/PUT/PATCH/DELETE | the scope of its row in `ROUTE_GUARDS`; a route with no row needs `write` (`write:unclassified`) and `config:edit`, so it fails closed |
@@ -689,13 +689,8 @@ All routes have both `/learning/` and `/learn/` prefix forms.
 
 ### 8.13 Research
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/api/research` | List research artifacts |
-| POST | `/api/research/topic` | Deep research on a topic (202) |
-| POST | `/api/research/enhance-plan/{plan}` | Enhance plan with research |
-| POST | `/api/research/enhance-tasks/{plan}` | Enhance tasks with research |
-| POST | `/api/research/analyze` | Analyze execution data |
+Serve has no research routes: `/api/research*` had no client and was removed (refactor round 2, 2026-12-16,
+find-83dd18). `roko research` runs and lists research.
 
 ### 8.14 Groups
 
@@ -735,25 +730,17 @@ Cell-composed runtime feeds with discovery, lifecycle, and Bus bridging.
 
 ### 8.16 Recipes
 
-Pure-data feed recipe DAGs.
-
-| Method | Path | Description |
-|--------|------|-------------|
-| GET/POST | `/api/recipes` | List / create recipes |
-| GET/DELETE | `/api/recipes/{id}` | Get / delete recipe |
-| POST | `/api/recipes/{id}/run` | Evaluate a recipe |
-| POST | `/api/recipes/validate` | Validate recipe DAG |
+Serve has no recipe routes: `/api/recipes*` had no client and was removed (find-83dd18). `roko recipe` manages and
+evaluates recipes.
 
 ### 8.17 Triggers
 
-Declarative trigger bindings with seven source types.
+Declarative trigger bindings with seven source types, in `.roko/triggers/`: `roko trigger list/show/create/fire`
+manages them, and serve loads them at start. Serve's only trigger route is the webhook ingress a binding names; the
+`/api/triggers*` management routes had no client and were removed (find-83dd18).
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET/POST | `/api/triggers` | List / create trigger bindings |
-| GET/DELETE | `/api/triggers/{name}` | Get / remove a binding |
-| GET | `/api/triggers/{name}/history` | Trigger fire history |
-| POST | `/api/triggers/{name}/fire` | Manually fire a trigger |
 | ANY | `/{*path}` (no `/api/` prefix) | Public dynamic webhook ingress |
 
 ### 8.18 Surfaces and Projections (Named Surfaces, E37)
@@ -771,17 +758,9 @@ The StateHub reads a client uses are in 8.19.
 
 ### 8.20 Inference Gateway
 
-Centralized LLM dispatch with CascadeRouter, health tracking, cost
-accounting, and event publishing.
-
-| Method | Path | Description |
-|--------|------|-------------|
-| POST | `/api/inference/complete` | Submit completion request |
-| GET | `/api/gateway/stats` | Gateway request statistics |
-| GET | `/api/gateway/models` | Models with routing weights |
-| GET | `/api/rate-limits` | Rolling RPM/TPM and circuit state |
-| POST | `/api/inference/batch/submit` | Submit batch of requests |
-| GET | `/api/inference/batch/{id}` | Batch status and results |
+Serve has no inference routes: `/api/inference/*`, `/api/gateway/*` and `/api/rate-limits` had no client and were
+removed, with the inference gateway serve ran for them (find-83dd18, SERVE-07). Agents call models through their own
+providers.
 
 ### 8.21 Config
 
@@ -859,16 +838,8 @@ Durable owner-scoped meta-agent lifecycle with non-widening authority.
 
 ### 8.26 Connectors (R01)
 
-Supervised HTTP JSON connectors.
-
-| Method | Path | Description |
-|--------|------|-------------|
-| GET/POST | `/api/connectors` | List / register connector |
-| DELETE | `/api/connectors/{name}` | Unregister connector |
-| GET | `/api/connectors/{name}/health` | Transport health |
-| POST | `/api/connectors/{name}/restart` | Restart connector |
-| POST | `/api/connectors/{name}/query` | Bounded idempotent query |
-| POST | `/api/connectors/{name}/execute` | Bounded mutation |
+Serve has no connector routes: `/api/connectors*` had no client and was removed with serve's connector registry
+(find-83dd18).
 
 ### 8.27 Safety Observability and Controls
 
@@ -937,32 +908,27 @@ State machine: `open -> assigned/in_progress -> submitted -> completed/failed`.
 | POST | `/api/deployments/{id}/task` | Proxy task to worker |
 | POST | `/api/deployments/{id}/callback` | Receive worker callback |
 
-### 8.32 Auth and Secrets
+### 8.32 Auth and API keys
+
+Serve has no secrets routes: `/api/secrets*` had no client and was removed (find-83dd18). `roko config secrets`
+manages secrets.
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/auth/me` | Current authenticated user |
 | POST | `/api/auth/login` | Exchange credentials for token |
-| GET | `/api/secrets` | List secrets (names only, masked) |
-| POST | `/api/secrets` | Store a secret |
-| GET | `/api/secrets/{name}` | Get secret |
-| PUT | `/api/secrets/{name}` | Update secret |
-| DELETE | `/api/secrets/{name}` | Delete secret |
 | POST | `/api/api-keys` | Create API key |
 | DELETE | `/api/api-keys/{name}` | Revoke API key |
 
 ### 8.33 Subscriptions and Workflows
 
+Subscriptions are workspace config (`[[subscriptions]]` in `roko.toml` and `.roko/subscriptions/*.toml`, which
+`roko config subscriptions` edits), loaded when serve starts; the `/api/subscriptions` routes that edited them had no
+client and were removed (find-83dd18).
+
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/subscriptions` | List subscriptions |
-| POST | `/api/subscriptions` | Create subscription |
-| GET | `/api/subscriptions/catalog` | Supported trigger/filter shapes |
 | GET | `/api/subscriptions/relay/status` | Durable relay diagnostics; a build without the `relay` feature answers 501 |
-| PUT | `/api/subscriptions/{id}` | Replace subscription |
-| DELETE | `/api/subscriptions/{id}` | Delete subscription |
-| POST | `/api/subscriptions/{id}/enable` | Enable subscription |
-| POST | `/api/subscriptions/{id}/disable` | Disable subscription |
 
 ### 8.34 Team
 
@@ -1027,16 +993,14 @@ The defaults are the safe choice, and each opt-out is an explicit `[serve]` key:
 
 ### 8.39 Miscellaneous
 
+The cache, template, vision-loop and integration routes had no client and were removed (find-83dd18): `roko cache`
+and `roko vision-loop` are the commands, and serve loads agent templates from `.roko/templates/` for the
+subscriptions that dispatch them.
+
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/history` | Chat session list (`?limit=`) |
 | GET | `/api/history/{id}` | Chat session detail |
-| GET | `/api/cache/status` | Cache status |
-| POST | `/api/cache/prune` | Prune caches (`{"apply": true}` for real) |
-| GET | `/api/templates` | System prompt templates |
-| GET | `/api/templates/{name}` | Get a template |
-| GET/POST | `/api/vision-loop` | Vision loop control |
-| GET/POST | `/api/integrations/*` | External integrations |
 | GET | `/api/openapi.json` | OpenAPI 3.0 spec |
 | POST | `/api/event-ingest` | Event ingestion endpoint |
 

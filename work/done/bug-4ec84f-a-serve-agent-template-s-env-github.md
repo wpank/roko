@@ -2,14 +2,15 @@
 id = "bug-4ec84f"
 kind = "bug"
 title = "A serve agent template's {{env.GITHUB_TOKEN}} placeholder renders the real token into the system prompt sent to the model provider"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "S"
 subsystem = ["roko-serve/templates"]
 created = 2026-12-15
-updated = 2026-12-15
-last_verified = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "79ce8e586"
 source = "refactor round 2 (R2-N1 docs) while writing docs/v3 pages for gap-de6f67"
 discovered_from = "gap-de6f67"
 anchors = ["crates/roko-serve/src/templates.rs::render_prompt_with_signal"]
@@ -17,6 +18,18 @@ links = { depends_on = [], blocks = [], related = ["gap-de6f67"], supersedes = [
 
 [[verify]]
 command = "! grep -q '\"env.GITHUB_TOKEN\".to_string()' crates/roko-serve/src/templates.rs"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:18:44Z"
+commit = "79ce8e586"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:15:39Z"
+forced = false
+evidence = "79ce8e586: TemplateRegistry::render_prompt_with_signal (crates/roko-serve/src/templates.rs) reads no environment variable, so an {{env.NAME}} marker stays as written; AgentTemplate::validate refuses a system prompt naming a variable child_env::is_secret_env_name calls a credential, and the template scan reports why. Red first: render_prompt_puts_no_environment_value_into_the_prompt and validate_refuses_a_prompt_that_names_a_secret_variable failed on the old code and pass now; roko-serve lib tests 1015 passed. The verify passes."
 +++
 
 ## Problem

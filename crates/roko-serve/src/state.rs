@@ -8,7 +8,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "relay")]
@@ -248,7 +248,7 @@ pub struct PlanHandle {
     ///
     /// Single-plan executions contain exactly one entry (`[plan_id]`).
     /// Multi-plan executions (future) would list every member plan id so that
-    /// `active_run_for` can resolve the entry from any member's id.
+    /// `RunTable::live_plan_for` can resolve the entry from any member's id.
     pub members: Vec<String>,
     /// Current execution status: `running` until the run's task records how
     /// the run ended (G43).
@@ -268,6 +268,13 @@ pub struct PlanHandle {
 }
 
 impl PlanHandle {
+    /// Whether `id` names the run kept under `key`: the key, the run's id or
+    /// one of its member plans.
+    #[must_use]
+    pub fn is_named(&self, key: &str, id: &str) -> bool {
+        key == id || self.id == id || self.members.iter().any(|m| m == id)
+    }
+
     /// Whether the run is still going: its task has not ended and it has not
     /// recorded how the run ended.
     #[must_use]
@@ -465,7 +472,7 @@ impl RunState {
 }
 
 /// How long the handle of a plan run that ended stays in
-/// `AppState::active_plans`, answering `GET /api/plans/{id}/status`, before
+/// `AppState::runs`, answering `GET /api/plans/{id}/status`, before
 /// the handle GC drops it (G43).
 pub const FINISHED_PLAN_RUN_RETENTION_SECS: i64 = 60 * 60;
 
@@ -480,7 +487,7 @@ pub const PLAN_RUN_QUEUE_CAPACITY: usize = 8;
 pub struct PlanRunSpec {
     /// The id the route's 202 returned; the run takes it.
     pub run_id: String,
-    /// The run's key in `active_plans`: the plan id of a single-plan run, the
+    /// The run's key in `AppState::runs`: the plan id of a single-plan run, the
     /// run id of a plan-set run.
     pub key: String,
     /// The plan ids the run executes, in order.
@@ -535,13 +542,37 @@ pub struct QueuedPromptRun {
     pub queued_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// The oldest waiting run, taken off its queue by [`AppState::pop_queued_run`].
+/// A run waiting in the run table's queue (decision 9105, gap-9a8d66).
 #[derive(Debug)]
 pub enum QueuedRun {
     /// A plan run.
     Plan(QueuedPlanRun),
     /// A gated prompt run.
     Prompt(QueuedPromptRun),
+}
+
+impl QueuedRun {
+    /// The id the run was given when it was queued, which it runs under.
+    #[must_use]
+    pub fn run_id(&self) -> &str {
+        match self {
+            Self::Plan(queued) => &queued.spec.run_id,
+            Self::Prompt(queued) => &queued.run_id,
+        }
+    }
+
+    /// Whether `id` names the run: its run id, or, for a plan run, its key or
+    /// one of its member plans.
+    #[must_use]
+    pub fn names(&self, id: &str) -> bool {
+        match self {
+            Self::Plan(queued) => {
+                let spec = &queued.spec;
+                spec.key == id || spec.run_id == id || spec.members.iter().any(|m| m == id)
+            }
+            Self::Prompt(queued) => queued.run_id == id,
+        }
+    }
 }
 
 /// A recorded template run outcome used by the metrics summary endpoint.
@@ -554,66 +585,6 @@ pub struct TemplateRunRecord {
     pub trigger_kind: String,
     /// Whether the run succeeded.
     pub success: bool,
-}
-
-// ---------------------------------------------------------------------------
-// Gateway token & cost counters (B1)
-// ---------------------------------------------------------------------------
-
-/// Atomic per-model token and cost counters accumulated across inference
-/// requests and surfaced by the `GET /api/gateway/stats` endpoint.
-pub struct GatewayModelCounters {
-    /// Estimated input tokens dispatched to this model.
-    pub tokens_in: AtomicU64,
-    /// Estimated output tokens received from this model.
-    pub tokens_out: AtomicU64,
-    /// Cost in USD * 1e9 (nano-dollars) for atomic accumulation.
-    pub cost_nano_usd: AtomicU64,
-}
-
-impl GatewayModelCounters {
-    /// Create a fresh zeroed counter set.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            tokens_in: AtomicU64::new(0),
-            tokens_out: AtomicU64::new(0),
-            cost_nano_usd: AtomicU64::new(0),
-        }
-    }
-
-    /// Record one completion's token + cost figures.
-    pub fn record(&self, input_tokens: u64, output_tokens: u64, cost_usd: f64) {
-        self.tokens_in.fetch_add(input_tokens, Ordering::Relaxed);
-        self.tokens_out.fetch_add(output_tokens, Ordering::Relaxed);
-        let nano = (cost_usd * 1_000_000_000.0) as u64;
-        self.cost_nano_usd.fetch_add(nano, Ordering::Relaxed);
-    }
-
-    /// Read the current accumulated cost as USD.
-    #[must_use]
-    pub fn cost_usd(&self) -> f64 {
-        self.cost_nano_usd.load(Ordering::Relaxed) as f64 / 1_000_000_000.0
-    }
-}
-
-impl Default for GatewayModelCounters {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Batch progress tracker (B3)
-// ---------------------------------------------------------------------------
-
-/// Shared progress state for a running inference batch, allowing the status
-/// endpoint to report incremental completion counts.
-pub struct BatchProgress {
-    /// Number of items that have finished processing (success or failure).
-    pub completed: Arc<std::sync::atomic::AtomicUsize>,
-    /// Total number of items in the batch.
-    pub total: usize,
 }
 
 /// A feed agent entry in the catalog.
@@ -1065,10 +1036,8 @@ pub struct AppState {
     pub(crate) subscription_relay: Arc<crate::subscription_relay::SubscriptionRelayRuntime>,
     /// Runtime bridge to CLI operations (run_once, status, dashboard).
     pub runtime: Arc<dyn CliRuntime>,
-    /// Shared model-call gateway service used by HTTP inference adapters.
+    /// The model-call service serve's own model calls go through (template dispatch).
     pub model_call_service: Arc<ModelCallService>,
-    /// E26 nine-stage provider-neutral inference pipeline and batch queue.
-    pub gateway_http: roko_gateway::GatewayHttpState,
     /// Full `roko.toml` schema configuration with lock-free reads.
     pub roko_config: ArcSwap<RokoConfig>,
     /// The settings serve took from its command line, which every config it
@@ -1091,31 +1060,18 @@ pub struct AppState {
     pub latency_registry: LatencyRegistry,
     // -- Lock acquisition order (acquire outer before inner) ---------------
     //
-    //  1. active_runs          6. template_runs         11. feeds
-    //  2. active_plans         7. discovered_agents     12. cascade_router
-    //  3. operations           8. aggregator_cache      13. gateway_model_counters
-    //  4. templates            9. heartbeats            14. batch_progress
-    //  5. deployments         10. connectors
+    //  1. runs                 5. discovered_agents      9. cascade_router
+    //  2. templates            6. aggregator_cache
+    //  3. deployments          7. heartbeats
+    //  4. template_runs        8. feeds
     //
     // Handlers that need multiple locks MUST acquire them in this order.
     // Read-heavy maps (discovered_agents, aggregator_cache, heartbeats)
     // are candidates for DashMap conversion in a future wave.
     // ------------------------------------------------------------------
-    /// Active one-shot runs.
-    pub active_runs: RwLock<HashMap<String, RunHandle>>,
-    /// Active plan executions.
-    pub active_plans: RwLock<HashMap<String, PlanHandle>>,
-    /// Plan runs waiting for the live one to end, oldest first (decision
-    /// 9105). Changed only under the `active_runs` and `active_plans` write
-    /// locks, so starting or queueing a run is one step; locked after
-    /// `active_plans`.
-    pub plan_queue: std::sync::Mutex<VecDeque<QueuedPlanRun>>,
-    /// Gated prompt runs waiting for the live run to end, oldest first
-    /// (gap-9a8d66). Changed under the same locks as `plan_queue`, and locked
-    /// after it.
-    pub prompt_queue: std::sync::Mutex<VecDeque<QueuedPromptRun>>,
-    /// Active generic operations.
-    pub operations: RwLock<HashMap<String, OperationHandle>>,
+    /// Every run serve holds, prompt runs, plan runs and operations, and the
+    /// runs waiting to start ([`crate::run_table`], gap-52efa3).
+    pub runs: RwLock<crate::run_table::RunTable>,
     /// Agent template registry.
     pub templates: RwLock<TemplateRegistry>,
     /// Cloud deploy backend (Railway, CLI, manual).
@@ -1159,29 +1115,21 @@ pub struct AppState {
     pub relay_health: Arc<parking_lot::RwLock<crate::relay::RelayHealth>>,
     /// JWKS cache for Privy JWT verification.
     pub jwks_cache: Arc<crate::jwks::JwksCache>,
-    /// Canonical connector descriptor and health registry.
-    pub connectors: roko_runtime::SharedConnectorRegistry,
-    /// Concrete connector transports and their bounded supervisors.
-    pub connector_runtime: Arc<roko_runtime::ConnectorRuntime>,
     /// In-memory feed registry.
     pub feeds: RwLock<roko_core::FeedRegistry>,
 
-    // -- Gateway audit fixes (D1, B1, B3) --
+    // -- Model routing (audit fix D1) --
     /// Cached [`CascadeRouter`] so model routing avoids per-request disk I/O.
     ///
     /// It is the one router every serve surface shares (bug-012303): the
     /// model-call service routes with it and records its feedback and
-    /// override outcomes into it, the inference gateway routes with it and
-    /// observes into it, and template dispatch observes into it. Save it with
+    /// override outcomes into it, and template dispatch observes into it.
+    /// Save it with
     /// [`AppState::save_cascade_router`].
     pub cascade_router: RwLock<Option<Arc<CascadeRouter>>>,
     /// Journal of the observations recorded into `cascade_router`
     /// (find-0dc1d5); every save of that router goes through it.
     pub cascade_journal: Arc<ModelCallJournal>,
-    /// Per-model token + cost counters accumulated across inference requests.
-    pub gateway_model_counters: RwLock<HashMap<String, Arc<GatewayModelCounters>>>,
-    /// Per-batch progress counters keyed by batch id.
-    pub batch_progress: RwLock<HashMap<String, Arc<BatchProgress>>>,
 
     /// PTY-backed terminal sessions for the web UI.
     pub terminal_sessions: crate::terminal::SessionManager,
@@ -1509,38 +1457,21 @@ impl AppState {
         let cascade_journal = service_bundle.cascade_journal;
         let effective_models = roko_config.effective_models();
         // One cascade router for every surface (bug-012303), saved by
-        // `save_cascade_router`. With cascade learning off, the gateway still
-        // routes with the persisted snapshot.
+        // `save_cascade_router`. With cascade learning off, serve still routes
+        // with the persisted snapshot.
         let cascade_router = service_bundle.cascade_router.unwrap_or_else(|| {
-            let mut gateway_models = effective_models
+            let mut models = effective_models
                 .values()
                 .map(|model| model.slug.clone())
                 .collect::<Vec<_>>();
-            if gateway_models.is_empty() {
-                gateway_models.push("configured".to_string());
+            if models.is_empty() {
+                models.push("configured".to_string());
             }
             Arc::new(
-                load_recovered_router(cascade_journal.snapshot_path(), gateway_models)
+                load_recovered_router(cascade_journal.snapshot_path(), models)
                     .with_model_tiers(&effective_models),
             )
         });
-        let gateway_caller: Arc<dyn roko_core::ModelCaller> = model_call_service.clone();
-        // The gateway calls through the model-call service, whose feedback
-        // observes every attempt on this router already, so the gateway only
-        // routes with it: each call is observed once (bug-8b0d0a).
-        let gateway_config = roko_gateway::GatewayConfig::from_model_caller(
-            Arc::clone(&cascade_router),
-            gateway_caller,
-            roko_learn::cost_table::CostTable::from_config(&roko_config.billed_models())
-                .with_defaults(),
-        )
-        .with_event_writer(Arc::new(roko_agent::GatewayEventWriter::for_workdir(
-            &workdir,
-        )))
-        .without_outcome_observation();
-        let gateway_http = roko_gateway::GatewayHttpState::new(Arc::new(
-            roko_gateway::InferenceGateway::new(gateway_config),
-        ));
         let terminal_workdir = workdir.clone();
         let terminal_sessions = crate::terminal::SessionManager::new(terminal_workdir);
         terminal_sessions.configure_server_env_from_config(&roko_config);
@@ -1650,9 +1581,6 @@ impl AppState {
             layout_root.join("agent-lifecycle.json"),
             state_hub.sender(),
         );
-        let connectors = Arc::new(RwLock::new(roko_core::ConnectorRegistry::new()));
-        let connector_runtime =
-            Arc::new(roko_runtime::ConnectorRuntime::new(Arc::clone(&connectors)));
         let jobs_root = workdir.join(".roko").join("jobs");
         let job_execution = roko_core::JobExecutionService::new(jobs_root);
 
@@ -1678,7 +1606,6 @@ impl AppState {
             subscription_relay,
             runtime,
             model_call_service,
-            gateway_http,
             roko_config: ArcSwap::from_pointee(roko_config.clone()),
             config_overrides: ArcSwap::from_pointee(ConfigOverrides::default()),
             listener_security: ListenerSecurity::new(
@@ -1690,11 +1617,7 @@ impl AppState {
             provider_health_registry,
             provider_health,
             latency_registry: LatencyRegistry::new(),
-            active_runs: RwLock::new(HashMap::new()),
-            active_plans: RwLock::new(HashMap::new()),
-            plan_queue: std::sync::Mutex::new(VecDeque::new()),
-            prompt_queue: std::sync::Mutex::new(VecDeque::new()),
-            operations: RwLock::new(HashMap::new()),
+            runs: RwLock::new(crate::run_table::RunTable::default()),
             templates: RwLock::new(template_registry),
             deploy_backend,
             deployments: RwLock::new(HashMap::new()),
@@ -1725,13 +1648,9 @@ impl AppState {
             relay_health: Arc::new(parking_lot::RwLock::new(
                 crate::relay::RelayHealth::default(),
             )),
-            connectors,
-            connector_runtime,
             feeds: RwLock::new(roko_core::FeedRegistry::new()),
             cascade_router: RwLock::new(Some(cascade_router)),
             cascade_journal,
-            gateway_model_counters: RwLock::new(HashMap::new()),
-            batch_progress: RwLock::new(HashMap::new()),
             terminal_sessions,
             trigger_bindings: RwLock::new(trigger_bindings),
             trigger_runtime: OnceCell::new(),
@@ -1892,22 +1811,6 @@ impl AppState {
         self.listener_security.observability_allowed()
     }
 
-    /// Return a reference-counted handle to the per-model gateway counters,
-    /// creating a fresh entry when the model is seen for the first time.
-    pub async fn gateway_counters_for(&self, model_slug: &str) -> Arc<GatewayModelCounters> {
-        {
-            let map = self.gateway_model_counters.read().await;
-            if let Some(c) = map.get(model_slug) {
-                return Arc::clone(c);
-            }
-        }
-        let mut map = self.gateway_model_counters.write().await;
-        Arc::clone(
-            map.entry(model_slug.to_owned())
-                .or_insert_with(|| Arc::new(GatewayModelCounters::new())),
-        )
-    }
-
     /// Publish the current job list to the StateHub so dashboard consumers
     /// (TUI, REST, SSE) see an up-to-date marketplace view after any mutation.
     pub fn refresh_jobs_in_state_hub(&self) {
@@ -1919,7 +1822,6 @@ impl AppState {
     /// Initiate graceful shutdown: cancel all work and stop supervised processes.
     pub async fn shutdown(&self) {
         tracing::info!("server shutdown initiated");
-        self.connector_runtime.shutdown().await;
         match self.save_cascade_router().await {
             Ok(true) => tracing::info!(
                 path = %self.layout.cascade_router_path().display(),
@@ -2224,110 +2126,30 @@ impl AppState {
             .retain(|key, _| !key.starts_with("aggregator:"));
     }
 
-    /// Remove completed/failed handles from active collections (§15.6).
+    /// Drop the runs whose task has ended from the run table (§15.6), keeping
+    /// a plan run that ended for an hour (G43).
     ///
     /// Should be called periodically (e.g. from a background interval task)
     /// to prevent unbounded memory growth from accumulated handles. A
     /// finished operation's status stays readable after its handle goes:
     /// the kept record of finished operations holds it (bug-a0f01e).
     pub async fn gc_completed_handles(&self) {
-        self.active_runs
-            .write()
-            .await
-            .retain(|_, handle| !handle.handle.is_finished());
-        // A plan run that ended keeps its handle for a while, so its status
-        // route still reports how it ended (G43).
-        let now = chrono::Utc::now();
-        self.active_plans.write().await.retain(|_, handle| {
-            handle.is_live()
-                || handle.status.finished_at.is_some_and(|finished_at| {
-                    now.signed_duration_since(finished_at).num_seconds()
-                        < FINISHED_PLAN_RUN_RETENTION_SECS
-                })
-        });
-        self.operations
-            .write()
-            .await
-            .retain(|_, handle| !handle.handle.is_finished());
+        self.runs.write().await.collect_ended(chrono::Utc::now());
     }
 
-    /// How many runs wait in the queues, plan and prompt runs together.
-    pub fn queued_runs(&self) -> usize {
-        let plans = self
-            .plan_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len();
-        let prompts = self
-            .prompt_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len();
-        plans + prompts
-    }
-
-    /// Run `run_id`'s place in the queue, 1 being next: plan and prompt runs
-    /// wait in one order, oldest first (decision 9105, gap-9a8d66). `None`
-    /// when no queued run has that id.
-    pub fn queue_position(&self, run_id: &str) -> Option<usize> {
-        let plans = self
-            .plan_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let prompts = self
-            .prompt_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (mut plan, mut prompt) = (plans.iter().peekable(), prompts.iter().peekable());
-        let mut position = 0;
-        loop {
-            // Each queue keeps its own order; between them the older run goes first.
-            let next = match (plan.peek(), prompt.peek()) {
-                (Some(p), Some(q)) if p.queued_at <= q.queued_at => {
-                    plan.next().map(|p| p.spec.run_id.as_str())
-                }
-                (Some(_), Some(_)) | (None, Some(_)) => prompt.next().map(|q| q.run_id.as_str()),
-                (Some(_), None) => plan.next().map(|p| p.spec.run_id.as_str()),
-                (None, None) => return None,
-            };
-            position += 1;
-            if next == Some(run_id) {
-                return Some(position);
-            }
-        }
-    }
-
-    /// Take the oldest waiting run, of either kind, off its queue.
-    pub fn pop_queued_run(&self) -> Option<QueuedRun> {
-        let mut plans = self
-            .plan_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut prompts = self
-            .prompt_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let plan_first = match (plans.front(), prompts.front()) {
-            (Some(plan), Some(prompt)) => plan.queued_at <= prompt.queued_at,
-            (Some(_), None) => true,
-            (None, Some(_)) => false,
-            (None, None) => return None,
-        };
-        if plan_first {
-            plans.pop_front().map(QueuedRun::Plan)
-        } else {
-            prompts.pop_front().map(QueuedRun::Prompt)
-        }
+    /// How many runs wait in the queue, plan and prompt runs together.
+    pub async fn queued_runs(&self) -> usize {
+        self.runs.read().await.queued()
     }
 
     /// The number of plan runs still going. The handle of a run that ended
-    /// stays in `active_plans` for a while (G43) and is not counted.
+    /// stays in the run table for a while (G43) and is not counted.
     pub async fn live_plan_runs(&self) -> usize {
-        self.active_plans
+        self.runs
             .read()
             .await
-            .values()
-            .filter(|handle| handle.is_live())
+            .plans()
+            .filter(|(_, handle)| handle.is_live())
             .count()
     }
 }

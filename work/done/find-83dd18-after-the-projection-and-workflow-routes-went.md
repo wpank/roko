@@ -2,18 +2,31 @@
 id = "find-83dd18"
 kind = "finding"
 title = "After the projection and workflow routes went, sixteen serve route groups still have no caller outside serve's own tests; each needs a keep, park or delete decision"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "L"
 subsystem = ["roko-serve/routes"]
 created = 2026-12-09
-updated = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "c0e3e9b88"
 source = "refactor round 2026-12-09, audit finding SERVE-01 (tmp/refactor-2026-12-09/audit/serve.md)"
 discovered_from = "agent:audit-serve (refactor round 2026-12-09)"
 anchors = ["crates/roko-serve/src/routes/mod.rs::build_router"]
 links = { depends_on = [], blocks = [], related = ["find-a47479", "gap-fd6772"], supersedes = [], duplicate_of = "" }
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:43:09Z"
+commit = "c99e07aa4"
+executor = "claude-agent"
+via = "work-batch"
+size = "L"
+claimed_at = "2026-12-16T15:15:39Z"
+forced = false
+evidence = "c99e07aa4 deleted the groups with no caller (checked against apps/portal/src, demo/demo-app, crates/roko-cli/src incl. serve_client.rs, the other crates, scripts/, plans/, deploy/, docker/, tools/ and the Hermes plugin): research, recipes, connectors (with the connector registry), secrets, cache, templates CRUD and deploy, vision-loop, integrations, the inference gateway (inference, gateway, rate-limits, and serve gateway state; roko-gateway has no dependent now), routes/platforms.rs (never compiled), and the subscription and trigger editing routes (kept: /api/subscriptions/relay/status, the parked relay route, and the public trigger webhook ingress). Inventory 403 -> 345 and --check-snapshot passes; route_guard.snapshot, OpenAPI stubs, coverage matrix, docs/v3/26-HTTP-API.md and the READMEs updated; all roko-serve tests pass (lib 952). /api/meta/agents and /api/team are kept and filed as find-b54aa9 (meta needs a chain-feature build, team is the JWT role registry writer)."
 +++
 
 ## Problem

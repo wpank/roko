@@ -1,0 +1,60 @@
++++
+id = "find-98b6e4"
+kind = "finding"
+title = "Serve's run table still wraps three handle types with three status vocabularies (OperationStatus, PlanRunStatus, RunState): fold them into one RunState with result and error"
+status = "open"
+triage = "verified"
+severity = "p3"
+goal = "core"
+size = "M"
+subsystem = ["roko-serve/runs"]
+created = 2026-12-16
+updated = 2026-12-16
+last_verified = 2026-12-16
+source = "refactor round 2 (R2-7 serve), follow-up of gap-52efa3"
+discovered_from = "gap-52efa3"
+anchors = ["crates/roko-serve/src/run_table.rs::Run", "crates/roko-serve/src/state.rs::OperationStatus"]
+links = { depends_on = [], blocks = [], related = ["gap-52efa3"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "! grep -rqE 'enum OperationStatus|struct PlanRunStatus' crates/roko-serve/src"
++++
+
+## Problem
+
+gap-52efa3 put every run serve holds into one table (`crates/roko-serve/src/run_table.rs`: `RunTable`, one map and
+the queue behind `AppState::runs`), with one spawn helper and one lookup for the cancel. The entries still wrap the
+three handle types of before, each with its own status vocabulary:
+
+- `Run::Prompt(RunHandle)`: `status: OperationStatus` (`Running`, `Completed { result }`, `Failed`, `Cancelled`)
+  plus `verdict: Option<RunState>`, folded by `routes::run::run_handle_state`;
+- `Run::Plan(PlanHandle)`: `status: PlanRunStatus { state: RunState, error, finished_at }`, with `PlanHandle::state`
+  reading a finished task as `failed`;
+- `Run::Operation(OperationHandle)`: `status: OperationStatus`, whose `completed` the operations route reports.
+
+So a prompt run can still say `OperationStatus::Completed` while its verdict is `Failed`, and each status route
+translates its own type.
+
+## Why it matters
+
+gap-52efa3's plan step 1 wanted one vocabulary (`RunState`, where only `succeeded` is a success) with a run's result
+and error beside it; three types keep three translations and the chance of two answers for one run.
+
+## Where
+
+`crates/roko-serve/src/state.rs` (`RunHandle`, `PlanHandle`, `PlanRunStatus`, `OperationHandle`,
+`OperationStatus`), `crates/roko-serve/src/run_table.rs`, `routes/run.rs::run_handle_state`,
+`operations.rs::status_json`, the status routes.
+
+## Plan
+
+Give `Run` one `state: RunState`, `ended_at`, `result: Option<Value>` and `error: Option<String>` beside the
+kind-specific parts, and fold `OperationStatus` into them; keep the JSON of `GET /api/run/{id}/status`,
+`GET /api/plans/{id}/status`, `GET /api/operations/{id}` (`completed`, which the portal reads) and
+`GET /api/runs/{id}/summary`, and the MCP tools' replies. `.roko/state/operations.jsonl` stores
+`OperationStatus`: read the old rows.
+
+## Done when
+
+`rg -n 'enum OperationStatus|struct PlanRunStatus' crates/roko-serve/src` is empty and the status route and MCP tests
+pass unchanged.

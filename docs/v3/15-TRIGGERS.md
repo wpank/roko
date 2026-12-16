@@ -407,8 +407,8 @@ finality = "quasi_finalized"
 
 ### 3.6 Manual
 
-Triggers that fire only when explicitly invoked via CLI (`roko trigger fire`)
-or HTTP API (`POST /api/triggers/{name}/fire`). Used for on-demand operations,
+Triggers that fire only when explicitly invoked via the CLI (`roko trigger fire`).
+Used for on-demand operations,
 deployment triggers, and testing.
 
 The `Manual` variant carries no configuration -- it is the simplest trigger
@@ -864,14 +864,11 @@ roko trigger history nightly-consolidation --limit 10
 
 ## 13. HTTP API
 
+Bindings are managed with `roko trigger` (section 12); serve's `/api/triggers*` management routes had no client
+and were removed (find-83dd18). Serve keeps one trigger route:
+
 | Method | Path | What |
 |---|---|---|
-| `GET` | `/api/triggers` | List all trigger bindings (returns `TriggerListResponse`) |
-| `GET` | `/api/triggers/{name}` | Get a specific trigger binding |
-| `POST` | `/api/triggers` | Create a new trigger binding |
-| `DELETE` | `/api/triggers/{name}` | Delete a trigger binding |
-| `POST` | `/api/triggers/{name}/fire` | Manually fire a trigger (accepts `FireTriggerRequest`) |
-| `GET` | `/api/triggers/{name}/history` | Firing history with lifecycle (accepts `?limit=N`) |
 | `ANY` | `/{*path}` | Dynamic webhook ingress (matches armed webhook bindings) |
 
 The dynamic webhook route (`public_routes`) is a catch-all that:

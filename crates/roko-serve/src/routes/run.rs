@@ -10,16 +10,17 @@ use axum::{Json, Router};
 use roko_core::TaskDomain;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
 use validator::Validate;
 
 use crate::error::ApiError;
 use crate::events::ServerEvent;
 use crate::extract::{RequestPayload, ValidJson, validate_with_validator};
+use crate::run_table::{Run, RunTable};
 use crate::runtime::{CliRuntime, PromptPlanOptions, RunOrigin, RunResult};
 use crate::sanitize::sanitize_agent_content;
 use crate::state::{
-    AppState, OperationStatus, PLAN_RUN_QUEUE_CAPACITY, QueuedPromptRun, RunHandle, RunState,
+    AppState, OperationStatus, PLAN_RUN_QUEUE_CAPACITY, QueuedPromptRun, QueuedRun, RunHandle,
+    RunState,
 };
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -101,23 +102,21 @@ async fn run_status(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let runs = state.active_runs.read().await;
-    let Some(handle) = runs.get(&id) else {
-        drop(runs);
+    let table = state.runs.read().await;
+    let Some(handle) = table.prompt(&id) else {
         // A prompt run waiting in the run queue (gap-9a8d66).
-        let prompt = state
-            .prompt_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .find(|queued| queued.run_id == id)
-            .map(|queued| queued.prompt.clone())
+        let prompt = table
+            .queue()
+            .find_map(|queued| match queued {
+                QueuedRun::Prompt(queued) if queued.run_id == id => Some(queued.prompt.clone()),
+                _ => None,
+            })
             .ok_or_else(|| ApiError::not_found("run not found"))?;
         return Ok(Json(json!({
             "id": id,
             "prompt": prompt,
             "status": RunState::Queued.as_str(),
-            "position": state.queue_position(&id),
+            "position": table.queue_position(&id),
             "verdict": null,
             "success": null,
             "output_text": null,
@@ -138,7 +137,7 @@ async fn run_status(
         "error": error,
         "finished": handle.handle.is_finished(),
     }));
-    drop(runs);
+    drop(table);
 
     Ok(result)
 }
@@ -197,13 +196,11 @@ pub(crate) async fn start_gated_run(
     workdir: Option<PathBuf>,
     options: PromptPlanOptions,
 ) -> Result<StartedPromptRun, ApiError> {
-    // Lock both run maps once, in the lock order, to check and start or queue
-    // in one step. A queue left waiting with no live run starts first, and
-    // this run goes behind it.
-    let mut runs = state.active_runs.write().await;
-    let mut plans = state.active_plans.write().await;
-    super::plans::start_queued_run(state, &mut runs, &mut plans);
-    let Some(live) = super::plans::workspace_busy(&runs, &plans) else {
+    // Lock the run table once to check and start or queue in one step. A queue
+    // left waiting with no live run starts first, and this run goes behind it.
+    let mut table = state.runs.write().await;
+    super::plans::start_queued_run(state, &mut table);
+    let Some(live) = super::plans::workspace_busy(&table) else {
         let run_workdir = workdir.clone().unwrap_or_else(|| state.workdir.clone());
         if let Some(holder) = state.runtime.runner_lock_holder(&run_workdir) {
             return Err(ApiError::conflict(format!(
@@ -211,8 +208,9 @@ pub(crate) async fn start_gated_run(
                  it ends"
             )));
         }
-        let (run_id, handle, start) = prepare_run(
+        let run_id = start_prompt_run(
             state,
+            &mut table,
             None,
             prompt,
             workdir,
@@ -220,31 +218,25 @@ pub(crate) async fn start_gated_run(
             RunMode::GatedPlan,
             options,
         );
-        runs.insert(run_id.clone(), handle);
-        let _ = start.send(());
         return Ok(StartedPromptRun {
             run_id,
             queued: None,
         });
     };
-    let queued = state.queued_runs();
+    let queued = table.queued();
     if queued >= PLAN_RUN_QUEUE_CAPACITY {
         return Err(live.conflict(queued));
     }
     let run_id = uuid::Uuid::new_v4().to_string();
-    state
-        .prompt_queue
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push_back(QueuedPromptRun {
-            run_id: run_id.clone(),
-            prompt,
-            workdir,
-            options,
-            queued_at: chrono::Utc::now(),
-        });
-    drop((plans, runs));
-    let position = state.queue_position(&run_id).or(Some(queued + 1));
+    table.enqueue(QueuedRun::Prompt(QueuedPromptRun {
+        run_id: run_id.clone(),
+        prompt,
+        workdir,
+        options,
+        queued_at: chrono::Utc::now(),
+    }));
+    let position = table.queue_position(&run_id).or(Some(queued + 1));
+    drop(table);
     Ok(StartedPromptRun {
         run_id,
         queued: position,
@@ -252,14 +244,15 @@ pub(crate) async fn start_gated_run(
 }
 
 /// Start the queued prompt run `queued` under the id it was given (gap-9a8d66):
-/// `runs` is the locked `active_runs` map, which holds no live run.
+/// `table` is the locked run table, which holds no live run.
 pub(crate) fn launch_queued_prompt_run(
     state: &Arc<AppState>,
-    runs: &mut std::collections::HashMap<String, RunHandle>,
+    table: &mut RunTable,
     queued: QueuedPromptRun,
 ) {
-    let (run_id, handle, start) = prepare_run(
+    start_prompt_run(
         state,
+        table,
         Some(queued.run_id),
         queued.prompt,
         queued.workdir,
@@ -267,8 +260,6 @@ pub(crate) fn launch_queued_prompt_run(
         RunMode::GatedPlan,
         queued.options,
     );
-    runs.insert(run_id, handle);
-    let _ = start.send(());
 }
 
 /// Take the queued prompt run `run_id` out of the run queue (the one cancel,
@@ -277,21 +268,16 @@ pub(crate) fn launch_queued_prompt_run(
 /// gets the row that says how it ended, so its summary answers once the handle
 /// is gone. `false` when no queued prompt run has that id.
 pub(crate) async fn cancel_queued_prompt_run(state: &Arc<AppState>, run_id: &str) -> bool {
-    let mut runs = state.active_runs.write().await;
-    let removed = {
-        let mut queue = state
-            .prompt_queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let index = queue.iter().position(|queued| queued.run_id == run_id);
-        index.and_then(|index| queue.remove(index))
-    };
-    let Some(queued) = removed else {
+    let mut table = state.runs.write().await;
+    let removed = table.take_queued(
+        |queued| matches!(queued, QueuedRun::Prompt(prompt) if prompt.run_id == run_id),
+    );
+    let Some(QueuedRun::Prompt(queued)) = removed else {
         return false;
     };
-    runs.insert(
+    table.insert(
         queued.run_id.clone(),
-        RunHandle {
+        Run::Prompt(RunHandle {
             id: queued.run_id.clone(),
             prompt: queued.prompt,
             status: OperationStatus::Completed { result: None },
@@ -299,9 +285,9 @@ pub(crate) async fn cancel_queued_prompt_run(state: &Arc<AppState>, run_id: &str
             verdict: Some(RunState::Cancelled),
             cancel: None,
             handle: tokio::spawn(async {}),
-        },
+        }),
     );
-    drop(runs);
+    drop(table);
     record_unstarted_run(state, run_id, RunState::Cancelled, None);
     publish_run_completed(
         &state.event_bus,
@@ -365,8 +351,8 @@ pub(crate) async fn cancel_background_run(
     state: &AppState,
     run_id: &str,
 ) -> Option<Result<(), &'static str>> {
-    let runs = state.active_runs.read().await;
-    let run = runs.get(run_id)?;
+    let table = state.runs.read().await;
+    let run = table.prompt(run_id)?;
     if !matches!(run.status, OperationStatus::Running) {
         return Some(Err("the run has already ended"));
     }
@@ -415,47 +401,48 @@ async fn spawn_run(
     mode: RunMode,
     options: PromptPlanOptions,
 ) -> String {
-    let (run_id, handle, start) =
-        prepare_run(state, None, prompt, workdir, agent_target, mode, options);
-    state
-        .active_runs
-        .write()
-        .await
-        .insert(run_id.clone(), handle);
-    let _ = start.send(());
-    run_id
+    let mut table = state.runs.write().await;
+    start_prompt_run(
+        state,
+        &mut table,
+        None,
+        prompt,
+        workdir,
+        agent_target,
+        mode,
+        options,
+    )
 }
 
-/// The task of a background run of `prompt` in `mode`, under `run_id` or a new
-/// id: its id, its handle for `active_runs`, and the signal that starts it once
-/// the handle is in place. A gated run starts the next queued run when it ends
-/// (gap-9a8d66).
-fn prepare_run(
+/// Start a background run of `prompt` in `mode` in `table`, the locked run
+/// table ([`RunTable::spawn`]), under `run_id` or a new id, and return its id.
+/// A gated run starts the next queued run when it ends (gap-9a8d66).
+#[allow(clippy::too_many_arguments)]
+fn start_prompt_run(
     state: &Arc<AppState>,
+    table: &mut RunTable,
     run_id: Option<String>,
     prompt: String,
     workdir: Option<PathBuf>,
     agent_target: Option<String>,
     mode: RunMode,
     options: PromptPlanOptions,
-) -> (String, RunHandle, oneshot::Sender<()>) {
+) -> String {
     let run_id = run_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let workdir = workdir.unwrap_or_else(|| state.workdir.clone());
     let bus = state.event_bus.clone();
     let runtime = state.runtime.clone();
     let state_for_task = Arc::clone(state);
-    let (start_tx, start_rx) = oneshot::channel::<()>();
     let cancel = (mode == RunMode::GatedPlan).then(|| state.cancel.child());
     let cancel_for_task = cancel.clone();
     let live_agent_output = state.effective_live_agent_output();
     // A gated run's start event says where its request came from (9116).
     let origin = (mode == RunMode::GatedPlan).then(|| options.origin.clone());
 
-    let handle = tokio::spawn({
+    let task = {
         let run_id = run_id.clone();
         let prompt_for_handle = prompt.clone();
         async move {
-            let _ = start_rx.await;
             publish_run_started(
                 &bus,
                 &run_id,
@@ -635,18 +622,20 @@ fn prepare_run(
                 super::plans::start_next_queued_run(&state_for_task).await;
             }
         }
-    });
-
-    let run_handle = RunHandle {
-        id: run_id.clone(),
-        prompt,
-        status: OperationStatus::Running,
-        result: None,
-        verdict: None,
-        cancel,
-        handle,
     };
-    (run_id, run_handle, start_tx)
+
+    table.spawn(run_id.clone(), task, |handle| {
+        Run::Prompt(RunHandle {
+            id: run_id.clone(),
+            prompt,
+            status: OperationStatus::Running,
+            result: None,
+            verdict: None,
+            cancel,
+            handle,
+        })
+    });
+    run_id
 }
 
 /// How often a one-shot run's agent reports that it is still working.
@@ -704,7 +693,7 @@ fn run_log_line(mark: &str, agent: Option<&str>, task_id: &str) -> String {
 }
 
 async fn record_run_result(state: &AppState, run_id: &str, verdict: RunState, result: RunResult) {
-    if let Some(handle) = state.active_runs.write().await.get_mut(run_id) {
+    if let Some(handle) = state.runs.write().await.prompt_mut(run_id) {
         handle.status = OperationStatus::Completed {
             result: result.output_text.clone(),
         };
@@ -714,7 +703,7 @@ async fn record_run_result(state: &AppState, run_id: &str, verdict: RunState, re
 }
 
 async fn record_run_failure(state: &AppState, run_id: &str, error_message: &str) {
-    if let Some(handle) = state.active_runs.write().await.get_mut(run_id) {
+    if let Some(handle) = state.runs.write().await.prompt_mut(run_id) {
         handle.status = OperationStatus::Failed {
             error: error_message.to_string(),
         };
@@ -835,15 +824,15 @@ async fn handle_surface_event(
             } else {
                 "flow_pause"
             };
-            let plans = state.active_plans.read().await;
-            if let Some(handle) = plans.get(run_id.as_str()) {
+            let table = state.runs.read().await;
+            if let Some(handle) = table.plan(run_id.as_str()) {
                 handle.cancel.cancel();
                 tracing::info!(run_id, action, "P1-44: flow control via surface event");
                 Ok(Json(
                     json!({ "ok": true, "action": action, "run_id": run_id }),
                 ))
             } else {
-                drop(plans);
+                drop(table);
                 Err(ApiError::not_found(format!("run {run_id} not found")))
             }
         }
@@ -989,12 +978,9 @@ mod tests {
         );
 
         let run_id = spawn_background_run(&state, "deploy the site".into(), None, None).await;
-        let run = state
-            .active_runs
-            .write()
-            .await
-            .remove(&run_id)
-            .expect("the run is tracked");
+        let Some(Run::Prompt(run)) = state.runs.write().await.remove(&run_id) else {
+            panic!("the run is tracked");
+        };
         tokio::time::timeout(std::time::Duration::from_secs(10), run.handle)
             .await
             .expect("the run ends in time")
@@ -1238,10 +1224,10 @@ mod tests {
             started_at: chrono::Utc::now(),
         };
         state
-            .active_plans
+            .runs
             .write()
             .await
-            .insert("live".into(), plan_run);
+            .insert("live".into(), Run::Plan(plan_run));
 
         let request = RunRequest {
             prompt: "add a test".into(),
@@ -1261,7 +1247,7 @@ mod tests {
         assert_eq!(body["queued"], true, "{body}");
         assert_eq!(body["position"], 1, "{body}");
         let run_id = body["id"].as_str().expect("the run's id").to_string();
-        assert!(state.active_runs.read().await.is_empty());
+        assert_eq!(state.runs.read().await.prompts().count(), 0);
         let Json(status) = run_status(State(Arc::clone(&state)), Path(run_id.clone()))
             .await
             .expect("a queued run has a status");
@@ -1269,7 +1255,7 @@ mod tests {
         assert_eq!(status["position"], 1, "{status}");
 
         // The plan run ends: the queued prompt run starts under its id.
-        if let Some(plan) = state.active_plans.write().await.get_mut("live") {
+        if let Some(plan) = state.runs.write().await.plan_mut("live") {
             plan.status = crate::state::PlanRunStatus::ended(RunState::Succeeded, None);
         }
         super::super::plans::start_next_queued_run(&state).await;
@@ -1311,12 +1297,9 @@ mod tests {
             .await
             .expect("start the run");
         // Its task ends after the events that end the run.
-        let run = state
-            .active_runs
-            .write()
-            .await
-            .remove(&started.run_id)
-            .expect("the run is tracked");
+        let Some(Run::Prompt(run)) = state.runs.write().await.remove(&started.run_id) else {
+            panic!("the run is tracked");
+        };
         tokio::time::timeout(std::time::Duration::from_secs(10), run.handle)
             .await
             .expect("the run ends in time")

@@ -8,9 +8,11 @@
  *   into on the server: GET /api/statehub/snapshot's `state`) are written from roko's own types by roko-core's
  *   tests/portal_wire.rs, which fails when roko's shapes no longer match them; `ROKO_UPDATE_PORTAL_WIRE=1 cargo test
  *   -p roko-core --test portal_wire` rewrites them.
- * - plan-tasks.json (GET /api/plans/{id}/tasks) and plan-detail.json (GET /api/plans/{id}) are copied from roko-serve's
- *   PlanTasksDto, PlanTaskDto and PlanTaskVerifyDto, PlanSummaryDto and CheckpointRun, as routes/plans/reads.rs
- *   (`plan_tasks`, `get_plan`) builds the replies: a field the route leaves out when empty is left out here too.
+ * - plan-tasks.json (GET /api/plans/{id}/tasks) and plan-detail.json (GET /api/plans/{id}) are the replies those
+ *   routes send for the same plan and run, written by roko-serve's routes/plans/tests.rs
+ *   (`the_portal_s_golden_plan_replies_match_what_serve_sends`), which fails when the replies no longer match them;
+ *   `ROKO_UPDATE_PORTAL_WIRE=1 cargo test -p roko-serve --lib the_portal_s_golden_plan_replies_match_what_serve_sends`
+ *   rewrites them.
  *
  * Folded with the portal's own code, the run must read what roko counted, live and after a reload, so a wire change
  * that breaks the portal fails here rather than on someone's screen.

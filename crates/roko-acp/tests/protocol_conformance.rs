@@ -5,7 +5,7 @@ use roko_acp::{
     AcpConfig,
     handler::run_acp_server_with_transport,
     transport::StdioTransport,
-    types::{METHOD_NOT_FOUND, PARSE_ERROR, SESSION_NOT_FOUND},
+    types::{INVALID_PARAMS, METHOD_NOT_FOUND, PARSE_ERROR, SESSION_NOT_FOUND},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -16,11 +16,27 @@ use tokio::{
 struct TestHarness {
     client: TestClient,
     server_task: JoinHandle<Result<()>>,
+    /// The server's own workdir, when the harness made one; removed after
+    /// the server stops.
+    _workdir: Option<tempfile::TempDir>,
 }
 
 impl TestHarness {
+    /// A server in a workdir of its own, with no roko.toml and no global
+    /// config: what a test does leaves nothing in the source tree
+    /// (bug-5971dc), and a prompt reaches no provider of the machine's.
     async fn new() -> Self {
-        Self::new_with_config(AcpConfig::default()).await
+        let dir = tempfile::tempdir().expect("a workdir");
+        let config = AcpConfig::new(
+            dir.path(),
+            "default",
+            None,
+            dir.path().join(".roko/acp.log"),
+        )
+        .with_global_config(Some(dir.path().join("nonexistent-global.toml")));
+        let mut harness = Self::new_with_config(config).await;
+        harness._workdir = Some(dir);
+        harness
     }
 
     async fn new_with_config(config: AcpConfig) -> Self {
@@ -35,6 +51,7 @@ impl TestHarness {
         Self {
             client: TestClient::new(client_input, client_output),
             server_task,
+            _workdir: None,
         }
     }
 
@@ -355,6 +372,44 @@ async fn test_session_cancel() -> Result<()> {
         stop == "cancelled" || stop == "end_turn",
         "unexpected stopReason: {stop}"
     );
+
+    harness.shutdown().await
+}
+
+/// `session/set_mode` takes the ids `session/new` advertises and refuses any
+/// other with an error, leaving the session's mode as it was.
+#[tokio::test]
+async fn test_session_set_mode() -> Result<()> {
+    let mut harness = TestHarness::new().await;
+    harness.client.initialize().await?;
+    let session_id = create_session(&mut harness.client, "modes").await?;
+    let current_mode =
+        |response: &Value| response_result(response)["modes"]["currentModeId"].clone();
+
+    let set = |mode: &str| json!({ "sessionId": session_id, "modeId": mode });
+    let response = harness
+        .client
+        .send_request("session/set_mode", set("plan"))
+        .await?;
+    assert!(
+        response_result(&response)["configOptions"].is_array(),
+        "{response}"
+    );
+
+    let response = harness
+        .client
+        .send_request("session/set_mode", set("architect"))
+        .await?;
+    let error = response_error(&response);
+    assert_eq!(error["code"], json!(INVALID_PARAMS), "{response}");
+    let message = error["message"].as_str().unwrap_or_default();
+    assert!(message.contains("unknown mode 'architect'"), "{message}");
+
+    let loaded = harness
+        .client
+        .send_request("session/load", json!({ "sessionId": session_id }))
+        .await?;
+    assert_eq!(current_mode(&loaded), json!("plan"), "{loaded}");
 
     harness.shutdown().await
 }

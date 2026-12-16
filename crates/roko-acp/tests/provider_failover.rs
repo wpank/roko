@@ -148,7 +148,7 @@ fn session(config: &RokoConfig, explicit: bool) -> AcpSession {
         },
         config,
     );
-    session.config_state.agent_mode = "code".to_string();
+    session.config_state.agent_mode = roko_acp::AcpMode::Code;
     session.config_state.model = "primary".to_string();
     session.config_state.workflow = "none".to_string();
     session.config_state.model_selection_explicit = explicit;

@@ -36,19 +36,21 @@ use crate::{DistillationBackend, Distiller, KnowledgeEntry, KnowledgeStore};
 
 /// Spawn background distillation for one completed episode.
 ///
-/// The work is intentionally detached from the caller so episode
-/// persistence can finish without waiting on model inference or store
-/// writes.
+/// The work runs apart from the caller so episode persistence can finish
+/// without waiting on model inference or store writes. The returned handle
+/// is the distillation's task: a caller that must not exit before it ends,
+/// such as the ACP server at shutdown, keeps it and awaits it; dropping it
+/// leaves the task running.
 pub fn spawn_episode_distillation(
     workdir: PathBuf,
     episode: Episode,
     model_caller: Option<Arc<dyn ModelCaller>>,
-) {
+) -> task::JoinHandle<()> {
     tokio::spawn(async move {
         if let Err(error) = distill_episode(workdir, episode, model_caller).await {
             tracing::warn!(error = %error, "episode distillation failed");
         }
-    });
+    })
 }
 
 /// Role under which the spend of an episode-distillation call is recorded.
@@ -63,10 +65,10 @@ pub fn spawn_recorded_episode_distillation(
     workdir: PathBuf,
     episode: Episode,
     model_caller: Arc<dyn ModelCaller>,
-) {
+) -> task::JoinHandle<()> {
     let recorded: Arc<dyn ModelCaller> =
         Arc::new(DistillationSpend::new(&workdir, &episode, model_caller));
-    spawn_episode_distillation(workdir, episode, Some(recorded));
+    spawn_episode_distillation(workdir, episode, Some(recorded))
 }
 
 /// A [`ModelCaller`] that records the spend of each call it makes to distil

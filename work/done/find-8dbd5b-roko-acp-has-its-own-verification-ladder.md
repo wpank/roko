@@ -2,14 +2,16 @@
 id = "find-8dbd5b"
 kind = "finding"
 title = "roko-acp has its own verification ladder (CompileGate -> TestGate -> ClippyGate with ad-hoc `test result: FAILED` scraping) that ignores `[[gates.rungs]]`, authored verify steps and the compile lock"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "truth"
 size = "M"
 subsystem = ["roko-acp"]
 created = 2026-12-10
-updated = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "b6c7860fd"
 source = "audit engine ENG-05 (refactor round 2026-12-09)"
 discovered_from = "tmp/refactor-2026-12-09/audit/engine.md"
 anchors = ["crates/roko-acp/src/runner.rs::run_gates"]
@@ -17,7 +19,19 @@ lane = "rust-hot"
 links = { depends_on = [], blocks = [], related = ["find-c9245c"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! grep -q 'test result: FAILED' crates/roko-acp/src/runner.rs && cargo build -p roko-acp"
+command = "! grep -qF 'contains(\"test result' crates/roko-acp/src/runner.rs && grep -qw 'fn the_declared_rung_decides_the_check_phase' crates/roko-acp/src/runner.rs && cargo test -p roko-acp --lib the_declared_rung_decides_the_check_phase"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:37:06Z"
+commit = "01cc270d1"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T15:15:30Z"
+forced = false
+evidence = "01cc270d1: the workflow pipeline's check phase (check_phase_checks) runs the workspace's required [[gates.rungs]] through ShellGate::verify_step; the session's clippy and tests options leave out lint and test rungs; the cargo ladder runs only in a Cargo workspace that declares no rungs, no check otherwise; a failed test is named by libtest::failed_tests, and no code scans for the test result summary. the_declared_rung_decides_the_check_phase, the_session_options_leave_out_lint_and_test_rungs and a_workspace_without_rungs_or_cargo_gets_no_check fail on the cargo-only ladder and pass now. The compile lock is gap-4eece8."
 +++
 
 ## Problem
@@ -47,3 +61,5 @@ The verify passes. The audit's check: an ACP test with a workspace whose `[[gate
 ## Notes
 
 Risk: ACP behaviour change visible to editor users; keep the "skip tests/clippy" options mapped onto rung selection.. Existing: none        reverses: none.
+
+2026-12-16 (R2-6): the verify greps for code that scans for the summary (`contains("test result`), not for the string itself, which find-03b24a's reader test keeps as libtest output to read; and it runs the test that a declared rung decides the check phase.

@@ -333,7 +333,7 @@ fn build_session(roko_config: &RokoConfig, mode: &str, model: &str, workflow: &s
         },
         roko_config,
     );
-    session.config_state.agent_mode = mode.to_string();
+    session.config_state.agent_mode = roko_acp::AcpMode::from_id(mode).expect("a mode id");
     session.config_state.model = model.to_string();
     session.config_state.workflow = workflow.to_string();
     session

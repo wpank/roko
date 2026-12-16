@@ -399,9 +399,10 @@ outside it is checked by narrower, per-provider guards or not at all. Today (202
 - **No OS sandbox** confines any agent process (gap-8f8544, held); Codex keeps its own
   sandbox unless the sandbox level is `none` or `observe` (1213).
 
-roko's own `bash` tool, ACP's `bash` tool and the Claude CLI hook (`roko hook pre-tool-use`)
-apply the same policy before a command runs; among the rest it denies `git stash`, `git clean`,
-`git checkout`, `git switch`, `git restore` and `git push` (1201, Section 17.3).
+roko's own `bash` tool, which ACP sessions run too, and the Claude CLI hook
+(`roko hook pre-tool-use`) apply the same policy before a command runs; among the rest it
+denies `git stash`, `git clean`, `git checkout`, `git switch`, `git restore` and `git push`
+(1201, Section 17.3).
 
 ### 4.1 Lexicographic Evaluation
 
@@ -1574,7 +1575,7 @@ Every path an agent's command takes applies it:
 | Path | Where |
 |---|---|
 | In-process tool loops | `SafetyLayer::check_pre_execution` (`crates/roko-agent/src/safety/mod.rs`), and roko-std's `bash` tool again in its handler (`crates/roko-std/src/tool/builtin/bash.rs`) |
-| Editors over ACP | ACP's `bash` tool, before anything is spawned (`crates/roko-acp/src/builtin_tools.rs`) |
+| Editors over ACP | roko-std's `bash` tool, which an ACP session's tool loop runs behind the same dispatcher checks (`crates/roko-acp/src/bridge_events/tools.rs`) |
 | Codex CLI agents | The Codex stream broker (`crates/roko-agent/src/exec.rs`), which sees a command only once it has started, so it stops the run but cannot undo the command |
 | Claude CLI agents | The PreToolUse hook roko writes into `--settings`: it runs `roko hook pre-tool-use` on every Bash call (`crates/roko-agent/src/claude_cli_agent/hook.rs`) and blocks the call unless the policy allows it |
 

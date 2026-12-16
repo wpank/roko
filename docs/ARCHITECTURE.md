@@ -586,9 +586,12 @@ policy is missing or unknown, or a command cannot be checked, the action is refu
   10. the result: bounded, scrubbed of secrets, screened by the immune boundary, and recorded in one audit line.
 - **CLI agents** run their own tools. roko reaches them in two ways. One is the Claude CLI's PreToolUse hooks,
   written into `--settings` by `claude_cli_agent.rs`: each runs the roko binary that spawned the agent
-  (`roko hook pre-tool-use`, `claude_cli_agent/hook.rs`) on every Bash and file-tool call, and blocks the call unless
-  roko lets it run. The other is each CLI's own permission flags. The CLIs whose commands roko cannot check before
-  they run are kept out of the person's shared checkout (decision 1214, section 2.3).
+  (`roko hook pre-tool-use`, `claude_cli_agent/hook.rs`) on every Bash and file-tool call, and, under a contract, on
+  every MCP tool call, which it holds to the contract with the same `EffectiveToolPolicy` the dispatcher asks; it
+  blocks the call unless roko lets it run. The other is each CLI's own permission settings: the Claude CLI's tool
+  flags, and the Gemini CLI's allowlist of built-in tools, which roko writes into the run's own system settings
+  (`provider/gemini_cli.rs`). The CLIs whose commands roko cannot check before they run are kept out of the person's
+  shared checkout (decision 1214, section 2.3).
 
 **One shell policy.** An agent's shell command gets one verdict whichever provider runs it. The rules are written
 once, in `crates/roko-std/src/tool/builtin/sandbox/shell.rs` (`check_shell_command`), which walks the command's words

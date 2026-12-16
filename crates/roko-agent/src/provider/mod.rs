@@ -633,22 +633,29 @@ fn contract_role(contract: &AgentContract) -> Option<roko_core::AgentRole> {
     serde_json::from_value(Value::String(contract.role.clone())).ok()
 }
 
-/// The capabilities a tool loop built from `options` grants its tool calls:
-/// the dispatcher refuses a tool whose required permission they do not cover
+/// The capabilities a tool loop built from `options` grants its tool calls
+/// ([`tool_loop_grant`]).
+#[must_use]
+pub(crate) fn tool_loop_capabilities(options: &AgentOptions) -> ToolPermission {
+    tool_loop_grant(options.agent_contract.as_ref())
+}
+
+/// The capabilities a tool loop under `contract` grants its tool calls: the
+/// dispatcher refuses a tool whose required permission they do not cover
 /// (`ToolPermission::satisfied_by`). Reading, writing, running commands and
 /// git are granted to every role, whose contract and tool profile allow or
 /// forbid those tools by name. The network is granted per role
 /// ([`role_reaches_network`]), so `web_fetch`, `web_search` and the MCP tools
 /// that reach the open world run only for a role whose work needs them
-/// (gap-da31f2).
+/// (gap-da31f2). The Claude CLI's hook holds an MCP call to the same grant.
 #[must_use]
-pub(crate) fn tool_loop_capabilities(options: &AgentOptions) -> ToolPermission {
+pub(crate) fn tool_loop_grant(contract: Option<&AgentContract>) -> ToolPermission {
     ToolPermission {
         read: true,
         write: true,
         exec: true,
         git: true,
-        network: role_reaches_network(options.agent_contract.as_ref()),
+        network: role_reaches_network(contract),
     }
 }
 

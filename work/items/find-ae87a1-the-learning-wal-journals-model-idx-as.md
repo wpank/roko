@@ -3,12 +3,13 @@ id = "find-ae87a1"
 kind = "finding"
 title = "The learning WAL journals model_idx as unwrap_or(0) for a model the router doesn't track, a field recovery never reads, so a future reader would credit model 0"
 status = "open"
-triage = "unverified"
+triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-learn/wal"]
 created = 2026-12-10
-updated = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
 source = "tmp/refactor-2026-12-09/audit/learn.md#LEARN-12"
 anchors = ["crates/roko-learn/src/wal.rs::WalEntry", "crates/roko-learn/src/runtime_feedback/mod.rs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
@@ -37,7 +38,10 @@ A write-only field with a wrong-on-miss default is a trap for the next WAL consu
 
 ## Current state
 
-Unchanged as of 2026-12-10 (de3698b09).
+Unchanged as of 2026-12-10 (de3698b09). 2026-12-16: the `unwrap_or(0)` writer went with cac9b3b3a (find-e6f156: the
+capture path no longer trains the router), so nothing writes `CascadeObservation`; the one writer left,
+`ModelCallJournal::journal_and_apply`, skips an untracked slug. The field was still a bare `usize` that recovery never
+reads and that names an index in the writing router's own slug list.
 
 ## Plan
 

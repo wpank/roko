@@ -609,7 +609,7 @@ impl ModelCallJournal {
             id: uuid::Uuid::new_v4().to_string(),
             model_slug: model_slug.to_string(),
             context_features: context_features.clone(),
-            model_idx,
+            model_idx: Some(model_idx),
             reward,
             success,
             weight,
@@ -1134,6 +1134,62 @@ mod tests {
         assert_eq!(reloaded.confidence_snapshot()["model-a"], (2, 1));
     }
 
+    /// find-ae87a1: the journal writes a model's index only where the
+    /// writing router tracks the model. An untracked model's call is not
+    /// journaled, so no entry credits it index 0; an entry with no index
+    /// leaves the field out, and an older entry's index still parses.
+    #[test]
+    fn wal_records_no_model_index_for_an_unknown_slug() {
+        use crate::wal::WalEntry;
+
+        let tmp = tempdir().expect("tempdir");
+        let learn_dir = tmp.path().join("learn");
+        let router = CascadeRouter::new(vec!["model-a".to_string(), "model-b".to_string()]);
+        let journal = ModelCallJournal::for_learn_dir(&learn_dir);
+
+        journal.observe_model_call(&router, "model-untracked", "implementer", true, 1_000);
+        journal.observe_model_call(&router, "model-b", "implementer", true, 1_000);
+
+        let segments = std::fs::read_dir(learn_dir.join(crate::wal::SEGMENTS_DIR)).expect("wal");
+        let entries: Vec<WalEntry> = segments
+            .flat_map(|segment| replay_wal(&segment.expect("segment").path()).expect("read"))
+            .collect();
+        let [
+            WalEntry::ModelCallObservation {
+                model_slug,
+                model_idx,
+                ..
+            },
+        ] = entries.as_slice()
+        else {
+            panic!("one model-call observation, for model-b: {entries:?}");
+        };
+        assert_eq!(model_slug, "model-b");
+        assert!(model_idx.is_some());
+        assert_eq!(*model_idx, router.model_index_for_slug("model-b"));
+
+        let unindexed = WalEntry::ModelCallObservation {
+            id: "obs-unindexed".to_string(),
+            model_slug: "model-c".to_string(),
+            context_features: Vec::new(),
+            model_idx: None,
+            reward: 1.0,
+            success: true,
+            weight: 1.0,
+            category: None,
+            ts_ms: 1,
+        };
+        let line = serde_json::to_string(&unindexed).expect("serialize");
+        assert!(!line.contains("model_idx"), "{line}");
+        let old = r#"{"kind":"cascade_observation","model_slug":"model-a","context_features":[],"model_idx":0,"reward":1.0,"success":true,"ts_ms":1}"#;
+        let WalEntry::CascadeObservation { model_idx, .. } =
+            serde_json::from_str(old).expect("an older entry parses")
+        else {
+            panic!("a cascade observation");
+        };
+        assert_eq!(model_idx, Some(0));
+    }
+
     #[tokio::test]
     async fn retraction_survives_a_crash() {
         // bug-583e50: a run retracts, after a hindsight relabel, a success
@@ -1334,7 +1390,7 @@ mod tests {
                     .append(&WalEntry::CascadeObservation {
                         model_slug: "claude-sonnet-4-5".into(),
                         context_features: vec![0.0; 18],
-                        model_idx: 0,
+                        model_idx: Some(0),
                         reward: 0.8,
                         success: i % 2 == 0,
                         category: None,

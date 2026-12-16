@@ -2,14 +2,15 @@
 id = "gap-099918"
 kind = "gap"
 title = "Plan lints are ~79 bare string codes across five validation layers stitched together with string filters; no rule registry"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "M"
 subsystem = ["roko-cli/plan_validate"]
 created = 2026-12-09
-updated = 2026-12-09
-last_verified = 2026-12-09
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "ef37dc66e"
 source = "tmp/refactor-2026-12-09/audit/cli-plan.md#PLAN-09"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/cli-plan.md"
 anchors = ["crates/roko-cli/src/plan_validate.rs::validate_tasks_text", "crates/roko-cli/src/plan_policy.rs::PlanPolicyViolation", "crates/roko-cli/src/plan_authoring.rs::validate_plan_source", "crates/roko-cli/src/runner/plan_loader.rs::load_plan"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["bug-562507"], supersedes = [
 
 [[verify]]
 command = "test -f crates/roko-cli/src/plan_rules.rs && ! grep -rqE '== \"PLAN_|matches!\\(issue\\.code' crates/roko-cli/src/plan_validate.rs crates/roko-cli/src/plan_authoring.rs crates/roko-cli/src/plan_policy.rs && grep -rqw 'fn every_emitted_rule_is_registered' crates/roko-cli/src && cargo test -p roko-cli --lib every_emitted_rule_is_registered"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:03:12Z"
+commit = "ef37dc66e"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T18:23:59Z"
+forced = false
+evidence = "ef37dc66e: crates/roko-cli/src/plan_rules.rs holds every rule (92 in ALL, roko-gate ACCEPT_001..012 included) with severity, layer, blocks_run, lint_reports_as and checks_saved_file; plan_validate emits through Diagnostic::new(&rules::X), PlanPolicyViolation holds rule: &PlanRule, is_advisory_code is gone and the string filters are rule properties; docs/v3/28-CLI.md lists the rules. cargo test -p roko-cli --lib every_emitted_rule_is_registered passes (with no_rule_id_is_spelled_outside_the_registry, rule_properties_say_what_the_special_cases_were, the_cli_docs_list_every_rule); the verify static part passes."
 +++
 
 ## Problem

@@ -16,8 +16,10 @@
 //! ## Adding a new env var
 //!
 //! Add an `EnvVarSpec` to the category function it belongs to, with `Sensitivity::Secret`
-//! for a key, token or password. A variable roko sets on a process it starts and reads
-//! there is `Stability::Internal`.
+//! for a key, token or password: exactly the names roko's one secret-name rule calls a
+//! credential's (`child_env::is_secret_env_name`), which the log scrubber applies too; the
+//! test `secret_marks_follow_the_secret_name_rule` holds the two together. A variable roko
+//! sets on a process it starts and reads there is `Stability::Internal`.
 
 use serde::Serialize;
 use std::fmt;
@@ -997,10 +999,11 @@ fn server_deploy() -> Vec<EnvVarSpec> {
         EnvVarSpec {
             name: "PORT",
             owner: "Server / deploy",
-            purpose: "HTTP server listen port",
+            purpose: "roko serve's listen port (ServerConfig::listen_port); roko serve --detach \
+                      starts its serve with --port and without PORT",
             value_type: ValueType::Uint,
             default: "6677",
-            precedence: "CLI --port > env > config serve.port > 6677",
+            precedence: "CLI --port > env > config server.port > 6677",
             scope: Scope::Server,
             sensitivity: Sensitivity::Public,
             stability: Stability::Stable,
@@ -1998,6 +2001,22 @@ mod tests {
             assert!(
                 secret_names.contains(required),
                 "{required} must be marked as secret"
+            );
+        }
+    }
+
+    /// bug-6fe6ff: a variable is marked secret exactly when roko's one
+    /// secret-name rule calls its name a credential's, the rule the log
+    /// scrubber and the child-environment policies apply.
+    #[test]
+    fn secret_marks_follow_the_secret_name_rule() {
+        for spec in env_registry() {
+            let name = spec.name.trim_end_matches('*');
+            assert_eq!(
+                spec.sensitivity == Sensitivity::Secret,
+                crate::child_env::is_secret_env_name(name),
+                "{}",
+                spec.name
             );
         }
     }

@@ -749,7 +749,7 @@ every tool call through a 7-step pipeline:
 
 ```
 1. VALIDATE   -- identity + args against JSON schema from registry
-2. AUTHORIZE  -- task tool filters and role capabilities
+2. AUTHORIZE  -- the role's tool policy: names and capabilities
 3. SAFETY     -- hooks, policy, durable immune controls
 4. EXECUTE    -- handler under timeout/cancellation, panic-catching
 5. BOUND      -- recursively scrub, recover, re-bound results
@@ -794,12 +794,17 @@ every tool call through a 7-step pipeline:
 
 ### Tool policy
 
-Which tools a role may call is decided on every call. Step 2 applies the
-task's `allowed_tools` and `denied_tools` and the role's capabilities; step 3
-runs `SafetyLayer::check_pre_execution`, which applies the role's tool
-whitelist from config and its `AgentContract`: the contract's `allowed_tools`
-allowlist and its `ForbiddenTools` rules. There is no separate per-role tool
-menu: one was built but never attached to a dispatcher, and it was removed on
+Which tools a role may call is decided on every call, in one place: step 2
+asks the role's `EffectiveToolPolicy` (`safety/tool_policy.rs`). It puts
+together the names the role's contract forbids (`ForbiddenTools`, from
+roko-std's role profile) or allows (`allowed_tools`), the task's
+`allowed_tools` and `denied_tools`, the role's tool globs from config, and the
+capabilities the tool needs: the tool loop's grant, and for a tool that is not
+one of roko-std's own (an MCP server's, a plugin's) the role's grant too, so
+such a tool fails closed for a role whose profile keeps it from that kind of
+work. Step 3 runs the rest of `SafetyLayer`'s checks on the call's arguments
+and the contract's invariants. There is no separate per-role tool menu: one
+was built but never attached to a dispatcher, and it was removed on
 2026-10-01 (gap-48faa7).
 
 ---

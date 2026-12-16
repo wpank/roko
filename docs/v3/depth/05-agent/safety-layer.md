@@ -32,8 +32,8 @@ A `SafetyLayer` is built for one role (`SafetyLayer::from_config`, then
 `with_role` and `with_contract`; `with_defaults` grants no tools). It holds
 the network, path and scrub policies, a rate limiter shared across calls,
 the role's name and contract (`AgentContract`), the role-local tool
-whitelists and role overrides from config, the tool permission policy and
-list, and the sandbox level. The struct's doc comments in
+whitelists and role overrides from config, the role's effective tool
+policy (`EffectiveToolPolicy`), and the sandbox level. The struct's doc comments in
 `crates/roko-agent/src/safety/mod.rs` describe each field.
 
 ---
@@ -357,7 +357,7 @@ subsequent calls in that dimension are denied with
 |--------|---------|
 | `allowlist` | AllowlistGuard for tool access control |
 | `authz` | Authorization decisions, confirmation channels, escalation targets |
-| `capabilities` | AgentWarrant, Capability, ToolPermissionPolicy, plugin tier checks |
+| `capabilities` | Capability, plugin tier checks |
 | `data_llm` | DataLlmRouter for sanitizing inputs to data-processing tools |
 | `hallucination` | HallucinationDetector for detecting fabricated tool outputs |
 | `hooks` | SafetyHook trait, CorrigibilityHook, TaintLevelHook, TaintedString |

@@ -237,7 +237,7 @@ The rest of the safety chapter decomposes the spine:
 | `capability-tokens.md` | Token-based access enforcement |
 | `audit-chain.md` | SafetyHook, audit records, custody |
 | `taint-tracking-ifc.md` | Trust-origin lattice, information flow control |
-| `permits-allowlists.md` | ToolPermissionPolicy, role matrix |
+| `permits-allowlists.md` | ToolPermission, the tool policy (`EffectiveToolPolicy`), role matrix |
 | `loop-detection.md` | Non-widening validation, circuit breakers |
 | `sandboxing-5-level.md` | Five sandbox levels, plugin tier mapping |
 | `prompt-security.md` | Hallucination detection, injection defense |

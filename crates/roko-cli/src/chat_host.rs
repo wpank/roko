@@ -729,7 +729,7 @@ rungs = [{ name = "cheap", model = "api-mini" }, { name = "top", model = "cli-so
             )
             .replace(
                 "# The end of the file",
-                "[serve]\nport = 6799\n\n# The end of the file",
+                "[serve]\nshare_ttl_days = 7\n\n# The end of the file",
             );
         let dir = workspace(&cli_only);
         let preset = prepare_with(dir.path(), &file_only(), true, None).expect("a preset");

@@ -1741,13 +1741,10 @@ timeout_ms = 1000
             )
         }));
 
-        // Use DenyExplicit (fail-open) with empty deny list so all
-        // tools are permitted. The default AllowExplicit policy would
-        // deny the declarative test tool since it's not in a prod allowlist.
-        let test_safety = roko_agent::SafetyLayer::with_defaults().with_tool_permission_policy(
-            roko_agent::safety::ToolPermissionPolicy::DenyExplicit,
-            Vec::new(),
-        );
+        // A contract that restricts no tool, so the declarative test tool
+        // is permitted; with no role, `with_defaults` would refuse it.
+        let test_safety = roko_agent::SafetyLayer::with_defaults()
+            .with_contract(roko_agent::safety::contract::AgentContract::default());
         let dispatcher = ToolDispatcher::new(
             Arc::clone(catalog.registry()) as Arc<dyn ToolRegistry>,
             catalog.resolver(),

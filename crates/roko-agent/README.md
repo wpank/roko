@@ -40,12 +40,15 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Ag
 - `ToolLoopAgent` and `ToolLoop` (`src/tool_loop/`): the multi-turn loop of prompt, model, tool calls and results
   for the HTTP backends. The translators in `src/translate/` turn canonical tool specs and calls into each wire
   format and back.
-- `ToolDispatcher` (`src/dispatcher/mod.rs`): runs one tool call through argument and registry checks, the task's
-  and role's tool filters, the role's `SafetyLayer`, the durable immune controls and the outbound-effect policy, then
-  the handler under its timeout, and bounds and scrubs the result. Handlers come from a `HandlerResolver`; roko's
-  built-in tools resolve through `roko_std::tool::handler_for`.
+- `ToolDispatcher` (`src/dispatcher/mod.rs`): runs one tool call through argument and registry checks, the role's
+  tool policy, the role's `SafetyLayer`, the durable immune controls and the outbound-effect policy, then the handler
+  under its timeout, and bounds and scrubs the result. Handlers come from a `HandlerResolver`; roko's built-in tools
+  resolve through `roko_std::tool::handler_for`.
 - `SafetyLayer` and the role contracts (`src/safety/`, bundled contracts in `src/safety/contracts/`): the policy the
-  dispatcher enforces for each role.
+  dispatcher enforces for each role. `EffectiveToolPolicy` (`src/safety/tool_policy.rs`) is the one answer to whether
+  a role may run a tool: the names its contract (from roko-std's role profile) and its task deny or allow, and the
+  capabilities the tool needs; a tool outside roko-std's own, such as an MCP server's, needs what the role's profile
+  grants.
 - MCP client (`src/mcp/`): `McpClient` over stdio, `McpRuntime`, and `workspace_mcp_config`, which reads only the
   workspace's own `.mcp.json`. MCP tools are named `<server>.<tool>` (`MCP_TOOL_SEPARATOR`).
 - `ModelCallService` (`src/model_call_service.rs`): roko-core's `ModelCaller` for single model calls, with cost

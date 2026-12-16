@@ -506,6 +506,33 @@ pub fn money(usd: f64) -> String {
     }
 }
 
+/// How long `ms` milliseconds took, as [`duration`] says it; a negative or
+/// non-finite figure reads as no time.
+#[must_use]
+pub fn duration_ms(ms: f64) -> String {
+    duration(Duration::try_from_secs_f64(ms / 1000.0).unwrap_or_default())
+}
+
+/// A ratio as a percentage, one decimal: `66.7%` for `0.667`.
+#[must_use]
+pub fn percent(ratio: f64) -> String {
+    format!("{:.1}%", ratio * 100.0)
+}
+
+/// A count with thousands separators: `12,345`.
+#[must_use]
+pub fn count(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// `count` and the noun: `1 try`, `2 tries`.
 #[must_use]
 pub fn plural(count: usize, one: &str, many: &str) -> String {
@@ -768,6 +795,20 @@ mod tests {
         assert_eq!(money(0.0042), "<$0.01");
         assert_eq!(money(3.0), "$3.00");
         assert_eq!(money(-0.0), "$0.00");
+    }
+
+    #[test]
+    fn percents_counts_and_milliseconds_read_one_way() {
+        assert_eq!(percent(0.667), "66.7%");
+        assert_eq!(percent(1.0), "100.0%");
+        assert_eq!(count(0), "0");
+        assert_eq!(count(999), "999");
+        assert_eq!(count(1_000), "1,000");
+        assert_eq!(count(12_345_678), "12,345,678");
+        assert_eq!(duration_ms(5_300.0), "5.3s");
+        assert_eq!(duration_ms(245_000.0), "4m 05s");
+        assert_eq!(duration_ms(-1.0), "0.0s");
+        assert_eq!(duration_ms(f64::NAN), "0.0s");
     }
 
     #[test]

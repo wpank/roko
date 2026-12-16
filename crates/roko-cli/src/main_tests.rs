@@ -3010,7 +3010,7 @@ async fn dashboard_output_renders_snapshot_for_health_and_falls_back_for_other_p
     assert!(health.contains("Health (health)"));
     assert!(health.contains("episodes: 2"));
     assert!(health.contains("success rate: 50.0%"));
-    assert!(health.contains("avg cost / episode: $2.0000"));
+    assert!(health.contains("avg cost / episode: $2.00"));
     assert!(health.contains("cache hit rate: 25.0%"));
     assert!(health.contains("current c-factor: 0.67 ↑"));
     assert!(health.contains("gate pass rate: 82.0%"));
@@ -3028,7 +3028,7 @@ async fn dashboard_output_renders_snapshot_for_health_and_falls_back_for_other_p
     assert!(trends.contains("Trends (trends)"));
     assert!(trends.contains("first-attempt pass rate: 50.0%"));
     assert!(trends.contains("avg iterations per plan: 1.00"));
-    assert!(trends.contains("avg cost per plan: $2.0000"));
+    assert!(trends.contains("avg cost per plan: $2.00"));
     assert!(trends.contains("haiku share: 50.0%"));
 
     let provider_health = dashboard_output(

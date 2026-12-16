@@ -605,6 +605,38 @@ async fn grep_count_mode() {
     }
 }
 
+/// gap-a400b5: grep matches `pattern` as a regular expression, and a pattern
+/// that is no valid regex literally; `include` keeps the files whose name, or
+/// for a glob with a `/` whose worktree-relative path, it matches.
+#[tokio::test]
+async fn grep_matches_a_regex_and_honours_include() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let worktree = tmp.path();
+    std::fs::create_dir(worktree.join("sub")).expect("sub dir");
+    std::fs::write(worktree.join("main.rs"), "fn   main() { run(1); }\n").expect("write");
+    std::fs::write(worktree.join("notes.txt"), "fn main is in main.rs\n").expect("write");
+    std::fs::write(worktree.join("sub").join("lib.rs"), "pub fn main_loop() {}\n")
+        .expect("write");
+    let handler = handler_for("grep").expect("grep");
+    let ctx = ToolContext::testing(worktree);
+    let grep = |args: serde_json::Value| handler.execute(call_with_args("grep", args), &ctx);
+
+    let regex = grep(serde_json::json!({ "pattern": r"fn\s+main\b", "include": "*.rs" })).await;
+    assert!(regex.is_ok(), "{regex:?}");
+    assert_eq!(regex.text_content(), "main.rs:1:fn   main() { run(1); }");
+
+    let unfiltered = grep(serde_json::json!({ "pattern": r"fn\s+main\b" })).await;
+    let content = unfiltered.text_content();
+    assert!(content.contains("main.rs:1:"), "{content}");
+    assert!(content.contains("notes.txt:1:"), "{content}");
+
+    let nested = grep(serde_json::json!({ "pattern": "fn", "include": "sub/*.rs" })).await;
+    assert_eq!(nested.text_content(), "sub/lib.rs:1:pub fn main_loop() {}");
+
+    let literal = grep(serde_json::json!({ "pattern": "run(1" })).await;
+    assert_eq!(literal.text_content(), "main.rs:1:fn   main() { run(1); }");
+}
+
 /// bug-83f399: grep reads a symlinked file only when the link resolves
 /// inside the worktree; a link to a file outside contributes no lines.
 #[cfg(unix)]

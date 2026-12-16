@@ -1283,7 +1283,7 @@ roko knowledge gc [--workdir <path>] [--threshold <f>] [--dry-run]
 | Flag | Default | Description |
 |---|---|---|
 | `--threshold <f>` | 0.05 | Minimum confidence threshold for GC (0.0-1.0). |
-| `--dry-run` | false | Preview what would be collected without removing. |
+| `--dry-run` | false | Report how many entries a gc at the threshold would remove, and remove none. |
 
 ### `roko knowledge export`
 
@@ -1291,9 +1291,11 @@ Export a canonical, integrity-protected knowledge bundle.
 
 ```
 roko knowledge export <output> [--workdir <path>] [--force]
-                      [--top-n <n>] [--min-confidence <f>]
-                      [--types <types>] [--exclude-tags <tags>]
+                      [--top-n <n>] [--min-confidence <f>] [--types <types>]
 ```
+
+`--top-n`, `--min-confidence` and `--types` (comma-separated kinds, such as `insight,heuristic`) narrow what is
+exported; entries that look like secrets are never exported.
 
 ### `roko knowledge import`
 
@@ -1308,6 +1310,8 @@ roko knowledge import <input> [--workdir <path>] [--decay-factor <f>]
 |---|---|---|
 | `--decay-factor <f>` | 0.8 | Confidence multiplier applied to imported entries. |
 | `--legacy-raw` | false | Migrate a trusted legacy raw/version-1 JSONL backup. |
+| `--types <types>` | all | Import only these kinds (comma-separated). |
+| `--min-confidence <f>` | -- | Import only entries at least this confident in the bundle. |
 
 ### `roko knowledge backup`
 
@@ -1350,7 +1354,7 @@ Dream consolidation -- offline process that reads episode logs, clusters them, a
 patterns into structured knowledge entries and playbooks.
 
 ```
-roko knowledge dream run [--workdir <path>] [--dry-run]
+roko knowledge dream run [--workdir <path>]
 roko knowledge dream report [--workdir <path>]
 roko knowledge dream schedule [--workdir <path>]
 roko knowledge dream journal [--limit <n>] [--workdir <path>]

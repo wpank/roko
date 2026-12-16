@@ -2,19 +2,32 @@
 id = "bug-c3c2dc"
 kind = "bug"
 title = "Provider health loses one outcome when two processes record the same provider at once: record_provider_outcome_at loads outside the lock and the save keeps the newer record, not the sum"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-learn/provider_health"]
 created = 2026-12-10
 updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "b967b68b4"
 source = "tmp/refactor-2026-12-09/audit/learn.md#LEARN-17"
 anchors = ["crates/roko-learn/src/model_call_feedback.rs::record_provider_outcome_at", "crates/roko-learn/src/provider_health.rs::ProviderHealthRegistry::save"]
 links = { depends_on = [], blocks = [], related = ["bug-cfe0be"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "grep -rqw 'fn two_processes_recording_one_provider_lose_no_outcome' crates/roko-learn/src && cargo test -p roko-learn --lib two_processes_recording_one_provider_lose_no_outcome"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T17:52:51Z"
+commit = "b967b68b4"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:15:48Z"
+forced = false
+evidence = "b967b68b4: a ProviderHealthRegistry keeps the outcomes it recorded since its last save and a save applies them in order to the records on file inside the locked JSON transaction (ProviderHealth::apply: every outcome counts; a late one moves no circuit a newer outcome set, keeping bug-cfe0be). record_provider_outcome_at records in one transaction (record_outcome_in_file). Red first on 7af3bd6a6: two_processes_recording_one_provider_lose_no_outcome counted 6 of 7 requests and concurrent_recorders_count_every_outcome 15 of 40. After: both pass, roko-learn lib 1254 passed, all 226 workspace test binaries 15479 passed with one failure that main has too (runner_integration agent_contract_check_pre_execution_rejects_unknown_tool). File format unchanged."
 +++
 
 ## Problem

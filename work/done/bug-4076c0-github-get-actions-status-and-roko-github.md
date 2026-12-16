@@ -2,7 +2,7 @@
 id = "bug-4076c0"
 kind = "bug"
 title = "github.get_actions_status and roko github status read the combined commit-status API, which reports a commit that has only GitHub Actions checks as pending"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
@@ -10,6 +10,7 @@ subsystem = ["roko-mcp-github"]
 created = 2026-12-16
 updated = 2026-12-16
 last_verified = 2026-12-16
+last_verified_rev = "84fd07183"
 source = "find-7fc5db split (refactor round 2, R2-9 sec, 2026-12-16)"
 discovered_from = "find-7fc5db"
 anchors = ["crates/roko-mcp-github/src/lib.rs", "crates/roko-cli/src/commands/github.rs"]
@@ -17,6 +18,18 @@ links = { depends_on = [], blocks = [], related = ["find-7fc5db"], supersedes = 
 
 [[verify]]
 command = "grep -q 'check-runs' crates/roko-mcp-github/src/lib.rs"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T20:38:18Z"
+commit = "84fd07183"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:38Z"
+forced = false
+evidence = "84fd07183: GitHubClient::get_actions_status reads the commit check-runs and the combined status and folds them (fold_ci_state); get_actions_status_reads_check_runs_and_commit_statuses was red (pending) and reads success for a commit with only passing check runs; the verify grep passes; rcargo test -p roko-mcp-github 43 pass"
 +++
 
 ## Problem

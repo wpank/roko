@@ -2,7 +2,7 @@
 id = "bug-d5cddf"
 kind = "bug"
 title = "Tests and two production paths leave files in TMPDIR that nobody removes: agent-server logs, agent-config dirs, roko-feedback and recreate-test workspaces, roko-share, roko-template-mcp, a daimon/affect.json in TMPDIR itself, and empty /tmp/roko-<uid> socket dirs"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -10,7 +10,8 @@ size = "M"
 subsystem = ["roko-agent-server", "roko-cli", "roko-learn", "roko-serve"]
 created = 2026-12-09
 updated = 2026-12-16
-last_verified = 2026-12-09
+last_verified = 2026-12-16
+last_verified_rev = "5e723f2f6"
 source = "W2's TMPDIR probe of main e440a3d02's 241 test binaries (refactor round, 2026-12-09)"
 discovered_from = "agent:W2 (refactor round 2026-12-09), while fixing bug-234204"
 anchors = ["crates/roko-agent-server/src/features/logs.rs", "crates/roko-learn/src/runtime_feedback/mod.rs::affect_state_path", "crates/roko-cli/src/state_hub_ipc.rs::short_socket_dir"]
@@ -19,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["bug-234204"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn a_recorder_keeps_its_affect_state_inside_its_root' crates/roko-learn/src && grep -q 'fn remove_bound_socket' crates/roko-cli/src/state_hub_ipc.rs && grep -q 'struct TemplateMcpConfig' crates/roko-serve/src/dispatch.rs && cargo test -p roko-learn --lib a_recorder_keeps_its_affect_state_inside_its_root && cargo test -p roko-cli --lib daemon_socket_binds_under_a_deep_workdir && cargo test -p roko-serve --lib template_mcp_config_filters_requested_servers && cargo test -p roko-agent-server --lib features::logs && d=$(mktemp -d) && TMPDIR=$d cargo test -p roko-agent-server --lib features::logs && [ -z \"$(ls -A \"$d\")\" ]"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T17:54:41Z"
+commit = "5e723f2f6"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T15:15:48Z"
+forced = false
+evidence = "6f7d414f6, bb60ad15e, 5e723f2f6. Production: a template dispatch writes its filtered MCP config to serve .roko/runtime/template-mcp, 0600, and a TemplateMcpConfig guard removes it after the run (was temp_dir()/roko-template-mcp, never removed); a deep workspace short socket directory /tmp/roko-<uid>/<hash> is removed with its last socket (state_hub_ipc::remove_bound_socket, used by the StateHub, daemon and inject sockets; a bind remakes it if needed). Tests: affect_state_path keeps a non-project root affect state inside the root (was daimon/affect.json in TMPDIR itself); agent-server logs tests and serve feedback tests use tempdirs. Red first on 7af3bd6a6: a_recorder_keeps_its_affect_state_inside_its_root and the daemon and inject deep-checkout tests failed. After: a probe of all 226 test binaries, each with an empty TMPDIR, finds none of these files; roko-cli agent-config and roko-share writers and the workspaces_persistence test were already gone; the per-process roko-check-gh dir stays by design (bug-234204)."
 +++
 
 ## Problem

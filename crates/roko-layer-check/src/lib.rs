@@ -349,30 +349,34 @@ fn check_direct_model_subprocess(
     Ok(())
 }
 
+/// A gate in roko-gate's sources that reports `passed: true` within five lines of stub, no-op or "always"
+/// wording: a gate runs a real check or returns an explicit error.
 fn check_noop_gates(root: &Path, findings: &mut Vec<ArchitectureFinding>) -> Result<()> {
-    let path = root.join("crates/roko-gate/src/gate_service.rs");
-    let contents = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let lines: Vec<_> = contents.lines().collect();
+    for path in rust_files_under(&root.join("crates/roko-gate/src"))? {
+        let contents =
+            fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        let lines: Vec<_> = contents.lines().collect();
 
-    for (idx, line) in lines.iter().enumerate() {
-        if !line.contains("passed: true") {
-            continue;
-        }
+        for (idx, line) in lines.iter().enumerate() {
+            if !line.contains("passed: true") {
+                continue;
+            }
 
-        let start = idx.saturating_sub(5);
-        let end = usize::min(idx + 6, lines.len());
-        let nearby = lines[start..end].join("\n").to_lowercase();
-        if nearby.contains("stub")
-            || nearby.contains("noop")
-            || nearby.contains("no-op")
-            || nearby.contains("always")
-        {
-            push_finding(
-                findings,
-                &path,
-                Some(idx + 1),
-                "`passed: true` appears near stub/noop/always gate language; gates must execute real checks or return an explicit error",
-            );
+            let start = idx.saturating_sub(5);
+            let end = usize::min(idx + 6, lines.len());
+            let nearby = lines[start..end].join("\n").to_lowercase();
+            if nearby.contains("stub")
+                || nearby.contains("noop")
+                || nearby.contains("no-op")
+                || nearby.contains("always")
+            {
+                push_finding(
+                    findings,
+                    &path,
+                    Some(idx + 1),
+                    "`passed: true` appears near stub/noop/always gate language; gates must execute real checks or return an explicit error",
+                );
+            }
         }
     }
     Ok(())

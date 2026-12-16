@@ -2,14 +2,16 @@
 id = "find-03b24a"
 kind = "finding"
 title = "cargo/libtest/rustc output is parsed in at least six places with different rules"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "truth"
 size = "M"
 subsystem = ["roko-gate"]
 created = 2026-12-10
-updated = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "4f5506a9e"
 source = "audit engine ENG-06 (refactor round 2026-12-09)"
 discovered_from = "tmp/refactor-2026-12-09/audit/engine.md"
 anchors = ["crates/roko-gate/src/test_gate.rs::parse_test_counts", "crates/roko-cli/src/graph_task_dispatch/test_runners.rs", "crates/roko-cli/src/graph_task_dispatch/sibling_settle.rs"]
@@ -18,6 +20,18 @@ links = { depends_on = [], blocks = [], related = ["bug-c049fb"], supersedes = [
 
 [[verify]]
 command = "test -e crates/roko-gate/src/tool_output.rs && cargo build -p roko-gate"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T15:10:47Z"
+commit = "4f5506a9e"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-15T12:25:46Z"
+forced = false
+evidence = "4f5506a9e on work/r2-engine: roko-gate's tool_output module holds the readers, moved with their tests: libtest (counts, failed, failed_tests), test_counts (parse_test_counts, re-exported at the crate root), python (unittest and pytest summaries and failed tests), rustc (parse_cargo_json, parse_plain_stderr, which now locates each error by its primary span, and diagnostics, JSON else text), rustfmt (diff_paths), locations (error_locations) and relative_to. The copies are gone from test_gate, property_test_gate, integration_gate, compile_errors and roko-cli's test_runners, sibling_settle and rust_checks; error_patterns, compile_errors, roko-cli's audit/b1 and roko-acp's gate classifier and narration read through it. The verify passes (tool_output.rs exists, roko-gate builds); rcargo test -p roko-gate lib 583, -p roko-acp lib 244 and roko-cli's graph_task_dispatch tests pass. Filed find-d0ac78 for the readers in roko-std, roko-learn and roko-conductor, which sit below roko-gate."
 +++
 
 ## Problem

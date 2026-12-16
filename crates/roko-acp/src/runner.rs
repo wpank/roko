@@ -293,32 +293,20 @@ fn split_diff_by_file(combined: &str) -> std::collections::HashMap<String, Strin
     result
 }
 
+/// What kind of failure a gate's `output` shows. Compiler errors are read
+/// from rustc's diagnostics, JSON (the compile gate's
+/// `--message-format=json`) or text, and test failures from libtest's
+/// summary, by roko-gate's `tool_output` readers (find-03b24a).
 fn classify_gate_error(output: &str) -> GateErrorType {
-    if let Some(line) = output.lines().find(|line| line.contains("error[E")) {
-        let location_line = output
-            .lines()
-            .find(|candidate| candidate.contains("-->") && candidate.contains(".rs:"));
-        let location = location_line
-            .and_then(|line| line.split_once("-->").map(|(_, location)| location.trim()));
-        let file = location
-            .and_then(|location| location.split_once(':').map(|(file, _)| file.to_string()))
-            .unwrap_or_default();
-        let line_no: u32 = location
-            .and_then(|location| location.split_once(':'))
-            .and_then(|(_, rest)| rest.split_once(':'))
-            .and_then(|(line, _)| line.parse().ok())
-            .unwrap_or(0);
-        let message = line
-            .split_once("error[E")
-            .and_then(|(_, segment)| segment.split_once("]: ").map(|(_, message)| message))
-            .unwrap_or(line)
-            .chars()
-            .take(120)
-            .collect();
+    if let Some(error) = roko_gate::tool_output::rustc::diagnostics(output)
+        .errors
+        .into_iter()
+        .find(|error| error.code.is_some())
+    {
         return GateErrorType::CompileError {
-            file,
-            line: line_no,
-            message,
+            file: error.file.unwrap_or_default(),
+            line: error.line.unwrap_or(0),
+            message: error.message.chars().take(120).collect(),
         };
     }
 
@@ -335,7 +323,7 @@ fn classify_gate_error(output: &str) -> GateErrorType {
         return GateErrorType::RuntimePanic { message };
     }
 
-    if output.contains("test result: FAILED")
+    if roko_gate::tool_output::libtest::failed(output)
         || output
             .lines()
             .any(|line| line.contains("FAILED") && !line.contains("test result:"))
@@ -1082,16 +1070,9 @@ fn narrate_gates_passed() -> &'static str {
 
 /// Narrative after gate failure.
 fn narrate_gate_failure(error_output: &str, iteration: u32) -> String {
-    let test_failures = error_output
-        .lines()
-        .filter(|line| line.contains("FAILED") || line.contains("test result: FAILED"))
-        .count();
-    let error_count = error_output
-        .lines()
-        .filter(|line| {
-            line.contains("error[E") || (line.starts_with("error:") && line.contains(':'))
-        })
-        .count();
+    let test_failures =
+        roko_gate::tool_output::libtest::counts(error_output).map_or(0, |counts| counts.failed);
+    let error_count = roko_gate::tool_output::rustc::diagnostics(error_output).error_count;
 
     if test_failures > 0 {
         format!(
@@ -1909,6 +1890,34 @@ async fn run_commit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// find-03b24a: the compile gate's JSON diagnostics locate an error by
+    /// its own span, and a test run's failures are counted from libtest's
+    /// summary, not from every line that says FAILED.
+    #[test]
+    fn gate_failures_are_read_by_the_tool_output_readers() {
+        let json = r#"{"reason":"compiler-message","message":{"message":"cannot find value `x` in this scope","code":{"code":"E0425","explanation":null},"level":"error","spans":[{"file_name":"src/lib.rs","byte_start":0,"byte_end":1,"line_start":7,"line_end":7,"column_start":5,"column_end":6,"is_primary":true}],"children":[],"rendered":"error[E0425]: cannot find value `x` in this scope\n --> src/lib.rs:7:5\n"}}"#;
+        let GateErrorType::CompileError {
+            file,
+            line,
+            message,
+        } = classify_gate_error(json)
+        else {
+            panic!("a compile error");
+        };
+        assert_eq!(
+            (file.as_str(), line, message.as_str()),
+            ("src/lib.rs", 7, "cannot find value `x` in this scope")
+        );
+
+        let tests = "running 1 test\ntest it_works ... FAILED\n\nfailures:\n    it_works\n\n\
+                     test result: FAILED. 0 passed; 1 failed; 0 ignored\n";
+        assert!(matches!(
+            classify_gate_error(tests),
+            GateErrorType::TestFailure { .. }
+        ));
+        assert!(narrate_gate_failure(tests, 2).starts_with("1 test fail."));
+    }
     use crate::session::AcpSession;
     use roko_compose::SystemPromptBuilder;
 

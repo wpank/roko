@@ -704,9 +704,10 @@ Sub-modules:
 - `gate_adapter` -- `RunnerProductionGateAdapter` and artifact store
 
 The production gate service (`ProductionGateService`) provides the trait
-interface that the Runner-v2 event loop used and that the Graph engine's
-`GatePipelineCell` (#250) calls. Nothing outside `roko-gate` constructs
-`GatePipelineCell`, so plan runs never reach it.
+interface (`ProductionGateRunner`) that the Runner-v2 event loop used. On the
+Graph path roko-cli's `RunnerProductionGateAdapter` runs it as the
+`SharedGateEvaluator` that roko-graph's `PlanGateCell`, the rich topology's
+`plan.gate` node, calls; a default run never reaches it.
 
 ---
 

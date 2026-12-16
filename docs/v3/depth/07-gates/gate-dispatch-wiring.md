@@ -325,8 +325,8 @@ pub struct RunnerProductionGateAdapter {
 }
 ```
 
-The adapter implements the trait interface expected by both the Runner-v2
-event loop and the Graph engine's `GatePipelineCell`. It holds:
+The adapter implements `SharedGateEvaluator`, which the Graph engine's
+`PlanGateCell` (the rich topology's `plan.gate`) calls. It holds:
 
 - A `ProductionGateService` that constructs and runs gate pipelines
 - An `FsGeneratedArtifactStore` for persisting generated test artifacts to

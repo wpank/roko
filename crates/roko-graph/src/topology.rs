@@ -766,7 +766,7 @@ mod tests {
         let tasks = vec![make_task("T1", &[]), make_task("T2", &["T1"])];
         let (graph, _) = topo.build(&tasks).unwrap();
 
-        let mut registry = crate::engine::default_registry();
+        let mut registry = crate::builtin_cells::default_registry();
         register_topology_cells(&mut registry);
 
         let engine = GraphEngine::new(graph, registry).with_allow_test_stubs(true);
@@ -879,7 +879,7 @@ mod tests {
         let (graph, _) = topo
             .build(&[make_task("T1", &[]), make_task("T2", &["T1"])])
             .unwrap();
-        let mut registry = crate::engine::default_registry();
+        let mut registry = crate::builtin_cells::default_registry();
         register_topology_cells(&mut registry);
         let ran = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let (executor_ran, worktree_path) = (Arc::clone(&ran), worktree.path().to_path_buf());

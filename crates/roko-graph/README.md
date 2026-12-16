@@ -24,7 +24,8 @@ injects live work through the `TaskDispatcher` trait and the workspace, delivery
 - `Graph`, `Node`, `Edge`, `GraphPolicy` (`src/types.rs`); `loader::load_from_str` and `load_from_file`
   (`src/loader.rs`) parse graph TOML; `topo` (`src/topo.rs`) orders nodes and finds cycles.
 - `Cell` and `CellContext` (`src/cell.rs`); `CellRegistry` and `CellDescriptor` (`src/registry.rs`) map a
-  `cell_type` to a factory; `default_registry` (`src/engine.rs`) holds the cell types authored graphs can name.
+  `cell_type` to a factory; `default_registry` (`src/builtin_cells.rs`) holds the cell types authored graphs can
+  name.
 - `TaskExecutorCell` and `TaskDispatcher` (`src/cells/task_executor.rs`): the `task-executor` cell calls the host's
   `dispatch` once per try and runs the task's retry loop. `TaskGateVerdict` is the verified outcome a task's output
   carries.
@@ -97,5 +98,5 @@ cargo test -p roko-graph --test crash_resume_equivalence
   (decision 9126).
 - A failed event delivery is reported, not only logged (bug-4ba581), and a cancellation reaches cells that are
   already running (bug-ceb581).
-- The engine calls only `TaskDispatcher::dispatch`. The trait's `dispatch_request`, `dispatch_stream` and
-  `reconcile_attempt` defaults are never called; only roko-cli's agent-slot wrapper forwards them (find-152ab6).
+- `TaskDispatcher` has one method, `dispatch`, which the task cell calls once per attempt; the cell owns the
+  retries and their backoff (`RetryBackoff`).

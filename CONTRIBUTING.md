@@ -226,7 +226,7 @@ also fails on a few code patterns:
 - spawning a model CLI directly (`Command::new("claude")` or `Command::new("codex")`, version probes aside)
   instead of going through `ModelCallService`
 - redefining one of roko-core's foundation traits in another crate
-- a gate in `crates/roko-gate/src/gate_service.rs` that returns `passed: true` next to stub or no-op wording
+- a gate in `crates/roko-gate/src/` that returns `passed: true` next to stub or no-op wording
 - debug formatting in the runtime event log
 - empty placeholder fields in roko-runtime's events
 
@@ -415,7 +415,7 @@ A new kind of gate is Rust code in `crates/roko-gate/src/`:
 2. To put it on a rung of the seven-rung pipeline, which `roko plan run --rich-topology` runs, map it in
    `crates/roko-gate/src/rung_dispatch.rs`.
 3. A gate runs a real check or returns an explicit error. It never reports a pass it didn't earn; the layer
-   check rejects `passed: true` next to stub wording in `gate_service.rs`.
+   check rejects `passed: true` next to stub wording in roko-gate's sources.
 4. Test it with unit tests in the gate's module, and in `crates/roko-gate/tests/` (`rungs.rs` and
    `gate_truth.rs` show the shape).
 

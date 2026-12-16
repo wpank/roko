@@ -2,15 +2,16 @@
 id = "find-f02fd0"
 kind = "finding"
 title = "roko-serve builds a GateService as ServiceBundle.gate_runner that nothing reads, so roko-gate's GateService and roko-core's GateRunner run nowhere"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "truth"
 size = "S"
 subsystem = ["roko-gate"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "8064a9d10"
 source = "agent:refactor-2026-12-09 RD4 (engine), while mapping gates for ENG-04"
 discovered_from = "find-c9245c"
 anchors = ["crates/roko-serve/src/service_factory.rs::ServiceBundle", "crates/roko-gate/src/gate_service.rs::GateService", "crates/roko-core/src/foundation.rs::GateRunner"]
@@ -19,6 +20,18 @@ links = { depends_on = [], blocks = [], related = ["gap-8dae52"], supersedes = [
 
 [[verify]]
 command = "test \"$(grep -rn 'gate_runner' crates --include='*.rs' | grep -v 'crates/roko-serve/src/service_factory.rs' | wc -l)\" -gt 0 || ! grep -qw 'gate_runner' crates/roko-serve/src/service_factory.rs"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T14:04:40Z"
+commit = "8064a9d10"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-15T12:25:46Z"
+forced = false
+evidence = "8064a9d10 on work/r2-engine: ServiceBundle.gate_runner and its construction are deleted, with roko-gate's gate_service.rs (GateService and its FormatCheckGate) and roko-core's GateRunner trait and its re-exports in roko-core and roko-runtime; gate_truth keeps its ShellGate test; the layer check's no-op-gate rule, which read gate_service.rs by path, scans all of roko-gate/src (no finding). The verify passes (gate_runner is gone from service_factory.rs); rcargo test -p roko-gate, -p roko-core, -p roko-layer-check and roko-serve's service_factory tests pass; clippy -D warnings clean."
 +++
 
 ## Problem

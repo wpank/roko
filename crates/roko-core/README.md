@@ -26,9 +26,9 @@ spawns: a helper that roko-core itself or roko-runtime needs lives here, not in 
 - `roko_core::connector::Connect` (`src/connector.rs`) is a second trait named `Connect`: the transport contract for
   external systems, which roko-runtime's `HttpJsonConnector` implements. It does not extend `Cell`.
 - Service contracts (`src/foundation.rs`): `ModelCaller` (roko-agent's `ModelCallService`), `FeedbackSink` and
-  `FeedbackEvent` (roko-cli's `runtime_feedback` sinks), `GateRunner` (roko-gate's `GateService`),
-  `SharedGateEvaluator`, `EventConsumer`, `KnowledgeQuery` (roko-neuro's `KnowledgeStore`) and `AffectPolicy`
-  (roko-daimon's `DaimonPolicy`), with the provider-neutral model request, response and stream types.
+  `FeedbackEvent` (roko-cli's `runtime_feedback` sinks), `SharedGateEvaluator`, `EventConsumer`, `KnowledgeQuery`
+  (roko-neuro's `KnowledgeStore`) and `AffectPolicy` (roko-daimon's `DaimonPolicy`), with the provider-neutral
+  model request, response and stream types.
 - `RokoConfig` (`src/config/schema.rs`): the configuration, one file per section in `src/config/`.
   `load_config_unified` (`src/config/loader.rs`) is the one loader every binary uses, and
   `removed_config_key_reason` says why a key it drops was removed. `src/config/env_registry.rs` is the variable

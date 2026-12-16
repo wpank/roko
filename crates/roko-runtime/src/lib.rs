@@ -112,9 +112,8 @@ pub use reactive_agent::{
 };
 pub use roko_core::RuntimeEvent;
 pub use roko_core::foundation::{
-    ChatMessage, EventConsumer, FeedbackEvent, FeedbackSink, GateConfig, GateReport, GateRunner,
-    GateVerdict, MessageRole, ModelCallRequest, ModelCallResponse, ModelCaller, ShellGateCommand,
-    TokenUsage,
+    ChatMessage, EventConsumer, FeedbackEvent, FeedbackSink, GateConfig, GateReport, GateVerdict,
+    MessageRole, ModelCallRequest, ModelCallResponse, ModelCaller, ShellGateCommand, TokenUsage,
 };
 pub use run_report::{GateOutcome, WorkflowOutcome, WorkflowRunReport};
 pub use runtime_event_dashboard::{ProjectionResult, RuntimeEventDashboardProjector};

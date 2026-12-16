@@ -73,8 +73,9 @@ use roko_learn::telemetry::{AttemptVerdictRecord, ScopeFinding, VerifyStepVerdic
 
 use super::diff_snapshot::AttemptDiff;
 use super::retry_feedback::RetryNotice;
-use super::sibling_settle::{declares, relative_to};
+use super::sibling_settle::declares;
 use super::*;
+use roko_gate::tool_output::relative_to;
 
 /// Prefix of the gate name, and so of the verdict's `failure_class.rung`,
 /// of an attempt the screen rejected: `pre_verify:<check>`.

@@ -172,7 +172,7 @@ fn is_error_signature(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     lower.starts_with("error[")
         || lower.starts_with("error:")
-        || lower.contains("test result: failed")
+        || crate::tool_output::libtest::failed(line)
         || lower.contains("panicked at")
         || lower.contains("assertion failed")
 }
@@ -197,7 +197,8 @@ fn truncate_chars(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compile_errors::{classify_gate_failure, parse_cargo_json};
+    use crate::compile_errors::classify_gate_failure;
+    use crate::tool_output::rustc::parse_cargo_json;
 
     #[test]
     fn error_key_ignores_line_but_keeps_file() {

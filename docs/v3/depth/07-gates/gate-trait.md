@@ -232,8 +232,10 @@ Gates are composed into pipelines (`GatePipeline`) that may be shared across
 tasks in the plan executor. The `Send + Sync` bounds ensure gates can be
 stored in `Vec<Box<dyn Gate>>` and passed between threads safely.
 
-This is a load-bearing requirement: the graph engine's `GatePipelineCell`
-(#250) holds gates across await points in a multi-threaded Tokio runtime.
+This is a load-bearing requirement: the production gate service, which the
+rich topology's `plan.gate` cell (`PlanGateCell`) reaches through roko-cli's
+`RunnerProductionGateAdapter`, holds gates across await points in a
+multi-threaded Tokio runtime.
 
 ---
 

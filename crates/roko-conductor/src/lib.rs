@@ -6,7 +6,8 @@
 //! - **State machine** — phase timeouts and transition records
 //! - **Interventions** — severity classification and escalation policies
 //! - **Circuit breaker** — per-plan failure budget tracking
-//! - **Watchers** — 10 specialized anomaly detectors, each a [`React`] impl
+//! - **Watchers** — six anomaly detectors, each a [`React`] impl over a
+//!   signal a Graph run produces ([`watchers`])
 //! - **Conductor** — composite React that runs all watchers
 //!
 //! # Architecture
@@ -71,8 +72,4 @@ pub use stuck_detection::{
     StuckDetector, StuckKind, StuckSignal, StuckThresholds,
 };
 pub use threshold_learner::{AdaptiveThreshold, InterventionOutcome, ThresholdLearner};
-pub use watchers::retrieval_precision::{
-    RETRIEVAL_PRECISION_METRIC, RetrievalPrecisionWatcher,
-    WATCHER_NAME as RETRIEVAL_PRECISION_WATCHER_NAME,
-};
 pub use yerkes_dodson::YerkesDodson;

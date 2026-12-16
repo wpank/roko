@@ -12,12 +12,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use regex::Regex;
 use roko_core::Verdict;
+use roko_gate::tool_output::locations::{ErrorLocation, error_locations};
+use roko_gate::tool_output::relative_to;
 use tokio::sync::watch;
 
 mod verify_lease;
@@ -458,7 +458,7 @@ struct Blame {
 /// in a sibling's files and none is in the step's own.
 fn blame(step: &FailedStep<'_>, verdict: &Verdict, writers: &[SiblingWriter]) -> Option<Blame> {
     let output = verdict.detail.as_deref().unwrap_or(&verdict.reason);
-    let locations = parse_error_locations(output);
+    let locations = error_locations(output);
     let owners = blocking_siblings(&locations, step.workdir, step.files, writers);
     if owners.is_empty() {
         return None;
@@ -511,117 +511,12 @@ fn blocking_siblings<'w>(
     owners
 }
 
-/// Where a compiler, linter, or test runner reported an error.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ErrorLocation {
-    path: String,
-    line: u32,
-    column: u32,
-}
-
-impl std::fmt::Display for ErrorLocation {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}:{}:{}", self.path, self.line, self.column)
-    }
-}
-
-/// Error locations in verify output: tsc `path(line,col): error`,
-/// rustc/cargo `--> path:line:col` under an `error` (not a `warning`)
-/// header, eslint's default file-then-`line:col error` blocks, and the
-/// `path:line:col` of eslint, vitest, and panics.
-fn parse_error_locations(output: &str) -> Vec<ErrorLocation> {
-    static ANSI: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("valid ANSI regex"));
-    static TSC: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^\s*(\S+?)\((\d+),(\d+)\): error\b").expect("valid tsc regex")
-    });
-    static RUSTC_HEADER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(error|warning)(\[\w+\])?:").expect("valid rustc header regex")
-    });
-    static RUSTC_SPAN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^\s*--> (.+?):(\d+):(\d+)\s*$").expect("valid rustc span regex")
-    });
-    static STYLISH_FILE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^([^\s:]+\.[A-Za-z]\w*)$").expect("valid eslint file regex"));
-    static STYLISH_ERROR: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^\s+(\d+):(\d+)\s+error\s").expect("valid eslint entry regex")
-    });
-    static PATH_LINE_COL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?:^|[^\w./@~+-])([\w./@~+-]*\.[A-Za-z]\w*):(\d+):(\d+)")
-            .expect("valid path:line:col regex")
-    });
-
-    let output = ANSI.replace_all(output, "");
-    let mut locations = Vec::new();
-    let mut rustc_warning = false;
-    let mut stylish_file: Option<&str> = None;
-    for line in output.lines() {
-        if let Some(header) = RUSTC_HEADER.captures(line) {
-            rustc_warning = &header[1] == "warning";
-        } else if let Some(span) = RUSTC_SPAN.captures(line) {
-            if !rustc_warning {
-                push_location(&mut locations, &span[1], &span[2], &span[3]);
-            }
-        } else if line.trim_start().starts_with(":::") {
-            // rustc's secondary spans point at related code, not the error.
-        } else if let Some(tsc) = TSC.captures(line) {
-            push_location(&mut locations, &tsc[1], &tsc[2], &tsc[3]);
-        } else if let Some((file, entry)) = stylish_file.zip(STYLISH_ERROR.captures(line)) {
-            push_location(&mut locations, file, &entry[1], &entry[2]);
-        } else if let Some(file) = STYLISH_FILE.captures(line).and_then(|file| file.get(1)) {
-            stylish_file = Some(file.as_str());
-        } else {
-            for found in PATH_LINE_COL.captures_iter(line) {
-                push_location(&mut locations, &found[1], &found[2], &found[3]);
-            }
-        }
-    }
-    locations
-}
-
-fn push_location(locations: &mut Vec<ErrorLocation>, path: &str, line: &str, column: &str) {
-    let (Ok(line), Ok(column)) = (line.parse(), column.parse()) else {
-        return;
-    };
-    let location = ErrorLocation {
-        path: path.to_string(),
-        line,
-        column,
-    };
-    if !locations.contains(&location) {
-        locations.push(location);
-    }
-}
-
-/// `raw` relative to the workspace root when inside it ([`relative_to`]),
+/// `raw` relative to the workspace root when inside it ([`relative_to`],
+/// through symlinks),
 /// with `.` and `..` resolved lexically.
 fn workspace_path(workdir: &Path, raw: &str) -> PathBuf {
     let raw = Path::new(raw.strip_prefix("file://").unwrap_or(raw));
     lexical(relative_to(raw, workdir).as_deref().unwrap_or(raw))
-}
-
-/// The absolute `path` relative to the working tree `root`, when it lies
-/// inside it. A tool names a file by its directory as the operating system
-/// resolved it, which is canonical (rustfmt prints `/private/var/...` for
-/// macOS's `/var/...`), so a tree reached through a symlink is a prefix of
-/// what it prints only in its canonical form (bug-c049fb). The two are
-/// compared as given, then with `root` canonical, then both canonical, which
-/// needs `path` to exist. `None` for a path outside `root`, and for a
-/// relative one: that is relative to the directory the tool ran in, which
-/// only the caller knows.
-pub(super) fn relative_to(path: &Path, root: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() {
-        return None;
-    }
-    if let Ok(relative) = path.strip_prefix(root) {
-        return Some(relative.to_path_buf());
-    }
-    let root = root.canonicalize().ok()?;
-    if let Ok(relative) = path.strip_prefix(&root) {
-        return Some(relative.to_path_buf());
-    }
-    let path = path.canonicalize().ok()?;
-    path.strip_prefix(&root).ok().map(Path::to_path_buf)
 }
 
 fn lexical(path: &Path) -> PathBuf {
@@ -704,66 +599,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn parses_tsc_error_locations() {
-        let output = format!(
-            "{PLAN_VIEW_ERROR}\n\
-             app/(dashboard)/page.tsx(3,1): error TS1005: ';' expected.\n\
-             \n\
-             Found 2 errors in 2 files.\n\
-             \n\
-             Errors  Files\n     \
-             1  src/components/stage/PlanView.tsx:448\n"
-        );
-
-        assert_eq!(
-            parse_error_locations(&output),
-            vec![
-                location("src/components/stage/PlanView.tsx", 448, 24),
-                location("app/(dashboard)/page.tsx", 3, 1),
-            ]
-        );
-    }
-
-    #[test]
-    fn parses_rustc_error_spans_but_not_warnings_or_secondary_spans() {
-        let output = "warning: unused import: `std::fmt`\n \
-                      --> crates/roko-cli/src/own.rs:3:5\n  \
-                      |\n\
-                      error[E0425]: cannot find function `format_duration` in this scope\n  \
-                      --> crates/roko-cli/src/sibling.rs:12:9\n   \
-                      |\n\
-                      12 |         format_duration(elapsed)\n   \
-                      |         ^^^^^^^^^^^^^^^ not found in this scope\n  \
-                      ::: crates/roko-core/src/time.rs:40:1\n\
-                      \x1b[1m\x1b[31merror\x1b[0m: aborting due to 1 previous error\n";
-
-        assert_eq!(
-            parse_error_locations(output),
-            vec![location("crates/roko-cli/src/sibling.rs", 12, 9)]
-        );
-    }
-
-    #[test]
-    fn parses_eslint_and_vitest_locations() {
-        let output = "/repo/web/src/a.ts:3:7: 'unused' is assigned but never used [Error/no-unused-vars]\n\
-                      /repo/web/src/b.ts\n  \
-                      12:5  error    'x' is not defined     no-undef\n  \
-                      13:1  warning  Unexpected console     no-console\n\
-                      \x20FAIL  src/utils/format.test.ts > formatDuration > formats minutes\n\
-                      \x20\u{276f} src/utils/format.test.ts:14:22\n\
-                      \x20  Duration  12:34:56\n";
-
-        assert_eq!(
-            parse_error_locations(output),
-            vec![
-                location("/repo/web/src/a.ts", 3, 7),
-                location("/repo/web/src/b.ts", 12, 5),
-                location("src/utils/format.test.ts", 14, 22),
-            ]
-        );
-    }
-
-    #[test]
     fn attributes_a_failure_only_when_every_error_is_in_a_sibling_file() {
         let workdir = Path::new(WORKDIR);
         let own = files(&["web/src/components/Header.tsx"]);
@@ -820,26 +655,6 @@ pub(super) mod tests {
             blocking_siblings(&[location(&raw, 3, 5)], &workdir, &own, &writers),
             vec!["plan/T12"]
         );
-    }
-
-    /// [`relative_to`] finds a path in the tree whichever side names it
-    /// through the symlink; a relative path, or one outside the tree, is not
-    /// in it.
-    #[test]
-    fn relative_to_compares_canonical_paths_through_a_symlink() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let linked = linked_dir(temp.path());
-        std::fs::create_dir(linked.join("src")).expect("a directory");
-        std::fs::write(linked.join("src/lib.rs"), "").expect("a file");
-        std::fs::write(temp.path().join("outside.rs"), "").expect("a file outside");
-        let canonical = linked.canonicalize().expect("the canonical tree");
-        let lib = Some(PathBuf::from("src/lib.rs"));
-
-        assert_eq!(relative_to(&linked.join("src/lib.rs"), &linked), lib);
-        assert_eq!(relative_to(&canonical.join("src/lib.rs"), &linked), lib);
-        assert_eq!(relative_to(&linked.join("src/lib.rs"), &canonical), lib);
-        assert_eq!(relative_to(Path::new("src/lib.rs"), &linked), None);
-        assert_eq!(relative_to(&temp.path().join("outside.rs"), &linked), None);
     }
 
     #[tokio::test]

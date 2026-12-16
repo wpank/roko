@@ -13,15 +13,13 @@ use crate::interventions::{
 use crate::pattern_detector::{CompoundPattern, PatternDetector};
 use crate::threshold_learner::{InterventionOutcome, ThresholdLearner};
 use crate::watchers::{
-    CompileFailRepeatWatcher, ContextWindowPressureWatcher, CostOverrunWatcher,
-    DiskPressureWatcher, GhostTurnWatcher, IterationLoopWatcher, RetrievalPrecisionWatcher,
-    ReviewLoopWatcher, SpecDriftWatcher, StuckPatternWatcher, TestFailureBudgetWatcher,
-    TimeOverrunWatcher, WorktreeCountWatcher,
+    CompileFailRepeatWatcher, CostOverrunWatcher, GhostTurnWatcher, IterationLoopWatcher,
+    TestFailureBudgetWatcher, WorktreeCountWatcher,
 };
 use parking_lot::Mutex;
 use roko_core::{
     Body, CognitiveSignal, ConductorDecision, ConductorEvaluation, Context, Kind, React, Signal,
-    config::schema::{ConductorConfig, ResourcesConfig},
+    config::schema::ConductorConfig,
 };
 use roko_learn::provider_health::ProviderHealthTracker;
 use serde::{Deserialize, Serialize};
@@ -95,46 +93,32 @@ impl Default for Conductor {
     }
 }
 
+/// The default watchers, general before specific: on equal severity the
+/// worst-severity policy takes the later watcher's output
+/// ([`WorstSeverityPolicy`]), so `iteration-loop`'s count of failed verify
+/// runs never masks the cause `test-failure-budget` or `compile-fail-repeat`
+/// names for the same runs.
 fn default_watchers() -> Vec<Box<dyn React>> {
     vec![
         Box::new(GhostTurnWatcher::default()),
-        Box::new(ReviewLoopWatcher::default()),
         Box::new(IterationLoopWatcher::default()),
         Box::new(TestFailureBudgetWatcher::default()),
         Box::new(CompileFailRepeatWatcher::default()),
-        Box::new(ContextWindowPressureWatcher::default()),
-        Box::new(SpecDriftWatcher::default()),
         Box::new(CostOverrunWatcher::default()),
-        Box::new(TimeOverrunWatcher::new()),
-        Box::new(StuckPatternWatcher::default()),
         Box::new(WorktreeCountWatcher::default()),
-        Box::new(DiskPressureWatcher::default()),
-        Box::new(RetrievalPrecisionWatcher::default()),
     ]
 }
 
+/// [`default_watchers`], in the same order, with the thresholds
+/// `[conductor.watchers.*]` sets.
 fn configured_watchers(config: &ConductorConfig) -> Vec<Box<dyn React>> {
-    configured_watchers_with_resources(config, &ResourcesConfig::default())
-}
-
-fn configured_watchers_with_resources(
-    config: &ConductorConfig,
-    resources: &ResourcesConfig,
-) -> Vec<Box<dyn React>> {
     let thresholds = &config.watchers;
-    let watchers: Vec<Box<dyn React>> = vec![
+    vec![
         Box::new(
             thresholds
                 .ghost_turn
                 .as_ref()
                 .map(|cfg| GhostTurnWatcher::new(cfg.max_consecutive.max(1)))
-                .unwrap_or_default(),
-        ),
-        Box::new(
-            thresholds
-                .review_loop
-                .as_ref()
-                .map(|cfg| ReviewLoopWatcher::new(cfg.max_rejections.max(1)))
                 .unwrap_or_default(),
         ),
         Box::new(
@@ -160,30 +144,9 @@ fn configured_watchers_with_resources(
         ),
         Box::new(
             thresholds
-                .spec_drift
-                .as_ref()
-                .map(|cfg| SpecDriftWatcher::new(cfg.max_ratio))
-                .unwrap_or_default(),
-        ),
-        Box::new(
-            thresholds
                 .cost_overrun
                 .as_ref()
                 .map(|cfg| CostOverrunWatcher::new(cfg.critical_usd))
-                .unwrap_or_default(),
-        ),
-        Box::new(
-            thresholds
-                .time_overrun
-                .as_ref()
-                .map(|cfg| TimeOverrunWatcher::with_alert_threshold(cfg.alert_ratio))
-                .unwrap_or_default(),
-        ),
-        Box::new(
-            thresholds
-                .stuck_pattern
-                .as_ref()
-                .map(|cfg| StuckPatternWatcher::new(cfg.max_identical_actions.max(1)))
                 .unwrap_or_default(),
         ),
         Box::new(
@@ -193,37 +156,7 @@ fn configured_watchers_with_resources(
                 .map(|cfg| WorktreeCountWatcher::new(cfg.max_live.max(1)))
                 .unwrap_or_default(),
         ),
-        // ContextWindowPressureWatcher: the per-watcher threshold for warn_threshold
-        // comes from [conductor.watchers.context_window_pressure], while the
-        // context-window token sizes and lookback window come from [conductor]
-        // (P1-38). Both are optional; hardcoded spec defaults apply when absent.
-        Box::new({
-            let max_ratio = thresholds
-                .context_window_pressure
-                .as_ref()
-                .map(|cfg| cfg.warn_threshold)
-                .unwrap_or(crate::watchers::context_window_pressure::MAX_CONTEXT_USAGE_RATIO);
-            ContextWindowPressureWatcher::with_config(
-                max_ratio,
-                std::collections::HashMap::new(),
-                config.context_window_small_tokens,
-                config.context_window_opus_tokens,
-                config.context_pressure_lookback,
-            )
-        }),
-        // DiskPressureWatcher thresholds come from ResourcesConfig, not from
-        // a per-watcher schema. No parallel [conductor.watchers.disk_pressure]
-        // section is defined or needed.
-        Box::new(DiskPressureWatcher::new(
-            resources.warn_disk_mb,
-            resources.min_free_disk_mb,
-        )),
-        // RAG-17: retrieval precision watcher — fires when rolling retrieval
-        // precision drops below the default 60 % threshold.
-        Box::new(RetrievalPrecisionWatcher::default()),
-    ];
-
-    watchers
+    ]
 }
 
 impl Conductor {
@@ -235,36 +168,9 @@ impl Conductor {
 
     /// Create a conductor from user configuration, materializing watcher
     /// thresholds from `[conductor.watchers.*]`.
-    ///
-    /// The [`DiskPressureWatcher`] is constructed with `ResourcesConfig` defaults.
-    /// Use [`Conductor::from_config_with_resources`] to supply live resource thresholds.
     #[must_use]
     pub fn from_config(config: &ConductorConfig) -> Self {
         Self::with_watchers(configured_watchers(config))
-    }
-
-    /// Create a conductor from user configuration and resource thresholds.
-    ///
-    /// The [`DiskPressureWatcher`] is constructed from `resources.warn_disk_mb` and
-    /// `resources.min_free_disk_mb` rather than hardcoded defaults. All other watcher
-    /// thresholds come from `[conductor.watchers.*]` as usual.
-    ///
-    /// # Example
-    ///
-    /// ```rust,no_run
-    /// use roko_conductor::Conductor;
-    /// use roko_core::config::schema::{ConductorConfig, ResourcesConfig};
-    ///
-    /// let conductor_cfg = ConductorConfig::default();
-    /// let resources_cfg = ResourcesConfig::default();
-    /// let conductor = Conductor::from_config_with_resources(&conductor_cfg, &resources_cfg);
-    /// ```
-    #[must_use]
-    pub fn from_config_with_resources(
-        config: &ConductorConfig,
-        resources: &ResourcesConfig,
-    ) -> Self {
-        Self::with_watchers(configured_watchers_with_resources(config, resources))
     }
 
     /// Convenience helper for periodic watcher checks.
@@ -364,6 +270,11 @@ impl Conductor {
         self.threshold_learner.lock().record_outcome(outcome);
     }
 
+    /// The names of the conductor's watchers, in the order it runs them.
+    pub fn watcher_names(&self) -> impl Iterator<Item = &str> {
+        self.watchers.iter().map(|watcher| watcher.name())
+    }
+
     /// Return the most recently computed routing bias snapshot.
     #[must_use]
     pub fn routing_bias(&self) -> RoutingBias {
@@ -439,20 +350,10 @@ impl Conductor {
             );
             // Compound patterns emit richer signals based on the pattern type.
             match pattern.pattern_name.as_str() {
-                "resource_exhaustion" | "total_resource_exhaustion" => {
-                    signals.push(CognitiveSignal::Cooldown { factor: 2.0 });
-                    signals.push(CognitiveSignal::Reprioritize {
-                        reason: format!(
-                            "compound pattern: {} ({})",
-                            pattern.pattern_name,
-                            pattern.contributing_watchers.join(", ")
-                        ),
-                    });
-                }
                 "quality_degradation" => {
                     signals.push(CognitiveSignal::Escalate { to_tier: 3 });
                 }
-                "progress_stall" | "progressive_degradation" => {
+                "progress_stall" => {
                     signals.push(CognitiveSignal::Explore {
                         budget_multiplier: 2.0,
                     });
@@ -576,34 +477,19 @@ fn derive_cognitive_signals(outputs: &[WatcherOutput]) -> Vec<CognitiveSignal> {
     let has_cost_pressure = outputs
         .iter()
         .any(|o| o.watcher == "cost-overrun" && o.severity >= Severity::Warning);
-    let has_context_pressure = outputs
-        .iter()
-        .any(|o| o.watcher == "context-window-pressure" && o.severity >= Severity::Warning);
-    let has_time_pressure = outputs
-        .iter()
-        .any(|o| o.watcher == "time-overrun" && o.severity >= Severity::Warning);
     let has_quality_issue = outputs.iter().any(|o| {
         matches!(
             o.watcher.as_str(),
-            "compile-fail-repeat" | "test-failure-budget" | "spec-drift"
+            "compile-fail-repeat" | "test-failure-budget"
         ) && o.severity >= Severity::Warning
     });
     let has_stuck = outputs.iter().any(|o| {
-        matches!(
-            o.watcher.as_str(),
-            "ghost-turn" | "iteration-loop" | "stuck-pattern"
-        ) && o.severity >= Severity::Warning
+        matches!(o.watcher.as_str(), "ghost-turn" | "iteration-loop")
+            && o.severity >= Severity::Warning
     });
 
-    // Context pressure -> InjectContext to suggest trimming.
-    if has_context_pressure {
-        signals.push(CognitiveSignal::InjectContext {
-            context: "Context window pressure detected — consider trimming history.".into(),
-        });
-    }
-
-    // Cost + time pressure -> Cooldown to extend budgets.
-    if has_cost_pressure || has_time_pressure {
+    // Cost pressure -> Cooldown to extend budgets.
+    if has_cost_pressure {
         signals.push(CognitiveSignal::Cooldown { factor: 1.3 });
     }
 
@@ -616,17 +502,6 @@ fn derive_cognitive_signals(outputs: &[WatcherOutput]) -> Vec<CognitiveSignal> {
     if has_stuck {
         signals.push(CognitiveSignal::Explore {
             budget_multiplier: 1.5,
-        });
-    }
-
-    // Multiple resource watchers firing -> Reprioritize.
-    let resource_count = [has_cost_pressure, has_context_pressure, has_time_pressure]
-        .iter()
-        .filter(|&&v| v)
-        .count();
-    if resource_count >= 2 {
-        signals.push(CognitiveSignal::Reprioritize {
-            reason: "Multiple resource watchers firing — consider reordering queue.".into(),
         });
     }
 
@@ -722,12 +597,9 @@ fn derive_routing_bias(stream: &[Signal], watcher_outputs: &[WatcherOutput]) -> 
     let mut prefer_cheaper = false;
     let mut deprioritize = Vec::new();
 
-    let load_pressure = watcher_outputs.iter().any(|output| {
-        matches!(
-            output.watcher.as_str(),
-            "cost-overrun" | "context-window-pressure" | "time-overrun"
-        ) && output.severity >= Severity::Warning
-    });
+    let load_pressure = watcher_outputs
+        .iter()
+        .any(|output| output.watcher == "cost-overrun" && output.severity >= Severity::Warning);
     if load_pressure {
         prefer_cheaper = true;
         reasons.push("load pressure".to_string());
@@ -736,13 +608,7 @@ fn derive_routing_bias(stream: &[Signal], watcher_outputs: &[WatcherOutput]) -> 
     if watcher_outputs.iter().any(|output| {
         matches!(
             output.watcher.as_str(),
-            "ghost-turn"
-                | "review-loop"
-                | "iteration-loop"
-                | "test-failure-budget"
-                | "compile-fail-repeat"
-                | "stuck-pattern"
-                | "spec-drift"
+            "ghost-turn" | "iteration-loop" | "test-failure-budget" | "compile-fail-repeat"
         ) && output.severity >= Severity::Warning
     }) {
         if let Some(model) = latest_model_from_stream(stream) {
@@ -925,44 +791,132 @@ mod tests {
         assert_eq!(d.label(), "restart");
     }
 
+    /// A watcher, named by its first field, that always fires at the
+    /// severity its second field names.
+    struct Always(&'static str, &'static str);
+
+    impl roko_core::Cell for Always {
+        fn cell_id(&self) -> &str {
+            self.0
+        }
+        fn cell_name(&self) -> &str {
+            self.0
+        }
+        fn protocols(&self) -> Vec<roko_core::ProtocolId> {
+            vec![roko_core::ProtocolId::React]
+        }
+    }
+
+    impl React for Always {
+        fn decide(&self, _stream: &[Signal], _ctx: &Context) -> Vec<Signal> {
+            vec![
+                Signal::builder(Kind::Custom("conductor.intervention".into()))
+                    .body(Body::text(format!("{} fired", self.0)))
+                    .tag("watcher", self.0)
+                    .tag("severity", self.1)
+                    .build(),
+            ]
+        }
+
+        fn name(&self) -> &str {
+            self.0
+        }
+    }
+
     #[test]
     fn multiple_watchers_worst_wins() {
-        // Stream that triggers both ghost-turn (warning) and iteration-loop (critical).
-        let mut stream: Vec<Signal> = ghost_stream(3);
+        let c = Conductor::with_watchers(vec![
+            Box::new(Always("loud", "critical")),
+            Box::new(Always("quiet", "warning")),
+        ]);
+        let d = c.evaluate(&healthy_stream(), &Context::at(0));
+        assert!(d.is_terminal(), "{d:?}");
+        assert_eq!(d.label(), "fail");
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_later_watcher() {
+        let c = Conductor::with_watchers(vec![
+            Box::new(Always("general", "warning")),
+            Box::new(Always("specific", "warning")),
+        ]);
+        let d = c.evaluate(&healthy_stream(), &Context::at(0));
+        assert!(
+            matches!(&d, ConductorDecision::Restart { watcher, .. } if watcher == "specific"),
+            "{d:?}"
+        );
+    }
+
+    /// find-06bbc6: three failed verify runs of a task on the same compiler
+    /// error fire both `iteration-loop` (the runs failed) and
+    /// `compile-fail-repeat` (the same error); the decision names the error.
+    #[test]
+    fn iteration_loop_does_not_mask_a_repeated_compile_error() {
+        let mut stream = Vec::new();
         for _ in 0..3 {
             stream.push(
                 Signal::builder(Kind::GateVerdict)
                     .body(Body::Json(serde_json::json!({
                         "plan_id": "plan-1",
-                        "gate": "compile",
+                        "task": "T1",
+                        "gate": "verify[0:compile]",
                         "passed": false,
                     })))
                     .tag("plan_id", "plan-1")
+                    .tag("task", "T1")
                     .build(),
             );
             stream.push(
-                Signal::builder(Kind::PlanPhase)
+                Signal::builder(Kind::CompileDiagnostic)
                     .body(Body::Json(serde_json::json!({
                         "plan_id": "plan-1",
-                        "event": "GateFailed",
+                        "task": "T1",
+                        "message": "E0308: mismatched types",
                     })))
                     .tag("plan_id", "plan-1")
+                    .tag("task", "T1")
                     .build(),
             );
         }
-
         let c = Conductor::default();
+        let fired: Vec<String> = c
+            .decide(&stream, &Context::at(0))
+            .iter()
+            .filter_map(|signal| signal.tag("watcher").map(str::to_owned))
+            .collect();
+        assert!(fired.contains(&"iteration-loop".to_string()), "{fired:?}");
         let d = c.evaluate(&stream, &Context::at(0));
-        // iteration-loop fires critical, which should produce a Fail.
-        assert!(d.is_terminal());
+        assert!(
+            matches!(&d, ConductorDecision::Restart { watcher, reason }
+                if watcher == "compile-fail-repeat" && reason.contains("E0308")),
+            "{d:?}"
+        );
     }
 
     #[test]
     fn watcher_count() {
         let c = Conductor::default();
-        // 10 original watchers + WorktreeCountWatcher (E08-T09) + DiskPressureWatcher
-        // + RetrievalPrecisionWatcher (RAG-17)
-        assert_eq!(c.watchers.len(), 13);
+        assert_eq!(
+            c.watcher_names().collect::<Vec<_>>(),
+            [
+                "ghost-turn",
+                "iteration-loop",
+                "test-failure-budget",
+                "compile-fail-repeat",
+                "cost-overrun",
+                "worktree-count",
+            ]
+        );
+        let configured = Conductor::from_config(&ConductorConfig::default());
+        assert!(configured.watcher_names().eq(c.watcher_names()));
+    }
+
+    /// bug-dbd58f: a watcher's cell id is its kebab-case name.
+    #[test]
+    fn every_watcher_cell_id_is_its_name() {
+        for watcher in &Conductor::default().watchers {
+            assert_eq!(watcher.cell_id(), watcher.name());
+        }
     }
 
     #[test]
@@ -977,18 +931,6 @@ mod tests {
     fn routing_bias_tracks_recent_failures_and_load_pressure() {
         let c = Conductor::default();
         let stream = vec![
-            Signal::builder(Kind::Custom("conductor.agent_output".into()))
-                .body(
-                    Body::from_json(&serde_json::json!({
-                        "model": "claude-opus-4-6",
-                        "plan_id": "plan-1",
-                        "task": "task-1",
-                        "duration_ms": 12_000,
-                        "timeout_secs": 10,
-                    }))
-                    .expect("serialize timing event"),
-                )
-                .build(),
             Signal::builder(Kind::Metric)
                 .body(Body::text("cost"))
                 .tag("name", "plan_cost")

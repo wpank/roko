@@ -19,10 +19,7 @@ use roko_core::config::harness_params::HarnessParamsHandle;
 use roko_core::error::{Result, RokoError};
 use roko_core::{DashboardEvent, Signal};
 use roko_graph::CellContext;
-use roko_graph::cells::{
-    AttemptReconciliation, GraphTaskEvent, TaskDispatchOutcome, TaskDispatchRequest,
-    TaskDispatcher, TaskExecutionSpec,
-};
+use roko_graph::cells::{TaskDispatcher, TaskExecutionSpec};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::graph_task_dispatch::SLOT_WAIT_MS;
@@ -186,51 +183,6 @@ impl TaskDispatcher for AgentSlotDispatcher {
         // The attempt counts the wait as queue time (gap-6a319c).
         SLOT_WAIT_MS
             .scope(waited_ms(waiting), self.inner.dispatch(spec, input, ctx))
-            .await
-    }
-
-    async fn dispatch_request(
-        &self,
-        request: &TaskDispatchRequest,
-        ctx: &CellContext,
-    ) -> Result<TaskDispatchOutcome> {
-        let waiting = Instant::now();
-        let _slot = self
-            .slot(&request.spec.plan_id, &request.spec.title)
-            .await?;
-        SLOT_WAIT_MS
-            .scope(
-                waited_ms(waiting),
-                self.inner.dispatch_request(request, ctx),
-            )
-            .await
-    }
-
-    async fn dispatch_stream(
-        &self,
-        request: &TaskDispatchRequest,
-        ctx: &CellContext,
-        event_tx: tokio::sync::mpsc::Sender<GraphTaskEvent>,
-    ) -> Result<TaskDispatchOutcome> {
-        let waiting = Instant::now();
-        let _slot = self
-            .slot(&request.spec.plan_id, &request.spec.title)
-            .await?;
-        SLOT_WAIT_MS
-            .scope(
-                waited_ms(waiting),
-                self.inner.dispatch_stream(request, ctx, event_tx),
-            )
-            .await
-    }
-
-    async fn reconcile_attempt(
-        &self,
-        attempt_id: &str,
-        request_fingerprint: &str,
-    ) -> AttemptReconciliation {
-        self.inner
-            .reconcile_attempt(attempt_id, request_fingerprint)
             .await
     }
 }

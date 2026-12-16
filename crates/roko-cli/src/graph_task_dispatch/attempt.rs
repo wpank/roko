@@ -1082,18 +1082,20 @@ impl Settlement {
     /// The harness failed the attempt outside its provider call and verify
     /// steps: prompt assembly, or recording its spend in the cost ledger. A
     /// task refused because every rung of the ladder failed its probe settles
-    /// as that (gap-b856d3).
+    /// as that (gap-b856d3), its reason the refusal's own words.
     pub(super) fn harness_failure(error: &RokoError) -> Self {
-        let (outcome, class) = if super::ladder::refused_for_no_rung(error) {
-            (AttemptOutcome::AllRungsSkipped, "all_rungs_skipped")
-        } else {
-            (AttemptOutcome::HarnessError, "harness")
+        let (outcome, failure_reason) = match super::ladder::refused_for_no_rung(error) {
+            Some(refusal) => (
+                AttemptOutcome::AllRungsSkipped,
+                format!("all_rungs_skipped: {refusal}"),
+            ),
+            None => (AttemptOutcome::HarnessError, format!("harness: {error}")),
         };
         Self {
             outcome,
             gate_verdict: None,
             first_token_seen: false,
-            failure_reason: Some(format!("{class}: {error}")),
+            failure_reason: Some(failure_reason),
             rung: None,
             call_failure: None,
         }

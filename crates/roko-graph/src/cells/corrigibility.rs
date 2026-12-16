@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn default_registry_hosts_all_five_verify_cells() {
-        let registry = crate::engine::default_registry();
+        let registry = crate::builtin_cells::default_registry();
         for cell_type in [
             VERIFY_DEFERENCE_CELL_TYPE,
             VERIFY_SWITCH_CELL_TYPE,

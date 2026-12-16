@@ -64,9 +64,9 @@ pub const EVENT_DATA_CLOSE: &str = "<<<END EVENT DATA>>>";
 
 /// The cells a graph that `roko graph` runs, validates or shows may use:
 /// [`roko_graph::default_registry`]'s and the entry cells, whose runs happen
-/// in `workdir` and publish to `hub`. The shell cells run their commands in
-/// `workdir` too, which for serve's triggers is the served workspace, not
-/// the process's working directory (9129).
+/// in `workdir` and publish to `hub`. The shell cells and the cargo gates
+/// run their commands in `workdir` too, which for serve's triggers is the
+/// served workspace, not the process's working directory (9129).
 #[must_use]
 pub fn graph_registry(workdir: PathBuf, hub: SharedStateHub) -> CellRegistry {
     let mut registry = roko_graph::default_registry();
@@ -79,6 +79,7 @@ pub fn graph_registry(workdir: PathBuf, hub: SharedStateHub) -> CellRegistry {
             Box::new(ShellExecCell::new(mode, &node).with_workdir(workdir.clone()))
         });
     }
+    roko_graph::cells::shell_exec::register_cargo_gates(&mut registry, Some(workdir.clone()));
     register_agent_task(&mut registry, workdir.clone(), hub.clone());
     register_plan_run(&mut registry, workdir, hub);
     registry

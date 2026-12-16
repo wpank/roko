@@ -62,7 +62,7 @@ fn latest_metric(stream: &[Signal], name: &str) -> Option<usize> {
 
 impl roko_core::Cell for WorktreeCountWatcher {
     fn cell_id(&self) -> &str {
-        "LWorktree-LCount-LWatcher"
+        WATCHER_NAME
     }
     fn cell_name(&self) -> &str {
         "WorktreeCountWatcher"

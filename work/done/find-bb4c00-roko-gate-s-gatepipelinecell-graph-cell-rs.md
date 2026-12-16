@@ -2,14 +2,16 @@
 id = "find-bb4c00"
 kind = "finding"
 title = "roko-gate's `GatePipelineCell` (graph_cell.rs, 1,229 lines) is a second gate cell that only a test builds; production uses roko-graph's `PlanGateCell`"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "truth"
 size = "S"
 subsystem = ["roko-gate"]
 created = 2026-12-10
-updated = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "8064a9d10"
 source = "audit engine ENG-01 (refactor round 2026-12-09)"
 discovered_from = "tmp/refactor-2026-12-09/audit/engine.md"
 anchors = ["crates/roko-gate/src/graph_cell.rs::GatePipelineCell", "crates/roko-cli/tests/gate_parity.rs"]
@@ -18,6 +20,18 @@ links = { depends_on = [], blocks = [], related = ["find-c9245c"], supersedes = 
 
 [[verify]]
 command = "! test -e crates/roko-gate/src/graph_cell.rs && ! grep -rqw 'GatePipelineCell' crates/roko-gate/src crates/roko-cli/tests && cargo test -p roko-cli --test gate_parity"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T14:04:40Z"
+commit = "8064a9d10"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-15T12:25:46Z"
+forced = false
+evidence = "8064a9d10 on work/r2-engine: roko-gate's graph_cell.rs (GatePipelineCell, GatePipelineCellInput, GraphEventProgressSink) and its re-exports are deleted, with the two ignored GatePipelineCell tests in roko-cli's gate_parity; the docs that named it (roko-graph cell.rs and plan_gate.rs, roko-core cell_payloads.rs and foundation.rs, docs/v3/07-GATES.md and its depth pages) name PlanGateCell. The verify passes: graph_cell.rs is gone, no GatePipelineCell in roko-gate/src or roko-cli/tests, and rcargo test -p roko-cli --test gate_parity passes (12 tests)."
 +++
 
 ## Problem

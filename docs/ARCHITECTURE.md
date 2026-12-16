@@ -222,8 +222,8 @@ parallelism bound. Cells pass `Signal`s to each other (`crates/roko-core/src/sig
 `task-executor` cell type with a factory that builds `TaskExecutorCell::live(config, dispatcher)`
 (`crates/roko-graph/src/cells/task_executor.rs`). It starts the engine with `start()`, so the host can watch the run
 and cancel it. Production starts refuse cells that are flagged as stubs (`allow_test_stubs` in `engine.rs`,
-`is_stub` in `registry.rs`). `default_registry()` holds the other cell types, which authored graphs can name
-(`roko graph run`, `crates/roko-execution/src/authored_graph.rs`).
+`is_stub` in `registry.rs`). `default_registry()` (`builtin_cells.rs`) holds the other cell types, which authored
+graphs can name (`roko graph run`, `crates/roko-execution/src/authored_graph.rs`).
 
 **The engine knows nothing about agents.** roko-graph depends only on roko-core. Live work comes in through the
 `TaskDispatcher` trait, which the CLI implements as `GraphTaskDispatcher`. A registry that was not given a dispatcher

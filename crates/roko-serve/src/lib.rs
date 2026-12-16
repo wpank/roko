@@ -1066,12 +1066,22 @@ pub(crate) fn warn_if_auth_misconfigured(auth: &roko_core::config::ServeAuthConf
     }
 }
 
+/// Why a showcase serve with `[showcase] live_enabled = true` does not start: the showcase has no
+/// live run route (`POST /api/showcase/runs`, backlog task 9357 in held gap-05c4c0), so nothing
+/// would hold the caps `[showcase.caps]` promises a visitor's runs (gap-62db53, Will's decision
+/// of 2026-12-15 on CORE-16). The route that lands with 9357 enforces all seven, and lifts this.
+const LIVE_SLICES_REFUSAL: &str = "showcase.live_enabled must be false: the showcase has no live \
+     run route yet (backlog task 9357), so nothing would hold [showcase.caps] (max_tasks_per_run, \
+     max_run_wall_secs, runs_per_session_per_day, per_run_usd, daily_usd, total_usd, \
+     max_concurrent_runs)";
+
 /// Refuse to start a showcase serve that is half configured (S11 §4.7, 9320).
 ///
 /// With `[showcase] enabled = true`, serve starts only when auth is on in `enforce` mode,
 /// `showcase.public_origin` is set, `passphrase_hash` (`ROKO_SHOWCASE_PASSPHRASE_HASH`) is an
-/// Argon2id PHC string and no Privy app id is configured. Otherwise it would come up fail-open
-/// while looking configured. The error names every rule that fails.
+/// Argon2id PHC string, no Privy app id is configured and the live slices are off
+/// ([`LIVE_SLICES_REFUSAL`]). Otherwise it would come up fail-open while looking configured. The
+/// error names every rule that fails.
 ///
 /// # Errors
 ///
@@ -1099,6 +1109,9 @@ pub fn validate_showcase_mode(config: &RokoConfig, passphrase_hash: Option<&str>
     }
     if auth.privy_app_id.is_some() {
         missing.push("serve.auth.privy_app_id must not be set");
+    }
+    if showcase.live_enabled {
+        missing.push(LIVE_SLICES_REFUSAL);
     }
     if missing.is_empty() {
         return Ok(());
@@ -5034,6 +5047,38 @@ mod tests {
             assert!(message.contains(rule), "{message}");
             assert!(message.contains("half configured"), "{message}");
             assert_eq!(message.matches(" must ").count(), 1, "{message}");
+        }
+    }
+
+    /// gap-62db53 (Will's decision of 2026-12-15 on CORE-16, option 3): the showcase has no live
+    /// run route yet (backlog task 9357), so nothing would hold `[showcase.caps]`. A showcase that
+    /// asks for its live slices refuses to start, naming the seven caps; one that is replay only
+    /// starts.
+    #[test]
+    fn showcase_mode_refuses_live_runs_while_nothing_holds_the_caps() {
+        const HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA";
+        let mut replay_only = RokoConfig::default();
+        replay_only.showcase.enabled = true;
+        replay_only.showcase.public_origin = Some("https://roko-showcase.fly.dev".to_string());
+        assert!(validate_showcase_mode(&replay_only, Some(HASH)).is_ok());
+
+        let mut live = replay_only.clone();
+        live.showcase.live_enabled = true;
+        let message = validate_showcase_mode(&live, Some(HASH))
+            .expect_err("live slices with no run route to hold the caps")
+            .to_string();
+        assert!(message.contains("showcase.live_enabled"), "{message}");
+        assert!(message.contains("9357"), "{message}");
+        for cap in [
+            "max_tasks_per_run",
+            "max_run_wall_secs",
+            "runs_per_session_per_day",
+            "per_run_usd",
+            "daily_usd",
+            "total_usd",
+            "max_concurrent_runs",
+        ] {
+            assert!(message.contains(cap), "{cap} missing from: {message}");
         }
     }
 

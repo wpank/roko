@@ -82,6 +82,11 @@ The tasks were checked against `2c3ea9f73` on 2026-10-02. Re-check each task's a
 
 - Every task's verify command passes (this item's `[[verify]]` list, one entry per task), after the coordinator's batched gate.
 - Each task's own "Done when" holds (see its file).
+- Task 9357's live run route enforces all seven `[showcase.caps]`, each with a test that refuses or stops a run at
+  the cap with a clear reason: a run past `runs_per_session_per_day` or with more than `max_tasks_per_run` tasks is
+  refused, one past `max_run_wall_secs` is stopped, its dollars are reserved within `per_run_usd`, `daily_usd` and
+  `total_usd` before it starts, and no more than `max_concurrent_runs` run at once. The same change lifts
+  `validate_showcase_mode`'s refusal of `live_enabled = true` (`LIVE_SLICES_REFUSAL`, gap-62db53).
 
 ## Notes
 
@@ -107,3 +112,8 @@ The tasks were checked against `2c3ea9f73` on 2026-10-02. Re-check each task's a
   automatically. Flagging for the same reason as the note above.
 
 Checked 2026-10-27: 2026-10-26 sweep: still fully blocked, none of the 8 tasks' files exist yet; decisions 3346 and 9303 remain open/deferred.
+
+- 2026-12-16 (refactor round 2, R2-15, gap-62db53): Will decided on 2026-12-15 (CORE-16) that the showcase caps
+  are enforced in its run path; with no run path yet the lead chose option 3. Enforcing all seven `[showcase.caps]`
+  is now part of this item's Done-when (task 9357), and until then `validate_showcase_mode` refuses a showcase
+  serve with `live_enabled = true` (`crates/roko-serve/src/lib.rs`, `LIVE_SLICES_REFUSAL`). The hold is unchanged.

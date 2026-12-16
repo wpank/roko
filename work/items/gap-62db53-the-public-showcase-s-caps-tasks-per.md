@@ -15,6 +15,9 @@ source = "refactor round 2 (R2-7 serve): Will's decision of 2026-12-15 on CORE-1
 discovered_from = "agent:refactor-2026-12-09 CORE-16"
 anchors = ["crates/roko-core/src/config/showcase.rs::ShowcaseCapsConfig", "crates/roko-serve/src/routes/showcase/mod.rs::routes"]
 links = { depends_on = [], blocks = [], related = ["gap-05c4c0"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qw 'fn showcase_mode_refuses_live_runs_while_nothing_holds_the_caps' crates/roko-serve/src/lib.rs && grep -q 'Task 9357.s live run route enforces all seven' work/items/gap-05c4c0-pk93-showcase-and-deploy-m1-homeostat-view.md && cargo test -p roko-serve --lib showcase_mode_refuses_live_runs_while_nothing_holds_the_caps"
 +++
 
 ## Problem

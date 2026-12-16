@@ -24,7 +24,8 @@ privy_workspace_id = "roko-showcase-privy-disabled-2e0c24bbd6947906d0c5ae1ec0547
 [showcase]
 enabled = true
 public_origin = "https://roko-showcase.fly.dev"
-# F1 is replay only.
+# F1 is replay only. Serve refuses true until the live run route that holds the caps below
+# exists (backlog task 9357, gap-62db53).
 live_enabled = false
 bundle_root = "/data/.roko/showcase/bundles"
 # "/" redirects to "/demo/"; the portal is not served.

@@ -1032,13 +1032,21 @@ tool_format = "openai_json"
 
     #[test]
     fn dispatch_surfaces_provide_episodes() {
-        let pipeline = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/plan_generate/pipeline.rs"
-        ))
-        .unwrap();
+        // generate_plan names the episode (pipeline.rs) and records it
+        // through its planner calls' phase (planner_call.rs).
+        let generator = ["pipeline.rs", "planner_call.rs"]
+            .map(|file| {
+                std::fs::read_to_string(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("src/plan_generate")
+                        .join(file),
+                )
+                .unwrap()
+            })
+            .concat();
         assert!(
-            pipeline.contains("\"plan-generate\"") && pipeline.contains("persist_capture_episode"),
+            generator.contains("\"plan-generate\"")
+                && generator.contains("persist_capture_episode"),
             "generate_plan must persist a plan-generate episode"
         );
     }

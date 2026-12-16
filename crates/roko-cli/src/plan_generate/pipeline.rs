@@ -9,22 +9,24 @@
 //! before it is written to `plans/<slug>/`, with its `plan.md` and any
 //! planner-written acceptance tests.
 //!
-//! This code lived in `prd.rs` until the PRD pipeline was removed on
-//! 2026-10-02 (tmp/workflow-audit).
+//! [`generate_plan`] runs five phases, each in a module beside this one:
+//! `inputs` (what the planner reads), `planner_call` (the planner calls and
+//! the first reply), `draft_repairs` (a reply made a plan roko can run),
+//! `candidates` (asking again, and the plan kept) and `write` (the plan
+//! written and checked as written). This module holds the request and
+//! progress types, the generation's clock, and the helpers the phases share:
+//! the prompts the planner is asked again with, a draft's TOML repairs and
+//! validation, and the spec-quality scores.
 
-use super::{
-    accept_blocks, check_reads, dry_run_fs, file_paths, named_files, overview, runnable, sizes,
-    source_checks, source_reads, symbol_reads,
-};
-use std::collections::{HashMap, HashSet};
+use super::draft_repairs::DraftRepairs;
+use super::planner_call::{PlanEpisode, Planner};
+use super::{candidates, dry_run_fs, inputs, planner_call, source_checks, write};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::agent_exec::{
-    AgentCrashClass, AgentExecOpts, SpendLimit, classify_agent_crash,
-    persist_capture_episode_distilled_by, run_agent, timed_out_after_secs,
-};
+use crate::agent_exec::{AgentCrashClass, AgentExecOpts, timed_out_after_secs};
 use crate::model_selection::{resolve_chat_host_planner_model, resolve_planner_model};
 use crate::plan_authoring::AuthoringSpend;
 use crate::runner::tui_bridge::TuiBridge;
@@ -39,7 +41,7 @@ use roko_learn::runtime_feedback::GenerationSourceChecks;
 pub use roko_learn::runtime_feedback::{ArtifactValidationReport, GenerationOutcome};
 
 /// How many tasks the tasks.toml files at `paths` hold together.
-fn generated_task_count(paths: &[PathBuf]) -> Result<usize> {
+pub(super) fn generated_task_count(paths: &[PathBuf]) -> Result<usize> {
     let mut task_count = 0usize;
     for path in paths {
         let tasks_file =
@@ -170,15 +172,15 @@ pub fn plan_source_document(plan_dir: &Path) -> Result<PathBuf> {
 }
 
 /// Characters of the model's output that a failed plan generation prints.
-const FAILURE_OUTPUT_CHARS: usize = 2000;
+pub(super) const FAILURE_OUTPUT_CHARS: usize = 2000;
 /// Characters of the model's output that a non-retriable agent error quotes.
-const AGENT_ERROR_PREVIEW_CHARS: usize = 500;
+pub(super) const AGENT_ERROR_PREVIEW_CHARS: usize = 500;
 /// Where, under the workspace's `.roko/`, a generation keeps the planner's
 /// replies that held no plan that validates, one directory per plan slug
 /// (bug-f0d60c).
-const REJECTED_DRAFTS_DIR: &str = "plan-drafts";
+pub(super) const REJECTED_DRAFTS_DIR: &str = "plan-drafts";
 /// Characters of a validation error that a progress report quotes.
-const PROGRESS_REASON_CHARS: usize = 200;
+pub(super) const PROGRESS_REASON_CHARS: usize = 200;
 
 /// The turns every planner call may take, generating or revising a plan
 /// (bug-09cc5f). Planning is Delta work (`OperatingFrequency::select` puts
@@ -191,7 +193,7 @@ pub(crate) const PLANNER_MAX_TURNS: u32 =
 /// What a failed planner call printed, as a line to add to its error: the
 /// provider's own message is what says a key is wrong or a server is
 /// unreachable (bug-59ed90). Empty when it printed nothing.
-fn agent_said(output: &str) -> String {
+pub(super) fn agent_said(output: &str) -> String {
     let output = output.trim();
     if output.is_empty() {
         String::new()
@@ -226,7 +228,7 @@ const DEFAULT_ESCALATION_CHAIN: &[&str] =
 ///
 /// When `models` is non-empty, only chain models it configures (by key or
 /// slug) are eligible. An empty map disables filtering (backward compat).
-fn next_tier_model(
+pub(super) fn next_tier_model(
     current: Option<&str>,
     tier_models: &HashMap<String, String>,
     models: &IndexMap<String, ModelProfile>,
@@ -426,7 +428,7 @@ pub struct PlanPhases {
 
 /// The clock of one plan generation (gap-61c95c): where its time goes,
 /// marked as it moves on.
-struct PlanClock {
+pub(super) struct PlanClock {
     started: Instant,
     marks: std::sync::Mutex<PlanClockMarks>,
 }
@@ -445,7 +447,7 @@ struct PlanClockMarks {
 }
 
 impl PlanClock {
-    fn new(started: Instant) -> Self {
+    pub(super) fn new(started: Instant) -> Self {
         Self {
             started,
             marks: std::sync::Mutex::default(),
@@ -459,13 +461,13 @@ impl PlanClock {
     }
 
     /// The lift ends: the first planner call is about to start.
-    fn lifted(&self) {
+    pub(super) fn lifted(&self) {
         self.marks().lifted.get_or_insert_with(Instant::now);
     }
 
     /// Run `call`, a planner call, counting its time as the planner's. The
     /// first one ends the lift.
-    async fn planner<T>(&self, call: impl std::future::Future<Output = T>) -> T {
+    pub(super) async fn planner<T>(&self, call: impl std::future::Future<Output = T>) -> T {
         {
             let now = Instant::now();
             let mut marks = self.marks();
@@ -481,18 +483,18 @@ impl PlanClock {
     }
 
     /// The written plan's validation starts.
-    fn validating(&self) {
+    pub(super) fn validating(&self) {
         self.marks().validating = Some(Instant::now());
     }
 
     /// The written plan's validation ended.
-    fn validated(&self) {
+    pub(super) fn validated(&self) {
         let mut marks = self.marks();
         marks.validate = marks.validating.map(|started| started.elapsed());
     }
 
     /// How long the generation has run, and where the time went.
-    fn read(&self) -> (u64, PlanPhases) {
+    pub(super) fn read(&self) -> (u64, PlanPhases) {
         let now = Instant::now();
         let marks = self.marks();
         let ms = |span: Duration| u64::try_from(span.as_millis()).unwrap_or(u64::MAX);
@@ -558,7 +560,7 @@ impl std::fmt::Display for PlanFailsValidation {
 impl std::error::Error for PlanFailsValidation {}
 
 /// What an unattended plan's planner reads after the request (bug-7a08a8).
-const UNATTENDED_PLANNER_NOTE: &str = "Nobody will review this plan or answer questions \
+pub(super) const UNATTENDED_PLANNER_NOTE: &str = "Nobody will review this plan or answer questions \
      about it before it runs. Decide every choice the request leaves open yourself, write each \
      decision into the task it affects (its description or an acceptance criterion, starting \
      with \"Assumption:\"), and leave every task's `open_questions` empty.";
@@ -587,7 +589,7 @@ fn has_own_answer(question: &str) -> bool {
 /// answer moved into its task's description, and one `task <id>: <question>`
 /// line per question moved (bug-7a08a8). A question with no answer stays, and
 /// keeps the plan from running (PLAN_045).
-fn fold_answered_questions(plan: &str) -> Result<(String, Vec<String>)> {
+pub(super) fn fold_answered_questions(plan: &str) -> Result<(String, Vec<String>)> {
     let mut root: toml::Value = toml::from_str(plan).context("parse the plan")?;
     let mut folded = Vec::new();
     let tasks = root.get_mut("task").and_then(toml::Value::as_array_mut);
@@ -647,9 +649,9 @@ fn fold_answered_questions(plan: &str) -> Result<(String, Vec<String>)> {
 /// How much of its source a planner reads inline, and how many repository
 /// files it may open, by its context window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PlannerBudget {
+pub(super) struct PlannerBudget {
     /// Characters of source in the prompt.
-    source_chars: usize,
+    pub(super) source_chars: usize,
     /// Repository files the planner may read.
     read_files: usize,
 }
@@ -664,7 +666,7 @@ impl PlannerBudget {
 
     /// A quarter of a `window`-token context for the source (about four
     /// characters a token), and one file per 2,000 tokens of another quarter.
-    fn for_context_window(window: Option<u64>) -> Self {
+    pub(super) fn for_context_window(window: Option<u64>) -> Self {
         let Some(quarter) = window.map(|window| usize::try_from(window / 4).unwrap_or(usize::MAX))
         else {
             return Self::SMALL;
@@ -692,13 +694,13 @@ pub(crate) fn planner_context_window(
 /// A candidate plan's spec-quality scores, by the static rules
 /// ([`roko_gate::spec_quality`], sq-3), as generation acts on them (3218).
 #[derive(Debug, Clone)]
-struct SpecScores {
+pub(super) struct SpecScores {
     /// One `task <id> <rule>: <detail>` line per hard fail.
-    hard_fails: Vec<String>,
+    pub(super) hard_fails: Vec<String>,
     /// The mean task score, 0–100.
-    mean: f64,
+    pub(super) mean: f64,
     /// The lowest task score.
-    min: f64,
+    pub(super) min: f64,
     /// Tasks per band.
     bands: std::collections::BTreeMap<&'static str, usize>,
     /// One line per task below `allow_threshold`, naming the rules it scored
@@ -709,12 +711,12 @@ struct SpecScores {
 impl SpecScores {
     /// Whether generation asks the planner once more: a plan mean below
     /// `allow_threshold`, or a task below `block_threshold`.
-    fn is_weak(&self, config: &roko_core::config::SpecQualityConfig) -> bool {
+    pub(super) fn is_weak(&self, config: &roko_core::config::SpecQualityConfig) -> bool {
         self.mean < config.allow_threshold || self.min < config.block_threshold
     }
 
     /// The line generation prints.
-    fn summary_line(&self) -> String {
+    pub(super) fn summary_line(&self) -> String {
         let bands: Vec<String> = ["A", "B", "C", "D"]
             .iter()
             .map(|band| format!("{band} {}", self.bands.get(band).copied().unwrap_or(0)))
@@ -728,7 +730,10 @@ impl SpecScores {
     }
 
     /// What [`GenerationOutcome`] records.
-    fn record(&self, regenerated: bool) -> roko_learn::runtime_feedback::GenerationSpecQuality {
+    pub(super) fn record(
+        &self,
+        regenerated: bool,
+    ) -> roko_learn::runtime_feedback::GenerationSpecQuality {
         roko_learn::runtime_feedback::GenerationSpecQuality {
             mean: self.mean,
             min: self.min,
@@ -744,7 +749,7 @@ impl SpecScores {
 
 /// Score a candidate `tasks.toml` against the workspace at `workdir`; `None`
 /// when `[spec_quality] mode = "off"` or nothing could be scored.
-fn spec_scores(
+pub(super) fn spec_scores(
     candidate: &str,
     workdir: &Path,
     config: &roko_core::config::SpecQualityConfig,
@@ -817,7 +822,11 @@ fn hard_fail_name(rule: &str) -> &'static str {
 /// The prompt that asks the planner once more for a weak plan (3218): the
 /// original request, the plan it wrote, and each weak task's rules that
 /// scored 0.
-fn spec_regeneration_prompt(task_prompt: &str, plan: &str, scores: &SpecScores) -> String {
+pub(super) fn spec_regeneration_prompt(
+    task_prompt: &str,
+    plan: &str,
+    scores: &SpecScores,
+) -> String {
     format!(
         "{task_prompt}\n\n---\n\nYour plan below scored low on spec quality (mean {:.1}, \
          lowest task {:.1}). Each weak task lists the spec rules it scored 0 on:\n{}\n\n\
@@ -833,7 +842,7 @@ fn spec_regeneration_prompt(task_prompt: &str, plan: &str, scores: &SpecScores) 
 
 /// bug-59ed90: the checks of a candidate `tasks.toml` that hide their test
 /// runner's output, one PLAN_050 line each; none when it does not parse.
-fn hidden_output_lines(candidate: &str) -> Vec<String> {
+pub(super) fn hidden_output_lines(candidate: &str) -> Vec<String> {
     TasksFile::parse_str(candidate).map_or_else(
         |_| Vec::new(),
         |tasks_file| {
@@ -848,7 +857,11 @@ fn hidden_output_lines(candidate: &str) -> Vec<String> {
 /// The prompt that asks the planner once more for a plan whose checks hide
 /// their test runner's output (bug-59ed90): the original request, the plan it
 /// wrote, and each such check.
-fn hidden_output_regeneration_prompt(task_prompt: &str, plan: &str, hidden: &[String]) -> String {
+pub(super) fn hidden_output_regeneration_prompt(
+    task_prompt: &str,
+    plan: &str,
+    hidden: &[String],
+) -> String {
     format!(
         "{task_prompt}\n\n---\n\nThese checks of your plan below hide their test runner's \
          output, so when one fails neither the retry nor the person can see why:\n{}\n\n\
@@ -870,7 +883,7 @@ fn hidden_output_regeneration_prompt(task_prompt: &str, plan: &str, hidden: &[St
 /// that saw only the error, the reply's first 2,000 characters and a one-task
 /// template rebuilt a smaller plan from the template, and the source's
 /// acceptance checks were lost.
-fn extraction_retry_prompt(
+pub(super) fn extraction_retry_prompt(
     task_prompt: &str,
     kind: &str,
     reply: &str,
@@ -899,7 +912,7 @@ fn extraction_retry_prompt(
 /// changed can be read afterwards. The first draft a generation keeps
 /// replaces the drafts an earlier generation of the slug kept. A draft that
 /// cannot be written is only logged.
-fn keep_rejected_draft(
+pub(super) fn keep_rejected_draft(
     workdir: &Path,
     slug: &str,
     n: u32,
@@ -949,7 +962,7 @@ const DOCUMENT_EXTENSIONS: &[&str] = &["adoc", "markdown", "md", "rst", "txt"];
 /// limit (bug-27f00b), since a document's length is not what a tier sizes,
 /// and splitting one document across tasks fragments its ownership. Returns
 /// one line per repair.
-fn repair_generated_draft(
+pub(super) fn repair_generated_draft(
     plan: &mut TasksFile,
     policy: crate::plan_policy::PlanExecutionPolicy,
     workdir: &Path,
@@ -1032,7 +1045,7 @@ fn repair_generated_draft(
 /// one, and the draft failed to parse and went back for a whole new one. A
 /// draft that does not parse, or has no such step, comes back as it was.
 /// Returns the draft and one line per step changed.
-fn wrap_command_steps(toml: &str) -> (String, Vec<String>) {
+pub(super) fn wrap_command_steps(toml: &str) -> (String, Vec<String>) {
     let Ok(mut root) = toml::from_str::<toml::Value>(&crate::task_parser::repair_toml(toml)) else {
         return (toml.to_string(), Vec::new());
     };
@@ -1087,31 +1100,31 @@ fn wrap_table_steps(table: &mut toml::map::Map<String, toml::Value>, owner: &str
 }
 
 /// A plan source, read for the planner.
-struct ReadSource<'a> {
+pub(super) struct ReadSource<'a> {
     origin: PlanSource<'a>,
     /// What the planner plans from.
-    content: String,
+    pub(super) content: String,
     /// What the prompt calls it (`prompt`, `file`, `notes`, `plan`).
-    kind: String,
+    pub(super) kind: String,
     /// The file the content came from, which the planner need not reopen.
     path: Option<PathBuf>,
     /// Keywords for the repository context, beside the slug's.
-    title: String,
-    template: crate::plan_generate::PlanTemplateKind,
+    pub(super) title: String,
+    pub(super) template: crate::plan_generate::PlanTemplateKind,
     /// The plan being regenerated, for [`PlanSource::Regenerate`].
-    regeneration: Option<Regeneration>,
+    pub(super) regeneration: Option<Regeneration>,
 }
 
 /// A plan being regenerated in place: its directory and current tasks.toml,
 /// parsed or why it does not parse.
-struct Regeneration {
-    plan_dir: PathBuf,
+pub(super) struct Regeneration {
+    pub(super) plan_dir: PathBuf,
     existing_toml: String,
     existing: Result<TasksFile, String>,
 }
 
 impl<'a> ReadSource<'a> {
-    fn read(origin: PlanSource<'a>) -> Result<Self> {
+    pub(super) fn read(origin: PlanSource<'a>) -> Result<Self> {
         let read = |path: &Path| {
             std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))
         };
@@ -1150,7 +1163,7 @@ impl<'a> ReadSource<'a> {
     }
 
     /// The `task_id` and task kind of the planner call's episode.
-    fn episode(&self, slug: &str) -> (String, &'static str) {
+    pub(super) fn episode(&self, slug: &str) -> (String, &'static str) {
         match self.origin {
             PlanSource::Text { .. } => (format!("plan:generate:{slug}"), "plan-generate"),
             PlanSource::Regenerate(_) => (format!("plan:regenerate:{slug}"), "plan-regenerate"),
@@ -1160,7 +1173,7 @@ impl<'a> ReadSource<'a> {
 
 /// The planner's task prompt: `source` within `budget`, what to output, and
 /// the checks the output must pass. `extra` follows the source.
-fn plan_task_prompt(
+pub(super) fn plan_task_prompt(
     source: &ReadSource<'_>,
     slug: &str,
     budget: PlannerBudget,
@@ -1232,7 +1245,7 @@ fn plan_task_prompt(
 
 /// The tasks of `plan` that write into `plan_dir`, the directory the plan is
 /// written to (bug-27f00b), each as "T1 writes `plans/x/plan.md`".
-fn own_plan_writers(plan: &TasksFile, plan_dir: &Path, workdir: &Path) -> Vec<String> {
+pub(super) fn own_plan_writers(plan: &TasksFile, plan_dir: &Path, workdir: &Path) -> Vec<String> {
     let Ok(own) = plan_dir.strip_prefix(workdir) else {
         return Vec::new();
     };
@@ -1258,7 +1271,7 @@ fn own_plan_writers(plan: &TasksFile, plan_dir: &Path, workdir: &Path) -> Vec<St
 /// anything: a person reading the plan sees what the planner wrote and what
 /// roko fixed. The Hermes plugin's plan sheet finds the section by its
 /// heading, its first line and its `- ` items: keep all three as they are.
-fn with_repairs(mut plan_md: String, repairs: &[String]) -> String {
+pub(super) fn with_repairs(mut plan_md: String, repairs: &[String]) -> String {
     if repairs.is_empty() {
         return plan_md;
     }
@@ -1277,7 +1290,7 @@ fn with_repairs(mut plan_md: String, repairs: &[String]) -> String {
 /// list (bug-daa54e): which, and how their tasks run: together with a
 /// worktree per task, their edits meeting at merge, and in turn in one shared
 /// tree. `None` when no task shares one.
-fn shared_registration_note(plan: &TasksFile) -> Option<String> {
+pub(super) fn shared_registration_note(plan: &TasksFile) -> Option<String> {
     let mut shared: Vec<(String, Vec<String>)> = Vec::new();
     for task in &plan.tasks {
         for file in task
@@ -1312,7 +1325,7 @@ const WORKSPACE_NOTE_ENTRIES: usize = 20;
 /// The planner prompt's note on a workspace it gets no repository map of
 /// (bug-27f00b): what its top level holds, hidden entries left out, and
 /// that a file a task creates belongs in its `files`.
-fn workspace_note(workdir: &Path) -> String {
+pub(super) fn workspace_note(workdir: &Path) -> String {
     let mut entries: Vec<String> = std::fs::read_dir(workdir)
         .map(|entries| {
             entries
@@ -1347,7 +1360,10 @@ const KNOWN_FAILURE_PATTERNS: usize = 5;
 /// that recurred, have a verified fix and are about a crate whose
 /// `crates/<name>` path `source` mentions (`ErrorPatternStore::resolved_for`),
 /// with the keys of those patterns. `None` when none applies.
-fn known_failure_patterns(workdir: &Path, source: &str) -> Option<(String, Vec<String>)> {
+pub(super) fn known_failure_patterns(
+    workdir: &Path,
+    source: &str,
+) -> Option<(String, Vec<String>)> {
     use roko_learn::error_pattern_store::{ERROR_PATTERNS_FILE, ErrorPatternStore};
     use std::fmt::Write as _;
 
@@ -1404,7 +1420,7 @@ pub fn plan_dir_slug(plan_dir: &Path) -> String {
 /// Write `validated_toml`, a regeneration of `regeneration`'s plan, into
 /// `plan_dir`, keeping each unchanged done task done, and say which tasks
 /// kept their status.
-fn write_regenerated_plan(
+pub(super) fn write_regenerated_plan(
     regeneration: &Regeneration,
     plan_dir: &Path,
     validated_toml: &str,
@@ -1431,7 +1447,7 @@ fn write_regenerated_plan(
 
 /// Why a planner call failed, for [`PlanProgress::reason`]: the time limit it
 /// ran into, or its crash class's hint (gap-11d870).
-fn planner_call_failure(class: AgentCrashClass, output: &str) -> String {
+pub(super) fn planner_call_failure(class: AgentCrashClass, output: &str) -> String {
     match timed_out_after_secs(output) {
         Some(limit) => {
             format!("the planner call ran into roko's {limit} s limit for one call and was stopped")
@@ -1440,10 +1456,62 @@ fn planner_call_failure(class: AgentCrashClass, output: &str) -> String {
     }
 }
 
+/// What a generation's planner calls may cost together, in USD (gap-18bfa2):
+/// `max_usd`, else `[authoring] max_generation_usd`; `None`, for 0, sets no
+/// cap. Once the calls have cost it, no further call is made.
+fn generation_cap(max_usd: Option<f64>, workdir: &Path) -> Option<f64> {
+    let cap = max_usd
+        .unwrap_or_else(|| {
+            roko_core::config::loader::load_config_unified(workdir).map_or(
+                roko_core::config::schema::DEFAULT_MAX_GENERATION_USD,
+                |config| config.authoring.max_generation_usd,
+            )
+        })
+        .max(0.0);
+    (cap > 0.0).then_some(cap)
+}
+
+/// The model a generation plans with: `model`, else the planner model.
+/// Callers that pass no model (the serve runtime) plan with the planner
+/// model; a chat host's, with one roko's own tool loop runs (bug-a0432b).
+fn generation_planner_model(
+    model: Option<&str>,
+    for_chat_host: bool,
+    workdir: &Path,
+) -> Result<String> {
+    match model {
+        Some(model) => Ok(model.to_string()),
+        None if for_chat_host => resolve_chat_host_planner_model(workdir, "a chat host's request"),
+        None => resolve_planner_model(workdir, None, "plan generation"),
+    }
+}
+
+/// Where a generation's plan directories go: `requested`, else the
+/// workspace plans directory. A requested root in the workspace `workdir`
+/// follows a dry run into its scratch copy `workdir_ref`.
+fn generation_plans_root(requested: Option<&Path>, workdir: &Path, workdir_ref: &Path) -> PathBuf {
+    requested.map_or_else(
+        || workspace_plans_dir(workdir_ref),
+        |root| {
+            root.strip_prefix(workdir).map_or_else(
+                |_| root.to_path_buf(),
+                |relative| workdir_ref.join(relative),
+            )
+        },
+    )
+}
+
 /// Generate one plan from `request`'s source. The planner model writes a
 /// tasks.toml, which is repaired, validated and checked against the
 /// generated-plan policy (retrying, and escalating the model, when it fails)
 /// before it is written under the plans root.
+///
+/// The generation runs in five phases, each in a module beside this one:
+/// `inputs` gathers what the planner reads, `planner_call` makes the planner
+/// calls and gets the first reply, `draft_repairs` makes a reply a plan roko
+/// can run, `candidates` asks again and keeps the better plan, and `write`
+/// writes the plan and checks it as written. This function sets up what they
+/// share and hands each phase's output to the next.
 pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, GenerationOutcome)> {
     let PlanRequest {
         source,
@@ -1463,22 +1531,6 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
         source_path,
         quiet,
     } = request;
-    // A caller that shows the generation (`roko run --plan`, gap-3436e7) gets
-    // none of these lines.
-    macro_rules! say {
-        ($($line:tt)*) => {
-            if !quiet {
-                eprintln!($($line)*);
-            }
-        };
-    }
-    macro_rules! say_out {
-        ($($line:tt)*) => {
-            if !quiet {
-                println!($($line)*);
-            }
-        };
-    }
     let requested_plans_root = requested_plans_root.or(match source {
         PlanSource::Regenerate(plan_dir) => plan_dir.parent(),
         _ => None,
@@ -1490,9 +1542,13 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
         let clock = PlanClock::new(t_total);
         let t_phase = Instant::now();
         let source = ReadSource::read(source)?;
-        let template_kind = source.template;
-        let template_guidance = crate::plan_generate::render_plan_template_guidance(template_kind);
-        say_out!("📋 Generating a plan from the {}: {slug}", source.kind);
+        let template_guidance =
+            crate::plan_generate::render_plan_template_guidance(source.template);
+        say_out!(
+            quiet,
+            "📋 Generating a plan from the {}: {slug}",
+            source.kind
+        );
 
         let dry_run_workdir = if dry_run {
             Some(dry_run_fs::DryRunWorkspace::new(&workdir)?)
@@ -1507,71 +1563,10 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
         let spend = AuthoringSpend::generation(workdir_ref, slug, live);
 
         let resolved = crate::load_resolved_config(workdir_ref)?;
-        // gap-18bfa2: what the planner calls may cost together. Once they
-        // have, no further call is made.
-        let cap = max_usd
-            .unwrap_or_else(|| {
-                roko_core::config::loader::load_config_unified(workdir_ref).map_or(
-                    roko_core::config::schema::DEFAULT_MAX_GENERATION_USD,
-                    |config| config.authoring.max_generation_usd,
-                )
-            })
-            .max(0.0);
-        let capped = (cap > 0.0).then_some(cap);
-        // bug-187c5c: a planner call is made only while what the calls so far
-        // cost, and what the costliest of them cost, stay within the cap.
-        let cap_reached = || {
-            capped.and_then(|cap| {
-                let (spent, next) = (spend.spent_usd(), spend.costliest_call_usd());
-                if spent >= cap {
-                    Some(format!(
-                        "plan generation reached its spend cap: its {} planner call(s) cost \
-                         ${spent:.4} of ${cap:.2}",
-                        spend.calls()
-                    ))
-                } else if spent + next > cap {
-                    Some(format!(
-                        "plan generation would pass its spend cap with another planner call: \
-                         its {} call(s) cost ${spent:.4} of ${cap:.2}, and the next would cost \
-                         about ${next:.4}, as much as its costliest",
-                        spend.calls()
-                    ))
-                } else {
-                    None
-                }
-            })
-        };
-        // bug-187c5c: and the model calls of each planner call keep to what
-        // is left of it, with the costliest model call of the generation so
-        // far as the next one's cost.
-        let costliest_model_call = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let call_limit = || {
-            capped.map(|cap| {
-                Arc::new(SpendLimit::new(
-                    (cap - spend.spent_usd()).max(0.0),
-                    Arc::clone(&costliest_model_call),
-                ))
-            })
-        };
-        // An improvement the cap leaves out is said, and skipped.
-        let skip_for_cap = |improvement: &str| match cap_reached() {
-            Some(reached) => {
-                say!("  {reached}, so the planner is not asked to {improvement}");
-                true
-            }
-            None => false,
-        };
+        let capped = generation_cap(max_usd, workdir_ref);
         // Generated `rung` hints must name a rung of this ladder.
         let ladder = crate::plan_validate::workspace_ladder(workdir_ref);
-        // Callers that pass no model (the serve runtime) plan with the
-        // planner model.
-        let planner_model = match model {
-            Some(model) => model.to_string(),
-            None if for_chat_host => {
-                resolve_chat_host_planner_model(workdir_ref, "a chat host's request")?
-            }
-            None => resolve_planner_model(workdir_ref, None, "plan generation")?,
-        };
+        let planner_model = generation_planner_model(model, for_chat_host, workdir_ref)?;
         // bug-a0432b: a chat host's plan writing is distilled by its planner,
         // and its retries escalate only to a model roko's own tool loop runs.
         let distiller = for_chat_host.then_some(planner_model.as_str());
@@ -1582,70 +1577,11 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
         } else {
             Vec::new()
         };
-        // gap-11d870: say what the generation is doing each time it moves
-        // on. A stage that makes a planner call counts that call.
-        let last_stage = std::sync::Mutex::new(None::<PlanProgress>);
-        let emit = |stage: PlanProgress| {
-            if let Some(progress) = &progress {
-                progress(&stage);
-            }
-            *last_stage
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stage);
-        };
-        let report = |stage: &'static str,
-                      (attempt, attempts): (u32, u32),
-                      reason: Option<String>,
-                      model: &str| {
-            let calling = !matches!(stage, "writing" | "recording");
-            let (elapsed_ms, phases) = clock.read();
-            emit(PlanProgress {
-                stage,
-                attempt,
-                attempts,
-                reason,
-                model: model.to_string(),
-                calls: spend.calls() + u32::from(calling),
-                cost_usd: spend.spent_usd(),
-                max_usd: capped,
-                elapsed_ms,
-                phases,
-            });
-        };
-        // bug-1602d4: the stage again once its planner call has ended, with
-        // the call counted and its spend in, rather than only when the next
-        // stage starts.
-        let report_spend = || {
-            let last = last_stage
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            if let Some(stage) = last {
-                let (elapsed_ms, phases) = clock.read();
-                emit(PlanProgress {
-                    calls: spend.calls(),
-                    cost_usd: spend.spent_usd(),
-                    elapsed_ms,
-                    phases,
-                    ..stage
-                });
-            }
-        };
         let system = augment_generator_system_prompt(
             crate::plan_generate::build_generator_system_prompt(workdir_ref),
             failure_context,
         );
-        // A requested plans root in the workspace follows a dry run into its
-        // scratch copy.
-        let plans_root = requested_plans_root.map_or_else(
-            || workspace_plans_dir(workdir_ref),
-            |root| {
-                root.strip_prefix(&workdir).map_or_else(
-                    |_| root.to_path_buf(),
-                    |relative| workdir_ref.join(relative),
-                )
-            },
-        );
+        let plans_root = generation_plans_root(requested_plans_root, &workdir, workdir_ref);
         // A regenerated plan keeps its directory, whatever its slug.
         let plan_dir = match &source.regeneration {
             Some(regeneration) => {
@@ -1657,1494 +1593,147 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
         let tasks_before = dry_run_fs::snapshot_tasks_files(&plans_root);
         let init_ms = t_phase.elapsed().as_millis();
 
-        // Build repo context to ground the planning agent in actual repository
-        // structure. Keywords come from the plan slug and the source's title.
+        // Phase 1: what the planner reads.
         let t_phase = Instant::now();
-        let title = source.title.as_str();
-        let mut feature_keywords: Vec<String> = slug
-            .split(|c: char| c == '-' || c == '_' || c.is_whitespace())
-            .chain(title.split(|c: char| c == '-' || c == '_' || c.is_whitespace()))
-            .filter(|w| w.len() >= 3)
-            .map(|w| w.to_lowercase())
-            .collect();
-        feature_keywords.sort_unstable();
-        feature_keywords.dedup();
-        feature_keywords.truncate(10);
-        let keyword_refs: Vec<&str> = feature_keywords.iter().map(String::as_str).collect();
-        // Skip repo context scanning for workspaces without source code
-        // (e.g. freshly-initialized workspaces from `roko init`).
-        let has_source_code = workdir_ref.join("src").is_dir()
-            || workdir_ref.join("crates").is_dir()
-            || workdir_ref.join("lib").is_dir()
-            || workdir_ref.join("Cargo.toml").is_file()
-            || workdir_ref.join("package.json").is_file();
-        let repo_context_section: Option<String> = if has_source_code {
-            match crate::repo_context::build_repo_context(workdir_ref, &keyword_refs).await {
-                Ok(repo_context) => {
-                    if !repo_context.context_root_verified {
-                        say!(
-                            "warning: repository context not verified for keywords {:?}; \
-                             generated plan may reference nonexistent code.",
-                            feature_keywords
-                        );
-                    }
-                    Some(repo_context.to_prompt_section())
-                }
-                Err(err) => {
-                    say!(
-                        "warning: repository context unavailable for keywords {:?}: {err}",
-                        feature_keywords
-                    );
-                    None
-                }
-            }
-        } else {
-            None // Empty workspace — skip context scanning
-        };
-        let context_ms = t_phase.elapsed().as_millis();
-        let t_phase = Instant::now();
-        let mut extra = String::new();
-        if let Some(context) = context.map(str::trim).filter(|context| !context.is_empty()) {
-            extra.push_str("\n\n");
-            extra.push_str(context);
-        }
-        if let Some(repo_context) = &repo_context_section {
-            extra.push_str("\n\n---\n\n");
-            extra.push_str(repo_context);
-        } else {
-            // bug-27f00b: without a repository map, the planner still sees
-            // what the workspace holds, and that a new file is a task's to
-            // create.
-            extra.push_str("\n\n---\n\n");
-            extra.push_str(&workspace_note(workdir_ref));
-        }
-        // What has kept failing in the crates the source touches, and what
-        // fixed it (backlog 4126). Nothing withholds the block yet, so its
-        // pattern ids are logged for a later plan-level arm to measure it.
-        if let Some((patterns, pattern_ids)) = known_failure_patterns(&workdir, &source.content) {
-            tracing::info!(
-                slug,
-                ?pattern_ids,
-                "plan generate: known failure patterns in the planner prompt"
-            );
-            extra.push_str("\n\n---\n\n");
-            extra.push_str(&patterns);
-        }
-        // gap-dc5d7c: the checks the source states, each to be kept as a
-        // verify step or dropped with a reason.
-        let mut checks = source_checks::source_checks(&source.content);
-        // Round v7, phase 0: a chat host that read a spec sends a summary
-        // that names it and states no check. Such a request is planned with
-        // the checks of the documents it names, which the planner reads.
-        let documents = if checks.is_empty() {
-            let mut documents = source_checks::named_documents(&source.content, workdir_ref);
-            documents.retain(|document| !source_checks::source_checks(&document.text).is_empty());
-            checks = source_checks::document_checks(&documents);
-            documents
-        } else {
-            Vec::new()
-        };
-        if !documents.is_empty() {
-            let names: Vec<String> = documents
-                .iter()
-                .map(|document| format!("`{}`", document.path))
-                .collect();
-            say_out!(
-                "📋 The {} states no checks itself; planning with the {} checks of {}",
-                source.kind,
-                checks.len(),
-                names.join(", ")
-            );
-            let chars = PlannerBudget::for_context_window(planner_context_window(
-                &resolved.config.models,
-                &planner_model,
-            ))
-            .source_chars;
-            extra.push_str("\n\n---\n\n");
-            extra.push_str(&source_checks::documents_block(
-                &documents,
-                &source.kind,
-                chars,
-            ));
-        }
-        // gap-ecafde: what this machine can run; bug-8fe462: the commands
-        // that run checks stated as unittest ids, wildcards expanded.
-        let probe = runnable::Probe::default();
-        source_checks::attach_runs(&mut checks, workdir_ref, &probe);
-        if !checks.is_empty() {
-            tracing::info!(
-                slug,
-                checks = checks.len(),
-                "plan generate: source checks in the planner prompt"
-            );
-            extra.push_str("\n\n---\n\n");
-            extra.push_str(&source_checks::planner_block(
-                &checks,
-                &source_checks::checks_stated_by(&source.kind, &documents),
-            ));
-        }
-        // gap-ecafde: the test runners this machine has, which a check must
-        // use to be able to pass.
-        if let Some(runners) = runnable::runners_block(workdir_ref, &probe) {
-            extra.push_str("\n\n---\n\n");
-            extra.push_str(&runners);
-        }
-        if unattended {
-            extra.push_str("\n\n---\n\n");
-            extra.push_str(UNATTENDED_PLANNER_NOTE);
-        }
-
-        // A planner with a large context window sees the whole source
-        // (gap-2623b2); the old fixed caps are the floor.
-        let budget = PlannerBudget::for_context_window(planner_context_window(
+        let inputs = inputs::gather(
+            &source,
+            slug,
+            &workdir,
+            workdir_ref,
+            context,
+            unattended,
             &resolved.config.models,
             &planner_model,
-        ));
-        let task_prompt = plan_task_prompt(&source, slug, budget, &template_guidance, &extra);
+            &template_guidance,
+            quiet,
+        )
+        .await;
+        let context_ms = inputs.context_ms;
+        let prompt_ms = t_phase.elapsed().as_millis().saturating_sub(context_ms);
 
-        let prompt_ms = t_phase.elapsed().as_millis();
+        // Phase 2: the planner's first reply, recorded as the plan-authoring
+        // episode, which starts here (bug-41e2de).
         let t_phase = Instant::now();
         let (task_id, task_kind) = source.episode(slug);
         let effective_model = Some(planner_model.as_str());
-        // The plan episodes' agent label: the configured `[agent] command`,
-        // or `claude` when no config layer sets one.
-        let plan_agent_command = if resolved.sources.agent_command == crate::config::Source::Default
-        {
-            "claude".to_string()
-        } else {
-            resolved.config.agent.command.clone()
+        let episode = PlanEpisode {
+            workdir: workdir_ref,
+            // The plan episodes' agent label: the configured `[agent]
+            // command`, or `claude` when no config layer sets one.
+            agent_command: if resolved.sources.agent_command == crate::config::Source::Default {
+                "claude".to_string()
+            } else {
+                resolved.config.agent.command.clone()
+            },
+            model: effective_model,
+            task_kind,
+            task_id,
+            prompt: &inputs.task_prompt,
+            started_at: chrono::Utc::now(),
+            started: Instant::now(),
+            distiller,
         };
-        // The plan-authoring episode starts here (bug-41e2de).
-        let plan_started_at = chrono::Utc::now();
-        let plan_started = Instant::now();
-        say!("  Generating plan: {slug}");
         // Every planner call is the strategist with read-only tools under the
         // planner's own turn cap (bug-09cc5f); the calls after this one change
         // its prompt, and a validation retry its model.
-        let planner_call = AgentExecOpts {
-            prompt: &task_prompt,
-            workdir: workdir_ref,
-            model: effective_model,
-            effort: Some(planner_effort),
-            system_prompt: Some(&system),
-            resume_session: None,
-            env_vars: &resolved.config.agent.env,
-            role: Some("strategist"),
-            allowed_tools: Some("Read,Grep,Glob"),
-            max_turns: Some(PLANNER_MAX_TURNS),
-            spend_limit: None,
-        };
-        clock.lifted();
-        report("planning", (1, 1), None, planner_model.as_str());
-        let limit = call_limit();
-        let call = clock
-            .planner(run_agent(
-                AgentExecOpts {
-                    spend_limit: limit.as_ref(),
-                    ..planner_call
-                },
-                None,
-            ))
-            .await?;
-        spend.record(&call).await;
-        report_spend();
-        let (exit_code, output) = (call.exit_code, call.output);
-        let agent_ms = t_phase.elapsed().as_millis();
-        let t_phase = Instant::now();
-        if exit_code == 0 {
-            say!("  ✓ Plan generated for: {slug}");
-        } else {
-            say!("  ✗ Plan generation failed");
-        }
-        tracing::info!(
-            exit_code,
-            output_len = output.len(),
-            output_trimmed_len = output.trim().len(),
-            "plan generate: agent returned"
-        );
-        // ── Crash classification and retry for non-zero exit codes ──────
-        let (_exit_code, output) = if exit_code != 0 {
-            let crash_class = classify_agent_crash(&output);
-            let _ = persist_capture_episode_distilled_by(
-                workdir_ref,
-                &plan_agent_command,
-                effective_model,
-                task_kind,
-                &task_id,
-                &task_prompt,
-                &output,
-                false,
-                plan_started_at,
-                plan_started.elapsed().as_millis() as u64,
-                None,
-                distiller,
-            )
-            .await;
-
-            // Auth errors: fail fast with actionable message.
-            if matches!(crash_class, AgentCrashClass::AuthenticationError) {
-                return Err(anyhow!(
-                    "plan generation agent auth failure (exit code {exit_code}): {}{}\n\
-                     Hint: check the API key of the planner model `{planner_model}`'s provider \
-                     in roko.toml or ~/.roko/.env",
-                    crash_class.recovery_hint(),
-                    agent_said(&output)
-                ));
-            }
-
-            // bug-09cc5f: a planner that used every turn it had is not asked
-            // again; the same prompt under the same cap would most likely
-            // stop there too.
-            if matches!(crash_class, AgentCrashClass::TurnCapReached) {
-                return Err(anyhow!(
-                    "plan generation stopped: the planner ran out of turns before it wrote the \
-                     plan. Hint: {}{}",
-                    crash_class.recovery_hint(),
-                    agent_said(&output)
-                ));
-            }
-
-            // bug-187c5c: a planner call stopped at what was left of the cap
-            // is not made again, and no plan was written.
-            if matches!(crash_class, AgentCrashClass::BudgetExhausted) {
-                return Err(anyhow!(
-                    "plan generation reached its spend cap: its {} planner call(s) cost ${:.4}, \
-                     and the planner stopped before it wrote the plan: {}; no plan was written. \
-                     Hint: raise `[authoring] max_generation_usd`, or pass `--max-usd` to `roko \
-                     plan generate`",
-                    spend.calls(),
-                    spend.spent_usd(),
-                    output.trim()
-                ));
-            }
-
-            // Non-retriable errors (model not found, context overflow): fail
-            // immediately because a retry will hit the same permanent error.
-            if !crash_class.is_retriable() {
-                let preview = crate::run::truncate(&output, AGENT_ERROR_PREVIEW_CHARS);
-                return Err(anyhow!(
-                    "plan generation agent failed (exit code {exit_code}, {crash_class:?}): \
-                     {preview}\nHint: {}",
-                    crash_class.recovery_hint()
-                ));
-            }
-
-            // Retriable errors (rate limit, network, timeout, unknown): retry
-            // with exponential back-off. Unknown crashes (signal/OOM/transient)
-            // get 2 attempts; rate-limit / network get 3. A call that ran into
-            // the time limit gets 1: each attempt can take that long again
-            // (gap-11d870).
-            let max_crash_retries: u32 = match crash_class {
-                AgentCrashClass::Timeout => 1,
-                AgentCrashClass::Unknown => 2,
-                _ => 3,
-            };
-            let mut last_exit_code = exit_code;
-            let mut last_output = output;
-
-            for attempt in 1..=max_crash_retries {
-                let retry_class = classify_agent_crash(&last_output);
-                if let Some(reached) = cap_reached() {
-                    return Err(anyhow!(
-                        "{reached}, so it stopped before retrying a planner call that failed: \
-                         {}{}\nHint: raise `[authoring] max_generation_usd`, or pass \
-                         `--max-usd` to `roko plan generate`",
-                        retry_class.recovery_hint(),
-                        agent_said(&last_output)
-                    ));
-                }
-                report(
-                    "retrying",
-                    (attempt + 1, max_crash_retries + 1),
-                    Some(planner_call_failure(retry_class, &last_output)),
-                    planner_model.as_str(),
-                );
-                // Exponential back-off: 1 s, 2 s, 4 s …
-                let backoff_secs = 1u64 << (attempt - 1).min(3);
-                say!(
-                    "  plan generation agent {} (attempt {}/{}) \u{2014} \
-                     waiting {backoff_secs}s then retrying\u{2026}",
-                    retry_class.recovery_hint(),
-                    attempt,
-                    max_crash_retries + 1,
-                );
-                // The backoff is the planner's time, as its retry is.
-                let limit = call_limit();
-                let retry = clock
-                    .planner(async {
-                        tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
-                        run_agent(
-                            AgentExecOpts {
-                                spend_limit: limit.as_ref(),
-                                ..planner_call
-                            },
-                            None,
-                        )
-                        .await
-                    })
-                    .await?;
-                spend.record(&retry).await;
-                report_spend();
-                last_exit_code = retry.exit_code;
-                last_output = retry.output;
-                if last_exit_code == 0 {
-                    say!("  \u{2713} Retry {attempt} succeeded");
-                    break;
-                }
-            }
-
-            if last_exit_code != 0 {
-                let final_class = classify_agent_crash(&last_output);
-                if let Some(limit) = timed_out_after_secs(&last_output) {
-                    return Err(anyhow!(
-                        "plan generation stopped after {} planner calls: the last ran into \
-                         roko's {limit} s limit for one call and was stopped. Hint: {}",
-                        max_crash_retries + 1,
-                        final_class.recovery_hint(),
-                    ));
-                }
-                return Err(anyhow!(
-                    "plan generation agent failed after {} attempts \
-                     (last exit code {last_exit_code}): {}{}",
-                    max_crash_retries + 1,
-                    final_class.recovery_hint(),
-                    agent_said(&last_output)
-                ));
-            }
-
-            (last_exit_code, last_output)
-        } else {
-            (exit_code, output)
-        };
-        if output.trim().is_empty() {
-            let _ = persist_capture_episode_distilled_by(
-                workdir_ref,
-                &plan_agent_command,
-                effective_model,
-                task_kind,
-                &task_id,
-                &task_prompt,
-                &output,
-                false,
-                plan_started_at,
-                plan_started.elapsed().as_millis() as u64,
-                None,
-                distiller,
-            )
-            .await;
-            return Err(anyhow!(
-                "plan generation agent returned empty output for {slug} — \
-                 the model may not support the required output format"
-            ));
-        }
-
-        // Write files from agent output (strategist can't write files directly).
-        // Try fenced ```toml block first, then ```tasks.toml, then unfenced TOML.
-        //
-        // If extraction or validation fails, retry up to 2 times with the
-        // request, the reply and its errors (bug-f0d60c).
-        // gap-9e212c: the texts whose notes may size the plan's tasks.
-        let size_sources: Vec<&str> = std::iter::once(source.content.as_str())
-            .chain(documents.iter().map(|document| document.text.as_str()))
-            .collect();
-        // bug-60ad88: the workspace documents the plan is written from, the
-        // file the source is and the documents it names, which every task
-        // reads.
-        let mut source_documents: Vec<String> = source_path
-            .and_then(|path| source_reads::workspace_document(path, &workdir))
-            .into_iter()
-            .collect();
-        for document in &documents {
-            if !source_documents.contains(&document.path) {
-                source_documents.push(document.path.clone());
-            }
-        }
-        // bug-7c6f1b: a source that adds no file (phase 2.1's "No new
-        // files") gets no plan that lists one.
-        let no_new_files = size_sources
-            .iter()
-            .any(|text| file_paths::says_no_new_files(text));
-        // bug-aa93e9: the files the source tells a task to delete or change,
-        // which go in that task's files; the ones it deletes count toward no
-        // size limit.
-        let named = named_files::named_files(&size_sources, workdir_ref);
-        // gap-5c7f9a: the task count the notes for the planner state, and a
-        // draft's count when it differs.
-        let stated_tasks = sizes::stated_task_count(&size_sources);
-        let count_off = |plan: &str| -> Option<(usize, usize)> {
-            let stated = stated_tasks?;
-            let drafted = TasksFile::parse_str(plan).ok()?.tasks.len();
-            (drafted != stated).then_some((stated, drafted))
-        };
-        // gap-0fb7d9: with the draft it validates, what roko changed in it.
-        let extract_and_validate =
-            |raw: &str| -> std::result::Result<(String, Vec<String>), String> {
-                let toml_content = extract_fenced_block(raw, "toml")
-                    .or_else(|| extract_fenced_block(raw, "tasks.toml"))
-                    .or_else(|| extract_toml_content_fallback(raw));
-                tracing::info!(
-                    has_toml_block = toml_content.is_some(),
-                    toml_block_len = toml_content.map(|s| s.len()).unwrap_or(0),
-                    "plan generate: fenced block extraction"
-                );
-                let toml_content = toml_content
-                    .ok_or_else(|| "no TOML block found in agent output".to_string())?;
-
-                // Fast structural pre-check: verify required sections are present
-                // before attempting a full TOML parse.
-                if !toml_content.contains("[meta]") {
-                    return Err("TOML block is missing the required [meta] section".to_string());
-                }
-                if !toml_content.contains("[[task]]") {
-                    return Err("TOML block is missing required [[task]] entries".to_string());
-                }
-
-                // gap-4dd77d: a verify step written as its bare command is
-                // that step, not a parse error and a new draft.
-                let (toml_content, wrapped) = wrap_command_steps(toml_content);
-                let validated = validate_and_fix_generated_plan(
-                    &toml_content,
-                    slug,
-                    &resolved.config.models,
-                    resolved.config.agent.model.as_deref(),
-                    &ladder,
-                )
-                .map_err(|e| format!("{e:#}"))?;
-                let mut parsed = TasksFile::parse_str(&validated).map_err(|error| {
-                    format!("generated plan failed runtime parsing after repair: {error:#}")
-                })?;
-                let policy = crate::plan_policy::PlanExecutionPolicy::generated_for_environment(
-                    template_kind.max_task_count(),
-                );
-                // gap-b95913: what the planner need not be asked to fix; and
-                // gap-dc5d7c: a step that covers a source check by its id names
-                // a criterion of its task that states the check.
-                let mut repairs = wrapped;
-                repairs.extend(repair_generated_draft(
-                    &mut parsed,
-                    policy,
-                    workdir_ref,
-                    &source_documents,
-                ));
-                // bug-7c6f1b: under "No new files", a `files` path the
-                // workspace lacks names the file of that name its task reads;
-                // bug-ce1e4b: never one the source names.
-                repairs.extend(file_paths::repair_file_paths(
-                    &mut parsed,
-                    workdir_ref,
-                    no_new_files,
-                    &size_sources,
-                ));
-                // bug-60ad88: every task reads the documents the plan is
-                // written from.
-                // The documents are no part of a generated task's budget;
-                // the lane that runs the plan still caps its reads.
-                repairs.extend(source_reads::repair_source_reads(
-                    &mut parsed,
-                    workdir_ref,
-                    &source_documents,
-                    crate::plan_policy::PlanExecutionPolicy::for_environment()
-                        .max_read_files_per_task,
-                ));
-                // bug-417c4a: a symbol a task anchors in a file it does not
-                // read brings that file into its reads, or becomes a note
-                // when no file holds it yet, instead of a new draft.
-                repairs.extend(symbol_reads::repair_symbol_anchors(
-                    &mut parsed,
-                    workdir_ref,
-                    policy,
-                ));
-                // bug-aa93e9: a file the source tells a task to delete or
-                // change is in the files of the task that changes it, and the
-                // files a task deletes count toward none of its size limits,
-                // here and below.
-                repairs.extend(named_files::repair_named_files(&mut parsed, &named));
-                // gap-708931: a task that owns one file of a shorthand pair
-                // (`plugin/PluginEditor.h/.cpp`) owns the other too.
-                repairs.extend(named_files::repair_shorthand_pairs(
-                    &mut parsed,
-                    &size_sources,
-                    workdir_ref,
-                ));
-                // gap-9e212c: a task whose size its source states gets the
-                // smallest tier that covers it.
-                repairs.extend(named_files::sized(&mut parsed, &named.deleted, |plan| {
-                    sizes::repair_tiers(plan, &size_sources, policy)
-                }));
-                repairs.extend(source_checks::normalize_covers(&mut parsed, &checks));
-                // bug-96115c: a check the source names as the plan's final check
-                // runs in `[[meta.verify]]`, its command unchanged.
-                repairs.extend(source_checks::add_plan_checks(&mut parsed, &checks));
-                // gap-ecafde: a pytest step without pytest runs as unittest, and a
-                // test file a task's check needs joins its files.
-                repairs.extend(runnable::repair(&mut parsed, workdir_ref, &probe));
-                // bug-d758f6: an implementer keeps its role's own tools, a shell
-                // and edit_file among them, whatever list the planner copied.
-                repairs.extend(runnable::repair_shell_tools(&mut parsed));
-                // bug-df9aff: a task that creates a file may write it, and a task
-                // waits for the tasks that write the modules its tests import.
-                repairs.extend(runnable::repair_write_tools(&mut parsed, workdir_ref));
-                repairs.extend(runnable::repair_dependencies(&mut parsed, workdir_ref));
-                // bug-daa54e: a task that creates a C or C++ source lists the
-                // CMake file that must name it, unless a task it waits for
-                // globs it in (bug-7a5aca).
-                repairs.extend(runnable::repair_build_lists(
-                    &mut parsed,
-                    workdir_ref,
-                    &size_sources,
-                ));
-                // bug-8fe462: a step that cannot run, over checks roko has the
-                // commands for, runs those commands.
-                let stuck = runnable::problems(&parsed, workdir_ref, &probe);
-                repairs.extend(source_checks::apply_runs(&mut parsed, &checks, &stuck));
-                // gap-8b1f4f: a check that comes with its own command is never
-                // dropped, so its task runs it below.
-                repairs.extend(source_checks::refuse_drops(&mut parsed, &checks));
-                // bug-72dc0d: each source check whose command roko knows runs in
-                // the task that owns it, whatever command the planner wrote.
-                let stuck = runnable::problems(&parsed, workdir_ref, &probe);
-                // gap-4cca5f: a task takes the tier it will have first, for its
-                // size and a step for each check it is given, so the checks get
-                // steps of their own up to that tier's room.
-                let wanted = source_checks::steps_wanted(&parsed, &checks, &stuck);
-                repairs.extend(named_files::sized(&mut parsed, &named.deleted, |plan| {
-                    sizes::raise_tiers_for(plan, policy, &wanted)
-                }));
-                repairs.extend(source_checks::assign_runs(
-                    &mut parsed,
-                    &checks,
-                    &stuck,
-                    |task| policy.tier_size_limits(task.tier_class()).max_verify_steps,
-                ));
-                // bug-56a806: a step that runs a source check's command runs the
-                // source's commands alone, without a guard of the planner's own.
-                repairs.extend(source_checks::run_exactly(&mut parsed, &checks, |task| {
-                    policy.tier_size_limits(task.tier_class()).max_verify_steps
-                }));
-                // bug-8723fc: an implementer with no check builds with the
-                // workspace's own build system, never one it lacks.
-                repairs.extend(runnable::repair_build_checks(
-                    &mut parsed,
-                    workdir_ref,
-                    &probe,
-                ));
-                // bug-3d0414: a criterion no step covers that quotes one
-                // step's command whole is that step's.
-                repairs.extend(source_checks::cover_quoted_criteria(&mut parsed));
-                // gap-5db3d9: a task reads the test each of its new checks
-                // runs, as the source names it, and the header of each source
-                // it changes and reads, outside its read budget; the lane that
-                // runs the plan still caps its reads.
-                repairs.extend(check_reads::repair_check_reads(
-                    &mut parsed,
-                    workdir_ref,
-                    &size_sources,
-                    policy,
-                    crate::plan_policy::PlanExecutionPolicy::for_environment()
-                        .max_read_files_per_task,
-                ));
-                // gap-4dd77d: a task over its tier's size limits takes the
-                // smallest tier it fits, as the size check suggests, instead
-                // of a new draft; a task no tier fits still goes back. The
-                // raise before assign_runs left out the steps added since.
-                repairs.extend(named_files::sized(&mut parsed, &named.deleted, |plan| {
-                    sizes::raise_tiers(plan, policy)
-                }));
-                let validated = if repairs.is_empty() {
-                    validated
-                } else {
-                    for repair in &repairs {
-                        say!("  Repaired the draft: {repair}");
-                    }
-                    tracing::info!(?repairs, "plan generate: repaired the draft");
-                    toml::to_string_pretty(&parsed)
-                        .map_err(|error| format!("re-serialize the repaired draft: {error}"))?
-                };
-                // bug-16b798: every gate's findings go back at once, so that one
-                // fix-up can answer them all (phase 2's budget findings hid its
-                // tier-size ones until the next draft).
-                let mut refusals = Vec::new();
-                let listed = |lines: Vec<String>| {
-                    lines
-                        .iter()
-                        .map(|line| format!("  - {line}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
-                let sized_plan = named_files::without_deleted(&parsed, &named.deleted);
-                let policy_issues = crate::plan_policy::validate_plan_budgets(&sized_plan, policy);
-                if !policy_issues.is_empty() {
-                    refusals.push(format!(
-                        "generated plan violates the `{}` structural budget:\n{}",
-                        template_kind.label(),
-                        listed(policy_issues.iter().map(ToString::to_string).collect())
-                    ));
-                }
-                // 3225 (decision 3203): a task over the size limits of every
-                // tier is a spec defect the planner fixes, by a split, before
-                // a cheap model meets it. One a higher tier fits was raised
-                // above (gap-4dd77d, which Will kept on 2026-10-27 over 3203's
-                // rule that tiers are never raised automatically): a new
-                // draft cost a planner call and, in phase 4.3, the checks the
-                // regeneration had put back.
-                let size_issues = crate::plan_policy::validate_tier_sizes(&sized_plan, policy);
-                if !size_issues.is_empty() {
-                    refusals.push(format!(
-                        "generated plan has tasks over their tier's size limits; split each \
-                     on independent outputs with disjoint files, or raise its tier:\n{}",
-                        listed(size_issues.iter().map(ToString::to_string).collect())
-                    ));
-                }
-                // bug-aa93e9: a task over its files limit with files the
-                // source tells it to change is split, never cut down: roko
-                // puts back each such file it leaves out.
-                let crowded = named_files::crowded_tasks(
-                    &sized_plan,
-                    &named,
-                    policy_issues.iter().chain(&size_issues),
-                );
-                if !crowded.is_empty() {
-                    refusals.push(format!(
-                        "generated plan has tasks over their files limit with the files the \
-                     source tells them to change; roko puts back any of those a task leaves \
-                     out, so split each such task into tasks that change fewer:\n{}",
-                        listed(crowded)
-                    ));
-                }
-                if no_new_files {
-                    let added = file_paths::new_files(&parsed, workdir_ref);
-                    if !added.is_empty() {
-                        refusals.push(format!(
-                            "generated plan lists files that do not exist, but the source says no \
-                         new files: each task changes files the workspace has:\n{}",
-                            listed(added)
-                        ));
-                    }
-                }
-                // bug-27f00b: the plan roko writes is the plan. A task that writes
-                // into its directory writes a plan, not what the request asks for.
-                let own_writers = own_plan_writers(&parsed, &plan_dir, workdir_ref);
-                if !own_writers.is_empty() {
-                    refusals.push(format!(
-                    "generated plan has tasks that write the plan's own files, but the plan roko \
-                     writes is the plan: its tasks build what the request asks for and write the \
-                     project's files (a spec goes in `docs/spec.md`, in one task):\n{}",
-                    listed(own_writers)
-                ));
-                }
-                if !refusals.is_empty() {
-                    return Err(refusals.join("\n"));
-                }
-
-                // Run the same context check that plan_loader.rs enforces at
-                // load time so the written tasks.toml is guaranteed to pass.
-                // Whether tasks.toml is saved is left out: it is not written
-                // yet.
-                let mut ctx_violations = crate::plan_policy::validate_plan_context(
-                    &parsed,
-                    workdir_ref,
-                    &plan_dir,
-                    crate::plan_policy::PlanExecutionPolicy::for_environment(),
-                );
-                ctx_violations.retain(|v| !v.rule.checks_saved_file);
-
-                if ctx_violations.is_empty() {
-                    return Ok((validated, repairs));
-                }
-
-                // Collect paths flagged as PLAN_CONTEXT_MISSING and drop them
-                // so the written tasks.toml always passes the loader's check.
-                let missing_paths: HashSet<String> = ctx_violations
-                    .iter()
-                    .filter(|v| v.rule == &crate::plan_rules::PLAN_CONTEXT_MISSING)
-                    .filter_map(|v| {
-                        v.message
-                            .strip_prefix("declared context file `")
-                            .and_then(|s| s.find('`').map(|end| s[..end].to_string()))
-                    })
-                    .collect();
-
-                // bug-1c75cc: a range that starts inside its file but ends past
-                // its end (a planner counting the empty line after the final
-                // newline) is clamped to the file instead of costing the plan.
-                let mut fixed = parsed.clone();
-                let clamped = clamp_context_ranges_past_eof(&mut fixed, workdir_ref);
-
-                if missing_paths.is_empty() && clamped == 0 {
-                    // Nothing here can be repaired.
-                    return Err(format!(
-                        "generated plan violates execution context policy:\n{}",
-                        ctx_violations
-                            .iter()
-                            .map(|v| format!("  - {v}"))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    ));
-                }
-
-                // Drop the unreachable entries and re-serialize.
-                for task in &mut fixed.tasks {
-                    if let Some(ctx) = task.context.as_mut() {
-                        ctx.read_files.retain(|f| !missing_paths.contains(&f.path));
-                    }
-                }
-                let re_serialized = toml::to_string_pretty(&fixed)
-                    .map_err(|e| format!("re-serialize after dropping missing read_files: {e}"))?;
-                let re_parsed = TasksFile::parse_str(&re_serialized)
-                    .map_err(|e| format!("re-parse after dropping missing read_files: {e}"))?;
-
-                // Second context check — must be clean now.
-                let mut remaining = crate::plan_policy::validate_plan_context(
-                    &re_parsed,
-                    workdir_ref,
-                    &plan_dir,
-                    crate::plan_policy::PlanExecutionPolicy::for_environment(),
-                );
-                remaining.retain(|v| !v.rule.checks_saved_file);
-
-                if remaining.is_empty() {
-                    if !missing_paths.is_empty() {
-                        let mut missing: Vec<&str> =
-                            missing_paths.iter().map(String::as_str).collect();
-                        missing.sort_unstable();
-                        repairs.push(format!(
-                            "dropped context files that do not exist: `{}`",
-                            missing.join("`, `")
-                        ));
-                    }
-                    if clamped > 0 {
-                        repairs.push(format!(
-                            "clamped {clamped} context line range(s) to the end of their file"
-                        ));
-                    }
-                    Ok((re_serialized, repairs))
-                } else {
-                    Err(format!(
-                        "generated plan still violates execution context policy \
-                     after dropping {} missing read_files and clamping {clamped} line \
-                     ranges:\n{}",
-                        missing_paths.len(),
-                        remaining
-                            .iter()
-                            .map(|v| format!("  - {v}"))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    ))
-                }
-            };
-
-        // 3218: a spec hard fail (a verify step that can never fail, a missing
-        // context file, ...) is a validation failure, so the retries below
-        // name the task, the rule and the detail.
-        //
-        // 3221: the planner may write acceptance tests as `accept:<path>`
-        // blocks; every `[task.accept]` src must be one of them (or a test
-        // the plan already has), and the tests of the plan that is written
-        // go beside its tasks.toml.
-        let spec_config = resolved.config.spec_quality.clone();
-        // A Mutex, not a RefCell: the closure below lives across awaits, and
-        // the serve route needs this future to be Send.
-        let accept_for: std::sync::Mutex<HashMap<String, Vec<accept_blocks::AcceptBlock>>> =
-            std::sync::Mutex::default();
-        // bug-7a08a8: the open questions an unattended plan's planner answered
-        // itself, moved into their tasks, by the plan they were moved in.
-        let folded_for: std::sync::Mutex<HashMap<String, Vec<String>>> =
-            std::sync::Mutex::default();
-        // gap-0fb7d9: what roko changed in each plan's draft, by the plan.
-        let repairs_for: std::sync::Mutex<HashMap<String, Vec<String>>> =
-            std::sync::Mutex::default();
-        let try_extract_and_validate = |raw: &str| -> std::result::Result<String, String> {
-            let (validated, repairs) = extract_and_validate(raw)?;
-            let validated = if unattended {
-                let (plan, folded) =
-                    fold_answered_questions(&validated).map_err(|error| format!("{error:#}"))?;
-                if !folded.is_empty() {
-                    folded_for
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(plan.clone(), folded);
-                }
-                plan
-            } else {
-                validated
-            };
-            let accept = accept_blocks::extract(raw)?;
-            accept_blocks::check_sources(&validated, &accept, &plan_dir)?;
-            match spec_scores(&validated, workdir_ref, &spec_config) {
-                Some(scores) if !scores.hard_fails.is_empty() => Err(format!(
-                    "generated plan has spec hard fails; every check must be able to fail, \
-                     every context file must exist, and no test or criterion may assert one \
-                     call to two values:\n{}",
-                    scores
-                        .hard_fails
-                        .iter()
-                        .map(|line| format!("  - {line}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                )),
-                _ => {
-                    accept_for
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(validated.clone(), accept);
-                    repairs_for
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(validated.clone(), repairs);
-                    Ok(validated)
-                }
-            }
-        };
-
-        // gap-dc5d7c: what became of the source's checks in a candidate
-        // plan; gap-ecafde: which of its verify steps cannot pass as written;
-        // bug-27f00b: which of its tasks no check can see.
-        let assess = |candidate: &str| {
-            TasksFile::parse_str(candidate).ok().map(|plan| {
-                let unrunnable = runnable::problems(&plan, workdir_ref, &probe);
-                let unchecked = runnable::unchecked(&plan, workdir_ref, &probe);
-                let coverage = source_checks::SourceCoverage::of(&checks, &plan, &unrunnable);
-                (coverage, unrunnable, unchecked)
-            })
-        };
-        // How far a candidate falls short: the source checks it does not
-        // keep, then its steps that cannot pass and its tasks no check can
-        // see (everything when it does not parse). Fewer is better, checks
-        // first.
-        let missing_of = |candidate: &str| {
-            assess(candidate).map_or(
-                (checks.len(), usize::MAX),
-                |(coverage, unrunnable, unchecked)| {
-                    (coverage.unkept(), unrunnable.len() + unchecked.len())
-                },
-            )
-        };
-
-        // First attempt uses the output we already have.
-        let mut validated_toml = try_extract_and_validate(&output);
-        // bug-f0d60c: each reply that held no plan that validates is kept.
-        let mut rejected_drafts = 0u32;
-        let mut keep_draft = |reply: &str, error: &str| {
-            rejected_drafts += 1;
-            if let Some(path) =
-                keep_rejected_draft(workdir_ref, slug, rejected_drafts, reply, error)
-            {
-                say!("  Kept the rejected draft in {}", path.display());
-            }
-        };
-        if let Err(error) = &validated_toml {
-            keep_draft(&output, error);
-        }
-
-        // gap-18bfa2: why the retries stopped early, if the cap stopped them.
-        let mut stopped_at_cap: Option<String> = None;
-        // Retry up to 2 times on extraction/validation failure, escalating
-        // to a higher-tier model when TOML validation keeps failing.
-        if validated_toml.is_err() {
-            let max_retries = 2u32;
-            let mut escalated_model: Option<String> = None;
-            let mut last_output = output.clone();
-
-            for attempt in 1..=max_retries {
-                let t_retry = Instant::now();
-                if let Some(reached) = cap_reached() {
-                    say!("  {reached}; not asking the planner again");
-                    stopped_at_cap = Some(reached);
-                    break;
-                }
-
-                // Escalate model on format/validation failures (not auth/network),
-                // only ever upward from the planner model, and only to a model
-                // this workspace configures.
-                let current_model = escalated_model.as_deref().or(effective_model);
-                if resolved.config.agent.escalation.escalate_model {
-                    if let Some(next) = next_tier_model(
-                        current_model,
-                        &resolved.config.agent.tier_models,
-                        &resolved.config.models,
-                    ) && (!for_chat_host || tool_loop_models.contains(&next))
-                    {
-                        tracing::info!(
-                            from = current_model.unwrap_or("<default>"),
-                            to = next.as_str(),
-                            attempt,
-                            "plan generate: escalating model tier on validation failure"
-                        );
-                        say!(
-                            "⬆️  Escalating model: {} → {next}",
-                            current_model.unwrap_or("<default>"),
-                        );
-                        escalated_model = Some(next);
-                    }
-                }
-                let retry_model = escalated_model.as_deref().or(effective_model);
-
-                tracing::warn!(
-                    attempt,
-                    max_retries,
-                    model = retry_model.unwrap_or("<default>"),
-                    err = validated_toml.as_ref().unwrap_err().as_str(),
-                    "plan generate: TOML extraction/validation failed, retrying"
-                );
-                say!(
-                    "⚠️  The planner's reply held no plan that validates (attempt {}/{}); asking \
-                     again with its errors…",
-                    attempt,
-                    max_retries + 1,
-                );
-                let error = validated_toml.as_ref().unwrap_err();
-                report(
-                    "fixing",
-                    (attempt, max_retries),
-                    Some(format!(
-                        "the reply held no plan that validates: {}",
-                        crate::run::truncate(error, PROGRESS_REASON_CHARS)
-                    )),
-                    retry_model.unwrap_or(planner_model.as_str()),
-                );
-                let retry_prompt = extraction_retry_prompt(
-                    &task_prompt,
-                    &source.kind,
-                    &last_output,
-                    error,
-                    budget.source_chars,
-                );
-                let limit = call_limit();
-                let retry_result = clock
-                    .planner(run_agent(
-                        AgentExecOpts {
-                            prompt: &retry_prompt,
-                            model: retry_model,
-                            spend_limit: limit.as_ref(),
-                            ..planner_call
-                        },
-                        None,
-                    ))
-                    .await;
-                if let Ok(retry) = &retry_result {
-                    spend.record(retry).await;
-                    report_spend();
-                }
-
-                match retry_result.map(|retry| (retry.exit_code, retry.output)) {
-                    Ok((0, retry_output)) if !retry_output.trim().is_empty() => {
-                        validated_toml = try_extract_and_validate(&retry_output);
-                        match &validated_toml {
-                            Ok(_) => {
-                                tracing::info!(
-                                    attempt,
-                                    model = retry_model.unwrap_or("<default>"),
-                                    retry_ms = t_retry.elapsed().as_millis() as u64,
-                                    "plan generate: retry succeeded"
-                                );
-                                say!("✅ Retry {attempt} succeeded");
-                                break;
-                            }
-                            Err(error) => keep_draft(&retry_output, error),
-                        }
-                        last_output = retry_output;
-                    }
-                    // bug-187c5c: a retry stopped at what was left of the cap
-                    // is not made again.
-                    Ok((_, retry_output))
-                        if matches!(
-                            classify_agent_crash(&retry_output),
-                            AgentCrashClass::BudgetExhausted
-                        ) =>
-                    {
-                        let reached = format!(
-                            "plan generation reached its spend cap: {}",
-                            retry_output.trim()
-                        );
-                        say!("  {reached}; not asking the planner again");
-                        stopped_at_cap = Some(reached);
-                        break;
-                    }
-                    // Non-zero exit (auth/network errors) — do NOT escalate model,
-                    // just log and retry with the same model.
-                    Ok((code, _)) => {
-                        tracing::warn!(
-                            attempt,
-                            code,
-                            retry_ms = t_retry.elapsed().as_millis() as u64,
-                            "plan generate: retry agent failed (not escalating — agent error)"
-                        );
-                        // Revert escalation: auth/network failures won't be fixed
-                        // by a different model.
-                        escalated_model = None;
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            attempt,
-                            %err,
-                            retry_ms = t_retry.elapsed().as_millis() as u64,
-                            "plan generate: retry agent error (not escalating — transport error)"
-                        );
-                        escalated_model = None;
-                    }
-                }
-            }
-        }
-
-        // bug-59ed90: a check that hides its test runner's output fails
-        // without saying why, so the planner is asked once more to rewrite
-        // such checks, and the plan that hides fewer is kept.
-        if let Ok(candidate) = &validated_toml {
-            let hidden = hidden_output_lines(candidate);
-            if !hidden.is_empty() && !skip_for_cap("rewrite the checks that hide their output") {
-                say!(
-                    "  {} check(s) hide their test runner's output; asking the planner once more",
-                    hidden.len()
-                );
-                report(
-                    "regenerating",
-                    (1, 1),
-                    Some(format!(
-                        "{} check(s) hide their test runner's output",
-                        hidden.len()
-                    )),
-                    planner_model.as_str(),
-                );
-                let prompt = hidden_output_regeneration_prompt(&task_prompt, candidate, &hidden);
-                let limit = call_limit();
-                let retry = clock
-                    .planner(run_agent(
-                        AgentExecOpts {
-                            prompt: &prompt,
-                            spend_limit: limit.as_ref(),
-                            ..planner_call
-                        },
-                        None,
-                    ))
-                    .await;
-                if let Ok(retry) = &retry {
-                    spend.record(retry).await;
-                    report_spend();
-                }
-                if let Ok(retry) = retry
-                    && retry.exit_code == 0
-                    && let Ok(better) = try_extract_and_validate(&retry.output)
-                    && hidden_output_lines(&better).len() < hidden.len()
-                    && missing_of(&better) <= missing_of(candidate)
-                {
-                    validated_toml = Ok(better);
-                }
-            }
-        }
-
-        // gap-dc5d7c: a plan that does not keep some of the source's
-        // checks (no step checks them, or only a grep or a build does, and no
-        // reason says why no command can) is sent back once, naming them,
-        // and the plan that keeps more is kept. gap-ecafde: so is a plan with
-        // a verify step that cannot pass as written; bug-27f00b: and one with
-        // a task no check can see.
-        let mut checks_regenerated = false;
-        if let Ok(candidate) = &validated_toml
-            && let Some((coverage, unrunnable, unchecked)) = assess(candidate)
-            && (coverage.unkept() > 0
-                || !unrunnable.is_empty()
-                || !unchecked.is_empty()
-                || count_off(candidate).is_some())
-            && !skip_for_cap("keep the source checks it left out")
-        {
-            let missing = (coverage.unkept(), unrunnable.len() + unchecked.len());
-            let tasks = count_off(candidate);
-            let mut parts = Vec::new();
-            if let Some((stated, drafted)) = tasks {
-                parts.push(format!(
-                    "the plan has {drafted} task(s) where the source's notes state {stated}"
-                ));
-            }
-            if coverage.unkept() > 0 {
-                parts.push(format!(
-                    "{} of the source's {} checks are not kept as verify steps",
-                    coverage.unkept(),
-                    checks.len()
-                ));
-            }
-            if !unrunnable.is_empty() {
-                parts.push(format!(
-                    "{} verify step(s) cannot pass as written",
-                    unrunnable.len()
-                ));
-            }
-            if !unchecked.is_empty() {
-                parts.push(format!(
-                    "{} task(s) have no check that can see their work",
-                    unchecked.len()
-                ));
-            }
-            let why = parts.join(", and ");
-            say!("  {why}; asking the planner once more");
-            report("regenerating", (1, 1), Some(why), planner_model.as_str());
-            let prompt = source_checks::regeneration_prompt(
-                &task_prompt,
-                candidate,
-                &coverage,
-                &unrunnable,
-                &unchecked,
-                tasks,
-            );
-            let limit = call_limit();
-            let retry = clock
-                .planner(run_agent(
-                    AgentExecOpts {
-                        prompt: &prompt,
-                        spend_limit: limit.as_ref(),
-                        ..planner_call
-                    },
-                    None,
-                ))
-                .await;
-            if let Ok(retry) = &retry {
-                spend.record(retry).await;
-                report_spend();
-            }
-            checks_regenerated = true;
-            // bug-72dc0d: the plan asked for is kept only when it does
-            // better, and when it is not, the person is told why.
-            let better = match retry {
-                Err(error) => Err(format!("the planner call failed: {error:#}")),
-                Ok(retry) if retry.exit_code != 0 => Err(format!(
-                    "the planner exited with status {}",
-                    retry.exit_code
-                )),
-                Ok(retry) => match try_extract_and_validate(&retry.output) {
-                    Err(error) => {
-                        keep_draft(&retry.output, &error);
-                        Err(format!("its plan does not validate: {error}"))
-                    }
-                    // gap-5c7f9a: as many checks kept and the notes' task
-                    // count met is better too.
-                    Ok(better)
-                        if (missing_of(&better), count_off(&better).is_some())
-                            >= (missing, tasks.is_some()) =>
-                    {
-                        let (unkept, problems) = missing_of(&better);
-                        let count =
-                            count_off(&better).map_or_else(String::new, |(stated, drafted)| {
-                                format!(", and {drafted} task(s) where the notes state {stated}")
-                            });
-                        Err(format!(
-                            "it leaves {unkept} source check(s) unkept and {problems} step(s) or \
-                             task(s) that cannot pass or be seen{count}, against {} and {} before",
-                            missing.0, missing.1
-                        ))
-                    }
-                    Ok(better)
-                        if hidden_output_lines(&better).len()
-                            > hidden_output_lines(candidate).len() =>
-                    {
-                        Err("more of its checks hide their test runner's output".to_string())
-                    }
-                    Ok(better) => Ok(better),
-                },
-            };
-            match better {
-                Ok(better) => validated_toml = Ok(better),
-                Err(why) => {
-                    say!("  The plan written again is not kept, so the first stands: {why}");
-                    tracing::warn!(slug, %why, "plan generate: regeneration not kept");
-                }
-            }
-        }
-
-        // 3218: score the plan. A weak one (a mean below `[spec_quality]
-        // allow_threshold`, or a task below `block_threshold`) is regenerated
-        // once with each weak task's missing rules, and the better plan is
-        // kept: no hard fail, a higher mean and no more checks that hide
-        // their runner's output (bug-59ed90).
-        let mut spec_quality = None;
-        if let Ok(candidate) = &validated_toml
-            && let Some(scores) = spec_scores(candidate, workdir_ref, &spec_config)
-        {
-            let mut kept = (candidate.clone(), scores);
-            let weak = kept.1.is_weak(&spec_config);
-            if weak && !skip_for_cap("raise the plan's spec quality") {
-                say!(
-                    "  Spec quality is low (mean {:.1}, lowest task {:.1}); asking the planner \
-                     once more",
-                    kept.1.mean,
-                    kept.1.min
-                );
-                report(
-                    "regenerating",
-                    (1, 1),
-                    Some(format!(
-                        "the plan's spec quality is low (mean {:.1}, lowest task {:.1})",
-                        kept.1.mean, kept.1.min
-                    )),
-                    planner_model.as_str(),
-                );
-                let prompt = spec_regeneration_prompt(&task_prompt, &kept.0, &kept.1);
-                let limit = call_limit();
-                let retry = clock
-                    .planner(run_agent(
-                        AgentExecOpts {
-                            prompt: &prompt,
-                            spend_limit: limit.as_ref(),
-                            ..planner_call
-                        },
-                        None,
-                    ))
-                    .await;
-                if let Ok(retry) = &retry {
-                    spend.record(retry).await;
-                    report_spend();
-                }
-                if let Ok(retry) = retry
-                    && retry.exit_code == 0
-                    && let Ok(better) = try_extract_and_validate(&retry.output)
-                    && let Some(better_scores) = spec_scores(&better, workdir_ref, &spec_config)
-                    && better_scores.mean > kept.1.mean
-                    && hidden_output_lines(&better).len() <= hidden_output_lines(&kept.0).len()
-                    && missing_of(&better) <= missing_of(&kept.0)
-                {
-                    kept = (better, better_scores);
-                }
-            }
-            say_out!("📋 {}", kept.1.summary_line());
-            spec_quality = Some(kept.1.record(weak));
-            validated_toml = Ok(kept.0);
-        }
-
-        // gap-dc5d7c: what became of each of the source's checks; and
-        // gap-ecafde: each step that still cannot pass as written;
-        // bug-27f00b: each task no check can see.
-        let assessed = validated_toml.as_ref().ok().and_then(|plan| assess(plan));
-        if let Some((_, unrunnable, unchecked)) = &assessed {
-            for step in unrunnable {
-                say!(
-                    "warning: {} step {} cannot pass as written: {}",
-                    step.task,
-                    step.step,
-                    step.why
-                );
-            }
-            for task in unchecked {
-                say!(
-                    "warning: no check of {} can see its work: {}",
-                    task.task,
-                    runnable::only_reads(&task.reads)
-                );
-            }
-        }
-        let source_coverage = assessed
-            .map(|(coverage, _, _)| coverage)
-            .filter(|_| !checks.is_empty());
-        if let Some(coverage) = &source_coverage {
-            say_out!("📋 {}", coverage.summary_line());
-            for line in coverage.detail_lines() {
-                say_out!("   {line}");
-            }
-            // bug-72dc0d: a plan that keeps fewer than half of the checks
-            // its source states, after the planner was asked once more, is not
-            // written: it would pass for work its source says is not done.
-            if coverage.unkept() * 2 > checks.len() {
-                if let Ok(plan) = &validated_toml {
-                    keep_draft(plan, &coverage.summary_line());
-                }
-                let asked = if checks_regenerated {
-                    ", after asking the planner once more"
-                } else {
-                    ""
-                };
-                return Err(anyhow!(
-                    "plan generation wrote no plan for {slug}: it keeps {} of the {} checks its \
-                     source states{asked} ({}). A check whose command the source gives runs in \
-                     the task that owns it, the one whose files its command names; give each \
-                     other check a task that runs it, or ask again.",
-                    checks.len() - coverage.unkept(),
-                    checks.len(),
-                    coverage.summary_line()
-                ));
-            }
-        }
-
-        // gap-0fb7d9: what roko changed in the draft it writes.
-        let mut repairs = validated_toml.as_ref().map_or_else(
-            |_| Vec::new(),
-            |validated| {
-                repairs_for
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(validated)
-                    .unwrap_or_default()
+        let planner = Planner::new(
+            AgentExecOpts {
+                prompt: &inputs.task_prompt,
+                workdir: workdir_ref,
+                model: effective_model,
+                effort: Some(planner_effort),
+                system_prompt: Some(&system),
+                resume_session: None,
+                env_vars: &resolved.config.agent.env,
+                role: Some("strategist"),
+                allowed_tools: Some("Read,Grep,Glob"),
+                max_turns: Some(PLANNER_MAX_TURNS),
+                spend_limit: None,
             },
+            &planner_model,
+            &spend,
+            capped,
+            &clock,
+            progress,
+            quiet,
         );
-        // gap-5c7f9a: a plan that splits its tasks other than the notes do
-        // is written, and says so.
-        if let Ok(plan) = &validated_toml
-            && let Some((stated, drafted)) = count_off(plan)
-        {
-            let asked = if checks_regenerated {
-                ", after asking the planner once more"
-            } else {
-                ""
-            };
-            let line = format!(
-                "the plan has {drafted} task(s) where the source's notes for the planner state \
-                 {stated}{asked}: check the split before it runs"
-            );
-            say!("warning: {line}");
-            repairs.push(line);
-        }
-        if let Ok(validated_toml) = validated_toml {
-            report(
-                "writing",
-                (1, 1),
-                source_coverage
-                    .as_ref()
-                    .map(source_checks::SourceCoverage::summary_line),
-                planner_model.as_str(),
-            );
-            let accept = accept_for
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&validated_toml)
-                .unwrap_or_default();
-            let folded = folded_for
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&validated_toml)
-                .unwrap_or_default();
-            if let Some(regeneration) = &source.regeneration {
-                write_regenerated_plan(regeneration, &plan_dir, &validated_toml)?;
-            } else {
-                std::fs::create_dir_all(&plan_dir)
-                    .with_context(|| format!("create plan dir {}", plan_dir.display()))?;
-                atomic_write_bytes(&plan_dir.join("tasks.toml"), validated_toml.as_bytes())
-                    .with_context(|| format!("write tasks.toml to {}", plan_dir.display()))?;
-                say_out!(
-                    "📋 Wrote tasks.toml ({} bytes) to {}",
-                    validated_toml.len(),
-                    plan_dir.display()
-                );
-                if let Some(note) = TasksFile::parse_str(&validated_toml)
-                    .ok()
-                    .and_then(|tasks| shared_registration_note(&tasks))
-                {
-                    say_out!("📋 {note}");
-                }
-                let plan_md_content = extract_fenced_block(&output, "plan.md")
-                    .or_else(|| extract_fenced_block(&output, "markdown"))
-                    .or_else(|| extract_fenced_block(&output, "md"));
-                if let Some(plan_md) = plan_md_content {
-                    let plan_md = with_repairs(plan_md.to_string(), &repairs);
-                    atomic_write_bytes(&plan_dir.join("plan.md"), plan_md.as_bytes())
-                        .with_context(|| format!("write plan.md to {}", plan_dir.display()))?;
-                    say_out!(
-                        "📋 Wrote plan.md ({} bytes) to {}",
-                        plan_md.len(),
-                        plan_dir.display()
-                    );
-                } else {
-                    // gap-11d870: the planner wrote no plan.md, so the plan
-                    // gets an overview written from its tasks.
-                    let plan_md = TasksFile::parse_str(&validated_toml).map_or_else(
-                        |_| {
-                            format!(
-                                "---\nplan: {slug}\ntitle: {slug}\n---\n\n# {slug}\n\n\
-                                 Generated plan.\n"
-                            )
-                        },
-                        |tasks| overview::overview_plan_md(slug, &source.content, &tasks),
-                    );
-                    let plan_md = with_repairs(plan_md, &repairs);
-                    atomic_write_bytes(&plan_dir.join("plan.md"), plan_md.as_bytes())
-                        .with_context(|| format!("write plan.md to {}", plan_dir.display()))?;
-                }
-            }
+        let output = planner_call::first_reply(&planner, &episode, slug).await?;
+        let agent_ms = t_phase.elapsed().as_millis();
 
-            // 3221: the planner-written tests beside tasks.toml; a test the
-            // plan already had stays unless the planner wrote it again.
-            accept_blocks::write(&plan_dir, &accept)
-                .with_context(|| format!("write the accept tests to {}", plan_dir.display()))?;
-            for question in &folded {
-                say_out!("📋 Decided while planning, with nobody to ask: {question}");
-            }
-        } else {
-            // All attempts (initial + retries) failed to produce valid TOML.
-            let final_err = validated_toml.unwrap_err();
-            let _preview: String = output.chars().take(500).collect();
-            // bug-16b798: say why the last draft was refused. A draft that
-            // parsed and failed roko's checks is no fencing problem, and a
-            // more capable model is unlikely to fix it.
-            let unfenced = final_err.starts_with("no TOML block found")
-                || final_err.starts_with("TOML block is missing");
-            let checked = final_err.starts_with("generated plan violates")
-                || final_err.starts_with("generated plan has")
-                || final_err.starts_with("generated plan still violates");
-            let has_toml_like = output.contains("[meta]") || output.contains("[[task]]");
-            let reason = if unfenced {
-                let fencing = if has_toml_like {
-                    "\nhint: The model output TOML without proper fencing. \
-                     Try a more capable model or check the plan_generate system prompt."
-                } else {
-                    ""
-                };
-                format!(
-                    "The agent output ({} bytes) did not contain a parseable ```toml block.\n\
-                     hint: Try again, or create plans/{slug}/tasks.toml manually.{fencing}",
-                    output.len()
-                )
-            } else if checked {
-                "The last draft parsed, but did not pass roko's plan checks above.\n\
-                 hint: these come from the request's shape or roko's plan limits, so a more \
-                 capable model is unlikely to help: change the request or its spec, or ask again."
-                    .to_string()
-            } else {
-                format!(
-                    "The last draft's TOML did not parse as a plan.\n\
-                     hint: Try again, or create plans/{slug}/tasks.toml manually."
-                )
-            };
-            let _ = persist_capture_episode_distilled_by(
-                workdir_ref,
-                &plan_agent_command,
-                effective_model,
-                task_kind,
-                &task_id,
-                &task_prompt,
-                &output,
-                false,
-                plan_started_at,
-                plan_started.elapsed().as_millis() as u64,
-                None,
-                distiller,
-            )
-            .await;
-            say!("--- Raw model output (first {FAILURE_OUTPUT_CHARS} chars) ---");
-            say!("{}", crate::run::truncate(&output, FAILURE_OUTPUT_CHARS));
-            say!("--- End raw model output ---");
-            // A dry run's drafts went with its scratch copy of the workspace.
-            let drafts = if rejected_drafts > 0 && !dry_run {
-                format!(
-                    "\nThe rejected drafts are in {}.",
-                    workdir_ref
-                        .join(".roko")
-                        .join(REJECTED_DRAFTS_DIR)
-                        .join(slug)
-                        .display()
-                )
-            } else {
-                String::new()
-            };
-            if let Some(reached) = stopped_at_cap {
-                return Err(anyhow!(
-                    "{reached}, and no draft validated, so no plan was written.\n\
-                     Last error: {final_err}\n\
-                     hint: raise `[authoring] max_generation_usd`, or pass `--max-usd` to `roko \
-                     plan generate`.{drafts}"
-                ));
-            }
-            return Err(anyhow!(
-                "Plan generation failed after retries: no valid tasks.toml was produced.\n\
-                 Last error: {final_err}\n\
-                 {reason}{drafts}"
-            ));
-        }
+        // Phases 3 and 4: the replies made plans, and the plan kept.
+        let t_phase = Instant::now();
+        let drafts = DraftRepairs::new(
+            &source,
+            &inputs.documents,
+            source_path,
+            &workdir,
+            workdir_ref,
+            &plan_dir,
+            &inputs.checks,
+            &inputs.probe,
+            slug,
+            &resolved.config.models,
+            resolved.config.agent.model.as_deref(),
+            &ladder,
+            quiet,
+        );
+        let escalation = candidates::Escalation {
+            enabled: resolved.config.agent.escalation.escalate_model,
+            tier_models: &resolved.config.agent.tier_models,
+            models: &resolved.config.models,
+            chat_host_models: for_chat_host.then_some(tool_loop_models.as_slice()),
+        };
+        let chosen = candidates::choose(
+            &planner,
+            &drafts,
+            &escalation,
+            &inputs.task_prompt,
+            &source.kind,
+            inputs.budget.source_chars,
+            &output,
+            unattended,
+            &resolved.config.spec_quality,
+        )
+        .await?;
 
+        // Phase 5: the plan written, and checked as written.
+        let plan = match &chosen.plan {
+            Ok(plan) => plan,
+            Err(error) => {
+                return Err(write::no_plan_written(
+                    error.clone(),
+                    &output,
+                    &episode,
+                    slug,
+                    workdir_ref,
+                    chosen.rejected_drafts,
+                    dry_run,
+                    chosen.stopped_at_cap.clone(),
+                    quiet,
+                )
+                .await);
+            }
+        };
+        planner.report(
+            "writing",
+            (1, 1),
+            chosen
+                .source_coverage
+                .as_ref()
+                .map(source_checks::SourceCoverage::summary_line),
+            &planner_model,
+        );
+        write::write_plan(
+            plan,
+            &chosen.accept,
+            &chosen.folded,
+            &chosen.repairs,
+            &source,
+            &plan_dir,
+            &output,
+            slug,
+            quiet,
+        )?;
         let extraction_ms = t_phase.elapsed().as_millis();
         tracing::info!(
             extraction_and_write_ms = extraction_ms,
@@ -3152,102 +1741,16 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
         );
         let t_phase = Instant::now();
         clock.validating();
-        let generated_changed = dry_run_fs::changed_tasks_files(&plans_root, &tasks_before);
-
-        let changed = dry_run_fs::changed_tasks_files(&plans_root, &tasks_before);
-        let mut artifact_valid = true;
-        let mut validation_report: Option<ArtifactValidationReport> = None;
-        // bug-7a08a8: why the written plan cannot run, one line each.
-        let mut invalid: Vec<String> = Vec::new();
-
-        if dry_run {
-            if changed.is_empty() {
-                artifact_valid = false;
-                invalid.push("no tasks.toml was written".to_string());
-                say!("warning: dry-run plan generation did not produce any tasks.toml files");
-            } else {
-                for path in &changed {
-                    if let Err(err) = dry_run_fs::validate_and_print_preview(path) {
-                        artifact_valid = false;
-                        invalid.push(format!("{}: {err:#}", path.display()));
-                        say!(
-                            "warning: dry-run validation failed for {}: {err:#}",
-                            path.display()
-                        );
-                    }
-                }
-            }
-        } else if !quiet {
-            dry_run_fs::warn_on_new_or_updated_tasks(&plans_root, &tasks_before);
-        }
-
-        let task_count = generated_task_count(&generated_changed)?;
-        let max_tasks =
-            crate::plan_policy::effective_generated_task_limit(template_kind.max_task_count());
-        if task_count > max_tasks {
-            say!(
-                "⚠️  Generated {task_count} tasks, which exceeds the `{}` template budget of {}",
-                template_kind.label(),
-                max_tasks
-            );
-        }
-
-        // Validate the plan this call wrote, not the whole plans root: a broken
-        // plan beside it must not fail the generation (bug-2d06bf).
-        match crate::plan_validate::validate_plans_dir_with_workdir(
+        let written = write::check_written(
+            &plans_root,
+            &tasks_before,
             &plan_dir,
-            None,
-            Some(workdir_ref),
-        ) {
-            Ok(report) => {
-                if report.totals.errors > 0 {
-                    artifact_valid = false;
-                    say!(
-                        "warning: artifact validation found {} error(s) and {} warning(s) for {}",
-                        report.totals.errors,
-                        report.totals.warnings,
-                        slug
-                    );
-                }
-                invalid.extend(
-                    report
-                        .plans
-                        .iter()
-                        .flat_map(|plan| &plan.diagnostics)
-                        .filter(|diagnostic| {
-                            diagnostic.severity == crate::plan_validate::Severity::Error
-                        })
-                        .map(|diagnostic| {
-                            format!("{} {}", diagnostic.rule_id, diagnostic.message)
-                                .replace('\n', "\n  ")
-                        }),
-                );
-                // bug-59ed90: a check the planner left hiding its runner's
-                // output is said out loud, so the person can fix it first.
-                for diagnostic in report
-                    .plans
-                    .iter()
-                    .flat_map(|plan| &plan.diagnostics)
-                    .filter(|diagnostic| diagnostic.is(&crate::plan_rules::PLAN_050))
-                {
-                    say!("warning: {} {}", diagnostic.rule_id, diagnostic.message);
-                }
-                validation_report = serde_json::to_value(&report).ok();
-                if validation_report.is_none() {
-                    artifact_valid = false;
-                    invalid.push("its validation report could not be recorded".to_string());
-                }
-            }
-            Err(err) => {
-                artifact_valid = false;
-                invalid.push(format!("it could not be validated: {err:#}"));
-                say!(
-                    "warning: artifact validation could not be completed for {}: {err:#}",
-                    slug
-                );
-            }
-        }
-
+            workdir_ref,
+            source.template,
+            slug,
+            dry_run,
+            quiet,
+        )?;
         let post_ms = t_phase.elapsed().as_millis();
         clock.validated();
         let total_ms = t_total.elapsed().as_millis();
@@ -3263,36 +1766,25 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
 
         let outcome = GenerationOutcome {
             process_success: true,
-            artifact_valid,
-            validation_report,
-            spec_quality,
-            source_checks: source_coverage.map(|coverage| GenerationSourceChecks {
-                documents: documents
-                    .iter()
-                    .map(|document| document.path.clone())
-                    .collect(),
-                ..coverage.record(checks_regenerated)
-            }),
+            artifact_valid: written.artifact_valid,
+            validation_report: written.validation_report,
+            spec_quality: chosen.spec_quality,
+            source_checks: chosen
+                .source_coverage
+                .map(|coverage| GenerationSourceChecks {
+                    documents: inputs
+                        .documents
+                        .iter()
+                        .map(|document| document.path.clone())
+                        .collect(),
+                    ..coverage.record(chosen.checks_regenerated)
+                }),
             cost_usd: spend.spent_usd(),
-            repairs,
+            repairs: chosen.repairs,
         };
 
-        report("recording", (1, 1), None, planner_model.as_str());
-        let _ = persist_capture_episode_distilled_by(
-            workdir_ref,
-            &plan_agent_command,
-            effective_model,
-            task_kind,
-            &task_id,
-            &task_prompt,
-            &output,
-            outcome.fully_successful(),
-            plan_started_at,
-            plan_started.elapsed().as_millis() as u64,
-            None,
-            distiller,
-        )
-        .await;
+        planner.report("recording", (1, 1), None, &planner_model);
+        episode.record(&output, outcome.fully_successful()).await;
 
         // bug-7a08a8: a plan that cannot run is an error, which names why, so
         // no caller reports it as written and ready.
@@ -3302,7 +1794,7 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
                 .map_or_else(|_| plan_dir.clone(), Path::to_path_buf);
             return Err(PlanFailsValidation {
                 plan_dir,
-                errors: invalid,
+                errors: written.invalid,
                 cost_usd: outcome.cost_usd,
             }
             .into());
@@ -3464,7 +1956,7 @@ const REQUIRED_VERIFY_FIELDS: &[&str] = &["phase", "command"];
 ///
 /// On fixable issues the TOML is patched and a warning is logged to stderr.
 /// On unfixable issues an error is returned.
-fn validate_and_fix_generated_plan(
+pub(super) fn validate_and_fix_generated_plan(
     toml_str: &str,
     slug: &str,
     _models: &IndexMap<String, roko_core::config::schema::ModelProfile>,
@@ -3553,199 +2045,7 @@ fn validate_and_fix_generated_plan(
             }
             for (i, task_val) in tasks.iter_mut().enumerate() {
                 if let Some(task) = task_val.as_table_mut() {
-                    let task_id_label: String = task
-                        .get("id")
-                        .and_then(toml::Value::as_str)
-                        .map(String::from)
-                        .unwrap_or_else(|| format!("task #{}", i + 1));
-
-                    // Flag unknown task fields.
-                    let task_keys: Vec<String> = task.keys().cloned().collect();
-                    for key in &task_keys {
-                        if !TASK_KEYS.contains(&key.as_str()) {
-                            if let Some(correction) = suggest_field_correction(key, TASK_KEYS) {
-                                if let Some(value) = task.remove(key.as_str()) {
-                                    tracing::warn!(
-                                        "plan generate: {task_id_label}: field '{key}' is unknown; \
-                                         corrected to '{correction}'"
-                                    );
-                                    task.insert(correction, value);
-                                }
-                            } else {
-                                tracing::warn!(
-                                    "plan generate: {task_id_label}: unknown field '{key}'"
-                                );
-                            }
-                        }
-                    }
-
-                    // Check required task fields.
-                    for &required in REQUIRED_TASK_FIELDS {
-                        match task.get(required) {
-                            None => errors.push(format!(
-                                "{task_id_label} is missing required field '{required}'"
-                            )),
-                            Some(v) if v.as_str().is_some_and(|s| s.trim().is_empty()) => {
-                                errors
-                                    .push(format!("{task_id_label}: field '{required}' is empty"));
-                            }
-                            _ => {}
-                        }
-                    }
-
-                    // Validate status value.
-                    if let Some(status_val) = task.get("status").cloned() {
-                        if let Some(s) = status_val.as_str() {
-                            const VALID_STATUSES: &[&str] = &[
-                                "ready",
-                                "pending",
-                                "blocked",
-                                "in_progress",
-                                "done",
-                                "skipped",
-                            ];
-                            if !VALID_STATUSES.contains(&s) {
-                                tracing::warn!(
-                                    "plan generate: {task_id_label}: status '{s}' is invalid; \
-                                     defaulting to 'ready'"
-                                );
-                                task.insert(
-                                    "status".to_string(),
-                                    toml::Value::String("ready".to_string()),
-                                );
-                            }
-                        }
-                    }
-
-                    // Validate role value.
-                    if let Some(role_val) = task.get("role").cloned() {
-                        if let Some(r) = role_val.as_str() {
-                            const VALID_ROLES: &[&str] = crate::task_parser::PLAN_TASK_ROLES;
-                            if !VALID_ROLES.contains(&r) {
-                                tracing::warn!(
-                                    "plan generate: {task_id_label}: role '{r}' is invalid; \
-                                     defaulting to 'implementer'"
-                                );
-                                task.insert(
-                                    "role".to_string(),
-                                    toml::Value::String("implementer".to_string()),
-                                );
-                            }
-                        }
-                    }
-
-                    // Always strip model_hint from generated plans: a model
-                    // name ties the plan to one provider, while the tier and
-                    // role pick a model on this workspace's routing ladder.
-                    if let Some(hint_val) = task.remove("model_hint") {
-                        let hint = hint_val.as_str().unwrap_or("<unknown>");
-                        tracing::info!(
-                            "plan generate: {task_id_label}: removing model_hint '{hint}' \
-                             (tier and role pick the model; a task that needs a \
-                             stronger one names a `rung`)"
-                        );
-                    }
-
-                    // gap-dbf2a6: keep a `rung` hint that names one of the
-                    // task's ladder rungs; drop any other.
-                    if let Some(rung) = crate::plan_validate::drop_unknown_rung(task, ladder) {
-                        tracing::warn!(
-                            "plan generate: {task_id_label}: removing rung {rung}: no rung of the \
-                             routing ladder has that name"
-                        );
-                    }
-
-                    // Validate [[task.verify]] sub-entries.
-                    if let Some(verify_val) = task.get_mut("verify") {
-                        if let Some(steps) = verify_val.as_array_mut() {
-                            for (si, step_val) in steps.iter_mut().enumerate() {
-                                if let Some(step) = step_val.as_table_mut() {
-                                    let step_keys: Vec<String> = step.keys().cloned().collect();
-                                    for key in &step_keys {
-                                        if !VERIFY_KEYS.contains(&key.as_str()) {
-                                            if let Some(correction) =
-                                                suggest_field_correction(key, VERIFY_KEYS)
-                                            {
-                                                if let Some(value) = step.remove(key.as_str()) {
-                                                    tracing::warn!(
-                                                        "plan generate: {task_id_label} verify[{si}]: \
-                                                         field '{key}' corrected to '{correction}'"
-                                                    );
-                                                    step.insert(correction, value);
-                                                }
-                                            } else {
-                                                tracing::warn!(
-                                                    "plan generate: {task_id_label} verify[{si}]: \
-                                                     unknown field '{key}'"
-                                                );
-                                            }
-                                        }
-                                    }
-
-                                    // Check required verify fields.
-                                    for &required in REQUIRED_VERIFY_FIELDS {
-                                        if step
-                                            .get(required)
-                                            .and_then(toml::Value::as_str)
-                                            .is_none_or(|s| s.trim().is_empty())
-                                        {
-                                            errors.push(format!(
-                                                "{task_id_label} verify[{si}]: \
-                                                 missing required field '{required}'"
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Auto-add verify entries for implementer tasks with files
-                    // but no verify block. Researchers/strategists/scribes skip.
-                    if task.get("verify").is_none() {
-                        let role = task
-                            .get("role")
-                            .and_then(toml::Value::as_str)
-                            .unwrap_or("implementer");
-                        let files: Vec<String> = task
-                            .get("files")
-                            .and_then(toml::Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(toml::Value::as_str)
-                                    .map(String::from)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-
-                        // bug-8723fc: only a task that writes Rust gets a
-                        // cargo check here; repair_build_checks gives the
-                        // others their workspace's own build.
-                        let rust = files
-                            .iter()
-                            .any(|file| file.ends_with(".rs") || file.ends_with("Cargo.toml"));
-                        if role == "implementer" && rust {
-                            // Infer crate name from file paths for compile check
-                            let crate_name = infer_crate_from_paths(&files);
-                            let compile_cmd = match &crate_name {
-                                Some(c) => format!("cargo check -p {c}"),
-                                None => "cargo check --workspace".to_string(),
-                            };
-                            let auto_verify = vec![make_verify_entry(
-                                "compile",
-                                &compile_cmd,
-                                &format!(
-                                    "{} must compile",
-                                    crate_name.as_deref().unwrap_or("workspace"),
-                                ),
-                            )];
-
-                            task.insert("verify".to_string(), toml::Value::Array(auto_verify));
-                            tracing::info!(
-                                "plan generate: {task_id_label}: auto-added one focused compile verify"
-                            );
-                        }
-                    }
+                    fix_generated_task(task, i, ladder, &mut errors);
                 }
             }
         }
@@ -3797,6 +2097,206 @@ fn validate_and_fix_generated_plan(
     }
 
     Ok(serialized)
+}
+
+/// Check and fix task `i` of a generated plan, for
+/// [`validate_and_fix_generated_plan`]: misspelt keys corrected, required
+/// fields checked (what cannot be fixed goes in `errors`), an invalid status
+/// or role defaulted, `model_hint` and a `rung` that names no rung of
+/// `ladder` dropped, its verify steps checked, and a Rust implementer with no
+/// verify step given a compile check.
+fn fix_generated_task(
+    task: &mut toml::map::Map<String, toml::Value>,
+    i: usize,
+    ladder: &LadderConfig,
+    errors: &mut Vec<String>,
+) {
+    let task_id_label: String = task
+        .get("id")
+        .and_then(toml::Value::as_str)
+        .map(String::from)
+        .unwrap_or_else(|| format!("task #{}", i + 1));
+
+    // Flag unknown task fields.
+    let task_keys: Vec<String> = task.keys().cloned().collect();
+    for key in &task_keys {
+        if !TASK_KEYS.contains(&key.as_str()) {
+            if let Some(correction) = suggest_field_correction(key, TASK_KEYS) {
+                if let Some(value) = task.remove(key.as_str()) {
+                    tracing::warn!(
+                        "plan generate: {task_id_label}: field '{key}' is unknown; \
+                         corrected to '{correction}'"
+                    );
+                    task.insert(correction, value);
+                }
+            } else {
+                tracing::warn!("plan generate: {task_id_label}: unknown field '{key}'");
+            }
+        }
+    }
+
+    // Check required task fields.
+    for &required in REQUIRED_TASK_FIELDS {
+        match task.get(required) {
+            None => errors.push(format!(
+                "{task_id_label} is missing required field '{required}'"
+            )),
+            Some(v) if v.as_str().is_some_and(|s| s.trim().is_empty()) => {
+                errors.push(format!("{task_id_label}: field '{required}' is empty"));
+            }
+            _ => {}
+        }
+    }
+
+    // Validate status value.
+    if let Some(status_val) = task.get("status").cloned() {
+        if let Some(s) = status_val.as_str() {
+            const VALID_STATUSES: &[&str] = &[
+                "ready",
+                "pending",
+                "blocked",
+                "in_progress",
+                "done",
+                "skipped",
+            ];
+            if !VALID_STATUSES.contains(&s) {
+                tracing::warn!(
+                    "plan generate: {task_id_label}: status '{s}' is invalid; \
+                     defaulting to 'ready'"
+                );
+                task.insert(
+                    "status".to_string(),
+                    toml::Value::String("ready".to_string()),
+                );
+            }
+        }
+    }
+
+    // Validate role value.
+    if let Some(role_val) = task.get("role").cloned() {
+        if let Some(r) = role_val.as_str() {
+            const VALID_ROLES: &[&str] = crate::task_parser::PLAN_TASK_ROLES;
+            if !VALID_ROLES.contains(&r) {
+                tracing::warn!(
+                    "plan generate: {task_id_label}: role '{r}' is invalid; \
+                     defaulting to 'implementer'"
+                );
+                task.insert(
+                    "role".to_string(),
+                    toml::Value::String("implementer".to_string()),
+                );
+            }
+        }
+    }
+
+    // Always strip model_hint from generated plans: a model
+    // name ties the plan to one provider, while the tier and
+    // role pick a model on this workspace's routing ladder.
+    if let Some(hint_val) = task.remove("model_hint") {
+        let hint = hint_val.as_str().unwrap_or("<unknown>");
+        tracing::info!(
+            "plan generate: {task_id_label}: removing model_hint '{hint}' \
+             (tier and role pick the model; a task that needs a \
+             stronger one names a `rung`)"
+        );
+    }
+
+    // gap-dbf2a6: keep a `rung` hint that names one of the
+    // task's ladder rungs; drop any other.
+    if let Some(rung) = crate::plan_validate::drop_unknown_rung(task, ladder) {
+        tracing::warn!(
+            "plan generate: {task_id_label}: removing rung {rung}: no rung of the \
+             routing ladder has that name"
+        );
+    }
+
+    // Validate [[task.verify]] sub-entries.
+    if let Some(verify_val) = task.get_mut("verify") {
+        if let Some(steps) = verify_val.as_array_mut() {
+            for (si, step_val) in steps.iter_mut().enumerate() {
+                if let Some(step) = step_val.as_table_mut() {
+                    let step_keys: Vec<String> = step.keys().cloned().collect();
+                    for key in &step_keys {
+                        if !VERIFY_KEYS.contains(&key.as_str()) {
+                            if let Some(correction) = suggest_field_correction(key, VERIFY_KEYS) {
+                                if let Some(value) = step.remove(key.as_str()) {
+                                    tracing::warn!(
+                                        "plan generate: {task_id_label} verify[{si}]: \
+                                         field '{key}' corrected to '{correction}'"
+                                    );
+                                    step.insert(correction, value);
+                                }
+                            } else {
+                                tracing::warn!(
+                                    "plan generate: {task_id_label} verify[{si}]: \
+                                     unknown field '{key}'"
+                                );
+                            }
+                        }
+                    }
+
+                    // Check required verify fields.
+                    for &required in REQUIRED_VERIFY_FIELDS {
+                        if step
+                            .get(required)
+                            .and_then(toml::Value::as_str)
+                            .is_none_or(|s| s.trim().is_empty())
+                        {
+                            errors.push(format!(
+                                "{task_id_label} verify[{si}]: \
+                                 missing required field '{required}'"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Auto-add verify entries for implementer tasks with files
+    // but no verify block. Researchers/strategists/scribes skip.
+    if task.get("verify").is_none() {
+        let role = task
+            .get("role")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("implementer");
+        let files: Vec<String> = task
+            .get("files")
+            .and_then(toml::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(toml::Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        // bug-8723fc: only a task that writes Rust gets a
+        // cargo check here; repair_build_checks gives the
+        // others their workspace's own build.
+        let rust = files
+            .iter()
+            .any(|file| file.ends_with(".rs") || file.ends_with("Cargo.toml"));
+        if role == "implementer" && rust {
+            // Infer crate name from file paths for compile check
+            let crate_name = infer_crate_from_paths(&files);
+            let compile_cmd = match &crate_name {
+                Some(c) => format!("cargo check -p {c}"),
+                None => "cargo check --workspace".to_string(),
+            };
+            let auto_verify = vec![make_verify_entry(
+                "compile",
+                &compile_cmd,
+                &format!(
+                    "{} must compile",
+                    crate_name.as_deref().unwrap_or("workspace"),
+                ),
+            )];
+
+            task.insert("verify".to_string(), toml::Value::Array(auto_verify));
+            tracing::info!("plan generate: {task_id_label}: auto-added one focused compile verify");
+        }
+    }
 }
 
 /// Infer the crate name from a list of file paths.
@@ -3862,7 +2362,7 @@ pub fn slugify(title: &str) -> String {
 /// resolves them; a range it cannot read or parse, or one that starts past the
 /// end, is left for that check to refuse. Only generation repairs ranges:
 /// hand-written plans stay strict.
-fn clamp_context_ranges_past_eof(
+pub(super) fn clamp_context_ranges_past_eof(
     tasks: &mut crate::task_parser::TasksFile,
     workspace_root: &std::path::Path,
 ) -> usize {
@@ -3894,6 +2394,7 @@ fn clamp_context_ranges_past_eof(
 
 #[cfg(test)]
 mod tests {
+    use super::super::runnable;
     use super::*;
 
     /// A plan of `tasks` (`[[task]]` tables), for the regeneration tests.

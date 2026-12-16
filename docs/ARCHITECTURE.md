@@ -144,8 +144,10 @@ its task ends `unverified`, which is never a success (bug-1410e8).
 (`crates/roko-cli/src/plan_generate/pipeline.rs`). That covers `roko run` when it plans, `roko plan generate` and
 `regenerate`, serve's `POST /api/plans/generate` and the MCP `plan_generate` tool (through `serve_runtime.rs`), and
 `agent_exec.rs`. There is one generator so that a planner fix lands once (gap-2623b2). The planner's system prompt
-and templates live in `crates/roko-cli/src/plan_generate.rs`. After the model answers, the pipeline works through
-these steps:
+and templates live in `crates/roko-cli/src/plan_generate.rs`. `generate_plan` runs five phases, each a module beside
+`pipeline.rs`: `inputs` (what the planner reads), `planner_call` (the planner calls, under the spend cap),
+`draft_repairs` (a reply made a plan roko can run), `candidates` (asking again, and the plan kept) and `write` (the plan
+written and checked as written). After the model answers, the pipeline works through these steps:
 
 - It repairs the TOML (`task_parser::repair_toml`).
 - The `plan_generate/` submodules post-process the draft. Files the spec names become task ownership. Checks the spec

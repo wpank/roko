@@ -2,18 +2,31 @@
 id = "find-cad0d6"
 kind = "finding"
 title = "surface_inventory.rs calls itself the single source of truth for commands but lists commands that do not exist and omits about 25 that do"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "M"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "a5f1b8207"
 source = "audit agent-cmd CMD-14 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/surface_inventory.rs::full_inventory"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:22:40Z"
+commit = "853c874b8"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T15:15:20Z"
+forced = false
+evidence = "853c874b8: surface_inventory.rs and roko status --surfaces are deleted (the option the item names): the clap tree (help, completions, the checked COMMAND_GROUPS) lists the commands and tui::tabs::Tab the tabs; docs/v3/22-SURFACES.md and legacy-tab-mapping say so."
 +++
 
 ## Problem

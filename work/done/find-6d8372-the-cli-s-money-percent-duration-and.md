@@ -2,18 +2,31 @@
 id = "find-6d8372"
 kind = "finding"
 title = "The CLI's money, percent, duration and truncate formatters are written several times with different results (show.rs, dashboard.rs, diagnose.rs, term_style.rs)"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "a5f1b8207"
 source = "audit agent-cmd CMD-18 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/show.rs", "crates/roko-cli/src/commands/dashboard.rs", "crates/roko-cli/src/term_style.rs::truncate"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:22:39Z"
+commit = "d9f377879"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:15:20Z"
+forced = false
+evidence = "d9f377879: term_style gains percent, count and duration_ms beside money, duration and truncate; show.rs, dashboard.rs and diagnose.rs drop their copies (rg -n 'fn (format_percent|format_cost|format_currency|format_duration_ms)' crates/roko-cli/src/commands is empty) and their tests read the shared format. The TUI copies (tui/display_utils, dashboard_model, views) remain: the item's second step."
 +++
 
 ## Problem

@@ -2,18 +2,31 @@
 id = "find-423acc"
 kind = "finding"
 title = "roko --help's hand-written COMMAND GROUPS omit a third of the commands, and plan's about lists 6 of its 20 subcommands"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "a5f1b8207"
 source = "audit agent-cmd CMD-15 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/main.rs::Cli", "crates/roko-cli/src/commands/plan.rs::PlanCmd"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:22:40Z"
+commit = "853c874b8"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:15:20Z"
+forced = false
+evidence = "853c874b8: COMMAND_GROUPS is one table written into roko --help's long help; main_tests command_groups_cover_the_visible_commands checks every visible command is in exactly one group, every name is visible, and no about lists subcommands; plan's about reads Manage, generate and run plans; CLAUDE.md's chat row names bare roko."
 +++
 
 ## Problem

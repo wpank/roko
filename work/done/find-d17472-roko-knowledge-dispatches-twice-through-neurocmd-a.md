@@ -2,18 +2,31 @@
 id = "find-d17472"
 kind = "finding"
 title = "roko knowledge dispatches twice through NeuroCmd, a mirror of the removed roko neuro command tree"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "M"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "a5f1b8207"
 source = "audit agent-cmd CMD-20 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/knowledge.rs::NeuroCmd", "crates/roko-cli/src/commands/knowledge.rs::cmd_neuro"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:22:30Z"
+commit = "34cd63154"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T15:15:20Z"
+forced = false
+evidence = "34cd63154: NeuroCmd, DreamCmdLegacy, cmd_neuro and cmd_dream are gone; dispatch_knowledge matches once and calls one function per operation with its flags (rg NeuroCmd crates/roko-cli/src is empty). Knowledge tests in the bin suite pass (422 passed), the new knowledge_gc_dry_run_removes_nothing included."
 +++
 
 ## Problem

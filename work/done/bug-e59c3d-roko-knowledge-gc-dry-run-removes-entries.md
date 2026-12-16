@@ -2,7 +2,7 @@
 id = "bug-e59c3d"
 kind = "bug"
 title = "roko knowledge gc --dry-run removes entries and ignores --threshold; knowledge export and import ignore their filters"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/commands"]
 created = 2026-12-16
 updated = 2026-12-16
 last_verified = 2026-12-16
+last_verified_rev = "a5f1b8207"
 source = "worker R2-5 (refactor round 2, 2026-12-16), found removing NeuroCmd for find-d17472"
 discovered_from = "find-d17472"
 anchors = ["crates/roko-cli/src/commands/knowledge.rs::dispatch_knowledge", "crates/roko-neuro/src/knowledge_store/gc.rs::gc"]
@@ -18,6 +19,13 @@ links = { depends_on = [], blocks = [], related = ["find-d17472"], supersedes = 
 
 [[verify]]
 command = "grep -rqw 'fn knowledge_gc_dry_run_removes_nothing' crates/roko-cli/src/ && cargo test -p roko-cli --bin roko knowledge_gc_dry_run_removes_nothing"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:22:29Z"
+commit = "34cd63154"
+forced = false
+evidence = "34cd63154: dispatch_knowledge passes every flag to its operation; gc --dry-run reports KnowledgeStore::gc_candidates (the rule gc removes by) and removes nothing; export and import build their filters from --types and --min-confidence. Red on 69f2bf28c: gc --dry-run --threshold 0.5 removed the 0.02 entry at threshold 0.050. Green: bin test knowledge_gc_dry_run_removes_nothing (dry run keeps 3 entries, gc at 0.5 keeps 1); cargo test -p roko-cli --bin roko 422 passed."
 +++
 
 ## Problem

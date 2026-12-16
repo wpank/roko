@@ -2,18 +2,32 @@
 id = "find-8fd6c5"
 kind = "finding"
 title = "plan run carries flag cruft: a TUI switch named approval, a no-op --no-tui, five hidden rejected flags, and a Runner-v2 file as the --resume-plan sentinel"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "b4d8ee639"
 source = "audit agent-cmd CMD-19 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/plan.rs::PlanCmd", "crates/roko-cli/src/graph_checkpoint.rs"]
 links = { depends_on = [], blocks = [], related = ["bug-f12b2d"], supersedes = [], duplicate_of = "" }
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T15:41:46Z"
+commit = "b4d8ee639"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:15:20Z"
+forced = false
+evidence = "b4d8ee639 (test fixed in 7f39f3e2e): the five hidden rejected flags, graph_unsupported_flags, --no-tui and the approval name of --tui are gone (main_tests plan_run_takes_only_the_flags_it_implements); roko resume reads only .roko/state/graph; the --resume-plan sentinel was already the Graph root (R2-2), so rg state-snapshot.json in main.rs and plan.rs is empty. --resume-plan keeps its optional value, as roko-acp passes it with a space."
 +++
 
 ## Problem

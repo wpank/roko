@@ -48,7 +48,7 @@ preservation across self-modification cycles).
 | `roko-serve` | L4 Application | 800+ | +774 | canonical routes (counts in `tools/http_route_inventory.snapshot.json`) tested |
 | `roko-graph` | L1 Engine | 600+ | New | Sole execution engine |
 | `roko-learn` | Cross-cut | 600+ | +499 | Experiments, playbooks, bandits |
-| `roko-gate` | L3 Harness | 500+ | +300 | 19 gates, 7-rung pipeline |
+| `roko-gate` | L3 Harness | 500+ | +300 | Gates, 7-rung pipeline |
 | `roko-cli` | L4 Application | 500+ | +462 | TUI parity, plan commands |
 | `roko-conductor` | L1 Framework | 350+ | +220 | 12 watchers, circuit breaker |
 | `roko-daimon` | Cross-cut | 300+ | +300 | E23 10/10, GoalTree, energy |

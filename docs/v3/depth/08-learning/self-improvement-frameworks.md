@@ -230,8 +230,8 @@ as the prerequisite for genuine self-improvement:
 | Song et al. (ICLR 2025) | Self-generated feedback is unreliable for self-improvement |
 | Pan et al. (ICML 2024) | External verification required for training signal quality |
 
-**Roko's external verifier:** The 19-gate pipeline (compile, test, clippy,
-diff, format, doc, etc.) provides deterministic external verification. This
+**Roko's external verifier:** The gates (each task's verify steps; compile, test,
+clippy and diff gates) provide deterministic external verification. This
 is stronger than weak verifiers (LLM-as-judge) because:
 
 1. Gate outcomes are not subject to model bias or hallucination.

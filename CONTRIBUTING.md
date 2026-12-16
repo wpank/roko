@@ -83,12 +83,11 @@ feature.
 **Embedded web UIs.** `roko serve` embeds two web UIs: the portal export (`apps/portal/out`, served at `/`) and
 the demo app (`demo/demo-app/dist`, served at `/demo`). `crates/roko-serve/build.rs` decides what goes in:
 
-- A debug build or `cargo check` never runs npm. It embeds the portal export if one exists, and a placeholder
-  page if not. To embed the portal, export it first (`npm ci && npm run build:export` in `apps/portal`). If
-  roko-serve was already built without the export, run `touch crates/roko-serve/build.rs` once so it rebuilds.
-- A release build (`cargo install` included) also runs `npm install` and `npm run build` in `demo/demo-app`. It
-  skips this step when `SKIP_FRONTEND_BUILD` is set; CI's `cargo check` steps set it. If Node is missing, the
-  build embeds a placeholder and prints a warning. `ROKO_BUILD_FRONTEND=1` makes a debug build run npm too.
+- No Cargo build runs npm. Build each UI first: `npm ci && npm run build:export` in `apps/portal`, and
+  `npm ci && npm run build` in `demo/demo-app`; release automation builds both before `cargo build`. A UI that
+  was not built is replaced by the placeholder page in `crates/roko-serve/assets/frontend-fallback/` (a release
+  build warns that it did so). If roko-serve was already built without a UI, run
+  `touch crates/roko-serve/build.rs` once so it rebuilds.
 - With `ROKO_REQUIRE_EMBEDDED_UI=1`, a build that would embed a placeholder fails instead. The release workflow
   and the Dockerfiles set it.
 
@@ -436,8 +435,10 @@ A new kind of gate is Rust code in `crates/roko-gate/src/`:
 
 1. Write the handler in a module under `crates/roko-serve/src/routes/` that exports
    `pub fn routes() -> Router<Arc<AppState>>`, and merge it in `build_router` (`routes/mod.rs`).
-2. A route that changes state or exposes something sensitive needs a row in `ROUTE_PERMISSION_MANIFEST`
-   (`routes/route_permissions.rs`).
+2. Give it a row in `ROUTE_GUARDS` (`routes/route_guard.rs`): the scope and RBAC permission a request needs. Every
+   route needs one, since an unlisted route falls to `UNCLASSIFIED` and its tests fail on that. Refresh the route
+   inventory (`python3 tools/http_route_inventory.py --refresh`) and `routes/route_guard.snapshot` (the test
+   `route_guard_snapshot_lists_every_route` writes the new one to a temporary directory) and review both diffs.
 3. Document it in `crates/roko-serve/src/openapi.rs`. The test `openapi_documents_every_registered_route` fails
    for a route that isn't documented; `openapi_undocumented.txt` is the exception list.
 4. Add a row to `matrix()` in `crates/roko-serve/tests/route_coverage_matrix.rs`. That test checks that every

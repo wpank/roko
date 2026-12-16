@@ -131,7 +131,8 @@ and verdicts.
 ## G
 
 **Gate** -- See `Verify` trait. Connects Roko to external reality: compile, run tests,
-simulate transactions, validate schemas. 19 gates in 7-rung pipeline.
+simulate transactions, validate schemas. [roko-gate's README](../../../../crates/roko-gate/README.md)
+says which gates run where.
 
 **GateVerdict** -- Signal kind produced by a Verify implementation; includes pass/fail,
 reason, and evidence.

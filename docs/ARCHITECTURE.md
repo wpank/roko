@@ -547,11 +547,11 @@ load-then-save would lose the other process's update (bug-9c88ac, bug-605a8a).
 - **Not on the plan path:** roko-learn's `LearningRuntime` (`crates/roko-learn/src/runtime_feedback/mod.rs`),
   the capture path's recorder. Capture episodes reach it from `roko research`, `roko plan generate`, agent exec and
   `roko bench`; no check settles a capture, so it records the episode, the records derived from it and its cost, and
-  trains nothing. `roko chat` and ACP prompts record their calls without the router too. Learned state (the cascade
-  router, the prompt experiments, playbooks and the other stores a verified attempt trains) is the Graph path's
-  (find-e6f156); roko-learn's crate doc names each store's writer, and the writers left outside Graph runs (the
-  vision loop and roko serve on the router, ACP prompts and serve on the experiments) are find-c4e0f8. Shared stores
-  are still merged under a lock, since roko serve and a plan run can share a workspace.
+  trains nothing. roko's chat (plain `roko`) and ACP prompts record their calls without the router too. Learned
+  state (the cascade router, the prompt experiments, playbooks and the other stores a verified attempt trains) is the
+  Graph path's (find-e6f156); roko-learn's crate doc names each store's writer, and the writers left outside Graph
+  runs (the vision loop and roko serve on the router, ACP prompts and serve on the experiments) are find-c4e0f8.
+  Shared stores are still merged under a lock, since roko serve and a plan run can share a workspace.
 
 The loop census (`crates/roko-learn/src/loop_audit/census.rs`, with its `loops.toml`) is roko's own description of
 which loops exist and which state files they read. Keep it in step when you add or remove a loop.
@@ -749,8 +749,8 @@ it starts (`crates/roko-serve/src/state.rs`).
 runs its own workflow pipeline (`runner.rs`), whose checks are Cargo's compile, test and clippy gates. It builds its
 own provider health registry and rate limiter (`session.rs`), and has its own tools and learning writes. Its system
 prompt comes from the same constructor as a plan task's, `RoleSystemPromptSpec`, for the editor surface
-(`AcpSession::build_system_prompt`; `roko chat` uses the chat surface): the identity is the editor one for the role
-of the session's mode, and the sections are not capped per role.
+(`AcpSession::build_system_prompt`; roko's chat, plain `roko`, uses the chat surface): the identity is the editor
+one for the role of the session's mode, and the sections are not capped per role.
 
 **Contracts that must stay compatible.** Other programs depend on these:
 

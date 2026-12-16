@@ -286,7 +286,7 @@ quality improves over time.
 | `crates/roko-agent/src/lifecycle.rs` | DomainPlugin enum, ChainConfig, CodingConfig, ResearchConfig |
 | `crates/roko-core/src/agent.rs` | AgentRole (28 variants) |
 | `crates/roko-compose/src/templates/` | Role templates (11 templates) |
-| `crates/roko-gate/` | Gate pipeline (19 gates) |
+| `crates/roko-gate/` | Gates and the gate pipeline |
 
 ---
 

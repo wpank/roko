@@ -579,8 +579,9 @@ requests are those whose head is a plan branch (`roko/plan/<plan>`) or a run's b
 roko [--json] github status [--workdir <path>]
 ```
 
-The `--json` global flag must precede `github` for structured output. The command exits
-successfully with a local diagnostic when `GITHUB_TOKEN` is missing.
+`--json` is a global flag, so it may come before or after `github status`. The command exits
+successfully with a local diagnostic when `GITHUB_TOKEN` is missing. What the integration does and how to set it
+up: [depth/19-tools/github-integration.md](depth/19-tools/github-integration.md).
 
 ---
 

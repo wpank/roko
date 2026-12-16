@@ -394,7 +394,7 @@ Roko's architecture supports ADAS-style meta-optimization:
 | ADAS Requirement | Roko Component |
 |-----------------|----------------|
 | Architecture in code | `roko.toml` + `SystemPromptBuilder` templates |
-| Evaluation harness | 19-gate pipeline |
+| Evaluation harness | The gate pipeline |
 | Performance metrics | C-Factor, four key metrics |
 | Experiment framework | `ExperimentStore` for A/B testing |
 | Search strategy | Cascade router bandits (extensible) |

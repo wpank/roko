@@ -2,20 +2,33 @@
 id = "gap-904c78"
 kind = "gap"
 title = "docs/v3 still describes BashPolicy, GitPolicy and the Python Claude CLI guard, which one Rust shell policy replaced"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["docs"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-15
+last_verified = 2026-12-15
+last_verified_rev = "5027e4534"
 source = "work/refactor-shell (RF1) while closing gap-90a7b3"
 anchors = ["docs/v3/12-SAFETY.md", "docs/v3/depth/05-agent/safety-layer.md", "crates/roko-std/src/tool/builtin/sandbox/shell.rs"]
 links = { depends_on = [], blocks = [], related = ["gap-90a7b3"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rqE 'BashPolicy|GitPolicy|claude_cli_guard' docs/v3"
+
+[closed]
+at = 2026-12-15
+at_ts = "2026-12-15T12:55:23Z"
+commit = "5027e4534"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-15T12:25:57Z"
+forced = false
+evidence = "5027e4534: 12-SAFETY.md has a section 17.3 on the one shell-command policy (check_shell_command in roko-std, its rule families, the paths that apply it including roko hook pre-tool-use, shell_policy_cases.txt); 17.2 and 19.1 follow the real check order; the BashPolicy/GitPolicy struct listings and policy lists in 05-AGENT.md and eight depth pages are rewritten. The verify (no BashPolicy, GitPolicy or claude_cli_guard in docs/v3), check_markdown_links.py and the Docs Lint steps pass. Remaining deleted-module mentions filed as gap-31d286"
 +++
 
 ## Problem

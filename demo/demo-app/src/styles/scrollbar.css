@@ -35,49 +35,7 @@
   scrollbar-color: color-mix(in srgb, var(--rose) 15%, transparent) transparent;
 }
 
-/* ── Utility: hide scrollbar but keep scroll ── */
-
-.scrollbar-hidden {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-.scrollbar-hidden::-webkit-scrollbar {
-  display: none;
-}
-
-/* ── Scroll fade overlays ──
-   Apply to a position:relative container with overflow.
-   Uses mask-image for a clean gradient fade at edges. */
-
-.scroll-fade-top {
-  mask-image: linear-gradient(to bottom, transparent 0%, black 24px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 24px);
-}
-
-.scroll-fade-bottom {
-  mask-image: linear-gradient(to bottom, black calc(100% - 24px), transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 24px), transparent 100%);
-}
-
-.scroll-fade-both {
-  mask-image: linear-gradient(
-    to bottom,
-    transparent 0%,
-    black 24px,
-    black calc(100% - 24px),
-    transparent 100%
-  );
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    transparent 0%,
-    black 24px,
-    black calc(100% - 24px),
-    transparent 100%
-  );
-}
-
-/* ── Smooth scroll (respects reduced-motion via rosedust.css global override) ── */
+/* ── Smooth scroll (off under reduced motion, at the end of this file) ── */
 
 html {
   scroll-behavior: smooth;

@@ -868,24 +868,6 @@ impl AcpSession {
         messages
     }
 
-    /// Builds an XML-tagged history context string for CLI-based providers.
-    #[must_use]
-    pub fn build_history_context_for_cli(&self) -> String {
-        if self.conversation_history.is_empty() {
-            return String::new();
-        }
-        let mut ctx = String::from("<conversation_history>\n");
-        for turn in &self.conversation_history {
-            let tag = match turn.role {
-                TurnRole::User => "user",
-                TurnRole::Assistant => "assistant",
-            };
-            ctx.push_str(&format!("<{tag}>\n{}\n</{tag}>\n", turn.content));
-        }
-        ctx.push_str("</conversation_history>\n\n");
-        ctx
-    }
-
     /// Applies a config option update and refreshes the options list.
     pub fn update_config(
         &mut self,
@@ -2848,24 +2830,6 @@ context_window = 8192
         assert_eq!(messages[2]["role"], "assistant");
         assert_eq!(messages[3]["role"], "user");
         assert_eq!(messages[3]["content"], "current prompt");
-    }
-
-    #[test]
-    fn build_history_context_for_cli_formats_xml() {
-        let mut session = AcpSession::new(session_params("cli-ctx"));
-        session.push_user_turn("hello".into());
-        session.push_assistant_turn("world".into());
-
-        let ctx = session.build_history_context_for_cli();
-        assert!(ctx.contains("<conversation_history>"));
-        assert!(ctx.contains("<user>\nhello\n</user>"));
-        assert!(ctx.contains("<assistant>\nworld\n</assistant>"));
-    }
-
-    #[test]
-    fn empty_history_produces_empty_cli_context() {
-        let session = AcpSession::new(session_params("empty"));
-        assert!(session.build_history_context_for_cli().is_empty());
     }
 
     #[test]

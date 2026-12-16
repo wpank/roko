@@ -543,14 +543,10 @@ where
         String::new()
     };
 
-    // Get system prompt and history context for the single-agent path.
+    // The system prompt of the single-agent path. The conversation history
+    // reaches the model as messages (`AcpSession::build_messages_array`).
     let system_prompt = if should_resolve_context {
         session.build_system_prompt(workdir, session.cached_conventions.as_deref())
-    } else {
-        String::new()
-    };
-    let _history_context = if should_resolve_context {
-        session.build_history_context_for_cli()
     } else {
         String::new()
     };

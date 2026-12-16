@@ -31,7 +31,13 @@ fn cli_parses_no_args() {
 #[test]
 fn cli_parses_global_flags() {
     let cli = Cli::try_parse_from([
-        "roko", "--model", "gpt-4", "--repo", "/tmp/proj", "--json", "--quiet",
+        "roko",
+        "--model",
+        "gpt-4",
+        "--repo",
+        "/tmp/proj",
+        "--json",
+        "--quiet",
     ])
     .unwrap();
     assert_eq!(cli.model.as_deref(), Some("gpt-4"));
@@ -56,8 +62,12 @@ fn agent_flags_parse_only_where_they_apply() {
     assert_eq!(agent.role.as_deref(), Some("editor"));
 
     for args in [
-        &["roko", "research", "--effort", "low", "--resume", "s-1", "list"][..],
-        &["roko", "research", "list", "--effort", "low", "--resume", "s-1"][..],
+        &[
+            "roko", "research", "--effort", "low", "--resume", "s-1", "list",
+        ][..],
+        &[
+            "roko", "research", "list", "--effort", "low", "--resume", "s-1",
+        ][..],
     ] {
         let cli = Cli::try_parse_from(args).expect("research takes --effort and --resume");
         let Some(Command::Research { agent, resume, .. }) = cli.command else {
@@ -477,6 +487,11 @@ fn cli_parses_run_flags() {
             no_holdout: false,
             no_audit: false,
             tui: false,
+            agent:
+                AgentArgs {
+                    role: None,
+                    effort: None,
+                },
         }) => {
             assert_eq!(prompt, vec!["add".to_string(), "login".to_string()]);
             assert!(plan);
@@ -1228,9 +1243,9 @@ fn plan_create_rebuild_uses_the_command_workdir() {
     assert_eq!(resolve_workdir(&cli), PathBuf::from("selected-workspace"));
 }
 
-/// bug-17544e: `plan run --help` does not advertise the flags `plan run`
-/// rejects (gap-d60281). They still parse, so `plan run` can say what to
-/// use instead.
+/// bug-17544e: `plan run --help` advertises no flag `plan run` does not
+/// implement; since find-8fd6c5 none parses either
+/// (`plan_run_takes_only_the_flags_it_implements`).
 #[test]
 fn plan_run_help_hides_the_flags_plan_run_rejects() {
     let help = Cli::try_parse_from(["roko", "plan", "run", "--help"])
@@ -1246,8 +1261,6 @@ fn plan_run_help_hides_the_flags_plan_run_rejects() {
     ] {
         assert!(!help.contains(flag), "{flag} is advertised:\n{help}");
     }
-    assert!(Cli::try_parse_from(["roko", "plan", "run", "plans", "--batch-size", "2"]).is_ok());
-    assert!(Cli::try_parse_from(["roko", "plan", "run", "plans", "--skip-preflight"]).is_ok());
 }
 
 #[test]
@@ -1319,8 +1332,8 @@ fn plan_run_takes_only_the_flags_it_implements() {
         "--no-tui",
         "--approval",
     ] {
-        let error = Cli::try_parse_from(["roko", "plan", "run", "plans", flag])
-            .expect_err("a usage error");
+        let error =
+            Cli::try_parse_from(["roko", "plan", "run", "plans", flag]).expect_err("a usage error");
         assert_eq!(
             error.kind(),
             clap::error::ErrorKind::UnknownArgument,

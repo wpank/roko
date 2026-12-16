@@ -2,15 +2,16 @@
 id = "gap-092d24"
 kind = "gap"
 title = "Seven more roko-runtime channel-layer files and roko-serve's routes/platforms.rs are outside the module tree and never compiled: park them under channels or delete them"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "M"
 subsystem = ["roko-runtime/channels"]
 created = 2026-10-17
-updated = 2026-12-10
-last_verified = 2026-10-17
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "0aeadd7fa"
 source = "gap-7ebc4f"
 discovered_from = "gap-7ebc4f (worker, 2026-10-17): parking the channel layer; 9c6ec420c lists these as modules not yet declared in any lib.rs"
 anchors = ["crates/roko-runtime/src/lib.rs", "crates/roko-runtime/src/delivery.rs::DeliveryStateMachine", "crates/roko-runtime/src/message_formatter.rs::MessageFormatter", "crates/roko-runtime/src/command_dispatcher.rs::CommandDispatcher", "crates/roko-runtime/src/notification_batcher.rs::NotificationBatcher", "crates/roko-runtime/src/message_audit.rs::MessageAuditLog", "crates/roko-runtime/src/webhook_dead_letter.rs::DeadLetterWriter", "crates/roko-runtime/src/webhook_metrics.rs::WebhookMetrics", "crates/roko-serve/src/routes/platforms.rs"]
@@ -19,6 +20,14 @@ links = { depends_on = [], blocks = [], related = ["gap-7ebc4f", "gap-63055e", "
 
 [[verify]]
 command = "for m in command_dispatcher delivery message_audit message_formatter notification_batcher webhook_dead_letter webhook_metrics; do test ! -e crates/roko-runtime/src/$m.rs || grep -q \"mod $m;\" crates/roko-runtime/src/lib.rs || exit 1; done && ( test ! -e crates/roko-serve/src/routes/platforms.rs || grep -q \"mod platforms;\" crates/roko-serve/src/routes/mod.rs ) && cargo check -p roko-runtime --features channels"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T16:37:56Z"
+commit = "c99e07aa4"
+executor = "claude-agent"
+forced = false
+evidence = "The seven roko-runtime files went in 56202b327 (find-5b7e3c); c99e07aa4 deleted crates/roko-serve/src/routes/platforms.rs, the last file the item names, refreshed tools/http_route_inventory.snapshot.json (its two never-compiled routes gone) and route_guard.snapshot, and the note in benchmarks/park/2026-10-17-200ced75c.json now says both were deleted. Verify passes: each listed file is gone, and cargo check -p roko-runtime --features channels passes (rcargo, R2-7)."
 +++
 
 ## Problem

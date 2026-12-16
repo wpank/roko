@@ -30,7 +30,7 @@
   "share_of_workspace": 0.0022,
   "default_build_change": "None. Since 9c6ec420c (2026-09-25) these files sat outside every module tree, so no build compiled them. The 9201 features took compiled code out of the default build; this one brings code that was never compiled into an opt-in build, where CI's parked-feature step checks it.",
   "not_counted": [
-    "roko-runtime's other channel-layer files from 9c6ec420c (command_dispatcher.rs, delivery.rs, message_audit.rs, message_formatter.rs, notification_batcher.rs, webhook_dead_letter.rs, webhook_metrics.rs: 2,184 lines) and roko-serve's routes/platforms.rs (109 lines), which stay outside the module tree: gap-092d24",
+    "roko-runtime's other channel-layer files from 9c6ec420c (command_dispatcher.rs, delivery.rs, message_audit.rs, message_formatter.rs, notification_batcher.rs, webhook_dead_letter.rs, webhook_metrics.rs: 2,184 lines) and roko-serve's routes/platforms.rs (109 lines), which sat outside the module tree: gap-092d24 deleted them (56202b327, c99e07aa4)",
     "roko-runtime's snapshot_checkpoint.rs (309 lines), also outside the module tree but StateHub code, not channel code: gap-d4da60"
   ],
   "cargo_tree_normal_deps": {

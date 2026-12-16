@@ -1949,33 +1949,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
                 }
             }
         }
-        Command::Config { cmd } => {
-            match cmd {
-                ConfigCmd::Experiments { cmd: exp_cmd } => {
-                    return dispatch_experiment(cli, exp_cmd);
-                }
-                ConfigCmd::Plugins { cmd: plugin_cmd } => {
-                    return commands::config_cmd::cmd_plugin(cli, plugin_cmd).await;
-                }
-                ConfigCmd::Secrets { cmd: secrets_cmd } => {
-                    let workdir = resolve_workdir(cli);
-                    roko_cli::secrets::dispatch_secrets(&secrets_cmd, &workdir).await?;
-                    return Ok(EXIT_SUCCESS);
-                }
-                ConfigCmd::Mcp { cmd: mcp_cmd } => {
-                    let workdir = resolve_workdir(cli);
-                    commands::mcp::dispatch_mcp_cmd(&mcp_cmd, &workdir).await?;
-                    return Ok(EXIT_SUCCESS);
-                }
-                ConfigCmd::Preset { cmd: preset_cmd } => {
-                    return commands::config_preset::cmd_config_preset(cli, preset_cmd).await;
-                }
-                other => {
-                    commands::config_cmd::dispatch_config(cli, other).await?;
-                }
-            }
-            Ok(EXIT_SUCCESS)
-        }
+        Command::Config { cmd } => commands::config_cmd::dispatch_config(cli, cmd).await,
         Command::Index { cmd } => commands::index::cmd_index(cli, cmd),
         Command::Graph { cmd } => {
             commands::graph::cmd_graph(cmd, &resolve_workdir(cli), cli.json).await

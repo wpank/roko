@@ -477,6 +477,12 @@ background service that:
 - Accepts commands via a Unix domain socket IPC interface
 - Streams events to connected clients (TUI, web dashboard, CI hooks)
 
+Its HTTP server is roko serve's own, built the way `roko serve` builds it (`serve_runtime::build_server`): it
+advertises itself in `.roko/runtime/serve.json`, so `roko serve status`, `roko plan run` and the Hermes plugin find
+the daemon's serve like any other. On top of it the daemon runs the subscription scheduler, the file watchers and the
+resident dream loop, which `roko serve` alone does not run (gap-4d1bff), and keeps its own record in
+`.roko/daemon.json` for `roko daemon status|stop|logs`.
+
 ### Daemon lifecycle
 
 ```mermaid

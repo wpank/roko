@@ -17,7 +17,6 @@ use crate::auth_detect::{AuthMethod, detect_auth_from_config, print_setup_instru
 use crate::bootstrap::{BootOpts, RokoBootstrap};
 use crate::chat_inline;
 use crate::chat_session::ChatAgentSession;
-use crate::config::RepoRegistry;
 use crate::model_selection::resolve_effective_model;
 use crate::serve_runtime::RokoCliRuntime;
 use roko_core::config::schema::RokoConfig;
@@ -212,7 +211,7 @@ async fn spawn_background_serve(
     let metrics = std::sync::Arc::new(roko_core::obs::metrics::MetricRegistry::new());
     let runtime = RokoCliRuntime::new_with_state_hub_and_metrics(
         config.clone(),
-        RepoRegistry::default(),
+        crate::serve_runtime::load_repo_registry(config, workdir),
         state_hub.clone(),
         Some(std::sync::Arc::clone(&metrics)),
     );

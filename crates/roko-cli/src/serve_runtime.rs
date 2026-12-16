@@ -2092,6 +2092,168 @@ fn plan_diff_to_dto(diff: crate::plan_authoring::PlanDiff) -> PlanDiffDto {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Building roko serve's server
+// ---------------------------------------------------------------------------
+
+/// The command line's settings for a serve launcher's server, which hold for
+/// the server's life (bug-3eec27) and which `serve.json` records so `roko
+/// serve restart` starts it the same way (gap-fb1594).
+#[derive(Debug, Clone, Default)]
+pub struct ServeLaunch {
+    /// `--bind`, over `[server] bind`.
+    pub bind: Option<String>,
+    /// `--port`, over `[server] port`.
+    pub port: Option<u16>,
+    /// `--enable-terminal`.
+    pub enable_terminal: bool,
+    /// `--idle-exit`: seconds idle before the server exits.
+    pub idle_exit: Option<u64>,
+    /// `roko --config <file>`, absolute.
+    pub config_file: Option<PathBuf>,
+    /// The build `serve.json` and `/health` report.
+    pub build: roko_serve::BuildInfo,
+}
+
+/// A server built for `roko serve` or `roko daemon start`, before it starts,
+/// with what the launcher shows: the portal's address and sign-in token.
+pub struct ServeBuild {
+    /// The server, which advertises itself in `.roko/runtime/serve.json`.
+    pub builder: roko_serve::ServerBuilder,
+    /// The state hub the server and in-process runtimes share, which the
+    /// dashboard IPC serves.
+    pub state_hub: SharedStateHub,
+    /// The portal's one-time sign-in token, when auth is on, the bind is
+    /// loopback and no API key is configured.
+    pub launch_token: Option<String>,
+    /// The bind the server listens on.
+    pub bind: String,
+    /// The port it listens on, unless the OS picks one.
+    pub port: u16,
+}
+
+/// The workspace's configured `[[repos]]`. A list that does not load (an
+/// empty or duplicate name, a root that is not there) is reported and
+/// left out, so the server still starts and the person sees why the repos
+/// are missing.
+#[must_use]
+pub fn load_repo_registry(config: &Config, workdir: &Path) -> RepoRegistry {
+    RepoRegistry::load(config, workdir).unwrap_or_else(|error| {
+        tracing::warn!(error = format!("{error:#}"), "[[repos]] not loaded");
+        eprintln!("warning: [[repos]] in roko.toml not loaded: {error:#}");
+        RepoRegistry::default()
+    })
+}
+
+/// Build roko serve's server for `workdir`, the one way `roko serve` and
+/// `roko daemon start` both build it: the CLI runtime over the configured
+/// repos, with the extensions the workspace declares, a metric registry the
+/// runtime and `/metrics` share, the launcher's settings over `roko.toml`'s,
+/// and an advertised endpoint (`serve.json`, the machine's serve registry,
+/// `/health`), so `roko serve status`, `roko plan run` and the Hermes plugin
+/// find the server whichever launcher started it.
+///
+/// # Errors
+///
+/// The workspace's extensions or its config cannot be loaded.
+pub async fn build_server(
+    workdir: &Path,
+    config: Config,
+    launch: ServeLaunch,
+) -> anyhow::Result<ServeBuild> {
+    let repo_registry = load_repo_registry(&config, workdir);
+    let state_hub = roko_serve::state::AppState::state_hub_for_workdir(workdir);
+    // The runtime and the HTTP server expose the same counters on /metrics
+    // (E09-T03).
+    let metrics = Arc::new(roko_core::obs::metrics::MetricRegistry::new());
+    let runtime = RokoCliRuntime::new_with_state_hub_and_metrics(
+        config,
+        repo_registry,
+        state_hub.clone(),
+        Some(Arc::clone(&metrics)),
+    );
+    runtime.prepare_workspace_extensions(workdir).await?;
+    let runtime = runtime.into_arc();
+
+    let boot = crate::bootstrap::RokoBootstrap::new(
+        workdir,
+        crate::bootstrap::BootOpts {
+            // serve creates .roko/ itself (bootstrap_observability_dirs)
+            require_workspace: false,
+            require_provider: false,
+            // the launcher holds the workspace lock
+            acquire_lock: false,
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut roko_config = boot.config;
+    if let Some(bind) = launch.bind.as_ref() {
+        roko_config.server.bind = bind.clone();
+    }
+    if let Some(port) = launch.port {
+        roko_config.server.port = port;
+    }
+    if launch.enable_terminal {
+        roko_config.serve.terminal_enabled = true;
+    }
+    let bind = roko_config.server.bind.clone();
+    let port = roko_config
+        .server
+        .listen_port(launch.port, std::env::var("PORT").ok().as_deref())
+        .unwrap_or(roko_config.server.port);
+    // A one-time sign-in token when auth is on, the bind is loopback-only
+    // and no API key is configured. It reaches the person in the portal
+    // link's URL fragment, never a server log.
+    let launch_token = {
+        let auth = &roko_config.serve.auth;
+        (auth.enabled
+            && is_loopback_bind(&bind)
+            && auth.api_key.is_empty()
+            && auth.api_keys.is_empty())
+        .then(|| {
+            format!(
+                "{}{}",
+                uuid::Uuid::new_v4().as_simple(),
+                uuid::Uuid::new_v4().as_simple()
+            )
+        })
+    };
+    let mut server_config = roko_serve::ServerBuildConfig::new(
+        workdir.to_path_buf(),
+        runtime,
+        roko_config,
+        launch.bind,
+        launch.port,
+    )
+    .with_terminal_enabled(launch.enable_terminal)
+    .with_state_hub(state_hub.clone())
+    .with_metrics(metrics)
+    .with_advertised_endpoint()
+    .with_build_info(launch.build)
+    .with_idle_exit(launch.idle_exit)
+    .with_config_file(launch.config_file);
+    if let Some(token) = &launch_token {
+        server_config = server_config.with_launch_token(token.clone());
+    }
+    Ok(ServeBuild {
+        builder: roko_serve::ServerBuilder::new(server_config),
+        state_hub,
+        launch_token,
+        bind,
+        port,
+    })
+}
+
+/// Whether `bind` is a loopback address (or `localhost`).
+#[must_use]
+pub fn is_loopback_bind(bind: &str) -> bool {
+    if let Ok(ip) = bind.parse::<std::net::IpAddr>() {
+        ip.is_loopback()
+    } else {
+        bind.eq_ignore_ascii_case("localhost")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

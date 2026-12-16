@@ -2580,7 +2580,7 @@ fn resolve_checkpoint_paths(
     }
 
     Ok(GraphCheckpointPaths::in_dir(
-        &base.join(safe_plan_component(plan_id)),
+        &base.join(roko_core::layout::graph_plan_component(plan_id)),
     ))
 }
 
@@ -2972,7 +2972,7 @@ pub fn plan_of_run(workdir: &Path, run_id: &str) -> Option<String> {
     if run_id.len() < 8 {
         return None;
     }
-    let root = workdir.join(".roko/state/graph");
+    let root = view::canonical_root(workdir);
     let plans: BTreeSet<String> = std::fs::read_dir(root)
         .into_iter()
         .flatten()
@@ -3791,24 +3791,6 @@ fn preview_graph_checkpoint(
             Some("resuming rewrites it with the authored plan fingerprint".to_string());
     }
     Ok(preview)
-}
-
-fn safe_plan_component(plan_id: &str) -> String {
-    let safe: String = plan_id
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if safe.is_empty() || safe == "." || safe == ".." {
-        "plan".to_string()
-    } else {
-        safe
-    }
 }
 
 fn unix_ms() -> u128 {

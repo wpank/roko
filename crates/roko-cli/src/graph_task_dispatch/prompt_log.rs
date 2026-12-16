@@ -59,16 +59,7 @@ fn write_prompt_log(
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis());
-    let name: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
+    let name = roko_core::layout::path_component(name);
     let path = dir.join(format!("{name}-{stamp}.txt"));
     let contents = format!(
         "=== SYSTEM PROMPT ===\n{}\n\n=== USER PROMPT ===\n{}\n",
@@ -133,7 +124,8 @@ mod tests {
             .file_name()
             .and_then(|name| name.to_str())
             .expect("file name");
-        assert!(name.starts_with("plan-a-task-1-"), "{name}");
+        // The one path sanitizer (find-7a2c29): `/` and `:` become `_`.
+        assert!(name.starts_with("plan_a-task_1-"), "{name}");
         let text = std::fs::read_to_string(&files[0]).expect("log text");
         assert!(text.starts_with("=== SYSTEM PROMPT ===\nYou are the implementer.\n"));
         assert!(text.contains("=== USER PROMPT ===\nUse the key "));

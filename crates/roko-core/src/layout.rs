@@ -182,6 +182,36 @@ impl RokoLayout {
         self.root.join("state")
     }
 
+    /// `.roko/state/graph/` — the Graph runs' checkpoints, one directory per
+    /// plan ([`Self::graph_plan_dir`]). roko-cli's `graph_checkpoint` writes
+    /// them; `roko plan status`, `roko status`, `roko diagnose` and
+    /// roko-serve's run routes read them.
+    #[must_use]
+    pub fn graph_root(&self) -> PathBuf {
+        self.state_dir().join("graph")
+    }
+
+    /// `.roko/state/graph/<plan>/` — plan `plan_id`'s Graph checkpoint
+    /// directory, named by [`graph_plan_component`].
+    #[must_use]
+    pub fn graph_plan_dir(&self, plan_id: &str) -> PathBuf {
+        self.graph_root().join(graph_plan_component(plan_id))
+    }
+
+    /// `.roko/state/graph/<plan>/checkpoint.json` — plan `plan_id`'s Graph
+    /// checkpoint manifest ([`GRAPH_CHECKPOINT_FILE`]).
+    #[must_use]
+    pub fn graph_checkpoint_path(&self, plan_id: &str) -> PathBuf {
+        self.graph_plan_dir(plan_id).join(GRAPH_CHECKPOINT_FILE)
+    }
+
+    /// `.roko/state/graph/<plan>/activities.jsonl` — plan `plan_id`'s Graph
+    /// activity log ([`GRAPH_ACTIVITIES_FILE`]).
+    #[must_use]
+    pub fn graph_activities_path(&self, plan_id: &str) -> PathBuf {
+        self.graph_plan_dir(plan_id).join(GRAPH_ACTIVITIES_FILE)
+    }
+
     /// `.roko/state/reviews.jsonl` — review decisions (approve, reject,
     /// skip) on tasks, one JSON object per line, newest last.
     #[must_use]
@@ -755,9 +785,25 @@ impl RokoLayout {
     }
 }
 
+/// The manifest file of a Graph checkpoint directory.
+pub const GRAPH_CHECKPOINT_FILE: &str = "checkpoint.json";
+
+/// The activity log of a Graph checkpoint directory.
+pub const GRAPH_ACTIVITIES_FILE: &str = "activities.jsonl";
+
 /// `id` as one path component: characters outside `[A-Za-z0-9._-]` become
 /// `_`, and an empty or dot-only result becomes `_`.
-fn path_component(id: &str) -> String {
+#[must_use]
+pub fn path_component(id: &str) -> String {
+    path_component_or(id, "_")
+}
+
+/// `id` as one path component, as [`path_component`] makes it, with an
+/// empty or dot-only result named `fallback` instead. This is roko's one
+/// sanitizer of an id used as a file or directory name (find-7a2c29): every
+/// slug maps to itself.
+#[must_use]
+pub fn path_component_or(id: &str, fallback: &str) -> String {
     let safe: String = id
         .chars()
         .map(|character| {
@@ -769,10 +815,18 @@ fn path_component(id: &str) -> String {
         })
         .collect();
     if safe.is_empty() || safe.chars().all(|character| character == '.') {
-        "_".to_string()
+        fallback.to_string()
     } else {
         safe
     }
+}
+
+/// The directory name of plan `plan_id`'s Graph checkpoint, under
+/// [`RokoLayout::graph_root`] or a checkpoint directory a run was given:
+/// [`path_component_or`] with `plan` for an empty or dot-only id.
+#[must_use]
+pub fn graph_plan_component(plan_id: &str) -> String {
+    path_component_or(plan_id, "plan")
 }
 
 fn episode_record_key(value: &serde_json::Value) -> Vec<u8> {
@@ -948,6 +1002,40 @@ mod tests {
             layout.run_traces_dir("r1"),
             PathBuf::from("/p/.roko/runs/r1/traces")
         );
+    }
+
+    /// find-7a2c29: a plan's Graph checkpoint lives where roko-cli has always
+    /// written it and serve has read it, and every id is made safe by the
+    /// one sanitizer.
+    #[test]
+    fn graph_checkpoint_paths_and_the_one_sanitizer() {
+        let layout = RokoLayout::for_project("/p");
+        assert_eq!(layout.graph_root(), PathBuf::from("/p/.roko/state/graph"));
+        assert_eq!(
+            layout.graph_root(),
+            Path::new("/p").join(".roko/state/graph")
+        );
+        assert_eq!(
+            layout.graph_checkpoint_path("plan-a"),
+            PathBuf::from("/p/.roko/state/graph/plan-a/checkpoint.json")
+        );
+        assert_eq!(
+            layout.graph_activities_path("plan-a"),
+            PathBuf::from("/p/.roko/state/graph/plan-a/activities.jsonl")
+        );
+        for (id, component) in [
+            ("plan-a_1.v2", "plan-a_1.v2"),
+            ("a/b c", "a_b_c"),
+            ("", "plan"),
+            (".", "plan"),
+            ("..", "plan"),
+            ("../x", ".._x"),
+        ] {
+            assert_eq!(graph_plan_component(id), component, "{id:?}");
+        }
+        assert_eq!(path_component(""), "_");
+        assert_eq!(path_component_or("..", "graph"), "graph");
+        assert_eq!(path_component("run 1"), "run_1");
     }
 
     #[test]

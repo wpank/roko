@@ -5277,8 +5277,7 @@ mod tests {
         ended("p1", "pp", "failed");
         ended("w1", "pw", "passed");
         let record = |plan_id: &str, value: Value| {
-            let checkpoint = super::super::run_result::graph_plan_state_dir(&repo, plan_id)
-                .join("checkpoint.json");
+            let checkpoint = roko_fs::RokoLayout::for_project(&repo).graph_checkpoint_path(plan_id);
             std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
             std::fs::write(
                 &checkpoint,
@@ -5528,8 +5527,7 @@ mod tests {
                 json!({"type":"run.completed","run_id":"w9","timestamp_ms":3,"outcome":"succeeded","duration_ms":10}),
             ],
         );
-        let checkpoint = super::super::run_result::graph_plan_state_dir(&repo, "greeting")
-            .join("checkpoint.json");
+        let checkpoint = roko_fs::RokoLayout::for_project(&repo).graph_checkpoint_path("greeting");
         std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
         std::fs::write(
             &checkpoint,
@@ -5702,8 +5700,7 @@ mod tests {
                 json!({"type":"run.completed","run_id":"u1","timestamp_ms":3,"outcome":"failed","duration_ms":10}),
             ],
         );
-        let checkpoint =
-            super::super::run_result::graph_plan_state_dir(&repo, "pu").join("checkpoint.json");
+        let checkpoint = roko_fs::RokoLayout::for_project(&repo).graph_checkpoint_path("pu");
         std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
         std::fs::write(
             &checkpoint,
@@ -6253,8 +6250,7 @@ mod tests {
         )
         .unwrap();
         write_rows(&index("r7"), &ended("r7", "p7"));
-        let checkpoint =
-            super::super::run_result::graph_plan_state_dir(&repo, "p7").join("checkpoint.json");
+        let checkpoint = roko_fs::RokoLayout::for_project(&repo).graph_checkpoint_path("p7");
         std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
         std::fs::write(
             &checkpoint,

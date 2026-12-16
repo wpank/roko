@@ -135,7 +135,7 @@ impl<'a, D> StatusReport<'a, D> {
 pub async fn collect(workdir: &Path) -> WorkspaceStatus {
     let plan_dirs = crate::plan::plan_dirs_by_id(workdir);
     let mut runs = Vec::new();
-    let graph = workdir.join(".roko/state/graph");
+    let graph = roko_fs::RokoLayout::for_project(workdir).graph_root();
     let entries = std::fs::read_dir(&graph)
         .map(|entries| entries.flatten().collect::<Vec<_>>())
         .unwrap_or_default();

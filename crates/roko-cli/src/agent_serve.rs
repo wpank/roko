@@ -717,8 +717,14 @@ impl AgentServeRuntimeConfig {
         };
         let checkpoint_dir = workdir
             .join(".roko/state/hot")
-            .join(safe_hot_state_component(&self.agent_id))
-            .join(safe_hot_state_component(&graph.metadata.name));
+            .join(roko_core::layout::path_component_or(
+                &self.agent_id,
+                "graph",
+            ))
+            .join(roko_core::layout::path_component_or(
+                &graph.metadata.name,
+                "graph",
+            ));
 
         info!(
             agent_id = %self.agent_id,
@@ -824,24 +830,6 @@ impl AgentServeRuntimeConfig {
             bind: self.bind.clone(),
             serve_url: self.serve_url.clone(),
         }
-    }
-}
-
-fn safe_hot_state_component(value: &str) -> String {
-    let component: String = value
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if component.is_empty() || component == "." || component == ".." {
-        "graph".to_string()
-    } else {
-        component
     }
 }
 

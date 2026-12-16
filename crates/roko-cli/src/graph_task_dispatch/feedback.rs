@@ -147,12 +147,14 @@ impl SectionOutcomes {
 /// verdict's executed-model columns ([`roko_learn::efficiency::ExecutedRow`]);
 /// the record's `cost_source` is the verdict's `cost.source`, and its
 /// `api_equiv_usd` and `price_snapshot_id` the verdict's (backlog 2115).
+/// A resume writes an abandoned attempt's row in this shape too
+/// (`graph_checkpoint`'s abandoned-attempt settlement).
 #[derive(serde::Serialize)]
-struct SettledCostRow<R> {
-    outcome: AttemptOutcome,
-    learning_label: Option<u8>,
+pub(crate) struct SettledCostRow<R> {
+    pub(crate) outcome: AttemptOutcome,
+    pub(crate) learning_label: Option<u8>,
     #[serde(flatten)]
-    row: R,
+    pub(crate) row: R,
 }
 
 impl std::fmt::Debug for GraphFeedbackContext {

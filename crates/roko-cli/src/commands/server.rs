@@ -1606,6 +1606,35 @@ pub(crate) async fn register_deployment_github_webhooks(
     Ok(())
 }
 
+/// The events a deployment's GitHub webhook sends: the ones serve's webhook
+/// route (`roko-serve/src/routes/webhooks.rs`) turns into signals. CI
+/// results come as `check_suite`, the event the route graduates CI failures
+/// from; it answers a `check_run` delivery with 400.
+const DEPLOYMENT_WEBHOOK_EVENTS: [WebhookEventType; 6] = [
+    WebhookEventType::Push,
+    WebhookEventType::PullRequest,
+    WebhookEventType::Issues,
+    WebhookEventType::IssueComment,
+    WebhookEventType::PullRequestReview,
+    WebhookEventType::CheckSuite,
+];
+
+/// The events of [`DEPLOYMENT_WEBHOOK_EVENTS`] a hook subscribed to
+/// `events` does not send; none for a hook that sends every event (`*`).
+fn missing_webhook_events(events: &[WebhookEventType]) -> Vec<WebhookEventType> {
+    if events
+        .iter()
+        .any(|event| matches!(event, WebhookEventType::Unknown(name) if name == "*"))
+    {
+        return Vec::new();
+    }
+    DEPLOYMENT_WEBHOOK_EVENTS
+        .iter()
+        .filter(|event| !events.contains(event))
+        .cloned()
+        .collect()
+}
+
 pub(crate) async fn register_github_webhook(
     github: &octocrab::Octocrab,
     owner: &str,
@@ -1620,25 +1649,32 @@ pub(crate) async fn register_github_webhook(
         .await
         .with_context(|| format!("list GitHub webhooks for {owner}/{repo}"))?;
 
-    if existing_hooks
+    // An existing hook is left as it is: one registered before roko sent
+    // `check_suite` keeps sending `check_run`, which serve refuses.
+    if let Some(existing) = existing_hooks
         .iter()
-        .any(|hook| hook.name == "web" && hook.config.url == webhook_endpoint)
+        .find(|hook| hook.name == "web" && hook.config.url == webhook_endpoint)
     {
-        info!(owner = %owner, repo = %repo, "GitHub webhook already registered");
+        let missing = missing_webhook_events(&existing.events);
+        if missing.is_empty() {
+            info!(owner = %owner, repo = %repo, "GitHub webhook already registered");
+        } else {
+            warn!(
+                owner = %owner,
+                repo = %repo,
+                missing = ?missing,
+                "GitHub webhook already registered and left as it is, but it does not send \
+                 every event roko reads; add the missing ones to it in the repository's \
+                 webhook settings"
+            );
+        }
         return Ok(());
     }
 
     let hook = Hook {
         name: "web".to_string(),
         active: true,
-        events: vec![
-            WebhookEventType::Push,
-            WebhookEventType::PullRequest,
-            WebhookEventType::Issues,
-            WebhookEventType::IssueComment,
-            WebhookEventType::PullRequestReview,
-            WebhookEventType::CheckRun,
-        ],
+        events: DEPLOYMENT_WEBHOOK_EVENTS.to_vec(),
         config: HookConfig {
             url: webhook_endpoint,
             content_type: Some(ContentType::Json),
@@ -1760,11 +1796,43 @@ fn is_loopback_bind(bind: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FlyTomlConfig, PostureCheck, cmd_deploy_fly, fly_deploy_args, fly_plan_from_config,
-        posture_checks, railway_control_plane_env, railway_worker_env, write_fly_toml,
+        DEPLOYMENT_WEBHOOK_EVENTS, FlyTomlConfig, PostureCheck, cmd_deploy_fly, fly_deploy_args,
+        fly_plan_from_config, missing_webhook_events, posture_checks, railway_control_plane_env,
+        railway_worker_env, write_fly_toml,
     };
+    use octocrab::models::webhook_events::WebhookEventType;
     use roko_core::config::schema::RokoConfig;
     use std::collections::HashMap;
+
+    /// bug-f7d278: a deployment's webhook sends `check_suite`, the event the
+    /// webhook route graduates CI results from, and not `check_run`, which
+    /// the route answers with 400.
+    #[test]
+    fn the_deployment_webhook_sends_check_suite_not_check_run() {
+        assert!(
+            DEPLOYMENT_WEBHOOK_EVENTS.contains(&WebhookEventType::CheckSuite),
+            "{DEPLOYMENT_WEBHOOK_EVENTS:?}"
+        );
+        assert!(
+            !DEPLOYMENT_WEBHOOK_EVENTS.contains(&WebhookEventType::CheckRun),
+            "{DEPLOYMENT_WEBHOOK_EVENTS:?}"
+        );
+    }
+
+    /// bug-f7d278: a hook registered before is left as it is; the deploy
+    /// says which of the events roko reads it does not send.
+    #[test]
+    fn an_existing_hook_s_missing_events_are_named() {
+        let mut old = DEPLOYMENT_WEBHOOK_EVENTS.to_vec();
+        old.retain(|event| *event != WebhookEventType::CheckSuite);
+        old.push(WebhookEventType::CheckRun);
+        assert_eq!(
+            missing_webhook_events(&old),
+            vec![WebhookEventType::CheckSuite]
+        );
+        assert!(missing_webhook_events(&DEPLOYMENT_WEBHOOK_EVENTS).is_empty());
+        assert!(missing_webhook_events(&[WebhookEventType::Unknown("*".to_string())]).is_empty());
+    }
 
     /// 9307: the entrypoint keeps state in `ROKO_STATE_ROOT`, whose default
     /// `/workspace/.roko` is on the Machine's ephemeral disk, so a Fly config

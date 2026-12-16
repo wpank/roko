@@ -165,7 +165,6 @@ fn tail_lines_bounded(path: &Path, max_lines: usize) -> Result<(String, usize, u
     Ok((kept, total, max_lines))
 }
 
-#[allow(clippy::too_many_lines)]
 /// What every `roko research` subcommand runs with: the workspace, its config
 /// and the research agent's settings. The flags win over the config: the
 /// global `--model`, and research's `--resume`, `--role` (a research agent is
@@ -946,8 +945,9 @@ async fn run_perplexity_deep(
     Ok(0)
 }
 
-/// Run Gemini grounding-backed research.
-#[allow(clippy::too_many_lines)]
+/// Run Gemini grounding-backed research: one grounded call on `[gemini]
+/// grounding_model`, its spend recorded, the answer saved with its citations,
+/// and a research episode recorded whether it worked or not.
 async fn run_gemini_grounded(
     workdir: &Path,
     config: &RokoConfig,
@@ -973,110 +973,7 @@ async fn run_gemini_grounded(
         anyhow::bail!("Gemini grounding not enabled for model {model_slug}");
     }
 
-    let configured_profile = config.models.get(&model_slug).cloned();
-    let provider_key = configured_profile
-        .as_ref()
-        .map(|profile| profile.provider.clone())
-        .unwrap_or_else(|| "gemini".to_string());
-    let configured_provider = config
-        .providers
-        .get(&provider_key)
-        .cloned()
-        .or_else(|| config.providers.get("gemini").cloned());
-    let base_url = configured_provider
-        .as_ref()
-        .and_then(|provider| provider.base_url.clone())
-        .unwrap_or_else(|| "https://generativelanguage.googleapis.com".to_string());
-    let timeout_ms = configured_provider
-        .as_ref()
-        .and_then(|provider| provider.timeout_ms)
-        .unwrap_or(300_000);
-
-    let mut model_profile = configured_profile.unwrap_or_else(|| ModelProfile {
-        provider: provider_key.clone(),
-        slug: model_slug.clone(),
-        context_window: 1_048_576,
-        max_output: Some(65_536),
-        supports_tools: true,
-        supports_thinking: true,
-        supports_vision: false,
-        supports_web_search: false,
-        supports_mcp_tools: false,
-        supports_partial: false,
-        supports_grounding: true,
-        supports_code_execution: false,
-        supports_caching: false,
-        provider_routing: None,
-        tool_format: "gemini_native".to_string(),
-        cost_input_per_m: None,
-        cost_output_per_m: None,
-        cost_input_per_m_high: None,
-        cost_output_per_m_high: None,
-        cost_cache_read_per_m: None,
-        cost_cache_write_per_m: None,
-        thinking_level: Some(config.gemini.thinking_level.clone()),
-        max_tools: None,
-        tokenizer_ratio: None,
-        supports_search: false,
-        supports_citations: false,
-        supports_async: false,
-        is_embedding_model: false,
-        search_context_size: None,
-        cost_per_request: None,
-        ..Default::default()
-    });
-    model_profile.supports_grounding = true;
-    model_profile.tool_format = "gemini_native".to_string();
-    if model_profile.thinking_level.is_none() {
-        model_profile.thinking_level = Some(config.gemini.thinking_level.clone());
-    }
-
-    let routing_config = with_research_provider_model(
-        config,
-        &provider_key,
-        configured_provider.unwrap_or(ProviderConfig {
-            kind: ProviderKind::GeminiApi,
-            base_url: Some(base_url),
-            api_key_env: Some("GEMINI_API_KEY".to_string()),
-            command: None,
-            args: None,
-            timeout_ms: Some(timeout_ms),
-            ttft_timeout_ms: Some(DEFAULT_TTFT_TIMEOUT_MS),
-            connect_timeout_ms: Some(5_000),
-            extra_headers: None,
-            max_concurrent: None,
-            limits: None,
-            require_confirmation: false,
-            stream_usage: None,
-            billing: None,
-        }),
-        model_profile,
-    );
-    let agent = spawn_agent_scoped(
-        &routing_config,
-        SpawnAgentSpec {
-            model: model_slug.clone(),
-            command: None,
-            timeout_ms: Some(timeout_ms),
-            max_turns: None,
-            system_prompt: None,
-            cached_content: None,
-            tools: None,
-            mcp_config: None,
-            effort: Some(config.gemini.thinking_level.clone()),
-            name: format!("gemini:{model_slug}"),
-            working_dir: Some(workdir.to_path_buf()),
-            env: Vec::new(),
-            extra_args: Vec::new(),
-            bare_mode: false,
-            dangerously_skip_permissions: false,
-            role: Some(role.to_string()),
-            turn_budget: None,
-            max_budget_usd: None,
-        },
-        format!("create Gemini research agent for model {model_slug}"),
-    )?;
-
+    let (routing_config, agent) = gemini_research_agent(workdir, config, &model_slug, role)?;
     let input = roko_core::Signal::builder(Kind::Prompt)
         .body(Body::text(&combined_prompt))
         .build();
@@ -1094,6 +991,7 @@ async fn run_gemini_grounded(
         started,
     )
     .await;
+    let task_id = format!("research:topic:{}", topic.to_lowercase().replace(' ', "-"));
 
     if !result.success {
         let err_text = result.output.body.as_text().unwrap_or("unknown error");
@@ -1103,7 +1001,7 @@ async fn run_gemini_grounded(
             "gemini",
             Some(&model_slug),
             "research-topic-gemini",
-            &format!("research:topic:{}", topic.to_lowercase().replace(' ', "-")),
+            &task_id,
             &combined_prompt,
             &output,
             false,
@@ -1150,7 +1048,7 @@ async fn run_gemini_grounded(
         "gemini",
         Some(&model_slug),
         "research-topic-gemini",
-        &format!("research:topic:{}", topic.to_lowercase().replace(' ', "-")),
+        &task_id,
         &combined_prompt,
         &content,
         true,
@@ -1160,6 +1058,102 @@ async fn run_gemini_grounded(
     )
     .await;
     Ok(0)
+}
+
+/// The agent Gemini grounded research runs on `model_slug`, and the config it
+/// is routed and priced by: the model's `[models.*]` entry (else a Gemini
+/// profile with a 1M-token window) with grounding and Gemini's own tool format
+/// on, at `[gemini] thinking_level`, through its provider (else `[providers.
+/// gemini]`, else Gemini's API with `GEMINI_API_KEY`).
+fn gemini_research_agent(
+    workdir: &Path,
+    config: &RokoConfig,
+    model_slug: &str,
+    role: &str,
+) -> Result<(RokoConfig, Box<dyn roko_agent::Agent>)> {
+    let configured_profile = config.models.get(model_slug).cloned();
+    let provider_key = configured_profile
+        .as_ref()
+        .map(|profile| profile.provider.clone())
+        .unwrap_or_else(|| "gemini".to_string());
+    let configured_provider = config
+        .providers
+        .get(&provider_key)
+        .cloned()
+        .or_else(|| config.providers.get("gemini").cloned());
+    let base_url = configured_provider
+        .as_ref()
+        .and_then(|provider| provider.base_url.clone())
+        .unwrap_or_else(|| "https://generativelanguage.googleapis.com".to_string());
+    let timeout_ms = configured_provider
+        .as_ref()
+        .and_then(|provider| provider.timeout_ms)
+        .unwrap_or(300_000);
+
+    let mut model_profile = configured_profile.unwrap_or_else(|| ModelProfile {
+        provider: provider_key.clone(),
+        slug: model_slug.to_string(),
+        context_window: 1_048_576,
+        max_output: Some(65_536),
+        supports_tools: true,
+        supports_thinking: true,
+        supports_grounding: true,
+        tool_format: "gemini_native".to_string(),
+        thinking_level: Some(config.gemini.thinking_level.clone()),
+        ..Default::default()
+    });
+    model_profile.supports_grounding = true;
+    model_profile.tool_format = "gemini_native".to_string();
+    if model_profile.thinking_level.is_none() {
+        model_profile.thinking_level = Some(config.gemini.thinking_level.clone());
+    }
+
+    let routing_config = with_research_provider_model(
+        config,
+        &provider_key,
+        configured_provider.unwrap_or(ProviderConfig {
+            kind: ProviderKind::GeminiApi,
+            base_url: Some(base_url),
+            api_key_env: Some("GEMINI_API_KEY".to_string()),
+            command: None,
+            args: None,
+            timeout_ms: Some(timeout_ms),
+            ttft_timeout_ms: Some(DEFAULT_TTFT_TIMEOUT_MS),
+            connect_timeout_ms: Some(5_000),
+            extra_headers: None,
+            max_concurrent: None,
+            limits: None,
+            require_confirmation: false,
+            stream_usage: None,
+            billing: None,
+        }),
+        model_profile,
+    );
+    let agent = spawn_agent_scoped(
+        &routing_config,
+        SpawnAgentSpec {
+            model: model_slug.to_string(),
+            command: None,
+            timeout_ms: Some(timeout_ms),
+            max_turns: None,
+            system_prompt: None,
+            cached_content: None,
+            tools: None,
+            mcp_config: None,
+            effort: Some(config.gemini.thinking_level.clone()),
+            name: format!("gemini:{model_slug}"),
+            working_dir: Some(workdir.to_path_buf()),
+            env: Vec::new(),
+            extra_args: Vec::new(),
+            bare_mode: false,
+            dangerously_skip_permissions: false,
+            role: Some(role.to_string()),
+            turn_budget: None,
+            max_budget_usd: None,
+        },
+        format!("create Gemini research agent for model {model_slug}"),
+    )?;
+    Ok((routing_config, agent))
 }
 
 /// Run Perplexity standard (non-deep) search-grounded research.

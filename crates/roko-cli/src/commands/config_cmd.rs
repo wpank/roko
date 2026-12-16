@@ -335,33 +335,16 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             enable_gates,
             path,
             non_interactive,
-        } => {
-            let mut inputs = WizardInputs {
-                agent_command: agent.clone(),
-                token_budget: budget,
-                model: model.clone(),
-                role,
-                enable_gates: if enable_gates { Some(true) } else { None },
-                yes,
-                ..Default::default()
-            };
-            if let (Some("ollama"), Some(m)) = (agent.as_deref(), model.as_ref()) {
-                inputs.agent_args = Some(vec!["run".into(), m.clone()]);
-            }
-            if non_interactive {
-                if inputs.agent_command.is_none() {
-                    return Err(anyhow!("--non-interactive requires --agent"));
-                }
-                inputs.token_budget.get_or_insert(8000);
-                inputs.enable_gates.get_or_insert(false);
-                inputs.yes = true;
-                if inputs.agent_args.is_none() {
-                    inputs.agent_args = Some(vec![]);
-                }
-            }
-            let _ = run_init_wizard(path, &inputs)?;
-            Ok(())
-        }
+        } => config_init(
+            yes,
+            agent,
+            model,
+            budget,
+            role,
+            enable_gates,
+            path,
+            non_interactive,
+        ),
         ConfigCmd::Show { section, effective } => {
             let wd = resolve_workdir(cli);
             if let Some(section) = section {
@@ -412,115 +395,9 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             let wd = resolve_workdir(cli);
             config_cmd::cmd_migrate(&wd, dry_run, yes)
         }
-        // ── Providers ───────────────────────────────────────────────
-        ConfigCmd::Providers { cmd } => match cmd {
-            ConfigProviderCmd::List => {
-                let wd = resolve_workdir(cli);
-                cmd_provider_list(&wd).await?;
-                Ok(())
-            }
-            ConfigProviderCmd::Health { check_credits } => {
-                let wd = resolve_workdir(cli);
-                cmd_provider_health(&wd, check_credits).await?;
-                Ok(())
-            }
-            ConfigProviderCmd::ResetHealth { provider } => {
-                let wd = resolve_workdir(cli);
-                cmd_provider_reset_health(&wd, provider.as_deref())
-            }
-            ConfigProviderCmd::Test {
-                provider,
-                all,
-                role,
-            } => {
-                let wd = resolve_workdir(cli);
-                if all {
-                    cmd_provider_test_all(&wd, cli.json).await?;
-                } else if provider.is_some() || cli.model.is_some() {
-                    cmd_provider_test(
-                        &wd,
-                        provider.as_deref(),
-                        cli.model.as_deref(),
-                        role.as_deref(),
-                        cli.json,
-                    )
-                    .await?;
-                } else {
-                    bail!("provide a provider name or use --all");
-                }
-                Ok(())
-            }
-            ConfigProviderCmd::Available => {
-                cmd_provider_available();
-                Ok(())
-            }
-            ConfigProviderCmd::Discover => {
-                let wd = resolve_workdir(cli);
-                cmd_provider_discover(&wd);
-                Ok(())
-            }
-            ConfigProviderCmd::Add { name, dry_run } => {
-                let wd = resolve_workdir(cli);
-                cmd_provider_add(&wd, &name, dry_run)?;
-                Ok(())
-            }
-            ConfigProviderCmd::Catalog => {
-                let wd = resolve_workdir(cli);
-                cmd_provider_catalog(&wd);
-                Ok(())
-            }
-            ConfigProviderCmd::Validate => {
-                let wd = resolve_workdir(cli);
-                config_cmd::cmd_validate(&wd).await
-            }
-        },
-        // ── Models ──────────────────────────────────────────────────
-        ConfigCmd::Models { cmd } => match cmd {
-            ConfigModelCmd::List { names_only } => {
-                let wd = resolve_workdir(cli);
-                cmd_model_list(&wd, names_only)?;
-                Ok(())
-            }
-            ConfigModelCmd::Route {
-                model,
-                explain,
-                complexity,
-                role,
-            } => {
-                let wd = resolve_workdir(cli);
-                cmd_model_route(
-                    &wd,
-                    cli.model.as_deref(),
-                    role.as_deref(),
-                    &model,
-                    explain,
-                    complexity.as_deref(),
-                )?;
-                Ok(())
-            }
-        },
-        // ── Subscriptions ───────────────────────────────────────────
-        ConfigCmd::Subscriptions { cmd } => {
-            let workdir = resolve_workdir(cli);
-            match cmd {
-                ConfigSubscriptionCmd::List => {
-                    roko_cli::subscriptions::cmd_list(&workdir, cli.json)?
-                }
-                ConfigSubscriptionCmd::Add { template, trigger } => {
-                    roko_cli::subscriptions::cmd_add(&workdir, &template, &trigger)?
-                }
-                ConfigSubscriptionCmd::Remove { id } => {
-                    roko_cli::subscriptions::cmd_remove(&workdir, &id)?
-                }
-                ConfigSubscriptionCmd::Enable { id } => {
-                    roko_cli::subscriptions::cmd_set_enabled(&workdir, &id, true)?
-                }
-                ConfigSubscriptionCmd::Disable { id } => {
-                    roko_cli::subscriptions::cmd_set_enabled(&workdir, &id, false)?
-                }
-            }
-            Ok(())
-        }
+        ConfigCmd::Providers { cmd } => dispatch_providers(cli, cmd).await,
+        ConfigCmd::Models { cmd } => dispatch_models(cli, cmd),
+        ConfigCmd::Subscriptions { cmd } => dispatch_subscriptions(cli, cmd),
         // ── Event sources ───────────────────────────────────────────
         ConfigCmd::Events => {
             let wd = resolve_workdir(cli);
@@ -534,6 +411,158 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
         }
     };
     done.map(|()| EXIT_SUCCESS)
+}
+
+/// `roko config init`: the setup wizard, with the flags as its answers;
+/// `--non-interactive` needs `--agent` and takes defaults for the rest.
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+fn config_init(
+    yes: bool,
+    agent: Option<String>,
+    model: Option<String>,
+    budget: Option<usize>,
+    role: Option<String>,
+    enable_gates: bool,
+    path: Option<PathBuf>,
+    non_interactive: bool,
+) -> Result<()> {
+    let mut inputs = WizardInputs {
+        agent_command: agent.clone(),
+        token_budget: budget,
+        model: model.clone(),
+        role,
+        enable_gates: if enable_gates { Some(true) } else { None },
+        yes,
+        ..Default::default()
+    };
+    if let (Some("ollama"), Some(m)) = (agent.as_deref(), model.as_ref()) {
+        inputs.agent_args = Some(vec!["run".into(), m.clone()]);
+    }
+    if non_interactive {
+        if inputs.agent_command.is_none() {
+            return Err(anyhow!("--non-interactive requires --agent"));
+        }
+        inputs.token_budget.get_or_insert(8000);
+        inputs.enable_gates.get_or_insert(false);
+        inputs.yes = true;
+        if inputs.agent_args.is_none() {
+            inputs.agent_args = Some(vec![]);
+        }
+    }
+    let _ = run_init_wizard(path, &inputs)?;
+    Ok(())
+}
+
+/// `roko config providers <cmd>`.
+async fn dispatch_providers(cli: &Cli, cmd: ConfigProviderCmd) -> Result<()> {
+    match cmd {
+        ConfigProviderCmd::List => {
+            let wd = resolve_workdir(cli);
+            cmd_provider_list(&wd).await?;
+            Ok(())
+        }
+        ConfigProviderCmd::Health { check_credits } => {
+            let wd = resolve_workdir(cli);
+            cmd_provider_health(&wd, check_credits).await?;
+            Ok(())
+        }
+        ConfigProviderCmd::ResetHealth { provider } => {
+            let wd = resolve_workdir(cli);
+            cmd_provider_reset_health(&wd, provider.as_deref())
+        }
+        ConfigProviderCmd::Test {
+            provider,
+            all,
+            role,
+        } => {
+            let wd = resolve_workdir(cli);
+            if all {
+                cmd_provider_test_all(&wd, cli.json).await?;
+            } else if provider.is_some() || cli.model.is_some() {
+                cmd_provider_test(
+                    &wd,
+                    provider.as_deref(),
+                    cli.model.as_deref(),
+                    role.as_deref(),
+                    cli.json,
+                )
+                .await?;
+            } else {
+                bail!("provide a provider name or use --all");
+            }
+            Ok(())
+        }
+        ConfigProviderCmd::Available => {
+            cmd_provider_available();
+            Ok(())
+        }
+        ConfigProviderCmd::Discover => {
+            let wd = resolve_workdir(cli);
+            cmd_provider_discover(&wd);
+            Ok(())
+        }
+        ConfigProviderCmd::Add { name, dry_run } => {
+            let wd = resolve_workdir(cli);
+            cmd_provider_add(&wd, &name, dry_run)?;
+            Ok(())
+        }
+        ConfigProviderCmd::Catalog => {
+            let wd = resolve_workdir(cli);
+            cmd_provider_catalog(&wd);
+            Ok(())
+        }
+        ConfigProviderCmd::Validate => {
+            let wd = resolve_workdir(cli);
+            config_cmd::cmd_validate(&wd).await
+        }
+    }
+}
+
+/// `roko config models <cmd>`.
+fn dispatch_models(cli: &Cli, cmd: ConfigModelCmd) -> Result<()> {
+    match cmd {
+        ConfigModelCmd::List { names_only } => {
+            let wd = resolve_workdir(cli);
+            cmd_model_list(&wd, names_only)?;
+            Ok(())
+        }
+        ConfigModelCmd::Route {
+            model,
+            explain,
+            complexity,
+            role,
+        } => {
+            let wd = resolve_workdir(cli);
+            cmd_model_route(
+                &wd,
+                cli.model.as_deref(),
+                role.as_deref(),
+                &model,
+                explain,
+                complexity.as_deref(),
+            )?;
+            Ok(())
+        }
+    }
+}
+
+/// `roko config subscriptions <cmd>`.
+fn dispatch_subscriptions(cli: &Cli, cmd: ConfigSubscriptionCmd) -> Result<()> {
+    let workdir = resolve_workdir(cli);
+    match cmd {
+        ConfigSubscriptionCmd::List => roko_cli::subscriptions::cmd_list(&workdir, cli.json)?,
+        ConfigSubscriptionCmd::Add { template, trigger } => {
+            roko_cli::subscriptions::cmd_add(&workdir, &template, &trigger)?
+        }
+        ConfigSubscriptionCmd::Remove { id } => roko_cli::subscriptions::cmd_remove(&workdir, &id)?,
+        ConfigSubscriptionCmd::Enable { id } => {
+            roko_cli::subscriptions::cmd_set_enabled(&workdir, &id, true)?
+        }
+        ConfigSubscriptionCmd::Disable { id } => {
+            roko_cli::subscriptions::cmd_set_enabled(&workdir, &id, false)?
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -1302,6 +1331,8 @@ async fn test_provider_credit(_provider_id: &str, provider: &ProviderConfig) -> 
     }
 }
 
+/// `roko config providers test <provider>` (or `--model`): one live call to
+/// the provider, on the model it would run, printed (as JSON with `--json`).
 pub(crate) async fn cmd_provider_test(
     workdir: &Path,
     provider_name: Option<&str>,
@@ -1320,14 +1351,44 @@ pub(crate) async fn cmd_provider_test(
     }
 
     let cli_model = cli_model.map(str::trim).filter(|model| !model.is_empty());
-    let role = role_arg.map(str::to_string);
+    let (provider_name, model, selection_note) =
+        provider_test_selection(&config, &providers, provider_name, cli_model, role_arg)?;
+    let provider = providers
+        .get(&provider_name)
+        .ok_or_else(|| anyhow!("provider '{provider_name}' is not configured"))?;
 
-    let (provider_name, provider, model, selection_note) = if let Some(cli_model) = cli_model {
+    if let Some(note) = selection_note.as_ref() {
+        println!("{note}");
+        println!();
+    }
+
+    let report = run_provider_test(&provider_name, provider, model.as_ref(), json).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    }
+
+    Ok(report)
+}
+
+/// What `roko config providers test` tests: with `--model`, the provider and
+/// model it resolves to (which must be the named provider, when one is
+/// named); else the named provider, on the model the workspace would run on
+/// it, else its first configured model (an API provider needs one). Returns
+/// the provider's name, the model, and a note to print first.
+fn provider_test_selection(
+    config: &RokoConfig,
+    providers: &IndexMap<String, ProviderConfig>,
+    provider_name: Option<&str>,
+    cli_model: Option<&str>,
+    role_arg: Option<&str>,
+) -> Result<(String, Option<ModelProfile>, Option<String>)> {
+    let role = role_arg.map(str::to_string);
+    if let Some(cli_model) = cli_model {
         let selection = roko_cli::model_selection::resolve_effective_model(
             Some(cli_model.to_string()),
             None,
-            role.clone(),
-            &config,
+            role,
+            config,
             None,
         )
         .map_err(|err| anyhow!("resolve provider test selection: {err}"))?;
@@ -1342,140 +1403,99 @@ pub(crate) async fn cmd_provider_test(
         }
 
         let provider_name = selection.provider_key.clone();
-        let provider = providers
-            .get(&provider_name)
-            .ok_or_else(|| anyhow!("provider '{provider_name}' is not configured"))?;
-        let model = model_profile_for_effective_selection(&config, &selection);
+        if !providers.contains_key(&provider_name) {
+            bail!("provider '{provider_name}' is not configured");
+        }
+        let model = model_profile_for_effective_selection(config, &selection);
         selection.print_stderr();
         let note = "Resolved provider test selection".to_string();
-        (provider_name, provider, Some(model), Some(note))
-    } else {
-        let provider_name = provider_name
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow!("provide a provider name or use --all"))?
-            .to_string();
-        let provider = providers
-            .get(&provider_name)
-            .ok_or_else(|| anyhow!("provider '{provider_name}' is not configured"))?;
-        let runtime_selection = roko_cli::model_selection::resolve_effective_model(
-            None,
-            None,
-            role.clone(),
-            &config,
-            None,
-        )
-        .ok();
-        let model = match provider.kind {
-            ProviderKind::OpenAiCompat
-            | ProviderKind::AnthropicApi
-            | ProviderKind::GeminiApi
-            | ProviderKind::GeminiCli
-            | ProviderKind::PerplexityApi
-            | ProviderKind::CerebrasApi => Some(
-                if let Some(selection) = runtime_selection
-                    .as_ref()
-                    .filter(|selection| selection.provider_key == provider_name.as_str())
-                {
-                    model_profile_for_effective_selection(&config, selection)
-                } else {
-                    select_provider_test_model(&config, &provider_name)
-                        .ok_or_else(|| {
-                            anyhow!(
-                                "provider '{provider_name}' has no configured models; add a [models.*] entry or use --model"
-                            )
-                        })?
-                        .1
-                },
-            ),
-            ProviderKind::ClaudeCli
-            | ProviderKind::CodexCli
-            | ProviderKind::CursorAcp
-            | ProviderKind::CursorCli
-            | ProviderKind::Hermes
-            | ProviderKind::OpenClaw => runtime_selection
+        return Ok((provider_name, Some(model), Some(note)));
+    }
+
+    let provider_name = provider_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("provide a provider name or use --all"))?
+        .to_string();
+    let provider = providers
+        .get(&provider_name)
+        .ok_or_else(|| anyhow!("provider '{provider_name}' is not configured"))?;
+    let runtime_selection =
+        roko_cli::model_selection::resolve_effective_model(None, None, role, config, None).ok();
+    let model = match provider.kind {
+        ProviderKind::OpenAiCompat
+        | ProviderKind::AnthropicApi
+        | ProviderKind::GeminiApi
+        | ProviderKind::GeminiCli
+        | ProviderKind::PerplexityApi
+        | ProviderKind::CerebrasApi => Some(
+            if let Some(selection) = runtime_selection
                 .as_ref()
                 .filter(|selection| selection.provider_key == provider_name.as_str())
-                .map(|selection| model_profile_for_effective_selection(&config, selection)),
-        };
-        (provider_name, provider, model, None)
+            {
+                model_profile_for_effective_selection(config, selection)
+            } else {
+                select_provider_test_model(config, &provider_name)
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "provider '{provider_name}' has no configured models; add a [models.*] entry or use --model"
+                        )
+                    })?
+                    .1
+            },
+        ),
+        ProviderKind::ClaudeCli
+        | ProviderKind::CodexCli
+        | ProviderKind::CursorAcp
+        | ProviderKind::CursorCli
+        | ProviderKind::Hermes
+        | ProviderKind::OpenClaw => runtime_selection
+            .as_ref()
+            .filter(|selection| selection.provider_key == provider_name.as_str())
+            .map(|selection| model_profile_for_effective_selection(config, selection)),
     };
+    Ok((provider_name, model, None))
+}
 
-    if let Some(note) = selection_note.as_ref() {
-        println!("{note}");
-        println!();
-    }
-
-    let report = match provider.kind {
-        ProviderKind::OpenAiCompat => {
-            let model = model.as_ref().ok_or_else(|| {
-                anyhow!(
-                    "provider {} requires a model profile for testing",
-                    provider_name
-                )
-            })?;
-            run_openai_compat_provider_test(&provider_name, provider, model, json).await?
+/// The live test for `provider`'s kind. An API provider needs a model
+/// profile; a CLI provider runs without one.
+async fn run_provider_test(
+    provider_name: &str,
+    provider: &ProviderConfig,
+    model: Option<&ModelProfile>,
+    json: bool,
+) -> Result<ProviderTestReport> {
+    let required = || {
+        model
+            .ok_or_else(|| anyhow!("provider {provider_name} requires a model profile for testing"))
+    };
+    match provider.kind {
+        ProviderKind::OpenAiCompat | ProviderKind::PerplexityApi | ProviderKind::CerebrasApi => {
+            run_openai_compat_provider_test(provider_name, provider, required()?, json).await
         }
         ProviderKind::AnthropicApi => {
-            let model = model.as_ref().ok_or_else(|| {
-                anyhow!(
-                    "provider {} requires a model profile for testing",
-                    provider_name
-                )
-            })?;
-            run_anthropic_provider_test(&provider_name, provider, model, json).await?
+            run_anthropic_provider_test(provider_name, provider, required()?, json).await
         }
         ProviderKind::ClaudeCli | ProviderKind::CodexCli => {
-            run_claude_cli_provider_test(&provider_name, provider, model.as_ref(), json).await?
+            run_claude_cli_provider_test(provider_name, provider, model, json).await
         }
         ProviderKind::GeminiApi | ProviderKind::GeminiCli => {
-            let model = model.as_ref().ok_or_else(|| {
-                anyhow!(
-                    "provider {} requires a model profile for testing",
-                    provider_name
-                )
-            })?;
-            run_gemini_provider_test(&provider_name, provider, model, json).await?
-        }
-        ProviderKind::PerplexityApi => {
-            let model = model.as_ref().ok_or_else(|| {
-                anyhow!(
-                    "provider {} requires a model profile for testing",
-                    provider_name
-                )
-            })?;
-            run_openai_compat_provider_test(&provider_name, provider, model, json).await?
+            run_gemini_provider_test(provider_name, provider, required()?, json).await
         }
         ProviderKind::CursorAcp | ProviderKind::CursorCli => {
-            run_cursor_provider_test(&provider_name, provider, model.as_ref(), json).await?
+            run_cursor_provider_test(provider_name, provider, model, json).await
         }
-        ProviderKind::CerebrasApi => {
-            let model = model.as_ref().ok_or_else(|| {
-                anyhow!(
-                    "provider {} requires a model profile for testing",
-                    provider_name
-                )
-            })?;
-            run_openai_compat_provider_test(&provider_name, provider, model, json).await?
-        }
-        ProviderKind::Hermes | ProviderKind::OpenClaw => {
-            // Harness adapters use their own probe mechanism for health testing.
-            // Fall through to the OpenAI-compat test path if a model is configured.
-            if let Some(model) = model.as_ref() {
-                run_openai_compat_provider_test(&provider_name, provider, model, json).await?
-            } else {
-                anyhow::bail!(
-                    "harness provider '{provider_name}' requires a model profile for testing"
-                );
+        // Harness adapters have their own health probes; with a model they
+        // take the OpenAI-compatible test.
+        ProviderKind::Hermes | ProviderKind::OpenClaw => match model {
+            Some(model) => {
+                run_openai_compat_provider_test(provider_name, provider, model, json).await
             }
-        }
-    };
-
-    if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+            None => anyhow::bail!(
+                "harness provider '{provider_name}' requires a model profile for testing"
+            ),
+        },
     }
-
-    Ok(report)
 }
 
 pub(crate) async fn cmd_provider_test_all(workdir: &Path, json: bool) -> Result<()> {

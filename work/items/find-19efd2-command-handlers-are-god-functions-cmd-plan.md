@@ -50,12 +50,13 @@ commands/graph.rs is still compiled twice (lib.rs `#[path]` as `graph_command`, 
 
 2026-12-16 (R2-12, work/r2-chat): research.rs, job.rs and config_cmd.rs's `cmd_plugin` are one documented
 function per subcommand (research's share a `ResearchContext` and `run_research_agent`; `job create` and `job match`
-take `#[derive(Args)]` structs), and `cmd_serve` builds its server through `serve_runtime::build_server`
-(find-018585). What remains over ~150 lines: main.rs `dispatch_subcommand` and `main`, learn.rs `dispatch_learn`,
-index.rs `cmd_index`, config_cmd.rs `dispatch_config` and `cmd_provider_test`, research.rs `run_gemini_grounded`,
-plan.rs `cmd_plan` and `cmd_plan_dir_status`, run_cmd.rs `run_prompt_plan` and `run_with_control_plane`,
-diagnose.rs `build_graph_report`, status.rs `lines` and `collect_details`, server.rs `cmd_deploy_railway`,
-init_cmd.rs `cmd_init`.
+take `#[derive(Args)]` structs), `dispatch_config` sends `init`, `providers`, `models` and `subscriptions` to one
+function each, `cmd_provider_test` is its selection and its per-kind run, `run_gemini_grounded` builds its agent in
+`gemini_research_agent`, and `cmd_serve` builds its server through `serve_runtime::build_server` (find-018585):
+research.rs, job.rs, config_cmd.rs and show.rs have no function over ~150 lines. What remains: main.rs
+`dispatch_subcommand` and `main`, learn.rs `dispatch_learn`, index.rs `cmd_index`, plan.rs `cmd_plan` and
+`cmd_plan_dir_status`, run_cmd.rs `run_prompt_plan` and `run_with_control_plane`, diagnose.rs `build_graph_report`,
+status.rs `lines` and `collect_details`, server.rs `cmd_deploy_railway`, init_cmd.rs `cmd_init`.
 
 ## Plan
 

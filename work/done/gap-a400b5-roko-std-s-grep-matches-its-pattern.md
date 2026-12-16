@@ -2,7 +2,7 @@
 id = "gap-a400b5"
 kind = "gap"
 title = "roko-std's grep matches its pattern literally and ignores the include filter its definition advertises; ACP sessions use it since find-b0ab90"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-std"]
 created = 2026-12-16
 updated = 2026-12-16
 last_verified = 2026-12-16
+last_verified_rev = "6a97c2137"
 source = "R2-6 (acp), find-b0ab90: ACP's own grep used ripgrep regex and a type filter (refactor round 2, 2026-12-16)"
 discovered_from = "agent:R2-6 acp (refactor round 2, 2026-12-16)"
 anchors = ["crates/roko-std/src/tool/builtin/grep.rs::search"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["find-b0ab90"], supersedes = 
 
 [[verify]]
 command = "grep -qw 'fn grep_matches_a_regex_and_honours_include' crates/roko-std/tests/builtin_handlers.rs && cargo test -p roko-std --test builtin_handlers grep_matches_a_regex_and_honours_include"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:00:31Z"
+commit = "6a97c2137"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:38Z"
+forced = false
+evidence = "6a97c2137: grep.rs compiles the pattern with the regex crate (literal fallback for an invalid regex) and filters files by the include glob (name, or worktree-relative path for a glob with a slash); grep_matches_a_regex_and_honours_include (crates/roko-std/tests/builtin_handlers.rs) was red and passes; rcargo test -p roko-std all pass"
 +++
 
 ## Problem

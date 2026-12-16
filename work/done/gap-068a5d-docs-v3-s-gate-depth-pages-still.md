@@ -2,15 +2,16 @@
 id = "gap-068a5d"
 kind = "gap"
 title = "docs/v3's gate depth pages still describe the gate modules find-c9245c deleted: CodeExecutionGate, FormatCheckGate, SecurityScanGate, the composition wrappers, GateGenerator, the ratchet and forensic replay"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["docs"]
 created = 2026-12-15
-updated = 2026-12-15
-last_verified = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "0a31fc289"
 source = "refactor round 2 (R2-N1 docs) while closing bug-dcdcf5"
 discovered_from = "bug-dcdcf5"
 anchors = ["docs/v3/depth/07-gates/gate-pipeline.md", "docs/v3/depth/07-gates/gate-trait.md", "docs/v3/depth/07-gates/ratcheting.md", "docs/v3/depth/35-architecture/data-flow-diagrams.md"]
@@ -19,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["find-c9245c", "bug-dcdcf5"],
 
 [[verify]]
 command = "! git grep -q -E -e 'CodeExecutionGate|FormatCheckGate|SecurityScanGate|ParallelGate|VotingGate|FallbackGate|GateGenerator|GeneratedCheck|FormatGate|SchemaGate|build_gate_failure_plan_revision' -- docs/v3 && python3 tools/docs_integrity/check_markdown_links.py"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T15:39:49Z"
+commit = "0a31fc289"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T15:16:16Z"
+forced = false
+evidence = "docs/v3 gate pages describe roko-gate as it is (0a31fc289): composition modes on ComposedGatePipeline instead of wrapper gates, gate lists without the deleted gates, the retry feedback (classify_step_failure in verification.rs) instead of build_gate_failure_plan_revision, rung 4 with no test generator; ratcheting.md and forensic-ai-causal-replay.md are deleted with their sidebar entries (07-GATES.md sections 7 and 14 keep the designs, marked not implemented), and 07-GATES.md links the depth pages that exist. The verify git grep finds nothing; check_markdown_links.py and the Docs Lint steps pass."
 +++
 
 ## Problem

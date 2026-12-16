@@ -8,7 +8,7 @@
 //! Claude-specific resume and tool-loop wiring are not needed.
 
 use crate::agent::{Agent, AgentResult};
-use crate::mcp::workspace_mcp_config;
+use crate::mcp::{McpConfig, workspace_mcp_config};
 use crate::process::{
     GRACE_STDIN_CLOSE_MS, KillTreeOnDrop, ResourceLimits, apply_credential_scrub,
     benign_stderr_warn_once, classify_benign_stderr, config_file_env_names, confined_command,
@@ -453,6 +453,37 @@ pub struct ClaudeCliAgent {
     pricing: PricingConfig,
 }
 
+/// A `claude` command ready to spawn, with the MCP config file it passes,
+/// which must outlive the run: it is the command for everything else
+/// (`Deref`), and dropping it removes a file written for the run.
+struct ClaudeCommand {
+    command: Command,
+    _mcp_config: Option<ClaudeMcpConfig>,
+}
+
+impl std::ops::Deref for ClaudeCommand {
+    type Target = Command;
+
+    fn deref(&self) -> &Command {
+        &self.command
+    }
+}
+
+impl std::ops::DerefMut for ClaudeCommand {
+    fn deref_mut(&mut self) -> &mut Command {
+        &mut self.command
+    }
+}
+
+/// The MCP config file a run passes (`--mcp-config`), in Claude Code's
+/// shape ([`ClaudeCliAgent::claude_mcp_config`]).
+struct ClaudeMcpConfig {
+    path: PathBuf,
+    /// The file written for the run, removed when this drops; `None` for a
+    /// file of the user's own passed as it is.
+    _written: Option<tempfile::TempPath>,
+}
+
 impl ClaudeCliAgent {
     /// Construct a new Claude CLI agent rooted at `current_dir`.
     #[must_use]
@@ -828,8 +859,10 @@ impl ClaudeCliAgent {
         self.discovered_mcp_config().map(|_| reason)
     }
 
-    /// The MCP config the run passes: the explicit one, or else the
-    /// workdir's own `.mcp.json` (never a file above it or in `$HOME`).
+    /// The MCP config the run reads its servers from: the explicit one, or
+    /// else the workdir's own `.mcp.json` (never a file above it or in
+    /// `$HOME`). [`claude_mcp_config`](Self::claude_mcp_config) hands it to
+    /// Claude Code.
     fn discovered_mcp_config(&self) -> Option<PathBuf> {
         if let Some(path) = &self.mcp_config {
             return Some(path.clone());
@@ -842,6 +875,53 @@ impl ClaudeCliAgent {
             }
             None => None,
         }
+    }
+
+    /// The MCP config file the run passes to Claude Code (`--mcp-config`),
+    /// which reads only its own shape, `mcpServers` (bug-33c4f8). roko's
+    /// config, `{"servers": [...]}`, is written in that shape to a file of
+    /// the run's own ([`McpConfig::to_claude_mcp_servers`]), removed with
+    /// the run's command, so one `.mcp.json` serves roko's tool loops and
+    /// Claude CLI runs alike. A file already in Claude Code's shape is
+    /// passed as it is.
+    ///
+    /// # Errors
+    ///
+    /// The config cannot be read or parsed, or the run's file written: the
+    /// run does not start without the servers it was given.
+    fn claude_mcp_config(&self) -> std::io::Result<Option<ClaudeMcpConfig>> {
+        let Some(source) = self.discovered_mcp_config() else {
+            return Ok(None);
+        };
+        let invalid = |detail: String| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("MCP config {}: {detail}", source.display()),
+            )
+        };
+        let text = std::fs::read_to_string(&source).map_err(|error| invalid(error.to_string()))?;
+        let value: Value =
+            serde_json::from_str(&text).map_err(|error| invalid(error.to_string()))?;
+        if value.get("mcpServers").is_some() {
+            return Ok(Some(ClaudeMcpConfig {
+                path: source,
+                _written: None,
+            }));
+        }
+        let config: McpConfig =
+            serde_json::from_value(value).map_err(|error| invalid(error.to_string()))?;
+        let mut file = tempfile::Builder::new()
+            .prefix("roko-claude-mcp-")
+            .suffix(".json")
+            .tempfile()?;
+        serde_json::to_writer_pretty(&mut file, &config.to_claude_mcp_servers())
+            .map_err(std::io::Error::other)?;
+        std::io::Write::flush(&mut file)?;
+        let written = file.into_temp_path();
+        Ok(Some(ClaudeMcpConfig {
+            path: written.to_path_buf(),
+            _written: Some(written),
+        }))
     }
 
     fn parse_stream_events(stdout: &str) -> Option<Vec<Value>> {
@@ -865,8 +945,14 @@ impl ClaudeCliAgent {
         })
     }
 
-    fn build_command(&self) -> std::io::Result<Command> {
-        let mut cmd = confined_command(&self.program, self.resource_limits.as_ref())?;
+    fn build_command(&self) -> std::io::Result<ClaudeCommand> {
+        let mut cmd =
+            confined_command(&self.program, self.resource_limits.as_ref()).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("process confinement unavailable: {error}"),
+                )
+            })?;
         cmd.args(&self.extra_args);
         // Claude removed `--bare`, but `--system-prompt` provides the part of
         // its contract Roko relies on: replacing Claude Code's built-in prompt
@@ -920,14 +1006,14 @@ impl ClaudeCliAgent {
         {
             cmd.arg("--disallowed-tools").arg(tools);
         }
-        let mcp_config = self.discovered_mcp_config();
+        let mcp_config = self.claude_mcp_config()?;
         if let Some(mcp_config) = &mcp_config {
-            cmd.arg("--mcp-config").arg(mcp_config);
+            cmd.arg("--mcp-config").arg(&mcp_config.path);
         }
         tracing::debug!(
             agent = %self.name,
             isolation = ?self.isolation.tags(),
-            mcp_config = ?mcp_config,
+            mcp_config = ?self.discovered_mcp_config(),
             "claude run isolated from the user's Claude Code configuration"
         );
         if let Some(resume) = &self.resume {
@@ -945,8 +1031,8 @@ impl ClaudeCliAgent {
         // agent; MCP servers still get the variables their config names.
         let scrub = self.credential_scrub.clone().keep_all(
             mcp_config
-                .as_deref()
-                .map(config_file_env_names)
+                .as_ref()
+                .map(|config| config_file_env_names(&config.path))
                 .unwrap_or_default(),
         );
         apply_credential_scrub(&mut cmd, &scrub);
@@ -968,7 +1054,10 @@ impl ClaudeCliAgent {
         );
         // Prevent "nested session" detection when spawning from within Claude Code.
         cmd.env_remove("CLAUDECODE");
-        Ok(cmd)
+        Ok(ClaudeCommand {
+            command: cmd,
+            _mcp_config: mcp_config,
+        })
     }
 
     fn debug_enabled() -> bool {
@@ -1566,11 +1655,7 @@ impl ClaudeCliAgent {
         let mut cmd = match self.build_command() {
             Ok(command) => command,
             Err(error) => {
-                return self.failure(
-                    input,
-                    &format!("process confinement unavailable: {error}"),
-                    started,
-                );
+                return self.failure(input, &format!("claude not started: {error}"), started);
             }
         };
 
@@ -3853,7 +3938,9 @@ mod tests {
     #[test]
     fn only_explicit_caller_choices_widen_the_isolation() {
         let workdir = tempdir().unwrap();
+        // In Claude Code's own shape, so the run passes it as it is.
         let mcp_config = workdir.path().join("mcp.json");
+        fs::write(&mcp_config, r#"{"mcpServers": {}}"#).unwrap();
         let command = ClaudeCliAgent::new("claude", workdir.path(), "claude-test-model")
             .with_extra_args(["--setting-sources", "user,project,local"])
             .with_setting_sources("project")
@@ -3923,9 +4010,10 @@ mod tests {
         let args = args_of(&command);
         assert!(!args.iter().any(|arg| arg == "--mcp-config"), "{args:?}");
 
-        // The workspace's own config still reaches the run.
+        // The workspace's own config still reaches the run, in Claude
+        // Code's shape.
         let own = workdir.join(".mcp.json");
-        fs::write(&own, r#"{"servers":[]}"#).unwrap();
+        fs::write(&own, r#"{"servers":[{"name":"own","command":"own-mcp"}]}"#).unwrap();
         let command = ClaudeCliAgent::new("claude", &workdir, "claude-test-model")
             .build_command()
             .expect("build command");
@@ -3934,7 +4022,76 @@ mod tests {
             .iter()
             .position(|arg| arg == "--mcp-config")
             .expect("workspace MCP config");
-        assert_eq!(args[mcp + 1], own.to_string_lossy());
+        let passed: Value =
+            serde_json::from_str(&fs::read_to_string(&args[mcp + 1]).unwrap()).unwrap();
+        assert_eq!(passed["mcpServers"]["own"]["command"], "own-mcp");
+    }
+
+    /// bug-33c4f8: roko's MCP config (`{"servers": [...]}`) reaches a Claude
+    /// CLI run as a file in Claude Code's own shape (`mcpServers`), naming
+    /// the same servers, with their `${NAME}` placeholders left for Claude
+    /// Code to expand; an `untrusted` server, which its tier permits
+    /// nothing, is left out. The file is the run's own, gone with its
+    /// command; a file already in Claude Code's shape is passed as it is.
+    #[test]
+    fn the_claude_cli_gets_an_mcp_servers_file() {
+        let workdir = tempdir().unwrap();
+        let own = workdir.path().join(".mcp.json");
+        fs::write(
+            &own,
+            r#"{"servers": [
+                {"name": "github", "command": "roko-mcp-github", "args": ["--stdio"],
+                 "env": {"GITHUB_TOKEN": "${GITHUB_TOKEN}"}, "tier": "standard"},
+                {"name": "docs", "transport": "http", "endpoint": "https://mcp.example.test/mcp",
+                 "auth_token": "${DOCS_MCP_TOKEN}"},
+                {"name": "locked", "command": "locked-mcp", "tier": "untrusted"}
+            ]}"#,
+        )
+        .unwrap();
+        let mcp_config_of = |args: &[String]| {
+            let flag = args
+                .iter()
+                .position(|arg| arg == "--mcp-config")
+                .expect("an MCP config flag");
+            PathBuf::from(&args[flag + 1])
+        };
+
+        let command = ClaudeCliAgent::new("claude", workdir.path(), "claude-test-model")
+            .build_command()
+            .expect("build command");
+        let passed = mcp_config_of(&args_of(&command));
+        assert_ne!(passed, own, "the run got roko's own file");
+        let file: Value = serde_json::from_str(&fs::read_to_string(&passed).unwrap()).unwrap();
+        assert_eq!(
+            file,
+            serde_json::json!({"mcpServers": {
+                "github": {
+                    "type": "stdio",
+                    "command": "roko-mcp-github",
+                    "args": ["--stdio"],
+                    "env": {"GITHUB_TOKEN": "${GITHUB_TOKEN}"}
+                },
+                "docs": {
+                    "type": "http",
+                    "url": "https://mcp.example.test/mcp",
+                    "headers": {"Authorization": "Bearer ${DOCS_MCP_TOKEN}"}
+                }
+            }})
+        );
+        drop(command);
+        assert!(!passed.exists(), "the run's MCP file outlived its command");
+
+        let claudes = workdir.path().join("claude-mcp.json");
+        fs::write(
+            &claudes,
+            r#"{"mcpServers": {"docs": {"command": "docs-mcp"}}}"#,
+        )
+        .unwrap();
+        let command = ClaudeCliAgent::new("claude", workdir.path(), "claude-test-model")
+            .with_mcp_config(&claudes)
+            .build_command()
+            .expect("build command");
+        assert_eq!(mcp_config_of(&args_of(&command)), claudes);
     }
 
     /// bug-a70def: the isolation tests read no managed MCP config from the

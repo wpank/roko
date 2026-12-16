@@ -153,15 +153,18 @@ default workspace build (not in the release archives). roko reads MCP servers fr
 }
 ```
 
-- The file lists `servers`; roko does not read Claude Code's `mcpServers` shape, and a file in that shape parses as no
-  servers.
+- The file lists `servers`, the one shape roko's tool loops read. A Claude CLI run gets the same servers in Claude
+  Code's own shape (`mcpServers`), in a file written for the run and removed with it (`McpConfig::to_claude_mcp_servers`),
+  with `${NAME}` placeholders left for Claude Code to expand and `untrusted` servers left out. A file already in
+  Claude Code's shape is passed to a Claude CLI run as it is, and roko's tool loops read it as no servers.
 - `name` must be non-empty, without a `.`, and unique; each tool is exposed as `<name>.<tool>`.
 - A whole-value `${NAME}` in `env` is expanded when the server starts (an unset one becomes empty).
 - `tier` (`untrusted`, `sandboxed` (the default), `standard`, `trusted`, `kernel`) bounds what roko's own tool
   loops may call on the server: a tool whose name says it writes (`create`, `edit`, `write`), runs commands or
   fetches needs `standard` or higher, and an `untrusted` server may not even read (`McpHandlerResolver`,
   [12-SAFETY.md §3.2](../../12-SAFETY.md)). The example's `standard` lets them create pull requests, issues, labels
-  and branches. A Claude CLI run calls the servers itself, and the tier does not reach those calls.
+  and branches. A Claude CLI run calls the servers itself: it gets no `untrusted` one, and the other tiers do not
+  reach its calls.
 - The server ignores its arguments.
 
 Where each consumer looks for the file:
@@ -169,7 +172,7 @@ Where each consumer looks for the file:
 | Consumer | Looks in |
 |---|---|
 | Plan runs' API tool loops | `[agent] mcp_config` only |
-| Claude CLI agents, serve agent templates, ACP | `[agent] mcp_config`, else the workdir's own `.mcp.json` (no parent directory, no home directory). The Claude CLI gets the file as is (`--mcp-config`, `--strict-mcp-config`) |
+| Claude CLI agents, serve agent templates, ACP | `[agent] mcp_config`, else the workdir's own `.mcp.json` (no parent directory, no home directory). The Claude CLI gets it in its own shape (`--mcp-config`, `--strict-mcp-config`) |
 | `roko doctor` | `[agent] mcp_config`, else `.mcp.json` walking up from the working directory, then `~/.mcp.json` |
 | `roko config mcp list/test` | `.roko/mcp.json`, `~/.claude/mcp-config.json`, `.mcp.json` walking up, then `~/.mcp.json` |
 

@@ -11,7 +11,7 @@ mod modals;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, Stdout, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -58,7 +58,6 @@ use super::state::{PendingApproval, PlanEntry, TaskRowStatus, TuiState};
 use super::tabs::Tab;
 use super::verdicts::VerdictsAggregator;
 use super::views::{self, ViewState};
-use super::ws_client::AgentStreamClient;
 
 /// Why the TUI closed (bug-a362b8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,12 +158,6 @@ pub struct App {
     last_seen_gate_count: usize,
     /// Plan phase states already seen (plan_id -> phase) for completion toasts.
     last_seen_plan_phases: HashMap<String, String>,
-    /// Live websocket consumers for the Agents tab.
-    agent_stream_clients: HashMap<String, AgentStreamClient>,
-    /// Base URL for the `roko-serve` websocket event bus.
-    agent_stream_server_url: String,
-    /// Optional bearer token for authenticated websocket handshakes.
-    agent_stream_auth_token: Option<String>,
     /// Configured redraw/poll cadence. Connected sessions no longer force a
     /// hard-coded 60/20 FPS loop while idle.
     refresh_rate: Duration,
@@ -823,24 +816,6 @@ fn push_bounded_history<T>(history: &mut VecDeque<T>, value: T, max_len: usize) 
     history.push_back(value);
 }
 
-fn resolve_agent_stream_server_url() -> String {
-    std::env::var("ROKO_SERVE_URL")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            std::env::var("ROKO_SERVER_URL")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        })
-        .unwrap_or_else(|| roko_cli::DEFAULT_SERVE_URL.to_string())
-}
-
-fn resolve_agent_stream_auth_token() -> Option<String> {
-    std::env::var("ROKO_SERVER_AUTH_TOKEN")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-}
-
 /// The tab that shows `page`, a page of the text view that
 /// `roko dashboard --page` names; `None` for a page only the text view prints.
 const fn tab_for_page(page: PageId) -> Option<Tab> {
@@ -1123,9 +1098,6 @@ impl App {
             last_snapshot_error_marker,
             last_seen_gate_count,
             last_seen_plan_phases,
-            agent_stream_clients: HashMap::new(),
-            agent_stream_server_url: resolve_agent_stream_server_url(),
-            agent_stream_auth_token: resolve_agent_stream_auth_token(),
             refresh_rate,
             terminal_size,
             pending_refresh: false,

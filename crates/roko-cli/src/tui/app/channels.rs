@@ -1,8 +1,8 @@
 //! Background channel draining, once per loop turn. The hub's snapshot and
-//! event subscription carry run state; a filesystem nudge has a standalone
-//! dashboard follow the event log into its hub; execution acks, sys metrics,
-//! git, the agent topology and the agent stream clients are decoration,
-//! never run state (see `tui/mod.rs`).
+//! event subscription carry run state, an agent's output included; a
+//! filesystem nudge has a standalone dashboard follow the event log into its
+//! hub; execution acks, sys metrics, git and the agent topology are
+//! decoration, never run state (see `tui/mod.rs`).
 
 use super::*;
 
@@ -45,8 +45,6 @@ impl App {
         self.drain_state_events();
         self.drain_execution_acks();
         self.drain_agent_topology_fetch();
-        self.sync_agent_stream_clients();
-        self.drain_agent_stream_clients();
 
         // -- sys metrics (merge, don't replace — keep history) --
         if let Some(rx) = &mut self.sys_rx {
@@ -445,13 +443,17 @@ impl App {
         }
     }
 
+    /// Fetch the agent topology, off the UI thread, from the workspace's own
+    /// roko serve: the one its `serve.json` names and whose `/health` answers
+    /// as it, wherever `roko serve --detach` bound it, never another
+    /// project's serve on the default port.
     pub(super) fn request_agent_topology_refresh(&mut self) {
         if self.agent_topology_in_flight {
             return;
         }
 
         let (tx, rx) = std_mpsc::channel();
-        let base_url = self.agent_stream_server_url.clone();
+        let workdir = self.workdir.clone();
         self.agent_topology_rx = Some(rx);
         self.agent_topology_in_flight = true;
         self.tui_state.set_agent_topology_loading();
@@ -459,7 +461,12 @@ impl App {
         match std::thread::Builder::new()
             .name("tui-agent-topology".into())
             .spawn(move || {
-                let result = fetch_agent_topology(&base_url);
+                let result = match crate::serve_lifecycle::running_workspace_serve(&workdir) {
+                    Some(served) => fetch_agent_topology(&served.url),
+                    None => AgentTopologyFetchResult::Error(
+                        "no roko serve runs in this workspace".to_string(),
+                    ),
+                };
                 let _ = tx.send(result);
             }) {
             Ok(_) => {}
@@ -507,84 +514,6 @@ impl App {
     pub(super) fn apply_state_hub_agent_topology(&self, topology: roko_core::AgentTopology) {
         self.state_hub
             .update_snapshot(|snapshot| snapshot.agent_topology = topology);
-    }
-
-    pub(super) fn sync_agent_stream_clients(&mut self) {
-        if !matches!(self.tui_state.active_tab, Tab::Agents) {
-            self.clear_agent_stream_clients();
-            return;
-        }
-
-        let desired_ids = self
-            .tui_state
-            .agents
-            .iter()
-            .map(|agent| agent.id.clone())
-            .collect::<HashSet<_>>();
-
-        let stale_ids = self
-            .agent_stream_clients
-            .keys()
-            .filter(|agent_id| !desired_ids.contains(*agent_id))
-            .cloned()
-            .collect::<Vec<_>>();
-        for agent_id in stale_ids {
-            self.agent_stream_clients.remove(&agent_id);
-            self.tui_state.mark_agent_stream_disconnected(&agent_id);
-        }
-
-        let server_url = self.agent_stream_server_url.clone();
-        let auth_token = self.agent_stream_auth_token.clone();
-        for agent_id in desired_ids {
-            if self.agent_stream_clients.contains_key(&agent_id) {
-                continue;
-            }
-            if let Some(client) =
-                AgentStreamClient::connect(&agent_id, &server_url, auth_token.clone())
-            {
-                self.agent_stream_clients.insert(agent_id, client);
-            }
-        }
-    }
-
-    pub(super) fn clear_agent_stream_clients(&mut self) {
-        if self.agent_stream_clients.is_empty() {
-            return;
-        }
-
-        let active_ids = self
-            .agent_stream_clients
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        self.agent_stream_clients.clear();
-        for agent_id in active_ids {
-            self.tui_state.mark_agent_stream_disconnected(&agent_id);
-        }
-    }
-
-    pub(super) fn drain_agent_stream_clients(&mut self) {
-        let agent_ids = self
-            .agent_stream_clients
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        for agent_id in agent_ids {
-            let Some(client) = self.agent_stream_clients.get_mut(&agent_id) else {
-                continue;
-            };
-
-            loop {
-                match client.try_recv() {
-                    Ok(chunk) => self.tui_state.ingest_stream_chunk(&agent_id, chunk),
-                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
-                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                        self.tui_state.mark_agent_stream_disconnected(&agent_id);
-                        break;
-                    }
-                }
-            }
-        }
     }
 
     pub(super) fn merge_process_metrics(&mut self, samples: Vec<ProcessMetricSample>) {

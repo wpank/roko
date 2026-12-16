@@ -2109,6 +2109,54 @@ fn tui_offers_a_held_task_for_approval() {
     assert!(app.tui_state.pending_approval.is_none());
 }
 
+/// bug-3587b3: a line an agent streams reaches the Agents tab once, from the
+/// hub: the TUI opens no stream of its own to a roko serve, which repeated
+/// every line the hub carries.
+#[tokio::test]
+async fn agents_tab_records_hub_output_once() {
+    use crate::runner::tui_bridge::TuiBridge;
+
+    let dir = tempdir().expect("tempdir");
+    let hub = crate::state_hub::shared_state_hub();
+    let mut app = App::new_connected(dir.path(), &hub);
+    let bridge = TuiBridge::new(hub.sender());
+    bridge.agent_spawned("a", "p", "t", 1, "impl", "sonnet", "claude_cli");
+    bridge.agent_text_delta("a", "p", "t", 0, "first");
+    app.drain_background_channels();
+    app.dispatch_action(TuiAction::SwitchTab(Tab::Agents));
+    let before = app.tui_state.agent_output_history.records_for("a").len();
+
+    bridge.agent_text_delta("a", "p", "t", 0, "hello");
+    for _ in 0..20 {
+        app.drain_background_channels();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let records = app.tui_state.agent_output_history.records_for("a");
+    assert_eq!(records.len(), before + 1, "{records:?}");
+}
+
+/// bug-3587b3: the Agents tab's topology fetch asks the workspace's own roko
+/// serve, as its `serve.json` names it, never whatever answers on the
+/// default port; with none running in the workspace it says so.
+#[test]
+fn topology_fetch_asks_the_workspaces_own_serve() {
+    use super::super::state::AgentTopologyStatus;
+
+    let dir = tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join(".roko")).expect("workspace");
+    let mut app = App::new(dir.path());
+    app.dispatch_action(TuiAction::SwitchTab(Tab::Agents));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.agent_topology_in_flight && Instant::now() < deadline {
+        app.drain_agent_topology_fetch();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        app.tui_state.agent_topology_status,
+        AgentTopologyStatus::Error("no roko serve runs in this workspace".to_string())
+    );
+}
+
 /// bug-04e175: `A` approves every task the run holds for review, not just
 /// the one its prompt offers, each with its own Approve. A task already
 /// decided is not offered again while the run has yet to take the decision.

@@ -11,10 +11,8 @@
 //! - [`symbols`] — Clack-style glyphs
 //! - [`terminal`] — InlineTerminal wrapper
 //! - [`markdown`] — Markdown → styled ratatui Lines
-//! - [`agent_events`] — Typed event stream from agent WebSocket
 //! - [`plaintext`] — Non-TTY fallback renderer
 
-pub mod agent_events;
 pub mod markdown;
 pub mod plaintext;
 pub mod primitives;
@@ -22,7 +20,6 @@ pub mod styled;
 pub mod symbols;
 pub mod terminal;
 
-pub use agent_events::{AgentEvent, AgentEventStream};
 pub use plaintext::{lines_to_plain, print_plain};
 pub use primitives::{
     CostMeter, CostWaterfallData, DiffBlockData, DiffEntry, ErrorBlockData, ErrorSeverity,

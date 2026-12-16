@@ -1066,17 +1066,13 @@ pub(crate) fn bounded_output_lines(lines: &VecDeque<String>) -> Vec<String> {
     lines.iter().skip(first).cloned().collect()
 }
 
-/// Live websocket-backed tail for one agent.
+/// The tail of one agent's output that the Agents tab's Live Stream panel
+/// shows: each line the hub delivered, decoded
+/// ([`TuiState::ingest_agent_output`]).
 #[derive(Debug, Clone, Default)]
 pub struct AgentStream {
     /// Recent streamed chunks for the Agents tab detail panel.
     pub chunks: VecDeque<String>,
-    /// Whether the backing websocket is currently connected.
-    pub connected: bool,
-    /// Whether the latest observed stream has completed.
-    pub completed: bool,
-    /// When the most recent chunk arrived.
-    pub last_chunk_at: Option<Instant>,
 }
 
 /// Per-agent routing and context metrics shown in the TUI.

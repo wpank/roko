@@ -9,13 +9,16 @@ goal = "tooling"
 size = "M"
 subsystem = ["roko-agent-server", "roko-cli", "roko-learn", "roko-serve"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-16
 last_verified = 2026-12-09
 source = "W2's TMPDIR probe of main e440a3d02's 241 test binaries (refactor round, 2026-12-09)"
 discovered_from = "agent:W2 (refactor round 2026-12-09), while fixing bug-234204"
 anchors = ["crates/roko-agent-server/src/features/logs.rs", "crates/roko-learn/src/runtime_feedback/mod.rs::affect_state_path", "crates/roko-cli/src/state_hub_ipc.rs::short_socket_dir"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["bug-234204"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -rqw 'fn a_recorder_keeps_its_affect_state_inside_its_root' crates/roko-learn/src && grep -q 'fn remove_bound_socket' crates/roko-cli/src/state_hub_ipc.rs && grep -q 'struct TemplateMcpConfig' crates/roko-serve/src/dispatch.rs && cargo test -p roko-learn --lib a_recorder_keeps_its_affect_state_inside_its_root && cargo test -p roko-cli --lib daemon_socket_binds_under_a_deep_workdir && cargo test -p roko-serve --lib template_mcp_config_filters_requested_servers && cargo test -p roko-agent-server --lib features::logs && d=$(mktemp -d) && TMPDIR=$d cargo test -p roko-agent-server --lib features::logs && [ -z \"$(ls -A \"$d\")\" ]"
 +++
 
 ## Problem
@@ -53,3 +56,26 @@ outside its own temp directory.
 ## Done when
 
 The binaries above, run with an empty TMPDIR, leave nothing there.
+
+## Notes
+
+2026-12-16 (R2-8, refactor round 2): fixed, checked with the TMPDIR probe of every test binary (empty TMPDIR each):
+
+- roko-agent-server: `features::logs` tests logged under `temp_dir()/roko-agent-server-tests`; they now log to a
+  `tempdir()` each.
+- roko-learn: `affect_state_path` took the parent of any learning root as the `.roko` directory, so a recorder opened
+  on a root of its own (`LearningRuntime::open_under`, the tests') wrote `daimon/affect.json` beside it, into TMPDIR
+  itself. A project's root (`.roko/learn`) keeps `.roko/daimon/affect.json`; any other root keeps it inside
+  (`a_recorder_keeps_its_affect_state_inside_its_root`, red on 7af3bd6a6).
+- roko-serve: `feedback::tests` use `tempdir()`. The template MCP config (production) was written to
+  `temp_dir()/roko-template-mcp/` and never removed; it is now written to serve's `.roko/runtime/template-mcp/`,
+  0600 (an MCP server's entry can carry credentials), and removed once the agent's run is over
+  (`TemplateMcpConfig`).
+- The short socket directories `/tmp/roko-<uid>/<hash>` (production): the StateHub, daemon and inject sockets'
+  cleanup now removes the directory with its last socket (`state_hub_ipc::remove_bound_socket`), and a bind that
+  finds it removed by another process of the workspace makes it again (red on 7af3bd6a6: the daemon and inject
+  deep-checkout tests found the directory left).
+- Already gone at 7af3bd6a6: roko-cli's `roko-agent-config-test-*` and `roko-share/`, and roko-serve's
+  `workspaces_persistence` test.
+
+Left by design: the per-process `roko-check-gh-<pid>-…` directory (`roko_core::child_env::check_gh_config_dir`).

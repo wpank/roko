@@ -106,7 +106,6 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use roko_agent::chat_types::{ChatRequest, ChatResponse, FinishReason};
     use tower::ServiceExt;
-    use uuid::Uuid;
 
     use crate::features::messaging;
     use crate::state::{DispatchLike, SidecarDispatchError};
@@ -119,16 +118,11 @@ mod tests {
         }
     }
 
-    fn log_path_for(agent_id: &str) -> std::path::PathBuf {
-        std::env::temp_dir()
-            .join("roko-agent-server-tests")
-            .join(agent_id)
-            .join("log")
-    }
-
-    fn test_state(agent_id: &str, dispatcher: Option<Arc<dyn DispatchLike>>) -> Arc<AgentState> {
+    /// A sidecar whose log is `log` in `dir`, a temp directory the test
+    /// keeps until it ends.
+    fn test_state(dir: &Path, dispatcher: Option<Arc<dyn DispatchLike>>) -> Arc<AgentState> {
         let mut state = AgentState::new(
-            agent_id.to_string(),
+            "agent-logs".to_string(),
             None,
             "0.1.0".to_string(),
             vec!["messaging".to_string()],
@@ -136,7 +130,7 @@ mod tests {
             None,
             None,
         )
-        .with_log_path(log_path_for(agent_id));
+        .with_log_path(dir.join("log"));
         if let Some(dispatcher) = dispatcher {
             state = state.with_message_dispatcher(dispatcher);
         }
@@ -178,7 +172,8 @@ mod tests {
 
     #[tokio::test]
     async fn missing_log_file_returns_no_content() {
-        let state = test_state(&format!("agent-{}", Uuid::new_v4()), None);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = test_state(dir.path(), None);
         let app = router().with_state(state);
 
         let response = app
@@ -194,8 +189,8 @@ mod tests {
 
     #[tokio::test]
     async fn logs_tail_is_bounded_and_scrubbed() {
-        let agent_id = format!("agent-{}", Uuid::new_v4());
-        let state = test_state(&agent_id, None);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = test_state(dir.path(), None);
         let log_path = state.log_path().to_path_buf();
         let parent = log_path.parent().expect("parent");
         std::fs::create_dir_all(parent).expect("create log dir");
@@ -235,10 +230,8 @@ mod tests {
 
     #[tokio::test]
     async fn message_request_emits_log_line_visible_via_logs_endpoint() {
-        let state = test_state(
-            &format!("agent-{}", Uuid::new_v4()),
-            Some(Arc::new(MockDispatcher)),
-        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = test_state(dir.path(), Some(Arc::new(MockDispatcher)));
         let app = messaging::router().merge(router()).with_state(state);
 
         let message_response = app

@@ -21,6 +21,7 @@ use thiserror::Error;
 use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
+use crate::background::BackgroundWork;
 use crate::mode::AcpMode;
 use crate::types::{
     ClientCapabilities, CommandInput, ConfigOption, ConfigOptionType, ConfigOptionValue,
@@ -388,6 +389,11 @@ pub struct AcpSession {
     /// prompt must not read it too.
     #[serde(skip, default)]
     pub(crate) inbound_routed: bool,
+    /// Where the session's prompts put the work they start and do not wait
+    /// for: the server's, under a [`SessionManager`], so the server can wait
+    /// for it at shutdown.
+    #[serde(skip, default)]
+    pub(crate) background: BackgroundWork,
 }
 
 fn default_true() -> bool {
@@ -445,6 +451,7 @@ impl AcpSession {
             provider_rate_limiter: None,
             deferred_requests: Vec::new(),
             inbound_routed: false,
+            background: BackgroundWork::new(),
         }
     }
 
@@ -499,6 +506,7 @@ impl AcpSession {
             provider_rate_limiter: None,
             deferred_requests: Vec::new(),
             inbound_routed: false,
+            background: BackgroundWork::new(),
         }
     }
 
@@ -667,6 +675,15 @@ impl AcpSession {
         ));
         let limiter = build_provider_rate_limiter(roko_config, &health);
         self.attach_provider_runtime(health, limiter);
+    }
+
+    /// The work the session's prompts started and did not wait for: their
+    /// episodes' distillations and any dream. A caller that runs prompts
+    /// itself, outside the server, can wait for it with
+    /// [`BackgroundWork::finish`].
+    #[must_use]
+    pub fn background_work(&self) -> &BackgroundWork {
+        &self.background
     }
 
     /// Returns the currently exposed ACP config options.
@@ -1184,6 +1201,9 @@ pub struct SessionManager {
     pub provider_health_registry: Arc<ProviderHealthRegistry>,
     /// Canonical configured RPM/TPM pool shared by ACP sessions.
     pub provider_rate_limiter: Arc<ProviderRateLimiter>,
+    /// The work every held session's prompts started and did not wait for,
+    /// which the server waits for at shutdown.
+    pub background: BackgroundWork,
 }
 
 impl SessionManager {
@@ -1208,6 +1228,7 @@ impl SessionManager {
             startup_warnings: Vec::new(),
             provider_health_registry,
             provider_rate_limiter,
+            background: BackgroundWork::new(),
         }
     }
 
@@ -1267,6 +1288,7 @@ impl SessionManager {
         session.cached_conventions = AcpSession::load_conventions(&self.workdir);
         session.always_allowed = AcpSession::load_workspace_trust(&self.workdir);
         session.mcp_config_path = self.resolve_mcp_config_path();
+        session.background = self.background.clone();
         let result = session.new_result();
         self.sessions.insert(session.session_id.clone(), session);
         result
@@ -1433,6 +1455,7 @@ impl SessionManager {
         );
         session.cached_conventions = AcpSession::load_conventions(&self.workdir);
         session.always_allowed = AcpSession::load_workspace_trust(&self.workdir);
+        session.background = self.background.clone();
         Some(session)
     }
 

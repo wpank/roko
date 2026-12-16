@@ -2387,7 +2387,7 @@ fn acp_episodes_start_no_dream_when_dreams_are_off() {
     assert!(!config.learning.dreams.trigger_on_acp_episodes);
     assert_eq!(acp_dream_due(workdir, &config), None);
     // No Tokio runtime runs this test, so spawning a dream would panic.
-    maybe_spawn_dream_consolidation(workdir, &config);
+    maybe_spawn_dream_consolidation(workdir, &config, &crate::background::BackgroundWork::new());
     assert!(!roko_dir.join("dreams").exists());
 
     // The opt-in key starts one, with the threshold read from config.

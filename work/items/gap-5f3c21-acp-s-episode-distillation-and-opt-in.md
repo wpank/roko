@@ -16,6 +16,9 @@ discovered_from = "agent:W2 (refactor round 2026-12-09), while fixing bug-0e081d
 anchors = ["crates/roko-acp/src/bridge_events/cost.rs::append_acp_episode", "crates/roko-neuro/src/episode_completion.rs::spawn_episode_distillation", "crates/roko-acp/src/handler.rs"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["bug-0e081d"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qw 'fn the_server_waits_at_eof_for_the_work_its_prompts_started' crates/roko-acp/src/handler.rs && cargo test -p roko-acp --lib the_server_waits_at_eof_for_the_work_its_prompts_started"
 +++
 
 ## Problem

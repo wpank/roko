@@ -15,6 +15,7 @@ use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 
 use crate::{
+    background::SHUTDOWN_GRACE,
     bridge_events::{BridgeEventsError, run_begun_prompt},
     config::AcpConfig,
     config_watch::ConfigWatcher,
@@ -106,6 +107,15 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    let mut sessions = start_sessions(&config);
+    let mut config_watcher = ConfigWatcher::start(&config);
+    serve(&config, transport, &mut sessions, &mut config_watcher).await
+}
+
+/// The session manager the server starts with: the loaded config, its
+/// warnings for the `initialize` response, and the persisted sessions older
+/// than seven days removed.
+fn start_sessions(config: &AcpConfig) -> SessionManager {
     let (roko_config, config_load_warning) = config.load_roko_config_with_warning();
     if let Some(ref warning) = config_load_warning {
         warn!("{warning}");
@@ -157,11 +167,43 @@ where
     let mut sessions = SessionManager::new(config.workdir.clone(), roko_config);
     sessions.config_sources = config.config_sources();
     sessions.startup_warnings = startup_warnings;
-    let mut config_watcher = ConfigWatcher::start(&config);
 
     // GC old persisted sessions at startup (7 days).
     sessions.gc_old_sessions(chrono::Duration::days(7));
+    sessions
+}
 
+/// Serves requests until stdin closes or the transport fails, then waits up to
+/// [`SHUTDOWN_GRACE`] for the work the prompts started and did not wait for,
+/// their distillations and dreams (gap-5f3c21), so that the process exit does
+/// not cut it off. Every way out of the server passes here.
+async fn serve<R, W>(
+    config: &AcpConfig,
+    transport: &mut StdioTransport<R, W>,
+    sessions: &mut SessionManager,
+    config_watcher: &mut ConfigWatcher,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let served = serve_requests(config, transport, sessions, config_watcher).await;
+    sessions.background.finish(SHUTDOWN_GRACE).await;
+    served
+}
+
+/// The request loop: answers requests, runs prompts beside it, and returns
+/// once stdin closes and the running prompts have settled.
+async fn serve_requests<R, W>(
+    config: &AcpConfig,
+    transport: &mut StdioTransport<R, W>,
+    sessions: &mut SessionManager,
+    config_watcher: &mut ConfigWatcher,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     // Requests for a session whose prompt is running, in arrival order.
     let mut deferred: VecDeque<JsonRpcRequest> = VecDeque::new();
     let mut running: Vec<RunningPrompt> = Vec::new();
@@ -170,21 +212,14 @@ where
             .iter()
             .position(|request| !is_for_running_prompt(request, &running));
         if let Some(request) = ready.and_then(|position| deferred.remove(position)) {
-            dispatch_request(
-                transport,
-                &mut sessions,
-                &mut running,
-                &mut deferred,
-                request,
-            )
-            .await?;
+            dispatch_request(transport, sessions, &mut running, &mut deferred, request).await?;
             continue;
         }
         let inbound = tokio::select! {
             (prompt, outcome) = std::future::poll_fn(|cx| poll_finished(&mut running, cx)),
                 if !running.is_empty() =>
             {
-                finish_prompt(transport, &mut sessions, prompt, outcome).await?;
+                finish_prompt(transport, sessions, prompt, outcome).await?;
                 deferred.extend(sessions.drain_deferred_requests());
                 continue;
             }
@@ -201,7 +236,7 @@ where
                 while !running.is_empty() {
                     let (prompt, outcome) =
                         std::future::poll_fn(|cx| poll_finished(&mut running, cx)).await;
-                    let delivered = finish_prompt(transport, &mut sessions, prompt, outcome).await;
+                    let delivered = finish_prompt(transport, sessions, prompt, outcome).await;
                     if let Err(error) = delivered {
                         debug!(error = %error, "prompt result not delivered after EOF");
                     }
@@ -226,75 +261,77 @@ where
         match message {
             JsonRpcMessage::Request(request) => {
                 if config_watcher.changed() {
-                    let (refreshed, reload_warning) = config.load_roko_config_with_warning();
-                    if let Some(warning) = &reload_warning {
-                        warn!("config reload warning: {warning}");
-                    }
-                    info!(
-                        providers = refreshed.providers.len(),
-                        models = refreshed.models.len(),
-                        "ACP config changed; reloaded roko.toml"
-                    );
-                    let reload_provider_warning = check_provider_readiness(&refreshed);
-                    if let Some(ref warning) = reload_provider_warning {
-                        warn!("config reload: {warning}");
-                    }
-                    sessions.startup_warnings = [reload_warning, reload_provider_warning]
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                    sessions.replace_roko_config(refreshed);
-
-                    // Recompute configSources and notify the IDE if they changed.
-                    let new_sources = config.config_sources();
-                    let sources_changed = sessions.config_sources != new_sources;
-                    sessions.config_sources = new_sources;
-
-                    if sources_changed
-                        && let Err(e) =
-                            send_config_sources_notification(transport, &sessions.config_sources)
-                                .await
-                    {
-                        warn!(
-                            error = %e,
-                            "failed to push configSources reload notification to IDE"
-                        );
-                    }
-
-                    // Notify the IDE about updated config options for each
-                    // active session so dropdowns reflect the new state.
-                    let session_snapshots: Vec<(String, Vec<crate::types::ConfigOption>)> =
-                        sessions.active_session_config_options();
-                    for (session_id, options) in session_snapshots {
-                        let options_value = serde_json::to_value(&options)
-                            .unwrap_or_else(|_| serde_json::json!([]));
-                        if let Err(e) =
-                            send_config_options_notification(transport, &session_id, options_value)
-                                .await
-                        {
-                            warn!(
-                                session_id = %session_id,
-                                error = %e,
-                                "failed to push config reload notification to IDE"
-                            );
-                        }
-                    }
+                    reload_config(config, transport, sessions).await;
                 }
-                dispatch_request(
-                    transport,
-                    &mut sessions,
-                    &mut running,
-                    &mut deferred,
-                    request,
-                )
-                .await?;
+                dispatch_request(transport, sessions, &mut running, &mut deferred, request).await?;
             }
             JsonRpcMessage::Response(response) => {
                 transport.handle_incoming_response(response);
             }
             JsonRpcMessage::Notification(notification) => {
-                route_notification(&mut sessions, &running, notification);
+                route_notification(sessions, &running, notification);
             }
+        }
+    }
+}
+
+/// Reloads the config after its files changed, applies it to the sessions,
+/// and tells the editor about the new config sources and each session's
+/// options.
+async fn reload_config<R, W>(
+    config: &AcpConfig,
+    transport: &mut StdioTransport<R, W>,
+    sessions: &mut SessionManager,
+) where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let (refreshed, reload_warning) = config.load_roko_config_with_warning();
+    if let Some(warning) = &reload_warning {
+        warn!("config reload warning: {warning}");
+    }
+    info!(
+        providers = refreshed.providers.len(),
+        models = refreshed.models.len(),
+        "ACP config changed; reloaded roko.toml"
+    );
+    let reload_provider_warning = check_provider_readiness(&refreshed);
+    if let Some(ref warning) = reload_provider_warning {
+        warn!("config reload: {warning}");
+    }
+    sessions.startup_warnings = [reload_warning, reload_provider_warning]
+        .into_iter()
+        .flatten()
+        .collect();
+    sessions.replace_roko_config(refreshed);
+
+    // Recompute configSources and notify the IDE if they changed.
+    let new_sources = config.config_sources();
+    let sources_changed = sessions.config_sources != new_sources;
+    sessions.config_sources = new_sources;
+
+    if sources_changed
+        && let Err(e) = send_config_sources_notification(transport, &sessions.config_sources).await
+    {
+        warn!(
+            error = %e,
+            "failed to push configSources reload notification to IDE"
+        );
+    }
+
+    // Notify the IDE about updated config options for each active session
+    // so dropdowns reflect the new state.
+    for (session_id, options) in sessions.active_session_config_options() {
+        let options_value =
+            serde_json::to_value(&options).unwrap_or_else(|_| serde_json::json!([]));
+        if let Err(e) =
+            send_config_options_notification(transport, &session_id, options_value).await
+        {
+            warn!(
+                session_id = %session_id,
+                error = %e,
+                "failed to push config reload notification to IDE"
+            );
         }
     }
 }
@@ -930,6 +967,61 @@ mod tests {
         let mut line = String::new();
         reader.read_line(&mut line).await.expect("read line");
         serde_json::from_str(&line).expect("parse line")
+    }
+
+    /// gap-5f3c21: when stdin closes, the server waits for the work its
+    /// prompts started and did not wait for, such as an episode's
+    /// distillation, before it returns.
+    #[tokio::test]
+    async fn the_server_waits_at_eof_for_the_work_its_prompts_started() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let tmp = tempfile::tempdir().expect("create tmpdir");
+        let config = AcpConfig {
+            workdir: tmp.path().to_path_buf(),
+            ..AcpConfig::default()
+        };
+        let mut sessions = SessionManager::new(
+            tmp.path().to_path_buf(),
+            roko_core::config::schema::RokoConfig::default(),
+        );
+        // A distillation whose model call has not answered yet.
+        let release = Arc::new(tokio::sync::Notify::new());
+        let distilled = Arc::new(AtomicBool::new(false));
+        let distillation = tokio::spawn({
+            let (release, distilled) = (Arc::clone(&release), Arc::clone(&distilled));
+            async move {
+                release.notified().await;
+                distilled.store(true, Ordering::SeqCst);
+            }
+        });
+        sessions
+            .background
+            .track("episode distillation", distillation);
+        let background = sessions.background.clone();
+        // A client that has closed stdin.
+        let (client, server) = duplex(1024);
+        drop(client);
+        let (server_reader, server_writer) = tokio::io::split(server);
+        let mut transport = StdioTransport::from_io(server_reader, server_writer);
+        let mut watcher = ConfigWatcher::start(&config);
+
+        let serving = serve(&config, &mut transport, &mut sessions, &mut watcher);
+        tokio::pin!(serving);
+        let early = tokio::time::timeout(std::time::Duration::from_millis(100), &mut serving).await;
+        assert!(
+            early.is_err(),
+            "the server returned while the distillation ran"
+        );
+        release.notify_one();
+        serving.await.expect("serve");
+
+        assert!(
+            distilled.load(Ordering::SeqCst),
+            "the distillation ran to its end"
+        );
+        assert_eq!(background.running(), 0);
     }
 
     #[tokio::test]

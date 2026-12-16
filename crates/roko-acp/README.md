@@ -30,6 +30,8 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
   session's tools and checks.
 - `handle_session_prompt` (`src/bridge_events/mod.rs`): answers one `session/prompt` and streams `session/update`
   notifications back (`stream_events_to_editor`). Failover is in `src/bridge_events/failover.rs`.
+- `BackgroundWork` (`src/background.rs`): the work prompts start and do not wait for, which the server waits for when
+  stdin closes.
 - `run_workflow_pipeline` (`src/runner.rs`) drives `PipelineState` (`src/pipeline.rs`), a state machine with no side
   effects. `WorkflowTemplate` picks the phases: `Express`, `Standard` or `Full`. The check phase runs roko-gate's
   compile, test and clippy gates.
@@ -79,7 +81,9 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
    at assignment, marked dispatched only once the prompt is launched (past the safety check and provider failover),
    abandoned when the prompt never reaches a model or a provider failure says nothing about the prompt, and settled
    with the outcome otherwise (bug-897879, bug-7e8dae). The episode's distillation, and a dream when
-   `[learning.dreams] trigger_on_acp_episodes` is on, run detached.
+   `[learning.dreams] trigger_on_acp_episodes` is on, go into the session's `BackgroundWork`, the server's: when
+   stdin closes, the server waits for them, 30 seconds at most, before it returns, and aborts and logs what still
+   runs then (gap-5f3c21).
 
 ## Invariants and files
 
@@ -90,7 +94,8 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
   (`ROKO_AGENT_ID`).
 - An explicit model selection or an experiment's model pins a prompt. Otherwise a provider that cannot take the
   prompt is passed over, and one that refuses it hands it to the next usable model in the same turn.
-- A prompt's learning writes land before `handle_session_prompt` returns.
+- A prompt's learning writes land before `handle_session_prompt` returns. The model-backed work it starts, its
+  distillation and any dream, ends or is cut off before the server does.
 - A mode is one of the ids `session/new` lists; no other id becomes a mode, and none becomes `code`.
 
 Files under `.roko/`:

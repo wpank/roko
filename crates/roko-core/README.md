@@ -43,6 +43,9 @@ spawns: a helper that roko-core itself or roko-runtime needs lives here, not in 
   marker.
 - `AuditVault` (`src/audit_home.rs`): the audit vault outside every workdir (`$ROKO_AUDIT_HOME`, else
   `~/.roko/audit`).
+- `stats::wilson` (`src/stats.rs`): the Wilson score interval, the one band roko puts around a pass rate (roko-gate's
+  audit estimates, roko-learn's homeostasis and prompt experiments, `roko learn`), and `wilson_95`, the views' 95%
+  band.
 - `DashboardEvent` and `DashboardSnapshot` (`src/dashboard_snapshot.rs`): the events a run publishes and the state
   they fold into, which the run view, the TUI, serve's event stream and the portal read.
 - Shared types: `ProviderKind` and `ModelSpec` (`src/agent.rs`); the tool contract `ToolDef`, `ToolCall`,

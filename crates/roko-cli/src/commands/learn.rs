@@ -2479,23 +2479,7 @@ fn cmd_experiments_report(workdir: &std::path::Path, name: &str) -> Result<i32> 
 
     for (variant, stats) in &rows {
         let rate = stats.success_rate();
-        let (ci_lo, ci_hi) = {
-            if stats.trials == 0 {
-                (0.0_f64, 0.0_f64)
-            } else {
-                let n = stats.trials as f64;
-                let p = rate;
-                let z = 1.96_f64;
-                let z_sq = z * z;
-                let denom = 1.0 + z_sq / n;
-                let center = (p + z_sq / (2.0 * n)) / denom;
-                let margin = (z / denom) * ((p * (1.0 - p) / n + z_sq / (4.0 * n * n)).sqrt());
-                (
-                    (center - margin).clamp(0.0, 1.0),
-                    (center + margin).clamp(0.0, 1.0),
-                )
-            }
-        };
+        let (ci_lo, ci_hi) = roko_core::stats::wilson_95(stats.successes, stats.trials);
         let winner_marker = if exp.winner_id.as_deref() == Some(&variant.id) {
             " *"
         } else {

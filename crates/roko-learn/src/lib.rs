@@ -178,6 +178,8 @@ pub mod routing_log;
 /// Structured run-metrics persistence for plan runs.
 pub mod run_metrics;
 pub mod runtime_feedback;
+/// The one Beta sampler roko-learn's Thompson draws use.
+pub(crate) mod sampling;
 pub mod section_effect;
 /// Prompt/context section outcome telemetry for future adaptive policy.
 pub mod section_outcome;

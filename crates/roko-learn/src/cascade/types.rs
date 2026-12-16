@@ -486,10 +486,14 @@ impl ModelStats {
         }
     }
 
-    /// Width of the 95% Wilson confidence interval (approximate).
+    /// Half-width of the 95% normal-approximation (Wald) interval,
+    /// `1.96 * sqrt(p * (1-p) / n)`; `f64::INFINITY` for zero trials.
     ///
-    /// Uses a normal approximation: `1.96 * sqrt(p * (1-p) / n)`.
-    /// Returns `f64::INFINITY` for zero trials.
+    /// The confidence stage ranks models by the upper bound it gives. It is
+    /// not the Wilson band roko shows around a rate
+    /// ([`roko_core::stats::wilson`]), and it is 0 at a pass rate of 0 or 1;
+    /// it stays as it is because routing decisions depend on it
+    /// (find-345562).
     pub(crate) fn confidence_width(&self) -> f64 {
         if self.trials == 0 {
             return f64::INFINITY;

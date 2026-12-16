@@ -22,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::events::ServerEvent;
-use crate::runtime::RunResult;
 use crate::state::{AppState, OperationHandle, OperationStatus};
 
 /// How a background operation ended: an optional JSON result, or an error.
@@ -73,16 +72,6 @@ pub(crate) async fn spawn_operation<F>(
             write: None,
         },
     );
-}
-
-/// Outcome of an operation whose work is one runtime run: it completes when
-/// the run succeeds, and fails with "`what` did not succeed" otherwise.
-pub(crate) fn run_outcome(result: &RunResult, what: &str) -> OperationOutcome {
-    if result.success {
-        Ok(None)
-    } else {
-        Err(format!("{what} did not succeed"))
-    }
 }
 
 /// Set a registered operation's terminal status from its outcome.
@@ -238,7 +227,7 @@ mod tests {
     use crate::plan_types::{PlanSummaryDto, PlanTasksDto};
     use crate::routes::build_router;
     use crate::runtime::{
-        CliRuntime, DashboardInfo, NoOpRuntime, PlanGenerationResult, SessionStatusInfo,
+        CliRuntime, DashboardInfo, NoOpRuntime, PlanGenerationResult, RunResult, SessionStatusInfo,
     };
 
     /// Succeeds at every runtime call an operation producer makes, and serves
@@ -406,7 +395,6 @@ mod tests {
     async fn every_producer_records_terminal_status() {
         let dir = tempdir().expect("tempdir");
         let state = state_with(dir.path(), Arc::new(SucceedingRuntime));
-        state.templates.write().await.seed_builtins();
         let app = build_router(
             Arc::clone(&state),
             &[],
@@ -416,13 +404,9 @@ mod tests {
             },
         );
 
-        // Every route that starts a background operation.
-        // `POST /api/inference/batch` records its own result.
-        let producers = [
-            ("/api/research/topic", json!({ "topic": "retry policies" })),
-            ("/api/templates/pr-review/deploy", json!({})),
-            ("/api/plans/demo/chat", json!({ "message": "split T1" })),
-        ];
+        // Every route that starts a background operation with spawn_operation (a plan write
+        // records its own end).
+        let producers = [("/api/plans/demo/chat", json!({ "message": "split T1" }))];
         let mut started = Vec::new();
         for (uri, body) in producers {
             let id = post_for_operation(&app, uri, body).await;

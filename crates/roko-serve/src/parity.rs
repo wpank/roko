@@ -429,7 +429,7 @@ pub fn build_parity_matrix() -> ParityMatrix {
         // -- Research --
         ParityEntry {
             feature: "Research topics".into(),
-            dashboard_route: Some("GET /api/research".into()),
+            dashboard_route: None,
             tui_tab: None,
             tui_subview: None,
             cli_fallback: Some("roko research topic".into()),

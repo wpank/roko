@@ -8,7 +8,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "relay")]
@@ -556,66 +556,6 @@ pub struct TemplateRunRecord {
     pub success: bool,
 }
 
-// ---------------------------------------------------------------------------
-// Gateway token & cost counters (B1)
-// ---------------------------------------------------------------------------
-
-/// Atomic per-model token and cost counters accumulated across inference
-/// requests and surfaced by the `GET /api/gateway/stats` endpoint.
-pub struct GatewayModelCounters {
-    /// Estimated input tokens dispatched to this model.
-    pub tokens_in: AtomicU64,
-    /// Estimated output tokens received from this model.
-    pub tokens_out: AtomicU64,
-    /// Cost in USD * 1e9 (nano-dollars) for atomic accumulation.
-    pub cost_nano_usd: AtomicU64,
-}
-
-impl GatewayModelCounters {
-    /// Create a fresh zeroed counter set.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            tokens_in: AtomicU64::new(0),
-            tokens_out: AtomicU64::new(0),
-            cost_nano_usd: AtomicU64::new(0),
-        }
-    }
-
-    /// Record one completion's token + cost figures.
-    pub fn record(&self, input_tokens: u64, output_tokens: u64, cost_usd: f64) {
-        self.tokens_in.fetch_add(input_tokens, Ordering::Relaxed);
-        self.tokens_out.fetch_add(output_tokens, Ordering::Relaxed);
-        let nano = (cost_usd * 1_000_000_000.0) as u64;
-        self.cost_nano_usd.fetch_add(nano, Ordering::Relaxed);
-    }
-
-    /// Read the current accumulated cost as USD.
-    #[must_use]
-    pub fn cost_usd(&self) -> f64 {
-        self.cost_nano_usd.load(Ordering::Relaxed) as f64 / 1_000_000_000.0
-    }
-}
-
-impl Default for GatewayModelCounters {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Batch progress tracker (B3)
-// ---------------------------------------------------------------------------
-
-/// Shared progress state for a running inference batch, allowing the status
-/// endpoint to report incremental completion counts.
-pub struct BatchProgress {
-    /// Number of items that have finished processing (success or failure).
-    pub completed: Arc<std::sync::atomic::AtomicUsize>,
-    /// Total number of items in the batch.
-    pub total: usize,
-}
-
 /// A feed agent entry in the catalog.
 #[derive(Debug, Clone, Serialize)]
 pub struct FeedCatalogAgent {
@@ -1065,10 +1005,8 @@ pub struct AppState {
     pub(crate) subscription_relay: Arc<crate::subscription_relay::SubscriptionRelayRuntime>,
     /// Runtime bridge to CLI operations (run_once, status, dashboard).
     pub runtime: Arc<dyn CliRuntime>,
-    /// Shared model-call gateway service used by HTTP inference adapters.
+    /// The model-call service serve's own model calls go through (template dispatch).
     pub model_call_service: Arc<ModelCallService>,
-    /// E26 nine-stage provider-neutral inference pipeline and batch queue.
-    pub gateway_http: roko_gateway::GatewayHttpState,
     /// Full `roko.toml` schema configuration with lock-free reads.
     pub roko_config: ArcSwap<RokoConfig>,
     /// The settings serve took from its command line, which every config it
@@ -1093,9 +1031,9 @@ pub struct AppState {
     //
     //  1. active_runs          6. template_runs         11. feeds
     //  2. active_plans         7. discovered_agents     12. cascade_router
-    //  3. operations           8. aggregator_cache      13. gateway_model_counters
-    //  4. templates            9. heartbeats            14. batch_progress
-    //  5. deployments         10. connectors
+    //  3. operations           8. aggregator_cache
+    //  4. templates            9. heartbeats
+    //  5. deployments
     //
     // Handlers that need multiple locks MUST acquire them in this order.
     // Read-heavy maps (discovered_agents, aggregator_cache, heartbeats)
@@ -1159,29 +1097,21 @@ pub struct AppState {
     pub relay_health: Arc<parking_lot::RwLock<crate::relay::RelayHealth>>,
     /// JWKS cache for Privy JWT verification.
     pub jwks_cache: Arc<crate::jwks::JwksCache>,
-    /// Canonical connector descriptor and health registry.
-    pub connectors: roko_runtime::SharedConnectorRegistry,
-    /// Concrete connector transports and their bounded supervisors.
-    pub connector_runtime: Arc<roko_runtime::ConnectorRuntime>,
     /// In-memory feed registry.
     pub feeds: RwLock<roko_core::FeedRegistry>,
 
-    // -- Gateway audit fixes (D1, B1, B3) --
+    // -- Model routing (audit fix D1) --
     /// Cached [`CascadeRouter`] so model routing avoids per-request disk I/O.
     ///
     /// It is the one router every serve surface shares (bug-012303): the
     /// model-call service routes with it and records its feedback and
-    /// override outcomes into it, the inference gateway routes with it and
-    /// observes into it, and template dispatch observes into it. Save it with
+    /// override outcomes into it, and template dispatch observes into it.
+    /// Save it with
     /// [`AppState::save_cascade_router`].
     pub cascade_router: RwLock<Option<Arc<CascadeRouter>>>,
     /// Journal of the observations recorded into `cascade_router`
     /// (find-0dc1d5); every save of that router goes through it.
     pub cascade_journal: Arc<ModelCallJournal>,
-    /// Per-model token + cost counters accumulated across inference requests.
-    pub gateway_model_counters: RwLock<HashMap<String, Arc<GatewayModelCounters>>>,
-    /// Per-batch progress counters keyed by batch id.
-    pub batch_progress: RwLock<HashMap<String, Arc<BatchProgress>>>,
 
     /// PTY-backed terminal sessions for the web UI.
     pub terminal_sessions: crate::terminal::SessionManager,
@@ -1509,38 +1439,21 @@ impl AppState {
         let cascade_journal = service_bundle.cascade_journal;
         let effective_models = roko_config.effective_models();
         // One cascade router for every surface (bug-012303), saved by
-        // `save_cascade_router`. With cascade learning off, the gateway still
-        // routes with the persisted snapshot.
+        // `save_cascade_router`. With cascade learning off, serve still routes
+        // with the persisted snapshot.
         let cascade_router = service_bundle.cascade_router.unwrap_or_else(|| {
-            let mut gateway_models = effective_models
+            let mut models = effective_models
                 .values()
                 .map(|model| model.slug.clone())
                 .collect::<Vec<_>>();
-            if gateway_models.is_empty() {
-                gateway_models.push("configured".to_string());
+            if models.is_empty() {
+                models.push("configured".to_string());
             }
             Arc::new(
-                load_recovered_router(cascade_journal.snapshot_path(), gateway_models)
+                load_recovered_router(cascade_journal.snapshot_path(), models)
                     .with_model_tiers(&effective_models),
             )
         });
-        let gateway_caller: Arc<dyn roko_core::ModelCaller> = model_call_service.clone();
-        // The gateway calls through the model-call service, whose feedback
-        // observes every attempt on this router already, so the gateway only
-        // routes with it: each call is observed once (bug-8b0d0a).
-        let gateway_config = roko_gateway::GatewayConfig::from_model_caller(
-            Arc::clone(&cascade_router),
-            gateway_caller,
-            roko_learn::cost_table::CostTable::from_config(&roko_config.billed_models())
-                .with_defaults(),
-        )
-        .with_event_writer(Arc::new(roko_agent::GatewayEventWriter::for_workdir(
-            &workdir,
-        )))
-        .without_outcome_observation();
-        let gateway_http = roko_gateway::GatewayHttpState::new(Arc::new(
-            roko_gateway::InferenceGateway::new(gateway_config),
-        ));
         let terminal_workdir = workdir.clone();
         let terminal_sessions = crate::terminal::SessionManager::new(terminal_workdir);
         terminal_sessions.configure_server_env_from_config(&roko_config);
@@ -1650,9 +1563,6 @@ impl AppState {
             layout_root.join("agent-lifecycle.json"),
             state_hub.sender(),
         );
-        let connectors = Arc::new(RwLock::new(roko_core::ConnectorRegistry::new()));
-        let connector_runtime =
-            Arc::new(roko_runtime::ConnectorRuntime::new(Arc::clone(&connectors)));
         let jobs_root = workdir.join(".roko").join("jobs");
         let job_execution = roko_core::JobExecutionService::new(jobs_root);
 
@@ -1678,7 +1588,6 @@ impl AppState {
             subscription_relay,
             runtime,
             model_call_service,
-            gateway_http,
             roko_config: ArcSwap::from_pointee(roko_config.clone()),
             config_overrides: ArcSwap::from_pointee(ConfigOverrides::default()),
             listener_security: ListenerSecurity::new(
@@ -1725,13 +1634,9 @@ impl AppState {
             relay_health: Arc::new(parking_lot::RwLock::new(
                 crate::relay::RelayHealth::default(),
             )),
-            connectors,
-            connector_runtime,
             feeds: RwLock::new(roko_core::FeedRegistry::new()),
             cascade_router: RwLock::new(Some(cascade_router)),
             cascade_journal,
-            gateway_model_counters: RwLock::new(HashMap::new()),
-            batch_progress: RwLock::new(HashMap::new()),
             terminal_sessions,
             trigger_bindings: RwLock::new(trigger_bindings),
             trigger_runtime: OnceCell::new(),
@@ -1892,22 +1797,6 @@ impl AppState {
         self.listener_security.observability_allowed()
     }
 
-    /// Return a reference-counted handle to the per-model gateway counters,
-    /// creating a fresh entry when the model is seen for the first time.
-    pub async fn gateway_counters_for(&self, model_slug: &str) -> Arc<GatewayModelCounters> {
-        {
-            let map = self.gateway_model_counters.read().await;
-            if let Some(c) = map.get(model_slug) {
-                return Arc::clone(c);
-            }
-        }
-        let mut map = self.gateway_model_counters.write().await;
-        Arc::clone(
-            map.entry(model_slug.to_owned())
-                .or_insert_with(|| Arc::new(GatewayModelCounters::new())),
-        )
-    }
-
     /// Publish the current job list to the StateHub so dashboard consumers
     /// (TUI, REST, SSE) see an up-to-date marketplace view after any mutation.
     pub fn refresh_jobs_in_state_hub(&self) {
@@ -1919,7 +1808,6 @@ impl AppState {
     /// Initiate graceful shutdown: cancel all work and stop supervised processes.
     pub async fn shutdown(&self) {
         tracing::info!("server shutdown initiated");
-        self.connector_runtime.shutdown().await;
         match self.save_cascade_router().await {
             Ok(true) => tracing::info!(
                 path = %self.layout.cascade_router_path().display(),

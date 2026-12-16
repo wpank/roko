@@ -70,16 +70,6 @@ roko-serve once (`touch crates/roko-serve/build.rs`).
 | `POST` | `/api/run` | execute a single prompt through the universal loop |
 | `GET` | `/api/run/{id}/status` | progress |
 
-### Research
-
-| Method | Path | What |
-|--------|------|------|
-| `GET` | `/api/research` | list past research runs |
-| `POST` | `/api/research/topic` | deep-research a topic |
-| `POST` | `/api/research/enhance-plan/{plan}` | enhance a plan |
-| `POST` | `/api/research/enhance-tasks/{plan}` | split / optimize tasks |
-| `POST` | `/api/research/analyze` | analyze execution data |
-
 ### Agents — registration + management
 
 | Method | Path | What |
@@ -131,27 +121,21 @@ inputs (`src/runtime_projection.rs`). Missing data is
 represented as `{"state":"missing", ...}` or `{"state":"empty", ...}` with a
 reason and, when applicable, the endpoint that owns the data.
 
-### Subscriptions / templates / deployments / config / providers
+### Subscriptions / deployments / config / providers
 
 | Area | Paths |
 |------|-------|
-| Subscriptions | `GET/POST /api/subscriptions`, `GET /api/subscriptions/catalog`, `GET /api/subscriptions/relay/status`, `PUT/DELETE /api/subscriptions/{id}`, `POST /api/subscriptions/{id}/{enable|disable}` |
-| Templates | `GET/POST /api/templates`, `GET/DELETE /api/templates/{name}`, `POST /api/templates/{name}/deploy` |
+| Subscriptions | `GET /api/subscriptions/relay/status` (subscriptions themselves are config: `[[subscriptions]]` and `.roko/subscriptions/`, loaded at start) |
 | Deployments | `GET/POST /api/deployments`, `GET/DELETE /api/deployments/{id}`, `GET /api/deployments/{id}/logs`, `POST /api/deployments/{id}/task`, `POST /api/deployments/callback` |
 | Config | `GET/PUT /api/config`, `POST /api/config/reload` |
 | Providers | `GET /api/providers/`, `GET /api/providers/{id}/health`, `POST /api/providers/{id}/test`, `GET /api/models/`, `GET /api/models/routing/explain` |
 
-### Connectors / arenas / meta-agents
+### Arenas / meta-agents
 
 | Area | Paths |
 |------|-------|
-| Supervised HTTP JSON connectors | `GET/POST /api/connectors`, `DELETE /api/connectors/{name}`, `GET /api/connectors/{name}/health`, `POST /api/connectors/{name}/{restart|query|execute}` |
 | Durable local arenas | `GET/POST /api/arenas`, `GET/PATCH /api/arenas/{id}`, `GET /api/arenas/{id}/leaderboard`, `GET/POST /api/arenas/{id}/attempts`, `GET /api/arenas/{id}/attempts/{attempt_id}`, `POST /api/arenas/{id}/attempts/{attempt_id}/{submit|settle}` |
 | Durable meta-agents | `GET/POST /api/meta/agents`, `GET /api/meta/agents/{id}`, `POST /api/meta/agents/{id}/{validate|morph|deactivate}`, `POST /api/meta/agents/{id}/morph/rollback` |
-
-The connector adapter performs a real bounded transport probe before reporting connected and
-uses generation-safe cancellation for replace/restart/delete. Connector status never returns
-credentials or untrusted manifest metadata.
 
 With relay configuration, enabled exact-room subscriptions run through the supervised
 `roko-agent-server` client. `Subscribe(last_seq)` atomically restores the room set and durable
@@ -178,6 +162,13 @@ role morphs narrow with exact rollback, and deactivation is descendant-safe.
 | `GET` | `/api/ws` | aggregator WebSocket (per-agent union) |
 | `GET` | `/api/events` | SSE stream of platform events |
 | `POST` | `/webhooks/github`, `/webhooks/slack`, `/webhooks/generic` | webhook ingestion |
+| any | `/{*path}` (a path a webhook trigger binding in `.roko/triggers/` names) | trigger webhook ingress |
+
+Serve has no research, recipe, connector, secrets, cache, template, vision-loop, integration or
+inference-gateway routes, and no routes that edit subscriptions or trigger bindings: they had no
+client and were removed (find-83dd18). The CLI covers each (`roko research`, `roko recipe`,
+`roko config secrets`, `roko cache`, `roko vision-loop`, `roko config subscriptions`,
+`roko trigger`).
 
 ### Authorization
 
@@ -235,7 +226,7 @@ curl -X POST http://localhost:6677/api/run \
        ├──► roko-learn (efficiency, c-factor, experiments)
        ├──► roko-gate (gate history, thresholds)
        ├──► roko-cli runner (plan DAG, tasks)
-       ├──► roko-runtime (supervised HTTP connectors)
+       ├──► roko-runtime (event bus, supervision)
        ├──► roko-chain (durable local arena registry)
        ├──► agent-relay (bounded canonical event transport)
        │
@@ -250,8 +241,7 @@ cargo test -p roko-serve
 cargo clippy -p roko-serve --no-deps -- -D warnings
 ```
 
-Routes added in T18 (`deployments`, `templates`, `mcp-code`) have
-dedicated integration tests that exercise happy and error paths.
+The deployment routes have dedicated integration tests that exercise happy and error paths.
 
 ## What it is not
 

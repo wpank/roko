@@ -109,11 +109,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         run_observability_artifacts,
         run_observability_screenshots,
         run_observability_bundle,
-        list_templates,
-        create_template,
-        get_template,
-        delete_template,
-        deploy_template,
         list_deployments,
         get_deployment,
         get_deployment_logs,
@@ -128,21 +123,10 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         send_message,
         token_status,
         issue_token,
-        list_research,
-        research_topic,
-        enhance_plan,
-        enhance_tasks,
-        analyze,
         get_config,
         update_config,
         reload_config,
-        list_subscriptions,
         relay_subscription_status,
-        create_subscription,
-        update_subscription,
-        delete_subscription,
-        enable_subscription,
-        disable_subscription,
         github_webhook,
         slack_webhook,
         generic_webhook,
@@ -207,13 +191,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         morph_meta_agent,
         rollback_meta_morph,
         deactivate_meta_agent,
-        list_connectors,
-        create_connector,
-        delete_connector,
-        connector_health,
-        restart_connector,
-        query_connector,
-        execute_connector,
         list_feeds,
         create_feed,
         list_runtime_feeds,
@@ -225,17 +202,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         stop_feed,
         get_feed,
         delete_feed,
-        list_recipes,
-        save_recipe,
-        get_recipe,
-        delete_recipe,
-        evaluate_recipe,
-        list_triggers,
-        create_trigger,
-        get_trigger,
-        delete_trigger,
-        trigger_history,
-        fire_trigger,
         list_groups,
         create_group,
         get_group,
@@ -254,10 +220,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         deposit_pheromone,
         publish_group_message,
         list_group_events,
-        list_secrets,
-        set_secret,
-        delete_secret,
-        test_secret,
         list_jobs,
         create_job,
         job_stats,
@@ -292,8 +254,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         revoke_api_key,
         rotate_api_key,
         query_auth_audit,
-        cache_prune,
-        cache_status,
         chain_agents,
         chain_blocks,
         chain_bounties,
@@ -346,21 +306,10 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         executor_state,
         gate_summary,
         gate_history,
-        pipeline_batch_flush,
-        pipeline_batch_result,
-        pipeline_batch_submit,
-        pipeline_inference,
-        gateway_models,
-        gateway_stats,
         list_heartbeats,
         receive_heartbeat,
         list_history,
         get_history_session,
-        batch_submit,
-        batch_status,
-        inference_complete,
-        list_integrations,
-        get_integration,
         adaptive_thresholds,
         cost_tiers,
         costs,
@@ -399,10 +348,7 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         task_diff,
         submit_review,
         validate_plan,
-        list_platforms,
-        get_platform,
         prediction_calibration,
-        rate_limits,
         issue_relay_token_handler,
         revoke_relay_token,
         relay_health,
@@ -422,7 +368,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         sse_sse_handler,
         statehub_snapshot,
         disk_usage,
-        subscriptions_catalog,
         handle_surface_event,
         invite_member,
         team_list_invitations,
@@ -436,9 +381,6 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
         destroy_session,
         send_input,
         truth_map_handler,
-        start_vision_loop,
-        cancel_vision_loop,
-        vision_loop_status,
         ws_upgrade
     ),
     components(schemas(
@@ -702,22 +644,6 @@ doc_get_param!(
     "run_id"
 );
 
-doc_get!(list_templates, "/templates", "templates");
-doc_post_value!(create_template, "/templates", "templates");
-doc_get_param!(get_template, "/templates/{name}", "templates", "name");
-#[utoipa::path(
-    delete,
-    path = "/templates/{name}",
-    tag = "templates",
-    params(("name" = String, Path, description = "Template name")),
-    responses(
-        (status = 200, description = "Template removed", body = Value),
-        (status = 500, description = "Internal error", body = ApiErrorResponse)
-    )
-)]
-fn delete_template() {}
-doc_post_value!(deploy_template, "/templates/{name}/deploy", "templates");
-
 doc_get!(list_deployments, "/deployments", "deployments");
 doc_get_param!(get_deployment, "/deployments/{id}", "deployments", "id");
 doc_get_param!(
@@ -757,17 +683,10 @@ doc_post_value!(send_message, "/agents/{id}/message", "agents");
 doc_get_param!(token_status, "/agents/{id}/token", "agents", "id");
 doc_post_value!(issue_token, "/agents/{id}/token", "agents");
 
-doc_get!(list_research, "/research", "research");
-doc_post_value!(research_topic, "/research/topic", "research");
-doc_post_value!(enhance_plan, "/research/enhance-plan/{plan}", "research");
-doc_post_value!(enhance_tasks, "/research/enhance-tasks/{plan}", "research");
-doc_post_value!(analyze, "/research/analyze", "research");
-
 doc_get!(get_config, "/config", "config");
 doc_put_value!(update_config, "/config", "config");
 doc_post_value!(reload_config, "/config/reload", "config");
 
-doc_get!(list_subscriptions, "/subscriptions", "subscriptions");
 // The relay status type and the types it holds join the document through this
 // path, so a build without `relay` (gap-e7a3d4) carries none of them.
 #[cfg(feature = "relay")]
@@ -794,19 +713,6 @@ fn relay_subscription_status() {}
     )
 )]
 fn relay_subscription_status() {}
-doc_post_value!(create_subscription, "/subscriptions", "subscriptions");
-doc_put_value!(update_subscription, "/subscriptions/{id}", "subscriptions");
-doc_delete!(delete_subscription, "/subscriptions/{id}", "subscriptions");
-doc_post_value!(
-    enable_subscription,
-    "/subscriptions/{id}/enable",
-    "subscriptions"
-);
-doc_post_value!(
-    disable_subscription,
-    "/subscriptions/{id}/disable",
-    "subscriptions"
-);
 
 doc_post_value!(github_webhook, "/webhooks/github", "webhooks");
 doc_post_value!(slack_webhook, "/webhooks/slack", "webhooks");
@@ -1052,28 +958,6 @@ doc_post_value!(
     "meta"
 );
 
-// ── Connectors ────────────────────────────────────────────────────────────
-doc_get!(list_connectors, "/connectors", "connectors");
-doc_post_value!(create_connector, "/connectors", "connectors");
-doc_delete!(delete_connector, "/connectors/{name}", "connectors");
-doc_get_param!(
-    connector_health,
-    "/connectors/{name}/health",
-    "connectors",
-    "name"
-);
-doc_post_value!(
-    restart_connector,
-    "/connectors/{name}/restart",
-    "connectors"
-);
-doc_post_value!(query_connector, "/connectors/{name}/query", "connectors");
-doc_post_value!(
-    execute_connector,
-    "/connectors/{name}/execute",
-    "connectors"
-);
-
 // ── Feeds ─────────────────────────────────────────────────────────────────
 doc_get!(list_feeds, "/feeds", "feeds");
 doc_post_value!(create_feed, "/feeds", "feeds");
@@ -1091,28 +975,6 @@ doc_post_value!(start_feed, "/feeds/start/{id}", "feeds");
 doc_post_value!(stop_feed, "/feeds/stop/{id}", "feeds");
 doc_get_param!(get_feed, "/feeds/{id}", "feeds", "id");
 doc_delete!(delete_feed, "/feeds/{id}", "feeds");
-
-// ── Recipes ───────────────────────────────────────────────────────────────
-doc_get!(list_recipes, "/recipes", "recipes");
-doc_post_value!(save_recipe, "/recipes", "recipes");
-doc_get_param!(get_recipe, "/recipes/{id}", "recipes", "id");
-doc_delete!(delete_recipe, "/recipes/{id}", "recipes");
-doc_post_value!(evaluate_recipe, "/recipes/{id}/evaluate", "recipes");
-
-// ── Triggers ──────────────────────────────────────────────────────────────
-doc_get!(list_triggers, "/triggers", "triggers");
-doc_post_value!(create_trigger, "/triggers", "triggers");
-doc_get_param!(get_trigger, "/triggers/{name}", "triggers", "name");
-doc_delete!(delete_trigger, "/triggers/{name}", "triggers");
-doc_get_param!(
-    trigger_history,
-    "/triggers/{name}/history",
-    "triggers",
-    "name"
-);
-doc_post_value!(fire_trigger, "/triggers/{name}/fire", "triggers");
-
-// ── Dreams ────────────────────────────────────────────────────────────────
 
 // ── Groups ────────────────────────────────────────────────────────────────
 doc_get!(list_groups, "/groups", "groups");
@@ -1189,55 +1051,6 @@ doc_get_param!(list_pheromones, "/groups/{id}/pheromones", "groups", "id");
 doc_post_value!(deposit_pheromone, "/groups/{id}/pheromones", "groups");
 doc_post_value!(publish_group_message, "/groups/{id}/message", "groups");
 doc_get_param!(list_group_events, "/groups/{id}/events", "groups", "id");
-
-// ── Secrets ───────────────────────────────────────────────────────────────
-doc_get!(list_secrets, "/secrets", "secrets");
-#[utoipa::path(
-    post,
-    path = "/secrets/{namespace}/{key}",
-    tag = "secrets",
-    params(
-        ("namespace" = String, Path, description = "Secret namespace"),
-        ("key" = String, Path, description = "Secret key")
-    ),
-    request_body = Value,
-    responses(
-        (status = 200, description = "Secret stored", body = Value),
-        (status = 400, description = "Bad request", body = ApiErrorResponse),
-        (status = 500, description = "Internal error", body = ApiErrorResponse)
-    )
-)]
-fn set_secret() {}
-#[utoipa::path(
-    delete,
-    path = "/secrets/{namespace}/{key}",
-    tag = "secrets",
-    params(
-        ("namespace" = String, Path, description = "Secret namespace"),
-        ("key" = String, Path, description = "Secret key")
-    ),
-    responses(
-        (status = 200, description = "Secret deleted", body = Value),
-        (status = 404, description = "Secret not found", body = ApiErrorResponse),
-        (status = 500, description = "Internal error", body = ApiErrorResponse)
-    )
-)]
-fn delete_secret() {}
-#[utoipa::path(
-    post,
-    path = "/secrets/{namespace}/{key}/test",
-    tag = "secrets",
-    params(
-        ("namespace" = String, Path, description = "Secret namespace"),
-        ("key" = String, Path, description = "Secret key")
-    ),
-    responses(
-        (status = 200, description = "Secret connectivity test result", body = Value),
-        (status = 404, description = "Secret not found", body = ApiErrorResponse),
-        (status = 500, description = "Internal error", body = ApiErrorResponse)
-    )
-)]
-fn test_secret() {}
 
 // ── Jobs ──────────────────────────────────────────────────────────────────
 doc_get!(list_jobs, "/jobs", "jobs");
@@ -1327,14 +1140,6 @@ doc_post_value!(create_api_key, "/api-keys", "auth");
 doc_delete_param!(revoke_api_key, "/api-keys/{name}", "auth", "name");
 doc_post_value!(rotate_api_key, "/api-keys/{name}/rotate", "auth");
 doc_get!(query_auth_audit, "/auth/audit", "auth");
-
-// ── cache (gap-c50b85) ─────────────────────────────────────────────────────────────
-doc_post_value!(cache_prune, "/cache/prune", "cache");
-
-// ── learning (gap-c50b85) ──────────────────────────────────────────────────────────
-
-// ── cache (gap-c50b85) ─────────────────────────────────────────────────────────────
-doc_get!(cache_status, "/cache/status", "cache");
 
 // ── chain (gap-c50b85) ─────────────────────────────────────────────────────────────
 doc_get!(chain_agents, "/chain/agents", "chain");
@@ -1470,20 +1275,6 @@ doc_post_value!(
 doc_post_value!(ingest_event, "/events/ingest", "event_ingest");
 doc_post_value!(ingest_event_batch, "/events/ingest/batch", "event_ingest");
 
-// ── gateway (gap-c50b85) ───────────────────────────────────────────────────────────
-doc_post_value!(pipeline_batch_flush, "/gateway/batch/flush", "gateway");
-doc_get_param!(
-    pipeline_batch_result,
-    "/gateway/batch/result/{id}",
-    "gateway",
-    "id"
-);
-doc_post_value!(pipeline_batch_submit, "/gateway/batch/submit", "gateway");
-doc_post_value!(pipeline_inference, "/gateway/inference", "gateway");
-doc_get!(gateway_models, "/gateway/models", "gateway");
-doc_get!(gateway_stats, "/gateway/stats", "gateway");
-doc_post_value!(batch_submit, "/inference/batch/submit", "gateway");
-
 // ── heartbeats (gap-c50b85) ────────────────────────────────────────────────────────
 doc_get!(list_heartbeats, "/heartbeats", "heartbeats");
 doc_post_value!(receive_heartbeat, "/heartbeats", "heartbeats");
@@ -1508,19 +1299,6 @@ doc_get_param!(
     "/gates/{gate_name}/history",
     "status",
     "gate_name"
-);
-
-// ── gateway (gap-c50b85) ───────────────────────────────────────────────────────────
-doc_get_param!(batch_status, "/inference/batch/{id}", "gateway", "id");
-doc_post_value!(inference_complete, "/inference/complete", "gateway");
-
-// ── integrations (gap-c50b85) ──────────────────────────────────────────────────────
-doc_get!(list_integrations, "/integrations", "integrations");
-doc_get_param!(
-    get_integration,
-    "/integrations/{name}",
-    "integrations",
-    "name"
 );
 
 // ── learning (gap-c50b85) ──────────────────────────────────────────────────────────
@@ -1573,8 +1351,6 @@ doc_post_value!(fork_artifact, "/marketplace/fork", "marketplace");
 doc_post_value!(publish_artifact, "/marketplace/publish", "marketplace");
 doc_get!(market_search, "/marketplace/search", "marketplace");
 
-// ── status (gap-c50b85) ────────────────────────────────────────────────────────────
-
 // ── aggregator (gap-c50b85) ────────────────────────────────────────────────────────
 doc_get_param!(
     prediction_calibration,
@@ -1591,9 +1367,6 @@ doc_delete_param!(
     "auth",
     "token_id"
 );
-
-// ── gateway (gap-c50b85) ───────────────────────────────────────────────────────────
-doc_get!(rate_limits, "/rate-limits", "gateway");
 
 // ── heartbeats (gap-c50b85) ────────────────────────────────────────────────────────
 doc_get!(network_stats, "/network/stats", "heartbeats");
@@ -1627,10 +1400,6 @@ doc_get_param!(plan_tasks, "/plans/{id}/tasks", "plans", "id");
 fn task_diff() {}
 doc_post_value!(submit_review, "/plans/{id}/tasks/{task_id}/review", "plans");
 doc_post_value!(validate_plan, "/plans/{id}/validate", "plans");
-
-// ── platforms (gap-c50b85) ─────────────────────────────────────────────────────────
-doc_get!(list_platforms, "/platforms", "platforms");
-doc_get_param!(get_platform, "/platforms/{id}", "platforms", "id");
 
 // ── rpc_proxy (gap-c50b85) ─────────────────────────────────────────────────────────
 doc_get!(rpc_ws_upgrade, "/rpc", "rpc_proxy");
@@ -1687,13 +1456,6 @@ doc_get!(statehub_snapshot, "/statehub/snapshot", "status");
 doc_get!(disk_usage, "/status/disk", "status");
 doc_get!(truth_map_handler, "/truth_map", "status");
 
-// ── subscriptions (gap-c50b85) ─────────────────────────────────────────────────────
-doc_get!(
-    subscriptions_catalog,
-    "/subscriptions/catalog",
-    "subscriptions"
-);
-
 // ── team (gap-c50b85) ──────────────────────────────────────────────────────────────
 doc_post_value!(invite_member, "/team/invite", "team");
 doc_get!(team_list_invitations, "/team/invites", "team");
@@ -1710,18 +1472,6 @@ doc_delete!(destroy_session, "/terminal/sessions/{id}", "terminal");
 doc_post_value!(send_input, "/terminal/sessions/{id}/input", "terminal");
 
 // ── vision_loop (gap-c50b85) ───────────────────────────────────────────────────────
-doc_post_value!(start_vision_loop, "/vision-loop", "vision_loop");
-doc_post_value!(
-    cancel_vision_loop,
-    "/vision-loop/{run_id}/cancel",
-    "vision_loop"
-);
-doc_get_param!(
-    vision_loop_status,
-    "/vision-loop/{run_id}/status",
-    "vision_loop",
-    "run_id"
-);
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ApiErrorResponse {

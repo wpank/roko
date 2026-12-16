@@ -6240,7 +6240,6 @@ dependencies = [
  "roko-dreams",
  "roko-fs",
  "roko-gate",
- "roko-gateway",
  "roko-graph",
  "roko-learn",
  "roko-mcp-stdio",

@@ -1,8 +1,7 @@
 //! The service bundle `roko serve` builds once, at start.
 //!
-//! `state.rs` builds it: the model-call service serve's routes and gateway
-//! call models through, with the cascade router, provider health and feedback
-//! it shares with them.
+//! `state.rs` builds it: the model-call service serve calls models through,
+//! with the cascade router, provider health and feedback it shares.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -189,7 +188,7 @@ impl ServiceConfig {
 pub struct ServiceBundle {
     /// Resolved default model slug.
     pub model: String,
-    /// Concrete model-call gateway used by HTTP inference and workflow effects.
+    /// The model-call service serve calls models through.
     pub model_call_service: Arc<ModelCallService>,
     /// Canonical persisted circuit-breaker state shared by routing and APIs.
     pub provider_health_registry: Arc<ProviderHealthRegistry>,
@@ -730,74 +729,6 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
         assert_eq!(fallback_health.total_failures, 0);
         assert!(!snapshot.contains_key("primary_model_v1"));
         assert!(!snapshot.contains_key("fallback_model_v1"));
-    }
-
-    #[tokio::test]
-    async fn a_gateway_call_is_observed_once_on_the_shared_router() {
-        // bug-8b0d0a: serve's gateway calls through the model-call service,
-        // whose feedback observes the call on the shared router. Neither the
-        // gateway nor the forced-backend override records it again.
-        let tmp = TempDir::new().expect("tempdir");
-        let script = write_provider_script(
-            &tmp,
-            "gateway-provider.sh",
-            r#"#!/bin/sh
-set -eu
-cat >/dev/null
-printf '%s\n' '{"type":"content_block_delta","delta":{"text":"gateway-ok"}}'
-printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0}'
-"#,
-        );
-        let mut workspace_config = RokoConfig::default();
-        workspace_config.providers.clear();
-        workspace_config.models.clear();
-        workspace_config.agent.default_model = "gateway-model".to_string();
-        workspace_config.agent.fallback_model = None;
-        workspace_config.agent.tier_models.clear();
-        add_cli_model(
-            &mut workspace_config,
-            "gateway-provider",
-            "gateway-model",
-            "gateway-model-v1",
-            script,
-        );
-        let deploy_backend = Arc::from(
-            crate::deploy::create_backend("manual", None, None, None).expect("manual backend"),
-        );
-        let state = crate::state::AppState::new(
-            tmp.path().to_path_buf(),
-            Arc::new(crate::runtime::NoOpRuntime),
-            workspace_config,
-            deploy_backend,
-        )
-        .expect("AppState::new");
-        let router = state
-            .cascade_router
-            .read()
-            .await
-            .clone()
-            .expect("serve's shared cascade router");
-
-        // An explicit model, so the model-call service sees a forced backend.
-        let request = roko_gateway::InferenceRequest {
-            model: "gateway-model-v1".to_string(),
-            messages: vec![ChatMessage {
-                role: MessageRole::User,
-                content: "route this call once".to_string(),
-            }],
-            ..roko_gateway::InferenceRequest::default()
-        };
-        let budget = std::sync::atomic::AtomicU64::new(u64::MAX / 2);
-        let response = state
-            .gateway_http
-            .gateway
-            .process_request(request, "gateway-agent", &budget)
-            .await
-            .expect("the gateway call succeeds");
-        assert_eq!(response.text, "gateway-ok");
-
-        assert_eq!(router.total_observations(), 1);
-        assert_eq!(router.confidence_snapshot()["gateway-model-v1"], (1, 1));
     }
 
     #[test]

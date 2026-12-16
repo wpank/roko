@@ -50,7 +50,6 @@ pub mod feedback;
 pub mod fswatcher;
 #[cfg(feature = "groups")]
 pub mod group_runtime;
-pub mod integrations;
 pub mod interrupted_runs;
 pub mod job_runner;
 pub mod jwks;
@@ -105,7 +104,6 @@ use tracing::{debug, info, warn};
 use roko_core::Signal;
 use roko_core::config::schema::RokoConfig;
 use roko_core::config::showcase::PASSPHRASE_HASH_ENV;
-use roko_core::connector::{ConnectorHealth, ConnectorInfo, ConnectorKind, ConnectorStatus};
 use roko_core::dashboard_snapshot::DashboardEvent;
 use roko_core::feed::{FeedAccess, FeedInfo, FeedKind};
 use roko_core::foundation::EventConsumer;
@@ -521,10 +519,6 @@ impl ServerBuilder {
         let _telemetry_producer_bridge = start_telemetry_producer_bridge(Arc::clone(&state));
         start_builtin_event_sources(Arc::clone(&state), roko_config.as_ref().clone());
         let _trigger_runtime = trigger_runtime::ensure_trigger_runtime(&state).await;
-        if let Err(error) = state.gateway_http.gateway.spawn_gateway_loop() {
-            warn!(%error, "failed to start E26 inference gateway handle loop");
-        }
-        let _gateway_batch_loop = state.gateway_http.spawn_batch_loop();
         let _config_watcher = config_watcher::start_config_watcher(Arc::clone(&state));
         let _calibration_mirror =
             routes::showcase::economics::start_calibration_mirror(Arc::clone(&state));
@@ -1463,7 +1457,7 @@ fn build_app_state(
     }
 
     // AppState loaded the cascade router every surface shares (bug-012303)
-    // from the persisted snapshot, so gateway selection reuses the learned
+    // from the persisted snapshot, so model selection reuses the learned
     // bandit state instead of rebuilding it on the first request.
     if let Some(router) = state.cascade_router.get_mut().as_ref() {
         let router_path = state.layout.cascade_router_path();
@@ -1502,20 +1496,16 @@ fn build_app_state(
         snapshot.knowledge_entries = knowledge;
     });
 
-    // Seed connector and feed registries with default entries so routes
-    // return real data instead of empty arrays (audit finding A3).
+    // Seed the feed registry with default entries so routes return real
+    // data instead of empty arrays (audit finding A3).
     seed_default_registries(&state);
 
     Ok(state)
 }
 
-/// Populate the connector and feed registries with default entries that
-/// reflect the actual on-disk data files. Called once during server startup
-/// before the `AppState` is shared behind an `Arc`.
-///
-/// Connectors registered:
-/// - **filesystem**: the local `.roko/` data directory (`Database` kind)
-/// - **neuro-store**: the durable knowledge store (`Database` kind)
+/// Populate the feed registry with default entries that reflect the actual
+/// on-disk data files. Called once during server startup before the
+/// `AppState` is shared behind an `Arc`.
 ///
 /// Feeds registered:
 /// - **signals**: `.roko/signals.jsonl` — raw signal log (`Raw` kind)
@@ -1531,48 +1521,6 @@ fn seed_default_registries(state: &AppState) {
 fn seed_default_registries_inner(state: &AppState) {
     let now = chrono::Utc::now();
     let layout = &state.layout;
-
-    // ── Connectors ────────────────────────────────────────────────────
-    let mut connectors = state.connectors.blocking_write();
-
-    let roko_root = layout.root().to_string_lossy().to_string();
-    connectors.register(ConnectorInfo {
-        name: "filesystem".to_string(),
-        kind: ConnectorKind::Database,
-        health: ConnectorHealth {
-            status: ConnectorStatus::Connected,
-            latency_ms: 0,
-            last_check: now,
-        },
-        created_at: now,
-        metadata: serde_json::json!({
-            "description": "Local .roko/ data directory",
-            "path": roko_root,
-        }),
-    });
-
-    let neuro_path = layout.root().join("neuro");
-    connectors.register(ConnectorInfo {
-        name: "neuro-store".to_string(),
-        kind: ConnectorKind::Database,
-        health: ConnectorHealth {
-            status: if neuro_path.exists() {
-                ConnectorStatus::Connected
-            } else {
-                ConnectorStatus::Disconnected
-            },
-            latency_ms: 0,
-            last_check: now,
-        },
-        created_at: now,
-        metadata: serde_json::json!({
-            "description": "Durable knowledge store (neuro)",
-            "path": neuro_path.to_string_lossy(),
-        }),
-    });
-
-    let connector_count = connectors.list().len();
-    drop(connectors);
 
     // ── Feeds ─────────────────────────────────────────────────────────
     let mut feeds = state.feeds.blocking_write();
@@ -1636,12 +1584,11 @@ fn seed_default_registries_inner(state: &AppState) {
     drop(feeds);
 
     info!(
-        connectors = connector_count,
         feeds = feed_count,
         signals_path = %signals_path.display(),
         episodes_path = %episodes_path.display(),
         efficiency_path = %efficiency_path.display(),
-        "seeded default connector and feed registries"
+        "seeded the default feed registry"
     );
 }
 
@@ -4463,10 +4410,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn shared_cascade_router_persists_gateway_and_feedback_observations() {
-        // bug-012303: serve builds one cascade router. The inference gateway
-        // routes with it, observations through any handle on it land in it,
-        // and saving AppState's router persists them.
+    async fn shared_cascade_router_persists_its_observations() {
+        // bug-012303: serve builds one cascade router. Observations through
+        // any handle on it land in it, and saving AppState's router persists
+        // them.
         let dir = tempdir().expect("tempdir");
         let model = "claude-sonnet-4-6";
         let mut config = roko_core::config::schema::RokoConfig::default();
@@ -4493,14 +4440,8 @@ mod tests {
             .await
             .clone()
             .expect("serve loads one cascade router");
-        let gateway_router = state.gateway_http.gateway.cascade_router();
-        assert!(
-            Arc::ptr_eq(gateway_router, &router),
-            "the gateway routes with the shared router"
-        );
-
-        // A failed attempt, observed through the gateway's handle.
-        gateway_router.record_observation(&RoutingContext::default(), model, 0.0, false);
+        // A failed attempt, observed through a handle on the shared router.
+        router.record_observation(&RoutingContext::default(), model, 0.0, false);
         // A successful model call, as the model-call service reports one.
         state
             .model_call_service

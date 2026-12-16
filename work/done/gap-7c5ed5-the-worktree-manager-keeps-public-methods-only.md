@@ -2,14 +2,15 @@
 id = "gap-7c5ed5"
 kind = "gap"
 title = "The worktree manager keeps public methods only its tests call as seams for live reattach and acceptance logic (discover_existing, accepted_for_plan, create_for_plan, ensure_for_plan)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 size = "M"
 subsystem = ["roko-cli/worktree"]
 created = 2026-12-09
-updated = 2026-12-09
-last_verified = 2026-12-09
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "c3fd2aed5"
 source = "tmp/refactor-2026-12-09/audit/cli-plan.md#PLAN-14"
 discovered_from = "audit:tmp/refactor-2026-12-09/audit/cli-plan.md"
 anchors = ["crates/roko-cli/src/orchestrator/worktree/mod.rs::ensure_for_attempt_controlled", "crates/roko-cli/src/orchestrator/worktree/mod.rs::discover_existing", "crates/roko-cli/src/orchestrator/worktree/cleanup.rs::reclaim_idle"]
@@ -17,6 +18,18 @@ links = { depends_on = [], blocks = [], related = ["bug-7e2251"], supersedes = [
 
 [[verify]]
 command = "! grep -rqE '^    pub (async )?fn (discover_existing|accepted_for_plan|create_for_plan|ensure_for_plan)\\b' crates/roko-cli/src/orchestrator/worktree/mod.rs"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T18:45:31Z"
+commit = "c3fd2aed5"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T18:23:59Z"
+forced = false
+evidence = "c3fd2aed5: discover_existing deleted; create_for_plan, ensure_for_plan and accepted_for_plan moved into a test-only impl in orchestrator/worktree/tests.rs; the reattach-identity tests run through ensure_for_plan, and a_resumed_run_refuses_a_kept_checkout_that_fails_the_identity_checks runs them through create_for_attempt; rank_plans and validate_frontmatter private. cargo test -p roko-cli --lib orchestrator:: under umask 022: 151 passed; the item verify grep passes."
 +++
 
 ## Problem

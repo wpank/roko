@@ -10,7 +10,6 @@ use axum::{Json, Router};
 use roko_core::TaskDomain;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
 use validator::Validate;
 
 use crate::error::ApiError;
@@ -211,7 +210,7 @@ pub(crate) async fn start_gated_run(
                  it ends"
             )));
         }
-        let (run_id, handle, start) = prepare_run(
+        let (run_id, handle) = prepare_run(
             state,
             None,
             prompt,
@@ -221,7 +220,6 @@ pub(crate) async fn start_gated_run(
             options,
         );
         runs.insert(run_id.clone(), handle);
-        let _ = start.send(());
         return Ok(StartedPromptRun {
             run_id,
             queued: None,
@@ -258,7 +256,7 @@ pub(crate) fn launch_queued_prompt_run(
     runs: &mut std::collections::HashMap<String, RunHandle>,
     queued: QueuedPromptRun,
 ) {
-    let (run_id, handle, start) = prepare_run(
+    let (run_id, handle) = prepare_run(
         state,
         Some(queued.run_id),
         queued.prompt,
@@ -268,7 +266,6 @@ pub(crate) fn launch_queued_prompt_run(
         queued.options,
     );
     runs.insert(run_id, handle);
-    let _ = start.send(());
 }
 
 /// Take the queued prompt run `run_id` out of the run queue (the one cancel,
@@ -415,21 +412,17 @@ async fn spawn_run(
     mode: RunMode,
     options: PromptPlanOptions,
 ) -> String {
-    let (run_id, handle, start) =
-        prepare_run(state, None, prompt, workdir, agent_target, mode, options);
-    state
-        .active_runs
-        .write()
-        .await
-        .insert(run_id.clone(), handle);
-    let _ = start.send(());
+    let mut runs = state.active_runs.write().await;
+    let (run_id, handle) = prepare_run(state, None, prompt, workdir, agent_target, mode, options);
+    runs.insert(run_id.clone(), handle);
     run_id
 }
 
-/// The task of a background run of `prompt` in `mode`, under `run_id` or a new
-/// id: its id, its handle for `active_runs`, and the signal that starts it once
-/// the handle is in place. A gated run starts the next queued run when it ends
-/// (gap-9a8d66).
+/// Start the task of a background run of `prompt` in `mode`, under `run_id` or
+/// a new id, and return its id and its handle for `active_runs`. The caller
+/// holds `active_runs` locked for writing until the handle is in: the task
+/// records how its run ended through that lock, so never before its handle is
+/// there. A gated run starts the next queued run when it ends (gap-9a8d66).
 fn prepare_run(
     state: &Arc<AppState>,
     run_id: Option<String>,
@@ -438,13 +431,12 @@ fn prepare_run(
     agent_target: Option<String>,
     mode: RunMode,
     options: PromptPlanOptions,
-) -> (String, RunHandle, oneshot::Sender<()>) {
+) -> (String, RunHandle) {
     let run_id = run_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let workdir = workdir.unwrap_or_else(|| state.workdir.clone());
     let bus = state.event_bus.clone();
     let runtime = state.runtime.clone();
     let state_for_task = Arc::clone(state);
-    let (start_tx, start_rx) = oneshot::channel::<()>();
     let cancel = (mode == RunMode::GatedPlan).then(|| state.cancel.child());
     let cancel_for_task = cancel.clone();
     let live_agent_output = state.effective_live_agent_output();
@@ -455,7 +447,6 @@ fn prepare_run(
         let run_id = run_id.clone();
         let prompt_for_handle = prompt.clone();
         async move {
-            let _ = start_rx.await;
             publish_run_started(
                 &bus,
                 &run_id,
@@ -646,7 +637,7 @@ fn prepare_run(
         cancel,
         handle,
     };
-    (run_id, run_handle, start_tx)
+    (run_id, run_handle)
 }
 
 /// How often a one-shot run's agent reports that it is still working.

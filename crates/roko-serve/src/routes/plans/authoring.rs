@@ -289,9 +289,9 @@ pub(crate) fn plan_request_text(
 /// only when plan `slug` loads afterwards. A generation that fails, or that
 /// finishes without writing that plan, ends it `Failed { error }`.
 ///
-/// The operation handle is registered in `state.operations` before the spawned
-/// task can finish (a oneshot start signal gates the task exactly as
-/// `spawn_background_run` in `routes/run.rs` does), so polling
+/// The operation's task is started while `state.operations` is locked for
+/// writing, and its handle is in the map before the lock is released; the
+/// task records how it ended through the same lock, so polling
 /// `GET /api/operations/{id}` is race-free from the moment this handler returns.
 pub(super) async fn generate_plan(
     State(state): State<Arc<AppState>>,
@@ -395,23 +395,21 @@ pub(crate) async fn start_plan_generation(
     let slug_for_task = slug.clone();
     let state_for_task = Arc::clone(state);
 
-    // Gate the task on a start signal so the handle is always registered before
-    // the task can write back its result (mirrors `spawn_background_run`).
-    let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
     // gap-11d870: the generation reports what it is doing, and the
     // operation's status shows its latest report.
     let (progress_tx, progress_rx) = tokio::sync::watch::channel(Value::Null);
     // bug-36ce72: a cancel stops the write while its planner works.
     let cancel = tokio_util::sync::CancellationToken::new();
 
+    // The task starts while the operations are locked, and its handle is in
+    // before they unlock: it records how it ended through the same lock, so
+    // never before its handle is there.
+    let mut operations = state.operations.write().await;
     let handle = tokio::spawn({
         let op_id = op_id.clone();
         let cancel = cancel.clone();
         let stage = progress_rx.clone();
         async move {
-            // Wait until the caller has inserted the OperationHandle.
-            let _ = start_rx.await;
-
             // Announce the start on the dashboard stream.
             {
                 use roko_core::DashboardEvent;
@@ -571,9 +569,8 @@ pub(crate) async fn start_plan_generation(
         }),
     };
 
-    state.operations.write().await.insert(op_id.clone(), op);
-    // Unblock the task now that the handle is registered.
-    let _ = start_tx.send(());
+    operations.insert(op_id.clone(), op);
+    drop(operations);
 
     (op_id, slug)
 }
@@ -871,16 +868,12 @@ pub(super) async fn revise_plan(
     let feedback = req.feedback.clone();
     let state_for_task = Arc::clone(&state);
 
-    // Gate the task on a start signal so the handle is always registered before
-    // the task can write back its result (mirrors `generate_plan`).
-    let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
-
+    // The task starts while the operations are locked, and its handle is in
+    // before they unlock, as a plan generation's is.
+    let mut operations = state.operations.write().await;
     let handle = tokio::spawn({
         let op_id = op_id.clone();
         async move {
-            // Wait until the caller has inserted the OperationHandle.
-            let _ = start_rx.await;
-
             // Announce start.
             {
                 use roko_core::DashboardEvent;
@@ -1032,9 +1025,8 @@ pub(super) async fn revise_plan(
         write: None,
     };
 
-    state.operations.write().await.insert(op_id.clone(), op);
-    // Unblock the task now that the handle is registered.
-    let _ = start_tx.send(());
+    operations.insert(op_id.clone(), op);
+    drop(operations);
 
     Ok((
         axum::http::StatusCode::ACCEPTED,

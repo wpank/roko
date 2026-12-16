@@ -46,6 +46,14 @@ are the settled ledger, not SPENT. `learn gates` and `learn knowledge-stats` are
 learn views (gap-cb1a87) kept `knowledge-stats` as one of the learn family on purpose, so whether they go is
 for the lead. `config experiments` (model A/B) vs `learn experiments` (prompt A/B) is still undecided.
 
+2026-12-16 (R2-12, work/r2-chat): `roko show` reads spend where `roko status` does. Its summary, by
+model/task/day, overview total, work-item and plan costs come from the cost ledger (`.roko/learn/costs.jsonl`, one
+row per call), and its recent runs are `status_view::collect`'s runs with the SPENT `roko status` and `roko plan
+status` show; it reads no spend from efficiency.jsonl or run-metrics.jsonl any more (the gate pass rate still comes
+from the efficiency log's verdicts). Still open: a shared `workspace_view` module, `diagnose --json`'s
+`total_cost_usd` and `graph_run.spent_usd` (the settled ledger, not SPENT), and the lead's calls on `learn gates`,
+`learn knowledge-stats` and the two experiments commands.
+
 ## Plan
 
 settle on three verbs and one data layer: `status` (workspace now: running, recent runs, next), `plan status <plan>` (one plan; `diagnose` becomes `plan status --why`, or stays as an alias), `show <subject>` (history and learning state). Move the readers into one library module (e.g. `roko_cli::workspace_view` built on `status_view` and the run records) that all of them call, with SPENT from one source. Delete `learn gates` (keep `learn inspect gates`), `learn knowledge-stats` (keep `knowledge stats`), and fold `status --details`'s cost and threshold sections into `show costs` / `show learning`. Decide whether model A/B (`config experiments`) and prompt A/B (`learn experiments`) are one experiments store; if not, rename one so the names say which.

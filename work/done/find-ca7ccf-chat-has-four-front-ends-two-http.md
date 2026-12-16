@@ -2,19 +2,33 @@
 id = "find-ca7ccf"
 kind = "finding"
 title = "Chat has four front ends, two HTTP chat clients and two live slash-command sets for one feature"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 size = "L"
 subsystem = ["roko-cli/chat"]
 created = 2026-12-11
-updated = 2026-12-11
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "d2453235d"
 source = "tmp/refactor-2026-12-09/audit/cli-misc.md#MISC-03"
 anchors = ["crates/roko-cli/src/chat.rs::run_chat_repl", "crates/roko-cli/src/chat.rs::run_direct_provider_chat", "crates/roko-cli/src/chat_session.rs::handle_slash_command", "crates/roko-cli/src/chat_inline/dispatch.rs::send_and_receive", "crates/roko-cli/src/unified.rs::cmd_unified_chat"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rqE 'fn (run_chat_repl|run_direct_provider_chat)[(]' crates/roko-cli/src && ! grep -q 'pub fn handle_slash_command' crates/roko-cli/src/chat_session.rs && cargo test -p roko-cli --lib chat"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T20:22:28Z"
+commit = "d2453235d"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "L"
+claimed_at = "2026-12-16T18:24:09Z"
+forced = false
+evidence = "d2453235d (characterization tests bcee5ff38): chat_inline is the one front end for bare roko and roko agent chat over a ChatBackend (ChatAgentSession or serve_client::HttpChatBackend, the one HTTP client: non-2xx ends the turn, deadline, unknown usage stays None); --provider runs ChatAgentSession; a line view for pipes/--text; one slash-command set (the session's eight are functions answering as before; /model and /history fixed); chat.rs, run_chat_repl, run_direct_provider_chat and ChatAgentSession::handle_slash_command deleted. Verify passes; smoke vs stand-ins: agent chat piped over HTTP, --provider --text, roko hi, bare roko on a pty (expect), roko history. Plan steps 4-5 filed as find-5304cc and find-36bfdd."
 +++
 
 ## Problem

@@ -624,314 +624,13 @@ async fn send_plan_control_with(
 
 pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
     match cmd {
-        PlanCmd::List { waves } => {
-            let wd = resolve_workdir(cli);
-            // Read-only: skip the lock when a server owns the workspace (the
-            // server is the only writer and operates atomically); otherwise
-            // take the shared lock as usual.
-            let _lock = roko_cli::serve_client::read_lock_unless_served(&wd)?;
-            let summaries =
-                roko_cli::plan::summarize_discovered_plans(&wd).map_err(|e| anyhow!("{e}"))?;
-            // A plan has run state when it has a Graph checkpoint.
-            let has_run_state = {
-                let graph_root = wd.join(".roko/state/graph");
-                graph_root.is_dir()
-                    && std::fs::read_dir(&graph_root)
-                        .map(|mut rd| rd.next().is_some())
-                        .unwrap_or(false)
-            };
-
-            if waves {
-                // Load plans via runner plan_loader for cross-plan DAG analysis.
-                let plans_dir = wd.join("plans");
-                match roko_cli::runner::plan_loader::load_plans(&plans_dir) {
-                    Ok(loaded_plans) => {
-                        match roko_cli::runner::plan_dag::CrossPlanDag::compute(&loaded_plans) {
-                            Ok(dag) => {
-                                if cli.json {
-                                    let dag_summary = dag.summary();
-                                    println!("{}", serde_json::to_string_pretty(&dag_summary)?);
-                                } else {
-                                    for (wave_idx, wave_plans) in dag.waves.iter().enumerate() {
-                                        let plan_count = wave_plans.len();
-                                        println!(
-                                            "\nWave {wave_idx} ({plan_count} plan{}):",
-                                            if plan_count == 1 { "" } else { "s" }
-                                        );
-                                        for plan_id in wave_plans {
-                                            let summary_info =
-                                                summaries.iter().find(|s| s.id == *plan_id);
-                                            let progress = summary_info.map_or_else(
-                                                || "?/?".to_string(),
-                                                |s| format!("{}/{}", s.tasks_done, s.task_count),
-                                            );
-                                            let status = summary_info.map_or_else(
-                                                || "unknown".to_string(),
-                                                |s| s.status_label().to_string(),
-                                            );
-                                            println!(
-                                                "  {:<16} {:<12} {}",
-                                                plan_id, progress, status
-                                            );
-                                        }
-                                    }
-                                    if !dag.critical_path.is_empty() {
-                                        println!(
-                                            "\nCritical path: {} (est. {} min)",
-                                            dag.critical_path.join(" -> "),
-                                            dag.critical_path_minutes,
-                                        );
-                                    }
-                                    for overlap in &dag.crate_overlaps {
-                                        println!("warning: {overlap}");
-                                    }
-                                    for dangling in &dag.dangling_refs {
-                                        println!("warning: {dangling}");
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                tracing::error!(error = %e, "DAG error");
-                                return Ok(EXIT_FAILURE);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        tracing::error!(error = %e, "failed to load plans for wave analysis");
-                        return Ok(EXIT_FAILURE);
-                    }
-                }
-                return Ok(EXIT_SUCCESS);
-            }
-
-            let reporter = roko_cli::cli_reporter::CliReporter::from_flags(false, cli.json);
-
-            if cli.json {
-                let entries: Vec<serde_json::Value> = summaries
-                    .iter()
-                    .map(|summary| {
-                        serde_json::json!({
-                            "id": summary.id.as_str(),
-                            "title": summary.title.as_str(),
-                            "task_count": summary.task_count,
-                            "tasks_done": summary.tasks_done,
-                            "tasks_failed": summary.tasks_failed,
-                            "completed": summary.completed,
-                            "status": summary.status.as_str(),
-                            "status_label": summary.status_label(),
-                            "superseded_by": summary.superseded_by.as_deref(),
-                            "has_run_state": has_run_state,
-                        })
-                    })
-                    .collect();
-                let total = summaries.len();
-                let complete = summaries.iter().filter(|s| s.completed).count();
-                let failed = summaries
-                    .iter()
-                    .filter(|s| s.tasks_failed > 0 && !s.completed)
-                    .count();
-                let running = total.saturating_sub(complete).saturating_sub(failed);
-                let payload = json!({
-                    "plans": entries,
-                    "summary": {
-                        "total": total,
-                        "complete": complete,
-                        "running": running,
-                        "failed": failed,
-                        "has_run_state": has_run_state,
-                    }
-                });
-                println!("{}", serde_json::to_string_pretty(&payload)?);
-            } else {
-                if summaries.is_empty() {
-                    if has_run_state {
-                        reporter.note("no plans found in discovery path");
-                    } else {
-                        reporter.note("no run state found");
-                    }
-                } else {
-                    let rows: Vec<Vec<String>> = summaries
-                        .iter()
-                        .map(|s| {
-                            vec![
-                                s.id.to_string(),
-                                s.title.to_string(),
-                                format!("{}/{}", s.tasks_done, s.task_count),
-                                s.status_label().to_string(),
-                            ]
-                        })
-                        .collect();
-                    reporter.table(&["ID", "TITLE", "PROGRESS", "STATUS"], &rows);
-                    if !has_run_state {
-                        reporter.note("(no run state found — counts from tasks.toml files)");
-                    }
-                }
-            }
-            Ok(EXIT_SUCCESS)
-        }
-        PlanCmd::Show { plan_id } => {
-            let wd = resolve_workdir(cli);
-            // Read-only: skip the lock when a server owns the workspace;
-            // otherwise take the shared lock as usual.
-            let _lock = roko_cli::serve_client::read_lock_unless_served(&wd)?;
-            let plan_id = plan_id
-                .strip_prefix("plans/")
-                .or_else(|| plan_id.strip_prefix("plans\\"))
-                .unwrap_or(&plan_id);
-            let Some(plan_info) =
-                roko_cli::plan::discover_plan_by_id(&wd, plan_id).map_err(|e| anyhow!("{e}"))?
-            else {
-                anyhow::bail!(
-                    "plan '{plan_id}' not found.\n  hint: run `roko plan list` to see available plans, or `roko plan create` to create a new one"
-                );
-            };
-            let mut summary = roko_cli::plan::summarize_plan_info(&plan_info);
-            // What the plan's Graph run left, as `plan list` says it
-            // (bug-df0e79).
-            roko_cli::plan::overlay_graph_checkpoint_status(
-                &wd,
-                std::slice::from_mut(&mut summary),
-            );
-            let tasks_path = roko_cli::plan::tasks_path(&plan_info);
-            let stable_id = roko_cli::plan::stable_plan_id(&plan_info);
-
-            if cli.json {
-                let task_entries: Vec<serde_json::Value> = tasks_path
-                    .as_deref()
-                    .filter(|p| p.is_file())
-                    .and_then(|p| roko_cli::task_parser::TasksFile::parse(p).ok())
-                    .map(|tf| {
-                        tf.tasks
-                            .iter()
-                            .map(|t| {
-                                json!({
-                                    "id": t.id,
-                                    "title": t.title,
-                                    "status": t.status,
-                                    "role": t.role,
-                                    "tier": t.tier,
-                                    "depends_on": t.depends_on,
-                                    "files": t.files,
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-
-                let payload = json!({
-                    "plan_id": stable_id,
-                    "base": plan_info.base,
-                    "title": summary.title,
-                    "status": summary.status,
-                    "status_label": summary.status_label(),
-                    "task_count": summary.task_count,
-                    "tasks_done": summary.tasks_done,
-                    "tasks_failed": summary.tasks_failed,
-                    "completed": summary.completed,
-                    "plan_path": plan_info.path,
-                    "tasks_path": tasks_path,
-                    "frontmatter": plan_info.frontmatter,
-                    "tasks": task_entries,
-                });
-                println!("{}", serde_json::to_string_pretty(&payload)?);
-            } else {
-                println!("plan: {stable_id}");
-                println!("base: {}", plan_info.base);
-                println!("title: {}", summary.title);
-                println!("plan file: {}", plan_info.path.display());
-                println!(
-                    "tasks file: {}",
-                    tasks_path
-                        .as_deref()
-                        .filter(|path| path.is_file())
-                        .map_or_else(|| "(none)".to_string(), |path| path.display().to_string())
-                );
-                println!("task count: {}", summary.task_count);
-                if let Some(frontmatter) = plan_info.frontmatter.as_ref() {
-                    if !frontmatter.depends_on.is_empty() {
-                        println!("depends_on: {}", frontmatter.depends_on.join(", "));
-                    }
-                    if !frontmatter.parallel_with.is_empty() {
-                        println!("parallel_with: {}", frontmatter.parallel_with.join(", "));
-                    }
-                    if let Some(priority) = frontmatter.priority {
-                        println!("priority: {priority}");
-                    }
-                    if !frontmatter.tags.is_empty() {
-                        println!("tags: {}", frontmatter.tags.join(", "));
-                    }
-                    if let Some(milestone) = frontmatter.milestone.as_deref() {
-                        println!("milestone: {milestone}");
-                    }
-                }
-            }
-            Ok(EXIT_SUCCESS)
-        }
+        PlanCmd::List { waves } => plan_list(cli, waves),
+        PlanCmd::Show { plan_id } => plan_show(cli, plan_id),
         PlanCmd::Create {
             plan_id,
             title,
             description,
-        } => {
-            let wd = resolve_workdir(cli);
-            let plan_id = plan_id
-                .strip_prefix("plans/")
-                .or_else(|| plan_id.strip_prefix("plans\\"))
-                .unwrap_or(&plan_id)
-                .to_string();
-            let _workspace_lock =
-                roko_cli::workspace_lock::acquire_workspace_lock(&wd.join(".roko"))?;
-            let plan = Plan::new(plan_id.clone(), title, description);
-            plan.validate()
-                .map_err(|errs| anyhow!("plan validation failed: {}", errs.join("; ")))?;
-
-            let plans_dir = roko_cli::plan::plans_dir(&wd);
-            std::fs::create_dir_all(&plans_dir).map_err(|e| anyhow!("create plans dir: {e}"))?;
-            let plan_dir = plans_dir.join(&plan_id);
-            let legacy_plan = plans_dir.join(format!("{plan_id}.md"));
-            if plan_dir.exists() || legacy_plan.exists() {
-                bail!("plan '{plan_id}' already exists");
-            }
-            std::fs::create_dir_all(&plan_dir).map_err(|e| anyhow!("create plan dir: {e}"))?;
-            let plan_md_path = plan_dir.join("plan.md");
-            let tasks_path = plan_dir.join("tasks.toml");
-
-            let yaml_plan_id = serde_json::to_string(&plan.id)?;
-            let plan_md = format!(
-                "---\nplan: {yaml_plan_id}\n---\n# {}\n\n{}\n",
-                plan.title,
-                if plan.description.is_empty() {
-                    "Describe the plan here.".to_string()
-                } else {
-                    plan.description.clone()
-                }
-            );
-            let tasks_toml = format!(
-                "[meta]\nplan = {:?}\n\n# Add [[task]] entries below.\n",
-                plan.id
-            );
-            std::fs::write(&plan_md_path, plan_md)
-                .map_err(|e| anyhow!("write {}: {e}", plan_md_path.display()))?;
-            std::fs::write(&tasks_path, tasks_toml)
-                .map_err(|e| anyhow!("write {}: {e}", tasks_path.display()))?;
-
-            if cli.json {
-                let payload = json!({
-                    "created": plan_id,
-                    "plan_dir": plan_dir,
-                    "plan_path": plan_md_path,
-                    "tasks_path": tasks_path,
-                });
-                println!("{}", serde_json::to_string_pretty(&payload)?);
-            } else if !cli.quiet {
-                tracing::info!(plan_id = %plan_id, path = %plan_dir.display(), "Created plan");
-                crate::commands::util::print_next_step_hint(&format!(
-                    "Next: edit {tasks} and run with `roko plan run {}`",
-                    plan_dir.display(),
-                    tasks = tasks_path.display()
-                ));
-            }
-            Ok(EXIT_SUCCESS)
-        }
+        } => plan_create(cli, plan_id, title, description),
         PlanCmd::Validate {
             dir,
             strict,
@@ -1079,214 +778,8 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             from_notes,
             tag,
             max_usd,
-        } => {
-            let workdir = resolve_workdir(cli);
-            // Plan generation is read-only on workspace state: it reads source
-            // code and writes one plan to the workspace plans directory
-            // (per-slug, non-overlapping).
-            // No workspace lock needed (#226) — allows generating plans while
-            // other plans are running.
-
-            // --from-notes: read .roko/notes/, cluster, generate one plan per cluster.
-            if from_notes {
-                let notes_dir = workdir.join(".roko").join("notes");
-                let notes = roko_cli::note_cluster::load_notes(&notes_dir, tag.as_deref());
-                if notes.is_empty() {
-                    tracing::warn!(path = %notes_dir.display(), "no notes found");
-                    return Ok(1);
-                }
-                let clusters = roko_cli::note_cluster::cluster_notes(notes);
-                tracing::info!(count = clusters.len(), "found note clusters");
-                for (i, cluster) in clusters.iter().enumerate() {
-                    tracing::info!(
-                        index = i + 1,
-                        name = %cluster.notes[0].path.file_stem().unwrap_or_default().to_string_lossy(),
-                        note_count = cluster.notes.len(),
-                        theme = %cluster.theme,
-                        "note cluster"
-                    );
-                }
-
-                let model_key = roko_cli::model_selection::resolve_planner_model(
-                    &workdir,
-                    cli.model.clone(),
-                    "plan generate --from-notes",
-                )?;
-
-                for cluster in &clusters {
-                    let combined: String = cluster
-                        .notes
-                        .iter()
-                        .map(|n| n.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n\n---\n\n");
-                    let slug = cluster.theme.replace(' ', "-");
-                    tracing::info!(%slug, "generating plan for cluster");
-
-                    let request = roko_cli::plan_generate::PlanRequest {
-                        model: Some(model_key.as_str()),
-                        effort: Some("high"),
-                        max_usd,
-                        ..roko_cli::plan_generate::PlanRequest::new(
-                            roko_cli::plan_generate::PlanSource::Text {
-                                text: &combined,
-                                kind: "notes",
-                            },
-                            &slug,
-                            &workdir,
-                        )
-                    };
-                    match roko_cli::plan_generate::generate_plan(request).await {
-                        Ok(_) => {
-                            tracing::info!(%slug, "plan generated from notes cluster");
-                        }
-                        Err(err) => {
-                            tracing::warn!(%slug, error = %format!("{err:#}"), "plan generate for cluster failed");
-                        }
-                    }
-                }
-
-                return Ok(0);
-            }
-
-            // Get the source content: either from a file or inline text
-            let source_text = if let Some(ref path) = from_file {
-                let content = std::fs::read_to_string(path)
-                    .with_context(|| format!("read {}", path.display()))?;
-                tracing::info!(path = %path.display(), "generating plans from file");
-                content
-            } else {
-                let text = source.join(" ");
-                if text.is_empty() {
-                    anyhow::bail!("Provide a prompt or --from-file <path>");
-                }
-                tracing::info!("generating plans from prompt");
-                text
-            };
-
-            let source_type = if from_file.is_some() {
-                "file"
-            } else {
-                "prompt"
-            };
-            // The plan's slug: the file's stem, else the prompt's words.
-            let slug = from_file
-                .as_ref()
-                .and_then(|path| path.file_stem())
-                .and_then(|stem| stem.to_str())
-                .map_or_else(
-                    || roko_cli::plan_generate::slugify(&source_text),
-                    roko_cli::plan_generate::slugify,
-                );
-            let model_key = roko_cli::model_selection::resolve_planner_model(
-                &workdir,
-                cli.model.clone(),
-                "plan generate",
-            )?;
-
-            let context_block = if context.is_empty() {
-                String::new()
-            } else {
-                let loaded = roko_cli::context_loader::load_context_files(
-                    &context,
-                    roko_cli::context_loader::DEFAULT_BUDGET,
-                    &workdir,
-                );
-                if !loaded.is_empty() {
-                    format!("<context>\n{loaded}</context>")
-                } else {
-                    String::new()
-                }
-            };
-
-            // The one plan generator (gap-2623b2) validates the plan and
-            // writes it to the workspace plans directory, where every other
-            // command looks for plans (bug-e3df7d).
-            let request = roko_cli::plan_generate::PlanRequest {
-                context: Some(context_block.as_str()),
-                model: Some(model_key.as_str()),
-                effort: Some("high"),
-                max_usd,
-                // bug-60ad88: every task reads the file the plan comes from.
-                source_path: from_file.as_deref(),
-                ..roko_cli::plan_generate::PlanRequest::new(
-                    roko_cli::plan_generate::PlanSource::Text {
-                        text: &source_text,
-                        kind: source_type,
-                    },
-                    &slug,
-                    &workdir,
-                )
-            };
-            // A plan that fails validation is an error that names each one
-            // (bug-7a08a8).
-            roko_cli::plan_generate::generate_plan(request).await?;
-            Ok(EXIT_SUCCESS)
-        }
-        PlanCmd::Regenerate { plan_dir, dry_run } => {
-            let workdir = resolve_workdir(cli);
-            // Plan regeneration writes only to the target plan directory,
-            // which is per-slug and non-overlapping with active plan runs.
-            // No workspace lock needed (#226).
-            let plan_dir = if plan_dir.is_absolute() {
-                plan_dir
-            } else {
-                workdir.join(plan_dir)
-            };
-            let tasks_path = plan_dir.join("tasks.toml");
-            if !tasks_path.exists() {
-                anyhow::bail!("No tasks.toml found in {}", plan_dir.display());
-            }
-            let source_path = roko_cli::plan_generate::plan_source_document(&plan_dir)?;
-            let model_key = roko_cli::model_selection::resolve_planner_model(
-                &workdir,
-                cli.model.clone(),
-                "plan regenerate",
-            )?;
-
-            // Collect pre-existing validation diagnostics so the planner knows what was wrong.
-            let pre_validation_context =
-                format_pre_validation_context(&tasks_path, &plan_validate::validate_plans_dir);
-
-            if dry_run {
-                tracing::info!(
-                    tasks = %tasks_path.display(),
-                    source = %source_path.display(),
-                    model = %model_key,
-                    "[dry-run] would regenerate plan"
-                );
-                return Ok(EXIT_SUCCESS);
-            }
-
-            // The one plan generator (gap-2623b2) rewrites tasks.toml only
-            // once the regenerated plan passes validation, keeping done
-            // tasks done.
-            let slug = roko_cli::plan_generate::plan_dir_slug(&plan_dir);
-            // 3228: the planner sees how the plan's last run failed (3215),
-            // and the command prints what the regeneration changed (3216).
-            let before = std::fs::read_to_string(&tasks_path).unwrap_or_default();
-            let failure = last_run_failure_for(&workdir, &slug, &model_key);
-            let request = roko_cli::plan_generate::PlanRequest {
-                context: Some(pre_validation_context.as_str()),
-                model: Some(model_key.as_str()),
-                effort: Some("high"),
-                failure_context: failure.as_deref(),
-                ..roko_cli::plan_generate::PlanRequest::new(
-                    roko_cli::plan_generate::PlanSource::Regenerate(&plan_dir),
-                    &slug,
-                    &workdir,
-                )
-            };
-            // A plan that fails validation is an error that names each one
-            // (bug-7a08a8).
-            roko_cli::plan_generate::generate_plan(request).await?;
-            let after = std::fs::read_to_string(&tasks_path).unwrap_or_default();
-            print_plan_diff(
-                &roko_cli::plan_authoring::plan_diff(&before, &after),
-                cli.json,
-            )?;
-            Ok(EXIT_SUCCESS)
-        }
+        } => plan_generate(cli, source, from_file, context, from_notes, tag, max_usd).await,
+        PlanCmd::Regenerate { plan_dir, dry_run } => plan_regenerate(cli, plan_dir, dry_run).await,
         PlanCmd::Revise { plan, feedback } => cmd_plan_revise(cli, &plan, &feedback).await,
         PlanCmd::Queue { cmd } => cmd_plan_queue(cli, cmd).await,
 
@@ -1340,82 +833,606 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             Ok(EXIT_SUCCESS)
         }
 
-        PlanCmd::Status { plan_dir } => {
-            let wd = resolve_workdir(cli);
-            // Read-only status inspection: skip the lock when a server owns
-            // the workspace; otherwise take the shared lock as usual.
-            let _lock = roko_cli::serve_client::read_lock_unless_served(&wd)?;
+        PlanCmd::Status { plan_dir } => plan_status(cli, plan_dir).await,
+    }
+}
 
-            // When a plan directory is provided, show task-level status for
-            // that specific plan instead of the global runner status.
-            if let Some(raw_plan_dir) = plan_dir {
-                return cmd_plan_dir_status(cli, &wd, &raw_plan_dir).await;
-            }
+/// `roko plan list`: the workspace's plans, or with `--waves` the execution waves.
+fn plan_list(cli: &Cli, waves: bool) -> Result<i32> {
+    let wd = resolve_workdir(cli);
+    // Read-only: skip the lock when a server owns the workspace (the
+    // server is the only writer and operates atomically); otherwise
+    // take the shared lock as usual.
+    let _lock = roko_cli::serve_client::read_lock_unless_served(&wd)?;
+    let summaries = roko_cli::plan::summarize_discovered_plans(&wd).map_err(|e| anyhow!("{e}"))?;
+    // A plan has run state when it has a Graph checkpoint.
+    let has_run_state = {
+        let graph_root = wd.join(".roko/state/graph");
+        graph_root.is_dir()
+            && std::fs::read_dir(&graph_root)
+                .map(|mut rd| rd.next().is_some())
+                .unwrap_or(false)
+    };
 
-            let status_path = wd.join(".roko").join("state").join("status.json");
-            if !status_path.is_file() {
-                if cli.json {
-                    println!(
-                        "{}",
-                        serde_json::json!({"error": "no status file found — is a plan running?"})
-                    );
-                } else {
-                    tracing::warn!(path = %status_path.display(), "no status file found; start a plan run with: roko plan run plans/");
+    if waves {
+        // Load plans via runner plan_loader for cross-plan DAG analysis.
+        let plans_dir = wd.join("plans");
+        match roko_cli::runner::plan_loader::load_plans(&plans_dir) {
+            Ok(loaded_plans) => {
+                match roko_cli::runner::plan_dag::CrossPlanDag::compute(&loaded_plans) {
+                    Ok(dag) => {
+                        if cli.json {
+                            let dag_summary = dag.summary();
+                            println!("{}", serde_json::to_string_pretty(&dag_summary)?);
+                        } else {
+                            for (wave_idx, wave_plans) in dag.waves.iter().enumerate() {
+                                let plan_count = wave_plans.len();
+                                println!(
+                                    "\nWave {wave_idx} ({plan_count} plan{}):",
+                                    if plan_count == 1 { "" } else { "s" }
+                                );
+                                for plan_id in wave_plans {
+                                    let summary_info = summaries.iter().find(|s| s.id == *plan_id);
+                                    let progress = summary_info.map_or_else(
+                                        || "?/?".to_string(),
+                                        |s| format!("{}/{}", s.tasks_done, s.task_count),
+                                    );
+                                    let status = summary_info.map_or_else(
+                                        || "unknown".to_string(),
+                                        |s| s.status_label().to_string(),
+                                    );
+                                    println!("  {:<16} {:<12} {}", plan_id, progress, status);
+                                }
+                            }
+                            if !dag.critical_path.is_empty() {
+                                println!(
+                                    "\nCritical path: {} (est. {} min)",
+                                    dag.critical_path.join(" -> "),
+                                    dag.critical_path_minutes,
+                                );
+                            }
+                            for overlap in &dag.crate_overlaps {
+                                println!("warning: {overlap}");
+                            }
+                            for dangling in &dag.dangling_refs {
+                                println!("warning: {dangling}");
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!(error = %e, "DAG error");
+                        return Ok(EXIT_FAILURE);
+                    }
                 }
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "failed to load plans for wave analysis");
                 return Ok(EXIT_FAILURE);
             }
-            let raw = std::fs::read_to_string(&status_path)
-                .with_context(|| format!("read {}", status_path.display()))?;
-            if cli.json {
-                // Pass through as-is; the file is already JSON.
-                println!("{raw}");
-            } else {
-                let value: serde_json::Value = serde_json::from_str(&raw)
-                    .with_context(|| format!("parse {}", status_path.display()))?;
-                println!(
-                    "run_id:          {}",
-                    value.get("run_id").and_then(|v| v.as_str()).unwrap_or("?")
-                );
-                println!(
-                    "phase:           {}",
-                    value.get("phase").and_then(|v| v.as_str()).unwrap_or("?")
-                );
-                println!(
-                    "plans:           {}/{} completed",
-                    value
-                        .get("completed_plans")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0),
-                    value
-                        .get("total_plans")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0)
-                );
-                println!(
-                    "active agents:   {}",
-                    value
-                        .get("active_agents")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0)
-                );
-                println!(
-                    "elapsed:         {}s",
-                    value
-                        .get("elapsed_secs")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0)
-                );
-                println!(
-                    "last event:      {}",
-                    value
-                        .get("last_event")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("none")
-                );
+        }
+        return Ok(EXIT_SUCCESS);
+    }
+
+    let reporter = roko_cli::cli_reporter::CliReporter::from_flags(false, cli.json);
+
+    if cli.json {
+        let entries: Vec<serde_json::Value> = summaries
+            .iter()
+            .map(|summary| {
+                serde_json::json!({
+                    "id": summary.id.as_str(),
+                    "title": summary.title.as_str(),
+                    "task_count": summary.task_count,
+                    "tasks_done": summary.tasks_done,
+                    "tasks_failed": summary.tasks_failed,
+                    "completed": summary.completed,
+                    "status": summary.status.as_str(),
+                    "status_label": summary.status_label(),
+                    "superseded_by": summary.superseded_by.as_deref(),
+                    "has_run_state": has_run_state,
+                })
+            })
+            .collect();
+        let total = summaries.len();
+        let complete = summaries.iter().filter(|s| s.completed).count();
+        let failed = summaries
+            .iter()
+            .filter(|s| s.tasks_failed > 0 && !s.completed)
+            .count();
+        let running = total.saturating_sub(complete).saturating_sub(failed);
+        let payload = json!({
+            "plans": entries,
+            "summary": {
+                "total": total,
+                "complete": complete,
+                "running": running,
+                "failed": failed,
+                "has_run_state": has_run_state,
             }
-            Ok(EXIT_SUCCESS)
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        if summaries.is_empty() {
+            if has_run_state {
+                reporter.note("no plans found in discovery path");
+            } else {
+                reporter.note("no run state found");
+            }
+        } else {
+            let rows: Vec<Vec<String>> = summaries
+                .iter()
+                .map(|s| {
+                    vec![
+                        s.id.to_string(),
+                        s.title.to_string(),
+                        format!("{}/{}", s.tasks_done, s.task_count),
+                        s.status_label().to_string(),
+                    ]
+                })
+                .collect();
+            reporter.table(&["ID", "TITLE", "PROGRESS", "STATUS"], &rows);
+            if !has_run_state {
+                reporter.note("(no run state found — counts from tasks.toml files)");
+            }
         }
     }
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko plan show <plan>`: one plan's tasks and state.
+fn plan_show(cli: &Cli, plan_id: String) -> Result<i32> {
+    let wd = resolve_workdir(cli);
+    // Read-only: skip the lock when a server owns the workspace;
+    // otherwise take the shared lock as usual.
+    let _lock = roko_cli::serve_client::read_lock_unless_served(&wd)?;
+    let plan_id = plan_id
+        .strip_prefix("plans/")
+        .or_else(|| plan_id.strip_prefix("plans\\"))
+        .unwrap_or(&plan_id);
+    let Some(plan_info) =
+        roko_cli::plan::discover_plan_by_id(&wd, plan_id).map_err(|e| anyhow!("{e}"))?
+    else {
+        anyhow::bail!(
+            "plan '{plan_id}' not found.\n  hint: run `roko plan list` to see available plans, or `roko plan create` to create a new one"
+        );
+    };
+    let mut summary = roko_cli::plan::summarize_plan_info(&plan_info);
+    // What the plan's Graph run left, as `plan list` says it
+    // (bug-df0e79).
+    roko_cli::plan::overlay_graph_checkpoint_status(&wd, std::slice::from_mut(&mut summary));
+    let tasks_path = roko_cli::plan::tasks_path(&plan_info);
+    let stable_id = roko_cli::plan::stable_plan_id(&plan_info);
+
+    if cli.json {
+        let task_entries: Vec<serde_json::Value> = tasks_path
+            .as_deref()
+            .filter(|p| p.is_file())
+            .and_then(|p| roko_cli::task_parser::TasksFile::parse(p).ok())
+            .map(|tf| {
+                tf.tasks
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "id": t.id,
+                            "title": t.title,
+                            "status": t.status,
+                            "role": t.role,
+                            "tier": t.tier,
+                            "depends_on": t.depends_on,
+                            "files": t.files,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let payload = json!({
+            "plan_id": stable_id,
+            "base": plan_info.base,
+            "title": summary.title,
+            "status": summary.status,
+            "status_label": summary.status_label(),
+            "task_count": summary.task_count,
+            "tasks_done": summary.tasks_done,
+            "tasks_failed": summary.tasks_failed,
+            "completed": summary.completed,
+            "plan_path": plan_info.path,
+            "tasks_path": tasks_path,
+            "frontmatter": plan_info.frontmatter,
+            "tasks": task_entries,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        println!("plan: {stable_id}");
+        println!("base: {}", plan_info.base);
+        println!("title: {}", summary.title);
+        println!("plan file: {}", plan_info.path.display());
+        println!(
+            "tasks file: {}",
+            tasks_path
+                .as_deref()
+                .filter(|path| path.is_file())
+                .map_or_else(|| "(none)".to_string(), |path| path.display().to_string())
+        );
+        println!("task count: {}", summary.task_count);
+        if let Some(frontmatter) = plan_info.frontmatter.as_ref() {
+            if !frontmatter.depends_on.is_empty() {
+                println!("depends_on: {}", frontmatter.depends_on.join(", "));
+            }
+            if !frontmatter.parallel_with.is_empty() {
+                println!("parallel_with: {}", frontmatter.parallel_with.join(", "));
+            }
+            if let Some(priority) = frontmatter.priority {
+                println!("priority: {priority}");
+            }
+            if !frontmatter.tags.is_empty() {
+                println!("tags: {}", frontmatter.tags.join(", "));
+            }
+            if let Some(milestone) = frontmatter.milestone.as_deref() {
+                println!("milestone: {milestone}");
+            }
+        }
+    }
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko plan create`: a new, empty plan directory.
+fn plan_create(cli: &Cli, plan_id: String, title: String, description: String) -> Result<i32> {
+    let wd = resolve_workdir(cli);
+    let plan_id = plan_id
+        .strip_prefix("plans/")
+        .or_else(|| plan_id.strip_prefix("plans\\"))
+        .unwrap_or(&plan_id)
+        .to_string();
+    let _workspace_lock = roko_cli::workspace_lock::acquire_workspace_lock(&wd.join(".roko"))?;
+    let plan = Plan::new(plan_id.clone(), title, description);
+    plan.validate()
+        .map_err(|errs| anyhow!("plan validation failed: {}", errs.join("; ")))?;
+
+    let plans_dir = roko_cli::plan::plans_dir(&wd);
+    std::fs::create_dir_all(&plans_dir).map_err(|e| anyhow!("create plans dir: {e}"))?;
+    let plan_dir = plans_dir.join(&plan_id);
+    let legacy_plan = plans_dir.join(format!("{plan_id}.md"));
+    if plan_dir.exists() || legacy_plan.exists() {
+        bail!("plan '{plan_id}' already exists");
+    }
+    std::fs::create_dir_all(&plan_dir).map_err(|e| anyhow!("create plan dir: {e}"))?;
+    let plan_md_path = plan_dir.join("plan.md");
+    let tasks_path = plan_dir.join("tasks.toml");
+
+    let yaml_plan_id = serde_json::to_string(&plan.id)?;
+    let plan_md = format!(
+        "---\nplan: {yaml_plan_id}\n---\n# {}\n\n{}\n",
+        plan.title,
+        if plan.description.is_empty() {
+            "Describe the plan here.".to_string()
+        } else {
+            plan.description.clone()
+        }
+    );
+    let tasks_toml = format!(
+        "[meta]\nplan = {:?}\n\n# Add [[task]] entries below.\n",
+        plan.id
+    );
+    std::fs::write(&plan_md_path, plan_md)
+        .map_err(|e| anyhow!("write {}: {e}", plan_md_path.display()))?;
+    std::fs::write(&tasks_path, tasks_toml)
+        .map_err(|e| anyhow!("write {}: {e}", tasks_path.display()))?;
+
+    if cli.json {
+        let payload = json!({
+            "created": plan_id,
+            "plan_dir": plan_dir,
+            "plan_path": plan_md_path,
+            "tasks_path": tasks_path,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else if !cli.quiet {
+        tracing::info!(plan_id = %plan_id, path = %plan_dir.display(), "Created plan");
+        crate::commands::util::print_next_step_hint(&format!(
+            "Next: edit {tasks} and run with `roko plan run {}`",
+            plan_dir.display(),
+            tasks = tasks_path.display()
+        ));
+    }
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko plan generate`: write a plan from a prompt, a file or notes; nothing runs.
+async fn plan_generate(
+    cli: &Cli,
+    source: Vec<String>,
+    from_file: Option<PathBuf>,
+    context: Vec<PathBuf>,
+    from_notes: bool,
+    tag: Option<String>,
+    max_usd: Option<f64>,
+) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
+    // Plan generation is read-only on workspace state: it reads source
+    // code and writes one plan to the workspace plans directory
+    // (per-slug, non-overlapping).
+    // No workspace lock needed (#226) — allows generating plans while
+    // other plans are running.
+
+    // --from-notes: read .roko/notes/, cluster, generate one plan per cluster.
+    if from_notes {
+        let notes_dir = workdir.join(".roko").join("notes");
+        let notes = roko_cli::note_cluster::load_notes(&notes_dir, tag.as_deref());
+        if notes.is_empty() {
+            tracing::warn!(path = %notes_dir.display(), "no notes found");
+            return Ok(1);
+        }
+        let clusters = roko_cli::note_cluster::cluster_notes(notes);
+        tracing::info!(count = clusters.len(), "found note clusters");
+        for (i, cluster) in clusters.iter().enumerate() {
+            tracing::info!(
+                index = i + 1,
+                name = %cluster.notes[0].path.file_stem().unwrap_or_default().to_string_lossy(),
+                note_count = cluster.notes.len(),
+                theme = %cluster.theme,
+                "note cluster"
+            );
+        }
+
+        let model_key = roko_cli::model_selection::resolve_planner_model(
+            &workdir,
+            cli.model.clone(),
+            "plan generate --from-notes",
+        )?;
+
+        for cluster in &clusters {
+            let combined: String = cluster
+                .notes
+                .iter()
+                .map(|n| n.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n---\n\n");
+            let slug = cluster.theme.replace(' ', "-");
+            tracing::info!(%slug, "generating plan for cluster");
+
+            let request = roko_cli::plan_generate::PlanRequest {
+                model: Some(model_key.as_str()),
+                effort: Some("high"),
+                max_usd,
+                ..roko_cli::plan_generate::PlanRequest::new(
+                    roko_cli::plan_generate::PlanSource::Text {
+                        text: &combined,
+                        kind: "notes",
+                    },
+                    &slug,
+                    &workdir,
+                )
+            };
+            match roko_cli::plan_generate::generate_plan(request).await {
+                Ok(_) => {
+                    tracing::info!(%slug, "plan generated from notes cluster");
+                }
+                Err(err) => {
+                    tracing::warn!(%slug, error = %format!("{err:#}"), "plan generate for cluster failed");
+                }
+            }
+        }
+
+        return Ok(0);
+    }
+
+    // Get the source content: either from a file or inline text
+    let source_text = if let Some(ref path) = from_file {
+        let content =
+            std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        tracing::info!(path = %path.display(), "generating plans from file");
+        content
+    } else {
+        let text = source.join(" ");
+        if text.is_empty() {
+            anyhow::bail!("Provide a prompt or --from-file <path>");
+        }
+        tracing::info!("generating plans from prompt");
+        text
+    };
+
+    let source_type = if from_file.is_some() {
+        "file"
+    } else {
+        "prompt"
+    };
+    // The plan's slug: the file's stem, else the prompt's words.
+    let slug = from_file
+        .as_ref()
+        .and_then(|path| path.file_stem())
+        .and_then(|stem| stem.to_str())
+        .map_or_else(
+            || roko_cli::plan_generate::slugify(&source_text),
+            roko_cli::plan_generate::slugify,
+        );
+    let model_key = roko_cli::model_selection::resolve_planner_model(
+        &workdir,
+        cli.model.clone(),
+        "plan generate",
+    )?;
+
+    let context_block = if context.is_empty() {
+        String::new()
+    } else {
+        let loaded = roko_cli::context_loader::load_context_files(
+            &context,
+            roko_cli::context_loader::DEFAULT_BUDGET,
+            &workdir,
+        );
+        if !loaded.is_empty() {
+            format!("<context>\n{loaded}</context>")
+        } else {
+            String::new()
+        }
+    };
+
+    // The one plan generator (gap-2623b2) validates the plan and
+    // writes it to the workspace plans directory, where every other
+    // command looks for plans (bug-e3df7d).
+    let request = roko_cli::plan_generate::PlanRequest {
+        context: Some(context_block.as_str()),
+        model: Some(model_key.as_str()),
+        effort: Some("high"),
+        max_usd,
+        // bug-60ad88: every task reads the file the plan comes from.
+        source_path: from_file.as_deref(),
+        ..roko_cli::plan_generate::PlanRequest::new(
+            roko_cli::plan_generate::PlanSource::Text {
+                text: &source_text,
+                kind: source_type,
+            },
+            &slug,
+            &workdir,
+        )
+    };
+    // A plan that fails validation is an error that names each one
+    // (bug-7a08a8).
+    roko_cli::plan_generate::generate_plan(request).await?;
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko plan regenerate`: write a plan again from its `plan.md`.
+async fn plan_regenerate(cli: &Cli, plan_dir: PathBuf, dry_run: bool) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
+    // Plan regeneration writes only to the target plan directory,
+    // which is per-slug and non-overlapping with active plan runs.
+    // No workspace lock needed (#226).
+    let plan_dir = if plan_dir.is_absolute() {
+        plan_dir
+    } else {
+        workdir.join(plan_dir)
+    };
+    let tasks_path = plan_dir.join("tasks.toml");
+    if !tasks_path.exists() {
+        anyhow::bail!("No tasks.toml found in {}", plan_dir.display());
+    }
+    let source_path = roko_cli::plan_generate::plan_source_document(&plan_dir)?;
+    let model_key = roko_cli::model_selection::resolve_planner_model(
+        &workdir,
+        cli.model.clone(),
+        "plan regenerate",
+    )?;
+
+    // Collect pre-existing validation diagnostics so the planner knows what was wrong.
+    let pre_validation_context =
+        format_pre_validation_context(&tasks_path, &plan_validate::validate_plans_dir);
+
+    if dry_run {
+        tracing::info!(
+            tasks = %tasks_path.display(),
+            source = %source_path.display(),
+            model = %model_key,
+            "[dry-run] would regenerate plan"
+        );
+        return Ok(EXIT_SUCCESS);
+    }
+
+    // The one plan generator (gap-2623b2) rewrites tasks.toml only
+    // once the regenerated plan passes validation, keeping done
+    // tasks done.
+    let slug = roko_cli::plan_generate::plan_dir_slug(&plan_dir);
+    // 3228: the planner sees how the plan's last run failed (3215),
+    // and the command prints what the regeneration changed (3216).
+    let before = std::fs::read_to_string(&tasks_path).unwrap_or_default();
+    let failure = last_run_failure_for(&workdir, &slug, &model_key);
+    let request = roko_cli::plan_generate::PlanRequest {
+        context: Some(pre_validation_context.as_str()),
+        model: Some(model_key.as_str()),
+        effort: Some("high"),
+        failure_context: failure.as_deref(),
+        ..roko_cli::plan_generate::PlanRequest::new(
+            roko_cli::plan_generate::PlanSource::Regenerate(&plan_dir),
+            &slug,
+            &workdir,
+        )
+    };
+    // A plan that fails validation is an error that names each one
+    // (bug-7a08a8).
+    roko_cli::plan_generate::generate_plan(request).await?;
+    let after = std::fs::read_to_string(&tasks_path).unwrap_or_default();
+    print_plan_diff(
+        &roko_cli::plan_authoring::plan_diff(&before, &after),
+        cli.json,
+    )?;
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko plan status`: a plan's last run, or without a plan the latest run's progress.
+async fn plan_status(cli: &Cli, plan_dir: Option<PathBuf>) -> Result<i32> {
+    let wd = resolve_workdir(cli);
+    // Read-only status inspection: skip the lock when a server owns
+    // the workspace; otherwise take the shared lock as usual.
+    let _lock = roko_cli::serve_client::read_lock_unless_served(&wd)?;
+
+    // When a plan directory is provided, show task-level status for
+    // that specific plan instead of the global runner status.
+    if let Some(raw_plan_dir) = plan_dir {
+        return cmd_plan_dir_status(cli, &wd, &raw_plan_dir).await;
+    }
+
+    let status_path = wd.join(".roko").join("state").join("status.json");
+    if !status_path.is_file() {
+        if cli.json {
+            println!(
+                "{}",
+                serde_json::json!({"error": "no status file found — is a plan running?"})
+            );
+        } else {
+            tracing::warn!(path = %status_path.display(), "no status file found; start a plan run with: roko plan run plans/");
+        }
+        return Ok(EXIT_FAILURE);
+    }
+    let raw = std::fs::read_to_string(&status_path)
+        .with_context(|| format!("read {}", status_path.display()))?;
+    if cli.json {
+        // Pass through as-is; the file is already JSON.
+        println!("{raw}");
+    } else {
+        let value: serde_json::Value = serde_json::from_str(&raw)
+            .with_context(|| format!("parse {}", status_path.display()))?;
+        println!(
+            "run_id:          {}",
+            value.get("run_id").and_then(|v| v.as_str()).unwrap_or("?")
+        );
+        println!(
+            "phase:           {}",
+            value.get("phase").and_then(|v| v.as_str()).unwrap_or("?")
+        );
+        println!(
+            "plans:           {}/{} completed",
+            value
+                .get("completed_plans")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+            value
+                .get("total_plans")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+        );
+        println!(
+            "active agents:   {}",
+            value
+                .get("active_agents")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+        );
+        println!(
+            "elapsed:         {}s",
+            value
+                .get("elapsed_secs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+        );
+        println!(
+            "last event:      {}",
+            value
+                .get("last_event")
+                .and_then(|v| v.as_str())
+                .unwrap_or("none")
+        );
+    }
+    Ok(EXIT_SUCCESS)
 }
 
 // ---------------------------------------------------------------------------

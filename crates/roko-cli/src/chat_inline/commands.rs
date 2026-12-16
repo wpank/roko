@@ -499,7 +499,7 @@ fn system_preview(prompt: &str) -> String {
     let chars = prompt.chars().count();
     match chars {
         0 => "(none)".to_string(),
-        ..=200 => prompt.replace(['\n', '\r'], " "),
+        1..=200 => prompt.replace(['\n', '\r'], " "),
         _ => {
             let head: String = prompt.chars().take(200).collect();
             format!("{}... [{chars} chars]", head.replace(['\n', '\r'], " "))

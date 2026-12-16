@@ -2032,7 +2032,7 @@ pub(crate) fn plan_run_validation(
         .collect();
     let blocks = diagnostics
         .iter()
-        .any(|d| d.severity == "error" && !crate::plan_policy::is_advisory_code(&d.rule_id));
+        .any(|d| d.severity == "error" && crate::plan_rules::blocks_run(&d.rule_id));
     Ok(blocks.then(|| PlanValidationDto::from_diagnostics(diagnostics)))
 }
 
@@ -2353,7 +2353,10 @@ depends_on = ["T9"]
             .expect("an unknown dependency stops the run");
         assert!(!refused.valid);
         assert!(
-            refused.diagnostics.iter().any(|d| d.rule_id == "PLAN_005"),
+            refused
+                .diagnostics
+                .iter()
+                .any(|d| d.rule_id == crate::plan_rules::PLAN_005.id),
             "{:?}",
             refused.diagnostics
         );

@@ -158,7 +158,9 @@ these steps:
 Deserialization goes through a shadow struct, `TaskDefSerde`, so aliases and defaults apply in one place.
 `TASK_KEYS`, `VERIFY_KEYS` and their siblings list every key, so a misspelt key gets a near-miss suggestion.
 
-**Validation is layered.** Each layer refuses what the next one cannot see:
+**Validation is layered.** Each layer refuses what the next one cannot see, and every layer reports its findings as
+rules of one table, `crates/roko-cli/src/plan_rules.rs` (id, severity, layer, whether it blocks a run; listed in
+`docs/v3/28-CLI.md`), so the lint, the editor's save and the runner agree on what stops a plan:
 
 - `task_parser`'s own schema and structure checks.
 - `roko plan validate` (`crates/roko-cli/src/plan_validate.rs`), the `PLAN_0NN` rules.

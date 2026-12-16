@@ -29,6 +29,7 @@ use roko_learn::efficiency::AgentEfficiencyEvent;
 use crate::agent_exec::{AgentCapture, AgentExecOpts, run_agent};
 use crate::model_selection::resolve_planner_model;
 use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
+use crate::plan_rules as rules;
 use crate::plan_validate::{Severity, validate_plan_text};
 use crate::runner::tui_bridge::TuiBridge;
 use crate::task_parser::{TasksFile, repair_toml};
@@ -40,7 +41,7 @@ use crate::task_parser::{TasksFile, repair_toml};
 pub struct PlanSourceDiagnostic {
     /// Whether the issue is blocking (`Error`) or advisory (`Warning`).
     pub severity: Severity,
-    /// Short rule code, e.g. `"PLAN_PARSE"`, `"PLAN_005"`.
+    /// The id of its rule ([`rules::ALL`]), as `PLAN_005`.
     pub rule_id: String,
     /// Task that produced the issue, when applicable.
     pub task_id: Option<String>,
@@ -85,8 +86,8 @@ impl PlanSourceReport {
     fn parse_error(message: impl Into<String>) -> Self {
         Self {
             diagnostics: vec![PlanSourceDiagnostic {
-                severity: Severity::Error,
-                rule_id: "PLAN_PARSE".to_string(),
+                severity: rules::PLAN_PARSE.severity,
+                rule_id: rules::PLAN_PARSE.id.to_string(),
                 task_id: None,
                 message: message.into(),
             }],
@@ -106,10 +107,10 @@ impl PlanSourceReport {
 /// (a `[task.accept]` test) resolve there, so a plan validates here exactly
 /// as `roko plan validate` checks it once saved
 /// ([`validate_plan_text`]). A source that does not parse gives one
-/// `PLAN_PARSE` diagnostic. One code is stricter here than in the linter:
-/// `PLAN_CONTEXT_MISSING`, which the linter reports as the PLAN_030/031
-/// warnings for the same paths but which fails a run's plan loader, counts
-/// as an error.
+/// [`rules::PLAN_PARSE`] diagnostic. A policy rule the linter reports as
+/// another rule's warning but that stops a run is stricter here: a missing
+/// read prerequisite, a PLAN_030/031 warning there, fails a run's plan loader
+/// as `PLAN_CONTEXT_MISSING`, so it counts here as that error.
 pub fn validate_plan_source(
     workdir: &Path,
     plan_dir: &Path,
@@ -138,10 +139,10 @@ pub fn validate_plan_source(
         plan_dir,
         PlanExecutionPolicy::for_environment(),
     ) {
-        if violation.code == "PLAN_CONTEXT_MISSING" {
+        if violation.rule.lint_reports_as.is_some() && violation.rule.blocks_run {
             diagnostics.push(PlanSourceDiagnostic {
-                severity: Severity::Error,
-                rule_id: violation.code.to_string(),
+                severity: violation.rule.severity,
+                rule_id: violation.rule.id.to_string(),
                 task_id: violation.task_id,
                 message: violation.message,
             });
@@ -1121,7 +1122,10 @@ command = "echo ok"
 
         assert!(!report.valid, "expected invalid report");
         assert!(
-            report.diagnostics.iter().any(|d| d.rule_id == "PLAN_PARSE"),
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.rule_id == rules::PLAN_PARSE.id),
             "expected PLAN_PARSE; got: {:?}",
             report.diagnostics
         );

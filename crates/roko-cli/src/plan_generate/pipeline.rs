@@ -2338,15 +2338,15 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
 
                 // Run the same context check that plan_loader.rs enforces at
                 // load time so the written tasks.toml is guaranteed to pass.
-                // PLAN_ARTIFACT_MISSING is suppressed because tasks.toml has
-                // not been written yet.
+                // Whether tasks.toml is saved is left out: it is not written
+                // yet.
                 let mut ctx_violations = crate::plan_policy::validate_plan_context(
                     &parsed,
                     workdir_ref,
                     &plan_dir,
                     crate::plan_policy::PlanExecutionPolicy::for_environment(),
                 );
-                ctx_violations.retain(|v| v.code != "PLAN_ARTIFACT_MISSING");
+                ctx_violations.retain(|v| !v.rule.checks_saved_file);
 
                 if ctx_violations.is_empty() {
                     return Ok((validated, repairs));
@@ -2356,7 +2356,7 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
                 // so the written tasks.toml always passes the loader's check.
                 let missing_paths: HashSet<String> = ctx_violations
                     .iter()
-                    .filter(|v| v.code == "PLAN_CONTEXT_MISSING")
+                    .filter(|v| v.rule == &crate::plan_rules::PLAN_CONTEXT_MISSING)
                     .filter_map(|v| {
                         v.message
                             .strip_prefix("declared context file `")
@@ -2400,7 +2400,7 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
                     &plan_dir,
                     crate::plan_policy::PlanExecutionPolicy::for_environment(),
                 );
-                remaining.retain(|v| v.code != "PLAN_ARTIFACT_MISSING");
+                remaining.retain(|v| !v.rule.checks_saved_file);
 
                 if remaining.is_empty() {
                     if !missing_paths.is_empty() {
@@ -3228,9 +3228,9 @@ pub async fn generate_plan(request: PlanRequest<'_>) -> Result<(PathBuf, Generat
                     .plans
                     .iter()
                     .flat_map(|plan| &plan.diagnostics)
-                    .filter(|diagnostic| diagnostic.rule_id == "PLAN_050")
+                    .filter(|diagnostic| diagnostic.is(&crate::plan_rules::PLAN_050))
                 {
-                    say!("warning: PLAN_050 {}", diagnostic.message);
+                    say!("warning: {} {}", diagnostic.rule_id, diagnostic.message);
                 }
                 validation_report = serde_json::to_value(&report).ok();
                 if validation_report.is_none() {
@@ -8408,7 +8408,7 @@ command = "true"
 
         let missing: Vec<_> = violations
             .iter()
-            .filter(|v| v.code == "PLAN_CONTEXT_MISSING")
+            .filter(|v| v.rule == &crate::plan_rules::PLAN_CONTEXT_MISSING)
             .collect();
         assert!(
             !missing.is_empty(),
@@ -8488,7 +8488,7 @@ command = "true"
         let ranges = |tasks: &crate::task_parser::TasksFile| {
             validate_plan_context(tasks, dir.path(), &plan_dir, PlanExecutionPolicy::normal())
                 .into_iter()
-                .filter(|v| v.code == "PLAN_CONTEXT_RANGE")
+                .filter(|v| v.rule == &crate::plan_rules::PLAN_CONTEXT_RANGE)
                 .map(|v| v.to_string())
                 .collect::<Vec<_>>()
         };
@@ -8567,7 +8567,7 @@ command = "true"
         );
         let missing_paths: std::collections::HashSet<String> = violations
             .iter()
-            .filter(|v| v.code == "PLAN_CONTEXT_MISSING")
+            .filter(|v| v.rule == &crate::plan_rules::PLAN_CONTEXT_MISSING)
             .filter_map(|v| {
                 v.message
                     .strip_prefix("declared context file `")
@@ -8592,7 +8592,7 @@ command = "true"
         );
         let still_missing: Vec<_> = remaining
             .iter()
-            .filter(|v| v.code == "PLAN_CONTEXT_MISSING")
+            .filter(|v| v.rule == &crate::plan_rules::PLAN_CONTEXT_MISSING)
             .collect();
         assert!(
             still_missing.is_empty(),

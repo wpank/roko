@@ -198,6 +198,7 @@ pub mod plan_estimate;
 pub mod plan_generate;
 pub mod plan_import;
 pub mod plan_policy;
+pub mod plan_rules;
 pub mod plan_status_view;
 pub mod plan_validate;
 pub mod plan_write_view;

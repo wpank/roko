@@ -292,7 +292,7 @@ mod tests {
         assert!(
             validate_plan_budgets(&plan, tight)
                 .iter()
-                .all(|issue| issue.code != "PLAN_BUDGET_READ_FILES"),
+                .all(|issue| issue.rule != &crate::plan_rules::PLAN_BUDGET_READ_FILES),
             "{:?}",
             validate_plan_budgets(&plan, tight)
         );

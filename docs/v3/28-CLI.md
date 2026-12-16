@@ -737,6 +737,108 @@ roko plan validate [<dir>] [--strict] [--json] [--dag]
 | `--json` | false | Output machine-readable JSON. |
 | `--dag` | false | Show DAG analysis: plan/task/edge counts, wave breakdown, critical path, dangling references. |
 
+Every problem names its rule. The rules live in one table, `crates/roko-cli/src/plan_rules.rs`, which the lint,
+plan generation, the editor's save and the runner's plan loader all report through. An error of a rule that blocks
+a run stops `roko plan run`, the runner and serve's run; `plan validate` exits 1 on any error, and with `--strict` on
+any warning. A test keeps this table equal to the code's:
+
+<!-- plan-rules: generated from crates/roko-cli/src/plan_rules.rs -->
+| Rule | Severity | Blocks a run | Layer | What it finds |
+|---|---|---|---|---|
+| `PLAN_001` | error | yes | lint | tasks.toml is not valid TOML |
+| `PLAN_002` | error | yes | lint | the plan has no [[task]] |
+| `PLAN_003` | error | yes | lint | a task is missing a required field: id, title or role |
+| `PLAN_004` | error | yes | lint | two tasks share an id |
+| `PLAN_005` | error | yes | lint | a task depends on a task the plan does not have |
+| `PLAN_006` | error | yes | lint | tasks depend on each other in a cycle |
+| `PLAN_007` | error | yes | lint | a task's gate_rung is not an integer in 0..=6 |
+| `PLAN_008` | warning | no | lint | a task's role has no prompt template |
+| `PLAN_009` | warning | no | lint | a task names a model roko.toml does not configure |
+| `PLAN_010` | warning | no | lint | a task is reachable from no root task |
+| `PLAN_011` | warning | no | lint | a task sets gate_rung = 0 but has no verify steps |
+| `PLAN_012` | error | yes | lint | a task's acceptance_contract does not parse (an error), or it names a model by an alias (a warning) |
+| `PLAN_020` | error | yes | lint | an architecture queue task declares no depends_on array |
+| `PLAN_021` | error | yes | lint | an architecture queue task declares no context.read_files |
+| `PLAN_022` | error | yes | lint | an architecture queue task declares no files |
+| `PLAN_023` | error | yes | lint | an architecture queue task declares no verify steps |
+| `PLAN_024` | error | yes | lint | an architecture queue task declares no checked acceptance |
+| `PLAN_025` | error | yes | lint | an architecture queue task declares no required parity ledger rows |
+| `PLAN_026` | error | yes | lint | an architecture queue task's deferral metadata is incomplete |
+| `PLAN_030` | warning | no | lint | a task reads a file in a crate or package the workspace does not have |
+| `PLAN_031` | warning | no | lint | a task reads a file that does not exist and that no task it waits for creates |
+| `PLAN_032` | error | yes | lint | a task proposes creating a crate the workspace already has |
+| `PLAN_033` | error | yes | lint | a task claims a greenfield start in a workspace that has crates |
+| `PLAN_034` | error | yes | parser | the plan does not parse as plan run reads it |
+| `PLAN_035` | error | yes | parser | a task fails the task schema (a field its role requires is missing) |
+| `PLAN_036` | error | yes | parser | a task's role cannot write the files it declares |
+| `PLAN_037` | error | yes | lint | a task has no verify steps, so it can only end unverified (a warning under [meta] allow_unverified) |
+| `PLAN_038` | error | yes | lint | a [task.accept] entry is malformed or its test is missing from the plan (an error), or a verify step copies a test out of accept/ by hand (a warning) |
+| `PLAN_039` | warning | no | lint | a task sets hints plan run parses but does not act on |
+| `PLAN_040` | error | yes | lint | a task's rung hint is not a rung of its routing ladder |
+| `PLAN_041` | warning | no | lint | a task on the routing ladder pins a model |
+| `PLAN_042` | warning | no | lint | a verify step passes only while some text is absent (a negated grep) |
+| `PLAN_043` | warning | no | lint | a table sets a key plan run ignores |
+| `PLAN_044` | error | yes | lint | a verify step covers a criterion its task does not define (an error), or a criterion no step covers (a warning) |
+| `PLAN_045` | error | yes | lint | a task has open questions |
+| `PLAN_046` | warning | no | lint | a task's only acceptance is an acceptance_contract, which nothing enforces |
+| `PLAN_047` | warning | no | lint | a task sets speed_priority = "latency", which routes nothing |
+| `PLAN_048` | error | yes | lint | a scratch_dir task names no data in files |
+| `PLAN_049` | error | yes | lint | a scratch_dir task names files git tracks |
+| `PLAN_050` | warning | no | lint | a check hides its test runner's output |
+| `PLAN_051` | warning | no | lint | no verify step has a phase gate learning observes |
+| `PLAN_052` | warning | no | generation | a task creates a file its tools cannot write |
+| `PLAN_053` | warning | no | generation | a task uses a module another task writes without depending on it |
+| `PLAN_054` | error | yes | generation | a check reads only files no task writes, and fails: it can never pass |
+| `PLAN_055` | warning | no | generation | a check reads only files no task writes, and passes: it checks nothing its task does |
+| `PLAN_056` | warning | no | generation | a check reads roko's own state |
+| `PLAN_057` | warning | no | generation | an implementer's checks run code, but its tools leave out a shell |
+| `PLAN_058` | error | yes | generation | a check needs a file a later task writes, so it cannot pass when its task ends (a warning when the writer may run alongside, or the need is guessed) |
+| `PLAN_059` | warning | no | generation | a check cannot pass as written, on any machine |
+| `PLAN_060` | warning | no | generation | a check cannot run on this machine (`plan validate --dynamic`) |
+| `PLAN_061` | warning | no | generation | a task does not read a document its plan is written from |
+| `PLAN_062` | warning | no | generation | a file the plan's sources tell a task to delete or change is in no task's files |
+| `PLAN_063` | warning | no | generation | the plan's sources delete files only in words |
+| `PLAN_064` | warning | no | generation | the plan's sources give a task a tier its stated size is over |
+| `PLAN_TIER_SIZE` | warning | no | policy | a task is over its tier's size limits |
+| `PLAN_CONCURRENT_OVERLAP` | error | no | policy | two tasks that can run at the same time write overlapping files (a run still runs them, one after the other) |
+| `PLAN_BUDGET_TASKS` | error | yes | policy | the plan has more tasks than its lane allows |
+| `PLAN_BUDGET_TOTAL` | error | yes | policy | meta.total is not the plan's task count |
+| `PLAN_BUDGET_PARALLEL` | error | yes | policy | meta.max_parallel is 0, or more than the plan's tasks |
+| `PLAN_BUDGET_FILES` | error | yes | policy | a task declares more files than its lane allows |
+| `PLAN_BUDGET_READ_FILES` | error | yes | policy | a task reads more files than its lane allows |
+| `PLAN_BUDGET_VERIFY` | error | yes | policy | a task has more verify steps than its lane allows |
+| `PLAN_VERIFY_OWNER` | error | yes | policy | a task has fewer verify steps than its lane requires |
+| `PLAN_BUDGET_SYMBOLS` | error | yes | policy | a task declares more context.symbols than its lane allows |
+| `PLAN_BUDGET_ANTI_PATTERNS` | error | yes | policy | a task declares more context.anti_patterns than its lane allows |
+| `PLAN_BUDGET_PRIOR_FAILURES` | error | yes | policy | a task declares more context.prior_failures than its lane allows |
+| `PLAN_BUDGET_CONTEXT` | error | yes | policy | a task's declared context is more bytes than its lane allows |
+| `PLAN_OUTPUT_PATH` | error | yes | policy | a task's files entry is not a safe path in the repository |
+| `PLAN_VERIFY_DUPLICATE` | error | yes | policy | tasks repeat the same verify command (FAST lane) |
+| `PLAN_FRAGMENTED_OWNERSHIP` | error | yes | policy | a file is split across more serial tasks than the lane allows (FAST lane) |
+| `PLAN_CONTEXT_ROOT` | error | yes | policy | the workspace root does not resolve |
+| `PLAN_CONTEXT_PATH` | error | yes | policy | a read_files entry is not a safe path in the repository |
+| `PLAN_CONTEXT_MISSING` | error | yes | policy | a read_files entry does not exist and no dependency creates it (the lint reports it as PLAN_030 or PLAN_031) |
+| `PLAN_CONTEXT_READ` | error | yes | policy | a read_files entry cannot be read as UTF-8 text |
+| `PLAN_CONTEXT_FILE_TYPE` | error | yes | policy | a read_files entry is not a regular file inside the workspace |
+| `PLAN_CONTEXT_RANGE` | error | yes | policy | a read_files line range is malformed or outside its file |
+| `PLAN_CONTEXT_RANGE_BUDGET` | error | yes | policy | a read_files line range spans more lines than the lane allows |
+| `PLAN_CONTEXT_SYMBOL` | error | yes | policy | an explicit symbol anchor is in none of the task's read_files |
+| `PLAN_ARTIFACT_MISSING` | error | yes | policy | the plan directory has no tasks.toml |
+| `PLAN_PARSE` | error | yes | authoring | the plan source an editor or a revision sent does not parse |
+| `ACCEPT_001` | error | yes | contract | an acceptance_contract's version is not 1 |
+| `ACCEPT_002` | error | yes | contract | an acceptance_contract gate is missing its id |
+| `ACCEPT_003` | error | yes | contract | an acceptance_contract gate is missing its command |
+| `ACCEPT_004` | error | yes | contract | an acceptance_contract no-stub requirement names no production path |
+| `ACCEPT_005` | error | yes | contract | an acceptance_contract structured-output requirement has no schema |
+| `ACCEPT_006` | error | yes | contract | an acceptance_contract review requirement has no reviewer_role_id |
+| `ACCEPT_007` | error | yes | contract | an acceptance_contract review min_confidence is outside 0.0..=1.0 |
+| `ACCEPT_008` | error | yes | contract | an acceptance_contract recovery requirement requires no evidence |
+| `ACCEPT_009` | error | yes | contract | an acceptance_contract parity ledger requirement declares no row |
+| `ACCEPT_010` | error | yes | contract | an acceptance_contract parity ledger row has no requirement_id |
+| `ACCEPT_011` | error | yes | contract | an acceptance_contract parity ledger row has no implementation evidence |
+| `ACCEPT_012` | error | yes | contract | an acceptance_contract parity ledger row has no source_ref |
+<!-- /plan-rules -->
+
 #### `roko plan run`
 
 The primary execution command. The Graph engine executes tasks through the complete

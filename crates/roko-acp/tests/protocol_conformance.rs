@@ -16,11 +16,27 @@ use tokio::{
 struct TestHarness {
     client: TestClient,
     server_task: JoinHandle<Result<()>>,
+    /// The server's own workdir, when the harness made one; removed after
+    /// the server stops.
+    _workdir: Option<tempfile::TempDir>,
 }
 
 impl TestHarness {
+    /// A server in a workdir of its own, with no roko.toml and no global
+    /// config: what a test does leaves nothing in the source tree
+    /// (bug-5971dc), and a prompt reaches no provider of the machine's.
     async fn new() -> Self {
-        Self::new_with_config(AcpConfig::default()).await
+        let dir = tempfile::tempdir().expect("a workdir");
+        let config = AcpConfig::new(
+            dir.path(),
+            "default",
+            None,
+            dir.path().join(".roko/acp.log"),
+        )
+        .with_global_config(Some(dir.path().join("nonexistent-global.toml")));
+        let mut harness = Self::new_with_config(config).await;
+        harness._workdir = Some(dir);
+        harness
     }
 
     async fn new_with_config(config: AcpConfig) -> Self {
@@ -35,6 +51,7 @@ impl TestHarness {
         Self {
             client: TestClient::new(client_input, client_output),
             server_task,
+            _workdir: None,
         }
     }
 

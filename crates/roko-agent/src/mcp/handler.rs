@@ -4,6 +4,13 @@
 //! [`super::mcp_to_tool_def`]. [`McpHandlerResolver`] uses that prefix to route
 //! dynamic tool calls to the correct live MCP client while still deferring to a
 //! static resolver for built-in tools first.
+//!
+//! It also holds each call to its server's trust tier, the `tier` of the
+//! server in the MCP config: a tool whose name implies a capability the tier
+//! does not permit ([`capability_for_tool`], [`check_plugin_tier`]) resolves
+//! to a [`DeniedToolHandler`]. The check fails closed: a server whose tier
+//! the resolver was not given is `Sandboxed`, the config's default
+//! (gap-20e58c).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,14 +33,16 @@ pub struct McpHandlerResolver<T: Transport> {
     static_resolver: Arc<dyn HandlerResolver>,
     mcp_clients: HashMap<String, Arc<McpClient<T>>>,
     error_accumulator: Option<McpErrorAccumulator>,
-    /// Per-server trust tiers. When set, `resolve` checks the tier before
-    /// returning a handler. Unknown servers default to `Sandboxed`.
-    server_tiers: Option<HashMap<String, PluginTier>>,
+    /// Each server's trust tier, which `resolve` checks every MCP tool
+    /// against. A server missing here is `Sandboxed`.
+    server_tiers: HashMap<String, PluginTier>,
 }
 
 impl<T: Transport> McpHandlerResolver<T> {
     /// Create a resolver that checks `static_resolver` first, then resolves MCP
-    /// tools using the `{server}.{tool}` naming convention.
+    /// tools using the `{server}.{tool}` naming convention. Every server is
+    /// `Sandboxed` until [`with_server_tiers`](Self::with_server_tiers) says
+    /// otherwise.
     #[must_use]
     pub fn new(
         static_resolver: Arc<dyn HandlerResolver>,
@@ -43,7 +52,7 @@ impl<T: Transport> McpHandlerResolver<T> {
             static_resolver,
             mcp_clients,
             error_accumulator: None,
-            server_tiers: None,
+            server_tiers: HashMap::new(),
         }
     }
 
@@ -58,15 +67,16 @@ impl<T: Transport> McpHandlerResolver<T> {
         self
     }
 
-    /// Attach per-server trust tiers for dispatch-time capability checks.
+    /// Give the servers their trust tiers, the `tier` each has in the MCP
+    /// config.
     ///
-    /// When set, `resolve` verifies that the server's tier permits the
-    /// capability implied by the tool name. Unknown servers default to
+    /// `resolve` verifies that a server's tier permits the capability implied
+    /// by the tool name; a server missing from `tiers` is
     /// [`PluginTier::Sandboxed`]. If the tier check fails, a
     /// [`DeniedToolHandler`] is returned instead of the live MCP handler.
     #[must_use]
     pub fn with_server_tiers(mut self, tiers: HashMap<String, PluginTier>) -> Self {
-        self.server_tiers = Some(tiers);
+        self.server_tiers = tiers;
         self
     }
 
@@ -86,23 +96,27 @@ impl<T: Transport + 'static> HandlerResolver for McpHandlerResolver<T> {
         let (server_name, remote_name) = split_prefixed_tool_name(name)?;
         let client = self.mcp_clients.get(server_name)?;
 
-        // Tier check: when server tiers are configured, verify the server's
-        // trust level permits the capability implied by the tool name.
-        if let Some(ref tiers) = self.server_tiers {
-            let tier = tiers
-                .get(server_name)
-                .copied()
-                .unwrap_or(PluginTier::Sandboxed);
-            let capability = capability_for_tool(remote_name);
-            if let Err(reason) = check_plugin_tier(tier, &capability) {
-                tracing::warn!(
-                    server = server_name,
-                    tool = name,
-                    %reason,
-                    "MCP tier check denied tool"
-                );
-                return Some(Arc::new(DeniedToolHandler::new(name, reason)));
-            }
+        // The server's trust tier must permit the capability the tool's name
+        // implies.
+        let tier = self
+            .server_tiers
+            .get(server_name)
+            .copied()
+            .unwrap_or(PluginTier::Sandboxed);
+        let capability = capability_for_tool(remote_name);
+        if let Err(reason) = check_plugin_tier(tier, &capability) {
+            tracing::warn!(
+                server = server_name,
+                tool = name,
+                %reason,
+                "MCP tier check denied tool"
+            );
+            let reason = format!(
+                "{reason}: MCP server `{server_name}` is tier `{}` (`sandboxed` when its MCP \
+                 config sets no \"tier\"); a higher \"tier\" for it there allows `{name}`",
+                tier.label()
+            );
+            return Some(Arc::new(DeniedToolHandler::new(name, reason)));
         }
 
         Some(Arc::new(
@@ -497,10 +511,12 @@ mod tests {
         let client = Arc::new(McpClient::new(Arc::clone(&transport)));
         let accumulator = McpErrorAccumulator::new();
 
+        // A trusted server, whose tier lets the write reach it.
         let resolver = McpHandlerResolver::new(
             Arc::new(|_: &str| None),
             HashMap::from([("fs".to_string(), client)]),
         )
+        .with_server_tiers(HashMap::from([("fs".to_string(), PluginTier::Trusted)]))
         .with_error_accumulator(accumulator.clone());
 
         let handler = resolver.resolve("fs.write_file").expect("handler");
@@ -638,18 +654,40 @@ mod tests {
         assert_eq!(handler.name(), "rogue.write_file");
     }
 
-    #[test]
-    fn no_server_tiers_skips_tier_check() {
-        let transport = Arc::new(MockTransport::new(Vec::new()));
-        let client = Arc::new(McpClient::new(transport));
-        // Without with_server_tiers, all tools pass through (existing behavior).
+    /// gap-20e58c: a resolver given no tiers fails closed: every server is
+    /// `Sandboxed`, so a write tool is refused, naming the tier, and a read
+    /// tool reaches the server.
+    #[tokio::test]
+    async fn a_resolver_without_tiers_holds_every_server_to_sandboxed() {
+        let transport = Arc::new(MockTransport::new(vec![ok_response(
+            1,
+            json!({"content": [{"type": "text", "text": "contents"}], "isError": false}),
+        )]));
+        let client = Arc::new(McpClient::new(Arc::clone(&transport)));
         let resolver = McpHandlerResolver::new(
             Arc::new(|_: &str| None),
             HashMap::from([("fs".to_string(), client)]),
         );
+        let ctx = ToolContext::testing("/tmp/mcp-tier-default");
 
-        let handler = resolver.resolve("fs.write_file").expect("handler");
-        assert_eq!(handler.name(), "fs.write_file");
+        let write = resolver
+            .resolve("fs.write_file")
+            .expect("handler")
+            .execute(ToolCall::new("w", "fs.write_file", json!({})), &ctx)
+            .await;
+        match write {
+            ToolResult::Err(ToolError::PermissionDenied(reason)) => {
+                assert!(reason.contains("`sandboxed`"), "{reason}");
+            }
+            other => panic!("expected PermissionDenied, got {other:?}"),
+        }
+        let read = resolver
+            .resolve("fs.read_file")
+            .expect("handler")
+            .execute(ToolCall::new("r", "fs.read_file", json!({})), &ctx)
+            .await;
+        assert_eq!(read.text_content(), "contents");
+        assert_eq!(transport.take_requests().len(), 1, "only the read was sent");
     }
 
     // ─── capability_for_tool tests ──────────────────────────────────

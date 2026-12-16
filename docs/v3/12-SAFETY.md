@@ -327,9 +327,12 @@ Five plugin tiers bound what a plugin or an MCP server may do:
 tier; the capability a tool needs is read from its name. ACP applies it at `Sandboxed` to the
 tools of every MCP server an editor session connects (`roko-acp/src/bridge_events/tools.rs`),
 so they may read but not write, run commands or reach the network. The in-process MCP handler
-resolver (`roko-agent/src/mcp/handler.rs`) applies it only when it is given server tiers, which
-no production path does: the `tier` of a server in an MCP config file is parsed and listed, not
-enforced. Only Trusted and Kernel plugins may read secrets (`PluginTier::allows_secrets`).
+resolver (`roko-agent/src/mcp/handler.rs`) applies it to every tool of the MCP servers in an MCP
+config file (`.mcp.json` or `[agent] mcp_config`) that roko's own tool loops call: each server at
+its configured `tier`, `Sandboxed` when it sets none, so a call its tier does not permit is
+refused with the tier in the reason (`McpRuntime::resolver`, gap-20e58c). A Claude CLI run gets
+the same servers through `--mcp-config` and calls them itself; the tier does not reach those
+calls. Only Trusted and Kernel plugins may read secrets (`PluginTier::allows_secrets`).
 
 ### 3.3 Relation to Recent Research
 

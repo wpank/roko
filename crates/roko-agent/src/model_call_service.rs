@@ -3305,8 +3305,10 @@ printf '%s\n' '{"type":"result","session_id":"s","model":"glm-4.7","total_cost_u
         // An unknown model key needs a command to run (gap-fd44df).
         let mut config = RokoConfig::default();
         config.agent.command = Some("cat".to_string());
+        let workspace = tempfile::tempdir().expect("tempdir");
         let svc = ModelCallService::new("default".into())
             .with_config(config)
+            .with_immune_root(workspace.path())
             .with_cascade_router(Arc::clone(&recorder));
 
         let response = svc
@@ -3323,7 +3325,10 @@ printf '%s\n' '{"type":"result","session_id":"s","model":"glm-4.7","total_cost_u
         // An unknown model key needs a command to run (gap-fd44df).
         let mut config = RokoConfig::default();
         config.agent.command = Some("cat".to_string());
-        let svc = ModelCallService::new("default".into()).with_config(config);
+        let workspace = tempfile::tempdir().expect("tempdir");
+        let svc = ModelCallService::new("default".into())
+            .with_config(config)
+            .with_immune_root(workspace.path());
 
         let response = svc
             .call(user_request("ux34-model", "no router attached"))
@@ -3565,8 +3570,10 @@ printf '%s\n' '{"type":"result","session_id":"s","model":"glm-4.7","total_cost_u
         let recorder = Arc::new(TestCascadeRecorder::default());
         let mut config = RokoConfig::default();
         config.agent.command = Some("false".to_string());
+        let workspace = tempfile::tempdir().expect("tempdir");
         let svc = ModelCallService::new("default".into())
             .with_config(config)
+            .with_immune_root(workspace.path())
             .with_cascade_router(Arc::clone(&recorder));
 
         let result = svc.call(user_request(model, "this should fail")).await;

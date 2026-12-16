@@ -9,13 +9,16 @@ goal = "tooling"
 size = "M"
 subsystem = ["roko-agent", "roko-cli", "roko-serve", "roko-acp", "roko-agent-server", "roko-gate"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-16
 last_verified = 2026-12-09
 source = "W2's TMPDIR, HOME and worktree probe of main e440a3d02's 241 test binaries (refactor round, 2026-12-09)"
 discovered_from = "agent:W2 (refactor round 2026-12-09), while fixing bug-234204"
 anchors = ["crates/roko-agent/src/tool_loop/agent_wrapper.rs::ToolLoopAgent::new", "crates/roko-agent/src/immune_boundary.rs::wrap_provider_agent"]
 lane = "rust-cold"
 links = { depends_on = [], blocks = [], related = ["bug-234204"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -q 'Tests leave no roko state in the checkout' .github/workflows/ci.yml && grep -rqw 'fn an_unkeyed_registry_writes_no_record' crates/roko-agent/src && cargo test -p roko-agent --lib an_unkeyed_registry_writes_no_record && cargo test -p roko-cli --test plan_validate five_stale_plans_pass_plan_validate"
 +++
 
 ## Problem
@@ -66,3 +69,38 @@ Defaults that fall back to the process's cwd when a caller passes no root:
 ## Done when
 
 A run of each binary above, with its package dir as cwd, leaves no `.roko` there.
+
+## Notes
+
+2026-12-16 (R2-8, refactor round 2): every writer at 7af3bd6a6 found and fixed. The probe ran all 226 test binaries
+of the workspace one at a time, each with an empty TMPDIR and HOME and its package dir as cwd, listed everything new
+under any `.roko` of the worktree (empty directories included), and bisected each binary that left something by
+module, then by test. The writers:
+
+- The agent PID registry (`roko-agent/src/process/registry.rs`) used the current directory as its workspace until a
+  process keyed it, so every test binary that registered a child left `.roko/runtime/agent-pids/`, sometimes with a
+  record, in its crate: roko-agent, roko-cli, roko-gate, roko-serve, `tests/`. Now an unkeyed registry keeps its
+  records in memory only. The CLI keys it at startup and the ACP server for its editor's workspace, so roko's own
+  processes are unchanged (`an_unkeyed_registry_writes_no_record`, red on 7af3bd6a6: the record path was
+  `crates/roko-agent/.roko/runtime/agent-pids/4343-7.json`).
+- The immune ledgers: tests that built an agent with no immune root or working dir, so the provider boundary or the
+  tool loop fell back to the cwd. roko-agent lib: `model_call_service::tests::force_backend_*` (3),
+  `openai_compat_backend::tests::api_model_tool_calls_reach_the_live_output`,
+  `provider::openai_compat::tests::mcp_bridge_http_executes_discovered_tool_through_live_client`, eight
+  `provider::tests`; roko-agent's `provider_integration`, `subprocess_safety_parity` and `gemini_integration`. Each
+  now passes a temp directory. Every production caller already passes its workspace, so the cwd fallback in
+  `wrap_provider_agent` and `ToolLoopAgent::new` stays.
+- The sidecar's log, `.roko/agents/<id>/log` relative to the cwd by default: roko-agent-server's `messaging` tests
+  and its `sidecar_integration` and `relay_registration` tests now log to a temp directory.
+- The checkout's root `.roko`: `five_stale_plans_pass_plan_validate` ran `roko plan validate` in the repository, so
+  `roko` wrote its log and took its workspace lock there. It now validates a copy of each plan, with the files its
+  tasks read and the repository's `roko.toml`, in a temp workspace.
+- roko-acp lib's `.roko/learn/provider-health.json.lock` (`SessionManager::new(PathBuf::from("."))`): gone with
+  bug-c3c2dc's change, since a registry that recorded nothing no longer writes on drop.
+
+Two more writers are fixed on other branches of the round: roko-acp's `tests/protocol_conformance.rs` ran its server in
+the crate dir (work/r2-acp 52c7c5fae), and `routes::gateway`'s two tests wrote roko-serve's immune lock (the file is
+deleted on work/r2-serve). With those merged, a full run of the workspace's tests leaves nothing in the checkout.
+
+The guard: CI's Test + Clippy job runs "Tests leave no roko state in the checkout" after `cargo test --workspace`. It
+fails on any file or empty directory in a `.roko` of the checkout that git does not track.

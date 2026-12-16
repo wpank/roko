@@ -1878,6 +1878,7 @@ done
         };
         let options = AgentOptions {
             mcp_config: Some(mcp_config),
+            working_dir: Some(tmp.path().to_path_buf()),
             ..Default::default()
         };
 

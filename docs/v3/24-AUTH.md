@@ -272,7 +272,6 @@ and `"read"`.
 | `/api/api-keys` | `admin` |
 | `/api/agent-tokens` | `admin` |
 | `/api/relay-tokens` | `admin` |
-| `/api/secrets` | `admin` |
 | `/api/config` | `admin` |
 | `/api/registries` | `admin` |
 | `/api/safety` | `admin` |

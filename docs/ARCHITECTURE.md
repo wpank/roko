@@ -753,8 +753,9 @@ it starts (`crates/roko-serve/src/state.rs`).
   reads `GET /api/statehub/snapshot`, then follows `GET /api/events`. It folds the events in TypeScript
   (`lib/runState.ts`) the way the server folds them (`DashboardSnapshot::apply` in
   `crates/roko-core/src/dashboard_snapshot.rs`). A fix to one fold usually needs the other.
-- **The inference gateway.** roko-gateway is used only by roko-serve. Agent dispatch on the plan path does not go
-  through it.
+- **The inference gateway.** Nothing uses roko-gateway: roko-serve's gateway routes, its only host, had no client
+  and were removed (find-83dd18), and agent dispatch on the plan path never went through it. Whether to park or
+  delete the crate is open (find-b54aa9).
 
 **ACP is its own path.** roko-acp (`crates/roko-acp/`) answers an editor's prompt in `handle_session_prompt`
 (`bridge_events/mod.rs`). It does not use the Graph engine. It dispatches a single agent with provider failover, or

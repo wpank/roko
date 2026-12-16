@@ -60,6 +60,16 @@ Every route is auth/RBAC surface and code kept compiling against serve's state; 
    `require_route_permission` give a JWT caller its scope's role.
 3. roko-gateway: park or delete per SERVE-07; drop the unpublished `ServerEvent::Inference*` variants with it.
 
+## Decision needed
+
+Deleting `/api/meta/agents` is more than a dead route: it removes the only host of the R04 meta-agent activation
+flow, which the canonical docs describe as live (`docs/v3/12-SAFETY.md` "R04 scoped recursive-safety status" and
+§4.4, `docs/v3/39-ROADMAP.md` §7.9, `docs/v3/31-SELF-HOSTING.md`, `docs/v3/35-ARCHITECTURE.md`'s roko-serve row),
+and leaves roko-agent's `CorrigibilityPipelineGraph`, `RecursiveSafetyMonitor` and the meta-agent lifecycle types
+without a caller. R2-7 tried the deletion (meta.rs, `AppState::meta_agents`, the arenas acceptance path and its test,
+the OpenAPI stubs, guard row and docs) and backed it out unbuilt: whether R04 stays a product feature is Will's call,
+and the docs above change with it.
+
 ## Done when
 
 `rg -n 'meta::routes|team::routes' crates/roko-serve/src` is empty or the item records why one stays, and the

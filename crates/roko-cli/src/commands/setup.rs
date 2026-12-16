@@ -90,7 +90,7 @@ async fn cmd_setup_quick(workdir: &std::path::Path) -> Result<i32> {
     // ── Step 3: Init + write config ─────────────────────────────────────
     println!("\n[3/4] Initializing workspace...");
     if roko_cli::init::needs_init(workdir) {
-        cmd_init(Some(workdir.to_path_buf()), false, None, None, false).await?;
+        cmd_init(workdir.to_path_buf(), false, None, None, false).await?;
         println!("  Created .roko/ and roko.toml");
     } else {
         println!("  roko.toml already exists, skipping init.");
@@ -187,7 +187,7 @@ async fn cmd_setup_interactive(cli: &Cli, workdir: &std::path::Path, yes: bool) 
     // ── Step 3: Init if needed ──────────────────────────────────────────
     if roko_cli::init::needs_init(workdir) {
         println!("\n[3/5] Initializing workspace...");
-        cmd_init(Some(workdir.to_path_buf()), false, None, None, false).await?;
+        cmd_init(workdir.to_path_buf(), false, None, None, false).await?;
         println!("  Created .roko/ and roko.toml");
     } else {
         println!("\n[3/5] Workspace already initialized (roko.toml exists)");

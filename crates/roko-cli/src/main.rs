@@ -505,7 +505,8 @@ fn is_subcommand(cmd: &clap::Command, word: &str) -> bool {
 #[derive(Debug, Subcommand)]
 enum Command {
     // ── Core workflow ────────────────────────────────────────────────
-    /// Create `.roko/` and a default `roko.toml` in `path` (default: cwd).
+    /// Create `.roko/` and a default `roko.toml` in `path` (default: the
+    /// global `--workdir`, else `--repo`, else the current directory).
     ///
     /// The model ladder climbs only models this machine runs: the providers
     /// whose API key is set (in the shell or `~/.roko/.env`) or whose agent
@@ -519,7 +520,8 @@ Examples:
   roko init --model glm-4-7         Run every task on one model
   roko init --demo                  Initialize and seed demo data")]
     Init {
-        /// Directory to initialize (default: current dir).
+        /// Directory to initialize (default: `--workdir`, else `--repo`, else
+        /// the current directory).
         path: Option<PathBuf>,
         /// Generate cloud-ready defaults for deployment.
         #[arg(long)]
@@ -1768,7 +1770,8 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
             profile,
             demo,
         } => {
-            commands::util::cmd_init(path, cloud, profile, cli.model.clone(), demo).await?;
+            let target = init_target(cli, path)?;
+            commands::util::cmd_init(target, cloud, profile, cli.model.clone(), demo).await?;
             Ok(EXIT_SUCCESS)
         }
         Command::Run {
@@ -2104,6 +2107,35 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
 /// flag differently.
 fn resolve_workdir(cli: &Cli) -> PathBuf {
     cli.workdir.clone().unwrap_or_else(|| resolve_repo(cli))
+}
+
+/// The directory `roko init` initializes: its positional `path`, else the
+/// workspace the global `--workdir` or `--repo` names ([`resolve_workdir`]),
+/// else the current directory. A positional path that names another
+/// directory than those flags is refused rather than one of them ignored.
+fn init_target(cli: &Cli, path: Option<PathBuf>) -> Result<PathBuf> {
+    let named = (cli.workdir.is_some() || cli.repo.is_some()).then(|| resolve_workdir(cli));
+    match (path, named) {
+        (Some(path), Some(named)) if !same_directory(&path, &named) => bail!(
+            "init {} names another directory than --workdir/--repo {}; give one of them",
+            path.display(),
+            named.display()
+        ),
+        (Some(path), _) => Ok(path),
+        (None, Some(named)) => Ok(named),
+        (None, None) => Ok(PathBuf::from(".")),
+    }
+}
+
+/// Whether `a` and `b` name one directory: compared resolved when both exist,
+/// else as absolute paths.
+fn same_directory(a: &Path, b: &Path) -> bool {
+    let resolve = |path: &Path| {
+        path.canonicalize()
+            .or_else(|_| std::path::absolute(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    resolve(a) == resolve(b)
 }
 
 /// The workspace an ACP server serves: `--workdir` as given, else the

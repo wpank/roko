@@ -287,6 +287,67 @@ fn init_writes_the_default_viability_policy() {
     assert_eq!(origin, PolicyOrigin::Person);
 }
 
+/// bug-173d28: the global `--workdir` and `--repo` name the directory `roko
+/// init` initializes, wherever it runs from: that directory gets `roko.toml`,
+/// `.roko/` and `.gitignore`, and the current directory gets nothing. A
+/// positional path that names another directory is refused.
+#[test]
+fn init_initializes_the_global_workdir() {
+    let entries = |dir: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("read dir")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    for flag in ["--workdir", "--repo"] {
+        let cwd = TempDir::new().expect("tempdir");
+        let workspace = TempDir::new().expect("tempdir");
+        Command::cargo_bin("roko")
+            .unwrap()
+            .isolated()
+            .current_dir(cwd.path())
+            .args(["--no-serve", flag])
+            .arg(workspace.path())
+            .arg("init")
+            .assert()
+            .success();
+        assert!(
+            workspace.path().join("roko.toml").is_file(),
+            "roko {flag} <dir> init wrote no roko.toml in <dir>: {:?}",
+            entries(workspace.path())
+        );
+        assert!(
+            workspace.path().join(".roko/signals.jsonl").is_file(),
+            "roko {flag} <dir> init made no workspace state in <dir>"
+        );
+        assert_eq!(
+            entries(cwd.path()),
+            Vec::<String>::new(),
+            "roko {flag} <dir> init wrote into the directory it ran from"
+        );
+
+        let elsewhere = TempDir::new().expect("tempdir");
+        let assert = Command::cargo_bin("roko")
+            .unwrap()
+            .isolated()
+            .current_dir(cwd.path())
+            .args(["--no-serve", flag])
+            .arg(workspace.path())
+            .arg("init")
+            .arg(elsewhere.path())
+            .assert()
+            .failure();
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+        assert!(
+            stderr.contains("names another directory"),
+            "roko {flag} <dir> init <other> did not refuse the disagreement:\n{stderr}"
+        );
+        assert_eq!(entries(elsewhere.path()), Vec::<String>::new());
+    }
+}
+
 // -----------------------------------------------------------------------
 // 3. status --surfaces produces parseable output
 // -----------------------------------------------------------------------

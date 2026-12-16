@@ -208,14 +208,14 @@ pub(crate) async fn cmd_headless(cli: &Cli) -> Result<i32> {
     Ok(EXIT_SUCCESS)
 }
 
+/// `roko init`: make `target` a roko workspace.
 pub(crate) async fn cmd_init(
-    path: Option<PathBuf>,
+    target: PathBuf,
     cloud: bool,
     profile: Option<String>,
     model: Option<String>,
     demo: bool,
 ) -> Result<()> {
-    let target = path.unwrap_or_else(|| PathBuf::from("."));
     let config_path = target.join("roko.toml");
     // What a new roko.toml holds is worked out before anything is written,
     // so an unknown --profile or --model leaves the directory as it was.

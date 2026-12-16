@@ -315,7 +315,7 @@ pub(super) fn extension_value<T: serde::de::DeserializeOwned>(
 
 /// Every canonical checkpoint under `.roko/state/graph/`: the plan id its
 /// manifest records, with the manifest's path. Unreadable manifests are left
-/// out. `roko backlog audit` finds checkpoints whose plan is gone with this.
+/// out. `roko plan audit` finds checkpoints whose plan is gone with this.
 #[must_use]
 pub fn canonical_checkpoint_plans(workdir: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(canonical_root(workdir)) else {

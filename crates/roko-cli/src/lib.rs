@@ -220,7 +220,6 @@ pub mod spec_red_on_base;
 pub mod status;
 pub mod status_view;
 pub mod subscriptions;
-pub mod surface_inventory;
 pub mod task_accept;
 pub mod task_parser;
 pub mod term_style;

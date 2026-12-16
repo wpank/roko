@@ -18,6 +18,45 @@ use commands::plan::PlanRunArgs;
 use tempfile::tempdir;
 use tokio::fs;
 
+/// find-423acc: `roko --help`'s COMMAND GROUPS name every visible command
+/// once and nothing else, and no command's about lists its subcommands (a
+/// list that drifted from them, as `plan`'s named 6 of 20).
+#[test]
+fn command_groups_cover_the_visible_commands() {
+    let cmd = Cli::command();
+    let visible: BTreeSet<&str> = cmd
+        .get_subcommands()
+        .filter(|sub| !sub.is_hide_set())
+        .map(clap::Command::get_name)
+        .collect();
+    let mut grouped = BTreeSet::new();
+    for (group, commands) in COMMAND_GROUPS {
+        for name in *commands {
+            assert!(
+                visible.contains(name),
+                "{group} names `{name}`, which is not a visible command"
+            );
+            assert!(grouped.insert(*name), "`{name}` is in two groups");
+        }
+    }
+    let ungrouped: Vec<_> = visible.difference(&grouped).collect();
+    assert!(ungrouped.is_empty(), "no group lists {ungrouped:?}");
+
+    let help = Cli::command().render_long_help().to_string();
+    assert!(help.contains(command_groups_help()), "{help}");
+    for sub in cmd.get_subcommands() {
+        let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
+        let names_a_subcommand = sub
+            .get_subcommands()
+            .any(|inner| about.contains(&format!("({}, ", inner.get_name())));
+        assert!(
+            !names_a_subcommand,
+            "`{}` lists subcommands: {about}",
+            sub.get_name()
+        );
+    }
+}
+
 #[test]
 fn cli_parses_no_args() {
     // With no args and no subcommand, cli.prompt and cli.command are None.
@@ -675,12 +714,6 @@ fn cli_parses_status_quick_flag() {
         cli.command,
         Some(Command::Status { quick: true, .. })
     ));
-}
-
-#[test]
-fn cli_rejects_status_quick_with_surfaces() {
-    let result = Cli::try_parse_from(["roko", "status", "--quick", "--surfaces"]);
-    assert!(result.is_err(), "--quick and --surfaces should conflict");
 }
 
 #[test]

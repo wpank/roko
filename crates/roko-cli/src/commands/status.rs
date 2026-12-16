@@ -6,8 +6,7 @@
 //! so a script, the portal or an agent sees by JSON what a person sees: the summary is
 //! [`roko_cli::status_view::WorkspaceStatus`] with its Next command, and the internals are
 //! [`StatusDetails`], collected once. Nothing in the JSON is computed for it alone, and nothing is
-//! spliced into it by hand. `--quick` (three lines of setup health) and `--surfaces` (the surface
-//! inventory) are separate modes.
+//! spliced into it by hand. `--quick` (three lines of setup health) is a separate mode.
 
 use crate::*;
 use roko_cli::status::{StatusDiagnostic, unpriced_calls_summary};
@@ -19,7 +18,6 @@ pub(crate) async fn cmd_status(
     cli: &Cli,
     quick: bool,
     cfactor: bool,
-    surfaces: bool,
     details: bool,
 ) -> Result<i32> {
     let workdir = resolve_workdir(cli);
@@ -30,11 +28,6 @@ pub(crate) async fn cmd_status(
 
     if quick {
         return Ok(print_quick_status(&workdir));
-    }
-    if surfaces {
-        let inventory = roko_cli::surface_inventory::full_inventory();
-        roko_cli::surface_inventory::print_table(&inventory, cli.json);
-        return Ok(EXIT_SUCCESS);
     }
 
     let status = status_view::collect(&workdir).await;

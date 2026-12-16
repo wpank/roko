@@ -40,7 +40,7 @@ What each subsystem is and where it lives. The table makes no maturity or status
 | ACP server | Agent Client Protocol server for editors | `crates/roko-acp/` |
 | Inference gateway | Provider routing and fallback, caching, cost accounting | `crates/roko-gateway/` |
 | MCP | MCP client plus roko's own MCP servers | `crates/roko-agent/src/mcp/`, `crates/roko-mcp-*/` |
-| TUI and chat | ratatui dashboard (`roko dashboard`) with a file watcher; `roko chat` REPL | `crates/roko-cli/src/tui/` (`fs_watch.rs`), `crates/roko-cli/src/chat.rs` |
+| TUI and chat | ratatui dashboard (`roko dashboard`) with a file watcher; the chat REPL bare `roko` starts on a terminal (`roko agent chat` for one agent) | `crates/roko-cli/src/tui/` (`fs_watch.rs`), `crates/roko-cli/src/unified.rs`, `crates/roko-cli/src/chat.rs` |
 | GitHub integration | `roko github status`; `GitHubOps` trait with no-op and live adapters; `[github]` config | `crates/roko-cli/src/commands/github.rs`, `crates/roko-cli/src/github_ops.rs`, `crates/roko-cli/src/github_ops_impl.rs`, `roko.toml` |
 | Plugins | Plugin manifests, declarative tools, capability policy, dependency resolution | `crates/roko-plugin/` |
 | Chain primitives | Chain client plus local registry, marketplace, arena and DeFi state machines; parked (see below) | `crates/roko-chain/` |
@@ -189,7 +189,7 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 |---|---|
 | `roko plan list/show/create` | Manage plans |
 | `roko plan run <dir>` | Execute plans through the Graph engine (the only engine). On a terminal it shows the live view: a line per task and a footer of tasks, time and spend, then a summary ending in one Next command; `--tui` opens the dashboard instead. `--no-holdout` runs it in maximize mode (decision 4115) |
-| `roko plan generate/regenerate` | Generate a plan from a prompt, file, notes or backlog spec (runs nothing), or regenerate one in place |
+| `roko plan generate/regenerate` | Generate a plan from a prompt, file or notes (runs nothing), or regenerate one in place |
 | `roko plan import --mori <dir>` | Import mori plan directories (`.mori/plans/<plan>/`) as roko plans, their checks included; no model runs |
 | `roko plan index` | Rebuild or verify the deterministic plans index |
 | `roko plan pause/resume/cancel` | Pause, resume, or cancel a running plan |
@@ -197,7 +197,7 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | `roko plan status <dir>` | Show a plan's last run in the run view's style: each task as the run left it, the plan check, where the work went, and Next |
 | `roko plan queue show/validate/init` | Queue manifest operations |
 | `roko plan validate <dir>` | Lint tasks.toml without executing: each problem once under its task, then `Ready to run` or what stops it, and Next |
-| `roko backlog list/audit/mark-done` | List `tmp/backlog` items, reconcile plan status against Graph runs, record closure evidence (`roko plan generate --from-backlog <ids>` turns specs into plans) |
+| `roko plan audit` | Reconcile each plan's `tasks.toml` statuses with the Graph runs on record; exits 1 on an error finding |
 
 ### Agents
 | Command | What it does |
@@ -429,7 +429,7 @@ Long-term priorities that still hold:
    capture writes only its episode and costs (find-e6f156; the table is in roko-learn's README).
    What is left: the vision loop, serve's bench dispatch and roko serve still write the router
    (find-c4e0f8).
-3. **roko tracks its own work**: the `roko work` CLI (it extends `roko backlog`, per
+3. **roko tracks its own work**: a `roko work` CLI over `work/items/` (today `tools/work.py`, per
    `work/README.md`) plus plan-task `closes = [...]` links, so that roko itself maintains the work
    graph.
 4. **Chain and economic runtime integration**: local witness, x402, marketplace, registry, arena

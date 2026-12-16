@@ -35,7 +35,6 @@
 | SurfaceEvent commands | `crates/roko-core/src/runtime_event.rs` | 7 variants: `TaskAssign`, `SlotFill`, `MacroAdjust`, `FlowCancel`, `FlowPause`, `FlowResume`, `HumanRespond` |
 | Autonomy model | `crates/roko-core/src/agent.rs` | `AutonomyLevel` (5 levels, 0-4), `AutonomyConfig` (per-capability `HashMap`) |
 | TUI tab/surface mapping | `crates/roko-cli/src/tui/tabs.rs` | `V2Surface` enum (7 identities), `Tab::v2_surfaces()` compatibility mapping |
-| Surface inventory | `crates/roko-cli/src/surface_inventory.rs` | `SurfaceEntry`, `SurfaceStatus`, `SurfaceKind`, `full_inventory()` |
 | Projection catalog + policies | `crates/roko-serve/src/projection_contract.rs` | `projection_policies()` returns 30 `ProjectionCatalogEntry` items with invalidation triggers |
 | SSE stream plumbing | `crates/roko-serve/src/routes/projections.rs` | `stream_projection()`, `stream_telemetry()` with cursor-based replay and lag recovery |
 | SurfaceEvent HTTP ingress | `crates/roko-serve/src/routes/run.rs` | `POST /api/surface-events` accepting `SurfaceEvent` JSON |
@@ -708,7 +707,6 @@ Graph (DAG), Timeline (Gantt). Design lineage: Ableton Live, Bitwig Grid, n8n.
 | V12 | Projection catalog with invalidation policies | `projection_policies()` returns 30 entries in `crates/roko-serve/src/projection_contract.rs` |
 | V13 | SSE streaming with cursor replay and lag recovery | `stream_projection()` in `crates/roko-serve/src/routes/projections.rs` |
 | V14 | StateHub history with time/version/resolution queries | `GET /api/statehub/{projection_id}/history` with RFC 3339 range, resolution coalescing |
-| V15 | Surface inventory documents wiring status | `full_inventory()` in `crates/roko-cli/src/surface_inventory.rs` |
 
 ### Product residuals
 
@@ -735,7 +733,6 @@ Graph (DAG), Timeline (Gantt). Design lineage: Ableton Live, Bitwig Grid, n8n.
 | SurfaceEvent enum | `crates/roko-core/src/runtime_event.rs` |
 | Autonomy model | `crates/roko-core/src/agent.rs` |
 | TUI tab/surface mapping | `crates/roko-cli/src/tui/tabs.rs` |
-| Surface inventory | `crates/roko-cli/src/surface_inventory.rs` |
 | TUI SurfaceEvent broadcast | `crates/roko-cli/src/tui/app/mod.rs` |
 | SurfaceEvent HTTP handler | `crates/roko-serve/src/routes/run.rs` |
 | v2 spec (predecessor) | `docs/v2/20-SURFACES.md` |

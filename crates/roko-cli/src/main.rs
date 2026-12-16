@@ -49,7 +49,6 @@ use agent_serve::AgentCmd;
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use commands::audit::AuditCmd;
-use commands::backlog::BacklogCmd;
 use commands::bench::BenchCmd;
 use commands::cache::CacheCmd;
 use commands::config_cmd::ConfigCmd;
@@ -199,7 +198,13 @@ pub(crate) struct AgentArgs {
     #[arg(long, global = true, env = "ROKO_ROLE")]
     pub(crate) role: Option<String>,
     /// Reasoning effort, over `[agent] default_effort` and the role's own.
-    #[arg(long, global = true, value_enum, ignore_case = true, env = "ROKO_EFFORT")]
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        ignore_case = true,
+        env = "ROKO_EFFORT"
+    )]
     pub(crate) effort: Option<Effort>,
 }
 
@@ -272,6 +277,76 @@ fn long_version() -> &'static str {
 }
 
 // -----------------------------------------------------------------------
+// Command groups
+// -----------------------------------------------------------------------
+
+/// The groups `roko --help` lists the commands in, in this order. Every
+/// visible command is in one group and every name is a visible command
+/// (`command_groups_cover_the_visible_commands` in main_tests), so the list
+/// cannot drift from the commands roko has. A group names top-level commands
+/// only: `roko help <command>` lists a command's subcommands.
+const COMMAND_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Core workflow",
+        &[
+            "init", "setup", "run", "status", "show", "diagnose", "doctor", "resume",
+        ],
+    ),
+    ("Planning", &["plan"]),
+    ("Agents", &["agent"]),
+    ("Research", &["research", "think", "note"]),
+    ("Knowledge", &["knowledge"]),
+    ("Learning", &["learn", "audit"]),
+    ("Jobs", &["job"]),
+    ("Benchmarks", &["bench", "demo"]),
+    ("Configuration", &["config"]),
+    ("Safety", &["safety", "effects"]),
+    ("Code intelligence", &["index", "impact"]),
+    ("Graphs and feeds", &["graph", "feed", "recipe", "trigger"]),
+    (
+        "Server",
+        &[
+            "serve", "acp", "daemon", "deploy", "worker", "showcase", "github",
+        ],
+    ),
+    ("Interactive", &["dashboard", "screenshot", "vision-loop"]),
+    ("Accounts", &["login", "logout", "whoami"]),
+    (
+        "Utilities",
+        &[
+            "cache",
+            "run-index",
+            "replay",
+            "history",
+            "inject",
+            "completions",
+            "new",
+            "explain",
+        ],
+    ),
+];
+
+/// `roko --help`'s COMMAND GROUPS section, written from [`COMMAND_GROUPS`].
+fn command_groups_help() -> &'static str {
+    use std::sync::OnceLock;
+    static HELP: OnceLock<String> = OnceLock::new();
+    HELP.get_or_init(|| {
+        let width = COMMAND_GROUPS
+            .iter()
+            .map(|(group, _)| group.len() + 1)
+            .max()
+            .unwrap_or(0);
+        let lines: Vec<String> = COMMAND_GROUPS
+            .iter()
+            .map(|(group, commands)| {
+                format!("  {:<width$} {}", format!("{group}:"), commands.join(", "))
+            })
+            .collect();
+        format!("COMMAND GROUPS:\n{}", lines.join("\n"))
+    })
+}
+
+// -----------------------------------------------------------------------
 // CLI structure
 // -----------------------------------------------------------------------
 
@@ -282,21 +357,7 @@ fn long_version() -> &'static str {
     version,
     long_version = long_version(),
     about = "Roko --- agent toolkit\n\nQuick start: roko setup, roko run \"<task>\", roko status\nRun roko help <command> for details.",
-    after_long_help = "\
-COMMAND GROUPS:
-  Core workflow:     init, run, status, doctor
-  Planning:          plan
-  Agents:            agent (create, start, stop, chat, serve)
-  Research:          research, think, note
-  Knowledge:         knowledge (query, dream, custody, archive)
-  Learning:          learn (router, experiments, efficiency, reflexes, inspect)
-  Jobs:              job
-  Benchmarks:        bench
-  Configuration:     config (providers, models, subscriptions, plugins, secrets, preset)
-  Code intelligence: index
-  Server:            serve, acp, daemon, deploy, worker
-  Interactive:       dashboard
-  Utilities:         cache, replay, history, inject, completions, new, explain"
+    after_long_help = command_groups_help()
 )]
 struct Cli {
     /// Override the config file (default: `./roko.toml`).
@@ -640,14 +701,11 @@ Examples:
     )]
     Status {
         /// Print a compact 3-line health summary (provider, learning state, workspace).
-        #[arg(long, conflicts_with = "cfactor", conflicts_with = "surfaces")]
+        #[arg(long, conflicts_with = "cfactor")]
         quick: bool,
         /// Compute and persist the latest C-Factor snapshot.
         #[arg(long)]
         cfactor: bool,
-        /// Print the CLI/TUI/backend surface inventory instead of session status.
-        #[arg(long)]
-        surfaces: bool,
         /// Print roko's internals too: signal counts, efficiency events by
         /// role, prompt experiments, adaptive gate thresholds, and cost by
         /// model and plan.
@@ -802,16 +860,11 @@ Examples:
     },
 
     // ── Planning ────────────────────────────────────────────────────
-    /// Manage plans (list, show, create, validate, run, generate).
+    /// Manage, generate and run plans.
     #[command(visible_alias = "p")]
     Plan {
         #[command(subcommand)]
         cmd: PlanCmd,
-    },
-    /// List and audit `tmp/backlog` items against the plan runs on record.
-    Backlog {
-        #[command(subcommand)]
-        cmd: BacklogCmd,
     },
 
     // ── Agents ──────────────────────────────────────────────────────
@@ -869,7 +922,7 @@ Examples:
     },
 
     // ── Jobs ────────────────────────────────────────────────────────
-    /// Manage marketplace jobs (list, create, match, show, execute, cancel).
+    /// Manage marketplace jobs.
     Job {
         #[command(subcommand)]
         cmd: JobCmd,
@@ -906,7 +959,7 @@ Examples:
     },
 
     // ── Feeds ────────────────────────────────────────────────────────
-    /// Inspect runtime data feeds (list, status).
+    /// Inspect and manage runtime data feeds.
     Feed {
         #[command(subcommand)]
         cmd: commands::feed::FeedCmd,
@@ -919,7 +972,7 @@ Examples:
     },
 
     // ── Triggers ────────────────────────────────────────────────────
-    /// Manage trigger bindings (list, show, create, fire).
+    /// Manage trigger bindings.
     Trigger {
         #[command(subcommand)]
         cmd: commands::trigger::TriggerCmd,
@@ -994,7 +1047,7 @@ Examples:
         #[arg(long, default_value = ".roko/acp.log")]
         log_file: PathBuf,
     },
-    /// Manage daemon mode (start, stop, status, logs, install).
+    /// Run roko as a background daemon, and manage it.
     Daemon {
         #[command(subcommand)]
         cmd: DaemonCmd,
@@ -1266,7 +1319,8 @@ impl PlanCmd {
             | Self::Retry { .. }
             | Self::Budget { .. }
             | Self::Review { .. }
-            | Self::Status { .. } => false,
+            | Self::Status { .. }
+            | Self::Audit => false,
             Self::Regenerate { dry_run, .. } => !dry_run,
             Self::Create { .. }
             | Self::Generate { .. }
@@ -1472,9 +1526,8 @@ fn main() {
     // ── TUI mode detection ─────────────────────────────────────────
     // Unified chat (no subcommand, TTY stdin) also needs file-based tracing
     // to prevent serve/pheromone logs from corrupting the inline chat display.
-    let unified_chat_mode = cli.command.is_none()
-        && cli.prompt.is_none()
-        && std::io::stdin().is_terminal();
+    let unified_chat_mode =
+        cli.command.is_none() && cli.prompt.is_none() && std::io::stdin().is_terminal();
     let tui_mode =
         unified_chat_mode || matches!(&cli.command, Some(Command::Serve { tui: true, .. }));
 
@@ -1825,10 +1878,9 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Status {
             quick,
             cfactor,
-            surfaces,
             details,
         } => {
-            let code = commands::status::cmd_status(cli, quick, cfactor, surfaces, details).await?;
+            let code = commands::status::cmd_status(cli, quick, cfactor, details).await?;
             Ok(code)
         }
         Command::Github { cmd } => commands::github::cmd_github(cli, cmd).await,
@@ -1880,7 +1932,6 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Knowledge { cmd } => commands::knowledge::dispatch_knowledge(cli, cmd).await,
         Command::Learn { cmd } => commands::learn::dispatch_learn(cli, cmd).await,
         Command::Job { cmd } => commands::job::cmd_job(cli, cmd).await,
-        Command::Backlog { cmd } => commands::backlog::cmd_backlog(cli, cmd).await,
         Command::Bench { cmd } => commands::bench::cmd_bench(cli, cmd).await,
         Command::Demo(cmd) => {
             let workdir = match &cmd {

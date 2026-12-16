@@ -817,13 +817,13 @@ screenshot` captures the dashboard, and a run resumes with `--resume-plan` or `r
 
 #### `roko plan generate`
 
-Write a plan from a prompt, a spec file, your notes, or backlog specs. An agent writes
+Write a plan from a prompt, a spec file or your notes. An agent writes
 `plans/<slug>/` (`tasks.toml` and `plan.md`) and nothing runs. Review or edit the plan,
 then run it with `roko run plans/<slug>`.
 
 ```
 roko plan generate [<source...>] [--from-file <path>] [--context <path>...]
-                   [--from-notes] [--tag <tag>] [--from-backlog <ids>]
+                   [--from-notes] [--tag <tag>]
                    [--max-usd <usd>]
 ```
 
@@ -834,13 +834,11 @@ roko plan generate [<source...>] [--from-file <path>] [--context <path>...]
 | `--context <path>` | Additional context files/dirs/globs (repeatable). |
 | `--from-notes` | Read notes from `.roko/notes/` and generate one plan per cluster. |
 | `--tag <tag>` | Filter notes by tag when using `--from-notes`. |
-| `--from-backlog <ids>` | Generate one plan per backlog spec, read from `tmp/backlog/<id>-*.md`. Comma-separated IDs: `--from-backlog 206,120`. |
-| `--max-usd <usd>` | What one plan's planner calls may cost together, in USD. Once they have cost this much, generation makes no further planner call: a retry it needs stops it with an error that names the cap, and an improvement it would ask for is skipped. Default `[authoring] max_generation_usd` (2.0); `0` sets no cap. With `--from-notes` or `--from-backlog`, each plan has its own cap. |
+| `--max-usd <usd>` | What one plan's planner calls may cost together, in USD. Once they have cost this much, generation makes no further planner call: a retry it needs stops it with an error that names the cap, and an improvement it would ask for is skipped. Default `[authoring] max_generation_usd` (2.0); `0` sets no cap. With `--from-notes`, each plan has its own cap. |
 
 ```bash
 roko plan generate "Add OAuth2 login"
 roko plan generate --from-file docs/specs/oauth2.md
-roko plan generate --from-backlog 206
 ```
 
 #### `roko plan regenerate`
@@ -1025,28 +1023,12 @@ roko plan queue init [--output <path>] [--workdir <path>]
 
 ---
 
-### `roko backlog`
+### `roko plan audit`
 
-List backlog specs, reconcile plan status with the Graph runs on record, and record closure
-evidence. To turn a backlog spec into a plan, use `roko plan generate --from-backlog <ids>`.
-
-#### `roko backlog list`
-
-```
-roko backlog list [<path>] [--workdir <path>]
-```
-
-| Flag | Description |
-|---|---|
-| `<path>` | Backlog directory (default `tmp/backlog`). Its `archive/` is listed too. |
-
-Lists each spec with its id and its `**Status**:` line (the one `mark-done` writes).
-
-#### `roko backlog audit`
-
-Reconcile plan TOML status against the Graph runs on record. The audit walks every `tasks.toml` in the plans
-directory, plan sets included, compares it with the plan's checkpoint under `.roko/state/graph/`, and reports each
-mismatch with a stable code. It exits 1 when any finding is an error.
+Reconcile plan TOML status against the Graph runs on record. Graph runs record a task's outcome in its plan's
+checkpoint and leave `tasks.toml` as it was written, so the audit walks every `tasks.toml` in the plans directory,
+plan sets included, compares it with the plan's checkpoint under `.roko/state/graph/`, and reports each mismatch
+with a stable code. It changes no file, and exits 1 when any finding is an error.
 
 | Code | Severity | Meaning |
 |---|---|---|
@@ -1058,21 +1040,11 @@ mismatch with a stable code. It exits 1 when any finding is an error.
 | `AUDIT_ORPHAN_CHECKPOINT` | info | A checkpoint whose plan is not in the plans directory. |
 
 ```
-roko backlog audit [--workdir <path>] [--json] [--fix-safe]
+roko plan audit [--workdir <path>] [--json]
 ```
 
-| Flag | Description |
-|---|---|
-| `--json` | Emit machine-readable JSON. |
-| `--fix-safe` | Apply deterministic mechanical repairs (index cleanup, dedup IDs, fix spec counts). Never changes semantic status. |
-
-#### `roko backlog mark-done`
-
-Mark a backlog spec as done with explicit evidence.
-
-```
-roko backlog mark-done <id> <evidence> [--workdir <path>]
-```
+`--json` emits the report as JSON: `plans_on_disk`, `plans_with_graph_runs` and the `findings`, each with its
+`code`, `severity`, `plan_id`, `task_id`, `path`, `run_id` and `evidence`.
 
 ---
 
@@ -2638,7 +2610,7 @@ These items are actively being worked on and may change behavior in the next rel
 
 | Item | Status | Notes |
 |---|---|---|
-| **`--json` flag expansion** | In progress | Being implemented across 15+ commands. Already supported by: `status`, `plan list`, `plan validate`, `knowledge query`, `knowledge stats`, `knowledge gc`, `knowledge sync`, `knowledge dream run/report/schedule`, `config env`, `backlog audit`, `research list`, `impact`, `github status`. Additional commands receiving `--json` support in upcoming releases. |
+| **`--json` flag expansion** | In progress | Being implemented across 15+ commands. Already supported by: `status`, `plan list`, `plan validate`, `knowledge query`, `knowledge stats`, `knowledge gc`, `knowledge sync`, `knowledge dream run/report/schedule`, `config env`, `plan audit`, `research list`, `impact`, `github status`. Additional commands receiving `--json` support in upcoming releases. |
 | **`roko inject`** | Being wired | Signal injection CLI is defined but end-to-end delivery to running sessions is being wired for full reliability. Use the TUI `i` keybinding for interactive injection in the meantime. |
 | **`roko new`** | Templates being fixed | Some scaffold templates generate outdated trait signatures. `gate`, `scorer`, and `domain` types work; others may need manual adjustment. |
 | **Chain-related commands** | Deprecated | Chain tools and chain config commands are deprecated. The `roko-chain` crate's local state machines remain for testing, but production transport, persistence, authorization, indexing, and execution adapters are Phase 2+ work in the separate `daeji` repository. |
@@ -2658,7 +2630,8 @@ and older docs:
 | `roko do "<prompt>"` (alias `d`) | `roko run "<prompt>"` (same sizing); `roko do --plan` becomes `roko run --plan` |
 | `roko develop "<prompt>"` (an error since 2026-09-04; now an unknown command) | `roko run --plan "<prompt>"` |
 | `roko research enhance-prd <slug>` | `roko research enhance-plan <slug>` |
-| `roko backlog import` (imported `tmp/backlog` specs as PRD ideas) | `roko plan generate --from-backlog <ids>` |
+| `roko backlog list` / `mark-done` / `import` and `roko plan generate --from-backlog` (`tmp/backlog`, frozen since `work/items/` replaced it) | `python3 tools/work.py` (`list`, `close`); a plan from a spec with `roko plan generate --from-file <spec>` |
+| `roko backlog audit` | `roko plan audit` |
 | HTTP `/api/prds`, `/api/prds/ideas`, `/api/prds/status`, `/api/prds/{slug}`, `/api/prds/{slug}/draft`, `/api/prds/{slug}/promote`, `/api/prds/{slug}/plan`, `/api/prd/consolidate`, `/api/prds/consolidate` | `POST /api/plans/generate {"prompt": "..."}` (takes `prompt` only; `slug` is rejected with 422) |
 | `POST /api/research/enhance-prd/{slug}` | `POST /api/research/enhance-plan/{plan}` |
 | Auto-plan on PRD publish (`[prd] auto_plan`) | None: plans come straight from a prompt |

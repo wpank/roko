@@ -165,12 +165,6 @@ rejected: in the dashboard (y or n), with `roko plan review`, or with the portal
         /// Filter notes by tag when using --from-notes.
         #[arg(long)]
         tag: Option<String>,
-        /// Generate plan(s) from backlog spec(s). Accepts a single ID or
-        /// comma-separated IDs: `--from-backlog 206` or `--from-backlog 206,120,119`.
-        /// Reads the spec from `tmp/backlog/<id>-*.md`, generates a deterministic
-        /// slug, and writes the plan to `plans/<slug>/tasks.toml`.
-        #[arg(long, value_name = "IDS")]
-        from_backlog: Option<String>,
         /// Stop writing a plan once its planner calls have cost this much, in
         /// USD (default: `[authoring] max_generation_usd`; 0 sets no cap).
         #[arg(long, value_name = "USD")]
@@ -249,6 +243,15 @@ rejected: in the dashboard (y or n), with `roko plan review`, or with the portal
         #[command(subcommand)]
         cmd: QueueCmd,
     },
+    /// Reconcile each plan's `tasks.toml` statuses with the Graph runs on
+    /// record.
+    ///
+    /// Walks every tasks.toml in the plans directory, plan sets included, and
+    /// compares its task and meta statuses with the plan's Graph checkpoint in
+    /// .roko/state/graph/. Reports each mismatch with a stable code, such as
+    /// AUDIT_RUN_SUCCEEDED_TOML_READY, and exits 1 when any is an error. It
+    /// changes no file.
+    Audit,
     /// Show a plan's last run in the run view's style.
     ///
     /// Its tasks, time, spend of its cap and checks; each task as the run
@@ -1075,7 +1078,6 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             context,
             from_notes,
             tag,
-            from_backlog,
             max_usd,
         } => {
             let workdir = resolve_workdir(cli);
@@ -1084,111 +1086,6 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             // (per-slug, non-overlapping).
             // No workspace lock needed (#226) — allows generating plans while
             // other plans are running.
-
-            // --from-backlog: resolve backlog specs by numeric ID and generate
-            // plans with deterministic slugs written to plans/ (#227).
-            if let Some(ref backlog_ids_str) = from_backlog {
-                use roko_cli::plan_generate::{
-                    DEFAULT_BACKLOG_DIR, parse_backlog_ids, resolve_backlog_spec,
-                    slug_from_backlog_stem,
-                };
-
-                let ids = parse_backlog_ids(backlog_ids_str)?;
-                let backlog_dir = workdir.join(DEFAULT_BACKLOG_DIR);
-                let model_key = roko_cli::model_selection::resolve_planner_model(
-                    &workdir,
-                    cli.model.clone(),
-                    "plan generate --from-backlog",
-                )?;
-
-                let mut results: Vec<(u32, String, &str)> = Vec::new();
-
-                for id in &ids {
-                    let spec = match resolve_backlog_spec(&backlog_dir, *id) {
-                        Ok(spec) => spec,
-                        Err(err) => {
-                            tracing::error!(id, error = %err, "backlog spec error");
-                            results.push((*id, format!("backlog-{id}"), "error"));
-                            continue;
-                        }
-                    };
-                    let slug = slug_from_backlog_stem(&spec.file_stem);
-                    let plan_dir = workdir.join("plans").join(&slug);
-
-                    // Check if plan already exists.
-                    if plan_dir.exists() {
-                        tracing::info!(id, %slug, "skipped (plan already exists)");
-                        results.push((*id, slug, "skipped"));
-                        continue;
-                    }
-
-                    tracing::info!(id, %slug, "generating plan from backlog spec");
-
-                    // 3220: the one plan generator (gap-2623b2) repairs,
-                    // validates, scores and writes the plan to plans/<slug>/,
-                    // as every other plan-writing path does.
-                    let request = roko_cli::plan_generate::PlanRequest {
-                        model: Some(model_key.as_str()),
-                        effort: Some("high"),
-                        max_usd,
-                        ..roko_cli::plan_generate::PlanRequest::new(
-                            roko_cli::plan_generate::PlanSource::Text {
-                                text: &spec.source_text,
-                                kind: "backlog spec",
-                            },
-                            &slug,
-                            &workdir,
-                        )
-                    };
-                    match roko_cli::plan_generate::generate_plan(request).await {
-                        Ok(_) => {
-                            tracing::info!(id, %slug, "plan generated");
-                            results.push((*id, slug, "generated"));
-                        }
-                        // bug-7a08a8: a written plan that cannot run.
-                        Err(err)
-                            if err
-                                .downcast_ref::<roko_cli::plan_generate::PlanFailsValidation>()
-                                .is_some() =>
-                        {
-                            let error = format!("{err:#}");
-                            tracing::warn!(id, %slug, %error, "plan generated but validation failed");
-                            results.push((*id, slug, "validation-failed"));
-                        }
-                        Err(err) => {
-                            let error = format!("{err:#}");
-                            tracing::error!(id, %slug, %error, "plan generation failed");
-                            results.push((*id, slug, "error"));
-                        }
-                    }
-                }
-
-                // Log summary for batch mode.
-                if ids.len() > 1 {
-                    for (id, slug, status) in &results {
-                        match *status {
-                            "generated" | "skipped" => {
-                                tracing::info!(
-                                    id,
-                                    slug = slug.as_str(),
-                                    status,
-                                    "batch plan generate result"
-                                );
-                            }
-                            _ => {
-                                tracing::warn!(
-                                    id,
-                                    slug = slug.as_str(),
-                                    status,
-                                    "batch plan generate result"
-                                );
-                            }
-                        }
-                    }
-                }
-
-                return Ok(EXIT_SUCCESS);
-            }
 
             // --from-notes: read .roko/notes/, cluster, generate one plan per cluster.
             if from_notes {
@@ -1414,6 +1311,7 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             send_plan_control(cli, &wd, "retry", plan_id).await
         }
         PlanCmd::Budget { cmd } => cmd_plan_budget(cli, cmd).await,
+        PlanCmd::Audit => super::plan_audit::cmd_plan_audit(&resolve_workdir(cli), cli.json),
         PlanCmd::Review {
             plan_id,
             task_id,

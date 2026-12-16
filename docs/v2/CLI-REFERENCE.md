@@ -342,7 +342,7 @@ roko run "Deploy to staging" --serve
 runs ended and what they spent.
 
 ```
-roko status [--workdir <path>] [--details] [--quick] [--cfactor] [--surfaces]
+roko status [--workdir <path>] [--details] [--quick] [--cfactor]
 ```
 
 | Flag | Description |
@@ -351,7 +351,6 @@ roko status [--workdir <path>] [--details] [--quick] [--cfactor] [--surfaces]
 | `--details` | Add roko's internals: signal counts, efficiency events by role, prompt experiments, adaptive gate thresholds, and cost by model and plan. |
 | `--quick` | A compact three-line health summary: provider, learning state, workspace. |
 | `--cfactor` | Compute and persist the latest C-Factor snapshot. |
-| `--surfaces` | Print the CLI/TUI/backend surface inventory instead of the status. |
 
 A workspace after a build of 13 plans:
 
@@ -593,7 +592,7 @@ the plan with `roko run plans/<slug>`.
 
 ```
 roko plan generate <prompt...> [--from-file <path>] [--context <path>]...
-                   [--from-notes [--tag <tag>]] [--from-backlog <ids>]
+                   [--from-notes [--tag <tag>]]
 ```
 
 | Arg/Flag | Description |
@@ -603,7 +602,6 @@ roko plan generate <prompt...> [--from-file <path>] [--context <path>]...
 | `--context <path>` | Additional context files, directories or globs for the planner's prompt (repeatable). |
 | `--from-notes` | Read notes from `.roko/notes/`, cluster them, and write one plan per cluster. |
 | `--tag <tag>` | With `--from-notes`, use only notes with this tag. |
-| `--from-backlog <ids>` | Write plans from `tmp/backlog/<id>-*.md` specs (one ID or comma-separated IDs), with deterministic slugs. |
 
 The planner model is `[authoring] planner_model`; the global `--model` overrides it.
 A word after `roko plan` that names no subcommand is a usage error, not a prompt: write
@@ -612,7 +610,6 @@ A word after `roko plan` that names no subcommand is a usage error, not a prompt
 ```bash
 roko plan generate "Add OAuth2 login"            # writes plans/add-oauth2-login/
 roko plan generate --from-file oauth2-login.md --context src/auth/
-roko plan generate --from-backlog 206,120
 ```
 
 #### `roko plan regenerate`

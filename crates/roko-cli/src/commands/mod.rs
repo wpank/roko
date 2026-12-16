@@ -3,7 +3,6 @@
 pub mod agent;
 pub mod audit;
 pub mod auth;
-pub mod backlog;
 pub mod bench;
 pub mod cache;
 pub mod config_cmd;
@@ -28,6 +27,7 @@ pub mod learn_sizing;
 pub mod mcp;
 pub mod note;
 pub mod plan;
+pub mod plan_audit;
 pub mod recipe;
 pub mod research;
 pub mod run_cmd;

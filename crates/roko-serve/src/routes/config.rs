@@ -339,7 +339,7 @@ where
             .chain(result.needs_restart.iter())
             .cloned()
             .collect();
-        let journal_path = state.workdir.join(".roko").join("config-journal.jsonl");
+        let journal_path = roko_fs::RokoLayout::for_project(&state.workdir).config_journal_path();
         if let Err(err) =
             hot_reload::append_config_journal(&journal_path, &all_changes, "hot-reload")
         {

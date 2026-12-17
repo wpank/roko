@@ -239,7 +239,9 @@ pub(crate) async fn cmd_show(
     // Read-only state inspection: shared lock allows coexistence with an
     // active plan runner (which holds only the runner lock, not the workspace
     // lock).
-    let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(&workdir.join(".roko"))?;
+    let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    )?;
     let state = load_show_state(&workdir, window).await;
     let target = ShowTarget::parse(subject);
     if cli.json {

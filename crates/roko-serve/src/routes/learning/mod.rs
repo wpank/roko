@@ -114,7 +114,7 @@ async fn runtime_feedback(
 async fn adaptive_thresholds(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<AdaptiveThresholdsResponse>, ApiError> {
-    let path = state.workdir.join(".roko/learn/gate-thresholds.json");
+    let path = roko_fs::RokoLayout::for_project(&state.workdir).gate_thresholds_path();
     let mut thresholds = AdaptiveThresholds::load_or_new(&path);
     // The suggested retries follow `[gates]`, as the budgets of plan runs do.
     thresholds.apply_gates_config(&state.roko_config.load().gates);
@@ -137,8 +137,9 @@ async fn reflexes(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Api
     let workdir = state.workdir.clone();
 
     let (rules, demotions) = tokio::task::spawn_blocking(move || {
-        let reflex_path = workdir.join(".roko").join("learn").join("reflexes.jsonl");
-        let efficiency_path = workdir.join(".roko").join("learn").join("efficiency.jsonl");
+        let layout = roko_fs::RokoLayout::for_project(&workdir);
+        let reflex_path = layout.reflexes_path();
+        let efficiency_path = layout.efficiency_path();
 
         let rules = ReflexStore::open(reflex_path).snapshot();
 
@@ -206,7 +207,7 @@ async fn playbooks(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Ap
     let workdir = state.workdir.clone();
 
     let playbooks = tokio::task::spawn_blocking(move || {
-        let playbooks_dir = workdir.join(".roko").join("learn").join("playbooks");
+        let playbooks_dir = roko_fs::RokoLayout::for_project(&workdir).playbooks_dir();
         let entries = match std::fs::read_dir(&playbooks_dir) {
             Ok(entries) => entries,
             Err(_) => return Vec::new(),
@@ -623,10 +624,7 @@ async fn section_outcomes(State(state): State<Arc<AppState>>) -> Result<Json<Val
     let workdir = state.workdir.clone();
 
     let sections = tokio::task::spawn_blocking(move || {
-        let path = workdir
-            .join(".roko")
-            .join("learn")
-            .join("section-outcomes.jsonl");
+        let path = roko_fs::RokoLayout::for_project(&workdir).section_outcomes_path();
         let text = std::fs::read_to_string(&path).unwrap_or_default();
 
         let mut stats: HashMap<String, (u64, u64, f64)> = HashMap::new();

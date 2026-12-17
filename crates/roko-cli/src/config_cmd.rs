@@ -729,7 +729,7 @@ pub fn cmd_migrate(workdir: &Path, dry_run: bool, yes: bool) -> Result<()> {
 /// Set a secret in `~/.roko/.env`, updating an existing key if present.
 pub fn cmd_set_secret(name: &str, value: &str) -> Result<()> {
     let home = std::env::var_os("HOME").ok_or_else(|| anyhow!("HOME is not set"))?;
-    let path = PathBuf::from(home).join(".roko").join(".env");
+    let path = roko_fs::RokoLayout::for_project(PathBuf::from(home)).env_file_path();
     write_secret_env_file(&path, name, value)?;
     println!("set {name} in {}", path.display());
     Ok(())
@@ -886,7 +886,7 @@ pub fn cmd_set(workdir: &Path, target: EditTarget, key: &str, value: &str) -> Re
 
 /// Append a `config set` entry to the config journal so changes can be traced.
 fn journal_config_set(workdir: &Path, key: &str, summary: String) {
-    let journal_path = workdir.join(".roko").join("config-journal.jsonl");
+    let journal_path = roko_fs::RokoLayout::for_project(workdir).config_journal_path();
     let change = ConfigChange {
         section: ConfigSection::Other(key.split('.').next().unwrap_or(key).to_string()),
         summary,
@@ -949,7 +949,7 @@ pub fn set_secret_config_key(
             )
         })?;
     let project = paths.project.as_deref().and_then(Path::parent);
-    let env_file = project.unwrap_or(workdir).join(".roko").join(".env");
+    let env_file = roko_fs::RokoLayout::for_project(project.unwrap_or(workdir)).env_file_path();
     write_secret_env_file(&env_file, &variable, value)?;
 
     let mut removed_from = Vec::new();

@@ -700,7 +700,7 @@ impl RokoLayout {
     /// line the dashboard logs never wakes the dashboard (bug-868081).
     #[must_use]
     pub fn tui_log(&self) -> PathBuf {
-        self.root.join("logs").join("tui.log")
+        self.logs_dir().join("tui.log")
     }
 
     /// `.roko/learn/efficiency.jsonl` — per-turn efficiency events.
@@ -988,6 +988,240 @@ impl RokoLayout {
     #[must_use]
     pub fn index_db_path(&self) -> PathBuf {
         self.root.join("index.db")
+    }
+
+    /// `.roko/state/daimon.json` — where an older roko kept the daimon's
+    /// affect state, before [`daimon_affect_path`](Self::daimon_affect_path).
+    /// Nothing writes it now; ACP's `/mood` and its dispatch policy read it
+    /// when `daimon/affect.json` is missing.
+    #[must_use]
+    pub fn legacy_daimon_state_path(&self) -> PathBuf {
+        self.state_dir().join("daimon.json")
+    }
+
+    /// `.roko/session-mcp.json` — an editor session's MCP servers in Claude
+    /// Code's shape, which ACP writes for a Claude CLI run's `--mcp-config`.
+    #[must_use]
+    pub fn session_mcp_config_path(&self) -> PathBuf {
+        self.root.join("session-mcp.json")
+    }
+
+    /// `.roko/trust/permissions.json` — the actions an editor's user trusted
+    /// for the whole workspace, which ACP's session store saves and loads.
+    #[must_use]
+    pub fn trust_permissions_path(&self) -> PathBuf {
+        self.root.join("trust").join("permissions.json")
+    }
+
+    /// `.roko/learn/provider-health.json` — each provider's circuit state and
+    /// recent outcomes (roko-learn's `ProviderHealthRegistry`), which model
+    /// calls (plan runs, serve's prompt runs, ACP, the chat) update and the
+    /// dashboard's provider view reads.
+    #[must_use]
+    pub fn provider_health_path(&self) -> PathBuf {
+        self.learn_dir().join("provider-health.json")
+    }
+
+    /// `.roko/sessions/` — chat sessions, one `<session id>.json` each: the
+    /// summaries the chat writes, which `roko history` and serve's history
+    /// route read, the chat's snapshots, and the sessions ACP persists and
+    /// loads back.
+    #[must_use]
+    pub fn chat_sessions_dir(&self) -> PathBuf {
+        self.root.join("sessions")
+    }
+
+    /// `.roko/exports/` — the conversations the chat's `/export` writes.
+    #[must_use]
+    pub fn chat_exports_dir(&self) -> PathBuf {
+        self.root.join("exports")
+    }
+
+    /// `.roko/chat_history` — the chat prompt's line history, which the
+    /// chat's line editor loads and saves.
+    #[must_use]
+    pub fn chat_history_path(&self) -> PathBuf {
+        self.root.join("chat_history")
+    }
+
+    /// `.roko/safety/chat.yaml` — an operator's contract for the chat role,
+    /// whose `allowed_tools` the in-process chat's tool policy takes when
+    /// the file is there.
+    #[must_use]
+    pub fn chat_contract_path(&self) -> PathBuf {
+        self.root.join("safety").join("chat.yaml")
+    }
+
+    /// `.roko/tool_audit.jsonl` — an admit and a result line per tool call,
+    /// which agent dispatch appends (roko-fs's `ToolAuditLog`) and `roko
+    /// learn tools` reads.
+    #[must_use]
+    pub fn tool_audit_path(&self) -> PathBuf {
+        self.root.join("tool_audit.jsonl")
+    }
+
+    /// `.roko/state/status.json` — the plan runner's status file (roko-cli's
+    /// `runner::status_file`), which a run writes and `roko plan status`
+    /// and the dashboard read.
+    #[must_use]
+    pub fn runner_status_path(&self) -> PathBuf {
+        self.state_dir().join("status.json")
+    }
+
+    /// `.roko/run/` — `roko daemon`'s session sockets and PID files, one
+    /// pair per daemon session.
+    #[must_use]
+    pub fn daemon_runtime_dir(&self) -> PathBuf {
+        self.root.join("run")
+    }
+
+    /// `.roko/logs/` — the logs of roko's long-running processes: the
+    /// dashboard's ([`tui_log`](Self::tui_log)), a detached serve's
+    /// ([`serve_log_path`](Self::serve_log_path)) and the daemon's; in the
+    /// user's `~/.roko`, the logs launchd keeps for the daemon it starts.
+    #[must_use]
+    pub fn logs_dir(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+
+    /// `.roko/logs/serve.log` — what a detached `roko serve` prints, which
+    /// `roko serve --detach` writes and quotes when the start fails.
+    #[must_use]
+    pub fn serve_log_path(&self) -> PathBuf {
+        self.logs_dir().join("serve.log")
+    }
+
+    /// `.roko/immune/` — safety incidents, one JSON file each, which the
+    /// dashboard's learning state lists. Nothing in roko writes it now.
+    #[must_use]
+    pub fn immune_incidents_dir(&self) -> PathBuf {
+        self.root.join("immune")
+    }
+
+    /// `.roko/learn/reflexes.jsonl` — the T0 reflex rules a plan run learns
+    /// and serves (roko-learn's `ReflexStore`), which `roko learn reflexes`
+    /// and serve's reflexes route read.
+    #[must_use]
+    pub fn reflexes_path(&self) -> PathBuf {
+        self.learn_dir().join("reflexes.jsonl")
+    }
+
+    /// `.roko/learn/section-outcomes.jsonl` — how each prompt section fared,
+    /// which roko-learn's section outcomes append and `roko learn` and
+    /// serve's section-outcomes route read.
+    #[must_use]
+    pub fn section_outcomes_path(&self) -> PathBuf {
+        self.learn_dir().join("section-outcomes.jsonl")
+    }
+
+    /// `.roko/learn/retrieval-outcomes.jsonl` — how each knowledge retrieval
+    /// fared (roko-learn's retrieval outcomes), which the dashboard's
+    /// learning view and serve's retrieval stats read.
+    #[must_use]
+    pub fn retrieval_outcomes_path(&self) -> PathBuf {
+        self.learn_dir().join("retrieval-outcomes.jsonl")
+    }
+
+    /// `.roko/learn/self-model/calibration.json` — the self-model's
+    /// calibration export (roko-learn's `self_model::gate`), which a plan run
+    /// writes and serve's showcase economics publishes.
+    #[must_use]
+    pub fn self_model_calibration_path(&self) -> PathBuf {
+        self.learn_dir().join("self-model").join("calibration.json")
+    }
+
+    /// `.roko/chain/` — roko-chain's local state (parked, `--features
+    /// chain`), which serve's arena and registry routes keep.
+    #[must_use]
+    pub fn chain_dir(&self) -> PathBuf {
+        self.root.join("chain")
+    }
+
+    /// `.roko/chain/arena-state.json` — the arenas and their receipts
+    /// (parked, `--features chain`), which serve's arena routes write and
+    /// its meta-agent routes check receipts against.
+    #[must_use]
+    pub fn chain_arena_state_path(&self) -> PathBuf {
+        self.chain_dir().join("arena-state.json")
+    }
+
+    /// `.roko/chain/registry-state.json` — the local agent registry (parked,
+    /// `--features chain`), which serve's registry routes write and read.
+    #[must_use]
+    pub fn chain_registry_state_path(&self) -> PathBuf {
+        self.chain_dir().join("registry-state.json")
+    }
+
+    /// `.roko/chain/events.jsonl` — the chain events serve's registry indexer
+    /// stores (parked, `--features chain`) and reads back.
+    #[must_use]
+    pub fn chain_events_path(&self) -> PathBuf {
+        self.chain_dir().join("events.jsonl")
+    }
+
+    /// `.roko/relay-tokens.json` — the relay tokens serve's auth routes
+    /// issue and check.
+    #[must_use]
+    pub fn relay_tokens_path(&self) -> PathBuf {
+        self.root.join("relay-tokens.json")
+    }
+
+    /// `.roko/api-keys.json` — the hashes of serve's named API keys, which
+    /// its auth routes write and its auth middleware reads.
+    #[must_use]
+    pub fn api_keys_path(&self) -> PathBuf {
+        self.root.join("api-keys.json")
+    }
+
+    /// `.roko/agent-tokens.json` — the agent token registry, which serve's
+    /// auth routes write and its auth middleware reads.
+    #[must_use]
+    pub fn agent_tokens_path(&self) -> PathBuf {
+        self.root.join("agent-tokens.json")
+    }
+
+    /// `.roko/agents/meta-lineage.json` — the meta-agents serve's meta
+    /// routes spawned and their lineage, which those routes write and read.
+    #[must_use]
+    pub fn meta_lineage_path(&self) -> PathBuf {
+        self.agents_dir().join("meta-lineage.json")
+    }
+
+    /// `.roko/team/` — the team's members and invitations, which serve's
+    /// team routes write and read.
+    #[must_use]
+    pub fn team_dir(&self) -> PathBuf {
+        self.root.join("team")
+    }
+
+    /// `.roko/deployments.json` — the deployments serve's deployment routes
+    /// record and load back when serve starts.
+    #[must_use]
+    pub fn deployments_path(&self) -> PathBuf {
+        self.root.join("deployments.json")
+    }
+
+    /// `.roko/shared/` — the run transcripts serve's share route stores, one
+    /// `<selector>.json` per share, which the shared link opens.
+    #[must_use]
+    pub fn shared_runs_dir(&self) -> PathBuf {
+        self.root.join("shared")
+    }
+
+    /// `.roko/state/server-state.json` — serve's snapshot of its own state,
+    /// which it writes and reads back when it starts.
+    #[must_use]
+    pub fn server_state_path(&self) -> PathBuf {
+        self.state_dir().join("server-state.json")
+    }
+
+    /// `.roko/state/<plan>.chat-response.json` — the plan mutations serve's
+    /// plan-authoring chat proposed for plan `plan_id`, which it writes for
+    /// its caller.
+    #[must_use]
+    pub fn plan_chat_response_path(&self, plan_id: &str) -> PathBuf {
+        self.state_dir()
+            .join(format!("{plan_id}.chat-response.json"))
     }
 
     // ── I/O helpers ──────────────────────────────────────────────────────

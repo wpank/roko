@@ -229,14 +229,18 @@ pub(crate) async fn dispatch_knowledge(cli: &Cli, cmd: KnowledgeCmd) -> Result<i
             // Read-only search: shared lock so query can coexist with an
             // active plan runner.
             let wd = resolve_workdir(cli);
-            let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(&wd.join(".roko"))?;
+            let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(
+                roko_fs::RokoLayout::for_project(&wd).root(),
+            )?;
             knowledge_query(cli, topic, limit, verbose)
         }
         KnowledgeCmd::Stats => {
             // Read-only stats: shared lock so stats can coexist with an
             // active plan runner.
             let wd = resolve_workdir(cli);
-            let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(&wd.join(".roko"))?;
+            let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(
+                roko_fs::RokoLayout::for_project(&wd).root(),
+            )?;
             knowledge_stats(cli)
         }
         KnowledgeCmd::Retire { id, reason } => {
@@ -511,7 +515,7 @@ pub(crate) async fn cmd_archive(
     dry_run: bool,
 ) -> Result<i32> {
     let wd = resolve_workdir(cli);
-    let roko_dir = wd.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(&wd).root().to_path_buf();
     if !roko_dir.exists() {
         bail!(
             "no .roko/ directory found in {}\n  -> Run `roko init` to create a workspace.",
@@ -1026,7 +1030,9 @@ fn knowledge_sync(
     roko_neuro::validate_peer_name(&peer)?;
 
     // Acquire exclusive workspace lock for transactional sync (#37).
-    let _lock = roko_cli::workspace_lock::acquire_workspace_lock(&wd.join(".roko"))?;
+    let _lock = roko_cli::workspace_lock::acquire_workspace_lock(
+        roko_fs::RokoLayout::for_project(&wd).root(),
+    )?;
 
     let store = KnowledgeStore::for_workdir(&wd);
     let layout = roko_neuro::MeshLayout::new(&wd);
@@ -1118,7 +1124,7 @@ async fn dream_run(cli: &Cli) -> Result<i32> {
         Err(e) => {
             // Appraise dream failure into the daimon affect state.
             use roko_daimon::{AffectEngine as _, AffectEvent, DaimonState};
-            let daimon_path = workdir.join(".roko").join("daimon").join("affect.json");
+            let daimon_path = roko_fs::RokoLayout::for_project(&workdir).daimon_affect_path();
             let mut daimon = DaimonState::load_or_new(&daimon_path);
             let _ = daimon.appraise(AffectEvent::DreamFailure {
                 task_type: "consolidation".to_string(),
@@ -1127,9 +1133,10 @@ async fn dream_run(cli: &Cli) -> Result<i32> {
             return Err(e);
         }
     };
-    let cfactor_snapshot = refresh_cfactor_snapshot(workdir.join(".roko").join("learn"))
-        .await
-        .map_err(|e| anyhow!("refresh c-factor snapshot: {e}"))?;
+    let cfactor_snapshot =
+        refresh_cfactor_snapshot(roko_fs::RokoLayout::for_project(&workdir).learn_dir())
+            .await
+            .map_err(|e| anyhow!("refresh c-factor snapshot: {e}"))?;
 
     if cli.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -1146,7 +1153,9 @@ async fn dream_run(cli: &Cli) -> Result<i32> {
         }
         println!(
             "report saved under: {}",
-            workdir.join(".roko").join("dreams").display()
+            roko_fs::RokoLayout::for_project(&workdir)
+                .dreams_dir()
+                .display()
         );
         println!("c-factor: {:.3}", cfactor_snapshot.overall);
     }
@@ -1161,7 +1170,9 @@ fn dream_report(cli: &Cli) -> Result<i32> {
     let report = runner.latest_report()?.ok_or_else(|| {
         anyhow!(
             "no dream report found in {}",
-            workdir.join(".roko").join("dreams").display()
+            roko_fs::RokoLayout::for_project(&workdir)
+                .dreams_dir()
+                .display()
         )
     })?;
     if cli.json {

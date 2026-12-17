@@ -23,7 +23,9 @@ impl App {
             }
             TuiAction::WelcomeInit => {
                 // Initialize workspace: create .roko/ and default roko.toml
-                let roko_dir = self.workdir.join(".roko");
+                let roko_dir = roko_fs::RokoLayout::for_project(&self.workdir)
+                    .root()
+                    .to_path_buf();
                 let roko_toml = self.workdir.join("roko.toml");
                 if let Err(err) = roko_core::roko_dir::create_dir_all(&roko_dir) {
                     tracing::warn!(error = %err, "failed to create .roko/");
@@ -79,7 +81,8 @@ impl App {
                 // Execute the confirmed action by writing a signal
                 if let Some(action) = &self.tui_state.pending_confirm {
                     let action_str = action.to_string();
-                    let signal_path = self.workdir.join(".roko").join("signals.jsonl");
+                    let signal_path =
+                        roko_fs::RokoLayout::for_project(&self.workdir).signals_path();
                     let ts = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()

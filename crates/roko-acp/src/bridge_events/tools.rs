@@ -67,9 +67,9 @@ pub(crate) fn write_session_mcp_config(
     }
 
     let config = serde_json::json!({ "mcpServers": servers });
-    let roko_dir = workdir.join(".roko");
-    let _ = roko_core::roko_dir::create_dir_all(&roko_dir);
-    let path = roko_dir.join("session-mcp.json");
+    let layout = roko_core::layout::RokoLayout::for_project(workdir);
+    let _ = roko_core::roko_dir::create_dir_all(layout.root());
+    let path = layout.session_mcp_config_path();
     match std::fs::write(
         &path,
         serde_json::to_string_pretty(&config).unwrap_or_default(),

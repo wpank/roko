@@ -993,11 +993,12 @@ pub(crate) async fn run_shell_command(
 /// to the legacy `.roko/state/daimon.json` path. Returns a human-readable
 /// summary of the PAD vector and behavioral state.
 fn read_affect_state(workdir: &Path) -> String {
-    let canonical = workdir.join(".roko").join("daimon").join("affect.json");
+    let layout = roko_core::layout::RokoLayout::for_project(workdir);
+    let canonical = layout.daimon_affect_path();
     let daimon_path = if canonical.exists() {
         canonical
     } else {
-        let legacy = workdir.join(".roko").join("state").join("daimon.json");
+        let legacy = layout.legacy_daimon_state_path();
         if legacy.exists() {
             legacy
         } else {
@@ -1066,7 +1067,7 @@ fn read_affect_state(workdir: &Path) -> String {
 /// Reads the latest dream cycle report from `.roko/dreams/` and formats it
 /// for display via ACP.
 fn read_dream_status(workdir: &Path) -> String {
-    let report_dir = workdir.join(".roko").join("dreams");
+    let report_dir = roko_core::layout::RokoLayout::for_project(workdir).dreams_dir();
 
     // Find the most recent `dream-<timestamp>.json` file.
     let entries = match std::fs::read_dir(&report_dir) {

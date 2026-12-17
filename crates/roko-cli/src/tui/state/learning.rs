@@ -30,7 +30,7 @@ impl TuiState {
         if self.workdir.as_os_str().is_empty() {
             return;
         }
-        let learn_dir = self.workdir.join(".roko").join("learn");
+        let learn_dir = roko_fs::RokoLayout::for_project(&self.workdir).learn_dir();
 
         // -- efficiency events: incremental JSONL tail, parse only new bytes --
         let efficiency_path = learn_dir.join("efficiency.jsonl");
@@ -94,7 +94,7 @@ impl TuiState {
         }
 
         // P2-06: Load safety incidents from `.roko/immune/` directory.
-        let immune_dir = self.workdir.join(".roko").join("immune");
+        let immune_dir = roko_fs::RokoLayout::for_project(&self.workdir).immune_incidents_dir();
         if immune_dir.is_dir() {
             let mut incidents = Vec::new();
             if let Ok(entries) = std::fs::read_dir(&immune_dir) {
@@ -206,10 +206,7 @@ pub(super) fn populate_provider_statuses(
     use roko_learn::provider_health::{CircuitState, ErrorClass};
 
     // --- 1. Load provider health from disk ---
-    let health_path = workdir
-        .join(".roko")
-        .join("learn")
-        .join("provider-health.json");
+    let health_path = roko_fs::RokoLayout::for_project(workdir).provider_health_path();
     let health_map: HashMap<String, roko_learn::provider_health::ProviderHealth> =
         std::fs::read_to_string(&health_path)
             .ok()

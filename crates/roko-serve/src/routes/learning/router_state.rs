@@ -15,7 +15,7 @@ use crate::state::AppState;
 pub async fn cost_tiers(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<CostTierResponse>, ApiError> {
-    let path = state.workdir.join(".roko/learn/cascade-router.json");
+    let path = roko_fs::RokoLayout::for_project(&state.workdir).cascade_router_path();
     let snapshot = read_cascade_snapshot(&path).await?;
     Ok(Json(build_cost_tier_response(snapshot)))
 }

@@ -82,7 +82,8 @@ impl ChatFeedbackRuntime {
     fn new(workdir: &Path) -> Self {
         // Nothing else costs a chat turn's model call (bug-724982).
         let feedback_service =
-            FeedbackService::from_roko_dir(&workdir.join(".roko")).with_cost_records();
+            FeedbackService::from_roko_dir(roko_fs::RokoLayout::for_project(workdir).root())
+                .with_cost_records();
         Self {
             sink: Arc::new(feedback_service),
         }
@@ -1503,7 +1504,7 @@ const DEFAULT_CHAT_TOOLS: &str = "Read,Glob,Grep,Bash,Edit,Write,NotebookEdit";
 /// If found, uses its `allowed_tools` field. If not found, falls back to a
 /// read-oriented default set and logs a debug message.
 fn resolve_tool_policy(workdir: &Path) -> String {
-    let contract_path = workdir.join(".roko/safety/chat.yaml");
+    let contract_path = roko_fs::RokoLayout::for_project(workdir).chat_contract_path();
     match std::fs::read_to_string(&contract_path) {
         Ok(content) => match serde_yaml_ng::from_str::<AgentContract>(&content) {
             Ok(contract) => {
@@ -1757,7 +1758,7 @@ fn resolve_mcp_config(workdir: &Path, config: &Config) -> Option<PathBuf> {
         );
     }
 
-    let workspace_mcp = workdir.join(".roko/mcp.json");
+    let workspace_mcp = roko_fs::RokoLayout::for_project(workdir).mcp_config_path();
     if workspace_mcp.exists() {
         tracing::debug!("MCP config from workspace: {}", workspace_mcp.display());
         return Some(workspace_mcp);

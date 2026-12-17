@@ -1319,11 +1319,13 @@ static CRASH_REPORT_WORKDIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock:
 /// workspace's, else (for a panic before parsing) `ROKO_WORKDIR`'s, else the
 /// current directory's.
 fn crash_report_dir(parsed_workdir: Option<&Path>) -> PathBuf {
-    parsed_workdir
+    let workdir = parsed_workdir
         .map(Path::to_path_buf)
         .or_else(|| env::var_os("ROKO_WORKDIR").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".roko")
+        .unwrap_or_else(|| PathBuf::from("."));
+    roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf()
 }
 
 fn main() {
@@ -1508,7 +1510,9 @@ fn main() {
 
     // File layer: write to .roko/roko.log with day-based rotation.
     // In TUI mode, use serve-tui.log to keep it separate from the main log.
-    let log_dir = workdir.join(".roko");
+    let log_dir = roko_fs::RokoLayout::for_project(&workdir)
+        .root()
+        .to_path_buf();
     let log_file_name = if tui_mode {
         "serve-tui.log"
     } else {
@@ -2103,7 +2107,7 @@ fn enclosing_project_of_data_dir(dir: &Path) -> Option<PathBuf> {
         }
         if ancestor.join("roko.toml").is_file()
             || ancestor.join(".git").exists()
-            || ancestor.join(".roko").is_dir()
+            || roko_fs::RokoLayout::for_project(ancestor).root().is_dir()
         {
             return None;
         }
@@ -2336,7 +2340,9 @@ fn install_sigterm_handler(_runtime: &tokio::runtime::Runtime, _shutdown: Gracef
 
 fn bootstrap_observability_dirs(workdir: &Path) -> std::io::Result<()> {
     // Only create .roko/ if the user has expressed intent (roko.toml exists or .roko/ already exists).
-    if !workdir.join("roko.toml").exists() && !workdir.join(".roko").exists() {
+    if !workdir.join("roko.toml").exists()
+        && !roko_fs::RokoLayout::for_project(workdir).root().exists()
+    {
         return Ok(());
     }
     roko_fs::RokoLayout::for_project(workdir).create_startup_dirs()?;
@@ -2409,7 +2415,7 @@ fn load_startup_env_files() -> Result<Vec<(String, String)>> {
 
     // 1. Global: ~/.roko/.env — lower priority, does NOT override existing env vars.
     if let Some(home) = env::var_os("HOME") {
-        let global_env = PathBuf::from(home).join(".roko").join(".env");
+        let global_env = roko_fs::RokoLayout::for_project(PathBuf::from(home)).env_file_path();
         if global_env.is_file() {
             let entries = load_env_file(&global_env)?;
             record_dotenv_entries(&mut dotenv_names, &entries, false, |name| env::var_os(name));

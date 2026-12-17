@@ -585,6 +585,12 @@ pub struct AgentOutputHistory {
     /// Per agent whose output arrives only through task-output rings: the
     /// ring last taken in, and the sequence number that followed it.
     ring_tails: HashMap<String, (Vec<String>, u64)>,
+    /// Per agent, the lines rings brought in since its last live line, oldest
+    /// first (bug-e462e5). The hub gives its snapshot a line before it sends
+    /// the line's `AgentOutput` event, so a ring can hold lines whose events
+    /// are still to come: [`Self::ingest_live_line`] takes them as already
+    /// recorded.
+    ring_unmatched: HashMap<String, VecDeque<String>>,
 }
 
 impl AgentOutputHistory {
@@ -785,6 +791,7 @@ impl AgentOutputHistory {
         self.oldest_seq.remove(agent_id);
         self.next_seq.remove(agent_id);
         self.ring_tails.remove(agent_id);
+        self.ring_unmatched.remove(agent_id);
         self.live_unscreened_seqs.remove(agent_id);
         self.settled_agents.remove(agent_id);
     }
@@ -809,9 +816,34 @@ impl AgentOutputHistory {
             None => 0,
         };
         self.ingest_lines(agent_id, &ring[new_from..], role);
+        let unmatched = self.ring_unmatched.entry(agent_id.to_string()).or_default();
+        unmatched.extend(ring[new_from..].iter().cloned());
+        // A line older than the ring is no event still to come.
+        while unmatched.len() > ring.len() {
+            unmatched.pop_front();
+        }
         let next = self.next_sequence(agent_id);
         self.ring_tails
             .insert(agent_id.to_string(), (ring.to_vec(), next));
+    }
+
+    /// Record one line an agent streamed live (an `AgentOutput` event),
+    /// unless a ring already brought it in (bug-e462e5): a line that one of
+    /// the ring lines still waiting for their events matches is that line,
+    /// and the lines before it in the ring are the ones whose events will not
+    /// come. Any other line is new, and the agent's output is the live
+    /// path's from then on ([`Self::ingest_ring`]). Returns whether the line
+    /// was recorded.
+    pub fn ingest_live_line(&mut self, agent_id: &str, line: &str, role: &str) -> bool {
+        if let Some(unmatched) = self.ring_unmatched.get_mut(agent_id) {
+            if let Some(at) = unmatched.iter().position(|taken| taken == line) {
+                unmatched.drain(..=at);
+                return false;
+            }
+            self.ring_unmatched.remove(agent_id);
+        }
+        self.ingest_line(agent_id, line, role);
+        true
     }
 
     /// Convert raw output lines into records and populate the history for

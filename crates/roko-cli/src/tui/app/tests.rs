@@ -2082,6 +2082,48 @@ async fn agents_tab_records_hub_output_once() {
     assert_eq!(records.len(), before + 1, "{records:?}");
 }
 
+/// bug-e462e5: an agent's first output line reaches the TUI twice, in the
+/// hub's snapshot (its task's output ring, which the snapshot is given
+/// before the event goes out) and as its `AgentOutput` event; the Agents tab
+/// records it once.
+#[tokio::test]
+async fn first_agent_output_line_is_recorded_once() {
+    use crate::runner::tui_bridge::TuiBridge;
+
+    let dir = tempdir().expect("tempdir");
+    let hub = crate::state_hub::shared_state_hub();
+    let mut app = App::new_connected(dir.path(), &hub);
+    let bridge = TuiBridge::new(hub.sender());
+    bridge.agent_spawned("a", "p", "t", 1, "impl", "sonnet", "claude_cli");
+    app.drain_background_channels();
+
+    bridge.agent_text_delta("a", "p", "t", 0, "hello");
+    app.drain_background_channels();
+    let records = app.tui_state.agent_output_history.records_for("a");
+    let hello = records
+        .iter()
+        .filter(|record| record.text.contains("hello"))
+        .count();
+    assert_eq!(hello, 1, "{records:?}");
+
+    // The lines after it come once too, by whichever path brings them.
+    bridge.agent_text_delta("a", "p", "t", 0, "world");
+    app.drain_background_channels();
+    bridge.agent_text_delta("a", "p", "t", 0, "again");
+    app.drain_background_channels();
+    let texts: Vec<&str> = app
+        .tui_state
+        .agent_output_history
+        .records_for("a")
+        .iter()
+        .map(|record| record.text.as_str())
+        .collect();
+    for word in ["hello", "world", "again"] {
+        let seen = texts.iter().filter(|text| text.contains(word)).count();
+        assert_eq!(seen, 1, "{word}: {texts:?}");
+    }
+}
+
 /// bug-3587b3: the Agents tab's topology fetch asks the workspace's own roko
 /// serve, as its `serve.json` names it, never whatever answers on the
 /// default port; with none running in the workspace it says so.

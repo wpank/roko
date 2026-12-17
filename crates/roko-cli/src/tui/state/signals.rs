@@ -333,15 +333,16 @@ impl TuiState {
     }
 
     /// Record one `DashboardEvent::AgentOutput` line for `agent_id`, as it
-    /// arrives live. The record is made the way a snapshot's output lines are
-    /// backfilled ([`super::AgentOutputHistory::ingest_line`]), so a stream
-    /// seen live and the same stream replayed give the same records; the
-    /// agent's Live Stream chunks get the line decoded.
+    /// arrives live, unless the snapshot's ring for the agent's task brought
+    /// it in first ([`super::AgentOutputHistory::ingest_live_line`]). The
+    /// record is made the way a snapshot's output lines are backfilled, so a
+    /// stream seen live and the same stream replayed give the same records;
+    /// the agent's Live Stream chunks get the line decoded.
     pub fn ingest_agent_output(&mut self, agent_id: &str, content: &str) {
         use crate::tui::widgets::stream_output::{StreamRecord, parse_stream_line};
 
         self.agent_output_history
-            .ingest_line(agent_id, content, "assistant");
+            .ingest_live_line(agent_id, content, "assistant");
         let chunk = match parse_stream_line(content) {
             StreamRecord::Text { content, .. } | StreamRecord::Plain { content } => content,
             StreamRecord::Reasoning { content, .. } => format!("[thinking] {content}"),

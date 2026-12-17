@@ -2,7 +2,7 @@
 id = "bug-6e20c3"
 kind = "bug"
 title = "roko daemon reload fails with a parse error against a running daemon: it decodes the IPC reply's top level, which nests the counts under data"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/daemon"]
 created = 2026-12-17
 updated = 2026-12-17
 last_verified = 2026-12-17
+last_verified_rev = "4a53ec72b"
 source = "worker R2-17 (refactor round 2, 2026-12-17), found beside bug-e81ad3"
 discovered_from = "bug-e81ad3"
 anchors = ["crates/roko-cli/src/daemon.rs::daemon_reload"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["bug-e81ad3"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn daemon_reload_reads_the_ipc_reload_reply' crates/roko-cli/src/daemon.rs && cargo test -p roko-cli --lib daemon_reload_reads_the_ipc_reload_reply"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T11:47:11Z"
+commit = "4a53ec72b"
+by = "commit trailer"
+executor = "unknown"
+forced = false
+evidence = "daemon_reload decodes the DaemonResponse envelope, returns the daemon error on a refusal and reads data as DaemonReloadCounts; daemon_reload_reads_the_ipc_reload_reply (red first: parse daemon reload response) reloads the real IPC server; rcargo test -p roko-cli --lib daemon:: 49 passed"
 +++
 
 ## Problem

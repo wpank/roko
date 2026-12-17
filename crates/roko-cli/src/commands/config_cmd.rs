@@ -83,7 +83,10 @@ pub(crate) enum ConfigCmd {
     },
     /// Print the resolved global + project + env config paths.
     Path,
-    /// Print basic config health without modifying files.
+    /// `roko config validate --quick`, under the name the published guides
+    /// use; it says so on stderr. Hidden, and kept for one release
+    /// (find-026cb8).
+    #[command(hide = true)]
     Doctor,
     /// Open $EDITOR on the chosen config file.
     Edit {
@@ -128,8 +131,16 @@ pub(crate) enum ConfigCmd {
     /// (find-026cb8).
     #[command(hide = true)]
     CheckSecrets,
-    /// Validate `roko.toml` syntax, schema, and semantic references.
-    Validate,
+    /// Check `roko.toml`, roko's one config health check: syntax, schema, the
+    /// loader's invariants, provider and model references, unset API key
+    /// variables, the settings `plan run` ignores, and whether each
+    /// provider's base URL answers.
+    Validate {
+        /// Leave out the network probes of the providers' base URLs: every
+        /// other check is offline.
+        #[arg(long)]
+        quick: bool,
+    },
     /// Migrate a legacy project `roko.toml` into explicit provider/model tables.
     Migrate {
         /// Print the proposed migration without writing changes.
@@ -251,7 +262,10 @@ pub(crate) enum ConfigProviderCmd {
     },
     /// Show all known providers from the built-in catalog with availability status.
     Catalog,
-    /// Validate provider and model config semantics (early failure checks).
+    /// `roko config validate`, which checks the providers and models with
+    /// the rest of the config; it says so on stderr. Hidden, and kept for
+    /// one release (find-026cb8).
+    #[command(hide = true)]
     Validate,
 }
 
@@ -373,8 +387,8 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             config_cmd::cmd_path(&wd)
         }
         ConfigCmd::Doctor => {
-            let wd = resolve_workdir(cli);
-            config_cmd::cmd_doctor(&wd)
+            renamed("doctor", "validate --quick");
+            config_cmd::cmd_validate(&resolve_workdir(cli), true).await
         }
         ConfigCmd::Edit { global, project } => {
             let wd = resolve_workdir(cli);
@@ -408,9 +422,8 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             cmd_export(&wd, env.as_deref(), output.as_deref())?;
             Ok(())
         }
-        ConfigCmd::Validate => {
-            let wd = resolve_workdir(cli);
-            config_cmd::cmd_validate(&wd).await
+        ConfigCmd::Validate { quick } => {
+            config_cmd::cmd_validate(&resolve_workdir(cli), quick).await
         }
         ConfigCmd::Migrate { dry_run, yes } => {
             let wd = resolve_workdir(cli);
@@ -560,8 +573,8 @@ async fn dispatch_providers(cli: &Cli, cmd: ConfigProviderCmd) -> Result<()> {
             Ok(())
         }
         ConfigProviderCmd::Validate => {
-            let wd = resolve_workdir(cli);
-            config_cmd::cmd_validate(&wd).await
+            renamed("providers validate", "validate");
+            config_cmd::cmd_validate(&resolve_workdir(cli), false).await
         }
     }
 }

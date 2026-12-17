@@ -207,7 +207,7 @@ Merge priority (highest to lowest):
 3. Slug-heuristic fallback
 
 This means Roko ships with known providers and models that work out of the box,
-while users can override any field. The `config doctor` command reports merge
+while users can override any field. `roko config validate` reports merge
 health.
 
 ---

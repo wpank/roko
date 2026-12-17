@@ -2,7 +2,7 @@
 id = "bug-be0959"
 kind = "bug"
 title = "roko config check-secrets panicked on any config with a ${VAR} reference: a blocking reqwest client dropped inside the command's tokio runtime"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/commands"]
 created = 2026-12-17
 updated = 2026-12-17
 last_verified = 2026-12-17
+last_verified_rev = "c5fcf7fbf"
 source = "find-026cb8 red test (refactor round 2, R2-16 decide, 2026-12-17)"
 discovered_from = "find-026cb8"
 anchors = ["crates/roko-cli/src/secrets.rs::check_config_secrets"]
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["find-026cb8"], supersedes = 
 
 [[verify]]
 command = "grep -rqw 'fn check_secrets_still_checks_and_names_the_command_that_replaces_it' crates/roko-cli/tests && cargo test -p roko-cli --test config_secrets check_secrets_still_checks_and_names_the_command_that_replaces_it"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T11:29:23Z"
+commit = "c5fcf7fbf"
+by = "commit trailer"
+executor = "claude-agent"
+forced = false
+evidence = "c5fcf7fbf: roko_cli::secrets::check_config_secrets (config secrets check, and the check-secrets alias) uses the async reqwest client; crates/roko-cli/tests/config_secrets.rs check_secrets_still_checks_and_names_the_command_that_replaces_it failed on e2e1fb6e4 (exit 101, the tokio runtime-drop panic) and passes at c5fcf7fbf."
 +++
 
 ## Problem

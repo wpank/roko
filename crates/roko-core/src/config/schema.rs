@@ -1932,7 +1932,7 @@ pub struct ConductorConfig {
     // ── Removed context-window-pressure watcher (find-06bbc6) ────────────
     // These three tuned a conductor watcher that no Graph run could feed. They
     // still parse, so older roko.toml files load, and read nothing; `plan run`
-    // and `roko config doctor` report a non-default value as inert.
+    // and `roko config validate` report a non-default value as inert.
     /// Inert (find-06bbc6): the removed context-window-pressure watcher's
     /// window for most models (default 200 000).
     #[serde(default = "default_context_window_small_tokens")]

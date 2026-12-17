@@ -2,7 +2,7 @@
 //! or run an authored graph.
 //!
 //! - [`diagnostics`]: the workspace health checks behind `roko doctor`, plan
-//!   preflight, `roko config doctor` and chat's `/doctor`.
+//!   preflight and chat's `/doctor`.
 //! - [`authored_graph`]: the controller `roko graph run` drives a user-written
 //!   graph through (preflight, capability intersection, budget, report).
 //!

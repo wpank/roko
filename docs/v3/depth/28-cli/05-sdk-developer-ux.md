@@ -69,11 +69,8 @@ roko config show
 # Show config file path
 roko config path
 
-# Validate against schema
+# Run the config health check (read-only; --quick: offline)
 roko config validate
-
-# Run config health check (read-only)
-roko config doctor
 
 # List all recognized environment variables
 roko config env

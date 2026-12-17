@@ -439,8 +439,8 @@ Runs a chat host starts through the `/mcp` endpoint's `run_prompt` and `plan_run
 ## Removed keys
 
 These keys were removed because nothing read them. Loading an old `roko.toml` that sets one
-still works: the key is dropped with a warning that says why, and `roko config doctor` parses
-the file the same way. `roko config validate` reports the key as removed, so delete the line, and
+still works: the key is dropped with a warning that says why. `roko config validate` reports the
+key as removed, so delete the line, and
 `roko config set` refuses it with the same reason.
 The list is `REMOVED_CONFIG_KEYS` in `crates/roko-core/src/config/loader.rs`.
 

@@ -397,8 +397,10 @@ included in a `Vec<ConfigChange>`.
 
 ### 7.2 Doctor Diagnostics
 
-`roko config doctor` and `roko doctor` surface config health without modifying
-files:
+`roko config validate` is the one config health check (`--quick` leaves out its
+network probe of each provider's base URL; `roko config doctor` and `roko config
+providers validate` are hidden aliases for one release), and `roko doctor` checks
+the whole workspace. Neither modifies files. They surface:
 
 - Schema version currency (is migration needed?)
 - Provider credential availability (are API keys set?)
@@ -407,6 +409,7 @@ files:
 - Section freshness warnings
 - Unknown top-level field detection
 - Provider/model semantic findings (ambiguous slugs, orphaned models)
+- Settings set to a non-default value that `plan run` never reads
 
 Diagnostics use `ConfigDiagnostic { key, message }` and are deduplicated per
 process lifetime to avoid log spam on repeated config loads.
@@ -538,9 +541,8 @@ emit warnings when read.
 | `roko config path` | Print the resolved config file path |
 | `roko config edit [--global\|--project]` | Open config in `$EDITOR` |
 | `roko config set <key> <value> [--global\|--project]` | Set a single config field |
-| `roko config validate` | Validate config: schema, invariants, provider references |
+| `roko config validate [--quick]` | Check the config: syntax, schema, invariants, provider and model references, unset key variables, settings `plan run` ignores, and (without `--quick`) each provider's base URL |
 | `roko config migrate [--dry-run] [--yes]` | Run schema migration chain |
-| `roko config doctor` | Print config health diagnostics |
 | `roko config export [--env <target>]` | Export config as environment variables |
 | `roko config env [list]` | List all recognized environment variables |
 
@@ -555,7 +557,6 @@ emit warnings when read.
 | `roko config providers discover` | Auto-detect available providers and add to config |
 | `roko config providers add <name>` | Add a provider interactively |
 | `roko config providers catalog` | Show the built-in provider catalog |
-| `roko config providers validate` | Validate provider/model configuration |
 | `roko config models list` | List configured models with provider mapping |
 | `roko config models route` | Show current model routing decisions |
 
@@ -624,14 +625,14 @@ functional with just a project name -- or even with no config file at all
 # Verify the effective config
 roko config show
 
-# Validate schema, invariants, and references
+# Validate schema, invariants, references and ignored settings
+# (--quick: offline, no provider probed)
 roko config validate
 
 # Check provider health and credentials
 roko config providers health
 
-# Surface freshness and diagnostic warnings
-roko config doctor
+# Check the whole workspace
 roko doctor
 
 # List recognized environment variables

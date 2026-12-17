@@ -152,12 +152,12 @@ roko job match                         Find matching jobs
 
 ```
 roko config init|show|path|edit|set    Core config management
-roko config doctor                     Config health check
-roko config validate|migrate           Schema validation, migration
+roko config validate [--quick]         Config health check (--quick: offline)
+roko config migrate                    Legacy config migration
 roko config export                     Export as env vars
 roko config env                        List recognized env vars
 roko config providers list|health|test  Provider inspection
-roko config providers available|discover|add|catalog|validate
+roko config providers available|discover|add|catalog
 roko config models list|route          Model inspection
 roko config subscriptions list|add|remove
 roko config events                     Configured event sources

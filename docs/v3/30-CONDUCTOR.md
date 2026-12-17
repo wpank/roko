@@ -47,7 +47,7 @@
 > stuck-pattern (find-06bbc6), and cost-overrun and worktree-count (find-a2f66a; a plan's
 > spend is held to its budget before each model call, and disk admission serialises attempts
 > under disk pressure). Their `[conductor.watchers.*]` keys still parse, and `plan run` and
-> `roko config doctor` report them as inert.
+> `roko config validate` report them as inert.
 
 ### Implementation sources
 

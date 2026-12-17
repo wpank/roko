@@ -1880,19 +1880,45 @@ fn cli_parses_config_secrets_subcommand() {
     }
 }
 
-/// find-026cb8: the help lists `config secrets`, and not the two spellings
-/// it replaces.
+/// find-026cb8: the help lists `config secrets` and `config validate`, and
+/// not the spellings they replace, which still parse.
 #[test]
-fn config_help_lists_secrets_and_hides_the_old_spellings() {
+fn config_help_lists_secrets_and_validate_and_hides_the_old_spellings() {
     use clap::CommandFactory as _;
+    let listed = |help: &str, name: &str| {
+        help.lines()
+            .any(|line| line.trim_start().split_whitespace().next() == Some(name))
+    };
     let mut root = Cli::command();
     let config = root
         .find_subcommand_mut("config")
         .expect("the config command");
     let help = config.render_help().to_string();
-    assert!(help.contains("secrets"), "{help}");
-    assert!(!help.contains("set-secret"), "{help}");
-    assert!(!help.contains("check-secrets"), "{help}");
+    for shown in ["secrets", "validate"] {
+        assert!(listed(&help, shown), "{shown}: {help}");
+    }
+    for hidden in ["set-secret", "check-secrets", "doctor"] {
+        assert!(!listed(&help, hidden), "{hidden}: {help}");
+    }
+    let providers = config
+        .find_subcommand_mut("providers")
+        .expect("config providers");
+    let help = providers.render_help().to_string();
+    assert!(!listed(&help, "validate"), "{help}");
+
+    for args in [
+        &["roko", "config", "doctor"][..],
+        &["roko", "config", "providers", "validate"],
+    ] {
+        Cli::try_parse_from(args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
+    }
+    let cli = Cli::try_parse_from(["roko", "config", "validate", "--quick"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(Command::Config {
+            cmd: ConfigCmd::Validate { quick: true }
+        })
+    ));
 }
 
 #[test]

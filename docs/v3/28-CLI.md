@@ -1930,14 +1930,6 @@ Print the resolved global + project + env config paths.
 roko config path [--workdir <path>]
 ```
 
-#### `roko config doctor`
-
-Print basic config health without modifying files.
-
-```
-roko config doctor [--workdir <path>]
-```
-
 #### `roko config edit`
 
 Open `$EDITOR` on the chosen config file.
@@ -1965,10 +1957,15 @@ roko config set serve.auth.api_key <key>   # stored in .roko/.env
 
 #### `roko config validate`
 
-Validate `roko.toml` syntax, schema, and semantic references.
+roko's one config health check: `roko.toml`'s syntax, schema and the loader's invariants,
+provider and model references, unset API key variables, the settings `plan run` ignores, and
+whether each provider's base URL answers. `--quick` leaves out that network probe; every other
+check is offline. It exits non-zero on an error. `roko config doctor` (as `--quick`) and
+`roko config providers validate` still run it for one release, as hidden aliases that print
+this command.
 
 ```
-roko config validate [--workdir <path>]
+roko config validate [--quick] [--workdir <path>]
 ```
 
 #### `roko config migrate`
@@ -2010,7 +2007,6 @@ roko config providers available
 roko config providers discover [--workdir <path>]
 roko config providers add <name> [--dry-run] [--workdir <path>]
 roko config providers catalog [--workdir <path>]
-roko config providers validate [--workdir <path>]
 ```
 
 | Subcommand | Description |
@@ -2023,7 +2019,6 @@ roko config providers validate [--workdir <path>]
 | `discover` | Scan environment for API keys and report available providers. |
 | `add <name>` | Interactive provider setup with catalog defaults. |
 | `catalog` | Show all known providers from the built-in catalog with availability status. |
-| `validate` | Validate provider and model config semantics. |
 
 ### Models
 

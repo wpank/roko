@@ -227,7 +227,7 @@ E42 guarantees seven structural invariants:
 3. **Migration chain**: Schema version changes have sequential migration functions
 4. **Transactional reload**: Config reloads are atomic; partial loads are rejected
 5. **Profile merge**: Named profiles overlay the base config with clear precedence
-6. **Freshness tracking**: `roko config doctor` detects stale configs
+6. **Freshness tracking**: `roko config validate` detects stale configs
 7. **Secret isolation**: Secrets are stored separately, never in plain TOML
 
 ### 3.3 Profiles (`[profiles.<name>]`)
@@ -419,9 +419,8 @@ enabled = true
 | `roko config path` | Print config file path |
 | `roko config edit` | Open config in $EDITOR |
 | `roko config set <key> <value>` | Set a config value |
-| `roko config validate` | Validate without modifying |
+| `roko config validate [--quick]` | The one config health check, without modifying (`--quick`: offline) |
 | `roko config migrate` | Run migration chain |
-| `roko config doctor` | Print config health (freshness, missing secrets) |
 | `roko config export` | Export as env vars for deployment |
 | `roko config env` | List all recognized env vars |
 | `roko config providers list/health/test` | Provider inspection |

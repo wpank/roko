@@ -72,7 +72,7 @@ tokens.
 
 **Tier 3: Agent, Composition & Verification** -- The operational core. LLM dispatch
 (12 backends), prompt assembly (9 layers), gate verification (a 7-rung gate ladder),
-and orchestration monitoring (12 watchers with circuit breaker).
+and supervision of a Graph run's attempts (the conductor's watchers and circuit breaker).
 
 **Tier 4: Learning & Memory** -- The feedback loop. Episodes, model routing, playbooks,
 experiments (roko-learn). Durable knowledge with tier progression (roko-neuro). Offline
@@ -171,9 +171,12 @@ roko-gate -> roko-core, roko-agent, roko-learn
     roko-learn for the self-model's spec records.
 
 roko-conductor -> roko-core, roko-learn
-    12 reactive watchers, circuit breaker, diagnosis engine.
-    Monitors for: stuck agents, budget exhaustion, quality degradation,
-    latency spikes, cost anomalies, and other operational anomalies.
+    Reactive watchers (ghost-turn, iteration-loop, test-failure-budget,
+    compile-fail-repeat), circuit breaker, diagnosis engine. roko-cli
+    evaluates it on each running attempt of a Graph run every 5 s: ghost-turn
+    restarts an attempt whose messages keep coming back empty or repeated,
+    and what the others find in a task's verify runs is published as advice.
+    A plan's budget is held at the dispatch boundary, not by a watcher.
 ```
 
 ### Tier 4: Learning & Memory
@@ -220,21 +223,20 @@ roko-cli -> roko-core, roko-agent, roko-agent-server, roko-acp,
     Depends on 22 workspace crates -- the widest fan-out in the workspace.
 
 roko-serve -> roko-core, roko-agent, roko-agent-server, roko-chain,
-              roko-compose, roko-daimon, roko-dreams, roko-execution,
-              roko-fs, roko-gate, roko-gateway, roko-graph, roko-learn,
-              roko-neuro, roko-plugin, roko-primitives, roko-runtime, roko-std
+              roko-compose, roko-daimon, roko-dreams, roko-fs, roko-gate,
+              roko-learn, roko-mcp-stdio, roko-neuro, roko-plugin,
+              roko-primitives, roko-runtime, roko-std
     HTTP control plane. REST routes (counts in tools/http_route_inventory.snapshot.json) +
     SSE + WebSocket on port 6677. StateHub push-based dashboard. PeriodicObserver
     for telemetry sampling. Relay subscription execution. Arena/meta-agent services.
-    Depends on 18 workspace crates.
+    roko-chain and roko-primitives are optional dependencies.
 
 roko-acp -> roko-core, roko-agent, roko-compose, roko-dreams,
             roko-execution, roko-gate, roko-learn, roko-neuro,
             roko-runtime, roko-serve
     Agent Client Protocol server for editor integration (Cursor, etc.).
-    Mutation consent, budget enforcement, health-aware provider selection,
-    experiment assignment. 180 tests. Depends on roko-serve for shared
-    route infrastructure.
+    Mutation consent, budget enforcement, health-aware provider selection.
+    180 tests. Depends on roko-serve for shared route infrastructure.
 
 roko-agent-server -> roko-core, roko-agent, roko-chain, roko-fs,
                      roko-learn, roko-neuro, agent-relay

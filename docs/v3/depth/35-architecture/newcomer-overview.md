@@ -63,8 +63,8 @@ You: reviewed, tested code in a branch, ready for PR
   editors via ACP (Agent Client Protocol), but the primary interface is `roko <command>`.
 - **Not a single-model wrapper.** Roko supports 12 LLM provider backends and learns
   which model to use for which task.
-- **Not a chatbot.** While `roko chat` exists for interactive use, the core value is
-  the automated plan-execute-verify loop, not conversation.
+- **Not a chatbot.** While bare `roko` on a terminal opens an interactive chat, the
+  core value is the automated plan-execute-verify loop, not conversation.
 - **Not a cloud service.** Everything runs on your machine. State lives in the project
   directory. No account required.
 
@@ -208,8 +208,13 @@ Step  Name       Crate             What happens
                                    Gate thresholds updated. Efficiency event written.
 
   8   REACT      roko-cli/runner   If gates failed: GateFailureReplan builds revision.
-                 roko-conductor    12 watchers monitor for stuck agents, budget
-                                   exhaustion, quality degradation, latency spikes.
+                 roko-conductor    Every 5 s, evaluates each running attempt:
+                                   ghost-turn restarts one whose messages keep
+                                   coming back empty or repeated; iteration-loop,
+                                   test-failure-budget and compile-fail-repeat
+                                   publish advice from the task's verify runs.
+                                   The plan's budget is held at dispatch, not
+                                   by a watcher.
 ```
 
 This loop runs for every task in a plan. When all tasks complete, the plan is done.
@@ -342,7 +347,7 @@ and work down only when you need to.
 | **roko-neuro** | Durable knowledge store with tier progression |
 | **roko-daimon** | Affect engine: PAD state adjusts dispatch parameters |
 | **roko-dreams** | Offline consolidation: episodes -> knowledge -> playbooks |
-| **roko-conductor** | 12 reactive watchers, circuit breaker, diagnosis |
+| **roko-conductor** | Reactive watchers that supervise a Graph run's attempts, circuit breaker, diagnosis |
 | **roko-fs** | Append-only JSONL substrate on disk, GC, workspace layout |
 
 ### Important for external integration
@@ -800,7 +805,7 @@ and file names (e.g., `engrams.jsonl` is the Signal log).
 | Research a topic | `roko research topic "question"` |
 | Think without acting | `roko think "question"` |
 | Quick note | `roko note "observation"` |
-| Chat with agent | `roko chat` |
+| Chat | `roko` (on a terminal); `roko agent chat --agent X` for one agent |
 | Start HTTP server | `roko serve` |
 | Config inspection | `roko config show` |
 | View all commands | `roko --help` |

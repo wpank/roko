@@ -9,8 +9,7 @@ Container images and local-stack compose file for Roko (§42.a of the Mori parit
 | `roko.Dockerfile` | Multi-stage build of the `roko` CLI (control plane) | §42.1 |
 | `worker.Dockerfile` | Agent worker image (Claude CLI, Python/OpenAI, curl/Ollama) | §42.1b |
 | `mirage.Dockerfile` | `mirage-rs` (EVM fork simulator) with `binary,chain` features | §42.2 |
-| `gateway.Dockerfile` | Placeholder `roko-gateway` image (TODO until the crate exists) | §42.3 |
-| `docker-compose.yml` | roko + gateway + mirage + prometheus + grafana topology | §42.4 |
+| `docker-compose.yml` | roko + mirage + prometheus + grafana topology | §42.4 |
 | `prometheus.yml` | Scrape config consumed by the Prometheus service | §42.4 |
 | `entrypoint.sh` | Root-to-user entrypoint: fixes volume perms then drops privileges via gosu | — |
 | `RAILWAY.md` | Railway multi-service deployment guide | — |
@@ -37,16 +36,15 @@ mounted workspace can supply its own root `roko.toml` instead.
 | --- | --- | --- |
 | `mirage` | `8545` JSON-RPC, `9091` metrics | Default CMD enables `--enable-hdc --enable-knowledge --enable-stigmergy` and binds `0.0.0.0`. |
 | `roko` | `9092` | Runs `roko serve --bind 0.0.0.0 --port 9092`; operators can `docker compose exec roko roko <cmd>`. |
-| `gateway` | `8080` | Placeholder — see the TODO in `gateway.Dockerfile`. |
-| `prometheus` | `9090` | Scrapes mirage/roko/gateway + itself. |
+| `prometheus` | `9090` | Scrapes mirage/roko + itself. |
 | `grafana` | `3000` | Login `admin / admin` unless overridden. |
 
 ## Environment variables
 
 | Variable | Service | Default | Description |
 | --- | --- | --- | --- |
-| `RUST_LOG` | roko, mirage, gateway | `info` | `tracing-subscriber` env-filter. |
-| `ROKO_MIRAGE_URL` | roko, gateway | `http://mirage:8545` | Upstream RPC endpoint. |
+| `RUST_LOG` | roko, mirage | `info` | `tracing-subscriber` env-filter. |
+| `ROKO_MIRAGE_URL` | roko | `http://mirage:8545` | Upstream RPC endpoint. |
 | `GF_SECURITY_ADMIN_USER` | grafana | `admin` | Grafana admin user. |
 | `GF_SECURITY_ADMIN_PASSWORD` | grafana | `admin` | Grafana admin password — override in prod. |
 
@@ -114,6 +112,5 @@ See [RAILWAY.md](RAILWAY.md) for the full multi-service deployment guide coverin
 
 ## TODO
 
-- Replace the `roko-gateway` placeholder once the crate is scaffolded.
 - Add a Grafana provisioning volume for default dashboards.
 - Add alertmanager once §40 alerting lands.

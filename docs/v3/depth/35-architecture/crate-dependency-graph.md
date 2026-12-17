@@ -37,8 +37,8 @@ Tier 9: Apps & Tests
 Tier 8: Chain & Economy
   roko-chain
 
-Tier 7: MCP, Plugin & Gateway
-  roko-mcp-code, roko-mcp-github, roko-mcp-stdio, roko-plugin, roko-gateway
+Tier 7: MCP & Plugin
+  roko-mcp-code, roko-mcp-github, roko-mcp-stdio, roko-plugin
 
 Tier 6: Code Intelligence
   roko-index, roko-lang-rust, roko-lang-typescript, roko-lang-go
@@ -87,9 +87,8 @@ These contain minimal domain logic -- they are integration points.
 **Tier 6: Code Intelligence** -- Static analysis and language support. Tree-sitter
 parsing for Rust, TypeScript, and Go. Symbol graph, PageRank scoring, HDC fingerprints.
 
-**Tier 7: MCP, Plugin & Gateway** -- Tool ecosystem. MCP servers for code intelligence,
+**Tier 7: MCP & Plugin** -- Tool ecosystem. MCP servers for code intelligence,
 GitHub, Slack, and scripts. Plugin SDK with signed dependency graphs and WASM hooks.
-Nine-stage inference gateway.
 
 **Tier 8: Chain & Economy** -- Local state machines for registry, marketplace, arena,
 and DeFi primitives. Tested but production transport/persistence adapters are Phase 2+.
@@ -264,7 +263,7 @@ roko-index -> roko-core, roko-primitives, roko-lang-rust,
     Aggregates all three language providers.
 ```
 
-### Tier 7: MCP, Plugin & Gateway
+### Tier 7: MCP & Plugin
 
 ```
 roko-mcp-stdio -> (none)
@@ -282,11 +281,6 @@ roko-mcp-code -> roko-core, roko-index, roko-mcp-stdio
 roko-plugin -> roko-core
     Plugin SDK. Signed dependency graphs, WASM hooks, strict admission,
     kernel confinement, verified registry install/publish.
-
-roko-gateway -> roko-core, roko-agent, roko-graph, roko-learn
-    Nine-stage inference gateway: routing/fallback, exact and semantic
-    caches, tool/output/thinking controls, convergence, cost accounting,
-    key rotation, three-level backpressure, handles, batches, events.
 ```
 
 ### Tier 8: Chain & Economy
@@ -380,7 +374,6 @@ clarity. Read bottom-to-top: foundations at the bottom, user-facing at the top.
 
    roko-chain -> roko-core (standalone)
    roko-plugin -> roko-core (standalone)
-   roko-gateway -> roko-core + roko-agent + roko-graph + roko-learn
 ```
 
 ---
@@ -410,7 +403,7 @@ Level 5 (depends on Levels 1-4):
   roko-gate, roko-learn, roko-mcp-code, agent-relay, mirage-rs
 
 Level 6 (depends on Levels 1-5):
-  roko-neuro, roko-conductor, roko-gateway
+  roko-neuro, roko-conductor
 
 Level 7 (depends on Levels 1-6):
   roko-compose, roko-dreams
@@ -559,7 +552,7 @@ is the impact of changes to key crates:
 | roko-primitives | roko-core + everything above | ~36 crates |
 | roko-core | Everything except roko-primitives and leaf crates | ~35 crates |
 | roko-daimon | roko-learn, roko-compose, roko-serve, roko-cli, etc. | ~8 crates |
-| roko-graph | roko-agent, roko-compose, roko-gateway, roko-execution, interfaces | ~10 crates |
+| roko-graph | roko-agent, roko-compose, roko-execution, interfaces | ~10 crates |
 | roko-gate | roko-runtime, roko-execution, roko-tests, interfaces | ~7 crates |
 | roko-learn | roko-neuro, roko-compose, roko-conductor, roko-runtime, etc. | ~10 crates |
 | roko-agent | roko-gate, roko-learn, roko-compose, roko-dreams, etc. | ~12 crates |

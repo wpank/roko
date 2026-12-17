@@ -763,9 +763,9 @@ it starts (`crates/roko-serve/src/state.rs`).
   reads `GET /api/statehub/snapshot`, then follows `GET /api/events`. It folds the events in TypeScript
   (`lib/runState/`, a table from event type to reducer) the way the server folds them (`DashboardSnapshot::apply`
   in `crates/roko-core/src/dashboard_snapshot.rs`). A fix to one fold usually needs the other.
-- **The inference gateway.** Nothing uses roko-gateway: roko-serve's gateway routes, its only host, had no client
-  and were removed (find-83dd18), and agent dispatch on the plan path never went through it. Whether to park or
-  delete the crate is open (find-b54aa9).
+- **No inference gateway.** Agents call their providers through roko-agent's adapters. The roko-gateway library, a
+  central pipeline for model calls that no run went through, lost its one host when serve's gateway routes were
+  removed (find-83dd18) and was deleted (find-a84e5a); `docs/v3/20-GATEWAY.md` keeps its design.
 
 **ACP is its own path.** roko-acp (`crates/roko-acp/`) answers an editor's prompt in `handle_session_prompt`
 (`bridge_events/mod.rs`). It does not use the Graph engine. It dispatches a single agent with provider failover, or
@@ -816,7 +816,7 @@ reports `passed: true`.
 | 0 | roko-primitives (HDC vectors, tier routing) |
 | 1 | roko-core (the `Signal` type, kernel traits, the config schema and loader, DTOs shared across crates, child-environment policy), roko-runtime |
 | 2 | The library crates: roko-fs, roko-graph, roko-agent, roko-std, roko-learn, roko-neuro, roko-compose, roko-index and the roko-lang-* crates, roko-plugin, roko-daimon, roko-dreams, the MCP crates, and others |
-| 3 | roko-gate, roko-conductor, roko-execution, roko-gateway |
+| 3 | roko-gate, roko-conductor, roko-execution |
 | 4 | The surfaces: roko-cli, roko-serve, roko-acp, roko-agent-server |
 
 The dependency directions that matter, each checked in the crates' manifests:

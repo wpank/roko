@@ -513,7 +513,6 @@ unknown safety contracts fail closed, so an unsupported tool use is denied.
 | `roko-serve` | HTTP control plane: REST, SSE and WebSocket on port 6677 |
 | `roko-agent-server` | Per-agent HTTP sidecar |
 | `roko-acp` | Agent Client Protocol server for editors |
-| `roko-gateway` | Inference gateway: provider routing and fallback, caching, cost accounting |
 | `roko-fs` | Append-only JSONL substrate, garbage collection, `.roko/` layout |
 | `roko-std` | Standard tool definitions and MCP resolvers |
 | `roko-plugin` | Plugin manifests, declarative tools, capability policy, dependency resolution |

@@ -1,34 +1,30 @@
 # 20 -- Inference Gateway
 
 > In this design, agents never hold API keys: a centralized nine-stage Pipeline Graph owns
-> all secrets, runs every request through multi-stage processing, and calls providers
-> (today nothing runs it; see the scope note). Expressed
-> entirely as a composition of kernel primitives. The `InferenceGateway` in `roko-gateway`
-> is a Pipeline -- a linear Graph of Cells where each can reject (Verify), transform
-> (Compose), or redirect (Route).
+> all secrets, runs every request through multi-stage processing, and calls providers.
+> Expressed entirely as a composition of kernel primitives, the `InferenceGateway` was a
+> Pipeline -- a linear Graph of Cells where each can reject (Verify), transform (Compose), or
+> redirect (Route). Roko does not run it: the `roko-gateway` crate that held it was deleted
+> unused (see the status note).
 
 **Depends on**: [01-SIGNAL](01-SIGNAL.md) (Signal/Pulse, content addressing), [02-CELL](02-CELL.md) (Cell, Pipeline pattern, Verify/Route/Observe protocols), [03-GRAPH](03-GRAPH.md) (Graph wiring, Pipeline specialization), [05-AGENT](05-AGENT.md) (CorticalState, regime conditioning, vitality), [08-LEARNING](08-LEARNING.md) (CascadeRouter, UCB1 bandits, cascade routing)
 
-**Implementation status (2026-12-16):** **A library nothing runs; plan runs never used the
-gateway (E26 manifest 12/12).** `roko-gateway` owns the provider-neutral protocol, bounded
-keyless handles, nine-stage pipeline, two-layer cache, loop/convergence controls, tool/output/thinking budgets, provider
-fallback/key rotation contracts, cost persistence, three-level backpressure, batch
-queue, HTTP adapters, and loader-verified TOML graph definition. `roko-serve` built it
-for its `/api/inference/*`, `/api/gateway/*` and `/api/rate-limits` routes; those had no
-client and were removed with it (find-83dd18), so no crate depends on `roko-gateway` now,
-and whether to park or delete it is open (SERVE-07, find-b54aa9).
+**Implementation status (2026-12-17):** **Deleted; no run went through it.** The
+`roko-gateway` crate held the provider-neutral protocol, bounded keyless handles, nine-stage
+pipeline, two-layer cache, loop/convergence controls, tool/output/thinking budgets, provider
+fallback/key rotation contracts, cost persistence, three-level backpressure, batch queue, HTTP
+adapters, and loader-verified TOML graph definition (E26 manifest 12/12). `roko-serve` built
+it for its `/api/inference/*`, `/api/gateway/*` and `/api/rate-limits` routes; those had no
+client and were removed (find-83dd18), which left the crate with no dependent, and it was
+deleted (find-a84e5a). This chapter keeps its design. Its code is at `d3e9fd7df`, the last commit
+that has it: `git show d3e9fd7df:crates/roko-gateway/src/gateway.rs`.
 
-**Scope (checked at `7c556bc0a`, 2026-09-29):** the gateway is not Roko's inference
+**Scope (checked at `7c556bc0a`, 2026-09-29):** the gateway was never Roko's inference
 path. Plan runs (`roko plan run`, `roko run`, and the plans `roko serve` starts)
 dispatch agents through `roko-agent`'s providers directly, the Claude CLI among them, so
-the gateway's caching, budgets, backpressure and key custody do not apply to them.
+the gateway's caching, budgets, backpressure and key custody never applied to them.
 
-**Roadmap beyond E26:** Native provider batch-job submission/polling and WebSocket
-`StatsEvent` broadcast remain adapter work. The current batch processor makes bounded
-live calls through the same pipeline with batch pricing. Incremental provider-to-client
-pipeline streaming remains future work.
-
-### Authoritative sources
+### Sources (at `d3e9fd7df`, before the crate was deleted)
 
 | Surface | Source file |
 |---|---|

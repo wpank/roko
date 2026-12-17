@@ -3,8 +3,7 @@
 # Services:
 #   mirage     — mirage-rs fronting a co-deployed loopback agent-relay on one public origin (:8545)
 #   roko       — roko CLI, depends on mirage
-#   gateway    — roko-gateway (placeholder, see gateway.Dockerfile TODO)
-#   prometheus — scrapes mirage + roko + gateway + itself
+#   prometheus — scrapes mirage + roko + itself
 #   grafana    — dashboards on top of prometheus
 #
 # Build context for all Rust services is the `roko/` workspace root (../).
@@ -84,24 +83,6 @@ services:
       - "9092:9092"
     volumes:
       - roko-state:/workspace/.roko
-    restart: unless-stopped
-
-  gateway:
-    build:
-      context: ..
-      dockerfile: docker/gateway.Dockerfile
-    image: ghcr.io/nunchi/roko-gateway:dev
-    container_name: roko-gateway
-    networks:
-      - roko-net
-    depends_on:
-      mirage:
-        condition: service_started
-    environment:
-      RUST_LOG: "info"
-      ROKO_MIRAGE_URL: "http://mirage:8545"
-    ports:
-      - "8080:8080"
     restart: unless-stopped
 
   prometheus:

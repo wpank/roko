@@ -2134,9 +2134,6 @@ fn server_event_to_dashboard(event: &ServerEvent) -> Option<roko_core::Dashboard
         // it is bridged or listed here.
         ServerEvent::AgentTrace { .. }
         | ServerEvent::Episode { .. }
-        | ServerEvent::InferenceStarted { .. }
-        | ServerEvent::InferenceCompleted { .. }
-        | ServerEvent::InferenceFailed { .. }
         | ServerEvent::SomaticMarkerFired { .. }
         | ServerEvent::OperationStarted { .. }
         | ServerEvent::OperationCompleted { .. }

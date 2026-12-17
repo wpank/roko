@@ -18,6 +18,9 @@ links = { depends_on = [], blocks = [], related = ["find-b54aa9", "find-83dd18"]
 
 [[verify]]
 command = "! grep -rq 'ServerEvent::Inference' crates/roko-serve/src"
+
+[[verify]]
+command = "! test -e crates/roko-gateway && ! grep -q 'roko-gateway' Cargo.toml && grep -rqw 'fn stored_tokens_that_name_inference_still_load' crates/roko-serve/src && cargo test -p roko-serve --lib stored_tokens_that_name_inference_still_load"
 +++
 
 ## Problem

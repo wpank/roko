@@ -51,12 +51,11 @@ graph TB
         CHAIN["roko-chain<br/><i>Registry, marketplace,<br/>arena, DeFi state machines</i>"]
     end
 
-    subgraph T7["Tier 7: MCP, Plugin, Gateway"]
+    subgraph T7["Tier 7: MCP, Plugin"]
         direction LR
         MCPGH["roko-mcp-github<br/><i>GitHub plan PRs, CI</i>"]
         MCPSTDIO["roko-mcp-stdio<br/><i>JSON-RPC transport</i>"]
         PLUGIN["roko-plugin<br/><i>Signed deps, WASM hooks,<br/>strict admission</i>"]
-        GATEWAY["roko-gateway<br/><i>9-stage inference pipeline,<br/>caching, cost, backpressure</i>"]
     end
 
     subgraph T6["Tier 6: Code Intelligence"]
@@ -147,7 +146,6 @@ graph TB
     LANGGO --> IDX
 
     PLUGIN --> CORE
-    GATEWAY --> CORE
     MCPGH --> MCPSTDIO
 
     CHAIN --> CORE
@@ -192,7 +190,6 @@ graph TB
     click LANGTS "/depth/34-code-intel/language-providers" "TypeScript language provider"
     click LANGGO "/depth/34-code-intel/language-providers" "Go language provider"
     click PLUGIN "/depth/19-tools/plugin-sdk" "Plugin SDK"
-    click GATEWAY "/20-GATEWAY" "Inference gateway"
     click MCPGH "/depth/19-tools/mcp-github" "GitHub MCP"
     click MCPSTDIO "/depth/19-tools/mcp-architecture" "MCP stdio transport"
     click CHAIN "/23-PAYMENTS-ECONOMY" "Chain and economy"

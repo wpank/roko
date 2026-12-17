@@ -2,7 +2,7 @@
 id = "gap-ebe7c2"
 kind = "gap"
 title = "docs/v3's plugin and tool-testing pages describe roko-plugin's deleted dependency.rs and tool_registry.rs, an enum PluginCapability and tests that do not exist"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-17
 updated = 2026-12-17
 last_verified = 2026-12-17
+last_verified_rev = "17ecb8c85"
 source = "refactor round 2 (R2-N6 docs3) while fixing gap-0588e0, 2026-12-17"
 discovered_from = "gap-0588e0"
 anchors = ["docs/v3/19-TOOLS-PLUGINS.md", "docs/v3/depth/19-tools/plugin-sdk.md", "docs/v3/depth/19-tools/tool-testing.md"]
@@ -19,6 +20,17 @@ links = { depends_on = [], blocks = [], related = ["gap-0588e0"], supersedes = [
 
 [[verify]]
 command = "! grep -rqE 'dependency\\.rs|tool_registry\\.rs|resolve_plugin_dependencies|detect_duplicate_plugins|RegisteredTool|eval_test|red_team_test|for_role\\(\"' docs/v3/19-TOOLS-PLUGINS.md docs/v3/depth/19-tools && python3 tools/docs_integrity/check_markdown_links.py"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T16:10:45Z"
+commit = "17ecb8c85"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-17T15:43:07Z"
+forced = false
+evidence = "17ecb8c85: docs/v3/19-TOOLS-PLUGINS.md sections 4.2-9, 10.5, 12 and 16, depth/19-tools/plugin-sdk.md, plugin-loading-and-admission.md, tool-testing.md and wasm-hooks-23.md, and the roko-plugin rows of 15-TRIGGERS.md describe roko-plugin as it is (manifest.rs, registry.rs, lib.rs; PluginCapability as roko-core struct; resolve_plugins), the roko-cli loader and declarative tool handler, the signed package contract and the tests that exist. The item verify fails on main (7 and 4 matching lines) and passes; check_markdown_links.py, check_member_readmes.py, check_citation_errata.py --prose and the Docs Lint stale-phrase step pass, and every depth sidebar entry resolves"
 +++
 
 ## Problem

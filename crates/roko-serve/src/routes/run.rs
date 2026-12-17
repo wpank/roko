@@ -19,8 +19,7 @@ use crate::run_table::{Run, RunTable};
 use crate::runtime::{CliRuntime, PromptPlanOptions, RunOrigin, RunResult};
 use crate::sanitize::sanitize_agent_content;
 use crate::state::{
-    AppState, OperationStatus, PLAN_RUN_QUEUE_CAPACITY, QueuedPromptRun, QueuedRun, RunHandle,
-    RunState,
+    AppState, PLAN_RUN_QUEUE_CAPACITY, QueuedPromptRun, QueuedRun, RunHandle, RunState, RunStatus,
 };
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -125,16 +124,15 @@ async fn run_status(
         })));
     };
 
-    let (status, error) = run_handle_state(handle);
-    let ended = !matches!(handle.status, OperationStatus::Running);
+    let status = handle.state();
     let result = Json(json!({
         "id": handle.id,
         "prompt": handle.prompt,
         "status": status.as_str(),
-        "verdict": ended.then_some(status),
+        "verdict": status.is_terminal().then_some(status),
         "success": handle.result.as_ref().map(|_| status == RunState::Succeeded),
         "output_text": handle.result.as_ref().and_then(|result| result.output_text.clone()),
-        "error": error,
+        "error": handle.status.error,
         "finished": handle.handle.is_finished(),
     }));
     drop(table);
@@ -280,9 +278,8 @@ pub(crate) async fn cancel_queued_prompt_run(state: &Arc<AppState>, run_id: &str
         Run::Prompt(RunHandle {
             id: queued.run_id.clone(),
             prompt: queued.prompt,
-            status: OperationStatus::Completed { result: None },
+            status: RunStatus::ended(RunState::Cancelled, None),
             result: None,
-            verdict: Some(RunState::Cancelled),
             cancel: None,
             handle: tokio::spawn(async {}),
         }),
@@ -353,7 +350,7 @@ pub(crate) async fn cancel_background_run(
 ) -> Option<Result<(), &'static str>> {
     let table = state.runs.read().await;
     let run = table.prompt(run_id)?;
-    if !matches!(run.status, OperationStatus::Running) {
+    if !run.is_live() {
         return Some(Err("the run has already ended"));
     }
     let Some(cancel) = &run.cancel else {
@@ -628,9 +625,8 @@ fn start_prompt_run(
         Run::Prompt(RunHandle {
             id: run_id.clone(),
             prompt,
-            status: OperationStatus::Running,
+            status: RunStatus::running(),
             result: None,
-            verdict: None,
             cancel,
             handle,
         })
@@ -692,46 +688,24 @@ fn run_log_line(mark: &str, agent: Option<&str>, task_id: &str) -> String {
     }
 }
 
+/// Record that run `run_id` ended with `verdict` and `result`.
 async fn record_run_result(state: &AppState, run_id: &str, verdict: RunState, result: RunResult) {
     if let Some(handle) = state.runs.write().await.prompt_mut(run_id) {
-        handle.status = OperationStatus::Completed {
-            result: result.output_text.clone(),
-        };
+        handle.status = RunStatus::ended(verdict, None);
         handle.result = Some(result);
-        handle.verdict = Some(verdict);
     }
 }
 
+/// Record that run `run_id` failed with `error_message` before it had a result.
 async fn record_run_failure(state: &AppState, run_id: &str, error_message: &str) {
     if let Some(handle) = state.runs.write().await.prompt_mut(run_id) {
-        handle.status = OperationStatus::Failed {
-            error: error_message.to_string(),
-        };
+        handle.status = RunStatus::ended(RunState::Failed, Some(error_message.to_string()));
         handle.result = Some(RunResult {
             success: false,
             output_text: None,
             usage: None,
             gate_results: Vec::new(),
         });
-    }
-}
-
-/// The state a run handle reports, with the error of a run that failed:
-/// `running`, then the run's verdict once it ends: the one it recorded, else
-/// the one its result gives ([`RunResult::verdict`]).
-pub(crate) fn run_handle_state(handle: &RunHandle) -> (RunState, Option<&str>) {
-    match &handle.status {
-        OperationStatus::Running => (RunState::Running, None),
-        OperationStatus::Completed { .. } => {
-            let verdict = match (handle.verdict, &handle.result) {
-                (Some(verdict), _) => verdict,
-                (None, Some(result)) => result.verdict(),
-                (None, None) => RunState::Unverified,
-            };
-            (verdict, None)
-        }
-        OperationStatus::Failed { error } => (RunState::Failed, Some(error.as_str())),
-        OperationStatus::Cancelled => (RunState::Cancelled, None),
     }
 }
 
@@ -1217,7 +1191,7 @@ mod tests {
             id: "run-1".into(),
             plan_dir: state.workdir.join("plans").join("live"),
             members: vec!["live".into()],
-            status: crate::state::PlanRunStatus::running(),
+            status: crate::state::RunStatus::running(),
             handle: tokio::spawn(tokio::time::sleep(std::time::Duration::from_secs(30))),
             cancel: roko_runtime::cancel::CancelToken::new(),
             max_usd: None,
@@ -1256,7 +1230,7 @@ mod tests {
 
         // The plan run ends: the queued prompt run starts under its id.
         if let Some(plan) = state.runs.write().await.plan_mut("live") {
-            plan.status = crate::state::PlanRunStatus::ended(RunState::Succeeded, None);
+            plan.status = crate::state::RunStatus::ended(RunState::Succeeded, None);
         }
         super::super::plans::start_next_queued_run(&state).await;
         let status = ended_run_status(&state, &run_id).await;
@@ -1443,6 +1417,85 @@ mod tests {
                 rendered: String::new(),
             }
         }
+    }
+
+    /// A runtime whose prompt runs panic, so their task ends without recording how the run
+    /// ended.
+    struct PanickingPrompts;
+
+    #[async_trait::async_trait]
+    impl crate::runtime::CliRuntime for PanickingPrompts {
+        async fn run_once(
+            &self,
+            _workdir: &std::path::Path,
+            _prompt: &str,
+        ) -> anyhow::Result<RunResult> {
+            anyhow::bail!("PanickingPrompts runs gated prompts only")
+        }
+
+        async fn run_prompt_plan(
+            &self,
+            _workdir: &std::path::Path,
+            _prompt: &str,
+            _options: PromptPlanOptions,
+        ) -> anyhow::Result<crate::runtime::PromptPlanResult> {
+            panic!("the runtime panics")
+        }
+
+        fn session_status(&self, workdir: PathBuf) -> crate::runtime::SessionStatusInfo {
+            crate::runtime::SessionStatusInfo {
+                session_id: None,
+                workdir,
+                daemon_running: false,
+                signal_count: None,
+                episode_count: None,
+                last_episode_passed: None,
+            }
+        }
+
+        fn dashboard_scaffold(&self, _workdir: &std::path::Path) -> crate::runtime::DashboardInfo {
+            crate::runtime::DashboardInfo {
+                rendered: String::new(),
+            }
+        }
+    }
+
+    /// find-98b6e4: a prompt run whose task died before it recorded how the run ended reports
+    /// `failed`, as a plan run in that case does, instead of `running` for as long as its handle
+    /// is kept. It no longer holds the workspace, so the next run starts at once, and a cancel
+    /// says it has ended.
+    #[tokio::test]
+    async fn a_prompt_run_whose_task_died_reports_failed() {
+        let (_dir, state) = state_over(Arc::new(PanickingPrompts));
+        let started = start_gated_run(
+            &state,
+            "add a --json flag".into(),
+            None,
+            PromptPlanOptions::default(),
+        )
+        .await
+        .expect("start the run");
+
+        let status = ended_run_status(&state, &started.run_id).await;
+        assert_eq!(status["status"], "failed", "{status}");
+        assert_eq!(status["verdict"], "failed", "{status}");
+        assert_eq!(status["error"], Value::Null, "{status}");
+        assert_eq!(
+            cancel_background_run(&state, &started.run_id).await,
+            Some(Err("the run has already ended"))
+        );
+        let next = start_gated_run(
+            &state,
+            "add a --yaml flag".into(),
+            None,
+            PromptPlanOptions::default(),
+        )
+        .await
+        .expect("start the next run");
+        assert_eq!(
+            next.queued, None,
+            "the dead run holds the workspace no more"
+        );
     }
 
     /// `POST uri` through the whole router, auth off: its status and JSON body.

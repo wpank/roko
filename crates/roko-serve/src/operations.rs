@@ -2,7 +2,7 @@
 //!
 //! [`spawn_operation`] starts one. It registers the handle in the run table
 //! (`AppState::runs`) before the work can finish, records how the work
-//! ended (`Completed` or `Failed`; a panic counts as failed), and only then
+//! ended (`succeeded` or `failed`; a panic counts as failed), and only then
 //! publishes `OperationCompleted`, so a client reacting to that event never
 //! reads a stale `running` status.
 //!
@@ -12,6 +12,16 @@
 //! a minute after its work ends and lost on a restart; the kept record is not,
 //! so the status routes still say how the operation ended
 //! ([`finished_operation`]).
+//!
+//! The run table holds an operation's status as every run's, a [`RunStatus`]
+//! (find-98b6e4). The kept record has a shape of its own, [`OperationRow`],
+//! which older roko binaries read and write: `{"state": "completed", "result":
+//! "<JSON text>"}`, `{"state": "failed", "error": "…"}` or `{"state":
+//! "cancelled"}`. The two convert into each other here, at the file's edge
+//! only, so a row an older binary wrote reads as it did, and a row this one
+//! writes is one an older binary reads. `GET /api/operations/{id}` keeps that
+//! shape's words too: a finished operation that succeeded is `completed`,
+//! which the portal reads.
 
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -23,7 +33,7 @@ use serde_json::{Value, json};
 
 use crate::events::ServerEvent;
 use crate::run_table::Run;
-use crate::state::{AppState, OperationHandle, OperationStatus};
+use crate::state::{AppState, OperationHandle, RunState, RunStatus};
 
 /// How a background operation ended: an optional JSON result, or an error.
 pub(crate) type OperationOutcome = Result<Option<Value>, String>;
@@ -32,9 +42,9 @@ pub(crate) type OperationOutcome = Result<Option<Value>, String>;
 ///
 /// The handle goes into the run table as the task starts
 /// ([`crate::run_table::RunTable::spawn`]), so `work` cannot finish before it is
-/// registered. When `work` returns, the operation becomes
-/// `Completed { result }` or `Failed { error }`, and `OperationCompleted` is
-/// published with `event_kind`.
+/// registered. When `work` returns, the operation becomes `succeeded` with its
+/// result or `failed` with its error, and `OperationCompleted` is published
+/// with `event_kind`.
 pub(crate) async fn spawn_operation<F>(
     state: &Arc<AppState>,
     id: String,
@@ -65,7 +75,7 @@ pub(crate) async fn spawn_operation<F>(
         Run::Operation(OperationHandle {
             id,
             kind,
-            status: OperationStatus::Running,
+            status: RunStatus::running(),
             handle,
             started: std::time::Instant::now(),
             progress: None,
@@ -77,10 +87,8 @@ pub(crate) async fn spawn_operation<F>(
 /// Set a registered operation's terminal status from its outcome.
 async fn record_outcome(state: &AppState, id: &str, outcome: OperationOutcome) {
     let status = match outcome {
-        Ok(result) => OperationStatus::Completed {
-            result: result.map(|value| value.to_string()),
-        },
-        Err(error) => OperationStatus::Failed { error },
+        Ok(result) => RunStatus::succeeded(result),
+        Err(error) => RunStatus::ended(RunState::Failed, Some(error)),
     };
     finish_operation(state, id, status).await;
 }
@@ -92,16 +100,98 @@ pub(crate) const FINISHED_OPERATIONS_KEPT: usize = 500;
 /// well below this.
 const FINISHED_OPERATIONS_MAX_MB: u64 = 16;
 
-/// A finished operation as `.roko/state/operations.jsonl` keeps it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A finished operation, read from the kept record of finished operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FinishedOperation {
     pub(crate) id: String,
     pub(crate) kind: String,
-    pub(crate) status: OperationStatus,
+    /// How it ended; its `ended_at` is when.
+    pub(crate) status: RunStatus,
     /// The last progress its producer reported (gap-11d870).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) progress: Option<Value>,
-    pub(crate) finished_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// A row of `.roko/state/operations.jsonl`: a finished operation in the shape
+/// every roko binary that reads the file reads, older ones included (see the
+/// module doc).
+#[derive(Debug, Serialize, Deserialize)]
+struct OperationRow {
+    id: String,
+    kind: String,
+    status: RowStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    progress: Option<Value>,
+    finished_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// An operation's status in a row of the kept record.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+enum RowStatus {
+    /// Still executing. A row is written once its operation has ended, so
+    /// only a row written by hand says so.
+    Running,
+    /// Ended and succeeded, with its JSON result as text.
+    Completed { result: Option<String> },
+    /// Failed, with why.
+    Failed { error: String },
+    /// Stopped before it ended (bug-36ce72).
+    Cancelled,
+}
+
+impl From<&FinishedOperation> for OperationRow {
+    fn from(finished: &FinishedOperation) -> Self {
+        let status = &finished.status;
+        let row_status = match status.state {
+            RunState::Queued | RunState::Running => RowStatus::Running,
+            RunState::Succeeded => RowStatus::Completed {
+                result: status.result.as_ref().map(Value::to_string),
+            },
+            RunState::Cancelled => RowStatus::Cancelled,
+            // An operation ends succeeded, failed or cancelled. Any other end
+            // is no success, and a row says so in the words it has.
+            RunState::Failed | RunState::Unverified | RunState::Interrupted => RowStatus::Failed {
+                error: status
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| format!("the operation ended {}", status.state.as_str())),
+            },
+        };
+        Self {
+            id: finished.id.clone(),
+            kind: finished.kind.clone(),
+            status: row_status,
+            progress: finished.progress.clone(),
+            finished_at: status.ended_at.unwrap_or_else(chrono::Utc::now),
+        }
+    }
+}
+
+impl From<OperationRow> for FinishedOperation {
+    fn from(row: OperationRow) -> Self {
+        let (state, result, error) = match row.status {
+            RowStatus::Running => (RunState::Running, None, None),
+            // A result that is not JSON text reads as none, as it always has.
+            RowStatus::Completed { result } => (
+                RunState::Succeeded,
+                result.and_then(|result| serde_json::from_str(&result).ok()),
+                None,
+            ),
+            RowStatus::Failed { error } => (RunState::Failed, None, Some(error)),
+            RowStatus::Cancelled => (RunState::Cancelled, None, None),
+        };
+        Self {
+            id: row.id,
+            kind: row.kind,
+            status: RunStatus {
+                state,
+                result,
+                error,
+                ended_at: Some(row.finished_at),
+            },
+            progress: row.progress,
+        }
+    }
 }
 
 /// End operation `id` with `status`, a terminal one: in the kept record of
@@ -109,7 +199,7 @@ pub(crate) struct FinishedOperation {
 /// restart (bug-a0f01e), and then in its handle, so a status read from the
 /// handle is already kept. An operation that was never registered keeps
 /// nothing.
-pub(crate) async fn finish_operation(state: &AppState, id: &str, status: OperationStatus) {
+pub(crate) async fn finish_operation(state: &AppState, id: &str, status: RunStatus) {
     let finished = {
         let table = state.runs.read().await;
         let Some(operation) = table.operation(id) else {
@@ -120,7 +210,6 @@ pub(crate) async fn finish_operation(state: &AppState, id: &str, status: Operati
             kind: operation.kind.clone(),
             status: status.clone(),
             progress: latest_progress(operation),
-            finished_at: chrono::Utc::now(),
         }
     };
     let path = finished_operations_path(state);
@@ -145,8 +234,9 @@ pub(crate) fn finished_operation(state: &AppState, id: &str) -> Option<FinishedO
     let text = std::fs::read_to_string(finished_operations_path(state)).ok()?;
     text.lines()
         .rev()
-        .filter_map(|line| serde_json::from_str::<FinishedOperation>(line).ok())
-        .find(|finished| finished.id == id)
+        .filter_map(|line| serde_json::from_str::<OperationRow>(line).ok())
+        .find(|row| row.id == id)
+        .map(FinishedOperation::from)
 }
 
 /// The latest progress `operation`'s producer reported, when it reports any.
@@ -155,34 +245,31 @@ pub(crate) fn latest_progress(operation: &OperationHandle) -> Option<Value> {
     (!progress.is_null()).then_some(progress)
 }
 
-/// An operation's status as `GET /api/operations/{id}` reports it:
-/// `{id, kind, status, result?, error?, elapsed_secs?, progress?}`, with the
-/// stored result parsed back into JSON. `status` is `running`, `completed`,
-/// `failed` or `cancelled` (a stopped plan write, bug-36ce72).
+/// An operation's status as `GET /api/operations/{id}` reports it, `state`
+/// being the state it reports: `{id, kind, status, result?, error?,
+/// elapsed_secs?, progress?}`. `status` is `running`, `completed` (the kept
+/// record's and the portal's word for `succeeded`), `failed` or `cancelled`
+/// (a stopped plan write, bug-36ce72).
 pub(crate) fn status_json(
     id: &str,
     kind: &str,
-    status: &OperationStatus,
+    state: RunState,
+    status: &RunStatus,
     elapsed_secs: Option<u64>,
     progress: Option<Value>,
 ) -> Value {
-    let mut response = json!({ "id": id, "kind": kind });
-    match status {
-        OperationStatus::Running => response["status"] = json!("running"),
-        OperationStatus::Completed { result } => {
-            response["status"] = json!("completed");
-            if let Some(result) = result
-                .as_deref()
-                .and_then(|result| serde_json::from_str::<Value>(result).ok())
-            {
-                response["result"] = result;
-            }
-        }
-        OperationStatus::Failed { error } => {
-            response["status"] = json!("failed");
-            response["error"] = json!(error);
-        }
-        OperationStatus::Cancelled => response["status"] = json!("cancelled"),
+    let word = match state {
+        RunState::Queued | RunState::Running => "running",
+        RunState::Succeeded => "completed",
+        RunState::Cancelled => "cancelled",
+        RunState::Failed | RunState::Unverified | RunState::Interrupted => "failed",
+    };
+    let mut response = json!({ "id": id, "kind": kind, "status": word });
+    if let Some(result) = status.result.as_ref().filter(|_| word == "completed") {
+        response["result"] = result.clone();
+    }
+    if let Some(error) = status.error.as_ref().filter(|_| word == "failed") {
+        response["error"] = json!(error);
     }
     if let Some(elapsed_secs) = elapsed_secs {
         response["elapsed_secs"] = json!(elapsed_secs);
@@ -198,10 +285,10 @@ fn finished_operations_path(state: &AppState) -> PathBuf {
     state.layout.state_dir().join("operations.jsonl")
 }
 
-/// Append `finished` to the kept log at `path`, then keep its newest `kept`
-/// records.
+/// Append `finished` to the kept log at `path`, as a row older binaries read,
+/// then keep its newest `kept` records.
 fn keep_finished(path: &Path, finished: &FinishedOperation, kept: usize) -> std::io::Result<()> {
-    let line = serde_json::to_vec(finished)?;
+    let line = serde_json::to_vec(&OperationRow::from(finished))?;
     roko_fs::log_rotation::append_jsonl_line_sync(path, &line, FINISHED_OPERATIONS_MAX_MB)?;
     roko_fs::log_rotation::compact_jsonl_to_latest_sync(path, kept)?;
     Ok(())
@@ -325,7 +412,7 @@ mod tests {
         panic!("work panicked")
     }
 
-    async fn status_of(state: &AppState, id: &str) -> OperationStatus {
+    async fn status_of(state: &AppState, id: &str) -> RunStatus {
         state
             .runs
             .read()
@@ -336,12 +423,12 @@ mod tests {
             .clone()
     }
 
-    /// Wait until operation `id` leaves `Running`, and return its status.
-    async fn wait_terminal(state: &AppState, id: &str) -> OperationStatus {
+    /// Wait until operation `id` leaves `running`, and return its status.
+    async fn wait_terminal(state: &AppState, id: &str) -> RunStatus {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let status = status_of(state, id).await;
-                if !matches!(status, OperationStatus::Running) {
+                if status.state.is_terminal() {
                     return status;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -373,20 +460,19 @@ mod tests {
         )
         .await;
 
-        match wait_terminal(&state, "ok").await {
-            OperationStatus::Completed { result } => {
-                assert_eq!(result.as_deref(), Some(r#"{"answer":42}"#));
-            }
-            other => panic!("ok work should complete, got {other:?}"),
-        }
-        match wait_terminal(&state, "err").await {
-            OperationStatus::Failed { error } => assert_eq!(error, "boom"),
-            other => panic!("failing work should fail, got {other:?}"),
-        }
-        match wait_terminal(&state, "panic").await {
-            OperationStatus::Failed { error } => assert_eq!(error, "test operation panicked"),
-            other => panic!("panicking work should fail, got {other:?}"),
-        }
+        let ok = wait_terminal(&state, "ok").await;
+        assert_eq!(ok.state, RunState::Succeeded, "{ok:?}");
+        assert_eq!(ok.result, Some(json!({ "answer": 42 })), "{ok:?}");
+        let err = wait_terminal(&state, "err").await;
+        assert_eq!(err.state, RunState::Failed, "{err:?}");
+        assert_eq!(err.error.as_deref(), Some("boom"), "{err:?}");
+        let panicked = wait_terminal(&state, "panic").await;
+        assert_eq!(panicked.state, RunState::Failed, "{panicked:?}");
+        assert_eq!(
+            panicked.error.as_deref(),
+            Some("test operation panicked"),
+            "{panicked:?}"
+        );
         assert_eq!(
             state.runs.read().await.operation("ok").expect("op").kind,
             "test:ok"
@@ -425,8 +511,9 @@ mod tests {
 
         for (uri, id) in started {
             let status = wait_terminal(&state, &id).await;
-            assert!(
-                matches!(status, OperationStatus::Completed { .. }),
+            assert_eq!(
+                status.state,
+                RunState::Succeeded,
                 "{uri} left operation {id} as {status:?}"
             );
             let reported = get_json(&app, &format!("/api/operations/{id}")).await;
@@ -497,11 +584,8 @@ mod tests {
             let finished = FinishedOperation {
                 id: id.to_string(),
                 kind: "test".to_string(),
-                status: OperationStatus::Failed {
-                    error: id.to_string(),
-                },
+                status: RunStatus::ended(RunState::Failed, Some(id.to_string())),
                 progress: None,
-                finished_at: chrono::Utc::now(),
             };
             keep_finished(&path, &finished, 2).expect("kept");
         }
@@ -509,7 +593,7 @@ mod tests {
             .expect("kept record")
             .lines()
             .map(|line| {
-                serde_json::from_str::<FinishedOperation>(line)
+                serde_json::from_str::<OperationRow>(line)
                     .expect("a finished operation")
                     .id
             })

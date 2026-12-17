@@ -43,7 +43,7 @@ use crate::extract::{RequestPayload, ValidJson, validate_with_validator};
 use crate::routes::run::spawn_background_run;
 use crate::runtime::RunResult;
 use crate::sanitize::sanitize_agent_content;
-use crate::state::{AgentRegistrationRecord, AppState, DiscoveredAgent, OperationStatus};
+use crate::state::{AgentRegistrationRecord, AppState, DiscoveredAgent};
 
 /// Fallback inline timeout when no config is loaded.
 const AGENT_MESSAGE_INLINE_TIMEOUT_DEFAULT: Duration = Duration::from_secs(30);
@@ -1644,30 +1644,31 @@ async fn wait_for_background_run(
     }
 }
 
+/// How background run `run_id` ended, once it has: `Failed` with the error
+/// that ended it, else `Completed` with its output, whatever its verdict.
+/// `None` while it runs, or when no run has the id.
 async fn background_run_completion(state: &AppState, run_id: &str) -> Option<RunCompletion> {
     let table = state.runs.read().await;
     let handle = table.prompt(run_id)?;
-    match &handle.status {
-        OperationStatus::Completed { result } => {
-            let response = handle
+    if !handle.status.state.is_terminal() {
+        // Its task ended without recording how the run ended.
+        return handle
+            .handle
+            .is_finished()
+            .then(|| completed_from_finished_handle(handle.result.as_ref()));
+    }
+    Some(match &handle.status.error {
+        Some(error) => RunCompletion::Failed {
+            error: error.clone(),
+        },
+        None => RunCompletion::Completed {
+            response: handle
                 .result
                 .as_ref()
                 .and_then(|result| result.output_text.clone())
-                .or_else(|| result.clone())
-                .unwrap_or_default();
-            Some(RunCompletion::Completed { response })
-        }
-        OperationStatus::Failed { error } => Some(RunCompletion::Failed {
-            error: error.clone(),
-        }),
-        OperationStatus::Cancelled => Some(RunCompletion::Failed {
-            error: "the run was cancelled".to_string(),
-        }),
-        OperationStatus::Running => handle
-            .handle
-            .is_finished()
-            .then(|| completed_from_finished_handle(handle.result.as_ref())),
-    }
+                .unwrap_or_default(),
+        },
+    })
 }
 
 fn completed_from_finished_handle(result: Option<&RunResult>) -> RunCompletion {

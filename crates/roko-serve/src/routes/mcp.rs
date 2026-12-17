@@ -52,7 +52,7 @@ use serde_json::{Value, json};
 use super::middleware::{AuthContext, is_scope_sufficient};
 use crate::error::ApiError;
 use crate::runtime::{EffectDecisionInput, PromptPlanOptions, RunOrigin};
-use crate::state::{AppState, OperationStatus, RunState};
+use crate::state::{AppState, RunState};
 use roko_core::TaskDomain;
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -954,36 +954,38 @@ async fn run_or_operation(state: &Arc<AppState>, id: &str) -> Result<Value, ApiE
 /// finished operations (bug-a0f01e).
 async fn operation_state(state: &AppState, id: &str) -> Option<Value> {
     let held = state.runs.read().await.operation(id).map(|operation| {
-        let elapsed_secs = matches!(operation.status, OperationStatus::Running)
-            .then(|| operation.started.elapsed().as_secs());
+        let run_state = operation.state();
+        let elapsed_secs =
+            (!run_state.is_terminal()).then(|| operation.started.elapsed().as_secs());
         (
             operation.kind.clone(),
+            run_state,
             operation.status.clone(),
             elapsed_secs,
             crate::operations::latest_progress(operation),
         )
     });
-    let (kind, status, elapsed_secs, progress) = match held {
+    let (kind, run_state, status, elapsed_secs, progress) = match held {
         Some(held) => held,
         None => {
             let finished = crate::operations::finished_operation(state, id)?;
-            (finished.kind, finished.status, None, finished.progress)
+            let run_state = finished.status.state;
+            (
+                finished.kind,
+                run_state,
+                finished.status,
+                None,
+                finished.progress,
+            )
         }
     };
-    let (run_state, result, error) = match &status {
-        OperationStatus::Running => (RunState::Running, None, None),
-        OperationStatus::Completed { result } => (RunState::Succeeded, result.as_deref(), None),
-        OperationStatus::Failed { error } => (RunState::Failed, None, Some(error.as_str())),
-        OperationStatus::Cancelled => (RunState::Cancelled, None, None),
-    };
-    let result = result.and_then(|result| serde_json::from_str::<Value>(result).ok());
     let mut summary = json!({
         "run_id": id,
         "kind": kind,
         "state": run_state.as_str(),
         "active": !run_state.is_terminal(),
-        "result": result,
-        "error": error,
+        "result": status.result.filter(|_| run_state == RunState::Succeeded),
+        "error": status.error.filter(|_| run_state == RunState::Failed),
     });
     if let Some(elapsed_secs) = elapsed_secs {
         summary["elapsed_secs"] = json!(elapsed_secs);

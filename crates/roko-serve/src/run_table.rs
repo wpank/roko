@@ -18,6 +18,13 @@
 //! puts the run in before the lock is released. A task records how its run ended through the same
 //! lock, so it cannot record an end before its run is in the table: no caller needs a start
 //! barrier.
+//!
+//! Every run, whatever its kind, says how it stands in one vocabulary: a [`RunStatus`], whose
+//! [`RunState`] is the word every status route reports, with its result, its error and when it
+//! ended beside (find-98b6e4). The kinds differ only in what they hold beside it.
+//!
+//! [`RunStatus`]: crate::state::RunStatus
+//! [`RunState`]: crate::state::RunState
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -177,7 +184,7 @@ impl RunTable {
     pub fn ended_plan_for(&self, id: &str) -> Option<String> {
         self.plans()
             .filter(|(key, run)| !run.is_live() && run.is_named(key, id))
-            .max_by_key(|(_, run)| run.status.finished_at)
+            .max_by_key(|(_, run)| run.status.ended_at)
             .map(|(key, _)| key.to_string())
     }
 
@@ -250,8 +257,8 @@ impl RunTable {
         self.runs.retain(|_, run| match run {
             Run::Plan(plan) => {
                 plan.is_live()
-                    || plan.status.finished_at.is_some_and(|finished_at| {
-                        now.signed_duration_since(finished_at).num_seconds()
+                    || plan.status.ended_at.is_some_and(|ended_at| {
+                        now.signed_duration_since(ended_at).num_seconds()
                             < FINISHED_PLAN_RUN_RETENTION_SECS
                     })
             }

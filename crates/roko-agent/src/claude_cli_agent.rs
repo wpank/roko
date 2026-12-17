@@ -14,7 +14,9 @@ use crate::process::{
     benign_stderr_warn_once, classify_benign_stderr, config_file_env_names, confined_command,
     kill_tree, register_spawned_pid, set_process_group, unregister_pid, write_prompt,
 };
+use crate::provider::claude_cli::stream::parse_stream_line;
 use crate::provider::error_classify::{ATTEMPT_TIMEOUT_MARKER, detect_provider_exhaustion};
+use crate::runtime_events::AgentRuntimeEvent;
 use crate::safety::contract::AgentContract;
 use crate::tool_loop::{StreamEvent, StreamEventKind};
 use crate::usage::{Usage, UsageObservation, UsageSource};
@@ -473,6 +475,16 @@ impl std::ops::DerefMut for ClaudeCommand {
     fn deref_mut(&mut self) -> &mut Command {
         &mut self.command
     }
+}
+
+/// Where a run sends what its stream says while it runs.
+enum LiveEvents {
+    /// Each stream-json line's [`StreamEventKind`]s, and the run's usage so
+    /// far ([`Agent::run_streaming`]).
+    Kinds(mpsc::Sender<StreamEvent>),
+    /// Each stream-json line as provider-neutral [`AgentRuntimeEvent`]s
+    /// ([`ClaudeCliAgent::run_with_runtime_events`]).
+    Runtime(mpsc::Sender<AgentRuntimeEvent>),
 }
 
 /// The MCP config file a run passes (`--mcp-config`), in Claude Code's
@@ -1627,17 +1639,14 @@ impl ClaudeCliAgent {
                 .any(|event| is_result(&event))
     }
 
-    /// Core subprocess runner shared by [`run`](Self::run) and
-    /// [`run_streaming`](Self::run_streaming).
+    /// Core subprocess runner shared by [`run`](Self::run),
+    /// [`run_streaming`](Self::run_streaming) and
+    /// [`run_with_runtime_events`](Self::run_with_runtime_events).
     ///
-    /// When `stream_tx` is `Some`, stream-json events are forwarded as
-    /// [`StreamEvent`]s as each line arrives (live streaming). When `None`,
-    /// the behaviour is identical to the original `run`.
-    async fn run_impl(
-        &self,
-        input: &Signal,
-        stream_tx: Option<mpsc::Sender<StreamEvent>>,
-    ) -> AgentResult {
+    /// When `live` is `Some`, each stream-json line is forwarded as it
+    /// arrives, in the shape `live` asks for. The result is the same either
+    /// way.
+    async fn run_impl(&self, input: &Signal, live: Option<LiveEvents>) -> AgentResult {
         let started = Instant::now();
 
         let prompt_text = match Self::prompt_text_from_input(input) {
@@ -1708,7 +1717,7 @@ impl ClaudeCliAgent {
         // and forwarding StreamEventKind values when a sender is attached.
         let stdout_name = self.name.clone();
         let stdout_activity = has_activity.clone();
-        let stdout_stream_tx = stream_tx;
+        let stdout_live = live;
         let stdout_model = self.model.clone();
         let stdout_handle = tokio::spawn(async move {
             let Some(pipe) = stdout_pipe else {
@@ -1742,18 +1751,26 @@ impl ClaudeCliAgent {
                         &mut text_bytes,
                         &mut tool_count,
                     );
-                    if let Some(tx) = &stdout_stream_tx {
-                        for kind in Self::event_kinds_from_value(&event) {
-                            // Ignore send errors: receiver may have dropped.
-                            let _ = tx.send(StreamEvent::now(kind)).await;
+                    // Send errors are ignored: the receiver may have gone.
+                    match &stdout_live {
+                        Some(LiveEvents::Kinds(tx)) => {
+                            for kind in Self::event_kinds_from_value(&event) {
+                                let _ = tx.send(StreamEvent::now(kind)).await;
+                            }
+                            // The run is one call to the stream: each `Usage`
+                            // is its estimated total so far.
+                            if let Some(usage) = streamed.observe_live(&event, &stdout_model) {
+                                let _ = tx
+                                    .send(StreamEvent::now(StreamEventKind::Usage(usage)))
+                                    .await;
+                            }
                         }
-                        // The run is one call to the stream: each `Usage`
-                        // is its estimated total so far.
-                        if let Some(usage) = streamed.observe_live(&event, &stdout_model) {
-                            let _ = tx
-                                .send(StreamEvent::now(StreamEventKind::Usage(usage)))
-                                .await;
+                        Some(LiveEvents::Runtime(tx)) => {
+                            for runtime_event in parse_stream_line(trimmed) {
+                                let _ = tx.send(runtime_event).await;
+                            }
                         }
+                        None => {}
                     }
                 }
             }
@@ -1992,6 +2009,22 @@ impl ClaudeCliAgent {
             .with_trace(self.stderr_trace(&stderr))
             .with_usage_obs(self.priced_observation(&stream_usage, wall_ms))
     }
+
+    /// Run the agent, forwarding each stream-json line to `events` as it
+    /// arrives, as provider-neutral [`AgentRuntimeEvent`]s
+    /// ([`parse_stream_line`]): each assistant message's text, the tool calls
+    /// and their results, the usage, and the Claude session's id
+    /// (`SystemInit`, `TurnCompleted`), which a later run resumes with
+    /// [`with_resume`](Self::with_resume). An interactive chat reads its turn
+    /// from them. The result is what [`run`](Agent::run) returns.
+    pub async fn run_with_runtime_events(
+        &self,
+        input: &Signal,
+        events: mpsc::Sender<AgentRuntimeEvent>,
+    ) -> AgentResult {
+        self.run_impl(input, Some(LiveEvents::Runtime(events)))
+            .await
+    }
 }
 
 #[async_trait]
@@ -2022,7 +2055,8 @@ impl Agent for ClaudeCliAgent {
         _ctx: &Context,
         event_tx: mpsc::Sender<StreamEvent>,
     ) -> AgentResult {
-        self.run_impl(input, Some(event_tx)).await
+        self.run_impl(input, Some(LiveEvents::Kinds(event_tx)))
+            .await
     }
 }
 
@@ -5335,6 +5369,77 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"h
         assert!(
             tool_end_pos < tool_result_pos,
             "ToolCallEnd should precede ToolResult"
+        );
+    }
+
+    /// The chat's streaming turn (find-5304cc): each stream-json line reaches
+    /// the caller as it arrives, as provider-neutral runtime events, the
+    /// session's id among them, and the result is what `run` returns.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn run_with_runtime_events_forwards_the_stream_and_its_session() {
+        use tokio::sync::mpsc;
+        let tmp = tempdir().unwrap();
+        let script = tmp.path().join("claude-fake.sh");
+        let script_body = r#"#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"sess-1","model":"claude-test-model","tools":[]}'
+printf '%s\n' '{"type":"assistant","subtype":"message","message":{"content":[{"type":"text","text":"hello"},{"type":"tool_use","id":"tu_1","name":"Read","input":{"path":"foo"}}]}}'
+printf '%s\n' '{"type":"tool","subtype":"result","tool_use_id":"tu_1","tool_name":"Read","content":"file contents"}'
+printf '%s\n' '{"type":"result","subtype":"success","session_id":"sess-1","is_error":false,"result":"hello","usage":{"input_tokens":3,"output_tokens":4}}'
+"#;
+        fs::write(&script, script_body).unwrap();
+        {
+            let mut perms = fs::metadata(&script).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+            fs::set_permissions(&script, perms).unwrap();
+        }
+
+        let agent = ClaudeCliAgent::new(&script, tmp.path(), "claude-test-model");
+        let (tx, mut rx) = mpsc::channel(32);
+        let result = agent.run_with_runtime_events(&prompt("hi"), tx).await;
+        assert!(
+            result.success,
+            "{}",
+            result.output.body.as_text().unwrap_or("unknown")
+        );
+
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        assert_eq!(
+            events,
+            [
+                AgentRuntimeEvent::SystemInit {
+                    session_id: "sess-1".to_string(),
+                    model: "claude-test-model".to_string(),
+                },
+                AgentRuntimeEvent::MessageDelta {
+                    text: "hello".to_string(),
+                },
+                AgentRuntimeEvent::ToolCall {
+                    id: "tu_1".to_string(),
+                    name: "Read".to_string(),
+                },
+                AgentRuntimeEvent::ToolOutput {
+                    id: "tu_1".to_string(),
+                    output: "file contents".to_string(),
+                },
+                AgentRuntimeEvent::TurnCompleted {
+                    session_id: Some("sess-1".to_string()),
+                    total_cost_usd: None,
+                    num_turns: None,
+                    is_error: false,
+                },
+                AgentRuntimeEvent::TokenUsage {
+                    input_tokens: 3,
+                    output_tokens: 4,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    reasoning_tokens: 0,
+                },
+            ]
         );
     }
 

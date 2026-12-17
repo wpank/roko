@@ -14,12 +14,28 @@ use roko_cli::status_view::{self, StatusReport};
 use roko_learn::efficiency::RoleCostProfile;
 use serde::Serialize;
 
-pub(crate) async fn cmd_status(
-    cli: &Cli,
-    quick: bool,
-    cfactor: bool,
-    details: bool,
-) -> Result<i32> {
+/// `roko status`'s options, as clap parses them.
+#[derive(Debug, clap::Args)]
+pub(crate) struct StatusArgs {
+    /// Print a compact 3-line health summary (provider, learning state, workspace).
+    #[arg(long, conflicts_with = "cfactor")]
+    pub(crate) quick: bool,
+    /// Compute and persist the latest C-Factor snapshot.
+    #[arg(long)]
+    pub(crate) cfactor: bool,
+    /// Print roko's internals too: signal counts, efficiency events by
+    /// role, prompt experiments, adaptive gate thresholds, and cost by
+    /// model and plan.
+    #[arg(long)]
+    pub(crate) details: bool,
+}
+
+pub(crate) async fn cmd_status(cli: &Cli, args: StatusArgs) -> Result<i32> {
+    let StatusArgs {
+        quick,
+        cfactor,
+        details,
+    } = args;
     let workdir = resolve_workdir(cli);
 
     // A shared lock: status reads beside other readers, and waits or fails while an

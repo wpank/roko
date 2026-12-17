@@ -1,5 +1,6 @@
 //! Command group helpers for `roko`.
 
+pub mod acp;
 pub mod agent;
 pub mod audit;
 pub mod auth;
@@ -9,6 +10,7 @@ pub mod completions;
 pub mod config_cmd;
 pub mod config_preset;
 pub mod dashboard;
+pub mod demo;
 pub use roko_cli::commands::diagnose;
 pub mod doctor;
 pub mod effects;
@@ -46,3 +48,4 @@ pub mod status;
 pub mod think;
 pub mod trigger;
 pub mod util;
+pub mod vision_loop;

@@ -4,6 +4,47 @@ use crate::*;
 use roko_cli::term_style;
 use roko_fs::RokoLayout;
 
+/// `roko dashboard`'s options, as clap parses them.
+#[derive(Debug, clap::Args)]
+pub(crate) struct DashboardArgs {
+    /// Specific dashboard page slug to render.
+    #[arg(long)]
+    pub(crate) page: Option<String>,
+    /// List all available page slugs.
+    #[arg(long)]
+    pub(crate) list_pages: bool,
+    /// Force text-mode output instead of the interactive terminal UI.
+    #[arg(long)]
+    pub(crate) text: bool,
+    /// Render all TUI tabs headlessly to text files in the given directory and exit.
+    #[arg(long)]
+    pub(crate) snapshot: Option<PathBuf>,
+    /// Use high-contrast color scheme for accessibility (WCAG 2.1 AA).
+    #[arg(long)]
+    pub(crate) high_contrast: bool,
+    /// Disable animations for reduced-motion accessibility.
+    #[arg(long)]
+    pub(crate) reduced_motion: bool,
+}
+
+/// Run `roko dashboard`: the accessibility flags become the
+/// `ROKO_HIGH_CONTRAST` and `ROKO_REDUCED_MOTION` the TUI reads, then the
+/// headless snapshot of every tab (`--snapshot`) or the dashboard itself.
+pub(crate) async fn dispatch_dashboard(cli: &Cli, args: DashboardArgs) -> Result<i32> {
+    #[allow(unsafe_code)]
+    if args.high_contrast {
+        unsafe { std::env::set_var("ROKO_HIGH_CONTRAST", "1") };
+    }
+    #[allow(unsafe_code)]
+    if args.reduced_motion {
+        unsafe { std::env::set_var("ROKO_REDUCED_MOTION", "1") };
+    }
+    if let Some(snapshot_dir) = args.snapshot {
+        return cmd_dashboard_snapshot(cli, &snapshot_dir).await;
+    }
+    cmd_dashboard(cli, args.page, args.list_pages, args.text, None).await
+}
+
 pub(crate) async fn cmd_dashboard(
     cli: &Cli,
     page: Option<String>,

@@ -17,7 +17,7 @@ anchors = ["crates/roko-cli/src/main.rs::main", "crates/roko-cli/src/main.rs::di
 links = { depends_on = [], blocks = [], related = ["find-19efd2"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "python3 - <<'EOF' import re, sys src = open('crates/roko-cli/src/main.rs').read().split('\\n') long = [] for i, line in enumerate(src):     if re.match(r'\\s*(pub(\\([^)]*\\))?\\s+)?(async\\s+)?fn\\s+(main|dispatch_subcommand)\\b', line):         depth, j = 0, i         while j < len(src):             depth += src[j].count('{') - src[j].count('}')             if depth <= 0 and '{' in ''.join(src[i:j+1]):                 break             j += 1         if j - i + 1 > 150:             long.append((line.strip(), j - i + 1)) sys.exit(1 if long else 0) EOF"
+command = "grep -q '^async fn dispatch_subcommand' crates/roko-cli/src/main.rs && awk '/^(async )?fn (main|dispatch_subcommand)[(]/ { start = NR } start && /^}/ { if (NR - start + 1 > 150) bad = 1; start = 0 } END { exit bad }' crates/roko-cli/src/main.rs"
 +++
 
 ## Problem

@@ -2,13 +2,36 @@
 
 use crate::*;
 
-pub(crate) async fn cmd_login(
-    url: &str,
-    api_key_mode: bool,
-    check: bool,
-    dashboard_url: &str,
-) -> Result<i32> {
+/// `roko login`'s options, as clap parses them.
+#[derive(Debug, clap::Args)]
+pub(crate) struct LoginArgs {
+    /// URL of the roko-serve instance (default: http://localhost:6677).
+    #[arg(default_value = "http://localhost:6677")]
+    pub(crate) url: String,
+    /// Login with an API key instead of browser auth.
+    #[arg(long)]
+    pub(crate) api_key: bool,
+    /// Non-interactive: validate stored credential only.
+    #[arg(long, requires = "api_key")]
+    pub(crate) check: bool,
+    /// URL of the dashboard for browser auth (default: http://localhost:5173).
+    #[arg(
+        long,
+        env = "NUNCHI_DASHBOARD_URL",
+        default_value = "http://localhost:5173"
+    )]
+    pub(crate) dashboard_url: String,
+}
+
+pub(crate) async fn cmd_login(args: LoginArgs) -> Result<i32> {
     use roko_cli::credentials;
+    let LoginArgs {
+        url,
+        api_key: api_key_mode,
+        check,
+        dashboard_url,
+    } = args;
+    let (url, dashboard_url) = (url.as_str(), dashboard_url.as_str());
 
     let url = url.trim_end_matches('/');
 

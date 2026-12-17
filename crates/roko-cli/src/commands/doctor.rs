@@ -3,12 +3,28 @@
 
 use crate::*;
 
-pub(crate) async fn cmd_doctor(
-    cli: &Cli,
-    subject: Option<DoctorSubject>,
-    serve_url: Option<String>,
-    fix: bool,
-) -> Result<i32> {
+/// `roko doctor`'s options, as clap parses them.
+#[derive(Debug, clap::Args)]
+pub(crate) struct DoctorArgs {
+    /// Limit diagnostics to one area (`disk` or `network`).
+    #[arg(value_enum)]
+    pub(crate) subject: Option<DoctorSubject>,
+    /// roko-serve base URL or explicit health endpoint to probe.
+    #[arg(long)]
+    pub(crate) serve_url: Option<String>,
+    /// With `disk`: remove the leftover attempt checkouts of plans whose
+    /// checkpoint succeeded, failed or was cancelled, once untouched for
+    /// 7 days, unless they have changes. Their branches are kept.
+    #[arg(long)]
+    pub(crate) fix: bool,
+}
+
+pub(crate) async fn cmd_doctor(cli: &Cli, args: DoctorArgs) -> Result<i32> {
+    let DoctorArgs {
+        subject,
+        serve_url,
+        fix,
+    } = args;
     if fix && !matches!(subject, Some(DoctorSubject::Disk)) {
         anyhow::bail!("--fix applies only to `roko doctor disk`");
     }

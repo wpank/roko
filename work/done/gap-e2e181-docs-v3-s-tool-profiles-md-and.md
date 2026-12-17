@@ -2,14 +2,16 @@
 id = "gap-e2e181"
 kind = "gap"
 title = "docs/v3's tool-profiles.md and tool-categories.md describe a tool profile system roko does not have: TOOL_PROFILE, profile flags and a [tools] example that does not parse"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["docs"]
 created = 2026-12-16
 updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "debaa3cac"
 source = "refactor round 2 (R2-N4 docs2) while fixing gap-752508"
 discovered_from = "gap-752508"
 anchors = ["docs/v3/depth/19-tools/tool-profiles.md", "docs/v3/depth/19-tools/tool-categories.md"]
@@ -18,6 +20,18 @@ links = { depends_on = [], blocks = [], related = ["gap-752508"], supersedes = [
 
 [[verify]]
 command = "! grep -rqE 'TOOL_PROFILE|ROKO_TOOL_(DISABLE|ENABLE)|tools[.]safety|^profile = \"active\"' docs/v3/depth/19-tools && python3 tools/docs_integrity/check_markdown_links.py"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:16:50Z"
+commit = "debaa3cac"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:48Z"
+forced = false
+evidence = "debaa3cac: docs/v3/depth/19-tools/tool-profiles.md and tool-categories.md rewritten from the code (roko-std's roles.rs role profiles and denied_tools_for_role, EffectiveToolPolicy's rules, [agent.roles.<role>] tools, ToolsConfig's real keys with no reader, ToolCategory's eight variants and ToolPermission's flags per shipped tool), and 19-TOOLS-PLUGINS.md section 14.3 to match; both sidebar entries kept. The verify passes (no TOOL_PROFILE, ROKO_TOOL_*, tools.safety or profile = active left; check_markdown_links.py with anchors), and Docs Lint's other steps pass. Follow-ups filed: gap-0ea248 (wire or delete [tools] and the unread profile code), gap-0588e0 (the sibling pages' categories and flags)."
 +++
 
 ## Problem

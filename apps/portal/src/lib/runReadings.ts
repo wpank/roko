@@ -3,6 +3,7 @@
  * top bar's clock, the plan's row in the list and the header's "started" (gap-c1726f, bug-b6d5cb).
  */
 
+import { liveTrySpentUsd } from '@/lib/runState';
 import type { RunState } from '@/lib/runState';
 
 /** When roko accepted each run, by plan id: the plans' `last_run.started_at`, which only roko serve knows. */
@@ -35,15 +36,13 @@ export function runClock(run: RunState, planId: string, acceptedAtMs: number | n
 }
 
 /**
- * SPENT: what the plan's run has cost so far, each call priced as it returns: its settled tries, its running tries'
- * calls so far and, on a resume, what the run's earlier processes spent.
+ * SPENT: what the plan's run has cost so far, each call priced as it returns: on a resume, what the run's earlier
+ * processes spent, then its settled tries and side calls, then its running tries' calls so far. It is the server's
+ * `PlanDisplayState::spent_usd` (crates/roko-core/src/dashboard_snapshot.rs), added up in the same order.
  */
 export function runSpentUsd(run: RunState, planId: string): number {
-  const live = run.plans[planId];
-  if (!live) return 0;
-  const liveCalls = Object.values(run.tasks).reduce(
-    (sum, task) => sum + (task.planId === planId ? (task.liveCall?.usd ?? 0) : 0),
-    0,
-  );
-  return live.costUsd + liveCalls + (live.carriedUsd ?? 0);
+  const plan = run.plans[planId];
+  if (!plan) return 0;
+  const liveCalls = Object.values(plan.liveTries ?? {}).reduce((sum, live) => sum + liveTrySpentUsd(live), 0);
+  return (plan.carriedUsd ?? 0) + plan.costUsd + liveCalls;
 }

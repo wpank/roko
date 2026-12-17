@@ -7,12 +7,14 @@
  * held the plan alone has ended.
  *
  * A plan that starts again after it ended begins a new run (`beginNewRun`): afresh after a completed run, or as a
- * resume after a failed or cancelled one, which keeps the tasks that ended well and counts only them. Either way
- * its spend (SPENT's settled part) and its plan check start over; a resume's earlier spend comes back as
- * `carriedUsd` (`./spend.ts`).
+ * resume after a failed or cancelled one, which keeps the tasks that ended well and counts only them. Either way its
+ * plan check starts over. Its spend (SPENT's parts, `./spend.ts`) starts over where the server's does: when a
+ * `plan_set_loaded` announces the run. A `plan_started` with no plan set before it, a plan run again within its run
+ * (gap-c002bb), keeps counting the run's spend; a resume's earlier spend comes back as `carriedUsd`.
  */
 
 import { TASK_OUTCOME_BLOCKED } from '@/api/contracts';
+import { startSpendOver } from './spend';
 import type {
   AgentRun,
   EventOf,
@@ -42,7 +44,7 @@ const TERMINAL_PLAN_PHASES = new Set<PlanPhase>(['completed', 'failed', 'cancell
  * 'unverified', 'skipped' (but not blocked), or 'accepted_with_failures' are
  * kept and counted; every other task record (and its transcript) is removed.
  *
- * The plan's generation is incremented in both cases.
+ * The plan's generation is incremented in both cases. Its spend is left as it is: `planSetLoaded` starts it over.
  */
 function beginNewRun(
   existing: PlanRun,
@@ -66,7 +68,6 @@ function beginNewRun(
     tasksUnverified: 0,
     startedAtMs,
     finishedAtMs: null,
-    costUsd: 0,
     generation,
     planChecks: [],
   };
@@ -134,6 +135,7 @@ export function planSetLoaded(state: RunState, event: EventOf<'plan_set_loaded'>
   const newPlans: Record<string, PlanRun> = { ...state.plans };
   let newTasks = state.tasks;
   let newTranscripts = state.transcripts;
+  let carried = state.carried;
   for (const entry of event.plans) {
     const existing = newPlans[entry.plan_id];
     if (existing?.phase === 'running') {
@@ -141,7 +143,14 @@ export function planSetLoaded(state: RunState, event: EventOf<'plan_set_loaded'>
       if (entry.title && !existing.title) {
         newPlans[entry.plan_id] = { ...existing, title: entry.title };
       }
-    } else if (existing && TERMINAL_PLAN_PHASES.has(existing.phase)) {
+      continue;
+    }
+    // The run this set announces starts the plan's spend over, a carry roko said before it included.
+    if (carried?.[entry.plan_id] !== undefined) {
+      carried = { ...carried };
+      delete carried[entry.plan_id];
+    }
+    if (existing && TERMINAL_PLAN_PHASES.has(existing.phase)) {
       // Plan finished — begin a new run at 'pending' (plan_started will advance to 'running')
       const result = beginNewRun(
         existing,
@@ -152,10 +161,10 @@ export function planSetLoaded(state: RunState, event: EventOf<'plan_set_loaded'>
         newTranscripts,
         entry.plan_id,
       );
-      newPlans[entry.plan_id] = {
+      newPlans[entry.plan_id] = startSpendOver({
         ...result.plan,
         title: entry.title ?? existing.title ?? null,
-      };
+      });
       newTasks = result.tasks;
       newTranscripts = result.transcripts;
     } else {
@@ -181,6 +190,7 @@ export function planSetLoaded(state: RunState, event: EventOf<'plan_set_loaded'>
     tasks: newTasks,
     transcripts: newTranscripts,
     run: { startedAtMs: nowMs, durationMs: null, outcome: null },
+    ...(carried !== state.carried ? { carried } : {}),
   };
 }
 
@@ -230,7 +240,8 @@ export function planStarted(state: RunState, event: EventOf<'plan_started'>, now
     ? state.run
     : { startedAtMs: nowMs, durationMs: null, outcome: null };
 
-  // A resume carries what the run's earlier processes spent (gap-c1726f).
+  // A resume carries what the run's earlier processes spent (gap-c1726f), which roko said before the page knew the
+  // plan (`./spend.ts`).
   const carriedUsd = state.carried?.[event.plan_id];
   if (carriedUsd !== undefined) plan = { ...plan, carriedUsd };
   const carried = carriedUsd !== undefined ? { ...state.carried } : state.carried;

@@ -2,7 +2,7 @@
 id = "bug-1b238f"
 kind = "bug"
 title = "The portal's SPENT departs from the server's around a resume: a fresh run after a resumed one starts at the old carried spend, and a reload drops a resume's carried spend and the running tries' calls"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "visibility"
@@ -11,6 +11,7 @@ subsystem = ["apps/portal"]
 created = 2026-12-16
 updated = 2026-12-16
 last_verified = 2026-12-16
+last_verified_rev = "e323ca6ed"
 source = "worker R2-N3 (portal), splitting the run-state fold for find-5f1433, refactor round 2, 2026-12-16"
 discovered_from = "agent:r2-portal (refactor round 2, find-5f1433)"
 anchors = ["apps/portal/src/lib/runState/run.ts::beginNewRun", "apps/portal/src/lib/runState/snapshot.ts::fromSnapshot", "apps/portal/src/api/contracts.ts::WirePlanDisplayState"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["gap-c1726f", "bug-80c642", "
 
 [[verify]]
 command = "grep -rqF \"SPENT matches the server's after a resume\" apps/portal/src && (cd apps/portal && npx tsc --noEmit && npm test)"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:03:53Z"
+commit = "e323ca6ed"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:48Z"
+forced = false
+evidence = "e323ca6ed: apps/portal/src/lib/runState/spend.ts mirrors the hub's fold (plan liveTries keyed task/attempt with refused calls, side calls in costUsd, budget_carried on a known plan at once, every part reset at plan_set_loaded by startSpendOver and kept across a plan_started alone), and snapshot.ts reads carried_usd and live_tries. Red then green: wire.test.ts's golden replay of roko-core's portal_wire resume record (0f605b9d9) checks SPENT against run_spent_usd at each of its 45 events, live and after a reload there, and 7 new SPENT cases in runState.edges.test.ts. The verify passes: tsc clean, npm test 86 files, 782 tests."
 +++
 
 ## Problem

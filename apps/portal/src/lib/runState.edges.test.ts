@@ -470,7 +470,7 @@ describe('SPENT: settled tries, the running tries’ calls so far, what a resume
       spawned({ attempt: 2 }),
       { type: 'call_cost', plan_id: 'p', task_id: 't', attempt: 2, attempt_cost_usd: 0.25 },
     ]);
-    expect(run.tasks[KEY]!.liveCall).toEqual({ attempt: 2, usd: 0.25 });
+    expect(run.plans.p!.liveTries).toEqual({ 't/2': { callsUsd: 0.25, refusedUsd: 0 } });
     const settled = (attempt: number): WireDashboardEvent => ({
       type: 'attempt_settled',
       plan_id: 'p',
@@ -478,16 +478,33 @@ describe('SPENT: settled tries, the running tries’ calls so far, what a resume
       attempt,
     });
     const other = applyEvent(run, settled(1), 3_000);
-    expect(other.tasks[KEY]!.liveCall).toEqual({ attempt: 2, usd: 0.25 });
+    expect(other.plans.p!.liveTries).toEqual({ 't/2': { callsUsd: 0.25, refusedUsd: 0 } });
+    expect(runSpentUsd(other, 'p')).toBe(0.25);
     const own = applyEvent(run, settled(2), 3_000);
-    expect(own.tasks[KEY]!.liveCall).toBeNull();
+    expect(own.plans.p!.liveTries).toEqual({});
+    expect(runSpentUsd(own, 'p')).toBe(0);
+  });
+
+  it("keeps a try's largest figure so far, and counts calls only while the plan runs", () => {
+    const call = (soFar: number): WireDashboardEvent => ({
+      type: 'call_cost',
+      plan_id: 'p',
+      task_id: 't',
+      attempt: 1,
+      attempt_cost_usd: soFar,
+    });
+    const run = fold([PLAN_STARTED, TASK_STARTED, call(0.5), call(0.25)]);
+    expect(runSpentUsd(run, 'p')).toBe(0.5);
+    const ended = fold([{ type: 'plan_completed', plan_id: 'p', success: false }], run);
+    expect(applyEvent(ended, call(1), 9_000)).toBe(ended);
+    expect(runSpentUsd(ended, 'p')).toBe(0.5);
   });
 
   it('counts a call that names no try toward the first, and ignores one with no price', () => {
     const run = fold([PLAN_STARTED, TASK_STARTED]);
     expect(applyEvent(run, { type: 'call_cost', plan_id: 'p', task_id: 't', attempt: 1, cost_usd: null }, 2_000)).toBe(run);
     const priced = applyEvent(run, { type: 'call_cost', plan_id: 'p', task_id: 't', attempt_cost_usd: 0.5 }, 2_000);
-    expect(priced.tasks[KEY]!.liveCall).toEqual({ attempt: 1, usd: 0.5 });
+    expect(priced.plans.p!.liveTries).toEqual({ 't/1': { callsUsd: 0.5, refusedUsd: 0 } });
     expect(runSpentUsd(priced, 'p')).toBe(0.5);
   });
 
@@ -496,6 +513,135 @@ describe('SPENT: settled tries, the running tries’ calls so far, what a resume
     expect(run.plans.p!.carriedUsd).toBe(1.5);
     expect(run.carried).toBeUndefined();
     expect(runSpentUsd(run, 'p')).toBe(1.5);
+  });
+
+  // bug-1b238f: the server's fold (crates/roko-core/src/dashboard_snapshot.rs) sets a plan's carried spend at
+  // `budget_carried` and resets it, with the rest of SPENT, at `plan_set_loaded` for a plan not running.
+  it('starts a fresh run after a resumed one at nothing carried, before any call', () => {
+    const run = fold([
+      { type: 'budget_carried', plan_id: 'p', carried_usd: 1.5 },
+      PLAN_STARTED,
+      { type: 'plan_completed', plan_id: 'p', success: true },
+      { type: 'run_completed', outcome: 'succeeded', duration_ms: 1_000 },
+      { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 1 }] },
+      PLAN_STARTED,
+    ]);
+    expect(runSpentUsd(run, 'p')).toBe(0);
+  });
+
+  it('counts what a resume carried from the moment roko says it, before the plan starts', () => {
+    const set: WireDashboardEvent = { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 1 }] };
+    const run = fold([set, { type: 'budget_carried', plan_id: 'p', carried_usd: 1.5 }]);
+    expect(runSpentUsd(run, 'p')).toBe(1.5);
+    expect(runSpentUsd(fold([PLAN_STARTED], run), 'p')).toBe(1.5);
+    // A plan set announced after it starts the plan's spend over, as the server's does.
+    expect(runSpentUsd(fold([set, PLAN_STARTED], run), 'p')).toBe(0);
+  });
+
+  it("keeps counting the run's spend when its plan runs again within the run, as the server's does", () => {
+    // The operator runs a failed plan again before the run ends (gap-c002bb): no plan set comes before its start.
+    const run = fold([
+      { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 1 }] },
+      PLAN_STARTED,
+      TASK_STARTED,
+      { type: 'efficiency_event', plan_id: 'p', task_id: 't', attempt: 1, metric: 'cost_usd', value: 0.25 },
+      { type: 'plan_completed', plan_id: 'p', success: false },
+      PLAN_STARTED,
+      TASK_STARTED,
+      { type: 'call_cost', plan_id: 'p', task_id: 't', attempt: 2, attempt_cost_usd: 0.125 },
+    ]);
+    expect(runSpentUsd(run, 'p')).toBe(0.375);
+  });
+
+  it('reads the carried spend and the running tries’ calls from a snapshot, as the live fold counts them', () => {
+    const live = fold([
+      { type: 'plan_set_loaded', plans: [{ plan_id: 'p', title: 'P', tasks_total: 1 }] },
+      { type: 'budget_carried', plan_id: 'p', carried_usd: 1.5 },
+      PLAN_STARTED,
+      TASK_STARTED,
+      spawned({ attempt: 1 }),
+      { type: 'call_cost', plan_id: 'p', task_id: 't', attempt: 1, attempt_cost_usd: 0.25 },
+    ]);
+    const reloaded = fromSnapshot(
+      snapshot({
+        plans: { p: planState('p', { carried_usd: 1.5, live_tries: { 't/1': { calls_usd: 0.25 } } }) },
+        tasks: { [KEY]: { task_id: 't', plan_id: 'p', phase: 'implement', outcome: null } },
+      }),
+    );
+    expect(runSpentUsd(live, 'p')).toBe(1.75);
+    expect(runSpentUsd(reloaded, 'p')).toBe(1.75);
+    // The try's own cost then counts in place of its calls, on both.
+    const costRow: WireDashboardEvent = {
+      type: 'efficiency_event',
+      plan_id: 'p',
+      task_id: 't',
+      attempt: 1,
+      metric: 'cost_usd',
+      value: 0.25,
+    };
+    expect(runSpentUsd(applyEvent(live, costRow, 9_000), 'p')).toBe(1.75);
+    expect(runSpentUsd(applyEvent(reloaded, costRow, 9_000), 'p')).toBe(1.75);
+  });
+
+  it('counts a call refused before a failover once: in the plan’s cost as a side call, not again in its try’s calls', () => {
+    // The server's run_spent_counts_a_call_refused_before_failover_once, with its figures.
+    const refused = 'side_call_usd.failover_refused';
+    for (const attempt of [1, undefined]) {
+      const call = (n: number, soFar: number): WireDashboardEvent => ({
+        type: 'call_cost',
+        plan_id: 'p',
+        task_id: 't',
+        attempt: n,
+        attempt_cost_usd: soFar,
+      });
+      const row = (metric: string, value: number, named?: number): WireDashboardEvent => ({
+        type: 'efficiency_event',
+        plan_id: 'p',
+        task_id: 't',
+        ...(named === undefined ? {} : { attempt: named }),
+        metric,
+        value,
+      });
+      let run = fold([PLAN_STARTED, TASK_STARTED, call(1, 0.25), row(refused, 0.25, attempt)]);
+      expect(runSpentUsd(run, 'p'), `${attempt}`).toBe(0.25);
+      run = fold([call(1, 0.375)], run);
+      expect(runSpentUsd(run, 'p'), `${attempt}`).toBe(0.375);
+      // It settles at $0.125, its own calls without the refused one.
+      run = fold([{ type: 'attempt_settled', plan_id: 'p', task_id: 't', attempt: 1 }, row('cost_usd', 0.125)], run);
+      expect(runSpentUsd(run, 'p'), `${attempt}`).toBe(0.375);
+      run = fold([call(2, 0.5)], run);
+      expect(runSpentUsd(run, 'p'), `${attempt}`).toBe(0.875);
+    }
+  });
+
+  it('counts a side call in the plan’s spend, and no other metric that names dollars', () => {
+    const row = (metric: string, value: number): WireDashboardEvent => ({
+      type: 'efficiency_event',
+      plan_id: 'p',
+      task_id: 't',
+      metric,
+      value,
+    });
+    const run = fold([
+      PLAN_STARTED,
+      row('side_call_usd.helper', 0.125),
+      row('side_call_usd.audit', 0.25),
+      row('side_call_usd.', 1),
+      row('budget_remaining_usd', 4),
+    ]);
+    expect(runSpentUsd(run, 'p')).toBe(0.375);
+  });
+
+  it('keeps counting a try’s calls past a cost row that names no try, until the try settles, as the server’s does', () => {
+    const run = fold([
+      PLAN_STARTED,
+      TASK_STARTED,
+      { type: 'call_cost', plan_id: 'p', task_id: 't', attempt: 1, attempt_cost_usd: 0.25 },
+      { type: 'efficiency_event', plan_id: 'p', task_id: 't', metric: 'cost_usd', value: 0.125 },
+    ]);
+    expect(runSpentUsd(run, 'p')).toBe(0.375);
+    const settled = applyEvent(run, { type: 'attempt_settled', plan_id: 'p', task_id: 't', attempt: 1 }, 9_000);
+    expect(runSpentUsd(settled, 'p')).toBe(0.125);
   });
 
   it("counts tokens on the task and its agent without touching the spend or the try's calls", () => {
@@ -507,15 +653,23 @@ describe('SPENT: settled tries, the running tries’ calls so far, what a resume
       { type: 'efficiency_event', plan_id: 'p', task_id: 't', metric: 'output_tokens', value: 7 },
       { type: 'efficiency_event', plan_id: 'p', task_id: 't', metric: 'output_tokens', value: 5 },
     ]);
-    expect(run.tasks[KEY]).toMatchObject({
-      outputTokens: 12,
-      inputTokens: 0,
-      costUsd: 0,
-      liveCall: { attempt: 1, usd: 0.1 },
-    });
+    expect(run.tasks[KEY]).toMatchObject({ outputTokens: 12, inputTokens: 0, costUsd: 0 });
     expect(run.agents.a).toMatchObject({ outputTokens: 12, inputTokens: 0, costUsd: 0 });
     expect(run.plans.p!.costUsd).toBe(0);
+    expect(run.plans.p!.liveTries).toEqual({ 't/1': { callsUsd: 0.1, refusedUsd: 0 } });
     expect(runSpentUsd(run, 'p')).toBe(0.1);
+  });
+
+  it("leaves a task's and its agent's cost to the task's own tries: a side call is the plan's spend", () => {
+    const run = fold([
+      PLAN_STARTED,
+      TASK_STARTED,
+      spawned(),
+      { type: 'efficiency_event', plan_id: 'p', task_id: 't', attempt: 1, metric: 'side_call_usd.helper', value: 0.25 },
+    ]);
+    expect(run.tasks[KEY]!.costUsd).toBe(0);
+    expect(run.agents.a!.costUsd).toBe(0);
+    expect(runSpentUsd(run, 'p')).toBe(0.25);
   });
 
   it("leaves out spend outside the plan's run, such as writing or revising the plan", () => {
@@ -677,10 +831,14 @@ describe('reload from a snapshot', () => {
 
 describe('the fold as a whole', () => {
   const WIRE = join(dirname(fileURLToPath(import.meta.url)), '..', 'test', 'wire');
-  const FRAMES: WireDashboardFrame[] = readFileSync(join(WIRE, 'run-events.jsonl'), 'utf8')
-    .split('\n')
-    .filter((line) => line.trim() !== '')
-    .map((line) => JSON.parse(line) as WireDashboardFrame);
+  const frames = (name: string): WireDashboardFrame[] =>
+    readFileSync(join(WIRE, name), 'utf8')
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .map((line) => JSON.parse(line) as WireDashboardFrame);
+  const FRAMES = frames('run-events.jsonl');
+  /** A run that stops and resumes, a fresh run after it, and its plan run again within it: every part of SPENT. */
+  const RESUME = frames('resume-events.jsonl');
   const SNAPSHOT = JSON.parse(readFileSync(join(WIRE, 'dashboard-snapshot.json'), 'utf8')) as WireDashboardSnapshot;
 
   /** `value`, frozen all the way down, so that any write to it throws. */
@@ -723,8 +881,8 @@ describe('the fold as a whole', () => {
   it('never changes a state it is given: live, after a reload, and over every edge above', () => {
     const foldFrozen = (events: readonly WireDashboardEvent[], from: RunState): RunState =>
       events.reduce((run, event, i) => applyEvent(deepFreeze(run), event, 1_000 + i), from);
-    expect(() => foldFrozen([...FRAMES, ...EDGES], initialRunState())).not.toThrow();
-    expect(() => foldFrozen([...FRAMES, ...EDGES], fromSnapshot(SNAPSHOT))).not.toThrow();
+    expect(() => foldFrozen([...FRAMES, ...EDGES, ...RESUME], initialRunState())).not.toThrow();
+    expect(() => foldFrozen([...FRAMES, ...EDGES, ...RESUME], fromSnapshot(SNAPSHOT))).not.toThrow();
   });
 
   it('leaves the state as it is for an event about a plan, task or agent it does not know', () => {
@@ -737,10 +895,20 @@ describe('the fold as a whole', () => {
       { type: 'gate_output_line', plan_id: 'p', task_id: 'u', gate: 'verify[0:test]', line: 'ok' },
       { type: 'gate_result', plan_id: 'p', task_id: 'u', gate: 'verify[0:test]', passed: true },
       { type: 'attempt_settled', plan_id: 'p', task_id: 'u', attempt: 1, verdict: 'passed' },
-      { type: 'call_cost', plan_id: 'p', task_id: 'u', attempt: 1, attempt_cost_usd: 0.1 },
+      { type: 'call_cost', plan_id: 'q', task_id: 'u', attempt: 1, attempt_cost_usd: 0.1 },
+      { type: 'efficiency_event', plan_id: 'q', task_id: 'u', attempt: 1, metric: 'side_call_usd.helper', value: 0.1 },
       { type: 'agent_completed', agent_id: 'b' },
     ];
     for (const event of unknown) expect(applyEvent(run, event, 9_000), event.type).toBe(run);
+  });
+
+  it("counts the calls of a running plan's task it holds no record of, as the server's does", () => {
+    // After a reload, say: the snapshot's plans hold SPENT's parts, whatever its tasks hold.
+    const run = fold([PLAN_STARTED, { type: 'call_cost', plan_id: 'p', task_id: 'u', attempt: 1, attempt_cost_usd: 0.1 }]);
+    expect(runSpentUsd(run, 'p')).toBe(0.1);
+    const settled = applyEvent(run, { type: 'attempt_settled', plan_id: 'p', task_id: 'u', attempt: 1 }, 9_000);
+    expect(runSpentUsd(settled, 'p')).toBe(0);
+    expect(settled.tasks).toEqual(run.tasks);
   });
 
   it('leaves the state as it is for an event it does not read, whatever its type is called', () => {

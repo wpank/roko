@@ -2,7 +2,7 @@
 id = "find-a84e5a"
 kind = "finding"
 title = "roko-gateway has no dependent left, and serve's ServerEvent::Inference* variants and AgentCapability::Inference outlive the routes find-83dd18 removed"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-gateway"]
 created = 2026-12-17
 updated = 2026-12-17
 last_verified = 2026-12-17
+last_verified_rev = "7923929a9"
 source = "find-b54aa9 split (refactor round 2, R2-16, 2026-12-17)"
 discovered_from = "find-b54aa9"
 anchors = ["crates/roko-gateway/src/lib.rs", "crates/roko-serve/src/events.rs"]
@@ -21,6 +22,18 @@ command = "! grep -rq 'ServerEvent::Inference' crates/roko-serve/src"
 
 [[verify]]
 command = "! test -e crates/roko-gateway && ! grep -q 'roko-gateway' Cargo.toml && grep -rqw 'fn stored_tokens_that_name_inference_still_load' crates/roko-serve/src && cargo test -p roko-serve --lib stored_tokens_that_name_inference_still_load"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T16:33:01Z"
+commit = "7923929a9"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-17T15:42:47Z"
+forced = false
+evidence = "crates/roko-gateway deleted from the workspace (Cargo.toml, Cargo.lock) with docker's placeholder gateway image; serve's ServerEvent::Inference* variants and AgentCapability::Inference removed, stored agent and relay tokens naming Inference load through stored_capabilities without it (routes/auth.rs; test stored_tokens_that_name_inference_still_load passes); docs rows, layer lists, 24-AUTH and 20-GATEWAY updated. rcargo test -p roko-serve green, check --workspace --all-targets clean, Docs Lint link and member-README checks pass; both verify commands pass."
 +++
 
 ## Problem

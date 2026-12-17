@@ -9,7 +9,8 @@
 > definitions ship by default (16 local executables + 19 GitHub MCP). Signed semantic-version
 > dependency graphs, range-aware relay/CLI graph validation, strict admission, kernel
 > confinement, verified registry install/publish, fail-fast required-extension startup,
-> Claude/Codex MCP, Cursor/Hermes ACP, and native authenticated Gemini CLI MCP are live.
+> Claude CLI MCP (roko's servers in Claude Code's shape), the per-call MCP endpoint for
+> Cursor and Hermes, and MCP servers held to their tiers in roko's own tool loops are live.
 > WASM hooks are not (checked at `7c556bc0a`, 2026-09-29): install still validates the
 > bounded no-import typed ABI for all 23 hooks (`validate_wasm_abi` in
 > `crates/roko-plugin/src/registry.rs`), but the runtime that executed them was removed
@@ -813,10 +814,15 @@ registry update.
 
 roko reads MCP servers from a JSON file, not from `roko.toml`. `[agent] mcp_config` names
 the file; without it, a Claude CLI agent uses the workdir's own `.mcp.json`, never a file
-above it or in the home directory. roko passes the file to the Claude CLI as it is
-(`--mcp-config <file>`, with `--strict-mcp-config` so that no other server joins), and the
-CLI runs the servers and their tools in its own loop. roko gives the Codex CLI no MCP
-servers.
+above it or in the home directory. The Claude CLI reads only Claude Code's own shape, so
+roko writes the file's servers as `mcpServers` to a private file for the run
+(`ClaudeCliAgent::claude_mcp_config`, `McpConfig::to_claude_mcp_servers`) and passes that
+(`--mcp-config <file>`, with `--strict-mcp-config` so that no other server joins): a stdio
+server keeps its command, arguments and `env`, an HTTP server becomes its `url` with its
+`auth_token` as a bearer header, and an `untrusted` server is left out. A file already in
+Claude Code's shape is passed as it is. The CLI runs the servers and their tools in its own
+loop; under a role's contract, its PreToolUse hook holds each MCP tool call to the tool
+policy. roko gives the Codex CLI no MCP servers.
 
 Configuration:
 
@@ -840,23 +846,27 @@ mcp_config = ".roko/mcp.json"
 }
 ```
 
-The file lists `servers` (Claude Code's own `mcpServers` shape parses as no servers).
+The file lists `servers`: roko's own tool loops read a file in Claude Code's `mcpServers`
+shape as no servers. Each server's `tier` bounds what roko's own tool loops may call on it,
+and a server with no `tier` is `sandboxed` ([MCP Architecture](depth/19-tools/mcp-architecture.md)).
 `roko-mcp-github` takes no arguments: each tool call names its repository.
 [GitHub Integration](depth/19-tools/github-integration.md#5-mcp-github-tools-for-agents)
 says where each other consumer looks for the file.
 
 ### 11.2 Cursor and Hermes ACP
 
-The Agent Client Protocol (ACP) in `roko-acp` provides an editor integration surface.
-Cursor and Hermes consume canonical tool handlers through authenticated per-call MCP.
-ACP advertises resolved model capabilities and enforces mutation consent, experiments,
-truthful capabilities, persisted USD budgets, and shared health/rate-aware selection.
+A Cursor CLI agent, and a Hermes agent run over ACP, get roko's declarative-plugin tools
+through an authenticated per-call MCP endpoint (`crates/roko-cli/src/dispatch/plugin_mcp.rs`),
+which runs each call through roko's dispatcher. `roko-acp`, roko's ACP server for editors,
+runs the stdio MCP servers an editor attaches, held to the `sandboxed` tier, and asks the
+editor before one of its built-in tools writes a file or runs a command
+([27-ACP](27-ACP.md)).
 
 ### 11.3 Gemini CLI MCP
 
-The Gemini CLI path uses native stream-JSON transport, task-scoped system settings, and
-contract-derived filtering. MCP tool definitions are composed into the Gemini tool loop
-via authenticated per-call MCP, matching the Claude/Codex pattern.
+roko gives the Gemini CLI no MCP servers. A run under a contract that restricts its role's
+tools gets system settings of its own that shut out every MCP server and MCP tool
+(`crates/roko-agent/src/provider/gemini_cli.rs`).
 
 ### 11.4 Definition-Only MCP
 

@@ -509,33 +509,44 @@ a "Safety check blocked this action" message.
 
 ---
 
-## 10. MCP Parity
+## 10. MCP Servers
 
-ACP achieves Anthropic MCP parity by supporting the same MCP server configuration
-patterns used by Cursor and the Claude CLI.
+An editor session runs the stdio MCP servers its editor attaches and skips the
+HTTP ones.
 
 ### 10.1 Session MCP Servers
 
-Editors pass MCP server configurations at session creation via the `mcp_servers`
-field. The ACP server:
+Editors pass MCP server configurations at session creation, in the `mcpServers`
+field of `session/new` (`SessionNewParams::mcp_servers`). The ACP server:
 
-1. Discovers `.mcp.json` in the workspace root (auto-discovery)
-2. Writes a merged session MCP config to `.roko/session-mcp.json`
-3. Passes the resolved config path to provider dispatch
-4. Supports both `stdio` and `http` transports (stdio for Claude CLI passthrough,
-   HTTP for direct MCP clients)
+1. Runs each stdio server in the session's own tool loops (section 10.2), and
+   reports each HTTP server as `TransportUnsupported` without starting it
+2. For its Claude CLI dispatches, writes the stdio servers to
+   `.roko/session-mcp.json` in Claude Code's `mcpServers` shape
+   (`write_session_mcp_config`), leaving out the HTTP ones, and passes that file
+   with `--mcp-config`
+3. For a Claude CLI dispatch without a stdio server from the editor, passes the
+   workspace's MCP config instead: a single-agent dispatch the one resolved when
+   the session is created, `[agent] mcp_config`, else the workdir's own
+   `.mcp.json`, never a file above it or in `$HOME` (`resolve_mcp_config_path`
+   in `crates/roko-acp/src/session.rs`), and a workflow pipeline's phases the
+   workdir's own `.mcp.json`. The Claude CLI gets a config in roko's `servers`
+   shape rewritten in its own ([05-AGENT section 7](05-AGENT.md))
 
 **Source:** `crates/roko-acp/src/bridge_events/tools.rs`
 
 ### 10.2 Tool Resolution
 
-MCP tools are resolved at dispatch time using `setup_session_mcp_tools`, which
-launches stdio MCP servers, runs `tools/list`, and merges the results with the
-8 builtin ACP tools. The combined tool set is registered with the `ToolDispatcher`
-for the provider's tool loop.
+MCP tools are resolved at dispatch time by `setup_session_mcp_tools`, which
+launches each stdio server, runs `initialize` and `tools/list`, and names each
+tool `<server>_<tool>`. The Anthropic API tool loop registers them with the
+`ToolDispatcher` beside the built-in tools the session allows (section 3.2); the
+OpenAI-compatible MCP tool loop registers them alone.
 
 Each MCP tool goes through the dispatcher's tool policy, as the builtin tools do,
-and its server's plugin tier. A tool that nothing grants is denied (fail-closed).
+and the `sandboxed` plugin tier, which every editor-attached server is held to; a
+server's tool whose own name the session role's contract forbids is refused as
+well. A tool that nothing grants is denied (fail-closed).
 
 ---
 
@@ -694,7 +705,6 @@ ACP stability was identified as a P0 issue and partially addressed:
 | ACP spec upgrade v0.12 -> v0.13 + bridge_events refactor | 18 | XL |
 | ACP tool permission gate (plugin tier + command ceiling) | 45 | M |
 | ACP single-agent chat tools require client capability declaration | 56 | M |
-| ACP learning-pipeline parity (experiment receipts) | 39 | M |
 | ACP test coverage (MCP crash + tool matrix) | 46 | S |
 
 ---
@@ -755,7 +765,7 @@ cargo test -p roko-acp           # 215 tests (180 inline + 35 integration)
 | Safety layer and tool policy | [12-SAFETY](12-SAFETY.md) | ACP pre/post-dispatch checks use SafetyLayer |
 | Cascade routing and model selection | [08-LEARNING](08-LEARNING.md) | ACP cascade selection uses the shared CascadeRouter |
 | Prompt experiments | [08-LEARNING](08-LEARNING.md) | Graph tasks run them; an ACP prompt draws no arm (§4) |
-| Gate pipeline | [07-GATES](07-GATES.md) | ACP workflow pipelines run compile/test/clippy gates |
+| Gate pipeline | [07-GATES](07-GATES.md) | ACP's workflow check phase runs the workspace's required `[[gates.rungs]]`, and roko-gate's compile, test and clippy gates only in a Cargo workspace that declares none (section 11.3) |
 | System prompt builder | [06-COMPOSITION](06-COMPOSITION.md) | ACP sessions build system prompts via SystemPromptBuilder |
 | Graph engine | [03-GRAPH](03-GRAPH.md) | ACP workflow engine path uses the Graph engine |
 | Execution | [04-EXECUTION](04-EXECUTION.md) | ACP assembles its services in `crates/roko-acp/src/session.rs` (section 2 there) |

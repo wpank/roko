@@ -325,8 +325,9 @@ Five plugin tiers bound what a plugin or an MCP server may do:
 `check_plugin_tier()` (`roko-agent/src/safety/capabilities.rs`) checks one capability
 (`ReadPath`, `WritePath`, `Exec` or `Network`, roko-core's `PluginAccessCapability`) against a
 tier; the capability a tool needs is read from its name. ACP applies it at `Sandboxed` to the
-tools of every MCP server an editor session connects (`roko-acp/src/bridge_events/tools.rs`),
-so they may read but not write, run commands or reach the network. The in-process MCP handler
+tools of every MCP server an editor session connects, in the session's own tool loops
+(`roko-acp/src/bridge_events/tools.rs`), so there they may read but not write, run commands or
+reach the network. The in-process MCP handler
 resolver (`roko-agent/src/mcp/handler.rs`) applies it to every tool of the MCP servers in an MCP
 config file (`.mcp.json` or `[agent] mcp_config`) that roko's own tool loops call: each server at
 its configured `tier`, `Sandboxed` when it sets none, so a call its tier does not permit is

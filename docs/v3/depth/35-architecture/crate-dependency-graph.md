@@ -154,12 +154,11 @@ roko-agent -> roko-core, roko-fs, roko-graph, roko-std
     safety layer with role-based access, immune boundary. Largest non-CLI crate.
 
 roko-compose -> roko-core, roko-primitives, roko-agent, roko-daimon,
-                roko-dreams, roko-graph, roko-learn, roko-neuro, roko-std
-    9-layer SystemPromptBuilder, 11 role templates (implementer, reviewer,
-    researcher, refactorer, strategist, conductor, integration, scribe, quick,
-    task_impl, common). Enrichment pipeline, context assembly, symbol resolution.
-    Wide fan-out because it injects playbooks (learn), knowledge (neuro),
-    affect guidance (daimon), and dream insights (dreams) into prompts.
+                roko-dreams, roko-learn, roko-neuro
+    9-layer SystemPromptBuilder, the role identities and RoleSystemPromptSpec,
+    budget-fitted prompt composition, context assembly. Wide fan-out because
+    it injects playbooks (learn) and knowledge (neuro) into prompts; agent,
+    daimon and dreams serve the parked cross-cut functors.
 
 roko-gate -> roko-core, roko-agent, roko-learn
     The gates, a 7-rung ladder, adaptive EMA thresholds, failure analysis and

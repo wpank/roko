@@ -2,19 +2,35 @@
 id = "find-74e0d3"
 kind = "finding"
 title = "roko-compose still carries modules nothing calls: the 12-step enrichment pipeline (about 4,800 lines with its step prompts), agents_md.rs, context_mesh.rs and compaction.rs"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "M"
 subsystem = ["roko-compose"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "8bcc7da29"
 source = "agent:refactor-2026-12-09 RE2 (compose), census while deleting find-a403de and find-d23ce7"
 discovered_from = "agent:refactor-2026-12-09 RE2 (compose)"
 anchors = ["crates/roko-compose/src/enrichment/mod.rs", "crates/roko-compose/src/agents_md.rs", "crates/roko-compose/src/context_mesh.rs", "crates/roko-compose/src/compaction.rs"]
 links = { depends_on = [], blocks = [], related = ["find-a403de", "find-d23ce7"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "test ! -e crates/roko-compose/src/enrichment && test ! -e crates/roko-compose/src/context_mesh.rs && ! grep -rqE 'EnrichmentPipeline|ContextMesh|AgentsMd|compact_history' crates apps --include='*.rs' && cargo check -p roko-compose --tests && cargo check -p roko-compose --features cross-cut-functors --tests"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T20:03:55Z"
+commit = "8bcc7da29"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T18:24:19Z"
+forced = false
+evidence = "8bcc7da29 deletes roko-compose's enrichment/ (EnrichmentPipeline, its LLM clients, estimates, selection, validation, step prompts), agents_md.rs, context_mesh.rs and compaction.rs with their re-exports, ComposeError::Enrichment and the toml dependency, after a fresh census found no caller (no clap command, config key, registration or feature gate); docs/v3 06-COMPOSITION, the architecture rows, crate dependency graph and composition depth pages follow, and the enrichment depth page goes. The verify's static part passes; rcargo test -p roko-compose (lib 172, cache_stability 1, property_tests 12, system_prompt_snapshot 3) and --features cross-cut-functors --lib (187) pass; clippy -D warnings clean."
 +++
 
 ## Problem

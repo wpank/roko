@@ -9,12 +9,12 @@ size = "L"
 goal = "visibility"
 subsystem = ["roko-cli/tui"]
 created = 2026-09-14
-updated = 2026-10-27
+updated = 2026-12-16
 last_verified = 2026-10-27
 last_verified_rev = "15335e2f9"
 source = "tmp/archive/tool-audit-2026-09-21/10-FINDINGS-REGISTER.md#register"
 discovered_from = "audit:tmp/archive/tool-audit-2026-09-21/10-FINDINGS-REGISTER.md#register"
-anchors = ["crates/roko-cli/src/tui/state/signals.rs::ingest_stream_chunk", "crates/roko-cli/src/tui/state/signals.rs::push_agent_output_record", "crates/roko-cli/src/tui/views/agents_view.rs::render_output_body", "crates/roko-cli/src/tui/views/dashboard_view.rs::render_output_panel", "crates/roko-cli/src/tui/widgets/stream_output.rs::parse_stream_line", "crates/roko-cli/src/transcript/convert.rs::blocks_from_records", "crates/roko-core/src/transcript_store.rs::TranscriptStore", "crates/roko-cli/tests/tui_terminal_size.rs"]
+anchors = ["crates/roko-cli/src/tui/state/signals.rs::TuiState::ingest_agent_output", "crates/roko-cli/src/tui/views/agents_view.rs::render_output_body", "crates/roko-cli/src/tui/views/dashboard_view.rs::render_output_panel", "crates/roko-cli/src/tui/widgets/stream_output.rs::parse_stream_line", "crates/roko-cli/src/transcript/convert.rs::blocks_from_records", "crates/roko-core/src/transcript_store.rs::TranscriptStore", "crates/roko-cli/tests/tui_terminal_size.rs"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
@@ -138,6 +138,11 @@ Steps (Option A):
     built unwired. It has to fold the history's live tool steps and unscreened records into the settled ones (one
     call id appears as a live `tool_start` and again as a screened one), which `blocks_from_records` would
     otherwise show twice. `[usage] {json}` is still pushed as a system record and a chunk.
+- 2026-12-16 (R2-13, bug-3587b3): the sidecar websocket path is gone (`tui/ws_client.rs`,
+  `TuiState::ingest_stream_chunk`, `push_agent_output_record`), so the TUI has one ingestion path,
+  `TuiState::ingest_agent_output`, and no `[usage] {json}` record is pushed any more. The test
+  `sidecar_tool_call_line_names_the_call_without_its_json` became `hub_tool_start_line_names_the_call_without_its_json`.
+  An agent's first lines are still recorded twice by the hub path itself (bug-e462e5).
 - Keep the secret-scrubbing behaviour of `live_output.rs` (tool steps expose only identity and target); the
   adapter must not reintroduce raw tool arguments into the pane.
 - The live-vs-replay equivalence proof belongs to `gap-836ae9`; do not duplicate it here, but design the store so

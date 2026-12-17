@@ -61,9 +61,7 @@ pub struct PendingApproval {
     pub description: String,
     /// The raw command or tool call.
     pub command: String,
-    /// Optional graph execution run ID (P1-40: SurfaceEvent command path).
-    pub run_id: Option<String>,
-    /// Optional approval identifier (P1-40: SurfaceEvent command path).
+    /// For a held task, `<plan>/<task>`: what the decision names.
     pub approval_id: Option<String>,
     /// Whether this offers a task a Graph run holds for review, whose
     /// `approval_id` is `<plan>/<task>`: an Approve or Reject command on the
@@ -85,9 +83,9 @@ impl PendingApproval {
                 "Task {task_id} of plan {plan_id} passed its gates and waits for a review.\n\
                  Its diff is in the portal's review pane and in\n\
                  .roko/state/review-holds/{plan_id}/{task_id}.json.\n\
-                 y approves it and n rejects it, as roko plan review {plan_id} {task_id} does."
+                 y approves it and n rejects it, as roko plan review {plan_id} {task_id} does;\n\
+                 A approves every task that waits."
             ),
-            run_id: None,
             approval_id: Some(id),
             held_task: true,
         }
@@ -1068,17 +1066,13 @@ pub(crate) fn bounded_output_lines(lines: &VecDeque<String>) -> Vec<String> {
     lines.iter().skip(first).cloned().collect()
 }
 
-/// Live websocket-backed tail for one agent.
+/// The tail of one agent's output that the Agents tab's Live Stream panel
+/// shows: each line the hub delivered, decoded
+/// ([`TuiState::ingest_agent_output`]).
 #[derive(Debug, Clone, Default)]
 pub struct AgentStream {
     /// Recent streamed chunks for the Agents tab detail panel.
     pub chunks: VecDeque<String>,
-    /// Whether the backing websocket is currently connected.
-    pub connected: bool,
-    /// Whether the latest observed stream has completed.
-    pub completed: bool,
-    /// When the most recent chunk arrived.
-    pub last_chunk_at: Option<Instant>,
 }
 
 /// Per-agent routing and context metrics shown in the TUI.

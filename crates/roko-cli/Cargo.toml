@@ -109,7 +109,6 @@ tracing-subscriber = { workspace = true, features = ["json", "env-filter"] }
 axum = { workspace = true }
 unicode-width = "0.2"
 uuid = { workspace = true }
-tokio-tungstenite = { workspace = true }
 reqwest = { workspace = true }
 octocrab = { workspace = true }
 base64 = { workspace = true }

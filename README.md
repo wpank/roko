@@ -686,7 +686,7 @@ max_turn_usd = 0.5
 ### Config management
 
 ```bash
-roko config init                            # interactive wizard for the global config
+roko setup --global                         # interactive wizard for the global config
 roko config show                            # effective merged config
 roko config validate                        # check keys, providers and models
 roko config migrate                         # upgrade a legacy config

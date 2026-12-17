@@ -75,7 +75,7 @@ use roko_cli::agent_spawn::{SpawnAgentSpec, spawn_agent_scoped};
 use roko_cli::tui::App;
 use roko_cli::{
     Config, DashboardScaffold, EditTarget, InjectKind, InjectRequest, PageId, PipeMode, Plan,
-    RepoRegistry, Source, WizardInputs, config_cmd, load_resolved_config, run_init_wizard,
+    RepoRegistry, Source, config_cmd, load_resolved_config,
 };
 pub use roko_cli::{model_selection, repo_context};
 use roko_core::agent::{AgentRole, ProviderKind};
@@ -764,21 +764,18 @@ Examples:
         #[command(subcommand)]
         cmd: AuditCmd,
     },
-    /// Interactive setup wizard: detect providers, init workspace, verify.
+    /// Interactive setup wizard: detect providers, init workspace, verify
+    /// (`--global`: write the global config).
     #[command(after_help = "\
 Examples:
   roko setup                        Interactive guided setup
   roko setup --quick                Auto-detect everything, write config, no prompts
   roko setup --yes                  Non-interactive (use first available provider)
-  roko setup --workdir /path        Setup in a specific directory")]
-    Setup {
-        /// Non-interactive mode: skip prompts, use first available provider.
-        #[arg(long)]
-        yes: bool,
-        /// Auto-detect all available providers, write config, print summary — no prompts.
-        #[arg(long)]
-        quick: bool,
-    },
+  roko setup --workdir /path        Setup in a specific directory
+  roko setup --global               Write the global config: agent CLI, token budget, gates
+  roko setup --global --agent claude --non-interactive
+                                    The same with no questions")]
+    Setup(commands::setup::SetupArgs),
     /// Diagnose why a plan failed: a readable report, or structured JSON with `--json`.
     #[command(after_help = "\
 Examples:
@@ -1795,7 +1792,7 @@ async fn dispatch_subcommand(command: Command, cli: &Cli) -> Result<i32> {
         Command::Effects { cmd } => commands::effects::cmd_effects(cli, cmd).await,
         Command::Showcase { cmd } => commands::showcase::cmd_showcase(cmd),
         Command::Audit { cmd } => commands::audit::cmd_audit(cli, cmd),
-        Command::Setup { yes, quick } => commands::setup::cmd_setup(cli, yes, quick).await,
+        Command::Setup(args) => commands::setup::cmd_setup(cli, args).await,
         Command::Diagnose { plan_id, verbose } => {
             let wd = resolve_workdir(cli);
             commands::diagnose::cmd_diagnose(&wd, &plan_id, verbose, cli.json)

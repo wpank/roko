@@ -1485,7 +1485,7 @@ fn check_configured_provider_keys(loaded_config: &LoadedConfig) -> Vec<DoctorChe
             fix: if has_key || has_cli {
                 None
             } else {
-                Some("run `roko config init` or set a provider API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, etc.)".to_string())
+                Some("run `roko setup` or set a provider API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, etc.)".to_string())
             },
         }];
     };
@@ -1918,9 +1918,7 @@ fn check_available_providers(loaded_config: &LoadedConfig) -> DoctorCheck {
             detail: None,
             path: None,
             url: None,
-            fix: Some(
-                "run `roko config init` or set OPENAI_API_KEY / ANTHROPIC_API_KEY".to_string(),
-            ),
+            fix: Some("run `roko setup` or set OPENAI_API_KEY / ANTHROPIC_API_KEY".to_string()),
         }
     } else {
         DoctorCheck {

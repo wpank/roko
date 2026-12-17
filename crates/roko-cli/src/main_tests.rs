@@ -1802,15 +1802,72 @@ fn cli_parses_config_show_effective() {
     ));
 }
 
+/// find-026cb8: `config init` and `config wizard` still parse, hidden from
+/// the help, as the old spellings of `roko setup --global`.
 #[test]
 fn cli_parses_config_wizard_alias() {
-    let cli = Cli::try_parse_from(["roko", "config", "wizard"]).unwrap();
+    for args in [["roko", "config", "wizard"], ["roko", "config", "init"]] {
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Config {
+                cmd: ConfigCmd::Init { .. }
+            })
+        ));
+    }
+}
+
+/// find-026cb8: `roko setup --global` is the global-config wizard, its
+/// questions answered by its flags and the global `--model`; those flags
+/// need `--global`, which `--quick` cannot go with.
+#[test]
+fn cli_parses_setup_global() {
+    let cli = Cli::try_parse_from([
+        "roko",
+        "setup",
+        "--global",
+        "--agent",
+        "ollama",
+        "--model",
+        "llama3",
+        "--budget",
+        "4000",
+        "--enable-gates",
+        "--path",
+        "/tmp/roko-config.toml",
+        "--non-interactive",
+        "--yes",
+    ])
+    .unwrap();
+    let Some(Command::Setup(args)) = &cli.command else {
+        panic!("expected roko setup: {:?}", cli.command);
+    };
+    assert!(args.global && args.enable_gates && args.non_interactive && args.yes);
+    assert!(!args.quick);
+    assert_eq!(args.agent.as_deref(), Some("ollama"));
+    assert_eq!(args.budget, Some(4000));
+    assert_eq!(
+        args.path.as_deref(),
+        Some(Path::new("/tmp/roko-config.toml"))
+    );
+    assert_eq!(cli.model.as_deref(), Some("llama3"));
+
+    let plain = Cli::try_parse_from(["roko", "setup", "--quick"]).unwrap();
     assert!(matches!(
-        cli.command,
-        Some(Command::Config {
-            cmd: ConfigCmd::Init { .. }
-        })
+        plain.command,
+        Some(Command::Setup(commands::setup::SetupArgs {
+            quick: true,
+            global: false,
+            ..
+        }))
     ));
+    for refused in [
+        &["roko", "setup", "--agent", "claude"][..],
+        &["roko", "setup", "--non-interactive"],
+        &["roko", "setup", "--global", "--quick"],
+    ] {
+        assert!(Cli::try_parse_from(refused).is_err(), "{refused:?}");
+    }
 }
 
 /// find-026cb8: `config check-secrets` and `config set-secret` still parse,
@@ -1897,7 +1954,7 @@ fn config_help_lists_secrets_and_validate_and_hides_the_old_spellings() {
     for shown in ["secrets", "validate"] {
         assert!(listed(&help, shown), "{shown}: {help}");
     }
-    for hidden in ["set-secret", "check-secrets", "doctor"] {
+    for hidden in ["set-secret", "check-secrets", "doctor", "init", "wizard"] {
         assert!(!listed(&help, hidden), "{hidden}: {help}");
     }
     let providers = config

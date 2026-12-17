@@ -2,7 +2,7 @@
 id = "gap-2bdfb0"
 kind = "gap"
 title = "docs/v3 names the deleted role templates, .roko/engrams.jsonl as the live Signal log, stale test counts and crate dependency edges the manifests do not have"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-17
 updated = 2026-12-17
 last_verified = 2026-12-17
+last_verified_rev = "897f5b030"
 source = "refactor round 2 (R2-21 docs4), the lead's list of what R2-N6 docs3 left, 2026-12-17"
 discovered_from = "gap-ebe7c2"
 anchors = ["docs/v3/06-COMPOSITION.md", "docs/v3/00-INDEX.md", "docs/v3/explorer/crate-map.md", "docs/v3/depth/05-agent/agent-roles.md"]
@@ -19,6 +20,13 @@ links = { depends_on = [], blocks = [], related = ["gap-b24026", "gap-ebe7c2"], 
 
 [[verify]]
 command = "! grep -rqE --include='*.md' --exclude=crate-map-and-dependencies.md --exclude=implementation-readiness-audit.md --exclude=design-principles-frontier-summary.md --exclude=comprehensive-test-strategy.md --exclude=crate-dependency-graph.md '11 (role |compose )?templates|Eleven role templates|roko-compose/src/templates|10,300\\+ tests|180 tests|totaling 104 tests|trait objects, never|plugin --> gateway|lang_rs --> index' docs/v3 && ! grep -rhE --include='*.md' 'engrams\\.jsonl' docs/v3 | grep -qvE 'older|previous|legacy|does not exist' && python3 tools/docs_integrity/check_markdown_links.py"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T16:25:34Z"
+commit = "897f5b030"
+forced = false
+evidence = "897f5b030: docs/v3 chapter, depth and explorer pages name role_identity.rs and RoleSystemPromptSpec instead of the deleted role templates, .roko/signals.jsonl (written by roko serve, not plan runs) instead of engrams.jsonl, drop the stale test counts without new ones, and draw the crate edges from the manifests (00-INDEX.md dependency flow under the roko-layer-check layers, the explorer crate map). The item verify fails on main (29 Markdown files) and passes; check_markdown_links.py, check_member_readmes.py, check_citation_errata.py --prose and the Docs Lint stale-phrase step pass, and every depth sidebar entry resolves"
 +++
 
 ## Problem

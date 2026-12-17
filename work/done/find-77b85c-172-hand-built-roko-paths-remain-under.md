@@ -2,14 +2,16 @@
 id = "find-77b85c"
 kind = "finding"
 title = "161 hand-built .roko paths remain under the layout ratchet: roko-cli 94, roko-serve 39, roko-acp 24, roko-learn 4"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "M"
 subsystem = ["roko-core/layout"]
 created = 2026-12-16
 updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "c43d7350e"
 source = "refactor round 2, R2-14 layout, 2026-12-16"
 discovered_from = "find-43c77f"
 anchors = ["crates/roko-core/tests/layout_ratchet.rs::ALLOWED", "crates/roko-core/src/layout.rs::RokoLayout"]
@@ -17,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["find-43c77f"], supersedes = 
 
 [[verify]]
 command = "! grep -qE '^    \\(\"roko-[a-z-]+\", [0-9]+\\),' crates/roko-core/tests/layout_ratchet.rs && grep -rqw 'fn roko_dir_joins_do_not_grow' crates/roko-core/ && cargo test -p roko-core --test layout_ratchet roko_dir_joins_do_not_grow"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T11:48:51Z"
+commit = "c43d7350e"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-17T10:41:09Z"
+forced = false
+evidence = "All 161 hand-built .roko joins (roko-cli 94, roko-serve 39, roko-acp 24, roko-learn 4) go through RokoLayout accessors, with new accessors in crates/roko-core/src/layout.rs for each file that had none (doc lines say who writes and reads each); the ratchet table ALLOWED in crates/roko-core/tests/layout_ratchet.rs is empty and rcargo test -p roko-core --test layout_ratchet passes (2 passed); lib tests of roko-core, roko-learn, roko-acp, roko-serve and roko-cli pass (1993, 1244, 231, 949, 3603)."
 +++
 
 ## Problem

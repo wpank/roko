@@ -11,7 +11,7 @@
 //! - [`learning`] — Learning file sync, efficiency rates, provider status
 //! - [`signals`] — Unified log cache, signal/episode/log loading
 //! - [`scroll`] — Scroll-position management and log-level filtering
-//! - [`safety`] — Safety incident records
+//! - [`safety`] — The Safety sub-tab's rows: the immune controls in force
 //! - [`tests`] — All test cases
 
 // Sub-modules
@@ -2463,8 +2463,11 @@ pub struct TuiState {
     pub inbox_scroll: usize,
 
     // -- safety incidents (P2-06) --
-    /// Safety incidents loaded from `.roko/immune/` or extracted from log entries.
+    /// The immune controls in force, read from the ledgers under
+    /// `.roko/immune/` ([`safety`]), newest first.
     pub safety_incidents: Vec<SafetyIncident>,
+    /// The immune ledgers' stamps when they were last read.
+    immune_ledger_stamp: safety::ImmuneLedgerStamp,
 
     // -- providers (F10) --
     /// Provider status snapshots for the F10 Providers NERV tab.
@@ -2709,6 +2712,7 @@ impl Default for TuiState {
             inbox_items: Vec::new(),
             inbox_scroll: 0,
             safety_incidents: Vec::new(),
+            immune_ledger_stamp: [None, None],
 
             provider_statuses: Vec::new(),
             providers_sub_tab: 0,

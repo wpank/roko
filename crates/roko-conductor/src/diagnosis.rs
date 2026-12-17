@@ -381,6 +381,15 @@ fn built_in_patterns() -> Vec<ErrorPattern> {
             suggested_action: SuggestedIntervention::RetryWithContext,
             case_insensitive: true,
         },
+        // Forge 1.x's failed suite, `Suite result: FAILED`, the other line
+        // `roko_core::libtest::failed` reads as a failed run.
+        ErrorPattern {
+            name: "forge-suite-failure",
+            needle: roko_core::libtest::FAILED_SUITE_SUMMARY,
+            category: ErrorCategory::TestFailure,
+            suggested_action: SuggestedIntervention::RetryWithContext,
+            case_insensitive: true,
+        },
         ErrorPattern {
             name: "assertion-failed",
             needle: "assertion failed",
@@ -653,20 +662,24 @@ mod tests {
         assert!(has_test);
     }
 
-    /// The test-failure pattern matches what the shared libtest reader reads
-    /// as a failed run, Forge's capitalised summary included, and not a
-    /// passing one.
+    /// The test-failure patterns match what the shared libtest reader reads
+    /// as a failed run, Forge's capitalised summaries included (forge 1.x's
+    /// `Suite result:`, bug-b4eef4), and not a passing one.
     #[test]
     fn test_failure_pattern_follows_the_shared_libtest_reader() {
         for output in [
             "test result: FAILED. 2 passed; 1 failed; 0 ignored",
             "Test result: FAILED. 0 passed; 1 failed; 0 skipped",
+            "Suite result: FAILED. 2 passed; 1 failed; 0 skipped; finished in 3.65ms",
             "test result: ok. 3 passed; 0 failed; 0 ignored",
+            "Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 1ms",
         ] {
-            let matched = engine()
-                .diagnose(output)
-                .iter()
-                .any(|r| r.pattern_name == "rust-test-failure");
+            let matched = engine().diagnose(output).iter().any(|r| {
+                matches!(
+                    r.pattern_name.as_str(),
+                    "rust-test-failure" | "forge-suite-failure"
+                )
+            });
             assert_eq!(matched, roko_core::libtest::failed(output), "{output}");
         }
     }

@@ -2,7 +2,7 @@
 id = "bug-b4eef4"
 kind = "bug"
 title = "roko_core::libtest reads no counts from current Forge, which prints its summary as Suite result: (Test result: was Forge before 2024)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "truth"
@@ -11,6 +11,7 @@ subsystem = ["roko-core/libtest"]
 created = 2026-12-17
 updated = 2026-12-17
 last_verified = 2026-12-17
+last_verified_rev = "511c44ca3"
 source = "worker R2-17 (refactor round 2, 2026-12-17), a real forge 1.4.4 run while fixing bug-cb69cd"
 discovered_from = "bug-cb69cd"
 anchors = ["crates/roko-core/src/libtest.rs::is_summary_line", "crates/roko-core/src/libtest.rs::failed", "crates/roko-std/src/tool/builtin/run_tests.rs::forge_counts"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["bug-cb69cd", "bug-f831b3"], 
 
 [[verify]]
 command = "grep -rqw 'fn current_forge_suite_summaries_give_counts' crates/roko-core/src && cargo test -p roko-core --lib current_forge_suite_summaries_give_counts"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T16:28:38Z"
+commit = "511c44ca3"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-17T15:42:57Z"
+forced = false
+evidence = "511c44ca3: roko_core::libtest reads Forge 1.x per-suite Suite result lines as summaries (is_summary_line takes both prefixes; failed also reads FAILED_SUITE_SUMMARY); the conductor gets a forge-suite-failure pattern with that needle; roko-std run_tests forge_counts deleted (libtest::counts reads the same lines, the forge test asserts they agree). Red first: current_forge_suite_summaries_give_counts on the forge 1.4.4 transcript failed (counts None), passes after. Checks: roko-core lib tests incl. libtest (9) and full suite 2100 pass; roko-conductor diagnosis 34, roko-std run_tests 16 pass."
 +++
 
 ## Problem

@@ -872,7 +872,7 @@ pub fn check_providers(workdir: &Path) -> Vec<DiagnosticFinding> {
                 message: "no providers detected -- no API keys set and no CLI tools found".into(),
                 remediation: Some(DiagnosticRemediation {
                     summary: "configure a provider".into(),
-                    command: Some("roko config init".into()),
+                    command: Some("roko setup".into()),
                     mutation_required: true,
                 }),
                 evidence: BTreeMap::new(),
@@ -921,7 +921,7 @@ pub fn check_providers(workdir: &Path) -> Vec<DiagnosticFinding> {
             message: "no providers configured in roko.toml".into(),
             remediation: Some(DiagnosticRemediation {
                 summary: "add a provider".into(),
-                command: Some("roko config init".into()),
+                command: Some("roko setup".into()),
                 mutation_required: true,
             }),
             evidence: BTreeMap::new(),

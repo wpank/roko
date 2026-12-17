@@ -630,6 +630,19 @@ async fn send_plan_control_with(
     Ok(if accepted { EXIT_SUCCESS } else { EXIT_FAILURE })
 }
 
+/// Run `roko plan <cmd>`, then rebuild the workspace's indexes when the
+/// command can change plans and it succeeded
+/// ([`PlanCmd::should_rebuild_indexes`]): a read-only one leaves them as
+/// they are.
+pub(crate) async fn dispatch_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
+    let command_can_mutate = cmd.should_rebuild_indexes();
+    let result = cmd_plan(cli, cmd).await;
+    let should_rebuild =
+        crate::should_rebuild_plan_indexes(command_can_mutate, result.as_ref().ok().copied());
+    crate::finish_with_index_rebuild(result, &workdir, should_rebuild)
+}
+
 pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
     match cmd {
         PlanCmd::List { waves } => plan_list(cli, waves),

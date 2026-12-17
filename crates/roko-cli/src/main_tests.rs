@@ -2,20 +2,26 @@
 
 use super::*;
 use clap::Parser;
+use commands::acp::AcpArgs;
 use commands::config_cmd::{
     ConfigModelCmd, ConfigProviderCmd, ModelListRow, ProviderHealthRow, ProviderLatencySummary,
     ProviderListRow, build_model_list_row, build_provider_health_row, format_model_rows,
     format_provider_health_rows, format_provider_rows, reset_provider_health,
     select_provider_test_model,
 };
-use commands::dashboard::dashboard_output;
+use commands::dashboard::{DashboardArgs, dashboard_output};
+use commands::doctor::DoctorArgs;
+use commands::init_cmd::InitArgs;
 use commands::knowledge::{
     NEURO_CONFIRMATIONS_FILE, NEURO_KNOWLEDGE_FILE, backup_neuro_store, neuro_live_files,
     restore_neuro_store,
 };
 use commands::learn::InspectSubsystem;
 use commands::plan::PlanRunArgs;
+use commands::replay::ReplayArgs;
 use commands::run_cmd::RunArgs;
+use commands::server::ServeArgs;
+use commands::status::StatusArgs;
 use tempfile::tempdir;
 use tokio::fs;
 
@@ -664,12 +670,12 @@ fn removed_commands_and_flags_are_usage_errors() {
 fn cli_parses_init_subcommand() {
     let cli = Cli::try_parse_from(["roko", "init", "/tmp/project"]).unwrap();
     match cli.command {
-        Some(Command::Init {
+        Some(Command::Init(InitArgs {
             path,
             cloud,
             profile,
             demo,
-        }) => {
+        })) => {
             assert_eq!(path, Some(PathBuf::from("/tmp/project")));
             assert!(!cloud);
             assert!(profile.is_none());
@@ -684,7 +690,7 @@ fn cli_parses_init_cloud_flag() {
     let cli = Cli::try_parse_from(["roko", "init", "--cloud"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Init { cloud: true, .. })
+        Some(Command::Init(InitArgs { cloud: true, .. }))
     ));
 }
 
@@ -693,14 +699,17 @@ fn cli_parses_init_demo_flag() {
     let cli = Cli::try_parse_from(["roko", "init", "--demo"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Init { demo: true, .. })
+        Some(Command::Init(InitArgs { demo: true, .. }))
     ));
 }
 
 #[test]
 fn cli_parses_status_subcommand() {
     let cli = Cli::try_parse_from(["roko", "status"]).unwrap();
-    assert!(matches!(cli.command, Some(Command::Status { .. })));
+    assert!(matches!(
+        cli.command,
+        Some(Command::Status(StatusArgs { .. }))
+    ));
 }
 
 #[test]
@@ -721,7 +730,7 @@ fn cli_parses_status_quick_flag() {
     let cli = Cli::try_parse_from(["roko", "status", "--quick"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Status { quick: true, .. })
+        Some(Command::Status(StatusArgs { quick: true, .. }))
     ));
 }
 
@@ -744,11 +753,11 @@ fn cli_parses_doctor_subcommand() {
     .unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Doctor {
+        Some(Command::Doctor(DoctorArgs {
             subject: None,
             serve_url: Some(_),
             fix: false,
-        })
+        }))
     ));
 }
 
@@ -757,10 +766,10 @@ fn cli_parses_doctor_disk_subreport() {
     let cli = Cli::try_parse_from(["roko", "doctor", "disk", "--workdir", "/tmp/project"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Doctor {
+        Some(Command::Doctor(DoctorArgs {
             subject: Some(DoctorSubject::Disk),
             ..
-        })
+        }))
     ));
 }
 
@@ -769,11 +778,11 @@ fn cli_parses_doctor_disk_fix() {
     let cli = Cli::try_parse_from(["roko", "doctor", "disk", "--fix"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Doctor {
+        Some(Command::Doctor(DoctorArgs {
             subject: Some(DoctorSubject::Disk),
             fix: true,
             ..
-        })
+        }))
     ));
 }
 
@@ -783,10 +792,10 @@ fn cli_parses_doctor_network_subreport() {
         Cli::try_parse_from(["roko", "doctor", "network", "--workdir", "/tmp/project"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Doctor {
+        Some(Command::Doctor(DoctorArgs {
             subject: Some(DoctorSubject::Network),
             ..
-        })
+        }))
     ));
 }
 
@@ -843,19 +852,22 @@ fn cli_parses_acp_subcommand() {
     .unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Acp {
+        Some(Command::Acp(AcpArgs {
             ref profile,
             config: Some(ref config),
             global_config: Some(ref global_config),
             ref log_file,
-        }) if profile == "editor"
+        })) if profile == "editor"
             && config == &PathBuf::from("/tmp/project/roko.toml")
             && global_config == &PathBuf::from("/tmp/global-roko.toml")
             && log_file == &PathBuf::from(".roko/editor-acp.log")
     ));
-    assert_eq!(acp_workdir(&cli), PathBuf::from("/tmp/project"));
+    assert_eq!(
+        commands::acp::acp_workdir(&cli),
+        PathBuf::from("/tmp/project")
+    );
     let bare = Cli::try_parse_from(["roko", "acp"]).unwrap();
-    assert_eq!(acp_workdir(&bare), PathBuf::from("."));
+    assert_eq!(commands::acp::acp_workdir(&bare), PathBuf::from("."));
 }
 
 #[test]
@@ -1802,15 +1814,72 @@ fn cli_parses_config_show_effective() {
     ));
 }
 
+/// find-026cb8: `config init` and `config wizard` still parse, hidden from
+/// the help, as the old spellings of `roko setup --global`.
 #[test]
 fn cli_parses_config_wizard_alias() {
-    let cli = Cli::try_parse_from(["roko", "config", "wizard"]).unwrap();
+    for args in [["roko", "config", "wizard"], ["roko", "config", "init"]] {
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Config {
+                cmd: ConfigCmd::Init { .. }
+            })
+        ));
+    }
+}
+
+/// find-026cb8: `roko setup --global` is the global-config wizard, its
+/// questions answered by its flags and the global `--model`; those flags
+/// need `--global`, which `--quick` cannot go with.
+#[test]
+fn cli_parses_setup_global() {
+    let cli = Cli::try_parse_from([
+        "roko",
+        "setup",
+        "--global",
+        "--agent",
+        "ollama",
+        "--model",
+        "llama3",
+        "--budget",
+        "4000",
+        "--enable-gates",
+        "--path",
+        "/tmp/roko-config.toml",
+        "--non-interactive",
+        "--yes",
+    ])
+    .unwrap();
+    let Some(Command::Setup(args)) = &cli.command else {
+        panic!("expected roko setup: {:?}", cli.command);
+    };
+    assert!(args.global && args.enable_gates && args.non_interactive && args.yes);
+    assert!(!args.quick);
+    assert_eq!(args.agent.as_deref(), Some("ollama"));
+    assert_eq!(args.budget, Some(4000));
+    assert_eq!(
+        args.path.as_deref(),
+        Some(Path::new("/tmp/roko-config.toml"))
+    );
+    assert_eq!(cli.model.as_deref(), Some("llama3"));
+
+    let plain = Cli::try_parse_from(["roko", "setup", "--quick"]).unwrap();
     assert!(matches!(
-        cli.command,
-        Some(Command::Config {
-            cmd: ConfigCmd::Init { .. }
-        })
+        plain.command,
+        Some(Command::Setup(commands::setup::SetupArgs {
+            quick: true,
+            global: false,
+            ..
+        }))
     ));
+    for refused in [
+        &["roko", "setup", "--agent", "claude"][..],
+        &["roko", "setup", "--non-interactive"],
+        &["roko", "setup", "--global", "--quick"],
+    ] {
+        assert!(Cli::try_parse_from(refused).is_err(), "{refused:?}");
+    }
 }
 
 /// find-026cb8: `config check-secrets` and `config set-secret` still parse,
@@ -1897,7 +1966,7 @@ fn config_help_lists_secrets_and_validate_and_hides_the_old_spellings() {
     for shown in ["secrets", "validate"] {
         assert!(listed(&help, shown), "{shown}: {help}");
     }
-    for hidden in ["set-secret", "check-secrets", "doctor"] {
+    for hidden in ["set-secret", "check-secrets", "doctor", "init", "wizard"] {
         assert!(!listed(&help, hidden), "{hidden}: {help}");
     }
     let providers = config
@@ -1979,14 +2048,17 @@ fn cli_parses_config_mcp_add_subcommand() {
 #[test]
 fn cli_parses_replay_subcommand() {
     let cli = Cli::try_parse_from(["roko", "replay", "abcd1234"]).unwrap();
-    assert!(matches!(cli.command, Some(Command::Replay { .. })));
+    assert!(matches!(
+        cli.command,
+        Some(Command::Replay(ReplayArgs { .. }))
+    ));
 }
 
 #[test]
 fn cli_parses_replay_from_event() {
     let cli = Cli::try_parse_from(["roko", "replay", "abcd1234", "--from-event", "3"]).unwrap();
     match cli.command {
-        Some(Command::Replay { from_event, .. }) => {
+        Some(Command::Replay(ReplayArgs { from_event, .. })) => {
             assert_eq!(from_event.as_deref(), Some("3"));
         }
         other => panic!("expected Replay, got {other:?}"),
@@ -1997,7 +2069,10 @@ fn cli_parses_replay_from_event() {
 fn cli_parses_replay_with_workdir() {
     let cli =
         Cli::try_parse_from(["roko", "replay", "abcd1234", "--workdir", "/tmp/proj"]).unwrap();
-    assert!(matches!(cli.command, Some(Command::Replay { .. })));
+    assert!(matches!(
+        cli.command,
+        Some(Command::Replay(ReplayArgs { .. }))
+    ));
     assert_eq!(cli.workdir, Some(PathBuf::from("/tmp/proj")));
 }
 
@@ -2005,14 +2080,20 @@ fn cli_parses_replay_with_workdir() {
 fn cli_parses_replay_global_json() {
     let cli = Cli::try_parse_from(["roko", "--json", "replay", "abcd1234"]).unwrap();
     assert!(cli.json);
-    assert!(matches!(cli.command, Some(Command::Replay { .. })));
+    assert!(matches!(
+        cli.command,
+        Some(Command::Replay(ReplayArgs { .. }))
+    ));
 }
 
 #[test]
 fn cli_parses_replay_global_repo() {
     let cli = Cli::try_parse_from(["roko", "--repo", "/tmp/proj", "replay", "abcd1234"]).unwrap();
     assert_eq!(cli.repo, Some(PathBuf::from("/tmp/proj")));
-    assert!(matches!(cli.command, Some(Command::Replay { .. })));
+    assert!(matches!(
+        cli.command,
+        Some(Command::Replay(ReplayArgs { .. }))
+    ));
 }
 
 #[test]
@@ -2030,7 +2111,10 @@ fn cli_replay_workdir_overrides_repo() {
     // Global --repo is /tmp/global, but --workdir is /tmp/local, and the
     // workspace is --workdir's.
     assert_eq!(cli.repo, Some(PathBuf::from("/tmp/global")));
-    assert!(matches!(cli.command, Some(Command::Replay { .. })));
+    assert!(matches!(
+        cli.command,
+        Some(Command::Replay(ReplayArgs { .. }))
+    ));
     assert_eq!(resolve_workdir(&cli), PathBuf::from("/tmp/local"));
 }
 
@@ -2862,12 +2946,12 @@ fn cli_parses_dashboard_subcommand() {
         Cli::try_parse_from(["roko", "dashboard", "--page", "plan-view", "--list-pages"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Dashboard {
+        Some(Command::Dashboard(DashboardArgs {
             page: Some(_),
             list_pages: true,
             text: false,
             ..
-        })
+        }))
     ));
 }
 
@@ -2876,7 +2960,7 @@ fn cli_parses_dashboard_text_flag() {
     let cli = Cli::try_parse_from(["roko", "dashboard", "--text"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Dashboard { text: true, .. })
+        Some(Command::Dashboard(DashboardArgs { text: true, .. }))
     ));
 }
 
@@ -2885,10 +2969,10 @@ fn cli_parses_dashboard_snapshot_flag() {
     let cli = Cli::try_parse_from(["roko", "dashboard", "--snapshot", "/tmp/snap"]).unwrap();
     assert!(matches!(
         cli.command,
-        Some(Command::Dashboard {
+        Some(Command::Dashboard(DashboardArgs {
             snapshot: Some(_),
             ..
-        })
+        }))
     ));
 }
 
@@ -3590,12 +3674,12 @@ fn the_hermes_plugin_command_lines_parse() {
     ]);
     assert!(matches!(
         cli.command,
-        Some(Command::Serve {
+        Some(Command::Serve(ServeArgs {
             action: None,
             detach: true,
             idle_exit: Some(3600),
             ..
-        })
+        }))
     ));
     assert!(cli.json);
     assert_eq!(cli.workdir, project);
@@ -3611,33 +3695,33 @@ fn the_hermes_plugin_command_lines_parse() {
     ]);
     assert!(matches!(
         cli.command,
-        Some(Command::Serve {
+        Some(Command::Serve(ServeArgs {
             detach: true,
             port: Some(6799),
             ..
-        })
+        }))
     ));
     assert!(cli.json);
     // The launchd job's foreground serve.
     let cli = parse(&["roko", "serve", "--workdir", "/p", "--port", "6799"]);
     assert!(matches!(
         cli.command,
-        Some(Command::Serve {
+        Some(Command::Serve(ServeArgs {
             action: None,
             detach: false,
             port: Some(6799),
             ..
-        })
+        }))
     ));
     assert_eq!(cli.workdir, project);
 
     let cli = parse(&["roko", "serve", "status", "--workdir", "/p", "--json"]);
     assert!(matches!(
         cli.command,
-        Some(Command::Serve {
+        Some(Command::Serve(ServeArgs {
             action: Some(ServeCmd::Status { all: false }),
             ..
-        })
+        }))
     ));
     assert!(cli.json && cli.workdir == project);
     let cli = parse(&[
@@ -3653,14 +3737,14 @@ fn the_hermes_plugin_command_lines_parse() {
     ]);
     assert!(matches!(
         cli.command,
-        Some(Command::Serve {
+        Some(Command::Serve(ServeArgs {
             action: Some(ServeCmd::Stop {
                 all: false,
                 force: true,
                 timeout: 20,
             }),
             ..
-        })
+        }))
     ));
     assert!(cli.json && cli.workdir == project);
     for force in [false, true] {
@@ -3672,10 +3756,10 @@ fn the_hermes_plugin_command_lines_parse() {
         assert!(
             matches!(
                 cli.command,
-                Some(Command::Serve {
+                Some(Command::Serve(ServeArgs {
                     action: Some(ServeCmd::Restart { all: false, force: f }),
                     ..
-                }) if f == force
+                })) if f == force
             ),
             "{args:?}"
         );
@@ -3687,10 +3771,10 @@ fn the_hermes_plugin_command_lines_parse() {
     ] {
         assert!(matches!(
             parse(args).command,
-            Some(Command::Serve {
+            Some(Command::Serve(ServeArgs {
                 action: Some(ServeCmd::Link { open: false }),
                 ..
-            })
+            }))
         ));
     }
     // `--all` names every serve, so it does not take a workdir too.

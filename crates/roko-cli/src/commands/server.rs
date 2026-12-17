@@ -74,6 +74,50 @@ pub(crate) enum ServeCmd {
     },
 }
 
+/// `roko serve`'s options, as clap parses them: a subcommand that reports,
+/// stops, restarts or links the servers that run, or the flags that start one.
+#[derive(Debug, clap::Args)]
+pub(crate) struct ServeArgs {
+    #[command(subcommand)]
+    pub(crate) action: Option<ServeCmd>,
+    /// Address to bind to (default: 127.0.0.1).
+    #[arg(long)]
+    pub(crate) bind: Option<String>,
+    /// Port number (default: `[server] port`, 6677). With --detach and no
+    /// --port: the configured port when it is free, else one the OS
+    /// picks; serve.json records it.
+    #[arg(long)]
+    pub(crate) port: Option<u16>,
+    /// Run the interactive TUI dashboard embedded in the server process.
+    /// The TUI reads live state directly from the server's StateHub
+    /// (zero-copy, no file polling).
+    #[arg(long, conflicts_with_all = ["detach", "idle_exit"])]
+    pub(crate) tui: bool,
+    /// Expose the PTY terminal routes.
+    #[arg(long)]
+    pub(crate) enable_terminal: bool,
+    /// Start the server in the background, in its own session, and
+    /// return once it answers. Idempotent: a server that runs for the
+    /// workdir already is reported, not started again. Its output goes
+    /// to <workdir>/.roko/logs/serve.log.
+    #[arg(long)]
+    pub(crate) detach: bool,
+    /// Exit gracefully after this many seconds with no run, no open
+    /// event stream or WebSocket, and no request but /health and /ready
+    /// (0: never).
+    #[arg(long, value_name = "SECS")]
+    pub(crate) idle_exit: Option<u64>,
+    /// With --detach: how long to wait for the server to answer
+    /// (default: 60).
+    #[arg(
+        long,
+        value_name = "SECS",
+        requires = "detach",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    pub(crate) wait: Option<u64>,
+}
+
 /// The flags of `roko serve` that start a server, in the foreground or with
 /// `--detach`.
 #[derive(Debug, Clone)]
@@ -83,6 +127,26 @@ pub(crate) struct ServeFlags {
     pub(crate) tui: bool,
     pub(crate) enable_terminal: bool,
     pub(crate) idle_exit: Option<u64>,
+}
+
+/// Run `roko serve`: its subcommand when one is given, else start a server,
+/// in the foreground or with `--detach` in the background.
+pub(crate) async fn dispatch_serve(cli: &Cli, args: ServeArgs) -> Result<i32> {
+    if let Some(action) = args.action {
+        return cmd_serve_action(cli, action).await;
+    }
+    let flags = ServeFlags {
+        bind: args.bind,
+        port: args.port,
+        tui: args.tui,
+        enable_terminal: args.enable_terminal,
+        idle_exit: args.idle_exit,
+    };
+    if args.detach {
+        cmd_serve_detach(cli, flags, args.wait).await
+    } else {
+        cmd_serve(cli, flags).await
+    }
 }
 
 #[derive(Debug, Subcommand)]

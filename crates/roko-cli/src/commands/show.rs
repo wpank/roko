@@ -201,14 +201,35 @@ struct GateVerdicts {
     passed: usize,
 }
 
-pub(crate) async fn cmd_show(
-    cli: &Cli,
-    live: bool,
-    follow: bool,
-    serve_url: String,
-    subject: Option<String>,
-    since: Option<String>,
-) -> Result<i32> {
+/// `roko show`'s options, as clap parses them.
+#[derive(Debug, clap::Args)]
+pub(crate) struct ShowArgs {
+    /// Open the interactive TUI dashboard.
+    #[arg(long)]
+    pub(crate) dashboard: bool,
+    /// Stream live events from a running roko serve instance via SSE.
+    #[arg(long, short = 'f')]
+    pub(crate) follow: bool,
+    /// URL of the roko serve instance for --follow (default: http://localhost:6677).
+    #[arg(long, default_value = "http://localhost:6677")]
+    pub(crate) serve_url: String,
+    /// One of: costs, agents, knowledge, plans, learning, history, or a work id.
+    #[arg(value_name = "SUBCOMMAND_OR_WORK_ID")]
+    pub(crate) subject: Option<String>,
+    /// Count recent activity since WHEN: a span such as 24h or 7d, a YYYY-MM-DD date, an
+    /// RFC 3339 time, or `all` (default: 7d).
+    #[arg(long, value_name = "WHEN")]
+    pub(crate) since: Option<String>,
+}
+
+pub(crate) async fn cmd_show(cli: &Cli, args: ShowArgs) -> Result<i32> {
+    let ShowArgs {
+        dashboard: live,
+        follow,
+        serve_url,
+        subject,
+        since,
+    } = args;
     if live {
         return super::dashboard::cmd_dashboard(cli, None, false, false, None).await;
     }

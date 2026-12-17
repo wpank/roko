@@ -155,7 +155,7 @@ Initialize a workspace:
 ```bash
 cd /your/project
 roko init
-roko config init              # Interactive setup wizard
+roko setup --global           # Interactive wizard for the global config
 roko doctor                   # Verify everything is wired
 ```
 
@@ -243,16 +243,37 @@ roko init --cloud --demo
 
 ### `roko setup`
 
-Interactive setup wizard: detect providers, init workspace, verify.
+roko's one onboarding command. In a workspace it detects the providers, stores a typed API
+key in `~/.roko/.env`, runs `roko init` when there is no `roko.toml`, adds the detected
+providers to it and runs `roko doctor`. With `--global` it writes the user's global config
+(`~/.roko/config.toml`) instead: the agent CLI (picked from the LLM CLIs on `PATH`), the token
+budget and the default gates. `roko config init` (alias `wizard`), the global wizard's old
+spelling, still runs it for one release, as a hidden alias that prints this command.
 
 ```
-roko setup [--workdir <path>] [--yes]
+roko setup [--workdir <path>] [--yes | --quick]
+roko setup --global [--agent <cmd>] [--model <model>] [--budget <n>] [--enable-gates]
+                    [--path <file>] [--non-interactive] [--yes]
 ```
 
 | Flag | Default | Description |
 |---|---|---|
 | `--workdir <path>` | cwd | Directory to set up. |
-| `--yes` | false | Non-interactive mode: skip prompts, use first available provider. |
+| `--yes` | false | Non-interactive mode: skip prompts, use first available provider. With `--global`: write without asking to confirm. |
+| `--quick` | false | Detect every available provider, write them all to `roko.toml`, print a summary; no prompts and no doctor. |
+| `--global` | false | Write the global config instead of setting up the workspace. |
+| `--agent <cmd>` | asked | With `--global`: the agent command, which skips the picker. |
+| `--model <model>` | none | With `--global`: the model to write as `agent.default_model` (for `ollama`, the model its args run). |
+| `--budget <n>` | asked | With `--global`: the token budget for prompt composition (8000 with `--non-interactive`). |
+| `--enable-gates` | false | With `--global`: write the default cargo compile and clippy gates. |
+| `--path <file>` | `~/.roko/config.toml` | With `--global`: write this file instead. |
+| `--non-interactive` | false | With `--global`: ask nothing; needs `--agent` and takes the defaults for the rest. |
+
+```bash
+roko setup
+roko setup --global
+roko setup --global --agent claude --non-interactive
+```
 
 ---
 
@@ -1912,14 +1933,9 @@ roko job recover <id> [--workdir <path>]
 
 ### Core config management
 
-#### `roko config init` (alias: `wizard`)
-
-Interactive wizard: detects installed LLM CLIs, writes global config.
-
-```
-roko config init [--yes] [--agent <cmd>] [--model <model>] [--budget <n>]
-                 [--role <role>] [--enable-gates] [--path <path>] [--non-interactive]
-```
+The global-config wizard is `roko setup --global` (see [`roko setup`](#roko-setup)).
+`roko config init` and `roko config wizard`, its old spellings, still run it for one release, as
+hidden aliases that print the new command.
 
 #### `roko config show`
 

@@ -2,14 +2,30 @@
 
 use crate::*;
 
-pub(crate) async fn cmd_replay(
-    cli: &Cli,
-    hash: String,
-    forensic: bool,
-    from_event: Option<String>,
-    format: Option<String>,
-) -> Result<i32> {
+/// `roko replay`'s options, as clap parses them.
+#[derive(Debug, clap::Args)]
+pub(crate) struct ReplayArgs {
+    /// Signal hash (64 hex chars) to walk.
+    pub(crate) hash: String,
+    /// Show forensic detail: timestamps, full hashes, metadata.
+    #[arg(long)]
+    pub(crate) forensic: bool,
+    /// Include only events at or after this traversal index (1-based, inclusive).
+    #[arg(long)]
+    pub(crate) from_event: Option<String>,
+    /// Output format: tree (default) or json.
+    #[arg(long)]
+    pub(crate) format: Option<String>,
+}
+
+pub(crate) async fn cmd_replay(cli: &Cli, args: ReplayArgs) -> Result<i32> {
     use roko_cli::replay::{self, REPLAY_EXIT_SUCCESS, ReplayFormat, ReplayResult};
+    let ReplayArgs {
+        hash,
+        forensic,
+        from_event,
+        format,
+    } = args;
 
     // Resolve workdir: subcommand --workdir takes precedence over global --repo.
     let workdir = resolve_workdir(cli);

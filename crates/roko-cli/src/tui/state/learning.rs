@@ -1,8 +1,8 @@
 //! Learning-file synchronisation and efficiency-rate computation.
 //!
 //! Contains `sync_connected_learning_files` (efficiency JSONL tail,
-//! experiment store reload, safety incident ingestion) and the
-//! per-frame `update_efficiency_rates` EMA tracker.
+//! experiment store reload, the immune controls of the Safety sub-tab) and
+//! the per-frame `update_efficiency_rates` EMA tracker.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -13,10 +13,7 @@ use chrono::{DateTime, Utc};
 use super::super::dashboard::{
     CascadeRouterState, DashboardData, ExperimentSummary, PlaybookSummary,
 };
-use super::{
-    AgentRow, MAX_TOKEN_SAMPLES, ProviderStatus, RouteMetrics, SafetyIncident, SmoothedValue,
-    TuiState,
-};
+use super::{AgentRow, MAX_TOKEN_SAMPLES, ProviderStatus, RouteMetrics, SmoothedValue, TuiState};
 use roko_core::OperatingFrequency;
 
 // ---------------------------------------------------------------------------
@@ -93,57 +90,8 @@ impl TuiState {
             }
         }
 
-        // P2-06: Load safety incidents from `.roko/immune/` directory.
-        let immune_dir = roko_fs::RokoLayout::for_project(&self.workdir).immune_incidents_dir();
-        if immune_dir.is_dir() {
-            let mut incidents = Vec::new();
-            if let Ok(entries) = std::fs::read_dir(&immune_dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path
-                        .extension()
-                        .is_some_and(|ext| ext == "json" || ext == "jsonl")
-                    {
-                        if let Ok(text) = std::fs::read_to_string(&path) {
-                            for line in text.lines() {
-                                if let Ok(val) = serde_json::from_str::<serde_json::Value>(line) {
-                                    let incident = SafetyIncident {
-                                        timestamp_ms: val
-                                            .get("timestamp_ms")
-                                            .or_else(|| val.get("ts"))
-                                            .and_then(|v| v.as_u64())
-                                            .unwrap_or(0),
-                                        event_type: val
-                                            .get("event_type")
-                                            .or_else(|| val.get("kind"))
-                                            .or_else(|| val.get("type"))
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("unknown")
-                                            .to_string(),
-                                        severity: val
-                                            .get("severity")
-                                            .or_else(|| val.get("level"))
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("info")
-                                            .to_string(),
-                                        description: val
-                                            .get("description")
-                                            .or_else(|| val.get("message"))
-                                            .or_else(|| val.get("summary"))
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("")
-                                            .to_string(),
-                                    };
-                                    incidents.push(incident);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            incidents.sort_by(|a, b| b.timestamp_ms.cmp(&a.timestamp_ms));
-            self.safety_incidents = incidents;
-        }
+        // -- immune controls: the Safety sub-tab's rows, read when a ledger changes --
+        self.sync_immune_controls();
     }
 
     /// Update smoothed token and cost rates from the last sample interval.

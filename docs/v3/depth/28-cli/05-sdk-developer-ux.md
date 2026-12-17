@@ -280,4 +280,4 @@ hint: run `roko config providers discover` to detect available providers
 - `crates/roko-cli/src/main.rs` -- CLI definition and global flags
 - `crates/roko-cli/src/commands/` -- Subcommand implementations
 - `crates/roko-cli/src/doctor.rs` -- Workspace diagnostics
-- `crates/roko-cli/src/config_cmd.rs` -- Config management
+- `crates/roko-cli/src/config_cmd/` -- Config management, one module per `roko config` subcommand

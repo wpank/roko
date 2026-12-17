@@ -548,20 +548,19 @@ impl App {
 
     /// Approve, or reject, the task a Graph run holds for review that the
     /// pending approval offers (1218), and close its prompt. The offer stays
-    /// until the task no longer waits. `false` when no held task is offered.
-    pub(super) fn decide_held_task(&mut self, approved: bool) -> bool {
+    /// until the task no longer waits. Nothing happens when no task is
+    /// offered.
+    pub(super) fn decide_held_task(&mut self, approved: bool) {
         let Some(approval_id) = self
             .tui_state
             .pending_approval
             .as_ref()
-            .filter(|pending| pending.held_task)
-            .and_then(|pending| pending.approval_id.clone())
+            .map(|pending| pending.approval_id.clone())
         else {
-            return false;
+            return;
         };
         self.close_approval_prompt();
         self.send_held_task_decisions(&[approval_id], approved);
-        true
     }
 
     /// Approve every task a Graph run holds for review that the last
@@ -673,18 +672,6 @@ impl App {
     pub(super) fn dismiss_all_modals(&mut self) {
         // A held task's offer outlives its prompt: closing the prompt decides
         // nothing.
-        let held_task = self
-            .tui_state
-            .pending_approval
-            .as_ref()
-            .is_some_and(|pending| pending.held_task);
-        let approval_open = matches!(
-            self.tui_state.active_modal,
-            Some(ModalState::Approval { .. })
-        );
-        if approval_open && !held_task {
-            let _ = self.resolve_active_approval(false);
-        }
         self.tui_state.active_modal = None;
         self.tui_state.pending_confirm = None;
         if self.tui_state.input_mode == InputMode::Confirm {

@@ -52,21 +52,19 @@ use crate::plan::PlanSummary;
 // Supporting types
 // ---------------------------------------------------------------------------
 
-/// Pending command approval from an agent.
+/// A task a Graph run holds for review, offered for approval: an Approve or
+/// Reject command on the run's control channel decides it, or with no run
+/// attached a line in the review log.
 #[derive(Debug, Clone)]
 pub struct PendingApproval {
-    /// Agent that requested approval.
+    /// What the approval prompt names as asking: `review of <plan>/<task>`.
     pub agent_id: String,
-    /// Human-readable description of what the agent wants to do.
+    /// Human-readable description of what waits.
     pub description: String,
-    /// The raw command or tool call.
+    /// What the approval prompt shows.
     pub command: String,
-    /// For a held task, `<plan>/<task>`: what the decision names.
-    pub approval_id: Option<String>,
-    /// Whether this offers a task a Graph run holds for review, whose
-    /// `approval_id` is `<plan>/<task>`: an Approve or Reject command on the
-    /// run's control channel decides it, not an agent's request.
-    pub held_task: bool,
+    /// `<plan>/<task>`: what the decision names.
+    pub approval_id: String,
 }
 
 impl PendingApproval {
@@ -86,8 +84,7 @@ impl PendingApproval {
                  y approves it and n rejects it, as roko plan review {plan_id} {task_id} does;\n\
                  A approves every task that waits."
             ),
-            approval_id: Some(id),
-            held_task: true,
+            approval_id: id,
         }
     }
 }

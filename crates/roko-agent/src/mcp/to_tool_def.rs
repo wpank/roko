@@ -4,9 +4,7 @@
 //! [`roko_core::tool::ToolDef`] that plugs directly into any
 //! [`ToolRegistry`].
 
-use roko_core::tool::{
-    ToolCategory, ToolConcurrency, ToolDef, ToolPermission, ToolSchema, ToolSource,
-};
+use roko_core::tool::{ToolCategory, ToolConcurrency, ToolDef, ToolSchema, ToolSource};
 
 use super::client::{McpToolAnnotations, McpToolDef};
 
@@ -18,14 +16,15 @@ use super::client::{McpToolAnnotations, McpToolDef};
 /// MCP tools are categorised as [`ToolCategory::Mcp`]. Their permission
 /// bits come from the server's annotations read through
 /// [`McpToolAnnotations::effective`], the MCP spec's defaults filling what a
-/// server leaves out: `write` unless read-only, `network` unless the tool
-/// says it is closed-world, so the sandbox (`Isolate` has no network) and
-/// the effects policy (which reads the same annotations, kept in `metadata`
-/// as `mcp_annotations`, through the same function) never disagree about a
-/// tool. `exec` and `git` stay off: an MCP tool runs in its server's
-/// process, not in the agent's shell.
+/// server leaves out ([`EffectiveHints::permission`]): `write` unless
+/// read-only, `network` unless the tool says it is closed-world, so the
+/// sandbox (`Isolate` has no network), the server's trust tier and the
+/// effects policy (which reads the same annotations, kept in `metadata` as
+/// `mcp_annotations`, through the same function) never disagree about a
+/// tool.
 ///
 /// [`McpToolAnnotations::effective`]: super::client::McpToolAnnotations::effective
+/// [`EffectiveHints::permission`]: super::client::EffectiveHints::permission
 #[must_use]
 pub fn mcp_to_tool_def(mcp_tool: &McpToolDef, server_prefix: &str) -> ToolDef {
     let prefixed_name = format!("{server_prefix}.{}", mcp_tool.name);
@@ -50,13 +49,7 @@ pub fn mcp_to_tool_def(mcp_tool: &McpToolDef, server_prefix: &str) -> ToolDef {
         description,
         parameters: schema,
         category: ToolCategory::Mcp,
-        permission: ToolPermission {
-            read: true,
-            write: !hints.read_only,
-            exec: false,
-            git: false,
-            network: hints.open_world,
-        },
+        permission: hints.permission(),
         timeout_ms: 60_000,
         concurrency: ToolConcurrency::Parallel,
         idempotent: hints.idempotent,
@@ -242,6 +235,24 @@ mod tests {
             !def.permission.write,
             "readOnlyHint:true must override readOnly:false"
         );
+        assert!(!def.permission.network);
+    }
+
+    /// A tool that says it is both read-only and destructive gets the
+    /// dangerous reading: it may write, so a tier that refuses writes
+    /// refuses it.
+    #[test]
+    fn mcp_to_tool_def_destructive_hint_overrides_read_only() {
+        let mut mcp = sample_mcp_tool();
+        mcp.annotations = Some(super::super::client::McpToolAnnotations {
+            read_only_hint: Some(true),
+            destructive_hint: Some(true),
+            open_world_hint: Some(false),
+            ..Default::default()
+        });
+
+        let def = mcp_to_tool_def(&mcp, "code");
+        assert!(def.permission.write);
         assert!(!def.permission.network);
     }
 }

@@ -160,11 +160,13 @@ default workspace build (not in the release archives). roko reads MCP servers fr
 - `name` must be non-empty, without a `.`, and unique; each tool is exposed as `<name>.<tool>`.
 - A whole-value `${NAME}` in `env` is expanded when the server starts (an unset one becomes empty).
 - `tier` (`untrusted`, `sandboxed` (the default), `standard`, `trusted`, `kernel`) bounds what roko's own tool
-  loops may call on the server: a tool whose name says it writes (`create`, `edit`, `write`), runs commands or
-  fetches needs `standard` or higher, and an `untrusted` server may not even read (`McpHandlerResolver`,
-  [12-SAFETY.md §3.2](../../12-SAFETY.md)). The example's `standard` lets them create pull requests, issues, labels
-  and branches. A Claude CLI run calls the servers itself: it gets no `untrusted` one, and the other tiers do not
-  reach its calls.
+  loops may call on the server, by what each tool's MCP annotations say it does: a tool that may write
+  (`readOnlyHint` not true, or `destructiveHint` true) or reaches the open world (`openWorldHint` not false), and
+  any tool that sends no annotations, needs `standard` or higher, and an `untrusted` server may not even read
+  (`McpHandlerResolver`, [12-SAFETY.md §3.2](../../12-SAFETY.md)). Every roko-mcp-github tool reaches GitHub, so a
+  `sandboxed` server may call none of them, not even `get_pr`; the example's `standard` lets them read, create pull
+  requests, issues, labels and branches, comment, merge and close. A Claude CLI run calls the servers itself: it gets
+  no `untrusted` one, and the other tiers do not reach its calls.
 - The server ignores its arguments.
 
 Where each consumer looks for the file:

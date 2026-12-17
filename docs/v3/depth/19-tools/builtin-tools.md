@@ -24,24 +24,27 @@ feature flag. The core tool catalog is domain-agnostic.
 Defined in `crates/roko-std/src/tool/builtin/`. Registration order follows
 `roko_core::tool::aliases::ALIASES`.
 
-| # | Name | Category | Permission | Description |
+| # | Name | Category | Permission flags | Description |
 |---|---|---|---|---|
-| 1 | `read_file` | Read | read | Read file contents with optional offset/limit |
-| 2 | `write_file` | Write | write | Write content to a file, creating if necessary |
-| 3 | `edit_file` | Write | write | Replace exact string matches in a file |
-| 4 | `multi_edit` | Write | write | Apply multiple edits atomically |
-| 5 | `glob` | Read | read | Find files matching glob patterns |
-| 6 | `grep` | Read | read | Search file contents with a regular expression (the `regex` crate) |
-| 7 | `bash` | Exec | execute | Execute shell commands and return output |
-| 8 | `ls` | Read | read | List directory contents |
-| 9 | `web_fetch` | Web | network | Fetch content from a URL |
-| 10 | `web_search` | Web | network | Search the web for information |
-| 11 | `notebook_edit` | Write | write | Edit Jupyter notebook cells |
-| 12 | `todo_write` | Planning | write | Write todo items for task tracking |
-| 13 | `task` | Agent | execute | Spawn a sub-agent for a delegated task |
-| 14 | `exit_plan_mode` | Planning | write | Signal plan completion |
-| 15 | `apply_patch` | Write | write | Apply a unified diff patch |
-| 16 | `run_tests` | Exec | execute | Run the project's test suite |
+| 1 | `read_file` | `Read` | `read` | Read a file's text, or the lines an `offset` and `limit` select |
+| 2 | `write_file` | `Write` | `read`, `write` | Write content to a file, creating it or replacing its contents |
+| 3 | `edit_file` | `Write` | `read`, `write` | Replace exact string matches in a file |
+| 4 | `multi_edit` | `Write` | `read`, `write` | Apply several exact-string replacements to one file atomically |
+| 5 | `glob` | `Read` | `read` | Find files matching a glob pattern |
+| 6 | `grep` | `Read` | `read` | Search file contents with a regular expression (the `regex` crate) |
+| 7 | `bash` | `Exec` | `read`, `exec` | Run a shell command (`bash -c`) and return its output |
+| 8 | `ls` | `Read` | `read` | List directory contents |
+| 9 | `web_fetch` | `Network` | `read`, `network` | Fetch a URL, subject to the safety policy's domain allowlist |
+| 10 | `web_search` | `Network` | `read`, `network` | Query a configured web search provider |
+| 11 | `notebook_edit` | `Notebook` | `read`, `write` | Edit, insert or delete a Jupyter notebook cell |
+| 12 | `todo_write` | `Meta` | none | Manage the agent's todo list |
+| 13 | `task` | `Meta` | `read`, `write` | Launch a sub-agent for a focused task and return its result |
+| 14 | `exit_plan_mode` | `Meta` | none | Leave plan mode and submit the drafted plan for approval |
+| 15 | `apply_patch` | `Write` | `read`, `write` | Apply a unified diff (or a `*** Begin Patch` envelope) to one existing file |
+| 16 | `run_tests` | `Exec` | `read`, `exec` | Run the project's tests, or with `"build": "checks"` the task's own verify steps |
+
+The category says what a tool touches; the permission flags are what the tool policy checks
+([Tool Categories](tool-categories.md)).
 
 Each module (`crates/roko-std/src/tool/builtin/<name>.rs`) exports:
 
@@ -55,30 +58,30 @@ Each module (`crates/roko-std/src/tool/builtin/<name>.rs`) exports:
 
 ### File I/O (6 tools)
 
-**`read_file`** -- reads a file and returns contents with line numbers in
-`cat -n` format. Supports `offset` and `limit` for large files. Used in the
+**`read_file`** -- reads a UTF-8 file from the worktree and returns its text as
+it is, or the lines that `offset` (0-based) and `limit` select. Used in the
 SENSE step when an agent needs to understand existing code.
 
-**`write_file`** -- creates or overwrites a file. The agent must have read
-the file first (if it exists) to prevent blind overwrites.
+**`write_file`** -- creates a file or replaces its contents.
 
 **`edit_file`** -- exact string replacement. The `old_string` must be unique
 or `replace_all` must be set. Preferred over `write_file` for targeted
 modifications (smaller token cost, clearer intent).
 
-**`multi_edit`** -- batched `edit_file`. Applies multiple replacements across
-one or more files in a single operation. Reduces round-trips.
+**`multi_edit`** -- batched `edit_file` for one file: applies several
+replacements to it atomically in one call. Reduces round-trips.
 
-**`notebook_edit`** -- replaces, inserts, or deletes cells in `.ipynb` files.
+**`notebook_edit`** -- replaces, inserts, or deletes a cell in an `.ipynb` file.
 Handles the JSON structure of Jupyter notebooks transparently.
 
-**`apply_patch`** -- applies a unified diff patch to one or more files.
-Useful when the agent has generated a diff.
+**`apply_patch`** -- applies a patch to one existing file: a unified diff, or a
+`*** Begin Patch` envelope with one `*** Update File:` section. New files are
+made with `write_file`.
 
 ### Search (3 tools)
 
 **`glob`** -- fast file pattern matching. Patterns like `**/*.rs`. Returns
-paths sorted by modification time.
+paths relative to the worktree, most recently modified first.
 
 **`grep`** -- content search, line by line, with a regular expression (Rust
 `regex` syntax; a pattern that is no valid regular expression is matched as
@@ -92,20 +95,27 @@ deeper investigation with `glob` or `grep`.
 
 ### Execution (2 tools)
 
-**`bash`** -- executes a shell command. Working directory persists between
-calls but shell state does not. Used for builds, git, and system interaction.
+**`bash`** -- runs a shell command with `bash -c` in the worktree root, after
+the shell policy (`check_shell_command`) admits it. Each call starts fresh:
+neither the working directory nor shell state carries over. Used for builds,
+git, and system interaction.
 
-**`run_tests`** -- runs the project's test suite. Invokes the appropriate
-runner based on project type (Cargo for Rust, npm for TypeScript).
+**`run_tests`** -- runs the project's tests, or a filtered subset, with the
+runner `build` names (`cargo`, `npm`, `node`, `go`, `pytest`, `unittest`,
+`forge`, `make`) or, without it, the one the checkout's root fits. With
+`build` set to `checks` it runs the task's own verify steps instead, stopping
+at the first that fails.
 
-### Web (2 tools)
+### Network (2 tools)
 
-**`web_fetch`** -- HTTP GET for web resources. Used by research agents.
+**`web_fetch`** -- HTTP GET for web resources, subject to the safety policy's
+domain allowlist. Used by research agents: the implementer's role profile
+denies both network tools.
 
 **`web_search`** -- web search via configured provider. Returns titles,
 snippets, and URLs.
 
-### Planning / Orchestration (3 tools)
+### Meta (3 tools)
 
 **`todo_write`** -- creates and manages todo items within a session.
 
@@ -189,11 +199,16 @@ crates/roko-std/src/tool/
   mod.rs              -- module structure, re-exports
   builtin/
     mod.rs            -- tool definitions + LazyLock registration
+    <tool>.rs         -- one module per local tool (task's is task_agent.rs)
     github.rs         -- 19 GitHub MCP tool definitions
-  registry.rs         -- StaticToolRegistry + role-based filtering
+    sandbox.rs        -- path sandboxing for the file tools; check_shell_command
+    sandbox/shell.rs  -- the shell-command policy check_shell_command applies
+    task_checks.rs    -- run_tests' "checks" mode
+    checkout_state.rs, checkout_tree.rs, child_group.rs -- helpers for the tools
+  registry.rs         -- StaticToolRegistry, DynamicToolRegistry, validate_tool_catalog
   handlers.rs         -- handler dispatch
   sandbox_config.rs   -- SandboxConfig per tier
-  expand_pointer.rs   -- JSON pointer expansion
+  expand_pointer.rs   -- the expand_pointer meta-tool for stored large results
   mock_dispatcher.rs  -- MockToolDispatcher for testing
 ```
 
@@ -204,8 +219,9 @@ crates/roko-std/src/tool/
 - `builtin_count_matches` -- `ROKO_BUILTIN_TOOLS.len() == TOOL_COUNT`
 - `no_duplicate_names` -- all tool names are unique
 - `github_tool_catalog_entries` -- all 19 GitHub MCP tools present
-- `for_role_implementer_is_nonempty` -- Implementer sees tools
-- `for_role_auditor_is_read_only_subset` -- Auditor restricted
+- `for_role_implementer_is_nonempty` and `for_role_auditor_is_read_only_subset` --
+  `ToolRegistry::for_role`'s permission filter. No runtime path calls `for_role`;
+  what a role may run is the tool policy's call ([Tool Profiles](tool-profiles.md))
 
 ---
 

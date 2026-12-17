@@ -2,18 +2,32 @@
 id = "find-765147"
 kind = "finding"
 title = "Four read-only views (status, show, plan status, diagnose) walk .roko/ each their own way and can disagree on spend; learn gates, learn knowledge-stats and config experiments duplicate other views"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "L"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "2dd338184"
 source = "audit agent-cmd CMD-09 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/show.rs", "crates/roko-cli/src/commands/status.rs::cmd_status", "crates/roko-cli/src/commands/learn.rs::LearnCmd"]
 links = { depends_on = [], blocks = [], related = ["bug-2839c4", "bug-df0e79"], supersedes = [], duplicate_of = "" }
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T12:33:13Z"
+commit = "2dd338184"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "L"
+claimed_at = "2026-12-17T10:40:59Z"
+forced = false
+evidence = "One SPENT: status and show costs read runs through status_view::collect, plan status and diagnose through diagnose::build_report, both from CheckpointInspection::spent_usd; diagnose --json graph_run.spent_usd and run_state.total_cost_usd are SPENT and total_cost_usd the plan calls in the cost ledger (2dd338184); plan_status_reads_like_the_glass (red first: 0.15 vs 0.84) pins one figure for a running fixture run across status, plan status and diagnose --json. config experiments went this round (find-2b05a1); learn gates and learn knowledge-stats stay, kept on purpose by round v8 (gap-cb1a87), the lead s call"
 +++
 
 ## Problem

@@ -390,9 +390,11 @@ fn learn_lock(
     json: bool,
 ) -> Result<Option<roko_cli::workspace_lock::WorkspaceLockGuard>> {
     if !learn_only_reads(cmd) {
-        return Ok(Some(roko_cli::workspace_lock::acquire_workspace_lock_shared(
-            roko_fs::RokoLayout::for_project(workdir).root(),
-        )?));
+        return Ok(Some(
+            roko_cli::workspace_lock::acquire_workspace_lock_shared(
+                roko_fs::RokoLayout::for_project(workdir).root(),
+            )?,
+        ));
     }
     Ok(
         match roko_cli::workspace_lock::acquire_read_lock(workdir)? {

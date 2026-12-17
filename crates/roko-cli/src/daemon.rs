@@ -788,31 +788,34 @@ pub async fn daemon_reload(workdir: &Path) -> Result<()> {
         .read_to_end(&mut buf)
         .await
         .context("read daemon reload response")?;
-    let response: DaemonReloadResponse = serde_json::from_slice(&buf).with_context(|| {
+    let reply: DaemonResponse = serde_json::from_slice(&buf).with_context(|| {
         format!(
             "parse daemon reload response from {}",
+            socket_path.display()
+        )
+    })?;
+    if !reply.ok {
+        return Err(anyhow!(
+            reply
+                .error
+                .unwrap_or_else(|| "daemon reload failed".to_string())
+        ));
+    }
+    let reload: DaemonReloadCounts = serde_json::from_value(reply.data).with_context(|| {
+        format!(
+            "read the daemon's reload counts from {}",
             socket_path.display()
         )
     })?;
 
     println!(
         "daemon {}: subscriptions={}, templates={}, loaded={}",
-        response.command, response.subscriptions, response.templates, response.loaded
+        reply.command, reload.subscriptions, reload.templates, reload.loaded
     );
-
-    if !response.warnings.is_empty() {
-        println!("warnings: {}", response.warnings.join("; "));
+    if !reload.warnings.is_empty() {
+        println!("warnings: {}", reload.warnings.join("; "));
     }
-
-    if response.ok {
-        Ok(())
-    } else {
-        Err(anyhow!(
-            response
-                .error
-                .unwrap_or_else(|| "daemon reload failed".to_string())
-        ))
-    }
+    Ok(())
 }
 
 /// Print daemon logs for the current working directory.
@@ -1085,16 +1088,26 @@ async fn ipc_status(socket_path: &Path) -> Option<DaemonStatusResponse> {
     serde_json::from_value(reply.data).ok()
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct DaemonReloadResponse {
-    ok: bool,
-    command: String,
+/// What the daemon's `reload` command reports, the `data` of its
+/// [`DaemonResponse`] ([`dispatch_daemon_cmd`]).
+#[derive(Debug, Deserialize)]
+struct DaemonReloadCounts {
     subscriptions: usize,
     templates: usize,
     loaded: usize,
     #[serde(default)]
     warnings: Vec<String>,
-    #[serde(default)]
+}
+
+/// How the daemon's own reload went ([`reload_daemon_runtime`]); the IPC
+/// reply carries it as a [`DaemonResponse`].
+#[derive(Debug)]
+struct DaemonReloadResponse {
+    ok: bool,
+    subscriptions: usize,
+    templates: usize,
+    loaded: usize,
+    warnings: Vec<String>,
     error: Option<String>,
 }
 
@@ -1406,7 +1419,6 @@ async fn reload_daemon_runtime(state: &AppState) -> DaemonReloadResponse {
             error!(error = %err, "daemon config reload failed; keeping previous config");
             return DaemonReloadResponse {
                 ok: false,
-                command: "reload".to_string(),
                 subscriptions: 0,
                 templates: 0,
                 loaded: 0,
@@ -1432,7 +1444,6 @@ async fn reload_daemon_runtime(state: &AppState) -> DaemonReloadResponse {
 
     DaemonReloadResponse {
         ok: true,
-        command: "reload".to_string(),
         subscriptions: subscriptions_report,
         templates: templates_report.loaded,
         loaded: subscriptions_report + templates_report.loaded,
@@ -2328,12 +2339,11 @@ mod tests {
         assert!(!short_dir.exists());
     }
 
-    /// bug-e81ad3: `roko daemon status` reads the uptime, agents and
-    /// subscriptions a running daemon reports over its IPC socket.
-    #[tokio::test]
-    async fn daemon_status_reads_the_ipc_status_reply() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let workdir = dir.path();
+    /// A daemon's state for `workdir` with its IPC server listening, and the
+    /// token that stops the server.
+    async fn daemon_ipc_for(
+        workdir: &Path,
+    ) -> (Arc<AppState>, CancellationToken, JoinHandle<()>) {
         let deploy_backend = Arc::from(
             roko_serve::deploy::create_backend("manual", None, None, None)
                 .expect("manual backend"),
@@ -2355,6 +2365,16 @@ mod tests {
         let server = start_ipc_server(Arc::clone(&state), shutdown.clone())
             .await
             .expect("the daemon's IPC socket");
+        (state, shutdown, server)
+    }
+
+    /// bug-e81ad3: `roko daemon status` reads the uptime, agents and
+    /// subscriptions a running daemon reports over its IPC socket.
+    #[tokio::test]
+    async fn daemon_status_reads_the_ipc_status_reply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let workdir = dir.path();
+        let (state, shutdown, server) = daemon_ipc_for(workdir).await;
 
         let status = ipc_status(&daemon_bound_socket_path(workdir))
             .await
@@ -2362,6 +2382,21 @@ mod tests {
         assert_eq!(status.active_agents, 0);
         assert_eq!(status.subscriptions, state.subscriptions.all().len());
         assert!(status.uptime_secs < 60, "{status:?}");
+
+        shutdown.cancel();
+        server.await.expect("the IPC server stops");
+    }
+
+    /// bug-6e20c3: `roko daemon reload` reloads a running daemon over its
+    /// IPC socket and reads the reply's counts.
+    #[tokio::test]
+    async fn daemon_reload_reads_the_ipc_reload_reply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let workdir = dir.path();
+        let (_state, shutdown, server) = daemon_ipc_for(workdir).await;
+
+        let reload = daemon_reload(workdir).await;
+        assert!(reload.is_ok(), "{reload:?}");
 
         shutdown.cancel();
         server.await.expect("the IPC server stops");

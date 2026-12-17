@@ -30,7 +30,6 @@ use roko_core::config::schema::{
     RokoConfig, SubscriptionConfig, SubscriptionFilterConfig, SubscriptionTrigger,
 };
 use roko_core::tool::ToolRegistry;
-use roko_core::tool::role_allowlist::role_allowlist;
 use roko_core::{Body, Context as RokoContext, Kind, ObservableEvent, Provenance, Signal};
 use roko_core::{ContentHash, Verdict};
 use roko_daimon::{AffectEngine as _, AffectEvent};
@@ -2154,14 +2153,20 @@ fn build_allowed_tools_csv(template: &AgentTemplate) -> String {
     names.join(",")
 }
 
+/// The tools a template of `role_name` gets when it names none: roko-std's
+/// tools the role's tool policy lets it run, as its tool loop would
+/// (`roko_agent::safety::role_policy`, gap-1149ce). A role that names no
+/// [`AgentRole`] gets none.
 fn default_allowed_tools_for_role(role_name: &str) -> Vec<String> {
     let Some(role) = parse_agent_role(role_name) else {
         return Vec::new();
     };
 
-    let registry = StaticToolRegistry::new();
-    role_allowlist(role, registry.all())
-        .into_iter()
+    let policy = roko_agent::safety::role_policy(role);
+    StaticToolRegistry::new()
+        .all()
+        .iter()
+        .filter(|tool| policy.check(tool).is_ok())
         .map(|tool| tool.name.clone())
         .collect()
 }

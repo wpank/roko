@@ -1016,7 +1016,7 @@ pub fn builtin_role_profile_for(role: AgentRole) -> roko_core::RoleProfile {
         return loaded.role_profile;
     }
 
-    roko_core::RoleProfile::builtin(role)
+    roko_core::RoleProfile::builtin(role, roko_agent::safety::role_permissions(role))
 }
 
 /// Build a manifest compatibility view for existing built-in roles.

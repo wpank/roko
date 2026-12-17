@@ -510,7 +510,6 @@ const fn json_kind(v: &serde_json::Value) -> &'static str {
 mod tests {
     use super::super::builtin::{BUILTIN_TOOL_NAMES, TOOL_COUNT};
     use super::*;
-    use roko_core::AgentRole;
     use std::collections::HashSet;
 
     #[test]
@@ -614,49 +613,6 @@ mod tests {
         let err = result.expect_err("validation should fail");
         let msg = format!("{err}");
         assert!(msg.contains("schema validation failed"));
-    }
-
-    #[test]
-    fn for_role_implementer_is_nonempty() {
-        let reg = StaticToolRegistry::new();
-        let tools = reg.for_role(AgentRole::Implementer);
-        assert!(
-            !tools.is_empty(),
-            "Implementer should see at least one tool"
-        );
-        // Implementer has read + write + exec → should see write_file and bash.
-        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
-        assert!(names.contains(&"read_file"));
-        assert!(names.contains(&"write_file"));
-        assert!(names.contains(&"bash"));
-    }
-
-    #[test]
-    fn for_role_auditor_is_read_only_subset() {
-        let reg = StaticToolRegistry::new();
-        let tools = reg.for_role(AgentRole::Auditor);
-        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
-        // Auditor is read-only → read_file/grep/glob/ls visible; write_file/bash not.
-        assert!(names.contains(&"read_file"));
-        assert!(names.contains(&"grep"));
-        assert!(names.contains(&"glob"));
-        assert!(names.contains(&"ls"));
-        assert!(!names.contains(&"write_file"));
-        assert!(!names.contains(&"bash"));
-        assert!(!names.contains(&"web_fetch"));
-    }
-
-    #[test]
-    fn for_role_preserves_allowlist_invariants() {
-        let reg = StaticToolRegistry::new();
-        // Every role enumerates without panic and returns a subset of all().
-        let all_roles: Vec<AgentRole> = std::iter::once(AgentRole::Conductor)
-            .chain(AgentRole::ALL_AGENTS.iter().copied())
-            .collect();
-        for role in all_roles {
-            let tools = reg.for_role(role);
-            assert!(tools.len() <= TOOL_COUNT);
-        }
     }
 
     /// Verify that all 19 GitHub MCP tools appear in the catalog with correct

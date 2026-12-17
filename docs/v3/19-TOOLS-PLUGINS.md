@@ -43,10 +43,10 @@ The tool architecture is designed around five principles:
    enforced structurally. A tool's `ToolPermission` determines whether it can read files,
    write files, execute processes, or access the network.
 3. **Profile-filtered loading** -- only relevant tools are registered at boot based on agent
-   configuration. Role-based access control via `StaticToolRegistry.for_role()` further
-   restricts which tools each agent role sees.
-4. **Role-based access** -- the `StaticToolRegistry` filters tools per agent role
-   (`Implementer`, `Reviewer`, `Researcher`, `Architect`, `Scribe`, `Auditor`, `Conductor`).
+   configuration.
+4. **Role-based access** -- roko-agent's tool policy (`EffectiveToolPolicy`) decides, call by
+   call, which tools a role may run, from roko-std's role profiles
+   ([Tool Profiles](depth/19-tools/tool-profiles.md)); the registry does not filter by role.
 5. **Dynamic extensibility** -- plugin-declared tools merge into the `DynamicToolRegistry`
    at runtime. MCP tools are discovered from external servers. Each extension surface
    inherits the same validation, sandboxing, and audit pipeline as builtins.
@@ -277,16 +277,17 @@ impl ToolRegistry for StaticToolRegistry {
 }
 ```
 
-The `for_role()` method filters tools by agent role:
+The registry does not filter by role. What a role may do comes from its roko-std profile
+through roko-agent's tool policy (`role_permissions`,
+[Tool Profiles §6](depth/19-tools/tool-profiles.md#6-what-a-role-may-do)):
 
-| Role | Available Tools | Rationale |
+| Role | May do | Rationale |
 |---|---|---|
-| **Implementer** | read + write + exec, no web | What code work needs; the web is the researcher's (q-d5b61d) |
-| **Reviewer** | read-only (no write, no exec) | Can inspect but not modify |
-| **Researcher** | read + web | Can search and read, no write |
-| **Architect** | read + search | Can inspect and plan |
-| **Scribe** | read + write | Can read and write docs |
-| **Auditor** | read-only | Strictest: read-only inspection |
+| **Implementer** | read + write + exec + git, no web | What code work needs; the web is the researcher's (q-d5b61d) |
+| **Auditor**, **Quick reviewer** | read + exec (no write) | Can inspect and run checks, but not modify |
+| **Researcher** | read + web | Can search and read, no write, no shell |
+| **Strategist**, **Architect** | read | Can inspect and plan |
+| **Scribe** | read + write | Can read and write docs, no shell |
 
 ### 4.2 DynamicToolRegistry
 

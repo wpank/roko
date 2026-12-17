@@ -3804,25 +3804,24 @@ fn capability_negotiation_full_fs_enables_read_and_write() {
     assert!(!caps.exec, "exec must be false without terminal capability");
 }
 
-/// `terminal = true` enables exec access. Git access additionally requires the
-/// role's permission ceiling to include git (only `MergeResolver` has that flag;
-/// the `code` mode maps to `Implementer` which does not).
+/// `terminal = true` enables exec access, and git where the role's ceiling
+/// has it (gap-1149ce): the `code` mode's implementer may write and run
+/// commands, so its profile grants git; the `plan` mode's strategist may do
+/// neither.
 #[test]
-fn capability_negotiation_terminal_enables_exec_not_git_for_implementer() {
+fn capability_negotiation_terminal_enables_exec_and_git_for_implementer() {
     let client = ClientCapabilities {
         fs: None,
         terminal: Some(true),
         mcp_servers: None,
     };
-    // "code" mode → Implementer role → role.git = false → git stays false even
-    // with terminal capability declared.
     let caps = derive_acp_tool_capabilities(AcpMode::Code, &client, false, &HashSet::new());
     assert!(caps.exec, "terminal=true must enable exec for Implementer");
-    assert!(
-        !caps.git,
-        "git must be false for Implementer role (role.git = false)"
-    );
+    assert!(caps.git, "the implementer's profile grants git");
     assert!(!caps.read, "read must still be false without fs capability");
+
+    let plan = derive_acp_tool_capabilities(AcpMode::Plan, &client, false, &HashSet::new());
+    assert!(!plan.exec && !plan.git, "{plan:?}");
 }
 
 /// `session/new` result includes `resolvedToolCapabilities` reflecting the
@@ -3858,11 +3857,11 @@ fn session_new_result_includes_resolved_tool_capabilities() {
         result.resolved_tool_capabilities.exec,
         "exec must be active"
     );
-    // Default agent_mode is "code" (Implementer), whose role ceiling has git=false,
-    // so git stays false regardless of the terminal capability.
+    // Default agent_mode is "code" (Implementer), whose profile grants git, so
+    // the terminal capability brings it (gap-1149ce).
     assert!(
-        !result.resolved_tool_capabilities.git,
-        "git must be false for Implementer role"
+        result.resolved_tool_capabilities.git,
+        "git must be active for the Implementer role with a terminal"
     );
 
     // Session with no capabilities declared → all-false safe defaults.

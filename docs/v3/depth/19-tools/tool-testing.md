@@ -42,13 +42,12 @@ fn test_tool_names_unique() {
 
 #[test]
 fn test_role_filtering() {
-    let registry = StaticToolRegistry;
-    let implementer = registry.for_role("implementer");
-    let auditor = registry.for_role("auditor");
-    assert!(implementer.len() > auditor.len());
-    for tool in &auditor {
-        assert!(tool.permission.read && !tool.permission.write);
-    }
+    // What a role may run is the tool policy's answer, not the registry's.
+    let auditor = roko_agent::safety::role_policy(AgentRole::Auditor);
+    let runnable: Vec<_> = StaticToolRegistry.all().iter()
+        .filter(|tool| auditor.check(tool).is_ok())
+        .collect();
+    assert!(runnable.iter().all(|tool| !tool.permission.write));
 }
 ```
 

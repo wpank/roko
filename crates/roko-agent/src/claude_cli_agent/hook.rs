@@ -51,9 +51,9 @@ use roko_std::tool::builtin::sandbox::{
 use serde_json::{Map, Value};
 
 use crate::mcp::{McpToolDef, mcp_to_tool_def};
-use crate::provider::tool_loop_grant;
 use crate::safety::EffectiveToolPolicy;
 use crate::safety::contract::AgentContract;
+use crate::safety::tool_policy::tool_loop_grant;
 
 /// What the hook prints on stdout when it lets a call run.
 pub const ALLOW: &str = "roko-hook: allow";

@@ -16,7 +16,7 @@ pub struct AgentIdentity {
     pub model_tier: roko_core::ModelTier,
     /// Typed execution temperament.
     pub temperament: Temperament,
-    /// Runtime capability mask.
+    /// What the role may do ([`crate::safety::role_permissions`]).
     pub capabilities: ToolPermissions,
 }
 
@@ -28,7 +28,7 @@ impl AgentIdentity {
             role,
             model_tier: role.model_tier(),
             temperament,
-            capabilities: role.tool_permissions(),
+            capabilities: crate::safety::role_permissions(role),
         }
     }
 

@@ -419,30 +419,45 @@ pub fn compose_profile(
     }
 }
 
+/// The tool profile of the role a kebab-case label (as in `tasks.toml`)
+/// names.
+///
+/// The single authoritative mapping from roles to profiles. `None` for a
+/// role no profile restricts (`"auto-fixer"`, `"refactorer"` and every other
+/// role not listed here: full access, no denials), and for a label that
+/// names no role.
+#[must_use]
+pub fn role_tool_profile(role: &str) -> Option<&'static RoleToolProfile> {
+    match role.to_ascii_lowercase().as_str() {
+        "implementer" => Some(&IMPLEMENTER_TOOL_PROFILE),
+        "researcher" => Some(&RESEARCHER_TOOL_PROFILE),
+        "reviewer" | "auditor" | "quick-reviewer" | "critic" => Some(&REVIEWER_TOOL_PROFILE),
+        "strategist" | "architect" | "pre-planner" => Some(&STRATEGIST_TOOL_PROFILE),
+        "scribe" | "doc-verifier" => Some(&SCRIBE_TOOL_PROFILE),
+        _ => None,
+    }
+}
+
 /// Look up role-based denied tools by role label string.
 ///
-/// Maps the kebab-case role label (as it appears in `tasks.toml`) to the
-/// canonical [`RoleToolProfile`] denied-tool list. Returns `None` for roles
-/// that have no profile-level denied tools (e.g. `"auto-fixer"`) or for
-/// unknown role strings.
-///
-/// This is the single authoritative mapping from role strings to denied
-/// tools, consumed by the task parser's `apply_role_tool_defaults`.
+/// The denied-tool list of the role's [`role_tool_profile`]. Returns `None`
+/// for roles that have no profile-level denied tools (e.g. `"auto-fixer"`)
+/// or for unknown role strings. The task parser's `apply_role_tool_defaults`
+/// and roko-agent's role contracts read it.
 pub fn denied_tools_for_role(role: &str) -> Option<&'static [&'static str]> {
-    let profile = match role.to_ascii_lowercase().as_str() {
-        "implementer" => &IMPLEMENTER_TOOL_PROFILE,
-        "researcher" => &RESEARCHER_TOOL_PROFILE,
-        "reviewer" | "auditor" | "quick-reviewer" | "critic" => &REVIEWER_TOOL_PROFILE,
-        "strategist" | "architect" | "pre-planner" => &STRATEGIST_TOOL_PROFILE,
-        "scribe" | "doc-verifier" => &SCRIBE_TOOL_PROFILE,
-        // Auto-fixer, refactorer, etc. — full access, no denials.
-        _ => return None,
-    };
-    if profile.denied_tools.is_empty() {
-        None
-    } else {
-        Some(profile.denied_tools)
-    }
+    role_tool_profile(role)
+        .map(|profile| profile.denied_tools)
+        .filter(|denied| !denied.is_empty())
+}
+
+/// Whether the role a label names reads the web from roko's own tool loop.
+///
+/// The researcher's profile alone does (q-d5b61d, gap-da31f2). Other
+/// profiles may name the web tools, but their loops are not granted the
+/// network.
+#[must_use]
+pub fn role_reads_the_web(role: &str) -> bool {
+    role_tool_profile(role).is_some_and(|profile| profile.kind == RoleToolProfileKind::Researcher)
 }
 
 #[cfg(test)]
@@ -532,6 +547,24 @@ mod tests {
         assert!(denied_tools_for_role("auto-fixer").is_none());
         // Unknown role has no denials.
         assert!(denied_tools_for_role("unknown-role").is_none());
+    }
+
+    /// gap-1149ce: of the profiles, the researcher's alone reads the web.
+    #[test]
+    fn only_the_researcher_reads_the_web() {
+        assert!(role_reads_the_web("researcher"));
+        assert!(role_reads_the_web("Researcher"));
+        for role in [
+            "implementer",
+            "strategist",
+            "architect",
+            "auto-fixer",
+            "scribe",
+            "auditor",
+            "unknown-role",
+        ] {
+            assert!(!role_reads_the_web(role), "{role}");
+        }
     }
 
     #[test]

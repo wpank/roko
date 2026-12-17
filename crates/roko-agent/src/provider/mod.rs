@@ -50,6 +50,7 @@ use crate::process::ResourceLimits;
 use crate::rate_limit::ProviderRateLimiter;
 use crate::safety::DataLlmBoundary;
 use crate::safety::contract::AgentContract;
+use crate::safety::tool_policy::tool_loop_grant;
 use crate::{Agent, ExecAgent};
 use indexmap::IndexMap;
 use roko_core::agent::{ProviderKind, resolve_model};
@@ -64,7 +65,6 @@ use roko_core::tool::{
     CorrelationEnvelope, MetricsSink, ToolDef, ToolFormat, ToolPermission, ToolRegistry, TraceSink,
 };
 use roko_core::{ModelInputMessage, Temperament};
-use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::env;
@@ -630,46 +630,14 @@ pub fn build_provider_tool_dispatcher(
 /// The [`roko_core::AgentRole`] a contract binds, or `None` for a role roko
 /// does not know.
 fn contract_role(contract: &AgentContract) -> Option<roko_core::AgentRole> {
-    serde_json::from_value(Value::String(contract.role.clone())).ok()
+    serde_json::from_value(serde_json::Value::String(contract.role.clone())).ok()
 }
 
 /// The capabilities a tool loop built from `options` grants its tool calls
-/// ([`tool_loop_grant`]).
+/// ([`tool_loop_grant`]: the network to the researcher alone, gap-da31f2).
 #[must_use]
 pub(crate) fn tool_loop_capabilities(options: &AgentOptions) -> ToolPermission {
     tool_loop_grant(options.agent_contract.as_ref())
-}
-
-/// The capabilities a tool loop under `contract` grants its tool calls: the
-/// dispatcher refuses a tool whose required permission they do not cover
-/// (`ToolPermission::satisfied_by`). Reading, writing, running commands and
-/// git are granted to every role, whose contract and tool profile allow or
-/// forbid those tools by name. The network is granted per role
-/// ([`role_reaches_network`]), so `web_fetch`, `web_search` and the MCP tools
-/// that reach the open world run only for a role whose work needs them
-/// (gap-da31f2). The Claude CLI's hook holds an MCP call to the same grant.
-#[must_use]
-pub(crate) fn tool_loop_grant(contract: Option<&AgentContract>) -> ToolPermission {
-    ToolPermission {
-        read: true,
-        write: true,
-        exec: true,
-        git: true,
-        network: role_reaches_network(contract),
-    }
-}
-
-/// Whether the role `contract` binds may reach the network from roko's own
-/// tool loop: its default permissions grant it (`AgentRole::tool_permissions`,
-/// which grants it to the researcher alone) and its contract does not keep it
-/// off (`AgentContract::permits_network`, the rule the Codex CLI's sandbox
-/// follows too). No contract, or a role roko does not know, keeps the network
-/// off.
-fn role_reaches_network(contract: Option<&AgentContract>) -> bool {
-    contract.is_some_and(|contract| {
-        contract_role(contract).is_some_and(|role| role.tool_permissions().network)
-            && contract.permits_network()
-    })
 }
 
 /// Apply `options`' settings for a tool-loop agent's tool calls: their

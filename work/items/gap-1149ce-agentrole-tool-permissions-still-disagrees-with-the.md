@@ -80,3 +80,19 @@ and passes.
 ## Notes
 
 Touches roko-core, roko-agent, roko-serve and roko-acp at once: do it when no other worker holds those crates.
+
+## Decision
+
+2026-12-17, Will: "Profiles win, network stays researcher-only." `AgentRole::tool_permissions` is deleted, with
+roko-core's `role_allowlist` and the registry's `ToolRegistry::for_role`/`for_call` (test-only readers of it).
+What a role may do has one answer, `roko_agent::safety::role_permissions` (`crates/roko-agent/src/safety/tool_policy.rs`):
+the tool policy's role grant for the role's contract within its tool loop's grant (`EffectiveToolPolicy::granted`).
+The loop grant gives the network to the role whose roko-std profile reads the web (`roko_std::role_reads_the_web`, the
+researcher alone) when its contract permits it, so gap-da31f2's `researcher_tool_loop_context_grants_network` holds. A
+role roko ships no contract for gets its profile's tools (a contract holding only its profile's denied tools), not
+none; roles no profile restricts (refactorer, merge-resolver, conductor, the testers and validators) therefore get
+read, write, exec and git. Dispatch still runs a contract-less role under the restricted fallback: plan tasks,
+`roko run --role` and ACP declare only roles with a contract (PLAN_TASK_ROLES, bug-db607b). Readers moved: the tool
+loop's network (`tool_loop_grant`), meta-agent delegation (`validate_delegation_structure`), serve's meta-agent
+ceilings, serve's default template tools (`role_policy` + `EffectiveToolPolicy::check`), ACP's role ceiling,
+`RoleProfile::builtin` (takes the permissions; roko-compose passes `role_permissions`) and `AgentIdentity`.

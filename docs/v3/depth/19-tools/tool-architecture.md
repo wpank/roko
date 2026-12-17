@@ -176,7 +176,8 @@ Tool surface reduction follows the SkillReducer methodology (Gao et al. 2026, ar
 this through:
 
 - **Profile-based filtering** -- each profile loads only relevant categories
-- **Role-based access** -- `StaticToolRegistry.for_role()` restricts per role
+- **Role-based access** -- roko-agent's tool policy restricts per role, from roko-std's role
+  profiles ([Tool Profiles](tool-profiles.md))
 - **Catalog validation** -- `validate_tool_catalog()` detects unhandled tools,
   duplicates, missing handlers, and deprecated entries
 

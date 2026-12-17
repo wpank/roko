@@ -22,7 +22,7 @@ Four sources narrow a role's tools:
 | The role's contract | The tools the role may never run: its role profile's denied tools, as a `ForbiddenTools` rule | `AgentContract::load_for_role`, `crates/roko-agent/src/safety/contract.rs` |
 | The task | `allowed_tools` and `denied_tools` in `tasks.toml`; a task with no `denied_tools` gets its role's | `apply_role_tool_defaults`, `crates/roko-cli/src/task_parser.rs` |
 | The operator | `[agent.roles.<role>] tools`, tool-name globs the role is held to | `RoleOverride::tools`, `crates/roko-core/src/config/agent.rs` |
-| The tool loop | The capabilities it grants every call (`ToolContext::capabilities`) | `crates/roko-agent/src/provider/mod.rs` |
+| The tool loop | The capabilities it grants every call (`ToolContext::capabilities`): the network to the researcher alone | `tool_loop_grant`, `crates/roko-agent/src/safety/tool_policy.rs` |
 
 No command-line flag or environment variable selects tools.
 
@@ -43,7 +43,8 @@ denylist of canonical tool names. The five file editors are `write_file`, `edit_
 | Strategist | the five file editors, `bash`, `run_tests` | the reviewer's, plus `exit_plan_mode` and `task` |
 | Scribe | `bash`, `run_tests` | the reviewer's, plus `write_file`, `edit_file`, `multi_edit` and `apply_patch` |
 
-`denied_tools_for_role` maps a role label to its profile's denied tools:
+`role_tool_profile` maps a role label to its profile, and `denied_tools_for_role` gives that
+profile's denied tools:
 
 | Role labels | Profile |
 |---|---|
@@ -140,17 +141,29 @@ and a plugin's from its manifest
 
 ---
 
-## 6. The Older Per-Role Table
+## 6. What a Role May Do
 
-roko-core keeps a second per-role table, `AgentRole::tool_permissions`
-(`crates/roko-core/src/agent.rs`): the capabilities each role is granted, written by hand.
-It still decides a few things:
+One function answers what a role may do: `role_permissions`
+(`crates/roko-agent/src/safety/tool_policy.rs`), the tool policy's role grant for the role's
+contract within its tool loop's grant (`EffectiveToolPolicy::granted`). Meta-agent delegation
+and roko serve's meta-agent grant ceilings, ACP's session ceiling, the built-in role manifest
+(`RoleProfile::builtin`) and `AgentIdentity` read it, and roko serve lists the tools a template
+that names none gets from the same policy (`role_policy`, in `default_allowed_tools_for_role`).
+No other per-role table exists (gap-1149ce, Will's decision of 2026-12-17: the profiles win, and
+the network stays the researcher's).
 
-- the tool loop's network grant: a role reaches the network from roko's own tool loop when the
-  table grants it (the researcher alone) and its contract permits it (`role_reaches_network`);
-- the default tool list roko serve gives a dispatched agent template that names no tools
-  (`role_allowlist`, through `default_allowed_tools_for_role` in
-  `crates/roko-serve/src/dispatch.rs`);
-- `ToolRegistry::for_role`, which filters a registry by it; no runtime path calls that.
+| Roles | May do |
+|---|---|
+| `researcher` | read, network |
+| `implementer`, `auto-fixer` | read, write, exec, git |
+| `scribe`, `doc-verifier` | read, write |
+| `auditor`, `quick-reviewer`, `critic` | read, exec |
+| `strategist`, `architect`, `pre-planner` | read |
+| Every other role (`refactorer`, `merge-resolver`, `conductor`, the testers and validators) | read, write, exec, git: no profile restricts them |
 
-Where it disagrees with the role profiles, and what else still reads it, is gap-1149ce.
+The network is the researcher's alone: a tool loop grants it only to the role whose profile
+reads the web (`roko_std::role_reads_the_web`) and whose contract permits it, whatever other
+profiles name the web tools (gap-da31f2). A role roko ships no contract for gets its profile's
+tools here, not none: a contract that holds only the tools its profile denies. Dispatch still
+runs such a role under the restricted fallback (section 2), and a plan task, `roko run --role`
+and ACP declare only roles that have a contract.

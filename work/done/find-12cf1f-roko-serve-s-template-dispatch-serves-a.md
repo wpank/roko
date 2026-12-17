@@ -2,21 +2,34 @@
 id = "find-12cf1f"
 kind = "finding"
 title = "roko serve's template dispatch serves a running prompt experiment's variant that nothing settles since find-c4e0f8"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "learning"
 size = "S"
 subsystem = ["roko-serve/templates"]
 created = 2026-12-16
-updated = 2026-12-16
-last_verified = 2026-12-16
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "bae2e8045"
 source = "refactor round 2026-12-09, round 2 (R2-10, closing find-c4e0f8)"
 anchors = ["crates/roko-serve/src/dispatch.rs::load_template_experiment_variant", "crates/roko-serve/src/templates.rs::TemplateExperiment"]
 links = { depends_on = [], blocks = [], related = ["find-c4e0f8", "find-2b05a1"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -rqE 'TemplateExperiment|load_template_experiment_variant|experiment_variant' crates/roko-serve/src/dispatch.rs crates/roko-serve/src/templates.rs && grep -q 'REMOVED_TEMPLATE_KEYS' crates/roko-serve/src/templates.rs && grep -rqw 'fn scan_loads_both_template_roots_and_reports_validation_errors' crates/roko-serve/src && cargo test -p roko-serve --lib scan_loads_both_template_roots_and_reports_validation_errors"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T12:52:46Z"
+commit = "bae2e8045"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-17T10:40:49Z"
+forced = false
+evidence = "bae2e8045 deletes template experiment selection (the decision is recorded in the item): AgentTemplate::experiment, TemplateExperiment, load_template_experiment_variant, the variant section replacement and the episode experiment_variant tags in crates/roko-serve/src/dispatch.rs and templates.rs, plus roko-compose section_heading_for_name. A file with an [experiment] table loads without it and the load report warns (scan_loads_both_template_roots_and_reports_validation_errors). roko-serve lib 947 passed, roko-compose lib 172 passed, clippy clean."
 +++
 
 ## Problem

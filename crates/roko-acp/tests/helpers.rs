@@ -43,6 +43,9 @@ pub struct DispatchResult {
     pub cost_usd: Option<f64>,
     pub phases_completed: usize,
     pub notifications: Vec<JsonRpcNotification>,
+    /// The request body the mock provider received; `Null` for a pipeline
+    /// mock, which calls no provider.
+    pub request: Value,
 }
 
 #[derive(Debug, Clone)]
@@ -109,7 +112,7 @@ impl TestSession {
         .await;
 
         let notifications = collect_notifications(client_from_server).await?;
-        server
+        let request = server
             .task
             .await
             .context("mock provider task join failed")??;
@@ -122,6 +125,7 @@ impl TestSession {
             cost_usd,
             phases_completed: 1,
             notifications,
+            request,
         })
     }
 
@@ -248,6 +252,7 @@ impl TestSession {
             cost_usd: Some(total_cost_usd),
             phases_completed: phase_count,
             notifications,
+            request: Value::Null,
         })
     }
 }
@@ -341,7 +346,8 @@ fn build_session(roko_config: &RokoConfig, mode: &str, model: &str, workflow: &s
 
 struct MockServer {
     base_url: String,
-    task: JoinHandle<Result<()>>,
+    /// Answers one request and returns its body.
+    task: JoinHandle<Result<Value>>,
 }
 
 async fn spawn_mock_provider_server(
@@ -414,7 +420,7 @@ async fn spawn_mock_provider_server(
             let _ = timeout_ms;
         }
 
-        Ok(())
+        Ok(body)
     });
 
     Ok(MockServer { base_url, task })

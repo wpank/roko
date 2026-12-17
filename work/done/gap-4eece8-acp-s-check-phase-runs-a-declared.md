@@ -2,7 +2,7 @@
 id = "gap-4eece8"
 kind = "gap"
 title = "ACP's check phase runs a declared cargo rung without the per-repository compile lock that a plan's verify steps take"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-gate"]
 created = 2026-12-16
 updated = 2026-12-16
 last_verified = 2026-12-16
+last_verified_rev = "a13f5f4b5"
 source = "R2-6 (acp), find-8dbd5b: the Graph path's compile lock lives in roko-cli, which roko-acp cannot call (refactor round 2, 2026-12-16)"
 discovered_from = "agent:R2-6 acp (refactor round 2, 2026-12-16)"
 anchors = ["crates/roko-acp/src/runner.rs::run_gates", "crates/roko-cli/src/runner/gate_dispatch.rs::acquire_compile_ownership"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["find-8dbd5b"], supersedes = 
 
 [[verify]]
 command = "grep -q 'compile_ownership\\|compile_permit' crates/roko-acp/src/runner.rs && cargo build -p roko-acp"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T21:26:38Z"
+commit = "a13f5f4b5"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T18:24:38Z"
+forced = false
+evidence = "a13f5f4b5: the compile coordinator, build slots and acquire_compile_ownership moved to roko-gate (compile_lock.rs); ACP run_gates takes the lock before each cargo check (CompileLockWait, up to its timeout); a_cargo_check_waits_for_the_compile_lock holds the lock and finds the check waiting, then running once it is dropped; the verify passes (grep + cargo build -p roko-acp)"
 +++
 
 ## Problem

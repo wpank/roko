@@ -2,14 +2,16 @@
 id = "bug-d8c742"
 kind = "bug"
 title = "roko-mcp-github's review_pr ignores the inline comments its schema offers, and merge_pr refuses a call without the merge_method its schema calls optional"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["roko-mcp-github"]
 created = 2026-12-16
 updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "4e4ad1363"
 source = "refactor round 2 (R2-N4 docs2) while documenting the tools' arguments for gap-752508"
 discovered_from = "gap-752508"
 anchors = ["crates/roko-mcp-github/src/main.rs::ReviewPrArguments", "crates/roko-mcp-github/src/main.rs::MergePrArguments", "crates/roko-std/src/tool/builtin/github.rs"]
@@ -17,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["gap-752508"], supersedes = [
 
 [[verify]]
 command = "grep -qw 'fn tool_schemas_match_handler_arguments' crates/roko-mcp-github/src/main.rs && cargo test -p roko-mcp-github tool_schemas_match_handler_arguments"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T20:35:50Z"
+commit = "4e4ad1363"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:38Z"
+forced = false
+evidence = "4e4ad1363: review_pr sends its inline comments (GitHubClient::review_pr takes ReviewComment), merge_method defaults to merge, list_issues names its states, every argument struct denies unknown fields; tool_schemas_match_handler_arguments was red and passes; review_pr_sends_its_inline_comments; rcargo test -p roko-mcp-github 42 pass"
 +++
 
 ## Problem

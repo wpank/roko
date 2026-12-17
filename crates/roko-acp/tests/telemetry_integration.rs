@@ -63,6 +63,53 @@ async fn single_dispatch_produces_episode() {
     // dispatch outcome which is the primary contract.
 }
 
+/// The text of a chat message's `content`: a string, or the text parts of an
+/// array of parts.
+fn message_text(message: &Value) -> String {
+    match &message["content"] {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// bug-33a513: a single-agent prompt reaches the model once, as the last
+/// message, and no earlier user message repeats it.
+#[tokio::test]
+async fn a_prompt_reaches_the_model_once() {
+    const PROMPT: &str = "Rename the parse helper to parse_header";
+    let tmp = TempDir::new().expect("create tmpdir");
+    let session = create_test_session(tmp.path());
+
+    let result = session
+        .mock_dispatch(
+            PROMPT,
+            MockResponse {
+                text: "Renamed.".to_string(),
+                input_tokens: 1_000,
+                output_tokens: 20,
+            },
+        )
+        .await
+        .expect("dispatch should succeed");
+
+    let messages = result.request["messages"]
+        .as_array()
+        .expect("the request carries messages");
+    let carrying = messages
+        .iter()
+        .filter(|message| message["role"] == "user" && message_text(message).contains(PROMPT))
+        .count();
+    assert_eq!(carrying, 1, "the prompt's user messages: {messages:#?}");
+    let last = messages.last().expect("a last message");
+    assert_eq!(last["role"], "user", "{messages:#?}");
+    assert!(message_text(last).contains(PROMPT), "{messages:#?}");
+}
+
 /// find-e6f156: an ACP prompt is a capture, with no check to settle it, so it
 /// trains no cascade router; Graph runs train it from settled verdicts. The
 /// router the workspace holds is the one the prompt left.

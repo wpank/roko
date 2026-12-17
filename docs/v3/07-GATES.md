@@ -664,9 +664,11 @@ threshold ~ 18.48), a multi-gate anomaly is flagged with per-gate attribution.
 
 The `gate_dispatch.rs` module in `roko-cli/src/runner/` connected gate
 infrastructure to the Runner-v2 plan execution event loop, which was deleted on
-2026-09-06 (`6b5da8616`). Graph runs use two of its helpers: `attempt_auto_fix`,
-the compile auto-fix after a failed verify, and `acquire_compile_ownership`, which
-serializes cargo verify commands. Only tests reach `spawn_gate` and `run_gate_once`;
+2026-09-06 (`6b5da8616`). Graph runs use its `attempt_auto_fix`, the compile
+auto-fix after a failed verify. The per-repository compile lock that serializes
+cargo verify commands, `acquire_compile_ownership`, lives in roko-gate
+(`compile_lock.rs`), where an editor session's (ACP) check phase takes it too
+(gap-4eece8). Only tests reach `spawn_gate` and `run_gate_once`;
 a Graph task runs its authored `verify` commands instead (see the status note at the
 top of this chapter).
 

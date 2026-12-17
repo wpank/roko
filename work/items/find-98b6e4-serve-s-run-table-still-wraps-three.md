@@ -58,3 +58,13 @@ kind-specific parts, and fold `OperationStatus` into them; keep the JSON of `GET
 
 `rg -n 'enum OperationStatus|struct PlanRunStatus' crates/roko-serve/src` is empty and the status route and MCP tests
 pass unchanged.
+
+## Notes
+
+- 2026-12-16 (refactor round 2, R2-15 mcp): not started, sized only. `OperationStatus` and `PlanRunStatus` have 88
+  uses outside `state.rs` in 11 files (`operations.rs` 19, `routes/plans/authoring.rs` 21, `routes/run.rs` 13,
+  `routes/plans/run_control.rs` 10, `routes/plans/tests.rs` 7, `routes/mcp.rs` 6, `routes/agents.rs` 5, the rest 1 to 3).
+  `.roko/state/operations.jsonl` keeps `FinishedOperation { status: OperationStatus }` serialized with
+  `tag = "state"`, so rows read `{"state": "completed", "result": ...}`, `{"state": "failed", "error": ...}` or
+  `{"state": "cancelled"}`: a folded status that reads them needs `completed` as an alias of `succeeded`, and
+  `GET /api/operations/{id}` must keep answering `completed`, which the portal reads.

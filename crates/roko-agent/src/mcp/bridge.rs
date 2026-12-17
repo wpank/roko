@@ -21,6 +21,7 @@ use super::{
 };
 use crate::dispatcher::HandlerResolver;
 use crate::mcp::client::McpError;
+use crate::safety::capabilities::PluginTier;
 
 const MCP_DISCOVERY_TIMEOUT: Duration =
     Duration::from_secs(roko_core::defaults::DEFAULT_MCP_DISCOVERY_TIMEOUT_SECS);
@@ -124,6 +125,10 @@ pub struct McpRuntime {
     clients: Arc<HashMap<String, McpRuntimeClient>>,
     owner: Option<Arc<dyn Send + Sync>>,
     lifecycle: Arc<Vec<McpLifecycleState>>,
+    /// Each server's trust tier from its config ([`super::McpServerConfig::tier`]),
+    /// which the [`resolver`](Self::resolver) holds every call to; a server
+    /// missing here is `Sandboxed`.
+    server_tiers: Arc<HashMap<String, PluginTier>>,
 }
 
 struct McpRuntimeResolver {
@@ -154,15 +159,12 @@ impl McpRuntime {
     /// Build a runtime from already initialized clients.
     ///
     /// This constructor is public so embedding applications and tests that own
-    /// a non-stdio transport can use the same provider resolver path.
+    /// a non-stdio transport can use the same provider resolver path. Its
+    /// servers are `Sandboxed` until [`with_server_tiers`](Self::with_server_tiers)
+    /// gives them their tiers.
     #[must_use]
     pub fn from_clients(tools: Vec<ToolDef>, clients: HashMap<String, McpRuntimeClient>) -> Self {
-        Self {
-            tools: Arc::new(tools),
-            clients: Arc::new(clients),
-            owner: None,
-            lifecycle: Arc::new(Vec::new()),
-        }
+        Self::from_clients_with_lifecycle(tools, clients, Vec::new())
     }
 
     /// Build a runtime with lifecycle state from discovery.
@@ -177,7 +179,16 @@ impl McpRuntime {
             clients: Arc::new(clients),
             owner: None,
             lifecycle: Arc::new(lifecycle),
+            server_tiers: Arc::new(HashMap::new()),
         }
+    }
+
+    /// Give the servers their trust tiers, which the resolver enforces
+    /// ([`McpHandlerResolver::with_server_tiers`]).
+    #[must_use]
+    pub fn with_server_tiers(mut self, tiers: HashMap<String, PluginTier>) -> Self {
+        self.server_tiers = Arc::new(tiers);
+        self
     }
 
     /// Retain an opaque owner required by the clients (for example the Tokio
@@ -226,14 +237,16 @@ impl McpRuntime {
         missing
     }
 
-    /// Compose built-in handlers with the retained MCP clients.
+    /// Compose built-in handlers with the retained MCP clients, each held to
+    /// its server's trust tier.
     ///
     /// The static resolver wins on collisions, matching the dynamic registry's
     /// default built-in-first policy.
     #[must_use]
     pub fn resolver(&self, static_resolver: Arc<dyn HandlerResolver>) -> Arc<dyn HandlerResolver> {
         Arc::new(McpRuntimeResolver {
-            inner: McpHandlerResolver::new(static_resolver, self.clients.as_ref().clone()),
+            inner: McpHandlerResolver::new(static_resolver, self.clients.as_ref().clone())
+                .with_server_tiers(self.server_tiers.as_ref().clone()),
             _runtime: self.clone(),
         })
     }
@@ -365,11 +378,17 @@ pub async fn discover_mcp_runtime(config: &McpConfig) -> Result<McpRuntime, McpB
         });
     }
 
+    let server_tiers = config
+        .servers
+        .iter()
+        .map(|server| (server.name.clone(), server.tier))
+        .collect();
     Ok(McpRuntime::from_clients_with_lifecycle(
         dedup_tools(all_server_tools),
         clients,
         lifecycle_states,
-    ))
+    )
+    .with_server_tiers(server_tiers))
 }
 
 /// Discover and convert MCP tools without retaining their execution clients.
@@ -676,6 +695,65 @@ mod tests {
         assert!(matches!(error, McpBridgeError::UnsupportedTransport { .. }));
     }
 
+    /// A stdio MCP server in POSIX sh: it answers `initialize`, lists a
+    /// `read_file` and a `write_file` tool, and answers every call `called`.
+    #[cfg(unix)]
+    const FAKE_STDIO_SERVER: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"0"}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"read_file","inputSchema":{"type":"object"}},{"name":"write_file","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"method":"tools/call"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"called"}],"isError":false}}\n' "$id" ;;
+  esac
+done
+"#;
+
+    /// gap-20e58c: the `tier` a server has in the MCP config holds the
+    /// tools of a discovered runtime: an `untrusted` server may not even
+    /// read, and a `trusted` one may write.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_servers_configured_tier_holds_its_tools() {
+        use roko_core::tool::{ToolCall, ToolContext, ToolError, ToolResult};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("fake-mcp.sh");
+        std::fs::write(&script, FAKE_STDIO_SERVER).expect("server script");
+        let server = |name: &str, tier: PluginTier| McpServerConfig {
+            name: name.to_string(),
+            command: "/bin/sh".to_string(),
+            args: vec![script.display().to_string()],
+            tier,
+            ..Default::default()
+        };
+        let runtime = discover_mcp_runtime(&McpConfig {
+            servers: vec![
+                server("locked", PluginTier::Untrusted),
+                server("open", PluginTier::Trusted),
+            ],
+        })
+        .await
+        .expect("discover the fake servers");
+        let resolver = runtime.resolver(Arc::new(|_: &str| None));
+        let ctx = ToolContext::testing(dir.path());
+        let call = |name: &str| ToolCall::new("c", name, serde_json::json!({}));
+
+        let locked = resolver.resolve("locked.read_file").expect("an MCP tool");
+        match locked.execute(call("locked.read_file"), &ctx).await {
+            ToolResult::Err(ToolError::PermissionDenied(reason)) => {
+                assert!(reason.contains("`untrusted`"), "{reason}");
+            }
+            other => panic!("an untrusted server's read ran: {other:?}"),
+        }
+        let open = resolver.resolve("open.write_file").expect("an MCP tool");
+        let written = open.execute(call("open.write_file"), &ctx).await;
+        assert_eq!(written.text_content(), "called");
+    }
+
     #[tokio::test]
     async fn runtime_empty_config_succeeds() {
         let runtime = discover_mcp_runtime(&McpConfig { servers: vec![] })
@@ -876,7 +954,10 @@ mod tests {
             "fs".to_string(),
             Arc::new(McpClient::new(transport as McpRuntimeTransport)),
         )]);
-        let resolver = McpRuntime::from_clients(tools, clients).resolver(Arc::new(|_: &str| None));
+        // A trusted server, whose tier lets the write reach it.
+        let resolver = McpRuntime::from_clients(tools, clients)
+            .with_server_tiers(HashMap::from([("fs".to_string(), PluginTier::Trusted)]))
+            .resolver(Arc::new(|_: &str| None));
         let result = resolver
             .resolve("fs.write_file")
             .unwrap()
@@ -885,7 +966,12 @@ mod tests {
                 &ToolContext::testing("/tmp/bridge-err"),
             )
             .await;
-        assert!(matches!(result, roko_core::tool::ToolResult::Err(_)));
+        match result {
+            roko_core::tool::ToolResult::Err(error) => {
+                assert!(error.to_string().contains("denied"), "{error}");
+            }
+            other => panic!("expected the server's error, got {other:?}"),
+        }
     }
 
     #[test]

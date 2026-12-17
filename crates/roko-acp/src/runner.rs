@@ -7,6 +7,7 @@
 //! 4. Emitting ACP session updates (plan entries, tool calls) through the event channel
 
 use std::path::Path;
+use std::time::Duration;
 
 use roko_agent::claude_cli_agent::build_settings_json;
 use roko_agent::process::apply_credential_scrub;
@@ -1529,9 +1530,10 @@ const THRESHOLDS_PATH: &str = ".roko/learn/gate-thresholds.json";
 
 /// Run the pipeline's check phase in `workdir`: its checks
 /// ([`check_phase_checks`]) in order, each a tool call of its own in the
-/// editor, until one fails, whose failure the phase returns. The canonical
-/// rungs among them are recorded in the adaptive thresholds. Returns how many
-/// checks ran.
+/// editor, until one fails, whose failure the phase returns. A check that
+/// runs cargo first takes the repository's compile lock
+/// ([`CompileLockWait`]). The canonical rungs among them are recorded in the
+/// adaptive thresholds. Returns how many checks ran.
 async fn run_gates(
     workdir: &Path,
     clippy_enabled: bool,
@@ -1551,6 +1553,18 @@ async fn run_gates(
     let mut observed = Vec::new();
     let mut checks_run = 0;
     for check in &checks {
+        // A check that runs cargo first waits for the repository's compile
+        // lock, before its timeout starts, as a plan's cargo verify step does,
+        // so neither times the other out on cargo's own lock (gap-4eece8). A
+        // cancel ends the wait; the gate then reports it.
+        let _compile_permit = match &check.compile_lock {
+            Some(lock) => tokio::select! {
+                biased;
+                () = cancel_token.cancelled() => None,
+                permit = lock.acquire(workdir, gates.compile_concurrency, &check.name) => permit,
+            },
+            None => None,
+        };
         let result = run_verify_gate(
             &check.name,
             check.gate.as_ref(),
@@ -1589,6 +1603,51 @@ struct PhaseCheck {
     gate: Box<dyn Verify>,
     /// The canonical rung the adaptive thresholds record it under, if any.
     rung: Option<u32>,
+    /// For a check that runs cargo, the compile lock it waits for first.
+    compile_lock: Option<CompileLockWait>,
+}
+
+/// The per-repository compile lock a check that runs cargo takes before it
+/// starts (`roko_gate::compile_lock`), shared with plan runs' cargo steps in
+/// this process and others.
+struct CompileLockWait {
+    /// The check's command, which the lock's log names.
+    command: String,
+    /// The longest the check waits for the lock: its own timeout.
+    max_wait: Duration,
+}
+
+impl CompileLockWait {
+    fn new(command: impl Into<String>, max_wait: Duration) -> Self {
+        Self {
+            command: command.into(),
+            max_wait,
+        }
+    }
+
+    /// Takes the lock of `workdir`'s repository for the check named
+    /// `check`, `permits` per process (`[gates] compile_concurrency`). A
+    /// wait that runs out is logged, and the check runs without the lock.
+    async fn acquire(
+        &self,
+        workdir: &Path,
+        permits: usize,
+        check: &str,
+    ) -> Option<roko_gate::compile_lock::CompileOwnership> {
+        roko_gate::compile_lock::acquire_compile_ownership(
+            workdir,
+            permits,
+            self.max_wait,
+            "acp",
+            check,
+            &self.command,
+        )
+        .await
+        .inspect_err(|error| {
+            warn!(%error, check, "running the cargo check without the compile lock");
+        })
+        .ok()
+    }
 }
 
 /// The checks of the pipeline's check phase in `workdir`, in order.
@@ -1629,6 +1688,13 @@ fn check_phase_checks(
                             .with_phase(&declared.name),
                     ),
                     rung: rung.map(Rung::as_index),
+                    compile_lock: roko_gate::compile_lock::command_runs_cargo(&declared.command)
+                        .then(|| {
+                            CompileLockWait::new(
+                                declared.command.clone(),
+                                Duration::from_secs(declared.timeout_secs),
+                            )
+                        }),
                 })
             })
             .collect();
@@ -1636,29 +1702,44 @@ fn check_phase_checks(
     if !workdir.join("Cargo.toml").is_file() {
         return Vec::new();
     }
+    // Each runs cargo, so each waits for the compile lock up to its own
+    // default timeout.
+    let timeouts = roko_core::config::TimeoutConfig::default();
     let builtin = [
         (
             Rung::Compile,
             "compile",
             Box::new(CompileGate::cargo()) as Box<dyn Verify>,
+            CompileLockWait::new("cargo check", timeouts.gate_compile()),
         ),
-        (Rung::Test, "test", Box::new(TestGate::cargo())),
-        (Rung::Lint, "clippy", Box::new(ClippyGate::cargo())),
+        (
+            Rung::Test,
+            "test",
+            Box::new(TestGate::cargo()),
+            CompileLockWait::new("cargo test", timeouts.gate_test()),
+        ),
+        (
+            Rung::Lint,
+            "clippy",
+            Box::new(ClippyGate::cargo()),
+            CompileLockWait::new("cargo clippy", timeouts.gate_clippy()),
+        ),
     ];
     builtin
         .into_iter()
-        .filter(|(rung, _, _)| enabled(Some(*rung)))
-        .filter(|(rung, name, _)| {
+        .filter(|(rung, _, _, _)| enabled(Some(*rung)))
+        .filter(|(rung, name, _, _)| {
             let skip = *rung != Rung::Compile && thresholds.should_skip_rung(rung.as_index());
             if skip {
                 debug!(gate = name, "skipping gate (adaptive: consecutive passes)");
             }
             !skip
         })
-        .map(|(rung, name, gate)| PhaseCheck {
+        .map(|(rung, name, gate, compile_lock)| PhaseCheck {
             name: name.to_string(),
             gate,
             rung: Some(rung.as_index()),
+            compile_lock: Some(compile_lock),
         })
         .collect()
 }
@@ -2040,6 +2121,47 @@ mod tests {
         let (failed, titles) = check_phase(tmp.path(), true, false).await;
         assert!(failed.is_err(), "with clippy on, the lint rungs run");
         assert_eq!(titles, ["Gate: clippy"]);
+    }
+
+    /// gap-4eece8: a check that runs cargo waits for the repository's
+    /// compile lock before it starts, as a plan's cargo verify step does:
+    /// while a plan's build holds the lock the check does not run, and it
+    /// runs once the lock is free. A check that runs no cargo takes no lock.
+    #[tokio::test]
+    async fn a_cargo_check_waits_for_the_compile_lock() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let hold_the_lock = || {
+            roko_gate::compile_lock::acquire_compile_ownership(
+                tmp.path(),
+                1,
+                Duration::from_secs(5),
+                "plan",
+                "T01",
+                "cargo build",
+            )
+        };
+        // `true cargo` builds nothing, but a word of it is `cargo`.
+        declare_rungs(tmp.path(), &[("build", "true cargo")]);
+        let held = hold_the_lock()
+            .await
+            .expect("a plan's build holds the lock");
+        let workdir = tmp.path().to_path_buf();
+        let phase = tokio::spawn(async move { check_phase(&workdir, true, true).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !phase.is_finished(),
+            "the cargo check ran while the lock was held"
+        );
+        drop(held);
+        let (passed, titles) = phase.await.expect("the check phase ends");
+        assert_eq!(passed.expect("the check passes"), 1);
+        assert_eq!(titles, ["Gate: build"]);
+
+        declare_rungs(tmp.path(), &[("docs", "true")]);
+        let _held = hold_the_lock().await.expect("the lock again");
+        let (passed, titles) = check_phase(tmp.path(), true, true).await;
+        assert_eq!(passed.expect("a check without cargo runs"), 1);
+        assert_eq!(titles, ["Gate: docs"]);
     }
 
     /// A workspace that declares no rungs and is no Cargo workspace gets no

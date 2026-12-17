@@ -183,7 +183,7 @@ Defined in `crates/roko-std/src/tool/builtin/`. Registration order follows
 | 3 | `edit_file` | Write | write | Replace exact string matches in a file |
 | 4 | `multi_edit` | Write | write | Apply multiple edits to one or more files atomically |
 | 5 | `glob` | Read | read | Find files matching glob patterns |
-| 6 | `grep` | Read | read | Search file contents with regular expressions (ripgrep) |
+| 6 | `grep` | Read | read | Search file contents with a regular expression (the `regex` crate), optionally in the files an `include` glob matches |
 | 7 | `bash` | Exec | execute | Execute shell commands and return output |
 | 8 | `ls` | Read | read | List directory contents |
 | 9 | `web_fetch` | Web | network | Fetch content from a URL |

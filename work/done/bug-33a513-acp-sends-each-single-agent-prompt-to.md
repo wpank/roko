@@ -2,7 +2,7 @@
 id = "bug-33a513"
 kind = "bug"
 title = "ACP sends each single-agent prompt to the model twice: the prompt is pushed into the session history before build_messages_array appends it again"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-acp"]
 created = 2026-12-16
 updated = 2026-12-16
 last_verified = 2026-12-16
+last_verified_rev = "96e1cdc12"
 source = "found by R2-6 (acp) while splitting handle_session_prompt_inner (find-d03284), refactor round 2, 2026-12-16"
 discovered_from = "agent:R2-6 acp (refactor round 2, 2026-12-16)"
 anchors = ["crates/roko-acp/src/bridge_events/prompt.rs::run_prompt", "crates/roko-acp/src/session.rs::build_messages_array"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["find-d03284"], supersedes = 
 
 [[verify]]
 command = "grep -rqw 'fn a_prompt_reaches_the_model_once' crates/roko-acp/ && cargo test -p roko-acp a_prompt_reaches_the_model_once"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T18:47:08Z"
+commit = "96e1cdc12"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:38Z"
+forced = false
+evidence = "96e1cdc12: settle_prompt records the prompt with its answer (AcpSession::push_exchange) and run_prompt no longer pushes it first; a_prompt_reaches_the_model_once (crates/roko-acp/tests/telemetry_integration.rs) was red with two user messages carrying the prompt and passes; rcargo test -p roko-acp all pass"
 +++
 
 ## Problem

@@ -37,6 +37,8 @@ regex = { workspace = true }
 tracing = { workspace = true }
 tokio-util = { workspace = true }
 libc = "0.2"
+# The build slots of the compile lock (compile_lock.rs): advisory file locks.
+fs2 = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 
 [dev-dependencies]

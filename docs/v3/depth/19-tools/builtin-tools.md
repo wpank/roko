@@ -31,7 +31,7 @@ Defined in `crates/roko-std/src/tool/builtin/`. Registration order follows
 | 3 | `edit_file` | Write | write | Replace exact string matches in a file |
 | 4 | `multi_edit` | Write | write | Apply multiple edits atomically |
 | 5 | `glob` | Read | read | Find files matching glob patterns |
-| 6 | `grep` | Read | read | Search file contents with regex (ripgrep) |
+| 6 | `grep` | Read | read | Search file contents with a regular expression (the `regex` crate) |
 | 7 | `bash` | Exec | execute | Execute shell commands and return output |
 | 8 | `ls` | Read | read | List directory contents |
 | 9 | `web_fetch` | Web | network | Fetch content from a URL |
@@ -80,9 +80,12 @@ Useful when the agent has generated a diff.
 **`glob`** -- fast file pattern matching. Patterns like `**/*.rs`. Returns
 paths sorted by modification time.
 
-**`grep`** -- content search built on ripgrep. Supports regex, file type
-filtering, glob filtering, and output modes (`content`, `files_with_matches`,
-`count`). The primary codebase exploration tool.
+**`grep`** -- content search, line by line, with a regular expression (Rust
+`regex` syntax; a pattern that is no valid regular expression is matched as
+literal text). `path` narrows it to a subdirectory and `include` to the files
+a glob matches: by file name (`*.rs`), or by path from the worktree root when
+the glob has a `/` (`src/**/*.rs`). Output modes: `content`,
+`files_with_matches`, `count`. The primary codebase exploration tool.
 
 **`ls`** -- lists files and directories at a path. Quick exploration before
 deeper investigation with `glob` or `grep`.

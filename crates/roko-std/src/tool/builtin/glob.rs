@@ -154,8 +154,9 @@ fn walk_and_match(
 /// Minimal shell-style glob matcher supporting `*`, `?`, `[...]`, `**`.
 ///
 /// Segments (separated by `/`) are matched independently except for
-/// `**`, which matches zero or more complete path segments.
-fn glob_matches(pattern: &str, path: &str) -> bool {
+/// `**`, which matches zero or more complete path segments. `grep`'s
+/// `include` filter uses it too.
+pub(super) fn glob_matches(pattern: &str, path: &str) -> bool {
     let pattern_parts: Vec<&str> = pattern.split('/').collect();
     let input_parts: Vec<&str> = path.split('/').collect();
     match_segments(&pattern_parts, &input_parts)

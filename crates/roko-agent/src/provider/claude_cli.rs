@@ -752,8 +752,9 @@ mod tests {
         let args_file = tmp.path().join("args.txt");
         let prompt_file = tmp.path().join("prompt.txt");
         let env_file = tmp.path().join("env.txt");
+        // In Claude Code's own shape, which the run passes as it is.
         let mcp_config = tmp.path().join("mcp.json");
-        fs::write(&mcp_config, "{}").expect("write mcp config");
+        fs::write(&mcp_config, r#"{"mcpServers": {}}"#).expect("write mcp config");
         let mcp_config_arg = mcp_config.clone();
 
         let script_body = format!(

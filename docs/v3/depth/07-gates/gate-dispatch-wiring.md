@@ -4,9 +4,10 @@
 > Source: `crates/roko-cli/src/runner/gate_dispatch.rs` and sub-modules
 >
 > **Status (2026-09-29, at `7c556bc0a`):** the plan execution event loop this module
-> served was Runner-v2's, deleted on 2026-09-06 (`6b5da8616`). Graph runs use two of its
-> helpers (`attempt_auto_fix`, `acquire_compile_ownership`); only tests reach `spawn_gate`
-> and `run_gate_once`. Graph plan tasks run their authored `verify` commands through
+> served was Runner-v2's, deleted on 2026-09-06 (`6b5da8616`). Graph runs use its
+> `attempt_auto_fix`; the compile lock (`acquire_compile_ownership`, below) moved to
+> `crates/roko-gate/src/compile_lock.rs`, which ACP's check phase uses too (gap-4eece8);
+> only tests reach `spawn_gate` and `run_gate_once`. Graph plan tasks run their authored `verify` commands through
 > `ShellGate` instead (see [07-GATES.md](../../07-GATES.md)).
 
 ---
@@ -177,7 +178,11 @@ parallel.
 
 The `compile_coordinator()` function resolves the common directory via
 `git rev-parse --git-common-dir` with a 2-second timeout. If git is
-unavailable, it falls back to using the working directory as the key.
+unavailable, it falls back to using the working directory as the key. The
+coordinator, the cross-process build slots behind it and
+`acquire_compile_ownership` are in `crates/roko-gate/src/compile_lock.rs`, so
+an editor session's check phase (`roko-acp`) takes the same lock as a plan's
+cargo verify steps.
 
 ### CPU Limiting
 

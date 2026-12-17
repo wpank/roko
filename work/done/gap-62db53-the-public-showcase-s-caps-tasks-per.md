@@ -2,7 +2,7 @@
 id = "gap-62db53"
 kind = "gap"
 title = "The public showcase's caps (tasks per run, run time, runs per session per day, and the dollar and concurrency caps) are configured but nothing reads them, because the showcase has no run path yet (9357, held)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 goal = "core"
@@ -11,10 +11,26 @@ subsystem = ["roko-serve/showcase"]
 created = 2026-12-16
 updated = 2026-12-16
 last_verified = 2026-12-16
+last_verified_rev = "3d0e0c31a"
 source = "refactor round 2 (R2-7 serve): Will's decision of 2026-12-15 on CORE-16"
 discovered_from = "agent:refactor-2026-12-09 CORE-16"
 anchors = ["crates/roko-core/src/config/showcase.rs::ShowcaseCapsConfig", "crates/roko-serve/src/routes/showcase/mod.rs::routes"]
 links = { depends_on = [], blocks = [], related = ["gap-05c4c0"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "grep -qw 'fn showcase_mode_refuses_live_runs_while_nothing_holds_the_caps' crates/roko-serve/src/lib.rs && grep -q 'Task 9357.s live run route enforces all seven' work/items/gap-05c4c0-pk93-showcase-and-deploy-m1-homeostat-view.md && cargo test -p roko-serve --lib showcase_mode_refuses_live_runs_while_nothing_holds_the_caps"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T21:01:04Z"
+commit = "3d0e0c31a"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T18:24:39Z"
+forced = false
+evidence = "3d0e0c31a: option 3 (the lead, on Will decision of 2026-12-15): validate_showcase_mode refuses live_enabled = true naming the seven caps and task 9357 (LIVE_SLICES_REFUSAL), and gap-05c4c0 Done-when requires 9357 to enforce each cap and lift the refusal; showcase_mode_refuses_live_runs_while_nothing_holds_the_caps was red and passes; rcargo test -p roko-serve --lib showcase 27 pass"
 +++
 
 ## Problem

@@ -2,14 +2,16 @@
 id = "find-36bfdd"
 kind = "finding"
 title = "The chat's slash commands are one long match, with /help and completion kept in two other lists"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "M"
 subsystem = ["roko-cli/chat"]
 created = 2026-12-16
-updated = 2026-12-16
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "0cf1678e0"
 source = "worker R2-12 (refactor round 2, 2026-12-16), left by find-ca7ccf (audit MISC-06)"
 discovered_from = "find-ca7ccf"
 anchors = ["crates/roko-cli/src/chat_inline/commands.rs::handle_slash_command", "crates/roko-cli/src/chat_inline/types.rs::SLASH_COMMANDS"]
@@ -17,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["find-ca7ccf"], supersedes = 
 
 [[verify]]
 command = "grep -rqw 'fn every_slash_command_is_in_help_and_completion' crates/roko-cli/src/chat_inline && cargo test -p roko-cli --lib every_slash_command_is_in_help_and_completion"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T12:22:58Z"
+commit = "0cf1678e0"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-17T10:40:59Z"
+forced = false
+evidence = "chat_inline/commands/mod.rs: one SLASH_COMMANDS table (name, aliases, usage, help, section, run) that /help, completion and the palette read; one function per command in commands/{session,git,files,workflow}.rs; types::SLASH_COMMANDS and the hand-written /help deleted. every_slash_command_is_in_help_and_completion (the verify) and the slash_commands_* characterization tests pass; rcargo test -p roko-cli --lib chat_inline 100 passed"
 +++
 
 ## Problem

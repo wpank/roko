@@ -111,7 +111,7 @@ serialized default config lacks.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `sandbox_level` | RunnerSandboxLevel | `"restrict"` | Live enforcement: `none`, `observe`, `restrict`, `isolate`, or `quarantine` |
-| `dangerously_skip_permissions` | bool | false | Run agents without the provider's own permission checks (Claude `--dangerously-skip-permissions`, the Codex and Gemini bypass modes). Off by default, and nothing turns it on by itself: `roko plan run`, the direct agent flows (`plan generate`, `research`, and the one-task path of `roko run`), `roko chat`, template dispatch in `roko serve` and the legacy ACP pipeline read this key, and the other spawn paths never skip. Rejected in strict/shared config |
+| `dangerously_skip_permissions` | bool | false | Run agents without the provider's own permission checks (Claude `--dangerously-skip-permissions`, the Codex and Gemini bypass modes). Off by default, and nothing turns it on by itself: `roko plan run`, the direct agent flows (`plan generate`, `research`, and the one-task path of `roko run`), the in-process chat session (`ChatAgentSession`: plain `roko` on a terminal, `roko "<prompt>"` and `roko agent chat --provider`), template dispatch in `roko serve` and the legacy ACP pipeline read this key, and the other spawn paths never skip. Rejected in strict/shared config |
 | `worktree_per_task` | bool | true | `roko plan run` runs each task in its own git worktree and delivers finished plans into the run's batch branch, `roko/work/<slug>`, never the operator's checkout; the run ends with the `git merge` that takes the work (gap-4ec59f). A workdir that is not the top level of a git checkout with a commit runs its tasks in the shared working tree. `--worktree-per-task` and `--no-worktree-per-task` override it per run, and a server's runs follow the server's value |
 | `allow_unguarded_agents_in_checkout` | bool | false | Whether a task attempt in the operator's shared checkout (no worktree of its own) may run on a Codex, Cursor or Gemini CLI agent. roko cannot check those CLIs' commands before they run, so by default failover passes them over there, and an attempt no other provider can take fails with `no guarded provider for a shared-checkout attempt` (decision 1214). Set it to accept the risk |
 
@@ -398,7 +398,6 @@ max_iterations = 5
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `port` | Option\<u16\> | None | Override port (falls back to `server.port`) |
 | `auto_orchestrate` | bool | true | Auto-start orchestration on plan execution |
 | `terminal_enabled` | bool | false | Expose the PTY terminal routes |
 | `terminal_commands` | Vec\<String\> | `[]` | Command lines a terminal session may run instead of the login shell; any other `command` is refused |
@@ -431,14 +430,14 @@ Runs a chat host starts through the `/mcp` endpoint's `run_prompt` and `plan_run
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `bind` | String | `"127.0.0.1"` | Bind address |
-| `port` | u16 | 6677 | HTTP port |
+| `port` | u16 | 6677 | The port `roko serve` listens on, and the one config key for it: `--port`, then the `PORT` variable, then this key (`ServerConfig::listen_port`) |
 | `cors_origins` | Vec\<String\> | `[]` | Allowed CORS origins |
 
 ---
 
 ## Removed keys
 
-These keys were removed because nothing read them. Loading an old `roko.toml` that sets one
+These keys were removed because nothing read them, or another key does their job. Loading an old `roko.toml` that sets one
 still works: the key is dropped with a warning that says why, and `roko config doctor` parses
 the file the same way. `roko config validate` reports the key as removed, so delete the line, and
 `roko config set` refuses it with the same reason.
@@ -458,6 +457,7 @@ The list is `REMOVED_CONFIG_KEYS` in `crates/roko-core/src/config/loader.rs`.
 | `prompt.token_budget` | v1 key that nothing read from roko.toml; `budget.prompt_token_budget` is the current key (bug-d5051e) |
 | `prompt.role` | v1 key that nothing read from roko.toml; `--role` chooses the agent role (bug-d5051e) |
 | `prompt.files`, `prompt.budgets`, `prompt.context_budgets` | v1 keys that nothing read (bug-d5051e) |
+| `serve.port` | `[server].port` sets the same port, and `roko serve` counted only one of the two; set the port in `[server].port` (bug-76085e) |
 
 ---
 

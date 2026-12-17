@@ -2,14 +2,15 @@
 id = "gap-1149ce"
 kind = "gap"
 title = "AgentRole::tool_permissions still disagrees with the role profiles and still decides the tool loop's network, meta-agent delegation, serve's and ACP's role ceilings"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "M"
 subsystem = ["roko-agent/safety"]
 created = 2026-12-16
-updated = 2026-12-16
-last_verified = 2026-12-16
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "c2ddf0fe9"
 source = "gap-6cbbe6 follow-up (refactor round 2, R2-9 sec, 2026-12-16)"
 discovered_from = "gap-6cbbe6"
 anchors = ["crates/roko-core/src/agent.rs::AgentRole", "crates/roko-agent/src/provider/mod.rs::role_reaches_network", "crates/roko-agent/src/safety/recursive.rs::validate_delegation_structure"]
@@ -17,6 +18,18 @@ links = { depends_on = [], blocks = [], related = ["gap-6cbbe6", "gap-da31f2", "
 
 [[verify]]
 command = "grep -rqw 'fn agent_role_tool_permissions_follow_the_profiles' crates/roko-agent/src && cargo test -p roko-agent --lib agent_role_tool_permissions_follow_the_profiles"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T13:37:48Z"
+commit = "c2ddf0fe9"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-17T10:40:49Z"
+forced = false
+evidence = "c2ddf0fe9 deletes AgentRole::tool_permissions (with role_allowlist and ToolRegistry::for_role/for_call). roko_agent::safety::role_permissions is the one answer, from the role contract policy within the tool loop grant; the network goes to the role whose roko-std profile reads the web (role_reads_the_web, researcher alone); contract-less roles get their profile tools. Delegation, serve meta ceilings and default template tools, ACP role ceiling, RoleProfile::builtin and AgentIdentity read it. agent_role_tool_permissions_follow_the_profiles, a_role_without_a_contract_gets_its_profiles_tools and only_the_researchers_tool_loop_reaches_the_network pass; gap-da31f2 researcher_tool_loop_context_grants_network still passes. roko-agent lib 2074, roko-std 233, roko-core 1978, roko-acp 231 + 21 integration, roko-serve 947, roko-compose 172, roko-cli lib 3600 passed."
 +++
 
 ## Problem

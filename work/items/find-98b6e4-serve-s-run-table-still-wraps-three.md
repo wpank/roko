@@ -68,3 +68,13 @@ pass unchanged.
   `tag = "state"`, so rows read `{"state": "completed", "result": ...}`, `{"state": "failed", "error": ...}` or
   `{"state": "cancelled"}`: a folded status that reads them needs `completed` as an alias of `succeeded`, and
   `GET /api/operations/{id}` must keep answering `completed`, which the portal reads.
+- 2026-12-17 (refactor round 2, R2-16 decide): not started; R2-16 spent its session on the three items Will decided
+  and two learning follow-ups. A shape that fits the sizing above: one `RunStatus { state: RunState, result:
+  Option<String>, error: Option<String>, ended_at: Option<DateTime<Utc>> }` on all three handles, replacing
+  `OperationStatus`, `PlanRunStatus` and `RunHandle::verdict` (a prompt run's end writes its verdict straight into
+  `state`, so `run_handle_state` and `PlanHandle::state`'s "finished task reads failed" rule become one method on the
+  entry). `.roko/state/operations.jsonl` keeps its row format both ways through a private serde shape with
+  `tag = "state"` (`completed` with `result`, `failed` with `error`, `cancelled`), converted to and from `RunStatus`
+  at the file's edge, so an older roko reads new rows and this one reads old rows; `GET /api/operations/{id}` keeps
+  answering `completed` from that shape. Check the MCP replies (`run_status`, `run_cancel`) with the existing
+  routes/mcp.rs tests unchanged.

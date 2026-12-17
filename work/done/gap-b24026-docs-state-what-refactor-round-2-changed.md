@@ -2,7 +2,7 @@
 id = "gap-b24026"
 kind = "gap"
 title = "Docs state what refactor round 2 changed: removed watchers, deleted serve routes, MCP passthrough, roko chat, experiment winners and other behaviour the code no longer has"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
@@ -11,6 +11,7 @@ subsystem = ["docs"]
 created = 2026-12-17
 updated = 2026-12-17
 last_verified = 2026-12-17
+last_verified_rev = "97ac9031e"
 source = "refactor round 2 (R2-N6 docs3), lead's consistency pass, 2026-12-17"
 anchors = ["README.md", "docs/ARCHITECTURE.md", "docs/v3/30-CONDUCTOR.md", "docs/v3/depth/26-http/01-route-inventory.md", "docs/v3/19-TOOLS-PLUGINS.md"]
 lane = "docs"
@@ -18,6 +19,15 @@ links = { depends_on = [], blocks = [], related = ["gap-0588e0", "gap-ebe7c2"], 
 
 [[verify]]
 command = "! grep -rqE --include='*.md' --exclude-dir=00-architecture 'infer_limiter|routes/recipes\\.rs|serve/src/integrations\\.rs|cmd_dream|[^0-9](12|13|6) watchers|\\[--surfaces\\]|While .roko chat. exists|Experiment winners -> static routing|passes the file to the Claude CLI as it is' README.md CONTRIBUTING.md docs/ARCHITECTURE.md docs/README.md crates/*/README.md docs/v3 && python3 tools/docs_integrity/check_markdown_links.py"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T12:33:39Z"
+commit = "97ac9031e"
+by = "commit trailer"
+executor = "unknown"
+forced = false
+evidence = "ca5961631..97ac9031e (work/r2-docs3): README.md's pitch is count-free; CONTRIBUTING.md, docs/ARCHITECTURE.md and seven crate READMEs, and docs/v3's conductor, HTTP/serve, MCP/ACP/safety, learning/compose/CLI/config, overview and chapter pages describe round 2's code (four conductor watchers and advice, build_router and ROUTE_GUARDS, the Claude CLI's MCP file and tiers, PromotionRule, Graph-only prompt experiments, bare roko as the chat, the removed flags); the sidebar drops the deleted enrichment page. The item's verify fails on main (42 lines) and passes; check_markdown_links.py, check_member_readmes.py, check_citation_errata.py --prose and the Docs Lint stale-phrase and executor.json steps pass"
 +++
 
 ## Problem

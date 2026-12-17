@@ -69,10 +69,9 @@ signals when it is not.
 Conductor produces graduated interventions (continue / restart / fail) on processes.
 A gate looks at the code; the Conductor looks at the agent producing the code.
 
-**It is not a timeout manager.** Timeouts are one of twelve watcher categories. The
-Conductor's scope includes loop detection, cost monitoring, context pressure
-tracking, spec drift measurement, test regression detection, and review cycle
-analysis. Reducing it to "timeouts" misses 90% of its function.
+**It is not a timeout manager.** The stall watchdog handles an attempt that stops
+making progress. The Conductor's scope is ghost turns, tasks whose checks keep
+failing, repeated compile errors and test regressions.
 
 **It does not nudge.** A nudge is "please fix yourself" -- which does not work on
 confused agents. The Conductor has exactly three actions: Continue (everything is
@@ -85,18 +84,25 @@ Guarantee 6 from the failure prevention catalog).
 
 ## 4. Core Components
 
-The Conductor comprises seven subsystems, each in its own module:
+The crate holds these subsystems, each in its own module. The Conductor uses the
+watchers, the circuit breaker and the intervention policy (4.1 to 4.3), with the
+pattern detector and the threshold learner (`watcher-ensemble-12.md`, section 5).
+Nothing outside the crate calls the diagnosis engine, stuck detection, health
+monitor or state machine (4.4 to 4.7), and the Conductor does not either.
 
 ### 4.1 Watcher Ensemble (`watchers/`)
 
-Twelve watchers, each implementing `React`. Each watcher monitors a specific failure
-mode by examining the signal stream. See `watcher-ensemble-12.md` for full catalog.
+The watchers `ghost-turn`, `iteration-loop`, `test-failure-budget` and
+`compile-fail-repeat`, each implementing `React`. Each watcher monitors a specific
+failure mode by examining the signal stream. See `watcher-ensemble-12.md` for the
+full catalog.
 
 ### 4.2 Circuit Breaker (`circuit_breaker.rs`)
 
 Per-plan failure budget tracking. Uses `DashMap` for thread-safe concurrent access.
 A plan that accumulates `MAX_PLAN_FAILURES` (default 2) failures is permanently
-tripped -- no further retries. See `circuit-breaker.md`.
+tripped -- no further retries. A Graph run's Conductor makes no `Fail` of its own,
+so its breaker records nothing. See `circuit-breaker.md`.
 
 ### 4.3 Intervention Policy (`interventions.rs`)
 
@@ -140,73 +146,73 @@ complete audit trail of every plan's progression through the pipeline. See
 
 ## 5. Evaluation Flow
 
-When the orchestrator calls `conductor.evaluate()`, the following sequence executes:
+When the Graph plan host calls `conductor.evaluate_full()`
+(`crates/roko-cli/src/graph_task_dispatch/supervision.rs`), the following sequence
+executes:
 
 ```
 1. Circuit breaker check
-   +-- If plan is tripped -> return Fail immediately
+   +-- Plan ID from the latest PlanPhase signal's plan_id tag
+   +-- If that plan is tripped -> return Fail ("circuit-breaker") + Shutdown
 
-2. Run all 12 watchers against the signal stream
+2. Run every watcher against the signal stream
    +-- Each watcher returns Vec<Signal> (empty = healthy)
-   +-- Collect all non-empty results as WatcherOutputs
+   +-- Each intervention signal becomes a WatcherOutput (its severity tag)
 
-3. Apply intervention policy
+3. Derive cognitive signals
+   +-- Escalate or Explore, by which watchers fired
+   +-- Pattern detector: two watchers of one family -> compound pattern
+
+4. Apply intervention policy
    +-- WorstSeverityPolicy: max(all severities) -> decision
    +-- Info -> Continue, Warning -> Restart, Critical -> Fail
+   +-- A critical compound pattern turns Continue into Restart
 
-4. If decision is Restart or Fail:
-   +-- Record failure in circuit breaker
-   +-- Emit intervention signal to stream
+5. If the decision is Fail: record the failure in the circuit breaker
 
-5. Return ConductorDecision
+6. Return ConductorEvaluation (decision + cognitive signals)
 ```
 
-The entire evaluation is stateless from the Conductor's perspective -- it reads the
-signal stream and produces a decision. State tracking (failure counts, circuit
-breaker trips) lives in the `CircuitBreaker`, which uses thread-safe `DashMap` for
-concurrent access.
+The watchers are pure: they read the stream and hold only their thresholds. The
+Conductor holds the state: the circuit breaker's failure counts (a thread-safe
+`DashMap`), the pattern detector's fire counts and the threshold learner.
 
-### 5.1 Evaluation Latency
+### 5.1 Evaluation Cost
 
-| Component | Typical Latency |
-|-----------|----------------|
-| Circuit breaker check | < 1 us (DashMap lookup) |
-| All 12 watchers | < 1 ms (stream scan, no I/O) |
-| Intervention policy | < 1 us (max comparison) |
-| Signal emission | < 10 us (signal construction) |
-| **Total** | **< 2 ms** |
-
-This latency is negligible compared to agent turn times (seconds to minutes) and
-gate execution times (seconds to minutes). The conductor evaluation is never the
-bottleneck.
+An evaluation scans the signals in memory and reads and writes no file. The plan
+host runs one per running attempt every 5 s (`SUPERVISION_INTERVAL`), and a second
+over the task's settled verify runs when the first calls for nothing.
 
 ---
 
 ## 6. Signal Flow
 
-The Conductor communicates exclusively through signals. It reads `Signal` instances
-from the stream and writes `Signal` instances back.
+The Conductor reads `Signal` instances from the stream. Its `React::decide` writes
+`Signal` instances back; `evaluate_full`, which a Graph run calls, returns a
+`ConductorEvaluation` instead.
 
 **Input signals consumed:**
 
 | Kind | What the Conductor Reads |
 |------|------------------------|
-| `TokenUsage` | Token counts for context pressure |
-| `GateVerdict` | Test results for failure budget |
-| `AgentOutput` | Output content for ghost turn / stuck detection |
-| `PlanPhase` | Phase events for review loop tracking |
-| `Metric` (name=spec_drift) | Drift ratios for spec drift |
-| `Custom("conductor.agent_output")` | Timing data for time overrun |
+| `Custom("conductor.ghost_turn")` | An attempt's messages and tool calls, as turns, for ghost turns |
+| `GateVerdict` | A task's settled verify runs: `passed` for the iteration loop, `test_count` for the failure budget |
+| `CompileDiagnostic` | The first compiler error of a failed verify step, for compile-fail repeats |
+| `PlanPhase` | An attempt's start; its `plan_id` tag names the plan for the circuit breaker |
+
+On a Graph run, `crates/roko-cli/src/runner/conductor_adapter.rs` maps the run's
+events and verify runs to these signals.
 
 **Output signals emitted:**
 
 | Kind | When |
 |------|------|
 | `Custom("conductor.intervention")` | Any watcher fires |
+| `Custom("conductor.decision")` | `React::decide` makes a decision other than Continue |
 
 Intervention signals carry tags: `watcher` (which watcher fired), `severity`
-(info/warning/critical), and watcher-specific metadata (ratio, count, plan_id,
-task_id, etc.).
+(info/warning/critical), and watcher-specific metadata (count, plan_id, task_id,
+etc.). A Graph run publishes each intervention as a dashboard diagnosis.
 
 ---
 
@@ -214,17 +220,18 @@ task_id, etc.).
 
 ### 7.1 Why Watchers Are Policies, Not Gates
 
-Gates produce binary verdicts. Policies produce signals with graduated severity. The
-Conductor needs graduation because not every anomaly warrants the same response:
+Gates produce binary verdicts. Policies produce signals with graduated severity and
+the name of the watcher that fired. The Conductor needs both because not every
+anomaly warrants the same response:
 
-- Context window at 82% -- warning (restart with compacted context)
-- Spec drift at 30% -- warning (the agent is exploring nearby files)
-- Three identical compile errors -- critical (the agent is stuck)
+- Three empty messages in a row -- warning, and the attempt restarts
+- A task's verify runs failing three times in a row -- warning, published as advice
+- The same compile error three times -- warning, published as advice naming it
 
 A gate would reduce all of these to "fail," losing the information needed for
 appropriate response.
 
-### 7.2 Why Twelve Watchers Instead of One Smart Monitor
+### 7.2 Why Several Watchers Instead of One Smart Monitor
 
 Each watcher is a focused detector for one failure mode. This decomposition
 provides:
@@ -270,4 +277,6 @@ the orchestrator may evaluate multiple plans in parallel.
 | `crates/roko-conductor/src/health.rs` | SystemSnapshot, 4 health checks |
 | `crates/roko-conductor/src/state_machine.rs` | Phase timeouts, PhaseTransition records |
 | `crates/roko-conductor/src/stuck_detection.rs` | 6 stuck heuristics, MetaCognitionHook |
-| `crates/roko-conductor/src/watchers/` | 12 watcher modules |
+| `crates/roko-conductor/src/watchers/` | The watcher modules |
+| `crates/roko-conductor/src/pattern_detector.rs` | Watcher families, compound patterns |
+| `crates/roko-conductor/src/threshold_learner.rs` | Restart outcomes per watcher |

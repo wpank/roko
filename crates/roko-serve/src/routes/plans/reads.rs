@@ -261,11 +261,7 @@ pub(super) async fn plan_costs(
     let plan = resolve_plan(&state, &id).await?;
 
     // Read efficiency events from the learning log.
-    let efficiency_path = state
-        .workdir
-        .join(".roko")
-        .join("learn")
-        .join("efficiency.jsonl");
+    let efficiency_path = roko_fs::RokoLayout::for_project(&state.workdir).efficiency_path();
     let content = tokio::fs::read_to_string(&efficiency_path)
         .await
         .unwrap_or_default();

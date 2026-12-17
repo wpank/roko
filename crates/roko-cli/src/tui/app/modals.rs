@@ -1,5 +1,5 @@
-//! Modal state management: approval requests, confirmation dialogs, and
-//! TUI command dispatch for confirmed actions.
+//! Modal state management: confirmation dialogs and TUI command dispatch for
+//! confirmed actions.
 
 use super::*;
 
@@ -13,81 +13,6 @@ impl App {
         self.tui_state.active_modal = Some(ModalState::Confirm {
             action: modal_action,
         });
-    }
-
-    pub(super) fn resolve_active_approval(&mut self, approved: bool) -> bool {
-        if !matches!(
-            self.tui_state.active_modal,
-            Some(ModalState::Approval { .. })
-        ) {
-            return false;
-        }
-
-        if let Some(response_tx) = self.pending_approval_response.take() {
-            let _ = response_tx.send(approved);
-        }
-
-        self.tui_state.pending_approval = None;
-        self.tui_state.active_modal = None;
-        if self.tui_state.input_mode == InputMode::Confirm {
-            self.tui_state.input_mode = InputMode::Normal;
-        }
-        true
-    }
-
-    pub(super) fn accept_approval_request(&mut self, request: ApprovalRequest) {
-        let ApprovalRequest {
-            role,
-            command,
-            approval_id,
-            response_tx,
-        } = request;
-
-        if self.pending_approval_response.is_some() {
-            let _ = response_tx.send(false);
-            return;
-        }
-
-        self.tui_state.pending_approval = Some(PendingApproval {
-            agent_id: role.clone(),
-            description: approval_id,
-            command: command.clone(),
-            approval_id: None,
-            held_task: false,
-        });
-        self.pending_approval_response = Some(response_tx);
-        self.tui_state.input_mode = InputMode::Confirm;
-        self.tui_state.active_modal = Some(ModalState::Approval { role, command });
-    }
-
-    pub(super) fn drain_approval_requests(&mut self) {
-        let Some(mut rx) = self.approval_rx.take() else {
-            return;
-        };
-
-        let mut disconnected = false;
-        let mut got_request = false;
-        loop {
-            match rx.try_recv() {
-                Ok(request) => {
-                    self.accept_approval_request(request);
-                    got_request = true;
-                }
-                Err(mpsc::error::TryRecvError::Empty) => break,
-                Err(mpsc::error::TryRecvError::Disconnected) => {
-                    disconnected = true;
-                    break;
-                }
-            }
-        }
-
-        if got_request {
-            self.render_dirty.insert(RenderDirty::MODAL);
-        }
-
-        if !disconnected {
-            self.approval_rx = Some(rx);
-        }
     }
 
     pub(super) fn resolve_confirm_action(&self, action: ConfirmAction) -> ConfirmAction {

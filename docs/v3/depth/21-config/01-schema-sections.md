@@ -111,7 +111,7 @@ serialized default config lacks.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `sandbox_level` | RunnerSandboxLevel | `"restrict"` | Live enforcement: `none`, `observe`, `restrict`, `isolate`, or `quarantine` |
-| `dangerously_skip_permissions` | bool | false | Run agents without the provider's own permission checks (Claude `--dangerously-skip-permissions`, the Codex and Gemini bypass modes). Off by default, and nothing turns it on by itself: `roko plan run`, the direct agent flows (`plan generate`, `research`, and the one-task path of `roko run`), `roko chat`, template dispatch in `roko serve` and the legacy ACP pipeline read this key, and the other spawn paths never skip. Rejected in strict/shared config |
+| `dangerously_skip_permissions` | bool | false | Run agents without the provider's own permission checks (Claude `--dangerously-skip-permissions`, the Codex and Gemini bypass modes). Off by default, and nothing turns it on by itself: `roko plan run`, the direct agent flows (`plan generate`, `research`, and the one-task path of `roko run`), the in-process chat session (`ChatAgentSession`: plain `roko` on a terminal, `roko "<prompt>"` and `roko agent chat --provider`), template dispatch in `roko serve` and the legacy ACP pipeline read this key, and the other spawn paths never skip. Rejected in strict/shared config |
 | `worktree_per_task` | bool | true | `roko plan run` runs each task in its own git worktree and delivers finished plans into the run's batch branch, `roko/work/<slug>`, never the operator's checkout; the run ends with the `git merge` that takes the work (gap-4ec59f). A workdir that is not the top level of a git checkout with a commit runs its tasks in the shared working tree. `--worktree-per-task` and `--no-worktree-per-task` override it per run, and a server's runs follow the server's value |
 | `allow_unguarded_agents_in_checkout` | bool | false | Whether a task attempt in the operator's shared checkout (no worktree of its own) may run on a Codex, Cursor or Gemini CLI agent. roko cannot check those CLIs' commands before they run, so by default failover passes them over there, and an attempt no other provider can take fails with `no guarded provider for a shared-checkout attempt` (decision 1214). Set it to accept the risk |
 
@@ -398,7 +398,6 @@ max_iterations = 5
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `port` | Option\<u16\> | None | Override port (falls back to `server.port`) |
 | `auto_orchestrate` | bool | true | Auto-start orchestration on plan execution |
 | `terminal_enabled` | bool | false | Expose the PTY terminal routes |
 | `terminal_commands` | Vec\<String\> | `[]` | Command lines a terminal session may run instead of the login shell; any other `command` is refused |
@@ -431,16 +430,16 @@ Runs a chat host starts through the `/mcp` endpoint's `run_prompt` and `plan_run
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `bind` | String | `"127.0.0.1"` | Bind address |
-| `port` | u16 | 6677 | HTTP port |
+| `port` | u16 | 6677 | The port `roko serve` listens on, and the one config key for it: `--port`, then the `PORT` variable, then this key (`ServerConfig::listen_port`) |
 | `cors_origins` | Vec\<String\> | `[]` | Allowed CORS origins |
 
 ---
 
 ## Removed keys
 
-These keys were removed because nothing read them. Loading an old `roko.toml` that sets one
-still works: the key is dropped with a warning that says why. `roko config validate` reports the
-key as removed, so delete the line, and
+These keys were removed because nothing read them, or another key does their job. Loading an
+old `roko.toml` that sets one still works: the key is dropped with a warning that says why.
+`roko config validate` reports the key as removed, so delete the line, and
 `roko config set` refuses it with the same reason.
 The list is `REMOVED_CONFIG_KEYS` in `crates/roko-core/src/config/loader.rs`.
 
@@ -453,11 +452,11 @@ The list is `REMOVED_CONFIG_KEYS` in `crates/roko-core/src/config/loader.rs`.
 | `learning.replan_on_gate_failure` | No plan run revises a plan on gate failure: a failed task is retried up to its `max_retries`. The post-gate LLM reflection it also turned on was retired, since no retry prompt read it (backlog 4109, 4110) |
 | `[prd]` (the whole section) | The PRD pipeline was removed, `auto_plan` with it: plans come straight from a prompt (`roko run --plan`, `roko plan generate`), so nothing reads the PRD lifecycle settings |
 | `[executor]` (the whole section) | The CLI-only parallel executor it configured never ran in a plan run. `conductor.max_parallel_plans` sets how many plans run at once, and `runner.worktree_per_task` (on by default) runs each task in its own git worktree (gap-666ab3, gap-4ec59f) |
-| `tools.prefer_mcp`, `tools.mcp_timeout_secs` | v1 keys of the CLI-only config that nothing read (bug-d5051e) |
-| `tools.global_denied` | v1 key that nothing read; `tools.deny` is the current tool denylist (bug-d5051e) |
+| `[tools]` (the whole section) | No tool call read its `allow`, `deny` or `[tools.profiles.<name>]` lists, nor the v1 `prefer_mcp`, `global_denied` and `mcp_timeout_secs`. `[agent.roles.<role>] tools` narrows what a role's agent may run (gap-0ea248, bug-d5051e) |
 | `prompt.token_budget` | v1 key that nothing read from roko.toml; `budget.prompt_token_budget` is the current key (bug-d5051e) |
 | `prompt.role` | v1 key that nothing read from roko.toml; `--role` chooses the agent role (bug-d5051e) |
 | `prompt.files`, `prompt.budgets`, `prompt.context_budgets` | v1 keys that nothing read (bug-d5051e) |
+| `serve.port` | `[server].port` sets the same port, and `roko serve` counted only one of the two; set the port in `[server].port` (bug-76085e) |
 
 ---
 
@@ -477,7 +476,6 @@ The list is `REMOVED_CONFIG_KEYS` in `crates/roko-core/src/config/loader.rs`.
 | `[deploy]` | `DeployConfig` | Cloud deployment settings |
 | `[perplexity]` | `PerplexityConfig` | Perplexity API settings |
 | `[gemini]` | `GeminiConfig` | Gemini API settings |
-| `[tools]` | `ToolsConfig` | Tool profiles and allow/deny lists |
 | `[chain]` | `ChainConfig` | Chain client config (deprecated) |
 | `[relay]` | `RelayConfig` | Relay transport config (to be relocated) |
 | `[feed_agents]` | `FeedAgentsConfig` | Feed agent configuration |

@@ -2963,14 +2963,16 @@ contxt_window = 8192
         assert_eq!(dreams.max_concurrent, 2);
     }
 
-    /// bug-d5051e: `config set` refuses a v1 key the schema dropped, says why,
-    /// and writes nothing; the keys that replaced two of them are settable.
+    /// bug-d5051e, gap-0ea248: `config set` refuses a key the schema dropped
+    /// (`[tools]` went whole), says why, and writes nothing; the key that
+    /// replaced `prompt.token_budget` is settable.
     #[test]
     fn config_set_rejects_v1_keys() {
         for key in [
             "tools.prefer_mcp",
             "tools.global_denied",
             "tools.mcp_timeout_secs",
+            "tools.deny",
             "prompt.token_budget",
             "prompt.role",
             "prompt.files",
@@ -2983,9 +2985,7 @@ contxt_window = 8192
         }
 
         let mut doc = toml::Value::Table(toml::map::Map::new());
-        set_toml_dotted_key(&mut doc, "tools.deny", "bash").unwrap();
         set_toml_dotted_key(&mut doc, "budget.prompt_token_budget", "4000").unwrap();
-        assert_eq!(doc["tools"]["deny"].as_array().map(Vec::len), Some(1));
         let budget = doc["budget"]["prompt_token_budget"].as_integer();
         assert_eq!(budget, Some(4000));
     }

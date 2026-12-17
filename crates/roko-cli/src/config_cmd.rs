@@ -671,7 +671,7 @@ pub fn cmd_set(workdir: &Path, target: EditTarget, key: &str, value: &str) -> Re
 
 /// Append a `config set` entry to the config journal so changes can be traced.
 fn journal_config_set(workdir: &Path, key: &str, summary: String) {
-    let journal_path = workdir.join(".roko").join("config-journal.jsonl");
+    let journal_path = roko_fs::RokoLayout::for_project(workdir).config_journal_path();
     let change = ConfigChange {
         section: ConfigSection::Other(key.split('.').next().unwrap_or(key).to_string()),
         summary,
@@ -734,7 +734,7 @@ pub fn set_secret_config_key(
             )
         })?;
     let project = paths.project.as_deref().and_then(Path::parent);
-    let env_file = project.unwrap_or(workdir).join(".roko").join(".env");
+    let env_file = roko_fs::RokoLayout::for_project(project.unwrap_or(workdir)).env_file_path();
     crate::secrets::set_env_file_var(&env_file, &variable, value)?;
 
     let mut removed_from = Vec::new();
@@ -1889,16 +1889,6 @@ scheduled_cron = "invalid cron"
         set_toml_dotted_key(&mut doc, "budget.prompt_token_budget", "12345").unwrap();
         let budget = doc["budget"]["prompt_token_budget"].as_integer();
         assert_eq!(budget, Some(12_345));
-    }
-
-    #[test]
-    fn set_dotted_key_sets_tools_deny() {
-        let mut doc = empty_doc();
-        set_toml_dotted_key(&mut doc, "tools.deny", r#"["write_file","bash"]"#).unwrap();
-        let arr = doc["tools"]["deny"].as_array().unwrap();
-        assert_eq!(arr.len(), 2);
-        assert_eq!(arr[0].as_str().unwrap(), "write_file");
-        assert_eq!(arr[1].as_str().unwrap(), "bash");
     }
 
     #[test]

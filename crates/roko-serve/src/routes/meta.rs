@@ -127,10 +127,7 @@ pub(crate) struct MetaAgentRuntime {
 
 impl MetaAgentRuntime {
     pub(crate) fn open(workdir: &FsPath) -> Self {
-        let path = workdir
-            .join(".roko")
-            .join("agents")
-            .join("meta-lineage.json");
+        let path = roko_fs::RokoLayout::for_project(workdir).meta_lineage_path();
         let (store, startup_error) = match load_store(&path) {
             Ok(mut store) => {
                 if let Err(error) = reconcile_durable_acceptance_receipts(workdir, &store) {
@@ -1192,7 +1189,7 @@ fn reconcile_durable_acceptance_receipts(
 /// Check each terminal record's receipt against the durable arena state.
 #[cfg(feature = "chain")]
 fn verify_durable_receipts(workdir: &FsPath, records: &[&MetaAgentRecord]) -> Result<(), String> {
-    let arena_path = workdir.join(".roko").join("chain").join("arena-state.json");
+    let arena_path = roko_fs::RokoLayout::for_project(workdir).chain_arena_state_path();
     let registry = roko_chain::arena::ArenaRegistry::open(&arena_path)
         .map_err(|error| format!("open durable arena receipts: {error}"))?;
     for record in records {

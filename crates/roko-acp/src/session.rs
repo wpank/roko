@@ -537,7 +537,7 @@ impl AcpSession {
     pub fn load_workspace_trust(
         workdir: &std::path::Path,
     ) -> HashSet<crate::types::PermissionAction> {
-        let path = workdir.join(".roko/trust/permissions.json");
+        let path = roko_core::layout::RokoLayout::for_project(workdir).trust_permissions_path();
         std::fs::read_to_string(&path)
             .ok()
             .and_then(|data| serde_json::from_str(&data).ok())
@@ -549,7 +549,7 @@ impl AcpSession {
         workdir: &std::path::Path,
         trust: &HashSet<crate::types::PermissionAction>,
     ) -> Result<(), String> {
-        let path = workdir.join(".roko/trust/permissions.json");
+        let path = roko_core::layout::RokoLayout::for_project(workdir).trust_permissions_path();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 format!(
@@ -668,10 +668,7 @@ impl AcpSession {
             return;
         }
         let health = Arc::new(ProviderHealthRegistry::load_or_new(
-            &workdir
-                .join(".roko")
-                .join("learn")
-                .join("provider-health.json"),
+            &roko_core::layout::RokoLayout::for_project(workdir).provider_health_path(),
         ));
         let limiter = build_provider_rate_limiter(roko_config, &health);
         self.attach_provider_runtime(health, limiter);
@@ -1212,10 +1209,7 @@ impl SessionManager {
     #[must_use]
     pub fn new(workdir: PathBuf, roko_config: roko_core::config::schema::RokoConfig) -> Self {
         let provider_health_registry = Arc::new(ProviderHealthRegistry::load_or_new(
-            &workdir
-                .join(".roko")
-                .join("learn")
-                .join("provider-health.json"),
+            &roko_core::layout::RokoLayout::for_project(&workdir).provider_health_path(),
         ));
         let provider_rate_limiter =
             build_provider_rate_limiter(&roko_config, &provider_health_registry);
@@ -1414,7 +1408,8 @@ impl SessionManager {
         let Some(session) = self.sessions.get(session_id) else {
             return;
         };
-        let sessions_dir = self.workdir.join(".roko").join("sessions");
+        let sessions_dir =
+            roko_core::layout::RokoLayout::for_project(&self.workdir).chat_sessions_dir();
         if let Err(e) = std::fs::create_dir_all(&sessions_dir) {
             tracing::warn!(error = %e, "failed to create sessions directory");
             return;
@@ -1434,10 +1429,8 @@ impl SessionManager {
 
     /// Attempts to load a session from disk.
     fn load_from_disk(&self, session_id: &str) -> Option<AcpSession> {
-        let path = self
-            .workdir
-            .join(".roko")
-            .join("sessions")
+        let path = roko_core::layout::RokoLayout::for_project(&self.workdir)
+            .chat_sessions_dir()
             .join(format!("{session_id}.json"));
         let data = std::fs::read_to_string(&path).ok()?;
         // A session that does not parse, one with a mode no editor can name
@@ -1462,7 +1455,8 @@ impl SessionManager {
 
     /// Lists session IDs discovered on disk (not already in memory).
     fn discover_persisted_sessions(&self) -> Vec<AcpSession> {
-        let sessions_dir = self.workdir.join(".roko").join("sessions");
+        let sessions_dir =
+            roko_core::layout::RokoLayout::for_project(&self.workdir).chat_sessions_dir();
         let entries = match std::fs::read_dir(&sessions_dir) {
             Ok(entries) => entries,
             Err(_) => return Vec::new(),
@@ -1510,7 +1504,8 @@ impl SessionManager {
 
     /// Removes persisted sessions older than `max_age`.
     pub fn gc_old_sessions(&self, max_age: chrono::Duration) {
-        let sessions_dir = self.workdir.join(".roko").join("sessions");
+        let sessions_dir =
+            roko_core::layout::RokoLayout::for_project(&self.workdir).chat_sessions_dir();
         let entries = match std::fs::read_dir(&sessions_dir) {
             Ok(entries) => entries,
             Err(_) => return,
@@ -1807,12 +1802,12 @@ pub fn resolve_bare_mode(config_override: Option<bool>, workdir: &Path) -> bool 
     }
     // Auto-detect from workspace state:
     // A roko workspace has `.roko/` with state content, or `roko.toml` at root.
-    let roko_dir = workdir.join(".roko");
-    let has_roko_dir = roko_dir.is_dir()
-        && (roko_dir.join("state").is_dir()
-            || roko_dir.join("signals.jsonl").exists()
-            || roko_dir.join("engrams.jsonl").exists() // legacy name
-            || roko_dir.join("episodes.jsonl").exists());
+    let layout = roko_core::layout::RokoLayout::for_project(workdir);
+    let has_roko_dir = layout.root().is_dir()
+        && (layout.state_dir().is_dir()
+            || layout.signals_path().exists()
+            || layout.engrams_path().exists() // legacy name
+            || layout.episodes_path().exists());
     let has_config = workdir.join("roko.toml").is_file();
 
     // Full mode if this looks like a roko workspace, bare mode otherwise.

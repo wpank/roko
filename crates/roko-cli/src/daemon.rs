@@ -323,7 +323,7 @@ impl DaemonMode {
     #[must_use]
     pub fn with_workdir(workdir: &Path, session_id: String) -> Self {
         let config = DaemonConfig {
-            runtime_dir: workdir.join(".roko").join("run"),
+            runtime_dir: roko_fs::RokoLayout::for_project(workdir).daemon_runtime_dir(),
             session_id,
         };
         Self::new(config)
@@ -420,7 +420,9 @@ pub async fn daemon_start(workdir: &Path, foreground: bool, port: u16) -> Result
 
     // The detached parent returns immediately; the foreground child owns the
     // single-writer guard for the daemon's complete state-mutating lifetime.
-    let _workspace_lock = crate::workspace_lock::acquire_workspace_lock(&workdir.join(".roko"))?;
+    let _workspace_lock = crate::workspace_lock::acquire_workspace_lock(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    )?;
 
     let core_config = load_config_unified(workdir)?;
     // Refuse an unsafe bind before daemon.json and the loops (bug-96b6d9);
@@ -640,7 +642,7 @@ fn daemon_install_launchd() -> Result<()> {
     fs::create_dir_all(plist_dir).with_context(|| format!("create {}", plist_dir.display()))?;
 
     let home_dir = dirs::home_dir().context("resolve home directory")?;
-    let logs_dir = home_dir.join(".roko").join("logs");
+    let logs_dir = roko_fs::RokoLayout::for_project(&home_dir).logs_dir();
     fs::create_dir_all(&logs_dir).with_context(|| format!("create {}", logs_dir.display()))?;
 
     let plist = launchd::generate_plist(crate::DEFAULT_SERVE_PORT);
@@ -752,20 +754,7 @@ pub async fn daemon_status(workdir: &Path) -> Result<()> {
     }
 
     // PID is alive and HTTP is healthy — fetch richer IPC status.
-    let socket_path = daemon_bound_socket_path(&workdir);
-    let ipc_result: Option<DaemonStatusResponse> = match UnixStream::connect(&socket_path).await {
-        Err(_) => None,
-        Ok(mut stream) => {
-            let _ = stream.write_all(b"status").await;
-            let _ = stream.shutdown().await;
-            let mut buf = Vec::new();
-            if stream.read_to_end(&mut buf).await.is_ok() {
-                serde_json::from_slice(&buf).ok()
-            } else {
-                None
-            }
-        }
-    };
+    let ipc_result = ipc_status(&daemon_bound_socket_path(&workdir)).await;
 
     print_daemon_status_table(
         info.state.clone(),
@@ -801,31 +790,34 @@ pub async fn daemon_reload(workdir: &Path) -> Result<()> {
         .read_to_end(&mut buf)
         .await
         .context("read daemon reload response")?;
-    let response: DaemonReloadResponse = serde_json::from_slice(&buf).with_context(|| {
+    let reply: DaemonResponse = serde_json::from_slice(&buf).with_context(|| {
         format!(
             "parse daemon reload response from {}",
+            socket_path.display()
+        )
+    })?;
+    if !reply.ok {
+        return Err(anyhow!(
+            reply
+                .error
+                .unwrap_or_else(|| "daemon reload failed".to_string())
+        ));
+    }
+    let reload: DaemonReloadCounts = serde_json::from_value(reply.data).with_context(|| {
+        format!(
+            "read the daemon's reload counts from {}",
             socket_path.display()
         )
     })?;
 
     println!(
         "daemon {}: subscriptions={}, templates={}, loaded={}",
-        response.command, response.subscriptions, response.templates, response.loaded
+        reply.command, reload.subscriptions, reload.templates, reload.loaded
     );
-
-    if !response.warnings.is_empty() {
-        println!("warnings: {}", response.warnings.join("; "));
+    if !reload.warnings.is_empty() {
+        println!("warnings: {}", reload.warnings.join("; "));
     }
-
-    if response.ok {
-        Ok(())
-    } else {
-        Err(anyhow!(
-            response
-                .error
-                .unwrap_or_else(|| "daemon reload failed".to_string())
-        ))
-    }
+    Ok(())
 }
 
 /// Print daemon logs for the current working directory.
@@ -849,11 +841,13 @@ fn ensure_runtime_dirs(workdir: &Path) -> Result<()> {
 }
 
 fn daemon_root_dir(workdir: &Path) -> PathBuf {
-    workdir.join(".roko")
+    roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf()
 }
 
 fn daemon_logs_dir(workdir: &Path) -> PathBuf {
-    daemon_root_dir(workdir).join("logs")
+    roko_fs::RokoLayout::for_project(workdir).logs_dir()
 }
 
 fn daemon_json_path(workdir: &Path) -> PathBuf {
@@ -1074,6 +1068,8 @@ async fn print_recent_daemon_logs(path: &Path, lines: usize) -> Result<()> {
     Ok(())
 }
 
+/// What the daemon's `status` command reports, the `data` of its
+/// [`DaemonResponse`] ([`dispatch_daemon_cmd`]).
 #[derive(Debug, Deserialize)]
 struct DaemonStatusResponse {
     active_agents: usize,
@@ -1081,16 +1077,41 @@ struct DaemonStatusResponse {
     uptime_secs: u64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct DaemonReloadResponse {
-    ok: bool,
-    command: String,
+/// Ask the daemon listening on `socket_path` for its status; `None` when it
+/// cannot be asked, refuses, or its reply cannot be read.
+async fn ipc_status(socket_path: &Path) -> Option<DaemonStatusResponse> {
+    let mut stream = UnixStream::connect(socket_path).await.ok()?;
+    let _ = stream.write_all(b"status").await;
+    let _ = stream.shutdown().await;
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.ok()?;
+    let reply: DaemonResponse = serde_json::from_slice(&buf).ok()?;
+    if !reply.ok {
+        return None;
+    }
+    serde_json::from_value(reply.data).ok()
+}
+
+/// What the daemon's `reload` command reports, the `data` of its
+/// [`DaemonResponse`] ([`dispatch_daemon_cmd`]).
+#[derive(Debug, Deserialize)]
+struct DaemonReloadCounts {
     subscriptions: usize,
     templates: usize,
     loaded: usize,
     #[serde(default)]
     warnings: Vec<String>,
-    #[serde(default)]
+}
+
+/// How the daemon's own reload went ([`reload_daemon_runtime`]); the IPC
+/// reply carries it as a [`DaemonResponse`].
+#[derive(Debug)]
+struct DaemonReloadResponse {
+    ok: bool,
+    subscriptions: usize,
+    templates: usize,
+    loaded: usize,
+    warnings: Vec<String>,
     error: Option<String>,
 }
 
@@ -1163,7 +1184,7 @@ fn format_uptime(total_secs: u64) -> String {
 }
 
 async fn count_signals_processed(workdir: &Path) -> Result<usize> {
-    let path = workdir.join(".roko").join("engrams.jsonl");
+    let path = roko_fs::RokoLayout::for_project(workdir).engrams_path();
     match tokio::fs::read_to_string(&path).await {
         Ok(text) => Ok(text.lines().filter(|line| !line.trim().is_empty()).count()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(0),
@@ -1402,7 +1423,6 @@ async fn reload_daemon_runtime(state: &AppState) -> DaemonReloadResponse {
             error!(error = %err, "daemon config reload failed; keeping previous config");
             return DaemonReloadResponse {
                 ok: false,
-                command: "reload".to_string(),
                 subscriptions: 0,
                 templates: 0,
                 loaded: 0,
@@ -1428,7 +1448,6 @@ async fn reload_daemon_runtime(state: &AppState) -> DaemonReloadResponse {
 
     DaemonReloadResponse {
         ok: true,
-        command: "reload".to_string(),
         subscriptions: subscriptions_report,
         templates: templates_report.loaded,
         loaded: subscriptions_report + templates_report.loaded,
@@ -1575,12 +1594,13 @@ async fn graceful_shutdown_daemon(
 }
 
 async fn flush_daemon_artifacts(workdir: &Path) -> Result<()> {
-    flush_file(workdir.join(".roko").join("engrams.jsonl")).await?;
-    flush_file(workdir.join(".roko").join("episodes.jsonl")).await?;
-    flush_file(workdir.join(".roko").join("learn").join("heartbeat.json")).await?;
-    flush_file(workdir.join(".roko").join("learn").join("heartbeat.jsonl")).await?;
-    flush_file(workdir.join(".roko").join("logs").join("daemon.log")).await?;
-    flush_file(workdir.join(".roko").join("logs").join("daemon.err")).await?;
+    let layout = roko_fs::RokoLayout::for_project(workdir);
+    flush_file(layout.engrams_path()).await?;
+    flush_file(layout.episodes_path()).await?;
+    flush_file(layout.learn_dir().join("heartbeat.json")).await?;
+    flush_file(layout.learn_dir().join("heartbeat.jsonl")).await?;
+    flush_file(log_path(workdir, "daemon.log")).await?;
+    flush_file(log_path(workdir, "daemon.err")).await?;
     std::io::stdout().flush().context("flush stdout")?;
     std::io::stderr().flush().context("flush stderr")?;
     Ok(())
@@ -1632,7 +1652,9 @@ impl RepoSubscription {
     /// Create a subscription for a repository.
     #[must_use]
     pub fn new(id: String, repo_path: PathBuf, template: String, trigger: String) -> Self {
-        let state_dir = repo_path.join(".roko");
+        let state_dir = roko_fs::RokoLayout::for_project(&repo_path)
+            .root()
+            .to_path_buf();
         Self {
             id,
             repo_path,
@@ -2322,6 +2344,66 @@ mod tests {
         assert_eq!(again, bound);
         remove_daemon_socket(&workdir);
         assert!(!short_dir.exists());
+    }
+
+    /// A daemon's state for `workdir` with its IPC server listening, and the
+    /// token that stops the server.
+    async fn daemon_ipc_for(workdir: &Path) -> (Arc<AppState>, CancellationToken, JoinHandle<()>) {
+        let deploy_backend = Arc::from(
+            roko_serve::deploy::create_backend("manual", None, None, None).expect("manual backend"),
+        );
+        let runtime = crate::serve_runtime::RokoCliRuntime::new(
+            crate::config::Config::default(),
+            crate::config::RepoRegistry::default(),
+        );
+        let state = Arc::new(
+            AppState::new(
+                workdir.to_path_buf(),
+                runtime.into_arc(),
+                roko_core::config::schema::RokoConfig::default(),
+                deploy_backend,
+            )
+            .expect("serve state"),
+        );
+        let shutdown = CancellationToken::new();
+        let server = start_ipc_server(Arc::clone(&state), shutdown.clone())
+            .await
+            .expect("the daemon's IPC socket");
+        (state, shutdown, server)
+    }
+
+    /// bug-e81ad3: `roko daemon status` reads the uptime, agents and
+    /// subscriptions a running daemon reports over its IPC socket.
+    #[tokio::test]
+    async fn daemon_status_reads_the_ipc_status_reply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let workdir = dir.path();
+        let (state, shutdown, server) = daemon_ipc_for(workdir).await;
+
+        let status = ipc_status(&daemon_bound_socket_path(workdir))
+            .await
+            .expect("the daemon's status");
+        assert_eq!(status.active_agents, 0);
+        assert_eq!(status.subscriptions, state.subscriptions.all().len());
+        assert!(status.uptime_secs < 60, "{status:?}");
+
+        shutdown.cancel();
+        server.await.expect("the IPC server stops");
+    }
+
+    /// bug-6e20c3: `roko daemon reload` reloads a running daemon over its
+    /// IPC socket and reads the reply's counts.
+    #[tokio::test]
+    async fn daemon_reload_reads_the_ipc_reload_reply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let workdir = dir.path();
+        let (_state, shutdown, server) = daemon_ipc_for(workdir).await;
+
+        let reload = daemon_reload(workdir).await;
+        assert!(reload.is_ok(), "{reload:?}");
+
+        shutdown.cancel();
+        server.await.expect("the IPC server stops");
     }
 
     /// Verify that a dead PID results in `Stale` and that stale runtime files

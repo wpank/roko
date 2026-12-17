@@ -47,106 +47,10 @@ pub(crate) enum IndexCmd {
 
 pub(crate) fn cmd_index(cli: &Cli, cmd: IndexCmd) -> Result<i32> {
     let workdir = resolve_workdir(cli);
+    let target_of = |path: Option<PathBuf>| path.unwrap_or_else(|| workdir.clone());
     match cmd {
-        IndexCmd::Build { path } => {
-            let target = path.unwrap_or_else(|| workdir.clone());
-            let start = Instant::now();
-            let idx = roko_index::WorkspaceIndex::load(&target)
-                .with_context(|| format!("build index for {}", target.display()))?;
-            let elapsed = start.elapsed();
-            let stats = idx.stats();
-
-            // Persist to SQLite via IndexStore (atomic temp + rename).
-            let persist_start = Instant::now();
-            let file_records = index_file_records(&idx);
-            let rankings = index_ranking_records(&idx);
-            let store = roko_index::IndexStore::build_with_rankings(
-                idx.root(),
-                &idx.all_symbols(),
-                &idx.all_edges(),
-                &file_records,
-                &rankings,
-            )
-            .with_context(|| {
-                format!(
-                    "persist index to {}",
-                    roko_index::IndexStore::db_path_for(idx.root()).display()
-                )
-            })?;
-            let persist_elapsed = persist_start.elapsed();
-
-            println!(
-                "Index built in {:.2}s (SQLite persisted in {:.2}s)",
-                elapsed.as_secs_f64(),
-                persist_elapsed.as_secs_f64()
-            );
-            println!("  DB:      {}", store.db_path().display());
-            println!("  Files:   {}", stats.indexed_files);
-            println!("  Symbols: {}", stats.total_symbols);
-            println!("  Edges:   {}", stats.total_edges);
-            println!("  Rankings: {}", rankings.len());
-            for (lang, count) in &stats.languages {
-                println!("  {lang}: {count} files");
-            }
-            Ok(EXIT_SUCCESS)
-        }
-        IndexCmd::Rebuild { path } => {
-            let target = path.unwrap_or_else(|| workdir.clone());
-            // Safely remove the existing index database and its SQLite
-            // sidecars using root-validated deletion (backlog #362).
-            match roko_index::IndexStore::rebuild(&target) {
-                Ok(()) => {
-                    println!(
-                        "Removed old index: {}",
-                        roko_index::IndexStore::db_path_for(&target).display()
-                    );
-                }
-                Err(e) => {
-                    // If the DB does not exist, canonicalize may fail. That
-                    // is fine — there is nothing to remove.
-                    let db_path = roko_index::IndexStore::db_path_for(&target);
-                    if db_path.exists() {
-                        return Err(e)
-                            .with_context(|| format!("remove old index at {}", db_path.display()));
-                    }
-                }
-            }
-
-            // Rebuild from scratch.
-            let start = Instant::now();
-            let idx = roko_index::WorkspaceIndex::load(&target)
-                .with_context(|| format!("rebuild index for {}", target.display()))?;
-
-            // Persist the rebuilt index.
-            let file_records = index_file_records(&idx);
-            let rankings = index_ranking_records(&idx);
-            let store = roko_index::IndexStore::build_with_rankings(
-                idx.root(),
-                &idx.all_symbols(),
-                &idx.all_edges(),
-                &file_records,
-                &rankings,
-            )
-            .with_context(|| {
-                format!(
-                    "persist rebuilt index to {}",
-                    roko_index::IndexStore::db_path_for(idx.root()).display()
-                )
-            })?;
-
-            let elapsed = start.elapsed();
-            let stats = idx.stats();
-            println!("Index rebuilt in {:.2}s", elapsed.as_secs_f64());
-            println!("  DB:      {}", store.db_path().display());
-            println!("  Files:   {}", stats.indexed_files);
-            println!("  Symbols: {}", stats.total_symbols);
-            println!("  Edges:   {}", stats.total_edges);
-            println!("  Rankings: {}", rankings.len());
-            for (lang, count) in &stats.languages {
-                println!("  {lang}: {count} files");
-            }
-            Ok(EXIT_SUCCESS)
-        }
+        IndexCmd::Build { path } => index_build(&target_of(path)),
+        IndexCmd::Rebuild { path } => index_rebuild(&target_of(path)),
         IndexCmd::Search {
             query,
             kind,
@@ -154,118 +58,187 @@ pub(crate) fn cmd_index(cli: &Cli, cmd: IndexCmd) -> Result<i32> {
             file_pattern,
             limit,
             path,
-        } => {
-            let target = path.unwrap_or_else(|| workdir.clone());
-
-            // Try to reuse an existing persistent index first.
-            let idx = match index_load_or_build(&target) {
-                Ok(idx) => idx,
-                Err(e) => {
-                    return Err(e)
-                        .with_context(|| format!("load or build index for {}", target.display()));
-                }
-            };
-
-            let sym_kind = if let Some(ref k) = kind {
-                Some(parse_symbol_kind(k)?)
-            } else {
-                None
-            };
-
-            let index_query = roko_index::IndexQuery {
+        } => index_search(
+            &target_of(path),
+            roko_index::IndexQuery {
                 strategy,
-                query: query.clone(),
-                kind: sym_kind,
+                query,
+                kind: kind.as_deref().map(parse_symbol_kind).transpose()?,
                 file_pattern,
                 limit,
-            };
+            },
+        ),
+        IndexCmd::Stats { path } => index_stats(&target_of(path)),
+    }
+}
 
-            let results = index_query.execute(&idx)?;
-            if results.is_empty() {
-                println!("No results found for \"{query}\"");
-            } else {
-                println!("{:<50} {:<10} {:<6} {:<8}", "NAME", "KIND", "LINE", "SCORE");
-                println!("{}", "-".repeat(76));
-                for r in &results {
-                    println!(
-                        "{:<50} {:<10} {:<6} {:.4}",
-                        r.symbol.id.symbol_name,
-                        format!("{:?}", r.symbol.id.kind),
-                        r.symbol.line,
-                        r.score,
-                    );
-                }
-                println!("\n{} result(s)", results.len());
-            }
-            Ok(EXIT_SUCCESS)
+/// Persist `idx` to its SQLite store (atomic temp + rename), with its
+/// rankings; `what` names the index in the error (`index`, `rebuilt index`).
+fn persist_index(
+    idx: &roko_index::WorkspaceIndex,
+    what: &str,
+) -> Result<(roko_index::IndexStore, usize)> {
+    let file_records = index_file_records(idx);
+    let rankings = index_ranking_records(idx);
+    let store = roko_index::IndexStore::build_with_rankings(
+        idx.root(),
+        &idx.all_symbols(),
+        &idx.all_edges(),
+        &file_records,
+        &rankings,
+    )
+    .with_context(|| {
+        format!(
+            "persist {what} to {}",
+            roko_index::IndexStore::db_path_for(idx.root()).display()
+        )
+    })?;
+    Ok((store, rankings.len()))
+}
+
+/// What a built index holds: its database, files, symbols, edges, rankings
+/// and the files of each language.
+fn print_index_contents(
+    store: &roko_index::IndexStore,
+    idx: &roko_index::WorkspaceIndex,
+    rankings: usize,
+) {
+    let stats = idx.stats();
+    println!("  DB:      {}", store.db_path().display());
+    println!("  Files:   {}", stats.indexed_files);
+    println!("  Symbols: {}", stats.total_symbols);
+    println!("  Edges:   {}", stats.total_edges);
+    println!("  Rankings: {rankings}");
+    for (lang, count) in &stats.languages {
+        println!("  {lang}: {count} files");
+    }
+}
+
+/// `roko index build`: index `target` and persist it.
+fn index_build(target: &Path) -> Result<i32> {
+    let start = Instant::now();
+    let idx = roko_index::WorkspaceIndex::load(target)
+        .with_context(|| format!("build index for {}", target.display()))?;
+    let elapsed = start.elapsed();
+
+    let persist_start = Instant::now();
+    let (store, rankings) = persist_index(&idx, "index")?;
+    println!(
+        "Index built in {:.2}s (SQLite persisted in {:.2}s)",
+        elapsed.as_secs_f64(),
+        persist_start.elapsed().as_secs_f64()
+    );
+    print_index_contents(&store, &idx, rankings);
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko index rebuild`: remove `target`'s index database and its SQLite
+/// sidecars with root-validated deletion (backlog #362), then build it again.
+fn index_rebuild(target: &Path) -> Result<i32> {
+    let db_path = roko_index::IndexStore::db_path_for(target);
+    match roko_index::IndexStore::rebuild(target) {
+        Ok(()) => println!("Removed old index: {}", db_path.display()),
+        // Without a database, canonicalize may fail, and nothing is removed.
+        Err(e) if db_path.exists() => {
+            return Err(e).with_context(|| format!("remove old index at {}", db_path.display()));
         }
-        IndexCmd::Stats { path } => {
-            let target = path.unwrap_or_else(|| workdir.clone());
+        Err(_) => {}
+    }
 
-            // Read stats from the persistent DB only — never trigger a full
-            // in-memory build here, which would walk the entire workspace
-            // (potentially millions of lines) and hang indefinitely on large
-            // repos.  If no DB exists, tell the user how to build one.
-            let db_path = roko_index::IndexStore::db_path_for(&target);
-            if !db_path.exists() {
-                eprintln!(
-                    "No index database found at {}.\n\
-                    Run `roko index build` to build the index first.",
-                    db_path.display()
-                );
-                return Ok(EXIT_SUCCESS);
+    let start = Instant::now();
+    let idx = roko_index::WorkspaceIndex::load(target)
+        .with_context(|| format!("rebuild index for {}", target.display()))?;
+    let (store, rankings) = persist_index(&idx, "rebuilt index")?;
+    println!("Index rebuilt in {:.2}s", start.elapsed().as_secs_f64());
+    print_index_contents(&store, &idx, rankings);
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko index search`: run `query` on `target`'s index, built first when
+/// there is none.
+fn index_search(target: &Path, query: roko_index::IndexQuery) -> Result<i32> {
+    let idx = index_load_or_build(target)
+        .with_context(|| format!("load or build index for {}", target.display()))?;
+    let results = query.execute(&idx)?;
+    if results.is_empty() {
+        println!("No results found for \"{}\"", query.query);
+        return Ok(EXIT_SUCCESS);
+    }
+    println!("{:<50} {:<10} {:<6} {:<8}", "NAME", "KIND", "LINE", "SCORE");
+    println!("{}", "-".repeat(76));
+    for r in &results {
+        println!(
+            "{:<50} {:<10} {:<6} {:.4}",
+            r.symbol.id.symbol_name,
+            format!("{:?}", r.symbol.id.kind),
+            r.symbol.line,
+            r.score,
+        );
+    }
+    println!("\n{} result(s)", results.len());
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko index stats`: what `target`'s index database holds. It reads the
+/// database only and never builds an index in memory, which would walk the
+/// whole workspace and can hang on a large repository; without a database
+/// it says how to build one.
+fn index_stats(target: &Path) -> Result<i32> {
+    let db_path = roko_index::IndexStore::db_path_for(target);
+    if !db_path.exists() {
+        eprintln!(
+            "No index database found at {}.\n\
+            Run `roko index build` to build the index first.",
+            db_path.display()
+        );
+        return Ok(EXIT_SUCCESS);
+    }
+
+    match roko_index::IndexStore::open_readonly(target) {
+        Ok(store) => {
+            println!("=== Index Statistics ===\n");
+            println!("Database:        {}", db_path.display());
+            if let Ok(meta) = store.meta() {
+                println!("Schema version:  {}", meta.schema_version);
+                println!("Index version:   {}", meta.index_version);
+                println!("Features:        {}", meta.feature_fingerprint);
             }
-
-            match roko_index::IndexStore::open_readonly(&target) {
-                Ok(store) => {
-                    println!("=== Index Statistics ===\n");
-                    println!("Database:        {}", db_path.display());
-
-                    if let Ok(meta) = store.meta() {
-                        println!("Schema version:  {}", meta.schema_version);
-                        println!("Index version:   {}", meta.index_version);
-                        println!("Features:        {}", meta.feature_fingerprint);
-                    }
-
-                    if let Ok(count) = store.inner().symbol_count() {
-                        println!("Total symbols:   {count}");
-                    }
-                    if let Ok(count) = store.inner().edge_count() {
-                        println!("Total edges:     {count}");
-                    }
-                    if let Ok(count) = store.inner().ranking_count() {
-                        println!("Rankings:        {count}");
-                    }
-                }
-                Err(roko_index::IndexStoreError::VersionMismatch { stored, expected }) => {
-                    eprintln!(
-                        "Index schema version mismatch (stored {stored}, expected {expected}).\n\
-                        Run `roko index rebuild` to update the index."
-                    );
-                }
-                Err(roko_index::IndexStoreError::RootMismatch { stored, requested }) => {
-                    eprintln!(
-                        "Index root mismatch (stored {stored}, requested {requested}).\n\
-                        Run `roko index rebuild` to update the index."
-                    );
-                }
-                Err(roko_index::IndexStoreError::Corrupt(msg)) => {
-                    eprintln!(
-                        "Index database is corrupt: {msg}\n\
-                        Run `roko index rebuild` to recreate it."
-                    );
-                }
-                Err(roko_index::IndexStoreError::Locked(msg)) => {
-                    anyhow::bail!("index database locked: {msg}");
-                }
-                Err(roko_index::IndexStoreError::Other(e)) => {
-                    return Err(e).context("open index database");
-                }
+            if let Ok(count) = store.inner().symbol_count() {
+                println!("Total symbols:   {count}");
             }
-
-            Ok(EXIT_SUCCESS)
+            if let Ok(count) = store.inner().edge_count() {
+                println!("Total edges:     {count}");
+            }
+            if let Ok(count) = store.inner().ranking_count() {
+                println!("Rankings:        {count}");
+            }
+        }
+        Err(roko_index::IndexStoreError::VersionMismatch { stored, expected }) => {
+            eprintln!(
+                "Index schema version mismatch (stored {stored}, expected {expected}).\n\
+                Run `roko index rebuild` to update the index."
+            );
+        }
+        Err(roko_index::IndexStoreError::RootMismatch { stored, requested }) => {
+            eprintln!(
+                "Index root mismatch (stored {stored}, requested {requested}).\n\
+                Run `roko index rebuild` to update the index."
+            );
+        }
+        Err(roko_index::IndexStoreError::Corrupt(msg)) => {
+            eprintln!(
+                "Index database is corrupt: {msg}\n\
+                Run `roko index rebuild` to recreate it."
+            );
+        }
+        Err(roko_index::IndexStoreError::Locked(msg)) => {
+            anyhow::bail!("index database locked: {msg}");
+        }
+        Err(roko_index::IndexStoreError::Other(e)) => {
+            return Err(e).context("open index database");
         }
     }
+    Ok(EXIT_SUCCESS)
 }
 
 /// Convert the in-memory workspace index into [`roko_index::FileRecord`]s for

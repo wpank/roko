@@ -163,8 +163,7 @@ nothing registers is a candidate once it is old enough. It keeps the newest fini
 revision's, never touches a run without a terminal summary or a live log, refuses symlinks and paths outside the
 workspace, and skips an entry whose lock (a workspace, a Cargo profile, a log writer) another process holds; with
 `--apply`, a skipped entry makes the command exit 1. `./dev.sh cache` runs the same command through
-`target/debug/roko` or `target/release/roko`. `roko serve` offers it as `GET /api/cache/status` and
-`POST /api/cache/prune`.
+`target/debug/roko` or `target/release/roko`. `roko serve` has no cache routes.
 
 ---
 

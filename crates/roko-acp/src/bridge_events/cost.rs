@@ -217,7 +217,7 @@ pub(crate) async fn append_acp_episode(
         episode.failure_reason = Some(failure_reason);
     }
 
-    let episodes_path = workdir.join(".roko").join("episodes.jsonl");
+    let episodes_path = roko_core::layout::RokoLayout::for_project(workdir).episodes_path();
     if let Some(parent) = episodes_path.parent() {
         let _ = tokio::fs::create_dir_all(parent).await;
     }
@@ -259,8 +259,8 @@ pub(crate) fn acp_dream_due(workdir: &Path, config: &RokoConfig) -> Option<usize
         return None;
     }
 
-    let episodes_path = workdir.join(".roko").join("episodes.jsonl");
-    let dream_dir = workdir.join(".roko").join("dreams");
+    let episodes_path = roko_core::layout::RokoLayout::for_project(workdir).episodes_path();
+    let dream_dir = roko_core::layout::RokoLayout::for_project(workdir).dreams_dir();
 
     // Count episodes since the last dream report.  Both helpers are
     // cheap (file I/O only, no LLM calls) so running them on the
@@ -472,7 +472,7 @@ pub(crate) fn acp_efficiency_event(
 /// before this returns: a prompt's learning records settle before the prompt
 /// does (bug-0e081d). A failure is logged and swallowed.
 pub(crate) async fn emit_acp_efficiency_event(workdir: &Path, event: AgentEfficiencyEvent) {
-    let path = workdir.join(".roko").join("learn").join("efficiency.jsonl");
+    let path = roko_core::layout::RokoLayout::for_project(workdir).efficiency_path();
 
     let written = task::spawn_blocking(move || {
         let line = match serde_json::to_string(&event) {
@@ -548,11 +548,12 @@ pub(crate) fn acp_routing_context(
     // .roko/state/daimon.json for old workspaces that haven't migrated yet.
     // We read-only — the orchestrator is the sole writer of DaimonState.
     let daimon_policy = {
-        let canonical = workdir.join(".roko").join("daimon").join("affect.json");
+        let layout = roko_core::layout::RokoLayout::for_project(workdir);
+        let canonical = layout.daimon_affect_path();
         let daimon_path = if canonical.exists() {
             canonical
         } else {
-            workdir.join(".roko").join("state").join("daimon.json")
+            layout.legacy_daimon_state_path()
         };
 
         if daimon_path.exists() {

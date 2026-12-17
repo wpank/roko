@@ -758,7 +758,7 @@ pub struct IssueRelayTokenResponse {
 // ─── Relay token storage helpers ─────────────────────────────────────────────
 
 fn relay_tokens_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("relay-tokens.json")
+    roko_fs::RokoLayout::for_project(workdir).relay_tokens_path()
 }
 
 #[derive(Deserialize)]
@@ -1249,13 +1249,13 @@ fn audit_actor(context: Option<&Extension<AuthContext>>) -> String {
 // ─── API key storage helpers ────────────────────────────────────────────────
 
 fn api_keys_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("api-keys.json")
+    roko_fs::RokoLayout::for_project(workdir).api_keys_path()
 }
 
 // ─── Agent token storage helpers ────────────────────────────────────────────
 
 fn agent_tokens_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("agent-tokens.json")
+    roko_fs::RokoLayout::for_project(workdir).agent_tokens_path()
 }
 
 // ─── API key handlers ───────────────────────────────────────────────────────

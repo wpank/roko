@@ -338,7 +338,7 @@ pub(crate) fn run_retrieve(args: &serde_json::Value, workdir: &Path) -> Result<S
 
     // ── Episode log search ──────────────────────────────────────────────────
     if source == "all" || source == "episodes" {
-        let episodes_path = workdir.join(".roko").join("episodes.jsonl");
+        let episodes_path = roko_core::layout::RokoLayout::for_project(workdir).episodes_path();
         if let Ok(text) = std::fs::read_to_string(&episodes_path) {
             let query_lower = query.to_lowercase();
             let matches: Vec<&str> = text

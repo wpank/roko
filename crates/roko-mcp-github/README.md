@@ -22,8 +22,7 @@ Who runs the binary:
 - any agent whose MCP config names it.
 
 roko-std's tool catalog (`crates/roko-std/src/tool/builtin/github.rs`) lists the same tools under this server's
-name, so permission checks and tool listings know them before the server runs. roko serve's integration catalog
-(`crates/roko-serve/src/integrations.rs`) names it too.
+name, so permission checks and tool listings know them before the server runs.
 
 ## Main types and functions
 

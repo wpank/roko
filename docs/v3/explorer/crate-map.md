@@ -45,7 +45,7 @@ graph TB
         agent["<b>roko-agent</b><br/><sub>12 providers, tool loop,<br/>MCP, safety</sub>"]
         compose["<b>roko-compose</b><br/><sub>9-layer prompts,<br/>11 templates</sub>"]
         gate["<b>roko-gate</b><br/><sub>gates, 7 rungs,<br/>adaptive EMA</sub>"]
-        conductor["<b>roko-conductor</b><br/><sub>12 watchers,<br/>circuit breaker</sub>"]
+        conductor["<b>roko-conductor</b><br/><sub>attempt watchers,<br/>circuit breaker</sub>"]
     end
 
     %% ── Tier 4: Learning and Memory ──────────────────────────────

@@ -2,6 +2,11 @@
 
 > Depth file for [30-CONDUCTOR.md](../../30-CONDUCTOR.md) section 6.
 > Source: `crates/roko-conductor/src/stuck_detection.rs`
+>
+> **Status:** `roko-conductor` exports the stuck detector, the `MetaCognitionHook`
+> and the `CooldownFilter`, but nothing outside the crate calls them, and the
+> Conductor's evaluation does not either. On a plan run the watchers and the stall
+> watchdog do this work.
 
 ---
 
@@ -201,16 +206,17 @@ the detector has insufficient variety. The modular architecture supports expansi
 |-----------|---------------|-----------------|
 | Identical compile errors | CompileLoop | compile-fail-repeat watcher |
 | Zero output | EmptyOutput | ghost-turn watcher |
-| No file changes | NoProgress | (not directly covered) |
-| Identical actions | OutputLoop | stuck-pattern watcher |
+| Repeated output | OutputLoop | ghost-turn watcher (a message that repeats the previous one) |
+| No file changes | NoProgress | (not covered) |
 | Gate failure cycling | GateLoop | iteration-loop watcher |
-| Cost overrun | (not covered) | cost-overrun watcher |
-| Context pressure | (not covered) | context-window-pressure watcher |
+| Rising test failures | (not covered) | test-failure-budget watcher |
+| Context pressure | ContextPressure | (not covered) |
 
 The overlaps are intentional -- the stuck detector provides a complementary
 detection mechanism with different thresholds and detection logic. The watcher
 ensemble operates on the signal stream (structured data). The stuck detector can
-operate on raw agent output (unstructured data).
+operate on raw agent output (unstructured data). Only the watchers run on a plan
+run: nothing outside `roko-conductor` calls the stuck detector.
 
 ---
 

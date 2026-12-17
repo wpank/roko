@@ -103,8 +103,8 @@ cargo bench -p roko-core
   portal's `apps/portal/src/test/wire.test.ts`.
 - `tests/config_loader_integration.rs`: discovery, the global merge, environment overrides and validation.
 - `tests/layout_ratchet.rs`: counts the `.roko` paths each crate's production code builds by hand
-  (`.join(".roko")`) and fails when a crate has more than its entry in the table allows; lower an entry when a
-  crate migrates to `RokoLayout`.
+  (`.join(".roko")`) and fails when a crate has more than its entry in the table allows. The table is empty: every
+  crate builds its `.roko` paths through `RokoLayout` (find-77b85c).
 - `tests/property_tests.rs`: proptest properties of the kernel types.
 - Unit tests in `src/config/schema.rs` parse example configs from `examples/`; `src/config/fingerprint.rs` checks
   the golden vectors in `src/config/config_fingerprint_golden.json`. The benchmarks are in `benches/`.

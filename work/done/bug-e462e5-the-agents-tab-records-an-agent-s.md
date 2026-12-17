@@ -2,15 +2,16 @@
 id = "bug-e462e5"
 kind = "bug"
 title = "The Agents tab records an agent's first output lines twice: the snapshot's task-output ring is taken in before the AgentOutput events that filled it"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-cli/tui"]
 created = 2026-12-16
-updated = 2026-12-16
-last_verified = 2026-12-16
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "fc1586100"
 source = "agent:refactor-2026-12-09 R2-13 (tui), while fixing bug-3587b3"
 discovered_from = "bug-3587b3"
 anchors = ["crates/roko-cli/src/tui/state/mod.rs::AgentOutputHistory::ingest_ring", "crates/roko-cli/src/tui/app/channels.rs::App::drain_background_channels", "crates/roko-cli/src/tui/state/signals.rs::TuiState::ingest_agent_output"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["bug-2ee275", "gap-aabeff", "
 
 [[verify]]
 command = "grep -rqw 'fn first_agent_output_line_is_recorded_once' crates/roko-cli/src/tui && cargo test -p roko-cli --lib first_agent_output_line_is_recorded_once"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T11:21:37Z"
+commit = "fc1586100"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-17T10:40:59Z"
+forced = false
+evidence = "AgentOutputHistory keeps the ring lines taken in since the last live line (ring_unmatched); TuiState::ingest_agent_output goes through ingest_live_line, which takes a matching line as already recorded. first_agent_output_line_is_recorded_once (red first: two records for hello) passes; rcargo test -p roko-cli --lib tui:: 697 passed"
 +++
 
 ## Problem

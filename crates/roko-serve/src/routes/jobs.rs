@@ -771,7 +771,7 @@ enum ServerEventKind {
 }
 
 fn jobs_dir(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("jobs")
+    roko_fs::RokoLayout::for_project(workdir).jobs_dir()
 }
 fn job_path(workdir: &Path, id: &str) -> PathBuf {
     jobs_dir(workdir).join(format!("{id}.json"))

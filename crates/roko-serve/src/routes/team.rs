@@ -470,7 +470,7 @@ fn team_store_guard() -> MutexGuard<'static, ()> {
 }
 
 fn team_dir(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("team")
+    roko_fs::RokoLayout::for_project(workdir).team_dir()
 }
 
 fn members_path(workdir: &Path) -> PathBuf {

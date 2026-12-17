@@ -238,7 +238,8 @@ impl McpRuntime {
     }
 
     /// Compose built-in handlers with the retained MCP clients, each held to
-    /// its server's trust tier.
+    /// its server's trust tier by what its tools' definitions say a call
+    /// needs.
     ///
     /// The static resolver wins on collisions, matching the dynamic registry's
     /// default built-in-first policy.
@@ -246,7 +247,8 @@ impl McpRuntime {
     pub fn resolver(&self, static_resolver: Arc<dyn HandlerResolver>) -> Arc<dyn HandlerResolver> {
         Arc::new(McpRuntimeResolver {
             inner: McpHandlerResolver::new(static_resolver, self.clients.as_ref().clone())
-                .with_server_tiers(self.server_tiers.as_ref().clone()),
+                .with_server_tiers(self.server_tiers.as_ref().clone())
+                .with_tools(&self.tools),
             _runtime: self.clone(),
         })
     }
@@ -908,7 +910,15 @@ done
             }),
         )]);
         let tref = Arc::clone(&transport);
-        let tools = vec![mcp_to_tool_def(&fake_mcp_tool("read_file"), "fs")];
+        // A local read, read-only and closed-world by its annotations, which
+        // the default `sandboxed` tier serves.
+        let mut read_file = fake_mcp_tool("read_file");
+        read_file.annotations = Some(crate::mcp::McpToolAnnotations {
+            read_only_hint: Some(true),
+            open_world_hint: Some(false),
+            ..Default::default()
+        });
+        let tools = vec![mcp_to_tool_def(&read_file, "fs")];
         let clients = HashMap::from([(
             "fs".to_string(),
             Arc::new(McpClient::new(transport as McpRuntimeTransport)),
@@ -972,6 +982,85 @@ done
             }
             other => panic!("expected the server's error, got {other:?}"),
         }
+    }
+
+    /// roko-mcp-github's `tools/list` entries for a merge, a close and a
+    /// comment (`crates/roko-mcp-github/src/main.rs`), annotations and all.
+    fn github_write_tools() -> Vec<McpToolDef> {
+        let hints = |destructive: bool| {
+            serde_json::json!({
+                "readOnlyHint": false,
+                "destructiveHint": destructive,
+                "idempotentHint": false,
+                "openWorldHint": true
+            })
+        };
+        serde_json::from_value(serde_json::json!([
+            {"name": "github.merge_pr", "inputSchema": {"type": "object"}, "annotations": hints(true)},
+            {"name": "github.close_issue", "inputSchema": {"type": "object"}, "annotations": hints(true)},
+            {"name": "github.comment_pr", "inputSchema": {"type": "object"}, "annotations": hints(false)},
+        ]))
+        .expect("tools/list entries")
+    }
+
+    /// gap-dc69ae: a tool's capability comes from its MCP annotations, not
+    /// from words in its name. `merge_pr`, `close_issue` and `comment_pr`
+    /// say they change GitHub, so a `sandboxed` server (the tier a server
+    /// with no `tier` gets) may run none of them, and the call never
+    /// reaches it; a `standard` server may.
+    #[tokio::test]
+    async fn a_sandboxed_server_may_not_merge() {
+        let tools: Vec<ToolDef> = github_write_tools()
+            .iter()
+            .map(|tool| mcp_to_tool_def(tool, "gh"))
+            .collect();
+        let ctx = ToolContext::testing("/tmp/mcp-tier-github");
+        for tool in [
+            "gh.github.merge_pr",
+            "gh.github.close_issue",
+            "gh.github.comment_pr",
+        ] {
+            let (transport, _) = FakeTransport::ok(vec![]);
+            let sent = Arc::clone(&transport);
+            let clients = HashMap::from([(
+                "gh".to_string(),
+                Arc::new(McpClient::new(transport as McpRuntimeTransport)),
+            )]);
+            let resolver =
+                McpRuntime::from_clients(tools.clone(), clients).resolver(Arc::new(|_: &str| None));
+            let result = resolver
+                .resolve(tool)
+                .expect("an MCP tool")
+                .execute(ToolCall::new("c", tool, serde_json::json!({})), &ctx)
+                .await;
+            match result {
+                roko_core::tool::ToolResult::Err(roko_core::tool::ToolError::PermissionDenied(
+                    reason,
+                )) => assert!(reason.contains("`sandboxed`"), "{tool}: {reason}"),
+                other => panic!("a sandboxed server ran {tool}: {other:?}"),
+            }
+            assert!(sent.take_requests().is_empty(), "{tool} reached the server");
+        }
+
+        let (transport, _) = FakeTransport::ok(vec![ok_resp(
+            1,
+            serde_json::json!({"content": [{"type": "text", "text": "merged"}], "isError": false}),
+        )]);
+        let clients = HashMap::from([(
+            "gh".to_string(),
+            Arc::new(McpClient::new(transport as McpRuntimeTransport)),
+        )]);
+        let merged = McpRuntime::from_clients(tools, clients)
+            .with_server_tiers(HashMap::from([("gh".to_string(), PluginTier::Standard)]))
+            .resolver(Arc::new(|_: &str| None))
+            .resolve("gh.github.merge_pr")
+            .expect("an MCP tool")
+            .execute(
+                ToolCall::new("c", "gh.github.merge_pr", serde_json::json!({})),
+                &ctx,
+            )
+            .await;
+        assert_eq!(merged.text_content(), "merged");
     }
 
     #[test]

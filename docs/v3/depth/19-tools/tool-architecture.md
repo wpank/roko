@@ -1,31 +1,38 @@
 # Tool Architecture
 
-> Depth file for [19-TOOLS-PLUGINS](../../19-TOOLS-PLUGINS.md) -- ToolDef pattern,
-> ToolContext, ToolResult, three permission tiers, tool composition, and the
+> Depth file for [19-TOOLS-PLUGINS](../../19-TOOLS-PLUGINS.md) -- the ToolDef pattern,
+> permission flags and categories, ToolResult, ToolContext, tool composition, and the
 > cognitive loop integration.
 
 ---
 
 ## 1. The ToolDef Pattern
 
-Every tool in Roko is a module exporting a `ToolDef` struct. `ToolDef` is the
-canonical declaration format -- a compile-time constant describing the tool's
-name, description, category, permission flags, parameter schema, and source
-provenance.
+Every tool roko-std ships is a module whose `tool_def()` builds its `ToolDef`, the canonical
+declaration of a tool: name, description, parameter schema, category, permission flags,
+limits and source provenance. `ToolDef` does not hold the handler that runs the tool
+(`ToolHandler`, section 3).
 
 ### 1.1 Core Struct
 
 ```rust
-// crates/roko-core/src/tool.rs
+// crates/roko-core/src/tool/def.rs
 pub struct ToolDef {
-    pub name: String,           // snake_case or namespace.action
-    pub description: String,    // LLM-facing: when to call, what it returns
-    pub category: ToolCategory, // drives profile filtering
-    pub permission: ToolPermission, // read/write/exec/network flags
-    pub parameters: ToolSchema, // JSON Schema for input
-    pub source: ToolSource,     // Builtin, Mcp, or Plugin
+    pub name: String,                 // snake_case, or <namespace>.<tool>
+    pub description: String,          // LLM-facing: when to call, what it returns
+    pub parameters: ToolSchema,       // JSON Schema for the arguments
+    pub category: ToolCategory,       // what it touches; no runtime decision reads it
+    pub permission: ToolPermission,   // the capabilities it needs
+    pub timeout_ms: u64,              // wall-clock limit per call
+    pub concurrency: ToolConcurrency, // Serial or Parallel within a turn
+    pub idempotent: bool,             // a repeated identical call changes nothing more
+    pub source: ToolSource,           // Builtin, Mcp, WebSearch, Retrieval or Plugin
+    pub metadata: Option<serde_json::Value>, // source-specific, e.g. MCP annotations
 }
 ```
+
+`ToolDef::new(name, description, category, permission)` fills in the rest with defaults: an
+open object schema, 60 seconds, `Parallel`, not idempotent, `Builtin`.
 
 ### 1.2 ToolPermission Flags
 
@@ -33,39 +40,51 @@ pub struct ToolDef {
 pub struct ToolPermission {
     pub read: bool,
     pub write: bool,
-    pub execute: bool,
+    pub exec: bool,
+    pub git: bool,
     pub network: bool,
 }
 ```
 
-Named constructors provide ergonomic defaults:
+Each flag is `true` when the tool needs that capability. `ToolPermission::satisfied_by`
+checks the flags against a grant (`ToolPermissions`); a flag the tool does not set is not
+checked, so a tool with no flags runs under any grant. Named constructors:
 
-| Constructor | read | write | execute | network | Typical tools |
-|---|---|---|---|---|---|
-| `read_only()` | true | false | false | false | `read_file`, `grep`, `glob`, `ls` |
-| `writes()` | true | true | false | false | `write_file`, `edit_file`, `notebook_edit` |
-| `executes()` | true | true | true | false | `bash`, `run_tests` |
-| `network()` | true | false | false | true | `web_fetch`, `web_search` |
+| Constructor | Flags set | roko's tools |
+|---|---|---|
+| `read_only()` | `read` | `read_file`, `grep`, `glob`, `ls` |
+| `writes()` | `read`, `write` | `write_file`, `edit_file`, `multi_edit`, `apply_patch`, `notebook_edit`, `task` |
+| `executes()` | `read`, `exec` | `bash`, `run_tests` |
+| `writes_and_executes()` | `read`, `write`, `exec` | none |
+| `git_ops()` | `read`, `write`, `exec`, `git` | none |
+| `networked()` | `read`, `network` | `web_fetch`, `web_search` |
+| `default()` | none | `todo_write`, `exit_plan_mode` |
 
 ### 1.3 ToolCategory Taxonomy
 
-| Category | Description | Examples |
+| Category | What the tool touches | roko's tools |
 |---|---|---|
-| `Read` | Read-only data access | `read_file`, `glob`, `grep`, `ls` |
-| `Write` | File creation/modification | `write_file`, `edit_file`, `multi_edit` |
-| `Exec` | Process execution | `bash`, `run_tests` |
-| `Web` | Network access | `web_fetch`, `web_search` |
-| `Planning` | Task/plan management | `todo_write`, `exit_plan_mode` |
-| `Agent` | Sub-agent delegation | `task` |
-| `Mcp` | MCP-proxied tools | All `github.*` tools |
+| `Read` | Reads, globs or searches files without changing them | `read_file`, `glob`, `grep`, `ls` |
+| `Write` | Writes or edits files in the worktree | `write_file`, `edit_file`, `multi_edit`, `apply_patch` |
+| `Exec` | Runs shell commands or subprocesses | `bash`, `run_tests` |
+| `Git` | Git operations | none |
+| `Network` | Outbound network requests | `web_fetch`, `web_search` |
+| `Meta` | Task delegation, plan mode, the agent's todo list | `task`, `todo_write`, `exit_plan_mode` |
+| `Notebook` | Notebook (`.ipynb`) cells | `notebook_edit` |
+| `Mcp` | Served by an MCP server | the `github.*` tools |
+
+The category describes; the permission flags decide. [Tool Categories](tool-categories.md)
+has the category and flags of every tool roko ships, MCP, plugin and chain tools included.
 
 ### 1.4 ToolSource Provenance
 
 ```rust
 pub enum ToolSource {
-    Builtin,                    // compiled into roko-std
-    Mcp { server: String },     // discovered from MCP server
-    Plugin { name: String },    // declared by plugin manifest
+    Builtin,                                                    // compiled into roko-std
+    Mcp { server: String },                                     // discovered from an MCP server
+    WebSearch { provider: String, config: serde_json::Value },  // a provider's native web search
+    Retrieval { knowledge_id: String },                         // a provider's native retrieval
+    Plugin { name: String },                                    // declared by a plugin manifest
 }
 ```
 
@@ -76,48 +95,43 @@ from local handler checks in `validate_tool_catalog()`.
 
 ## 2. ToolResult Format
 
-All tools return `ToolResult`, which includes expected/actual fields for ground
-truth verification on write tools:
+A tool returns a `ToolResult` (`crates/roko-core/src/tool/call.rs`):
 
 ```rust
-pub struct ToolResult {
-    pub data: serde_json::Value,
-    pub is_error: bool,
-    pub schema_version: u32,
-    pub expected_outcome: Option<String>,
-    pub actual_outcome: Option<String>,
-    pub ground_truth_source: Option<String>,
-}
-
-impl ToolResult {
-    pub fn read<T: Serialize>(data: T) -> Self { /* ... */ }
-    pub fn write<T: Serialize>(
-        data: T, expected: impl Into<String>,
-        actual: impl Into<String>, source: impl Into<String>,
-    ) -> Self { /* ... */ }
+pub enum ToolResult {
+    Ok {
+        content: Vec<ToolResultContent>, // Text { text } or Image { media_type, data }
+        is_structured: bool,             // the text is a JSON document
+        artifacts: Vec<Artifact>,        // side-channel files, images, diffs
+    },
+    Err(ToolError),
 }
 ```
 
-The `expected_outcome` and `actual_outcome` fields feed the Gate pipeline
-(Chapter 07). When expected and actual diverge, the episode is tagged for
-Dream replay and heuristic revision.
+Its constructors are `text`, `structured`, `with_artifacts`, `with_image`, `with_content` and
+`err`. The result goes back to the model in the same turn, in the backend's own tool-result
+shape. Nothing compares a result with an expected outcome: what a turn changed is judged
+afterwards by the task's checks ([07-GATES](../../07-GATES.md)).
 
 ---
 
 ## 3. ToolContext
 
-The runtime injects a `ToolContext` providing access to services needed during
-tool execution. The context is domain-parameterized -- a coding agent receives
-different context fields than a chain agent.
+A handler implements `ToolHandler` (`crates/roko-core/src/tool/handler.rs`), whose
+`execute` gets the call and a `ToolContext`. The dispatcher builds one context per call. It
+has no domain-specific fields; it carries:
 
-Core fields available to all agents:
-
-- `event_bus: Arc<EventBus>` -- typed event emission for TUI and telemetry
-- `neuro: Option<Arc<NeuroStore>>` -- durable knowledge store
-- `config: Arc<ToolConfig>` -- current session config
-
-Domain-specific fields (chain plugin) add providers, signers, Revm forks, and
-subgraph clients. These are injected by the domain plugin, not the kernel.
+- `worktree_path`, the root a call may touch, and `immune_root_path`, the workspace root
+  where isolation, rate-limit and quarantine state outlives a disposable worktree;
+- `timeout`, from the tool's `timeout_ms`, and `max_timeout`, the most a call that asks for
+  its own budget (`bash`'s and `run_tests`' `timeout_ms`) may get;
+- `capabilities`, the `ToolPermission` grant the call runs under, and the task's
+  `allowed_tools` and `denied_tools`;
+- `env_passthrough`, the variables `bash` and `run_tests` may inherit beyond what the gate
+  policy admits (`[agent] env_passthrough`);
+- the audit, trace and metrics sinks, the cancel token, the log of external actions, the
+  turn's taint level (it only rises) and the correlation envelope that ties the call to its
+  run, task, attempt, turn and agent.
 
 ---
 
@@ -137,9 +151,8 @@ Tools operate at the ACT step (step 5) of the nine-step cognitive loop:
 9. META-COGNIZE -> Daimon.assess()         Am I doing this well?
 ```
 
-The VERIFY step compares `ToolResult.expected_outcome` against
-`ToolResult.actual_outcome` to produce a `Verdict`. This closes the
-perception-action loop: act via tools, verify via gates, adapt via policies.
+The VERIFY step runs after the agent's turn, on what its tool calls changed: the agent acts
+via tools, the task's checks verify, and the policies adapt.
 
 ---
 
@@ -172,12 +185,15 @@ definition is needed -- the LLM is the pipeline controller.
 
 ## 6. Tool Audit Methodology
 
-Tool surface reduction follows the SkillReducer methodology (Gao et al. 2026, arXiv:2603.29919). SkillReducer compresses skills (48% shorter descriptions, 39% shorter bodies) with functional quality kept or improved for 86% of 600 skills (§V); pruning whole tools is Roko's extension. Roko applies
-this through:
+Tool surface reduction follows the SkillReducer methodology (Gao et al. 2026, arXiv:2603.29919). SkillReducer compresses skills (48% shorter descriptions, 39% shorter bodies) with functional quality kept or improved for 86% of 600 skills (§V); pruning whole tools is Roko's extension. Roko prunes
+what a model is offered, not what is registered:
 
-- **Profile-based filtering** -- each profile loads only relevant categories
-- **Role-based access** -- roko-agent's tool policy restricts per role, from roko-std's role
-  profiles ([Tool Profiles](tool-profiles.md))
+- **Narrowed offers** -- an agent of roko's own tool loop gets its run's catalog less the
+  tools its contract forbids or leaves out of its allowlist, capped at the model's tool
+  ceiling (`tool_registry_for_options`, `crates/roko-agent/src/provider/openai_compat.rs`); a
+  CLI agent gets the same narrowing as its CLI's own tool flags
+- **One policy per call** -- `EffectiveToolPolicy` refuses, call by call, what the role may not
+  run ([Tool Profiles](tool-profiles.md)); no profile or category loads tools
 - **Catalog validation** -- `validate_tool_catalog()` detects unhandled tools,
   duplicates, missing handlers, and deprecated entries
 
@@ -201,19 +217,21 @@ and the LLM filling in parameters.
 
 ---
 
-## 8. OpenAPI 3.1 Compatibility
+## 8. Schemas on the Wire
 
-Roko tool schemas are JSON Schema Draft 2020-12 compliant, aligning with
-OpenAPI 3.1. The `schemars` crate derives JSON Schema from Rust parameter
-structs at compile time.
+A tool's schema is its `ToolDef::parameters`, a `ToolSchema` wrapping a JSON Schema object
+that each tool's `tool_def()` writes by hand (`serde_json::json!`); no schema is derived from
+Rust types. The translators in `crates/roko-agent/src/translate/` and the provider adapters
+put it where each backend expects it:
 
-| Roko Field | Claude API | OpenAI API | MCP |
+| roko (`ToolDef`) | Anthropic API | OpenAI-compatible | MCP |
 |---|---|---|---|
-| `name` | `name` | `name` | `name` |
-| `description` | `description` | `description` | `description` |
-| `input_schema` | `input_schema` | `parameters` | `inputSchema` |
+| `name` | `name` | `function.name`, sanitized for the API | `name` |
+| `description` | `description` | `function.description` | `description` |
+| `parameters` | `input_schema` | `function.parameters` | `inputSchema` |
 
-The conversion is mechanical -- no information is lost in either direction.
+The Claude CLI owns its tools' schemas: roko passes it tool names only (`--tools`, in
+Claude's names), so for that backend roko's schema serves client-side validation alone.
 
 ---
 
@@ -221,9 +239,12 @@ The conversion is mechanical -- no information is lost in either direction.
 
 | Component | Path |
 |---|---|
-| ToolDef struct | `crates/roko-core/src/tool.rs` |
+| ToolDef, ToolPermission, ToolCategory, ToolSource | `crates/roko-core/src/tool/def.rs` |
+| ToolResult | `crates/roko-core/src/tool/call.rs` |
+| ToolHandler, ToolContext | `crates/roko-core/src/tool/handler.rs` |
+| ToolRegistry trait | `crates/roko-core/src/tool/registry.rs` |
 | Builtin definitions | `crates/roko-std/src/tool/builtin/` |
-| Static registry | `crates/roko-std/src/tool/registry.rs` |
+| Static and dynamic registries | `crates/roko-std/src/tool/registry.rs` |
 | Handler dispatch | `crates/roko-std/src/tool/handlers.rs` |
 | Sandbox config | `crates/roko-std/src/tool/sandbox_config.rs` |
 | MCP client | `crates/roko-agent/src/mcp/` |

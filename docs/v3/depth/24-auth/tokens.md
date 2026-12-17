@@ -129,7 +129,7 @@ Five discrete capabilities control which API surfaces the token can access:
 
 | Capability | Routes granted |
 |------------|---------------|
-| `Inference` | `/api/inference/*` |
+| `Inference` | `/api/inference*`, where serve mounts no route, so it grants none |
 | `Tools` | `/api/rpc/*` |
 | `BusPublish` | `/api/events/ingest/*`, `/relay/*`, `/api/agents/:id/observation` |
 | `StoreWrite` | `/api/neuro/*` (mutating methods) |

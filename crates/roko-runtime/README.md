@@ -39,7 +39,7 @@ here rather than in roko-serve because it needs the event bus and only roko-core
   (`src/telemetry_projection_aggregator.rs`): the telemetry projections a graph's lenses compute, for
   `roko graph run` (`crates/roko-cli/src/commands/graph.rs`) and serve.
 - `ConnectorRuntime` and `HttpJsonConnector` (`src/connector_runtime.rs`): supervised HTTP JSON transports for
-  roko-core's `connector::Connect` contract, behind serve's connector routes.
+  roko-core's `connector::Connect` contract. Nothing outside this crate's tests starts one.
 - `src/lifecycle.rs`: domain-neutral agent lifecycle records, which roko-cli's knowledge helpers use.
 - `DemurrageConsumer` (`src/demurrage_consumer.rs`): the tick loop of serve's knowledge-demurrage timer, which only
   roko-serve's parked `knowledge-decay` feature starts.

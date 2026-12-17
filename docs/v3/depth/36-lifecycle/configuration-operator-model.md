@@ -56,9 +56,6 @@ persistent_multiplier = 5.0
 [mesh]
 enabled = false
 
-[tools]
-profile = "standard"
-
 [budget]
 max_daily_inference_usd = 10.0
 ```
@@ -71,7 +68,6 @@ max_daily_inference_usd = 10.0
 | `[inference]` | Yes | No (model changes take effect next turn) |
 | `[neuro]` | Partial | `path` requires restart; limits and tiers are hot |
 | `[mesh]` | No | Yes (connection changes need re-handshake) |
-| `[tools]` | Yes | No (profile changes take effect next tool load) |
 | `[budget]` | Yes | No (limit changes take effect immediately) |
 
 ### Config Loading Priority

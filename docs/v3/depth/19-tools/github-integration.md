@@ -129,7 +129,10 @@ production caller, so a plan run does not:
 gap-cd51b7 tracks these steps. The cloud worker (`roko worker`) is the one place roko pushes: it pushes
 `impl/<plan>` and opens a pull request through `github.create_pr`. Its `GITHUB_TOKEN` reaches git only in the
 environment of the clone and the push, as an `http.extraheader` for the repository's host: no git argument and no
-file holds it, the clone's `origin` is the plain URL, and the push runs no hooks (`crates/roko-cli/src/worker/cloud.rs`).
+file holds it, and the clone's `origin` is the plain URL. The push goes to the job's repository URL from a bare
+repository roko makes outside the clone (`PushRepository`), whose git commands read no system or global config, so
+no hook, proxy, URL rewrite or credential helper the agent could set in the clone reaches the push that carries the
+token (`crates/roko-cli/src/worker/cloud.rs`).
 
 ---
 
@@ -160,11 +163,13 @@ default workspace build (not in the release archives). roko reads MCP servers fr
 - `name` must be non-empty, without a `.`, and unique; each tool is exposed as `<name>.<tool>`.
 - A whole-value `${NAME}` in `env` is expanded when the server starts (an unset one becomes empty).
 - `tier` (`untrusted`, `sandboxed` (the default), `standard`, `trusted`, `kernel`) bounds what roko's own tool
-  loops may call on the server: a tool whose name says it writes (`create`, `edit`, `write`), runs commands or
-  fetches needs `standard` or higher, and an `untrusted` server may not even read (`McpHandlerResolver`,
-  [12-SAFETY.md §3.2](../../12-SAFETY.md)). The example's `standard` lets them create pull requests, issues, labels
-  and branches. A Claude CLI run calls the servers itself: it gets no `untrusted` one, and the other tiers do not
-  reach its calls.
+  loops may call on the server, by what each tool's MCP annotations say it does: a tool that may write
+  (`readOnlyHint` not true, or `destructiveHint` true) or reaches the open world (`openWorldHint` not false), and
+  any tool that sends no annotations, needs `standard` or higher, and an `untrusted` server may not even read
+  (`McpHandlerResolver`, [12-SAFETY.md §3.2](../../12-SAFETY.md)). Every roko-mcp-github tool reaches GitHub, so a
+  `sandboxed` server may call none of them, not even `get_pr`; the example's `standard` lets them read, create pull
+  requests, issues, labels and branches, comment, merge and close. A Claude CLI run calls the servers itself: it gets
+  no `untrusted` one, and the other tiers do not reach its calls.
 - The server ignores its arguments.
 
 Where each consumer looks for the file:
@@ -172,7 +177,7 @@ Where each consumer looks for the file:
 | Consumer | Looks in |
 |---|---|
 | Plan runs' API tool loops | `[agent] mcp_config` only |
-| Claude CLI agents, serve agent templates, ACP | `[agent] mcp_config`, else the workdir's own `.mcp.json` (no parent directory, no home directory). The Claude CLI gets it in its own shape (`--mcp-config`, `--strict-mcp-config`) |
+| Claude CLI agents, serve agent templates, ACP | `[agent] mcp_config`, else the workdir's own `.mcp.json` (no parent directory, no home directory). The Claude CLI gets it in its own shape (`--mcp-config`, `--strict-mcp-config`); `roko agent chat`'s streaming turn passes the file as it is (bug-ca30d6) |
 | `roko doctor` | `[agent] mcp_config`, else `.mcp.json` walking up from the working directory, then `~/.mcp.json` |
 | `roko config mcp list/test` | `.roko/mcp.json`, `~/.claude/mcp-config.json`, `.mcp.json` walking up, then `~/.mcp.json` |
 
@@ -294,8 +299,9 @@ An invalid plan or a stale index fails the job; nothing in it is `continue-on-er
   run's `[github] auto_pr is on, but GitHub automation is off` line says which is missing.
 - **An agent has no GitHub tools**: check that the MCP file the agent's provider reads (section 5) uses the
   `servers` shape and passes `GITHUB_TOKEN` in `env`, and that `roko-mcp-github` is on `PATH`; run
-  `roko config mcp test github`. `roko doctor` does not check GitHub, and warns that `roko-mcp-github` is not on its
-  allowlist of MCP commands.
+  `roko config mcp test github`. `roko doctor` does not check GitHub. Of each MCP server in the config it reads, it
+  checks that the command is on its allowlist, which has `roko-mcp-github`, and on `PATH`, and it warns about
+  credential-like `env` keys, the `GITHUB_TOKEN` entry among them.
 - **A webhook gets 500**: `[webhooks.github] secret` is empty. **401**: the secret differs from the one GitHub
   signs with. **400**: an event roko does not map, such as `ping` or `check_run`; subscribe the hook to
   `check_suite`, not `check_run`, for CI events.

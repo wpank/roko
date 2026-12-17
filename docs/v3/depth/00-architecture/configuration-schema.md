@@ -50,7 +50,6 @@ pub struct RokoConfig {
     pub deploy: DeployConfig,             // Cloud deployment
     pub perplexity: PerplexityConfig,     // Perplexity-specific
     pub gemini: GeminiConfig,             // Gemini-specific
-    pub tools: ToolsConfig,              // Tool configuration
     pub chain: ChainConfig,              // [DEPRECATED] Chain settings
     pub relay: RelayConfig,              // Relay connectivity
     pub feed_agents: FeedAgentsConfig,    // Feed agent configuration

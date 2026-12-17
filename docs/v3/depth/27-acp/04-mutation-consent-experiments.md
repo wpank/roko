@@ -117,12 +117,15 @@ pub struct ModeInfo {
 }
 
 pub struct ModesInfo {
+    pub current_mode_id: String,
     pub available_modes: Vec<ModeInfo>,
-    pub current_mode: String,
 }
 ```
 
-Mode changes are applied via `session/set_mode`:
+The modes are `AcpMode` (`crates/roko-acp/src/mode.rs`), each working as an
+agent role whose bundled contract gates the session's tools: `code` (the
+implementer, the default), `plan` (the strategist) and `research` (the
+researcher). Mode changes are applied via `session/set_mode`:
 
 ```json
 {
@@ -131,8 +134,10 @@ Mode changes are applied via `session/set_mode`:
 }
 ```
 
-The server responds with updated config options that reflect the new mode's
-available settings.
+The server responds with the session's config options. A change of mode clears
+the conversation history. An id that names no mode is refused with
+`INVALID_PARAMS` (`unknown mode '<id>': expected one of code, plan, research`),
+never read as `code`.
 
 ## Session Config Options
 
@@ -142,34 +147,43 @@ toggles:
 ```rust
 pub struct ConfigOption {
     pub id: String,
-    pub label: String,
-    pub option_type: ConfigOptionType,
-    pub current_value: ConfigOptionValue,
-    pub enum_values: Option<Vec<String>>,
+    pub name: String,
+    pub option_type: ConfigOptionType, // serialized as `type`
+    pub category: String,
+    pub current_value: serde_json::Value,
+    pub description: Option<String>,
+    pub options: Option<Vec<ConfigOptionValue>>,
 }
 
 pub enum ConfigOptionType {
-    String,
-    Number,
+    Select,
     Boolean,
-    Enum,
 }
 ```
 
-Standard config options include:
+A session advertises these options, all of them selects:
 
-| Option ID | Type | Description |
+| Option ID | Values | Description |
 |---|---|---|
-| `model` | Enum | Active model selection |
-| `effort` | Enum | Reasoning effort (low/medium/high/max) |
-| `budget` | Number | Session budget in USD |
-| `sandbox_level` | Enum | Sandbox enforcement level |
-| `review_strictness` | Enum | Gate review strictness |
-| `clippy_enabled` | Boolean | Run clippy gate |
-| `tests_enabled` | Boolean | Run test gate |
+| `provider` | The `[providers.*]` keys | Active provider |
+| `model` | The provider's `[models.*]` keys | Active model selection |
+| `effort` | `low`, `medium`, `high`, `max` | Reasoning effort |
+| `workflow` | `none` (the default), `express`, `standard`, `full`, `auto` | How a prompt runs: one agent dispatch, or a workflow pipeline (`auto` picks one from the prompt) |
+| `clippy` | `on`, `off` | Whether the pipeline's check phase runs a declared rung that lints, or the built-in clippy check; `[gates] clippy_enabled` sets the default |
+| `tests` | `on`, `off` | Whether the check phase runs a declared rung that tests, or the built-in test check; on unless `[gates] skip_tests` |
 
-Config updates trigger `session/update` notifications with the full updated
-option list.
+`session/config/update` also takes `review_strictness` and `max_iterations` (1
+to 3), which the session does not advertise. Its response carries the full
+updated option list; a `config_option_update` notification sends it when the
+config files change on disk and on `session/resume`.
+
+The check phase runs the workspace's required `[[gates.rungs]]`; a Cargo
+workspace that declares none gets the built-in compile, test and clippy checks,
+the test and clippy checks skipped once the adaptive thresholds have seen them
+pass often enough, and any other workspace gets no check
+(`check_phase_checks`, `crates/roko-acp/src/runner.rs`). A check that runs cargo
+first waits for the repository's compile lock
+(`crates/roko-gate/src/compile_lock.rs`), as a plan's cargo verify step does.
 
 ## Source
 

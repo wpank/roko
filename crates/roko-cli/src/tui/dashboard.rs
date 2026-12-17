@@ -73,7 +73,7 @@ pub(super) const KNOWLEDGE_FILE: &str = "knowledge.jsonl";
 pub(super) const KNOWLEDGE_CONFIRMATIONS_FILE: &str = "knowledge-confirmations.jsonl";
 
 pub(super) fn resolve_episodes_path(root: &Path) -> PathBuf {
-    let canonical = root.join(".roko").join(EPISODES_FILE);
+    let canonical = roko_fs::RokoLayout::for_project(root).episodes_path();
     if canonical.exists() {
         return canonical;
     }
@@ -387,7 +387,7 @@ impl DashboardData {
     #[must_use]
     pub fn load_best_effort(root: impl AsRef<Path>) -> Self {
         let root = resolve_snapshot_root(root.as_ref());
-        let roko_dir = root.join(".roko");
+        let roko_dir = roko_fs::RokoLayout::for_project(&root).root().to_path_buf();
         let learn_dir = roko_dir.join("learn");
         let signals_path = roko_dir.join("signals.jsonl");
         let episodes_path = resolve_episodes_path(&root);
@@ -526,7 +526,9 @@ impl DashboardData {
     /// (`roko dashboard`) where no orchestrator is attached.
     #[deprecated(note = "use push-based TuiDashboardModel instead; kept for standalone mode only")]
     pub fn tick(&mut self) -> Result<()> {
-        let roko_dir = self.root.join(".roko");
+        let roko_dir = roko_fs::RokoLayout::for_project(&self.root)
+            .root()
+            .to_path_buf();
         let efficiency_path = roko_dir.join("learn").join(EFFICIENCY_FILE);
         let experiments_path = roko_dir.join("learn").join(EXPERIMENTS_FILE);
         let gate_thresholds_path = roko_dir.join("learn").join(GATE_THRESHOLDS_FILE);

@@ -98,7 +98,7 @@ async fn get_history_session(
 // ── disk helpers ─────────────────────────────────────────────────────────────
 
 fn sessions_dir(workdir: &std::path::Path) -> std::path::PathBuf {
-    workdir.join(".roko").join("sessions")
+    roko_fs::RokoLayout::for_project(workdir).chat_sessions_dir()
 }
 
 /// Load and return sessions sorted by `started_at` descending (newest first).

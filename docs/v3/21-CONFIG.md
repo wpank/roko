@@ -319,7 +319,6 @@ Sections are classified as hot-reloadable or restart-required:
 | Section | Hot-reload | Notes |
 |---------|-----------|-------|
 | `[budget]` | Yes | Spending limits, thresholds, degradation mode |
-| `[tools]` | Yes | Tool profile allow/deny lists |
 | `[learning]` | Yes | Learning subsystem toggles |
 | `[gates]` | Yes | Verify thresholds and pipeline settings |
 | `[conductor]` | Yes | Conductor meta-orchestrator settings |
@@ -568,7 +567,7 @@ emit warnings when read.
 | `roko config secrets set\|get\|list\|rotate <NAME>` | Keep a provider key in `~/.roko/.env`; with `--project`, a `namespace.key` secret in `.roko/secrets.toml` |
 | `roko config secrets check` | Check the config's `${VAR}` references are set (and GitHub/Slack tokens accepted) |
 
-### Subscriptions, events, experiments, plugins, MCP
+### Subscriptions, events, plugins, MCP
 
 | Command | What it does |
 |---------|-------------|

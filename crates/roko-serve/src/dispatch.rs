@@ -498,7 +498,7 @@ impl AgentDispatcher for TemplateAgentDispatcher {
         let mcp_config = resolve_template_mcp_config(
             self.base_mcp_config.as_ref(),
             effective_workdir,
-            &self.workdir.join(".roko"),
+            roko_fs::RokoLayout::for_project(&self.workdir).root(),
             &template,
         )?;
         let agent = build_agent(
@@ -795,7 +795,7 @@ impl SubscriptionRegistry {
             })
             .collect();
 
-        let subs_dir = workdir.as_ref().join(".roko").join("subscriptions");
+        let subs_dir = roko_fs::RokoLayout::for_project(workdir.as_ref()).subscriptions_dir();
         if let Ok(entries) = fs::read_dir(&subs_dir) {
             let mut files: Vec<PathBuf> = entries
                 .filter_map(|entry| entry.ok().map(|entry| entry.path()))

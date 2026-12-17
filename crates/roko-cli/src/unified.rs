@@ -249,7 +249,9 @@ async fn spawn_background_serve(
 
 /// Create `.roko/` directory if it doesn't exist.
 fn ensure_workspace(workdir: &std::path::Path) -> Result<()> {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf();
     if !roko_dir.exists() {
         roko_core::roko_dir::create_dir_all(&roko_dir)
             .with_context(|| format!("create {}", roko_dir.display()))?;

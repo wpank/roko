@@ -1,12 +1,20 @@
-//! Unified agent session for interactive and one-shot CLI modes.
+//! The agent session behind the chat, interactive and one-shot: its model,
+//! effort, system prompt, tools, MCP config and Claude session, and the turns
+//! it sends.
 //!
-//! This module owns the session state that will later be passed to the Claude
-//! CLI adapter or to API-backed provider adapters.
+//! A Claude CLI turn runs through roko-agent's [`ClaudeCliAgent`], as every
+//! Claude CLI run does, so the chat gets that adapter's isolation, settings
+//! and PreToolUse guard, credential scrub, MCP config in Claude Code's shape
+//! and fallback model, and the command its provider names
+//! ([`ChatAgentSession::build_agent`]). A streaming turn reads the run's
+//! stream as it comes ([`ClaudeCliAgent::run_with_runtime_events`]) and keeps
+//! the Claude session's id, which the next turn resumes. An API provider's
+//! turn goes through [`ModelCallService`], with the conversation kept here.
 
 use std::fs;
-use std::io::{self, Read as _, Write as StdWrite};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command as StdCommand, Stdio};
+use std::process::Command as StdCommand;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,14 +22,10 @@ use anyhow::Result;
 use futures::StreamExt;
 use roko_agent::AgentRuntimeEvent;
 use roko_agent::agent::{Agent, AgentResult};
-use roko_agent::claude_cli_agent::{ClaudeCliAgent, ClaudeIsolation};
+use roko_agent::claude_cli_agent::ClaudeCliAgent;
 use roko_agent::mcp::workspace_mcp_config;
 use roko_agent::model_call_service::ModelCallService;
-use roko_agent::process::{
-    GRACE_STDIN_CLOSE_MS, apply_credential_scrub, config_file_env_names, kill_tree,
-    set_process_group, write_prompt,
-};
-use roko_agent::provider::claude_cli::stream::parse_stream_line;
+use roko_agent::process::config_file_env_names;
 use roko_agent::safety::contract::AgentContract;
 use roko_compose::{
     ProjectConventions, PromptSurface, RoleSystemPromptSpec, TaskContext, TokenCounter,
@@ -36,12 +40,11 @@ use roko_core::foundation::{
     CachePolicy, ChatMessage, FeedbackSink, MessageRole, ModelCallRequest, ModelCaller,
     ModelStreamEvent, TokenUsage, caller,
 };
-use roko_core::{AgentRole, Body, Context, Kind, OperatingFrequency, Signal};
+use roko_core::{AgentRole, Body, Context, Kind, Signal};
 use roko_learn::feedback_service::FeedbackService;
 use thiserror::Error;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::Command as TokioCommand;
 use tokio::signal;
+use tokio::sync::mpsc;
 
 use crate::config::Config;
 use crate::learning_helpers::{provider_id_for_model, record_persisted_provider_outcome};
@@ -51,6 +54,8 @@ const CHAT_SYSTEM_PROMPT_TOKEN_BUDGET: usize = 4_000;
 /// The `ROKO_AGENT_ID` a chat turn's Claude CLI runs with (gap-31e8a7): a
 /// chat session has no agent id, so its role names it.
 const CHAT_AGENT_ID: &str = "chat";
+/// The Claude CLI a session runs when its provider names no `command`.
+const CLAUDE_COMMAND: &str = "claude";
 const MAX_WORKSPACE_SAMPLE_BYTES: usize = 16_384;
 const MAX_WORKSPACE_SAMPLE_FILES: usize = 8;
 const MAX_WORKSPACE_SCAN_DEPTH: usize = 5;
@@ -82,7 +87,8 @@ impl ChatFeedbackRuntime {
     fn new(workdir: &Path) -> Self {
         // Nothing else costs a chat turn's model call (bug-724982).
         let feedback_service =
-            FeedbackService::from_roko_dir(&workdir.join(".roko")).with_cost_records();
+            FeedbackService::from_roko_dir(roko_fs::RokoLayout::for_project(workdir).root())
+                .with_cost_records();
         Self {
             sink: Arc::new(feedback_service),
         }
@@ -264,61 +270,6 @@ fn separate_assistant_messages(
     }
 }
 
-fn write_stdout_bytes(bytes: &[u8]) {
-    let stdout = io::stdout();
-    let mut handle = stdout.lock();
-    let _ = handle.write_all(bytes);
-    let _ = handle.flush();
-}
-
-fn write_stderr_line(line: &str) {
-    let stderr = io::stderr();
-    let mut handle = stderr.lock();
-    let _ = handle.write_all(line.as_bytes());
-    let _ = handle.write_all(b"\n");
-    let _ = handle.flush();
-}
-
-/// Render an `AgentRuntimeEvent` to stdout/stderr for plain terminal display.
-///
-/// This is the non-TUI rendering path used for plain terminal output.
-pub fn render_stream_event(event: &AgentRuntimeEvent) {
-    match event {
-        AgentRuntimeEvent::MessageDelta { text } => {
-            write_stdout_bytes(text.as_bytes());
-        }
-        AgentRuntimeEvent::ToolCall { name, .. } => {
-            write_stderr_line(&format!("[{name}] running..."));
-        }
-        AgentRuntimeEvent::ToolOutput { id, .. } => {
-            write_stderr_line(&format!("[tool:{id}] done"));
-        }
-        AgentRuntimeEvent::TurnCompleted { is_error, .. } => {
-            if *is_error {
-                write_stderr_line("[error] turn completed with error flag");
-            }
-        }
-        AgentRuntimeEvent::Error { message } => {
-            write_stderr_line(&format!("[error] {message}"));
-        }
-        _ => {}
-    }
-}
-
-/// Print a final newline after streaming completes.
-pub fn render_stream_end() {
-    write_stdout_bytes(b"\n");
-}
-
-/// Render collected text in one shot for the `--no-stream` fallback.
-pub fn render_collected(text: &str) {
-    let stdout = io::stdout();
-    let mut handle = stdout.lock();
-    let _ = handle.write_all(text.as_bytes());
-    let _ = handle.write_all(b"\n");
-    let _ = handle.flush();
-}
-
 /// Result of a single agent turn.
 #[derive(Debug, Clone)]
 pub struct TurnResult {
@@ -332,11 +283,9 @@ pub struct TurnResult {
     pub output_tokens: u64,
     /// Tool calls executed during the turn.
     pub tool_calls: Vec<ToolCallSummary>,
-    /// Session identifier for `--resume`.
-    ///
-    /// This batch uses `ClaudeCliAgent::run`, which does not surface the
-    /// stream `result` event session id into `AgentResult`, so this stays
-    /// `None` until the streaming turn path lands.
+    /// The Claude session the turn ran in, which the next turn resumes
+    /// (`--resume`): a streaming turn reads it from the stream; `send_turn`
+    /// leaves it `None`.
     pub session_id: Option<String>,
     /// Wall-clock duration of the turn.
     pub duration: Duration,
@@ -364,10 +313,8 @@ impl TurnResult {
     }
 }
 
-/// Unified agent session for interactive and one-shot CLI modes.
-///
-/// Delegates to `ClaudeCliAgent` for Claude CLI turns and to provider
-/// adapters for API turns, instead of duplicating command construction.
+/// The agent session behind a chat, interactive or one-shot (see the
+/// module doc).
 #[derive(Debug, Clone)]
 pub struct ChatAgentSession {
     /// Working directory for the agent.
@@ -396,6 +343,10 @@ pub struct ChatAgentSession {
     pub provider_base_url: Option<String>,
     /// Env var name for the provider's API key (e.g. `ANTHROPIC_API_KEY`).
     pub provider_api_key_env: Option<String>,
+    /// The Claude CLI the session runs: its provider's `command`
+    /// (`[providers.<key>] command`, a wrapper or a pinned path), or
+    /// `claude` from `PATH` when it names none.
+    pub claude_command: Option<String>,
     /// `[agent] env_passthrough`: variables the chat's Claude CLI keeps
     /// although roko loaded them from a `.env` file (`AWS_*`).
     pub env_passthrough: Vec<String>,
@@ -428,6 +379,9 @@ impl ChatAgentSession {
         let provider_cfg = config.providers.get(&model_selection.provider_key);
         let provider_base_url = provider_cfg.and_then(|p| p.base_url.clone());
         let provider_api_key_env = provider_cfg.and_then(|p| p.api_key_env.clone());
+        let claude_command = provider_cfg
+            .and_then(|p| p.command.clone())
+            .filter(|command| !command.trim().is_empty());
 
         Ok(Self {
             workdir,
@@ -443,6 +397,7 @@ impl ChatAgentSession {
             timeout,
             provider_base_url,
             provider_api_key_env,
+            claude_command,
             env_passthrough: config.agent.env_passthrough.clone(),
             dangerously_skip_permissions: config.runner.dangerously_skip_permissions,
         })
@@ -845,16 +800,18 @@ impl ChatAgentSession {
         }
     }
 
-    /// Build a `ClaudeCliAgent` with the current session state.
-    ///
-    /// This is kept as a helper so tests can inspect the configured agent
-    /// without needing to spawn a turn.
+    /// The [`ClaudeCliAgent`] a Claude CLI turn runs: the session's Claude
+    /// command, model, effort, system prompt (appended to Claude Code's
+    /// own), tools, MCP config, resume id and timeout, marked as the chat's
+    /// (`ROKO_AGENT_ID=chat`). Everything else is the adapter's own, as for
+    /// every Claude CLI run.
     pub fn build_agent(&self) -> Result<ClaudeCliAgent> {
         let mut agent = ClaudeCliAgent::new(
-            "claude",
+            self.claude_command.as_deref().unwrap_or(CLAUDE_COMMAND),
             self.workdir.clone(),
             self.model_selection.backend_slug.clone(),
         )
+        .with_name(CHAT_AGENT_ID)
         .with_effort(&self.effort)
         .with_bare_mode(false)
         .with_credential_scrub(self.credential_scrub())
@@ -1023,410 +980,191 @@ impl ChatAgentSession {
         result
     }
 
-    /// Send a streaming turn and forward runtime events into `tx`.
+    /// Send a turn and forward its live events into `tx` as they come: each
+    /// assistant message's text, set apart from the message before it, tool
+    /// calls and their results, usage, and the Claude session's id.
+    ///
+    /// A Claude CLI turn runs the session's agent ([`Self::build_agent`])
+    /// and keeps the stream's session id as the session's, which the next
+    /// turn resumes. An API provider's turn runs through
+    /// [`Self::send_turn_api`], its reply sent as one delta. The session's
+    /// timeout, or Ctrl-C, ends the turn as cancelled, stops the CLI and the
+    /// tools it started, and leaves the session as it was.
+    ///
+    /// # Errors
+    ///
+    /// The turn failed with no reply: the Claude CLI did not start, or ended
+    /// in failure before it said anything (the failure is also sent as an
+    /// `Error` event), or the API call failed.
     pub async fn send_turn_streaming(
         &mut self,
         prompt: &str,
-        tx: tokio::sync::mpsc::Sender<AgentRuntimeEvent>,
+        tx: mpsc::Sender<AgentRuntimeEvent>,
     ) -> std::result::Result<TurnResult, SessionError> {
-        crate::chat_session::send_turn_streaming(self, prompt, tx).await
-    }
-
-    /// Send a streaming turn and render its events directly to the terminal.
-    pub async fn send_turn_streaming_inline(
-        &mut self,
-        prompt: &str,
-    ) -> std::result::Result<TurnResult, SessionError> {
-        crate::chat_session::send_turn_streaming_inline(self, prompt).await
-    }
-}
-
-/// Build the Claude CLI command used by the streaming turn path. Like every
-/// `ClaudeCliAgent` run, it is isolated from the user's own Claude Code
-/// configuration (`--add-dir`, `--setting-sources`, `--strict-mcp-config`
-/// and their environment, from [`ClaudeIsolation`]).
-fn build_streaming_command(session: &ChatAgentSession, program: &Path) -> TokioCommand {
-    let isolation = ClaudeIsolation::new(&session.workdir);
-    let mut cmd = TokioCommand::new(program);
-    cmd.arg("--print")
-        .arg("--verbose")
-        .arg("--output-format")
-        .arg("stream-json")
-        .arg("--model")
-        .arg(&session.model_selection.backend_slug)
-        .arg("--effort")
-        .arg(&session.effort)
-        .arg("--settings")
-        .arg(roko_agent::claude_cli_agent::build_settings_json())
-        .args(isolation.args());
-
-    if session.model_selection.backend_slug != "claude-haiku-4-5" {
-        cmd.arg("--fallback-model").arg("claude-haiku-4-5");
-    }
-    if !session.system_prompt.is_empty() {
-        cmd.arg("--append-system-prompt")
-            .arg(&session.system_prompt);
-    }
-    if !session.allowed_tools_csv.is_empty() {
-        cmd.arg("--tools").arg(&session.allowed_tools_csv);
-    }
-    if let Some(ref mcp_config) = session.mcp_config {
-        cmd.arg("--mcp-config").arg(mcp_config);
-    }
-    if let Some(ref resume) = session.session_id
-        && !resume.trim().is_empty()
-    {
-        cmd.arg("--resume").arg(resume);
-    }
-
-    if session.dangerously_skip_permissions {
-        cmd.arg("--dangerously-skip-permissions");
-    }
-    cmd.arg("--max-turns")
-        .arg(OperatingFrequency::Theta.turn_limit().to_string());
-
-    cmd.current_dir(&session.workdir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    set_process_group(&mut cmd);
-    apply_credential_scrub(&mut cmd, &session.credential_scrub());
-    for (key, value) in isolation.env() {
-        cmd.env(key, value);
-    }
-    // Marked as an agent's process (gap-31e8a7).
-    roko_core::child_env::mark_agent_process(cmd.as_std_mut(), CHAT_AGENT_ID);
-    roko_core::child_env::apply_cargo_child_policy(
-        cmd.as_std_mut(),
-        &roko_core::child_env::gate_limits(),
-        roko_core::child_env::CargoChild::Agent,
-    );
-    cmd.env_remove("CLAUDECODE");
-    tracing::debug!(
-        isolation = ?isolation.tags(),
-        mcp_config = ?session.mcp_config,
-        "chat turn isolated from the user's Claude Code configuration"
-    );
-    cmd
-}
-
-async fn send_turn_streaming_with_program(
-    session: &mut ChatAgentSession,
-    prompt: &str,
-    tx: tokio::sync::mpsc::Sender<AgentRuntimeEvent>,
-    program: &Path,
-) -> std::result::Result<TurnResult, SessionError> {
-    if !session.is_cli_provider() {
-        // Non-CLI providers: dispatch via send_turn_api() and emit synthetic
-        // streaming events so the TUI event loop gets the same shape of data.
-        let result = session.send_turn_api(prompt).await?;
-        let _ = tx
-            .send(AgentRuntimeEvent::MessageDelta {
-                text: result.text.clone(),
-            })
-            .await;
-        let _ = tx
-            .send(AgentRuntimeEvent::TokenUsage {
-                input_tokens: result.input_tokens,
-                output_tokens: result.output_tokens,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-                reasoning_tokens: 0,
-            })
-            .await;
-        let _ = tx
-            .send(AgentRuntimeEvent::TurnCompleted {
-                session_id: result.session_id.clone(),
-                total_cost_usd: None,
-                num_turns: Some(1),
-                is_error: false,
-            })
-            .await;
-        let _ = tx.send(AgentRuntimeEvent::Exited { exit_code: None }).await;
-        drop(tx);
-        return Ok(result);
-    }
-
-    let started = Instant::now();
-    let timeout_duration = session.timeout.unwrap_or(Duration::from_secs(300));
-    // A managed MCP config makes Claude Code refuse the session's own; say
-    // so instead of failing at start.
-    if session.mcp_config.is_some()
-        && let Some(reason) = ClaudeIsolation::new(&session.workdir).mcp_config_refusal()
-    {
-        let _ = tx
-            .send(AgentRuntimeEvent::Error {
-                message: reason.clone(),
-            })
-            .await;
-        drop(tx);
-        return Err(anyhow::anyhow!(reason).into());
-    }
-    let mut cmd = build_streaming_command(session, program);
-
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            let message = format!("spawn failed: {error}");
+        if !self.is_cli_provider() {
+            // The same shape of events as a Claude CLI turn's.
+            let result = self.send_turn_api(prompt).await?;
             let _ = tx
-                .send(AgentRuntimeEvent::Error {
-                    message: message.clone(),
+                .send(AgentRuntimeEvent::MessageDelta {
+                    text: result.text.clone(),
                 })
                 .await;
-            drop(tx);
-            return Err(anyhow::anyhow!(message).into());
-        }
-    };
-
-    let stderr = child.stderr.take();
-    let stderr_handle = tokio::spawn(async move {
-        let mut stderr_pipe = stderr;
-        read_pipe_to_string(&mut stderr_pipe).await
-    });
-
-    let stdout = match child.stdout.take() {
-        Some(stdout) => stdout,
-        None => {
-            let message = "agent stdout not captured".to_string();
             let _ = tx
-                .send(AgentRuntimeEvent::Error {
-                    message: message.clone(),
+                .send(AgentRuntimeEvent::TokenUsage {
+                    input_tokens: result.input_tokens,
+                    output_tokens: result.output_tokens,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    reasoning_tokens: 0,
                 })
                 .await;
-            let _ = kill_tree(&mut child, Duration::from_millis(GRACE_STDIN_CLOSE_MS)).await;
-            let _ = stderr_handle.await;
-            drop(tx);
-            return Err(anyhow::anyhow!(message).into());
-        }
-    };
-
-    // A CLI that stopped reading it is judged by its exit (bug-7d13f0).
-    if let Some(stdin) = child.stdin.take()
-        && let Err(error) = write_prompt(stdin, prompt.as_bytes()).await
-    {
-        let message = format!("stdin write failed: {error}");
-        let _ = kill_tree(&mut child, Duration::from_millis(GRACE_STDIN_CLOSE_MS)).await;
-        let _ = stderr_handle.await;
-        let _ = tx
-            .send(AgentRuntimeEvent::Error {
-                message: message.clone(),
-            })
-            .await;
-        drop(tx);
-        return Err(anyhow::anyhow!(message).into());
-    }
-
-    let mut stdout_lines = BufReader::new(stdout).lines();
-    let mut accumulated_text = String::new();
-    let mut after_tool = false;
-    let mut tool_calls = Vec::new();
-    let mut pending_ids = Vec::new();
-    let mut final_session_id: Option<String> = None;
-    let mut final_input_tokens = 0_u64;
-    let mut final_output_tokens = 0_u64;
-    let mut saw_turn_completed_error = false;
-    let mut timeout_sleep = Box::pin(tokio::time::sleep(timeout_duration));
-    let mut ctrl_c = Box::pin(signal::ctrl_c());
-    let mut cancelled = false;
-
-    loop {
-        tokio::select! {
-            line = stdout_lines.next_line() => {
-                let line = match line {
-                    Ok(line) => line,
-                    Err(error) => {
-                        let message = format!("stdout read failed: {error}");
-                        let _ = kill_tree(&mut child, Duration::from_millis(GRACE_STDIN_CLOSE_MS)).await;
-                        let _ = stderr_handle.await;
-                        let _ = tx.send(AgentRuntimeEvent::Error { message: message.clone() }).await;
-                        let _ = tx.send(AgentRuntimeEvent::Exited { exit_code: None }).await;
-                        drop(tx);
-                        return Err(anyhow::anyhow!(message).into());
-                    }
-                };
-
-                let Some(line) = line else {
-                    break;
-                };
-
-                if line.trim().is_empty() {
-                    continue;
-                }
-
-                for mut event in parse_stream_line(&line) {
-                    separate_assistant_messages(&mut event, &accumulated_text, &mut after_tool);
-                    accumulate_tool_event(&mut tool_calls, &mut pending_ids, &event);
-
-                    match &event {
-                        AgentRuntimeEvent::MessageDelta { text } => {
-                            accumulated_text.push_str(text);
-                        }
-                        AgentRuntimeEvent::SystemInit { session_id, .. } => {
-                            if !session_id.is_empty() && final_session_id.is_none() {
-                                final_session_id = Some(session_id.clone());
-                                tracing::debug!(
-                                    session_id = %session_id,
-                                    "captured session_id from SystemInit"
-                                );
-                            }
-                        }
-                        AgentRuntimeEvent::TurnCompleted {
-                            session_id,
-                            is_error,
-                            ..
-                        } => {
-                            if let Some(sid) = session_id
-                                && !sid.is_empty()
-                            {
-                                final_session_id = Some(sid.clone());
-                                tracing::debug!(
-                                    session_id = %sid,
-                                    "captured session_id from TurnCompleted"
-                                );
-                            }
-                            if *is_error {
-                                saw_turn_completed_error = true;
-                                tracing::warn!(
-                                    "Claude CLI reported is_error=true in result event"
-                                );
-                            }
-                        }
-                        AgentRuntimeEvent::TokenUsage {
-                            input_tokens,
-                            output_tokens,
-                            ..
-                        } => {
-                            final_input_tokens = *input_tokens;
-                            final_output_tokens = *output_tokens;
-                            tracing::debug!(
-                                input_tokens = %input_tokens,
-                                output_tokens = %output_tokens,
-                                "token usage update"
-                            );
-                        }
-                        _ => {}
-                    }
-
-                    let _ = tx.send(event.clone()).await;
-                }
-            }
-            _ = &mut timeout_sleep => {
-                tracing::warn!(
-                    timeout_secs = timeout_duration.as_secs(),
-                    "turn timed out at session level"
-                );
-                cancelled = true;
-                break;
-            }
-            _ = &mut ctrl_c => {
-                tracing::info!("turn cancelled by Ctrl-C");
-                cancelled = true;
-                break;
-            }
-        }
-    }
-
-    if cancelled {
-        let _ = kill_tree(&mut child, Duration::from_millis(GRACE_STDIN_CLOSE_MS)).await;
-        let _ = stderr_handle.await;
-        let _ = tx.send(AgentRuntimeEvent::Exited { exit_code: None }).await;
-        drop(tx);
-        return Ok(TurnResult::cancelled(started.elapsed()));
-    }
-
-    let status = match child.wait().await {
-        Ok(status) => status,
-        Err(error) => {
-            let message = format!("wait failed: {error}");
-            let _ = kill_tree(&mut child, Duration::from_millis(GRACE_STDIN_CLOSE_MS)).await;
-            let _ = stderr_handle.await;
             let _ = tx
-                .send(AgentRuntimeEvent::Error {
-                    message: message.clone(),
+                .send(AgentRuntimeEvent::TurnCompleted {
+                    session_id: result.session_id.clone(),
+                    total_cost_usd: None,
+                    num_turns: Some(1),
+                    is_error: false,
                 })
                 .await;
             let _ = tx.send(AgentRuntimeEvent::Exited { exit_code: None }).await;
-            drop(tx);
-            return Err(anyhow::anyhow!(message).into());
+            return Ok(result);
         }
-    };
 
-    let stderr = stderr_handle.await.unwrap_or_default();
+        let started = Instant::now();
+        let timeout_duration = self.timeout.unwrap_or(Duration::from_secs(300));
+        let agent = self.build_agent()?;
+        let input = self.build_signal(prompt);
+        let (run_tx, mut run_rx) = mpsc::channel::<AgentRuntimeEvent>(256);
+        let mut turn = StreamedTurn::default();
+        let mut run = Box::pin(agent.run_with_runtime_events(&input, run_tx));
+        let deadline = tokio::time::sleep(timeout_duration);
+        tokio::pin!(deadline);
+        let ctrl_c = signal::ctrl_c();
+        tokio::pin!(ctrl_c);
+        let finished = loop {
+            tokio::select! {
+                result = &mut run => break Some(result),
+                Some(event) = run_rx.recv() => turn.forward(event, &tx).await,
+                () = &mut deadline => {
+                    tracing::warn!(
+                        timeout_secs = timeout_duration.as_secs(),
+                        "turn timed out at session level"
+                    );
+                    break None;
+                }
+                _ = &mut ctrl_c => {
+                    tracing::info!("turn cancelled by Ctrl-C");
+                    break None;
+                }
+            }
+        };
+        let Some(result) = finished else {
+            // Dropping the run stops the CLI and the tools it started.
+            drop(run);
+            let _ = tx.send(AgentRuntimeEvent::Exited { exit_code: None }).await;
+            return Ok(TurnResult::cancelled(started.elapsed()));
+        };
+        // The run's output reader has finished: what it sent is waiting.
+        while let Ok(event) = run_rx.try_recv() {
+            turn.forward(event, &tx).await;
+        }
 
-    if let Some(ref sid) = final_session_id {
-        session.session_id = Some(sid.clone());
-        apply_session_id(&mut session.session_id, Some(sid.clone()));
-    }
-
-    let mut text = accumulated_text;
-    if !status.success() && text.trim().is_empty() {
-        text = stderr
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("agent failed")
-            .to_string();
-    }
-
-    if saw_turn_completed_error || !status.success() {
-        tracing::warn!(
-            exit_code = ?status.code(),
-            "Claude CLI turn completed with a non-success status"
-        );
-    }
-
-    let result = TurnResult {
-        text,
-        model: session.model_selection.backend_slug.clone(),
-        input_tokens: final_input_tokens,
-        output_tokens: final_output_tokens,
-        tool_calls,
-        session_id: final_session_id,
-        duration: started.elapsed(),
-        cancelled: false,
-    };
-
-    let _ = tx
-        .send(AgentRuntimeEvent::Exited {
-            exit_code: status.code(),
+        apply_session_id(&mut self.session_id, turn.session_id.clone());
+        let exited = AgentRuntimeEvent::Exited {
+            exit_code: result.success.then_some(0),
+        };
+        if !result.success {
+            let reason = result
+                .output
+                .body
+                .as_text()
+                .ok()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or("agent failed")
+                .to_string();
+            tracing::warn!(reason = %reason, "Claude CLI turn failed");
+            if turn.text.trim().is_empty() {
+                let _ = tx
+                    .send(AgentRuntimeEvent::Error {
+                        message: reason.clone(),
+                    })
+                    .await;
+                let _ = tx.send(exited).await;
+                return Err(anyhow::anyhow!(reason).into());
+            }
+        }
+        let _ = tx.send(exited).await;
+        Ok(TurnResult {
+            text: turn.text,
+            model: self.model_selection.backend_slug.clone(),
+            input_tokens: turn.input_tokens,
+            output_tokens: turn.output_tokens,
+            tool_calls: turn.tool_calls,
+            session_id: turn.session_id,
+            duration: started.elapsed(),
+            cancelled: false,
         })
-        .await;
-    drop(tx);
-
-    Ok(result)
+    }
 }
 
-/// Send a streaming turn and forward runtime events into `tx`.
-pub async fn send_turn_streaming(
-    session: &mut ChatAgentSession,
-    prompt: &str,
-    tx: tokio::sync::mpsc::Sender<AgentRuntimeEvent>,
-) -> std::result::Result<TurnResult, SessionError> {
-    send_turn_streaming_with_program(session, prompt, tx, Path::new("claude")).await
+/// What a streaming turn has seen of its run: the reply as streamed, its
+/// tool calls, the Claude session it ran in and its latest usage.
+#[derive(Default)]
+struct StreamedTurn {
+    text: String,
+    /// A tool event came since the last text.
+    after_tool: bool,
+    tool_calls: Vec<ToolCallSummary>,
+    pending_tool_ids: Vec<(String, usize)>,
+    session_id: Option<String>,
+    input_tokens: u64,
+    output_tokens: u64,
 }
 
-/// Send a streaming turn, rendering events to stdout/stderr directly.
-///
-/// This is the plain terminal path. It consumes the same event stream as the
-/// TUI-free renderer and prints a final newline after the turn finishes.
-pub async fn send_turn_streaming_inline(
-    session: &mut ChatAgentSession,
-    prompt: &str,
-) -> std::result::Result<TurnResult, SessionError> {
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<AgentRuntimeEvent>(256);
-
-    let render_handle = tokio::spawn(async move {
-        while let Some(event) = rx.recv().await {
-            render_stream_event(&event);
+impl StreamedTurn {
+    /// Take in one event of the run and forward it to `tx`, an assistant
+    /// message's text set apart from the message before it
+    /// ([`separate_assistant_messages`]), so that the reply, the terminal and
+    /// the live view show the same text. The session's id is the `system`
+    /// event's until the `result` event names one.
+    async fn forward(
+        &mut self,
+        mut event: AgentRuntimeEvent,
+        tx: &mpsc::Sender<AgentRuntimeEvent>,
+    ) {
+        separate_assistant_messages(&mut event, &self.text, &mut self.after_tool);
+        accumulate_tool_event(&mut self.tool_calls, &mut self.pending_tool_ids, &event);
+        match &event {
+            AgentRuntimeEvent::MessageDelta { text } => self.text.push_str(text),
+            AgentRuntimeEvent::SystemInit { session_id, .. }
+                if !session_id.is_empty() && self.session_id.is_none() =>
+            {
+                self.session_id = Some(session_id.clone());
+            }
+            AgentRuntimeEvent::TurnCompleted {
+                session_id,
+                is_error,
+                ..
+            } => {
+                if let Some(session_id) = session_id.as_ref().filter(|id| !id.is_empty()) {
+                    self.session_id = Some(session_id.clone());
+                }
+                if *is_error {
+                    tracing::warn!("Claude CLI reported is_error=true in result event");
+                }
+            }
+            AgentRuntimeEvent::TokenUsage {
+                input_tokens,
+                output_tokens,
+                ..
+            } => {
+                self.input_tokens = *input_tokens;
+                self.output_tokens = *output_tokens;
+            }
+            _ => {}
         }
-    });
-
-    let result = send_turn_streaming(session, prompt, tx).await;
-    let _ = render_handle.await;
-    render_stream_end();
-
-    result
+        let _ = tx.send(event).await;
+    }
 }
 
 /// The system prompt for interactive and one-shot chat, built like every
@@ -1503,7 +1241,7 @@ const DEFAULT_CHAT_TOOLS: &str = "Read,Glob,Grep,Bash,Edit,Write,NotebookEdit";
 /// If found, uses its `allowed_tools` field. If not found, falls back to a
 /// read-oriented default set and logs a debug message.
 fn resolve_tool_policy(workdir: &Path) -> String {
-    let contract_path = workdir.join(".roko/safety/chat.yaml");
+    let contract_path = roko_fs::RokoLayout::for_project(workdir).chat_contract_path();
     match std::fs::read_to_string(&contract_path) {
         Ok(content) => match serde_yaml_ng::from_str::<AgentContract>(&content) {
             Ok(contract) => {
@@ -1757,7 +1495,7 @@ fn resolve_mcp_config(workdir: &Path, config: &Config) -> Option<PathBuf> {
         );
     }
 
-    let workspace_mcp = workdir.join(".roko/mcp.json");
+    let workspace_mcp = roko_fs::RokoLayout::for_project(workdir).mcp_config_path();
     if workspace_mcp.exists() {
         tracing::debug!("MCP config from workspace: {}", workspace_mcp.display());
         return Some(workspace_mcp);
@@ -1789,22 +1527,6 @@ fn preview_text(value: &str, max_chars: usize) -> String {
         preview.push_str("...");
     }
     preview
-}
-
-async fn read_pipe_to_string<R>(pipe: &mut Option<R>) -> String
-where
-    R: tokio::io::AsyncRead + Unpin,
-{
-    let Some(reader) = pipe.as_mut() else {
-        return String::new();
-    };
-
-    let mut bytes = Vec::new();
-    if reader.read_to_end(&mut bytes).await.is_err() {
-        return String::new();
-    }
-
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 #[cfg(test)]
@@ -1888,6 +1610,7 @@ mod tests {
             timeout: Some(Duration::from_secs(30)),
             provider_base_url: None,
             provider_api_key_env: None,
+            claude_command: None,
             env_passthrough: Vec::new(),
             dangerously_skip_permissions: false,
         }
@@ -1910,6 +1633,7 @@ mod tests {
             timeout: Some(Duration::from_secs(5)),
             provider_base_url: None,
             provider_api_key_env: None,
+            claude_command: None,
             env_passthrough: Vec::new(),
             dangerously_skip_permissions: false,
         }
@@ -1961,71 +1685,219 @@ mod tests {
             .collect()
     }
 
-    /// `roko chat`'s streaming turn carries the same isolation as every
-    /// `ClaudeCliAgent` run.
-    #[test]
-    fn claude_spawns_carry_the_isolation_flags() {
+    /// A fake `claude` that keeps, in `dir`, the arguments it was given (one
+    /// per line, `args`), its environment (`env`) and the MCP config it was
+    /// passed (`mcp.json`), then streams a reply, "ok".
+    fn write_capturing_claude(tmp: &tempfile::TempDir, dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir).expect("capture dir");
+        let dir = dir.display();
+        write_fake_claude_script(
+            tmp,
+            &format!(
+                r#"#!/bin/sh
+cat >/dev/null
+printf '%s\n' "$@" > '{dir}/args'
+env > '{dir}/env'
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--mcp-config" ]; then cp "$2" '{dir}/mcp.json'; fi
+  shift
+done
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"sess-cap","model":"claude-sonnet-4-6","tools":[]}}'
+printf '%s\n' '{{"type":"assistant","subtype":"message","message":{{"content":[{{"type":"text","text":"ok"}}]}}}}'
+printf '%s\n' '{{"type":"result","session_id":"sess-cap","is_error":false}}'
+"#
+            ),
+        )
+    }
+
+    /// The arguments and environment a capturing `claude` was run with.
+    fn captured_run(dir: &Path) -> (Vec<String>, Vec<(String, String)>) {
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).expect("captured");
+        let args = read("args").lines().map(str::to_string).collect();
+        let env = read("env")
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        (args, env)
+    }
+
+    /// The value after `flag` in `args`.
+    fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        let at = args.iter().position(|arg| arg == flag)?;
+        args.get(at + 1).map(String::as_str)
+    }
+
+    /// find-5304cc: `roko chat`'s streaming turn is a `ClaudeCliAgent` run:
+    /// the same isolation, roko's settings with the PreToolUse guard, roko's
+    /// fast model as the fallback, and the chat's agent id (gap-31e8a7).
+    #[tokio::test]
+    async fn a_chat_turn_runs_as_every_claude_cli_run() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let workdir = tmp.path().to_path_buf();
-        let mcp_config = workdir.join("mcp.json");
-        let isolation = ClaudeIsolation::new(&workdir).args();
+        let workdir = tmp.path().join("work");
+        std::fs::create_dir_all(&workdir).expect("workdir");
+        let captured = tmp.path().join("captured");
+        let script = write_capturing_claude(&tmp, &captured);
 
         let mut session = streaming_test_session(workdir.clone());
-        session.mcp_config = Some(mcp_config);
-        let chat = build_streaming_command(&session, Path::new("claude"));
-        let chat_args: Vec<String> = chat
-            .as_std()
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        let chat_env: Vec<(String, String)> = chat
-            .as_std()
-            .get_envs()
-            .filter_map(|(key, value)| {
-                Some((
-                    key.to_string_lossy().into_owned(),
-                    value?.to_string_lossy().into_owned(),
-                ))
-            })
-            .collect();
+        session.claude_command = Some(script.display().to_string());
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        let result = session
+            .send_turn_streaming("hi", tx)
+            .await
+            .expect("streaming turn");
+        assert_eq!(result.text, "ok");
+        assert_eq!(session.session_id.as_deref(), Some("sess-cap"));
 
-        let start = chat_args
+        let (args, env) = captured_run(&captured);
+        let isolation = roko_agent::claude_cli_agent::ClaudeIsolation::new(&workdir).args();
+        let start = args
             .iter()
             .position(|arg| arg == "--add-dir")
-            .unwrap_or_else(|| panic!("no isolation flags in {chat_args:?}"));
+            .unwrap_or_else(|| panic!("no isolation flags in {args:?}"));
         assert_eq!(
-            chat_args.get(start..start + isolation.len()),
+            args.get(start..start + isolation.len()),
             Some(&isolation[..])
         );
-        let strict = chat_args
+        let strict = args
             .iter()
             .filter(|arg| *arg == "--strict-mcp-config")
             .count();
-        assert_eq!(strict, 1, "with an MCP config too");
-        let auto_memory = env_values(&chat_env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY");
-        assert_eq!(auto_memory, ["1"]);
-        let workdir_claude_md = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD";
-        assert_eq!(env_values(&chat_env, workdir_claude_md), ["1"]);
-        // gap-31e8a7: the chat's Claude runs marked as an agent's process.
+        assert_eq!(strict, 1, "{args:?}");
         assert_eq!(
-            env_values(&chat_env, roko_core::child_env::AGENT_ID_ENV),
+            flag_value(&args, "--fallback-model"),
+            Some(roko_core::defaults::MODEL_FAST)
+        );
+        assert!(
+            flag_value(&args, "--settings").is_some_and(|settings| settings.contains("PreToolUse")),
+            "{args:?}"
+        );
+        assert_eq!(
+            flag_value(&args, "--append-system-prompt"),
+            Some("Test system prompt")
+        );
+        assert_eq!(flag_value(&args, "--tools"), Some(DEFAULT_CHAT_TOOLS));
+        assert_eq!(env_values(&env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY"), ["1"]);
+        let workdir_claude_md = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD";
+        assert_eq!(env_values(&env, workdir_claude_md), ["1"]);
+        assert_eq!(
+            env_values(&env, roko_core::child_env::AGENT_ID_ENV),
             [CHAT_AGENT_ID]
+        );
+
+        // The next turn resumes the session the stream named.
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        session
+            .send_turn_streaming("again", tx)
+            .await
+            .expect("second turn");
+        let (args, _) = captured_run(&captured);
+        assert_eq!(flag_value(&args, "--resume"), Some("sess-cap"));
+    }
+
+    /// bug-ca30d6: a chat turn given roko's MCP config (`{"servers": [...]}`)
+    /// hands Claude Code a file in its own shape (`mcpServers`), as every
+    /// Claude CLI run gets (bug-33c4f8).
+    #[tokio::test]
+    async fn a_chat_turn_gets_an_mcp_servers_file() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let workdir = tmp.path().join("work");
+        std::fs::create_dir_all(&workdir).expect("workdir");
+        let roko_mcp = workdir.join(".mcp.json");
+        std::fs::write(
+            &roko_mcp,
+            r#"{"servers": [{"name": "github", "command": "roko-mcp-github", "args": ["--stdio"]}]}"#,
+        )
+        .expect("write .mcp.json");
+        let captured = tmp.path().join("captured");
+        let script = write_capturing_claude(&tmp, &captured);
+
+        let mut session = streaming_test_session(workdir.clone());
+        session.claude_command = Some(script.display().to_string());
+        session.mcp_config = Some(roko_mcp.clone());
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        session
+            .send_turn_streaming("hi", tx)
+            .await
+            .expect("streaming turn");
+
+        let (args, _) = captured_run(&captured);
+        let passed = flag_value(&args, "--mcp-config").expect("an MCP config flag");
+        assert_ne!(
+            Path::new(passed),
+            roko_mcp,
+            "Claude Code got roko's own file"
+        );
+        let file: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(captured.join("mcp.json")).expect("the passed MCP config"),
+        )
+        .expect("MCP config JSON");
+        assert_eq!(
+            file,
+            serde_json::json!({"mcpServers": {"github": {
+                "type": "stdio",
+                "command": "roko-mcp-github",
+                "args": ["--stdio"],
+                "env": {}
+            }}})
         );
     }
 
-    /// `roko chat` skips Claude's permission checks only when the workspace
-    /// opts in with `runner.dangerously_skip_permissions`, on both the
-    /// streaming turn and the `ClaudeCliAgent` path.
+    /// find-5304cc: a session runs the Claude CLI its provider names
+    /// (`[providers.<key>] command`), not whatever `claude` is on `PATH`.
     #[test]
-    fn chat_skips_permissions_only_when_configured() {
+    fn a_chat_session_runs_its_providers_claude_command() {
+        let core: RokoConfig = toml::from_str(
+            r#"
+[providers.claude-wrapped]
+kind = "claude_cli"
+command = "/opt/roko/claude-wrapper"
+"#,
+        )
+        .expect("roko.toml");
+        let config = Config::from_roko_config(&core).expect("convert config");
+        let mut selection = test_model_selection();
+        selection.provider_key = "claude-wrapped".to_string();
+        let session =
+            ChatAgentSession::new(&config, PathBuf::from("/tmp/test"), selection).expect("session");
+        assert_eq!(
+            session.claude_command.as_deref(),
+            Some("/opt/roko/claude-wrapper")
+        );
+        let debug = agent_debug(&session);
+        assert!(
+            debug.contains("program: \"/opt/roko/claude-wrapper\""),
+            "{debug}"
+        );
+
+        let unnamed = ChatAgentSession::new(
+            &Config::default(),
+            PathBuf::from("/tmp/test"),
+            test_model_selection(),
+        )
+        .expect("session");
+        assert!(agent_debug(&unnamed).contains("program: \"claude\""));
+    }
+
+    /// `roko chat` skips Claude's permission checks only when the workspace
+    /// opts in with `runner.dangerously_skip_permissions`.
+    #[tokio::test]
+    async fn chat_skips_permissions_only_when_configured() {
         let tmp = tempfile::tempdir().expect("tempdir");
+        let captured = tmp.path().join("captured");
+        let script = write_capturing_claude(&tmp, &captured);
         let mut session = streaming_test_session(tmp.path().to_path_buf());
+        session.claude_command = Some(script.display().to_string());
         for enabled in [false, true] {
             session.dangerously_skip_permissions = enabled;
-            let streaming = build_streaming_command(&session, Path::new("claude"));
-            let skips = streaming
-                .as_std()
-                .get_args()
+            let (tx, _rx) = tokio::sync::mpsc::channel(64);
+            session
+                .send_turn_streaming("hi", tx)
+                .await
+                .expect("streaming turn");
+            let (args, _) = captured_run(&captured);
+            let skips = args
+                .iter()
                 .any(|arg| arg == "--dangerously-skip-permissions");
             assert_eq!(skips, enabled, "streaming turn");
             let debug = agent_debug(&session);
@@ -2405,7 +2277,9 @@ printf '%s\n' '{"type":"result","session_id":"sess-final","model":"claude-sonnet
 
         let mut session = streaming_test_session(tmp.path().to_path_buf());
         let (tx, mut rx) = tokio::sync::mpsc::channel(32);
-        let result = send_turn_streaming_with_program(&mut session, "hi", tx, &script)
+        session.claude_command = Some(script.display().to_string());
+        let result = session
+            .send_turn_streaming("hi", tx)
             .await
             .expect("streaming turn");
 
@@ -2464,7 +2338,9 @@ printf '%s\n' '{"type":"result","session_id":"","model":"claude-sonnet-4-6","tot
 
         let mut session = streaming_test_session(tmp.path().to_path_buf());
         let (tx, _rx) = tokio::sync::mpsc::channel(32);
-        let result = send_turn_streaming_with_program(&mut session, "hi", tx, &script)
+        session.claude_command = Some(script.display().to_string());
+        let result = session
+            .send_turn_streaming("hi", tx)
             .await
             .expect("streaming turn");
 
@@ -2497,7 +2373,9 @@ printf '%s\n' '{"type":"result","session_id":"sess-split","model":"claude-sonnet
 
         let mut session = streaming_test_session(tmp.path().to_path_buf());
         let (tx, mut rx) = tokio::sync::mpsc::channel(32);
-        let result = send_turn_streaming_with_program(&mut session, "hi", tx, &script)
+        session.claude_command = Some(script.display().to_string());
+        let result = session
+            .send_turn_streaming("hi", tx)
             .await
             .expect("streaming turn");
 
@@ -2532,7 +2410,9 @@ sleep 5
         let mut session = streaming_test_session(tmp.path().to_path_buf());
         session.timeout = Some(Duration::from_millis(250));
         let (tx, _rx) = tokio::sync::mpsc::channel(32);
-        let result = send_turn_streaming_with_program(&mut session, "hi", tx, &script)
+        session.claude_command = Some(script.display().to_string());
+        let result = session
+            .send_turn_streaming("hi", tx)
             .await
             .expect("streaming turn");
 
@@ -2605,7 +2485,7 @@ sleep 5
     }
 
     mod streaming_tests {
-        use super::{ToolCallSummary, accumulate_tool_event, render_stream_event};
+        use super::{ToolCallSummary, accumulate_tool_event};
         use roko_agent::provider::claude_cli::parse_stream_line;
         use roko_agent::runtime_events::AgentRuntimeEvent;
 
@@ -2768,24 +2648,6 @@ sleep 5
             }
 
             assert_eq!(received, expected);
-        }
-
-        #[test]
-        fn render_stream_event_smoke_handles_parsed_events() {
-            let mut events = parsed_mock_stream_events();
-            events.push(AgentRuntimeEvent::TurnCompleted {
-                session_id: Some("sess-error".to_string()),
-                total_cost_usd: None,
-                num_turns: None,
-                is_error: true,
-            });
-            events.push(AgentRuntimeEvent::Error {
-                message: "rate limited".to_string(),
-            });
-
-            for event in &events {
-                render_stream_event(event);
-            }
         }
 
         #[test]

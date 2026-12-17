@@ -84,7 +84,11 @@ async fn speculate_read(tool: &dyn ReadTool) {
   decides once per call whether the role may run the tool: the names its contract and task
   deny or allow, the role's `tools` globs, and the capabilities (`ToolPermission`: read,
   write, exec, git, network) the tool needs. See [Permits and Allowlists](permits-allowlists.md).
-- **Plugin tiers.** `check_plugin_tier` keeps the MCP servers of an editor session to reads
+- **Plugin tiers.** `check_tool_tier` holds an MCP server's tools to the server's trust tier,
+  reading what each tool needs from its annotations, never its name: roko's own tool loops hold
+  each server of an MCP config to its configured `tier`, `sandboxed` when it sets none
+  (`McpHandlerResolver`), and an editor session's own tool loops hold the MCP servers its editor
+  attaches to `sandboxed`, which permits only tools annotated read-only and closed-world
   ([12-SAFETY section 3.2](../../12-SAFETY.md#32-plugin-tier-enforcement)).
 - **Non-widening grants.** A meta-agent's grant may not exceed its parent's;
   `validate_delegation_at` (`crates/roko-agent/src/safety/recursive.rs`) refuses one that

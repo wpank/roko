@@ -40,7 +40,7 @@ pub struct SessionSummary {
 
 /// Compute the sessions directory for a workspace.
 pub fn sessions_dir(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("sessions")
+    roko_fs::RokoLayout::for_project(workdir).chat_sessions_dir()
 }
 
 /// Write a chat's summary to `.roko/sessions/<session_id>.json`, which

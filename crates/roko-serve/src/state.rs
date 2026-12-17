@@ -1483,7 +1483,7 @@ impl AppState {
         let provider_health =
             ProviderHealthTracker::from_registry(Arc::clone(&provider_health_registry));
         let runtime_feeds = Arc::new(RuntimeRegistry::default());
-        let roko_dir = workdir.join(".roko");
+        let roko_dir = layout_root.clone();
         let file_watch_dir = roko_dir.clone();
         runtime_feeds.register(
             FeedInfo {
@@ -1576,7 +1576,7 @@ impl AppState {
             layout_root.join("agent-lifecycle.json"),
             state_hub.sender(),
         );
-        let jobs_root = workdir.join(".roko").join("jobs");
+        let jobs_root = layout.jobs_dir();
         let job_execution = roko_core::JobExecutionService::new(jobs_root);
 
         Ok(Self {
@@ -1825,10 +1825,7 @@ impl AppState {
     }
 
     fn snapshot_path(&self) -> PathBuf {
-        self.workdir
-            .join(".roko")
-            .join("state")
-            .join("server-state.json")
+        roko_fs::RokoLayout::for_project(&self.workdir).server_state_path()
     }
 
     /// Persist discovered agents and template run records to disk (atomic write).

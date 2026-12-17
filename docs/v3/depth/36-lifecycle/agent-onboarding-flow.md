@@ -104,8 +104,6 @@ decay_model = "ebbinghaus"
 [mesh]
 enabled = false
 
-[tools]
-profile = "standard"
 ```
 
 ---

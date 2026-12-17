@@ -10,7 +10,7 @@ providers: [roko-lang-rust](../roko-lang-rust/README.md), [roko-lang-typescript]
 and [roko-lang-go](../roko-lang-go/README.md). Two crates depend on it:
 
 - roko-cli, with the `sqlite` feature on: `roko index build`, `rebuild`, `search` and `stats`
-  (`crates/roko-cli/src/commands/util.rs`) keep a persistent index. roko-cli's focused verification
+  (`crates/roko-cli/src/commands/index.rs`) keep a persistent index. roko-cli's focused verification
   (`crates/roko-cli/src/runner/impact_analysis.rs`) loads a `WorkspaceIndex` to find which changed public symbols
   other crates use.
 - roko-mcp-code, which serves `WorkspaceIndex` queries to agents as MCP tools, from memory.

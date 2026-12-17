@@ -80,10 +80,7 @@ impl RegistryRuntime {
         config: &roko_core::config::schema::RokoConfig,
         chain: Option<Arc<dyn roko_chain::ChainClient>>,
     ) -> Self {
-        let state_path = workdir
-            .join(".roko")
-            .join("chain")
-            .join("registry-state.json");
+        let state_path = roko_fs::RokoLayout::for_project(workdir).chain_registry_state_path();
         let (local, local_error) = match load_local_state(&state_path) {
             Ok(state) => (state, None),
             Err(error) => (LocalRegistryState::default(), Some(error)),
@@ -94,7 +91,7 @@ impl RegistryRuntime {
             (Some(chain), false) => {
                 let indexer_config = EventIndexerConfig {
                     contracts,
-                    store_path: workdir.join(".roko").join("chain").join("events.jsonl"),
+                    store_path: roko_fs::RokoLayout::for_project(workdir).chain_events_path(),
                     start_block: 0,
                     finality_confirmations: config.chain.finality_confirmations.unwrap_or(0),
                     max_batch_size: 256,

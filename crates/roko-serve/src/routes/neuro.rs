@@ -200,11 +200,7 @@ pub(super) fn query_knowledge(
 ///
 /// Returns precision (gate-pass rate), avg latency, miss rate, and a per-strategy breakdown.
 async fn retrieval_stats(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
-    let path = state
-        .workdir
-        .join(".roko")
-        .join("learn")
-        .join("retrieval-outcomes.jsonl");
+    let path = roko_fs::RokoLayout::for_project(&state.workdir).retrieval_outcomes_path();
 
     let outcomes = roko_learn::retrieval_outcome::RetrievalOutcomeStore::at(&path)
         .read_all()

@@ -69,8 +69,9 @@ async fn run_acp_server_inner(config: AcpConfig) -> Result<()> {
         .workdir
         .canonicalize()
         .unwrap_or_else(|_| config.workdir.clone());
-    let roko_dir = workdir.join(".roko");
-    if let Err(e) = roko_core::roko_dir::create_dir_all(&roko_dir) {
+    if let Err(e) = roko_core::roko_dir::create_dir_all(
+        roko_core::layout::RokoLayout::for_project(&workdir).root(),
+    ) {
         // Non-fatal — we'll fall back to /tmp for logging.
         warn!("cannot create .roko/: {e}");
     }

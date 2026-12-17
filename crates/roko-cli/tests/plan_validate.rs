@@ -109,6 +109,44 @@ verify = [{ phase = "compile", command = "cargo check -p roko-cli" }]
     );
 }
 
+/// gap-0ea248: a roko.toml that still has a section roko removed (here
+/// `[tools]`, which serve wrote into every config it saved, and
+/// `[retrieval]`) loads with the section dropped and a warning, so `plan
+/// validate` reads the rest of it and the plan passes.
+#[test]
+fn plan_validate_reads_a_roko_toml_with_removed_sections() {
+    let temp = TempDir::new().unwrap();
+    write_plan(
+        temp.path(),
+        "good",
+        r#"
+[meta]
+plan = "good"
+
+[[task]]
+id = "T1"
+title = "Implement the validator"
+role = "implementer"
+files = ["src/lib.rs"]
+depends_on = []
+verify = [{ phase = "compile", command = "cargo check -p roko-cli" }]
+"#,
+    );
+    fs::write(
+        temp.path().join("roko.toml"),
+        "[tools]\nallow = []\ndeny = [\"bash\"]\n\n[tools.profiles]\n\n\
+         [retrieval]\nmode = \"hybrid\"\n",
+    )
+    .unwrap();
+
+    let assert = run_validate(&temp, &["plans"]).success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(
+        stdout.contains("\n  ✓ Ready to run\n"),
+        "unexpected stdout: {stdout}"
+    );
+}
+
 #[test]
 fn plan_validate_strict_allows_missing_task_outputs() {
     let temp = TempDir::new().unwrap();

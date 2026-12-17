@@ -125,10 +125,8 @@ pub(super) async fn plan_chat(
                 if let Some(ref text) = output_text {
                     if let Ok(mutations) = serde_json::from_str::<Value>(text) {
                         // Write the mutations to a response file for the caller.
-                        let mutations_path = workdir
-                            .join(".roko")
-                            .join("state")
-                            .join(format!("{plan_id}.chat-response.json"));
+                        let mutations_path = roko_fs::RokoLayout::for_project(&workdir)
+                            .plan_chat_response_path(&plan_id);
                         if let Err(err) = tokio::fs::write(
                             &mutations_path,
                             serde_json::to_string_pretty(&mutations).unwrap_or_default(),

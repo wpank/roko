@@ -2,15 +2,16 @@
 id = "gap-0ea248"
 kind = "gap"
 title = "[tools] in roko.toml narrows no tool call, and roko-std's compose_profile, ToolOverrides, the domain profiles' extra/excluded lists and the role profiles' allowlists have no runtime reader: wire them into the tool policy or delete them"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "M"
 subsystem = ["roko-core/config", "roko-std/roles", "roko-agent/safety"]
 created = 2026-12-16
-updated = 2026-12-16
-last_verified = 2026-12-16
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "e118c3959"
 source = "refactor round 2 (R2-N5 portal2) while fixing gap-e2e181, 2026-12-16"
 discovered_from = "gap-e2e181"
 anchors = ["crates/roko-core/src/config/tools.rs::ToolsConfig", "crates/roko-std/src/roles.rs::compose_profile", "crates/roko-agent/src/safety/tool_policy.rs::EffectiveToolPolicy"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["gap-e2e181", "gap-1149ce", "
 
 [[verify]]
 command = "(grep -rqE 'ToolsConfig|[.]tools[.](allow|deny|profiles)' crates/roko-agent/src/safety || ! grep -rq 'pub struct ToolsConfig' crates/roko-core/src/config) && (grep -rqw compose_profile crates/roko-agent/src crates/roko-cli/src || ! grep -rqw 'pub fn compose_profile' crates/roko-std/src)"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T12:46:31Z"
+commit = "e118c3959"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-17T10:41:09Z"
+forced = false
+evidence = "Deleted (the lead's decision): ToolsConfig and crates/roko-core/src/config/tools.rs, RokoConfig::tools and hot reload's Tools section, with tools in REMOVED_CONFIG_KEYS so an old roko.toml loads with a warning; roko-std's compose_profile, ToolOverrides, EffectiveProfile, the domain profiles' extra/excluded lists and the role profiles' allowlists. The plan command and the dashboard now parse roko.toml through RokoConfig::from_toml, so a file still holding a removed section validates. removed_tools_section_still_loads failed first (no diagnostic) and passes; plan_validate_reads_a_roko_toml_with_removed_sections passes; the item verify passes; rcargo test --workspace: 15213 passed, the one failure fixed and re-run (plan_validate 28 passed); clippy --workspace clean."
 +++
 
 ## Problem

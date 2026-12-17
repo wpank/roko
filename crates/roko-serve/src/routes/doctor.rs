@@ -204,7 +204,9 @@ fn check_config_presence(workdir: &Path) -> DoctorCheck {
 }
 
 fn check_layout_dirs(workdir: &Path) -> Vec<DoctorCheck> {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf();
     let required = ["plans", "learn", "sessions"];
     let mut checks = Vec::new();
 

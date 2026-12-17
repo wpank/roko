@@ -554,40 +554,8 @@ async fn run_prompt_plan(
         "roko run (plan)",
     )?;
 
-    // Pre-flight: check provider.
-    {
-        let run_config: RokoConfig = std::fs::read_to_string(workdir.join("roko.toml"))
-            .ok()
-            .and_then(|s| match RokoConfig::from_toml(&s) {
-                Ok(cfg) => Some(cfg),
-                Err(e) => {
-                    tracing::warn!(
-                        path = %workdir.join("roko.toml").display(),
-                        error = %e,
-                        "roko.toml parse error; using default config. Run `roko config validate` to fix."
-                    );
-                    None
-                }
-            })
-            .unwrap_or_default();
-        preflight_provider_for_model(&run_config, &model_key)?;
-    }
-
-    // Generate the plan from the prompt.
-    let context_block = if args.context.is_empty() {
-        String::new()
-    } else {
-        let loaded = roko_cli::context_loader::load_context_files(
-            &args.context,
-            roko_cli::context_loader::DEFAULT_BUDGET,
-            workdir,
-        );
-        if loaded.is_empty() {
-            String::new()
-        } else {
-            format!("<context>\n{loaded}</context>")
-        }
-    };
+    preflight_planner(workdir, &model_key)?;
+    let context_block = context_block(workdir, &args.context);
     // Only `--dry-run` leaves the plan for a person to review before it runs.
     let unattended = !args.dry_run;
     // gap-3436e7: the writing shows in the run view's style, and the
@@ -657,15 +625,7 @@ async fn run_prompt_plan(
 
     if args.plan && !confirm_plan_run(cli, args.yes, style)? {
         if !cli.quiet {
-            let mut lines = vec![format!(
-                "  {}",
-                style.paint(
-                    roko_cli::term_style::Role::Dim,
-                    "The plan is kept; nothing ran."
-                )
-            )];
-            lines.extend(roko_cli::term_style::next_lines(style, &run_hint));
-            eprintln!("{}", lines.join("\n"));
+            eprintln!("{}", kept_plan_lines(style, &run_hint).join("\n"));
         }
         return Ok(EXIT_SUCCESS);
     }
@@ -695,6 +655,57 @@ async fn run_prompt_plan(
     // Leaves the operator checkout as it found it: the run's results go to
     // the plan branch and `.roko/`, not to a rebuilt `plans/INDEX.md` (bug-26935e).
     Ok(code)
+}
+
+/// Pre-flight for writing a plan: the planner model's provider can be used.
+/// A roko.toml that does not parse is reported and the defaults used.
+fn preflight_planner(workdir: &Path, model_key: &str) -> Result<()> {
+    let run_config: RokoConfig = std::fs::read_to_string(workdir.join("roko.toml"))
+        .ok()
+        .and_then(|s| match RokoConfig::from_toml(&s) {
+            Ok(cfg) => Some(cfg),
+            Err(e) => {
+                tracing::warn!(
+                    path = %workdir.join("roko.toml").display(),
+                    error = %e,
+                    "roko.toml parse error; using default config. Run `roko config validate` to fix."
+                );
+                None
+            }
+        })
+        .unwrap_or_default();
+    preflight_provider_for_model(&run_config, model_key)
+}
+
+/// `--context` files for the planner, as one `<context>` block within the
+/// loader's budget; empty without any.
+pub(crate) fn context_block(workdir: &Path, context: &[PathBuf]) -> String {
+    if context.is_empty() {
+        return String::new();
+    }
+    let loaded = roko_cli::context_loader::load_context_files(
+        context,
+        roko_cli::context_loader::DEFAULT_BUDGET,
+        workdir,
+    );
+    if loaded.is_empty() {
+        String::new()
+    } else {
+        format!("<context>\n{loaded}</context>")
+    }
+}
+
+/// What a declined `--plan` run says: the plan is kept, and Next runs it.
+fn kept_plan_lines(style: roko_cli::term_style::Style, run_hint: &str) -> Vec<String> {
+    let mut lines = vec![format!(
+        "  {}",
+        style.paint(
+            roko_cli::term_style::Role::Dim,
+            "The plan is kept; nothing ran."
+        )
+    )];
+    lines.extend(roko_cli::term_style::next_lines(style, run_hint));
+    lines
 }
 
 /// On a terminal, ask whether to run the plan `--plan` wrote, which the
@@ -1240,37 +1251,9 @@ async fn run_with_control_plane(
     // The run publishes to the server's hub, so API/SSE clients watch it live.
     let serve_hub =
         (serve || share).then(|| roko_serve::state::AppState::state_hub_for_workdir(&workdir));
-    let server_guard: Option<(
-        std::sync::Arc<roko_serve::state::AppState>,
-        tokio::task::JoinHandle<anyhow::Result<()>>,
-    )> = if let Some(state_hub) = serve_hub.clone() {
-        let repo_registry = RepoRegistry::load(&config, &workdir).unwrap_or_default();
-        // Create a shared MetricRegistry so the runtime and the HTTP server
-        // expose the same counters on /metrics (E09-T03).
-        let metrics = std::sync::Arc::new(roko_core::obs::metrics::MetricRegistry::new());
-        let runtime = roko_cli::serve_runtime::RokoCliRuntime::new_with_state_hub_and_metrics(
-            config.clone(),
-            repo_registry,
-            state_hub.clone(),
-            Some(std::sync::Arc::clone(&metrics)),
-        );
-        runtime.prepare_workspace_extensions(&workdir).await?;
-        let runtime = runtime.into_arc();
-        let roko_config = roko_core::config::loader::load_config_unified(&workdir)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let server_config =
-            roko_serve::ServerBuildConfig::new(workdir.clone(), runtime, roko_config, None, None)
-                .with_state_hub(state_hub)
-                .with_metrics(metrics);
-        let (state, handle) = roko_serve::ServerBuilder::new(server_config)
-            .start_background()
-            .await?;
-        if !cli.quiet {
-            tracing::info!("HTTP server started on :6677");
-        }
-        Some((state, handle))
-    } else {
-        None
+    let server_guard = match serve_hub.clone() {
+        Some(state_hub) => Some(start_control_plane(cli, &workdir, &config, state_hub).await?),
+        None => None,
     };
 
     // The prompt runs as one task at the tier its classified scope maps to.
@@ -1318,24 +1301,7 @@ async fn run_with_control_plane(
             }
 
             if !report.success {
-                match roko_cli::run::workflow_report_outcome(&report) {
-                    Some(roko_core::WorkflowOutcome::Halted { reason }) => {
-                        tracing::error!(
-                            %reason,
-                            "workflow halted; check logs at .roko/roko.log or run `roko doctor`"
-                        );
-                    }
-                    Some(roko_core::WorkflowOutcome::Cancelled) => {
-                        tracing::warn!(
-                            "workflow cancelled; resume with: roko plan run <dir> --resume-plan"
-                        );
-                    }
-                    Some(roko_core::WorkflowOutcome::Success { .. }) | None => {
-                        tracing::error!(
-                            "workflow failed; check logs at .roko/roko.log or run `roko doctor`"
-                        );
-                    }
-                }
+                log_failed_run(&report);
             }
 
             if share
@@ -1362,6 +1328,62 @@ async fn run_with_control_plane(
                 tracing::error!(error = %e, "roko run failed");
             }
             Ok(EXIT_AGENT_FAILURE)
+        }
+    }
+}
+
+/// The HTTP control plane `roko run --serve` starts beside its run, on the
+/// run's hub, so API and SSE clients watch it live. The runtime and the
+/// server share one MetricRegistry, so /metrics shows the run's counters
+/// (E09-T03).
+async fn start_control_plane(
+    cli: &Cli,
+    workdir: &Path,
+    config: &Config,
+    state_hub: roko_runtime::SharedStateHub,
+) -> Result<(
+    std::sync::Arc<roko_serve::state::AppState>,
+    tokio::task::JoinHandle<anyhow::Result<()>>,
+)> {
+    let repo_registry = RepoRegistry::load(config, workdir).unwrap_or_default();
+    let metrics = std::sync::Arc::new(roko_core::obs::metrics::MetricRegistry::new());
+    let runtime = roko_cli::serve_runtime::RokoCliRuntime::new_with_state_hub_and_metrics(
+        config.clone(),
+        repo_registry,
+        state_hub.clone(),
+        Some(std::sync::Arc::clone(&metrics)),
+    );
+    runtime.prepare_workspace_extensions(workdir).await?;
+    let runtime = runtime.into_arc();
+    let roko_config = roko_core::config::loader::load_config_unified(workdir)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let server_config =
+        roko_serve::ServerBuildConfig::new(workdir.to_path_buf(), runtime, roko_config, None, None)
+            .with_state_hub(state_hub)
+            .with_metrics(metrics);
+    let (state, handle) = roko_serve::ServerBuilder::new(server_config)
+        .start_background()
+        .await?;
+    if !cli.quiet {
+        tracing::info!("HTTP server started on :6677");
+    }
+    Ok((state, handle))
+}
+
+/// Log how a failed `roko run --serve` run ended, with where to look next.
+fn log_failed_run(report: &roko_runtime::run_report::WorkflowRunReport) {
+    match roko_cli::run::workflow_report_outcome(report) {
+        Some(roko_core::WorkflowOutcome::Halted { reason }) => {
+            tracing::error!(
+                %reason,
+                "workflow halted; check logs at .roko/roko.log or run `roko doctor`"
+            );
+        }
+        Some(roko_core::WorkflowOutcome::Cancelled) => {
+            tracing::warn!("workflow cancelled; resume with: roko plan run <dir> --resume-plan");
+        }
+        Some(roko_core::WorkflowOutcome::Success { .. }) | None => {
+            tracing::error!("workflow failed; check logs at .roko/roko.log or run `roko doctor`");
         }
     }
 }

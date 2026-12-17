@@ -98,7 +98,7 @@ impl LearningPaths {
     /// the sole active episode log at `.roko/episodes.jsonl`.
     #[must_use]
     pub fn for_project(workdir: impl AsRef<Path>) -> Self {
-        Self::for_roko_dir(workdir.as_ref().join(".roko"))
+        Self::for_roko_dir(roko_fs::RokoLayout::for_project(workdir).root())
     }
 
     /// Build project paths from an already-resolved `.roko` directory.

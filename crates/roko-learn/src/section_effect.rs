@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::Path;
 
-use crate::model_router::sample_beta;
+use crate::sampling::sample_beta;
 use crate::telemetry::Assignment;
 
 /// Default relative path used to persist section-effect snapshots.

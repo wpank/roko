@@ -103,7 +103,7 @@ mod plan_validation {
             let diagnostics = first_diagnostics(&report);
             assert!(
                 diagnostics.iter().any(|diag| {
-                    diag.rule_id == "PLAN_003"
+                    diag.is(&rules::PLAN_003)
                         && diag.task_id.as_deref() == Some("T1")
                         && diag.message.contains("missing required field 'role'")
                 }),
@@ -146,7 +146,7 @@ mod plan_validation {
             let diagnostics = first_diagnostics(&report);
             assert!(
                 diagnostics.iter().any(|diag| {
-                    diag.rule_id == "PLAN_035"
+                    diag.is(&rules::PLAN_035)
                         && diag
                             .message
                             .contains("unknown role 'wizard' (valid: implementer")
@@ -155,7 +155,7 @@ mod plan_validation {
             );
             assert!(
                 diagnostics.iter().any(|diag| {
-                    diag.rule_id == "PLAN_008"
+                    diag.is(&rules::PLAN_008)
                         && diag.task_id.as_deref() == Some("T1")
                         && diag
                             .message
@@ -209,7 +209,7 @@ mod plan_validation {
             let diagnostics = first_diagnostics(&report);
             assert!(
                 diagnostics.iter().any(|diag| {
-                    diag.rule_id == "PLAN_012"
+                    diag.is(&rules::PLAN_012)
                         && diag.task_id.as_deref() == Some("T1")
                         && diag.message.contains("uses model alias 'sonnet'")
                         && diag.message.contains("claude-sonnet-4-6")
@@ -240,7 +240,7 @@ mod plan_validation {
             let diagnostics = first_diagnostics(&report);
             assert!(
                 diagnostics.iter().any(|diag| {
-                    diag.rule_id == "PLAN_009"
+                    diag.is(&rules::PLAN_009)
                         && diag.task_id.as_deref() == Some("T1")
                         && diag
                             .message
@@ -346,19 +346,19 @@ read_files = [
             );
             assert!(
                 diagnostics.iter().any(|diag| {
-                    diag.rule_id == "PLAN_030" && diag.message.contains("missing-crate")
+                    diag.is(&rules::PLAN_030) && diag.message.contains("missing-crate")
                 }),
                 "missing crate reference should be reported: {diagnostics:?}"
             );
             assert!(
                 diagnostics.iter().any(|diag| {
-                    diag.rule_id == "PLAN_030" && diag.message.contains("missing-app")
+                    diag.is(&rules::PLAN_030) && diag.message.contains("missing-app")
                 }),
                 "missing package reference should be reported: {diagnostics:?}"
             );
             assert!(
                 diagnostics.iter().any(|diag| {
-                    diag.rule_id == "PLAN_031" && diag.message.contains("docs/missing.md")
+                    diag.is(&rules::PLAN_031) && diag.message.contains("docs/missing.md")
                 }),
                 "missing file reference should be reported: {diagnostics:?}"
             );
@@ -547,7 +547,7 @@ read_files = [{ path = "generated/shared.md", why = "producer not declared" }]
             assert!(
                 diagnostics
                     .iter()
-                    .any(|diag| diag.severity == Severity::Error && diag.rule_id == "PLAN_032"),
+                    .any(|diag| diag.severity == Severity::Error && diag.is(&rules::PLAN_032)),
                 "duplicate crate proposal should be rejected: {diagnostics:?}"
             );
             assert!(
@@ -576,7 +576,7 @@ read_files = [{ path = "generated/shared.md", why = "producer not declared" }]
             assert!(
                 diagnostics
                     .iter()
-                    .any(|diag| diag.severity == Severity::Error && diag.rule_id == "PLAN_033"),
+                    .any(|diag| diag.severity == Severity::Error && diag.is(&rules::PLAN_033)),
                 "greenfield claim should be rejected in an existing workspace: {diagnostics:?}"
             );
         }

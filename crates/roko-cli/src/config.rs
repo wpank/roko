@@ -251,6 +251,39 @@ pub struct ExecAgentConfig {
 /// Backward-compatibility alias. Prefer `ExecAgentConfig`.
 pub type AgentConfig = ExecAgentConfig;
 
+/// The agent a dream cycle reviews its batch with: `[agent]`'s command,
+/// args, model, mode, effort, fallback, timeout and env.
+impl From<&ExecAgentConfig> for roko_dreams::DreamAgentConfig {
+    fn from(agent: &ExecAgentConfig) -> Self {
+        Self {
+            command: agent.command.clone(),
+            args: agent.args.clone(),
+            model: agent.model.clone(),
+            bare_mode: agent.bare_mode,
+            effort: agent.effort.clone(),
+            fallback_model: agent.fallback_model.clone(),
+            timeout_ms: agent.timeout_ms,
+            env: agent.env.clone(),
+        }
+    }
+}
+
+impl Config {
+    /// The dream cycle's settings, `[dreams]` with `[agent]` as its review
+    /// agent: what `roko daemon`'s resident dream loop and `roko knowledge
+    /// dream` run with.
+    #[must_use]
+    pub fn dream_loop_config(&self) -> roko_dreams::DreamLoopConfig {
+        roko_dreams::DreamLoopConfig {
+            auto_dream: self.dreams.auto_dream,
+            idle_threshold_mins: self.dreams.idle_threshold_mins,
+            min_episodes_for_dream: self.dreams.min_episodes_for_dream,
+            schedule: self.dreams.schedule_policy(),
+            agent: (&self.agent).into(),
+        }
+    }
+}
+
 /// Automatic dream-cycle settings for daemon mode.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct DreamsConfig {

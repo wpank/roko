@@ -981,12 +981,12 @@ config file (section 11.1).
 
 ### 14.3 Tool Profiles
 
-Profiles control which tool categories are loaded at boot. A profile is a named selection
-of categories -- it determines the agent's structural capabilities. An agent with the `data`
-profile is structurally unable to write: the write tool adapters do not exist in its registry.
-
-Built-in tools use role-based access via `StaticToolRegistry.for_role()`. Domain plugins
-ship their own profile bundles with their own tool sets and context schemas.
+A tool profile is roko-std's list, per role, of the tools the role may never run
+(`crates/roko-std/src/roles.rs`). No profile loads or leaves out tools: the tool policy refuses,
+call by call, what the role's profile, its contract, the task and `[agent.roles.<role>] tools`
+do not let it run. [Tool Profiles](depth/19-tools/tool-profiles.md) has the five profiles, the
+roles each covers and the policy's rules; [Tool Categories](depth/19-tools/tool-categories.md)
+has the category and permission flags each tool carries.
 
 ---
 

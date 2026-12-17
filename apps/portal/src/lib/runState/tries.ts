@@ -6,6 +6,7 @@
  * (`./spend.ts`).
  */
 
+import { endLiveTry } from './spend';
 import type { EventOf, RunState, TryRun } from './state';
 import { taskKey } from './state';
 
@@ -55,17 +56,20 @@ function settleTry(tries: readonly TryRun[], attempt: number, event: EventOf<'at
   );
 }
 
-/** `attempt_settled`: one try of a task ended; an event that names no attempt settles the latest. */
+/**
+ * `attempt_settled`: one try of a task ended; an event that names no attempt settles the latest. Its calls stop
+ * counting live, whether or not the page holds the task.
+ */
 export function attemptSettled(state: RunState, event: EventOf<'attempt_settled'>): RunState {
   const key = taskKey(event.plan_id, event.task_id);
   const task = state.tasks[key];
-  if (!task) return state;
-  const before = task.tries ?? [];
+  const before = task?.tries ?? [];
   const attempt = event.attempt ?? Math.max(1, before.length);
+  const ended = endLiveTry(state, event.plan_id, event.task_id, attempt);
+  if (!task) return ended;
   const tries = settleTry(before, attempt, event);
-  const liveCall = task.liveCall?.attempt === attempt ? null : task.liveCall;
   return {
-    ...state,
-    tasks: { ...state.tasks, [key]: { ...task, tries, attempts: Math.max(task.attempts, tries.length), liveCall } },
+    ...ended,
+    tasks: { ...ended.tasks, [key]: { ...task, tries, attempts: Math.max(task.attempts, tries.length) } },
   };
 }

@@ -252,30 +252,24 @@ This skips warmup/cleanup, requires each task to define a `verify` command,
 and captures a private evidence bundle. Not appropriate for safety, auth,
 persistence, migration, or payment changes.
 
-## Interactive REPL
+## Interactive chat
 
-`roko chat` provides a persistent interactive session:
+Plain `roko` on a terminal opens the chat, in process with the workspace's model. `roko agent chat --agent <name>`
+chats with one running agent, through its sidecar or roko serve, or in process on a provider's models with
+`--provider`. Both are one front end:
 
-```bash
-$ roko chat
-roko> explain the Signal type
-The Signal type is the primary protocol noun...
+- the inline view on a terminal, and a line view (one message per line) when piped or with `--text`
+- multi-line input (Shift+Enter), input history (Up/Down, Ctrl+R) and a command palette (Ctrl+K)
+- one set of slash commands in both views (`/help` lists them): `/model`, `/system`, `/effort`, `/history`, `/diff`,
+  `/changes`, `/export`, `/quit` and more
+- the last session's summary at the start, and a summary for `roko history` at the end
 
-roko> /plan generate an auth module
-Generating plan...
-
-roko> /exit
-```
-
-The REPL supports:
-- Multi-line input
-- Command history (via readline)
-- Slash commands (`/plan`, `/research`, `/exit`)
-- Session persistence
+`roko "<prompt>"` sends one turn through the same in-process session and prints the reply.
 
 ## Source
 
 - `crates/roko-cli/src/main.rs` -- CLI definition with clap derives
 - `crates/roko-cli/src/commands/util.rs` -- Completion tree builder and generators
-- `crates/roko-cli/src/chat.rs` -- Interactive REPL
+- `crates/roko-cli/src/chat_inline/` -- The chat front end and its slash commands
+- `crates/roko-cli/src/chat_session.rs` -- The chat's in-process turns
 - `crates/roko-cli/src/pipe.rs` -- Pipe mode detection

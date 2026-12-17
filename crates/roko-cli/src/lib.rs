@@ -131,7 +131,6 @@ pub mod bootstrap;
 pub mod chain_handler;
 #[cfg(feature = "chain")]
 pub mod chain_registry;
-pub mod chat;
 pub mod chat_history;
 pub mod chat_host;
 pub mod chat_inline;
@@ -198,6 +197,7 @@ pub mod plan_estimate;
 pub mod plan_generate;
 pub mod plan_import;
 pub mod plan_policy;
+pub mod plan_rules;
 pub mod plan_status_view;
 pub mod plan_validate;
 pub mod plan_write_view;

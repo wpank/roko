@@ -13,7 +13,7 @@ use roko_core::config::schema::RokoConfig;
 use roko_core::{Body, Kind, MessageRole, ModelInputBlock, ModelInputMessage, Signal};
 use roko_learn::model_call_feedback::{ModelCallFeedback, ModelCallFeedbackRecorder};
 
-use crate::learning_helpers::{capture_runtime_model_slugs, provider_id_for_model};
+use crate::learning_helpers::provider_id_for_model;
 
 use super::prompt;
 use super::{Evaluation, IterationRecord};
@@ -146,10 +146,12 @@ impl VisionEvaluator {
             })
             .unwrap_or_else(|| resolved.provider_kind.label().to_string());
 
-        let cascade_model_slugs = capture_runtime_model_slugs(&self.config, &model_slug);
-        let recorder = ModelCallFeedbackRecorder::from_workdir(&self.workdir, cascade_model_slugs);
-        // Nothing else costs the evaluator's model calls (bug-724982).
-        let recorder = recorder.with_cost_records();
+        // The evaluator's call is a capture: no check settles it, so it
+        // trains no router (find-c4e0f8). Nothing else costs it (bug-724982).
+        let recorder = ModelCallFeedbackRecorder::without_cascade_router(
+            self.workdir.join(".roko").join("learn"),
+        )
+        .with_cost_records();
         if let Err(error) = recorder
             .record(ModelCallFeedback {
                 run_id: None,
@@ -542,9 +544,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
         // The registry normalizes provider keys (hyphens to underscores).
         assert!(provider_health.contains("vision_cli"));
 
-        let cascade_router =
-            std::fs::read_to_string(tmp.path().join(".roko/learn/cascade-router.json"))
-                .expect("read cascade router");
-        assert!(cascade_router.contains("claude-sonnet-4-6"));
+        // A capture trains no router (find-c4e0f8).
+        assert!(!tmp.path().join(".roko/learn/cascade-router.json").exists());
     }
 }

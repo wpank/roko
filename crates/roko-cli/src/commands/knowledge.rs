@@ -1207,22 +1207,7 @@ pub(crate) fn build_dream_runner(cli: &Cli, workdir: &Path) -> Result<DreamRunne
     let cli_config = resolve_config_for_workdir(cli, workdir)?;
     Ok(DreamRunner::new(
         workdir.to_path_buf(),
-        DreamLoopConfig {
-            auto_dream: cli_config.dreams.auto_dream,
-            idle_threshold_mins: cli_config.dreams.idle_threshold_mins,
-            min_episodes_for_dream: cli_config.dreams.min_episodes_for_dream,
-            schedule: cli_config.dreams.schedule_policy(),
-            agent: DreamAgentConfig {
-                command: cli_config.agent.command.clone(),
-                args: cli_config.agent.args.clone(),
-                model: cli_config.agent.model.clone(),
-                bare_mode: cli_config.agent.bare_mode,
-                effort: cli_config.agent.effort.clone(),
-                fallback_model: cli_config.agent.fallback_model.clone(),
-                timeout_ms: cli_config.agent.timeout_ms,
-                env: cli_config.agent.env.clone(),
-            },
-        },
+        cli_config.dream_loop_config(),
     ))
 }
 

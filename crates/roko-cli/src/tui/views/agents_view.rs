@@ -895,10 +895,9 @@ fn render_output_body(
         return;
     }
 
-    // The main transcript is the dominant surface. A second stream pane is
-    // useful only when a sidecar stream actually exists; runner-mode output is
-    // already present above and rendering it twice wastes the most valuable
-    // part of the screen.
+    // The main transcript is the dominant surface. The Live Stream pane
+    // below it repeats the agent's latest lines from the hub, decoded, so it
+    // shows only where the screen has room for both.
     let show_stream_panel = inner.height >= 24
         && inner.width >= 72
         && !selected_id.is_empty()
@@ -1210,18 +1209,22 @@ fn render_live_stream_panel(
     let stream = (!agent_id.is_empty())
         .then(|| tui_state.agent_streams.get(agent_id))
         .flatten();
+    // The hub's tail streams while its agent runs.
+    let agent_running = tui_state
+        .agents
+        .iter()
+        .any(|agent| agent.id == agent_id && agent.active);
     let has_runner_output = stream.is_none()
         && !agent_id.is_empty()
         && !collect_agent_output_lines(tui_state, tui_state.selected_agent).is_empty();
     let (status_label, title_style) = match stream {
-        Some(stream) if stream.connected => (
-            "connected",
+        Some(_) if agent_running => (
+            "live",
             Style::default()
                 .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         ),
-        Some(stream) if stream.completed => ("done", Style::default().fg(theme.success)),
-        Some(_) => ("connecting...", Style::default().fg(theme.warning)),
+        Some(_) => ("done", Style::default().fg(theme.success)),
         None if has_runner_output => ("output (from runner)", Style::default().fg(theme.accent)),
         None => ("no stream", Style::default().fg(theme.muted)),
     };
@@ -1242,19 +1245,14 @@ fn render_live_stream_panel(
         return;
     }
 
-    // Determine whether the stream is actively receiving.
-    let is_streaming = stream.is_some_and(|s| s.connected && !s.completed);
+    let is_streaming = stream.is_some() && agent_running;
 
     let body = if agent_id.is_empty() {
         "select an agent to view the live tail".to_string()
     } else if let Some(stream) = stream {
         let chunks = stream.chunks.iter().cloned().collect::<Vec<_>>();
         if chunks.is_empty() {
-            if stream.connected {
-                "waiting for live chunks...".to_string()
-            } else {
-                "connecting...".to_string()
-            }
+            "waiting for live chunks...".to_string()
         } else {
             let mut joined = chunks.join("\n");
             // Append a blinking cursor when actively streaming.
@@ -1269,8 +1267,8 @@ fn render_live_stream_panel(
             joined
         }
     } else {
-        // No WebSocket stream -- fall back to agent output collected by the
-        // runner (approval / plan-run mode without a sidecar).
+        // No tail from the hub yet: fall back to the output the agent's task
+        // rings carry.
         let collected = collect_agent_output_lines(tui_state, tui_state.selected_agent);
         if collected.is_empty() {
             "no live stream (output appears in Output tab)".to_string()

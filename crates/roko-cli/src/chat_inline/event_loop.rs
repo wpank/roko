@@ -1,6 +1,15 @@
-//! Entry points (`run_chat_inline`, `run_unified_inline`) and the per-key input handler.
+//! The chat's entry points, its two views and the per-key input handler.
+//!
+//! One chat, two ways in: bare `roko` ([`run_unified_inline`]) chats in
+//! process with the workspace's model; `roko agent chat`
+//! ([`run_agent_chat`]) chats with one agent, over HTTP through its sidecar or
+//! roko serve, or in process with `--provider`. Both run the same
+//! [`ChatSession`] over a [`ChatBackend`], with the same slash commands, in
+//! one of two views: the inline view on a terminal, or the line view
+//! (`roko agent chat` piped or with `--text`), which reads one message per
+//! line and prints each reply.
 
-use std::collections::HashMap;
+use std::io::{BufRead as _, Write as _};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
@@ -10,170 +19,51 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use super::commands::{handle_agent_session_slash_command, handle_slash_command};
-use super::dispatch::{cost_from_result, dispatch_prompt_decomposed, naive_opus_cost};
+use super::commands::handle_slash_command;
+use super::dispatch::{
+    CANCELLED, cost_from_result, dispatch_prompt_decomposed, naive_opus_cost, send_turn,
+};
 use super::input::InputState;
 use super::output::{
     push_agent_response, push_error_with_suggestions, push_tool_outputs, push_usage_line,
 };
 use super::render::render_viewport;
+use super::scrollback::PlainScrollback;
 use super::session::{
-    build_unified_inline_agent_session, format_time, load_history, load_last_session_summary,
-    save_history_entry, save_session, session_banner_label,
+    build_agent_session, format_time, load_history, load_last_session_summary, save_history_entry,
+    save_session, session_banner_label,
 };
-use super::types::{ChatSession, ConversationMessage, DispatchMode, Phase};
+use super::types::{ChatBackend, ChatSession, ConversationMessage, DispatchResult, Phase};
 
-use crate::auth;
-use crate::auth_detect::AuthMethod;
-use crate::chat;
 use crate::inline::primitives::{CostMeter, StreamingState};
 use crate::inline::styled;
 use crate::inline::symbols;
 use crate::inline::terminal::InlineTerminal;
+use crate::serve_client::{ChatEndpoint, HttpChatBackend};
 use crate::tui::Theme;
 
 use roko_learn::cost_table::CostTable;
 
 // ---------------------------------------------------------------------------
-// Backend resolution
+// Entry points
 // ---------------------------------------------------------------------------
 
-/// Resolve the best backend URL for an agent.
-///
-/// Priority: sidecar (from `.roko/runtime/agents.json`) -> serve URL.
-fn resolve_chat_backend(agent_id: &str, serve_url: &str) -> (String, bool) {
-    let workdir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    // Try sidecar first
-    if let Some(sidecar_url) = chat::lookup_sidecar_url(agent_id, &workdir) {
-        return (sidecar_url, true);
-    }
-    (serve_url.to_string(), false)
+/// How `roko agent chat` shows the chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatView {
+    /// The inline view: a live viewport under the terminal's scrollback.
+    Inline,
+    /// One message per input line, each reply printed: for pipes and
+    /// `--text`.
+    Lines,
 }
 
-// ---------------------------------------------------------------------------
-// run_chat_inline
-// ---------------------------------------------------------------------------
-
-/// Run the inline chat REPL.
+/// Run bare `roko`'s chat: in process, with the workspace's model, in the
+/// inline view.
 ///
-/// If stdout is not a TTY, falls back to the legacy line-oriented REPL.
-pub async fn run_chat_inline(agent_id: &str, serve_url: &str) -> Result<()> {
-    if !crate::inline::should_use_inline() {
-        return chat::run_chat_repl(agent_id, serve_url).await;
-    }
-
-    // --- All fallible setup BEFORE entering raw mode ---
-    let credential = auth::resolve_api_key(&roko_core::config::ServeAuthConfig::default(), None);
-
-    let mut client_builder = reqwest::Client::builder();
-    if let Some(ref credential) = credential {
-        client_builder = client_builder.default_headers(credential.headers());
-    }
-    let client = client_builder.build().context("build HTTP client")?;
-
-    // Discover sidecar or fall back to serve
-    let (backend_url, is_sidecar) = resolve_chat_backend(agent_id, serve_url);
-    let backend_label = if is_sidecar {
-        format!("sidecar @ {backend_url}")
-    } else {
-        backend_url.clone()
-    };
-
-    // --- NOW create the terminal (enters raw mode) ---
-    let mut term = InlineTerminal::new().context("init inline terminal")?;
-    let theme = *term.theme();
-
-    // Push welcome banner
-    let version = env!("CARGO_PKG_VERSION");
-    term.push_lines(&[
-        styled::section_start(
-            &theme,
-            "roko chat",
-            &format!("v{version}  {}  {agent_id}", symbols::SEP),
-            Some(&backend_label),
-        ),
-        Line::from(vec![
-            Span::styled(symbols::END.to_string(), theme.muted()),
-            Span::raw(" "),
-            Span::styled(
-                "Type a message. Ctrl-D to exit. /help for commands.".to_string(),
-                Style::default().fg(Theme::TEXT_DIM),
-            ),
-        ]),
-    ])?;
-    if let Some((saved_at, turns, cost, topic)) = load_last_session_summary() {
-        term.push_lines(&[
-            Line::from(vec![
-                Span::styled(format!("{} ", symbols::BAR), theme.muted()),
-                Span::styled(
-                    format!(
-                        "Last: {saved_at}  {}  {turns} turns  {}  ${cost:.4}",
-                        symbols::SEP,
-                        symbols::SEP
-                    ),
-                    Style::default().fg(Theme::TEXT_GHOST),
-                ),
-            ]),
-            Line::from(vec![
-                Span::styled(format!("{} ", symbols::BAR), theme.muted()),
-                Span::styled(
-                    format!("\"{topic}\""),
-                    Style::default().fg(Theme::TEXT_GHOST),
-                ),
-            ]),
-        ])?;
-    }
-    term.push_lines(&[Line::raw("")])?;
-
-    let cost_table = CostTable {
-        models: HashMap::new(),
-    }
-    .with_defaults();
-
-    let mut input = InputState::new();
-    input.history = load_history();
-
-    let mut session = ChatSession {
-        phase: Phase::Input,
-        input,
-        streaming: StreamingState::new(""),
-        cost: CostMeter::new(),
-        cost_table,
-        agent_id: agent_id.to_string(),
-        tick: 0,
-        started_at: Instant::now(),
-        dispatch: DispatchMode::Http {
-            client,
-            backend_url,
-            is_sidecar,
-        },
-        response_rx: None,
-        streaming_event_rx: None,
-        turn_count: 0,
-        thinking_started: None,
-        conversation: Vec::new(),
-        last_prompt: None,
-        system_message: None,
-        compact: false,
-        quiet: false,
-        agent_session: None,
-        last_ctrl_c: None,
-    };
-
-    run_main_loop(&mut session, &mut term, &theme).await?;
-
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// run_unified_inline
-// ---------------------------------------------------------------------------
-
-/// Run the unified inline chat through `ChatAgentSession`.
-///
-/// This is the primary entry point for `roko` with no subcommand.
-/// Session setup failures are returned instead of downgrading to direct dispatch.
-pub async fn run_unified_inline(_auth: &AuthMethod) -> Result<()> {
+/// Session setup failures are returned, never downgraded to another
+/// dispatch path.
+pub async fn run_unified_inline() -> Result<()> {
     if !crate::inline::should_use_inline() {
         eprintln!("hint: stdin is not a TTY — use `roko \"prompt\"` for one-shot mode");
         return Ok(());
@@ -181,8 +71,8 @@ pub async fn run_unified_inline(_auth: &AuthMethod) -> Result<()> {
 
     // --- All fallible setup BEFORE entering raw mode ---
     let workdir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let (agent_session, system_message, cost_table) =
-        build_unified_inline_agent_session(workdir.clone()).map_err(|error| {
+    let (agent_session, cost_table) =
+        build_agent_session(workdir.clone(), None, None).map_err(|error| {
             tracing::warn!("{error:#}");
             error
         })?;
@@ -191,11 +81,9 @@ pub async fn run_unified_inline(_auth: &AuthMethod) -> Result<()> {
     let mut term = InlineTerminal::new().context("init inline terminal")?;
     let theme = *term.theme();
 
-    // Push welcome banner
     let version = env!("CARGO_PKG_VERSION");
     let workspace = workdir.display().to_string();
-    let roko_initialized = workdir.join(".roko").exists();
-    let init_status = if roko_initialized {
+    let init_status = if workdir.join(".roko").exists() {
         ".roko/ initialized"
     } else {
         ".roko/ not found"
@@ -212,15 +100,125 @@ pub async fn run_unified_inline(_auth: &AuthMethod) -> Result<()> {
             None,
         ),
         styled::continuation(&theme, "workspace", &workspace, Some(init_status)),
-        Line::from(vec![
-            Span::styled(symbols::END.to_string(), theme.muted()),
-            Span::raw(" "),
-            Span::styled(
-                "Type a message. Ctrl-D to exit. /help for commands.".to_string(),
-                Style::default().fg(Theme::TEXT_DIM),
-            ),
-        ]),
+        type_a_message(&theme),
     ])?;
+    push_last_session(&mut term, &theme)?;
+
+    let system_message = Some(agent_session.system_prompt.clone());
+    let mut session = new_chat(
+        "roko",
+        ChatBackend::Session(Box::new(agent_session)),
+        cost_table,
+    );
+    session.system_message = system_message;
+    run_main_loop(&mut session, &mut term, &theme).await
+}
+
+/// Run `roko agent chat` with `agent_id`: in process on `provider`'s models
+/// (`model` when it is one of them) when `provider` is given, else over HTTP
+/// through the agent's sidecar (found in `workdir`'s registry) or the roko
+/// serve at `serve_url`.
+///
+/// # Errors
+///
+/// The agent session or the HTTP client cannot be set up, or the view
+/// fails.
+pub async fn run_agent_chat(
+    agent_id: &str,
+    serve_url: &str,
+    provider: Option<&str>,
+    model: Option<&str>,
+    view: ChatView,
+    workdir: &std::path::Path,
+) -> Result<()> {
+    let (backend, cost_table) = match provider {
+        Some(provider) => {
+            let (agent_session, cost_table) =
+                build_agent_session(workdir.to_path_buf(), Some(provider), model)?;
+            (ChatBackend::Session(Box::new(agent_session)), cost_table)
+        }
+        None => (
+            ChatBackend::Http(HttpChatBackend::connect(agent_id, serve_url, workdir).await?),
+            CostTable {
+                models: std::collections::HashMap::new(),
+            }
+            .with_defaults(),
+        ),
+    };
+    let mut session = new_chat(agent_id, backend, cost_table);
+    if view == ChatView::Lines || !crate::inline::should_use_inline() {
+        return run_line_loop(&mut session).await;
+    }
+
+    let mut term = InlineTerminal::new().context("init inline terminal")?;
+    let theme = *term.theme();
+    let version = env!("CARGO_PKG_VERSION");
+    term.push_lines(&[
+        styled::section_start(
+            &theme,
+            "roko chat",
+            &format!("v{version}  {}  {agent_id}", symbols::SEP),
+            Some(&backend_label(&session.backend)),
+        ),
+        type_a_message(&theme),
+    ])?;
+    push_last_session(&mut term, &theme)?;
+    run_main_loop(&mut session, &mut term, &theme).await
+}
+
+/// A chat with `agent_id` over `backend`, before its first message.
+fn new_chat(agent_id: &str, backend: ChatBackend, cost_table: CostTable) -> ChatSession {
+    let mut input = InputState::new();
+    input.history = load_history();
+    ChatSession {
+        phase: Phase::Input,
+        input,
+        streaming: StreamingState::new(""),
+        cost: CostMeter::new(),
+        cost_table,
+        agent_id: agent_id.to_string(),
+        tick: 0,
+        started_at: Instant::now(),
+        backend,
+        response_rx: None,
+        streaming_event_rx: None,
+        turn_count: 0,
+        thinking_started: None,
+        conversation: Vec::new(),
+        last_prompt: None,
+        system_message: None,
+        compact: false,
+        quiet: false,
+        last_ctrl_c: None,
+    }
+}
+
+/// Where the chat's messages go, as its banner says it.
+fn backend_label(backend: &ChatBackend) -> String {
+    match backend {
+        ChatBackend::Session(agent_session) => session_banner_label(&agent_session.model_selection),
+        ChatBackend::Http(http) => match http.endpoint() {
+            ChatEndpoint::Sidecar(url) => format!("sidecar @ {url}"),
+            ChatEndpoint::Serve(url) => url.clone(),
+        },
+    }
+}
+
+/// The banner's last line.
+fn type_a_message(theme: &Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(symbols::END.to_string(), theme.muted()),
+        Span::raw(" "),
+        Span::styled(
+            "Type a message. Ctrl-D to exit. /help for commands.".to_string(),
+            Style::default().fg(Theme::TEXT_DIM),
+        ),
+    ])
+}
+
+/// The last chat's date, turns, cost and first message, under the banner,
+/// then a blank line.
+fn push_last_session(term: &mut InlineTerminal, theme: &Theme) -> Result<()> {
     if let Some((saved_at, turns, cost, topic)) = load_last_session_summary() {
         term.push_lines(&[
             Line::from(vec![
@@ -244,40 +242,175 @@ pub async fn run_unified_inline(_auth: &AuthMethod) -> Result<()> {
         ])?;
     }
     term.push_lines(&[Line::raw("")])?;
-
-    let mut input = InputState::new();
-    input.history = load_history();
-
-    let mut session = ChatSession {
-        phase: Phase::Input,
-        input,
-        streaming: StreamingState::new(""),
-        cost: CostMeter::new(),
-        cost_table,
-        agent_id: "roko".to_string(),
-        tick: 0,
-        started_at: Instant::now(),
-        dispatch: DispatchMode::Session,
-        response_rx: None,
-        streaming_event_rx: None,
-        turn_count: 0,
-        thinking_started: None,
-        conversation: Vec::new(),
-        last_prompt: None,
-        system_message,
-        compact: false,
-        quiet: false,
-        agent_session: Some(agent_session),
-        last_ctrl_c: None,
-    };
-
-    run_main_loop(&mut session, &mut term, &theme).await?;
-
     Ok(())
 }
 
 // ---------------------------------------------------------------------------
-// Main event loop (shared by both entry points)
+// A finished turn
+// ---------------------------------------------------------------------------
+
+/// Book a finished turn: the reply into the conversation, its cost into the
+/// meter, and, in process, the agent session's resume id and API history for
+/// the next turn. Returns the turn's cost.
+pub(super) fn record_turn(
+    session: &mut ChatSession,
+    result: &mut DispatchResult,
+    timestamp: String,
+) -> f64 {
+    session.conversation.push(ConversationMessage {
+        role: "assistant".into(),
+        text: result.text.clone(),
+        timestamp,
+    });
+    let cost = cost_from_result(&session.cost_table, result);
+    let (input, output) = (
+        result.input_tokens.unwrap_or(0),
+        result.output_tokens.unwrap_or(0),
+    );
+    session.cost.record_run(
+        cost,
+        input,
+        output,
+        &result.model,
+        naive_opus_cost(input, output),
+    );
+    if let Some(agent_session) = session.backend.agent_session_mut() {
+        if let Some(session_id) = result.session_id.clone() {
+            agent_session.session_id = Some(session_id);
+        }
+        if let Some(api_history) = result.api_history.take() {
+            agent_session.api_history = api_history;
+        }
+    }
+    session.turn_count += 1;
+    cost
+}
+
+/// Record the chat in `.roko/sessions/` for `roko history`, when it had a
+/// turn.
+fn save_chat_summary(session: &ChatSession) {
+    if session.turn_count == 0 {
+        return;
+    }
+    let workdir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let started_at = chrono::Utc::now()
+        - chrono::Duration::from_std(session.started_at.elapsed()).unwrap_or_default();
+    let mut user_messages = session
+        .conversation
+        .iter()
+        .filter(|message| message.role == "user")
+        .map(|message| message.text.chars().take(120).collect::<String>());
+    let first_message = user_messages.next().unwrap_or_default();
+    let last_message = user_messages
+        .last()
+        .unwrap_or_else(|| first_message.clone());
+    let provider = match &session.backend {
+        ChatBackend::Session(agent_session) => agent_session.model_selection.provider_key.clone(),
+        ChatBackend::Http(_) => "http".to_string(),
+    };
+    let summary = crate::chat_history::SessionSummary {
+        session_id: format!(
+            "{}-{}",
+            started_at.format("%Y-%m-%dT%H-%M-%S"),
+            session.agent_id
+        ),
+        agent_id: session.agent_id.clone(),
+        provider,
+        model_key: super::session::active_model_name(session),
+        started_at: started_at.to_rfc3339(),
+        ended_at: chrono::Utc::now().to_rfc3339(),
+        turn_count: session.turn_count,
+        first_message,
+        last_message,
+        total_tokens: session.cost.total_tokens(),
+        total_cost_usd: session.cost.total_cost,
+    };
+    if let Err(error) = crate::chat_history::write_summary(&workdir, &summary) {
+        tracing::warn!(error = %error, "failed to persist chat session summary");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The line view
+// ---------------------------------------------------------------------------
+
+/// Read one message per line from stdin until it ends; slash commands run as
+/// in the inline view, and each reply is printed after the agent's name.
+async fn run_line_loop(session: &mut ChatSession) -> Result<()> {
+    let theme = Theme::default();
+    println!("roko chat \u{2014} talking to agent '{}'", session.agent_id);
+    println!("Type a message. Press Ctrl-D to exit.\n");
+    match &session.backend {
+        ChatBackend::Session(agent_session) => eprintln!(
+            "Chatting in process with {}",
+            session_banner_label(&agent_session.model_selection)
+        ),
+        ChatBackend::Http(http) => match http.endpoint() {
+            ChatEndpoint::Sidecar(url) => eprintln!("Connected directly to agent sidecar at {url}"),
+            ChatEndpoint::Serve(url) if http.reachable() => {
+                eprintln!("Connected to roko-serve at {url}");
+            }
+            ChatEndpoint::Serve(url) => {
+                eprintln!("Will attempt roko-serve at {url} on each message.");
+            }
+        },
+    }
+    eprintln!();
+
+    let stdin = std::io::stdin();
+    let mut lines = stdin.lock();
+    loop {
+        print!("\x1b[36myou>\x1b[0m ");
+        std::io::stdout().flush().context("flush prompt")?;
+        let mut line = String::new();
+        if lines.read_line(&mut line).context("read chat input")? == 0 {
+            break;
+        }
+        let text = line.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if text.starts_with('/') {
+            if handle_slash_command(text, session, &mut PlainScrollback, &theme)? {
+                break;
+            }
+            println!();
+            continue;
+        }
+
+        session.conversation.push(ConversationMessage {
+            role: "user".into(),
+            text: text.to_string(),
+            timestamp: format_time(Instant::now()),
+        });
+        session.last_prompt = Some(text.to_string());
+        let (events, _) = tokio::sync::mpsc::channel(256);
+        match send_turn(session.backend.clone(), text, events).await {
+            Ok(mut result) => {
+                print!("\x1b[33m{}>\x1b[0m ", session.agent_id);
+                if result.text.trim().is_empty() {
+                    println!("[completed]");
+                } else {
+                    println!("{}", result.text);
+                }
+                if let Some(reasoning) = &result.reasoning {
+                    println!("\n[reasoning]\n{reasoning}");
+                }
+                record_turn(session, &mut result, format_time(Instant::now()));
+            }
+            Err(error) if error == CANCELLED => eprintln!("[cancelled]"),
+            Err(error) => eprintln!("error: {error}"),
+        }
+        println!();
+    }
+
+    println!("\nbye.");
+    save_chat_summary(session);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The inline view's event loop
 // ---------------------------------------------------------------------------
 
 async fn run_main_loop(
@@ -388,7 +521,7 @@ async fn run_main_loop(
         // Check for async response from background dispatch
         if let Some(ref mut rx) = session.response_rx {
             match rx.try_recv() {
-                Ok(Ok(result)) => {
+                Ok(Ok(mut result)) => {
                     let latency = session
                         .thinking_started
                         .map(|t| t.elapsed().as_secs_f64())
@@ -400,28 +533,7 @@ async fn run_main_loop(
                         format!("  {ts} ({latency:.1}s)"),
                         Style::default().fg(Theme::TEXT_GHOST),
                     )])])?;
-                    session.conversation.push(ConversationMessage {
-                        role: "assistant".into(),
-                        text: result.text.clone(),
-                        timestamp: format!("{ts} ({latency:.1}s)"),
-                    });
-                    let cost = cost_from_result(&session.cost_table, &result);
-                    let naive = naive_opus_cost(result.input_tokens, result.output_tokens);
-                    session.cost.record_run(
-                        cost,
-                        result.input_tokens,
-                        result.output_tokens,
-                        &result.model,
-                        naive,
-                    );
-                    if matches!(&session.dispatch, DispatchMode::Session) {
-                        if let Some(agent_session) = session.agent_session.as_mut() {
-                            if let Some(session_id) = result.session_id.clone() {
-                                agent_session.session_id = Some(session_id);
-                            }
-                        }
-                    }
-                    session.turn_count += 1;
+                    let cost = record_turn(session, &mut result, format!("{ts} ({latency:.1}s)"));
                     session.thinking_started = None;
                     if !session.quiet {
                         push_usage_line(
@@ -447,7 +559,7 @@ async fn run_main_loop(
                     term.push_blank()?;
                 }
                 Ok(Err(err)) => {
-                    if err == "__cancelled__" {
+                    if err == CANCELLED {
                         session.thinking_started = None;
                         session.phase = Phase::Input;
                         session.response_rx = None;
@@ -509,6 +621,7 @@ async fn run_main_loop(
 
     term.push_blank()?;
     save_session(session);
+    save_chat_summary(session);
     Ok(())
 }
 
@@ -651,11 +764,6 @@ async fn handle_input_key(
 
             // Persist to history file
             save_history_entry(&text);
-
-            if let Some(handled) = handle_agent_session_slash_command(&text, session, term, theme)?
-            {
-                return Ok(handled);
-            }
 
             if text.starts_with('/') {
                 return handle_slash_command(&text, session, term, theme);

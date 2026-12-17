@@ -43,6 +43,9 @@ spawns: a helper that roko-core itself or roko-runtime needs lives here, not in 
   marker.
 - `AuditVault` (`src/audit_home.rs`): the audit vault outside every workdir (`$ROKO_AUDIT_HOME`, else
   `~/.roko/audit`).
+- `stats::wilson` (`src/stats.rs`): the Wilson score interval, the one band roko puts around a pass rate (roko-gate's
+  audit estimates, roko-learn's homeostasis and prompt experiments, `roko learn`), and `wilson_95`, the views' 95%
+  band.
 - `DashboardEvent` and `DashboardSnapshot` (`src/dashboard_snapshot.rs`): the events a run publishes and the state
   they fold into, which the run view, the TUI, serve's event stream and the portal read.
 - Shared types: `ProviderKind` and `ModelSpec` (`src/agent.rs`); the tool contract `ToolDef`, `ToolCall`,
@@ -59,7 +62,8 @@ spawns: a helper that roko-core itself or roko-runtime needs lives here, not in 
 - roko-core depends on no roko crate but roko-primitives. Crates above it re-export its helpers; they never move a
   helper roko-core needs up into their own crate.
 - `DashboardEvent` and `DashboardSnapshot` are a wire contract: the portal types them by hand and folds the events in
-  TypeScript. `tests/portal_wire.rs` keeps the golden files in `apps/portal/src/test/wire/`.
+  TypeScript, to the same SPENT as `DashboardSnapshot::run_spent_usd`. `tests/portal_wire.rs` keeps the golden files
+  in `apps/portal/src/test/wire/`.
 - An old `roko.toml` keeps loading: schema migrations run on the parsed value, and a removed key is dropped with a
   warning.
 - Enums marked `#[non_exhaustive]` can grow without breaking downstream code.
@@ -91,8 +95,9 @@ cargo bench -p roko-core
 ```
 
 - `tests/portal_wire.rs`: scripts one Graph run and compares its events and folded snapshot with the portal's golden
-  files. After a deliberate change, rewrite them with `ROKO_UPDATE_PORTAL_WIRE=1` set, then run the portal's
-  `apps/portal/src/test/wire.test.ts`.
+  files, and scripts a run that stops and resumes, with the hub's SPENT after each of its events, which the portal
+  must read the same. After a deliberate change, rewrite them with `ROKO_UPDATE_PORTAL_WIRE=1` set, then run the
+  portal's `apps/portal/src/test/wire.test.ts`.
 - `tests/config_loader_integration.rs`: discovery, the global merge, environment overrides and validation.
 - `tests/property_tests.rs`: proptest properties of the kernel types.
 - Unit tests in `src/config/schema.rs` parse example configs from `examples/`; `src/config/fingerprint.rs` checks

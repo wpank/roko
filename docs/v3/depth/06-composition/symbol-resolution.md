@@ -382,5 +382,4 @@ parallel implementations.
 | `system-prompt-builder-9-layer.md` | Layer 7: Anti-Patterns |
 | `lost-in-the-middle-u-shape.md` | Placement::End rationale |
 | `role-templates-11.md` | Per-role anti-pattern budgets |
-| `enrichment-pipeline-13-step.md` | Pre-computed artifacts that include symbol refs |
 | [06-COMPOSITION.md](../../06-COMPOSITION.md) ss 10 | Parent chapter symbol resolution |

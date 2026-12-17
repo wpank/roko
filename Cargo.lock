@@ -5759,7 +5759,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-tungstenite 0.26.2",
  "tokio-util",
  "toml",
  "toml_edit 0.22.27",
@@ -5795,7 +5794,6 @@ dependencies = [
  "tiktoken-rs",
  "tokenizers",
  "tokio",
- "toml",
  "tracing",
 ]
 

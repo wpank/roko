@@ -12,19 +12,44 @@
 //! - Every acceptance criterion is a runnable command
 //! - Feedback from failures feeds into retry context
 
+/// Print a line on stderr unless the generation is `quiet`: a caller that
+/// shows the generation itself (`roko run --plan`, gap-3436e7) gets none of
+/// these lines.
+macro_rules! say {
+    ($quiet:expr, $($line:tt)*) => {
+        if !$quiet {
+            eprintln!($($line)*);
+        }
+    };
+}
+
+/// `say!` on stdout.
+macro_rules! say_out {
+    ($quiet:expr, $($line:tt)*) => {
+        if !$quiet {
+            println!($($line)*);
+        }
+    };
+}
+
 mod accept_blocks;
 mod build_system;
+mod candidates;
 mod check_reads;
+mod draft_repairs;
 mod dry_run_fs;
 mod file_paths;
+mod inputs;
 mod named_files;
 mod overview;
 mod pipeline;
+mod planner_call;
 mod runnable;
 mod sizes;
 mod source_checks;
 mod source_reads;
 mod symbol_reads;
+mod write;
 
 pub use runnable::{
     LaterFile, Probe, SettledStep, Unrunnable, creates_without_write, implementers_without_a_shell,

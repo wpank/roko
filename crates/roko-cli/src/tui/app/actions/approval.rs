@@ -1,5 +1,13 @@
-//! Approval actions: approving or rejecting the pending approval, a task the
-//! run holds for review or an agent's own request.
+//! Approval actions: approving or rejecting what waits for a person, a task
+//! the run holds for review or an agent's own request.
+//!
+//! A held task is decided the way roko decides it everywhere: by a line in
+//! the review log that the held attempt polls
+//! ([`crate::graph_task_dispatch::record_review`]), which `roko plan review`,
+//! serve's review route and the MCP `confirm_answer` tool write too. A TUI
+//! attached to the run sends it an Approve or Reject command, which records
+//! that line and acknowledges it; a TUI with no run attached records the line
+//! itself.
 
 use super::*;
 
@@ -12,43 +20,27 @@ impl App {
                 if self.decide_held_task(true) {
                     return;
                 }
-                // P1-40: Emit SurfaceEvent for the approval action.
-                if let Some(approval) = &self.tui_state.pending_approval {
-                    self.emit_surface_event(roko_core::runtime_event::SurfaceEvent::HumanRespond {
-                        run_id: approval.run_id.clone().unwrap_or_default(),
-                        cell_id: approval.approval_id.clone().unwrap_or_default(),
-                        response: serde_json::json!({"approved": true}),
-                    });
-                }
                 if !self.resolve_active_approval(true) {
                     self.tui_state.pending_approval = None;
                 }
             }
             TuiAction::ApproveAll => {
-                if self.decide_held_task(true) {
-                    return;
-                }
-                if let Some(approval) = &self.tui_state.pending_approval {
-                    self.emit_surface_event(roko_core::runtime_event::SurfaceEvent::HumanRespond {
-                        run_id: approval.run_id.clone().unwrap_or_default(),
-                        cell_id: approval.approval_id.clone().unwrap_or_default(),
-                        response: serde_json::json!({"approved": true, "all": true}),
-                    });
-                }
-                if !self.resolve_active_approval(true) {
+                // An agent's own request when it is the pending approval,
+                // answered while its prompt is open, then every task the run
+                // holds for review.
+                let agent_request = self
+                    .tui_state
+                    .pending_approval
+                    .as_ref()
+                    .is_some_and(|pending| !pending.held_task);
+                if agent_request && !self.resolve_active_approval(true) {
                     self.tui_state.pending_approval = None;
                 }
+                self.approve_every_held_task();
             }
             TuiAction::RejectCommand => {
                 if self.decide_held_task(false) {
                     return;
-                }
-                if let Some(approval) = &self.tui_state.pending_approval {
-                    self.emit_surface_event(roko_core::runtime_event::SurfaceEvent::HumanRespond {
-                        run_id: approval.run_id.clone().unwrap_or_default(),
-                        cell_id: approval.approval_id.clone().unwrap_or_default(),
-                        response: serde_json::json!({"approved": false}),
-                    });
                 }
                 if !self.resolve_active_approval(false) {
                     self.tui_state.pending_approval = None;

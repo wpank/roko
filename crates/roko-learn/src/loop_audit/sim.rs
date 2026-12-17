@@ -93,22 +93,10 @@ impl ArmStats {
         mean + exploration
     }
 
-    /// The Wilson 95% interval of the success rate, with z = 1.96.
-    fn wilson(self) -> (f64, f64) {
-        if self.trials == 0 {
-            return (0.0, 0.0);
-        }
-        let n = self.trials as f64;
-        let p = self.rate();
-        let z = 1.96_f64;
-        let z_sq = z * z;
-        let denom = 1.0 + z_sq / n;
-        let center = (p + z_sq / (2.0 * n)) / denom;
-        let margin = (z / denom) * ((p * (1.0 - p) / n + z_sq / (4.0 * n * n)).sqrt());
-        (
-            (center - margin).clamp(0.0, 1.0),
-            (center + margin).clamp(0.0, 1.0),
-        )
+    /// The Wilson 95% interval of the success rate, as `PromptExperiment`'s
+    /// legacy rule computed it ([`roko_core::stats::wilson_95`]).
+    fn wilson_95(self) -> (f64, f64) {
+        roko_core::stats::wilson_95(self.successes, self.trials)
     }
 }
 
@@ -202,8 +190,8 @@ impl LegacyRule {
             return None;
         }
         let ranked = self.ranked();
-        let best = self.arms[ranked[0]].wilson();
-        let second = self.arms[ranked[1]].wilson();
+        let best = self.arms[ranked[0]].wilson_95();
+        let second = self.arms[ranked[1]].wilson_95();
         (best.0 > second.1).then_some(ranked[0])
     }
 }

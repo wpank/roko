@@ -7,8 +7,7 @@
 > pre/post-dispatch checks, and truthful capability advertisement.
 
 > **Implementation status (2026-09):** E17 8/8 WIRED. Fail-closed mutation
-> consent, scoped prompt/model experiments, Anthropic session-MCP parity,
-> consent-derived tool ceilings, model-aware image advertisement/enforcement,
+> consent, Anthropic session-MCP parity, consent-derived tool ceilings, model-aware image advertisement/enforcement,
 > audio rejection, persisted/enforced USD budgets, shared health/rate-aware
 > provider selection, configured sandboxing, opaque-phase worktree inspection,
 > and a conformance capstone are live. 215 ACP tests pass (180 inline + 35
@@ -26,7 +25,7 @@
 | Session management | `crates/roko-acp/src/session.rs` | `SessionManager`, `AcpSession`, GC, persistence, budget tracking |
 | Transport layer | `crates/roko-acp/src/transport.rs` | `StdioTransport<R, W>`, request/response correlation, pending request registry |
 | Protocol types | `crates/roko-acp/src/types.rs` | JSON-RPC messages, ACP spec v0.12.2 types, error codes, capabilities |
-| Bridge events | `crates/roko-acp/src/bridge_events/` | Cognitive event streaming, dispatch, cost, experiments, permissions, provenance, slash commands |
+| Bridge events | `crates/roko-acp/src/bridge_events/` | Cognitive event streaming, dispatch, cost, model routing, permissions, provenance, slash commands |
 | Pipeline runner | `crates/roko-acp/src/runner.rs` | Workflow state machine execution, safety-layer-per-dispatch, worktree change detection |
 | Pipeline state machine | `crates/roko-acp/src/pipeline.rs` | Pure `PipelinePhase`/`PipelineEvent`/`PipelineAction` state machine (side-effect-free) |
 | Builtin tools | `crates/roko-acp/src/builtin_tools.rs`, `src/bridge_events/tools.rs` | roko-std's eight file, search, shell and fetch tools, run by roko-std's handlers, and ACP's `retrieve`; editor approval and tool-call notifications |
@@ -281,55 +280,12 @@ if matches!(decision, PermissionDecision::AlwaysAllow) {
 
 ## 4. Prompt Experiments (A/B Testing)
 
-ACP supports scoped prompt experiments: controlled A/B tests that replace specific
-sections of the system prompt with variant content and optionally override the
-dispatch model.
-
-### 4.1 How Experiments Work
-
-1. **Assignment**: Before each non-slash-command prompt, `assign_acp_experiment`
-   reads the persisted experiment store (`.roko/learn/experiments.json`), filters
-   for `Running` experiments matching the current ACP mode/role, and deterministically
-   selects a variant.
-
-2. **Section replacement**: The experiment's content replaces the corresponding
-   canonical section in the system prompt via `replace_section_in_prompt()` -- not
-   append. This ensures the experiment controls exactly the content it claims to.
-
-3. **Model override**: If the experiment specifies a `model_slug`, the dispatch
-   model changes for that turn. The cascade router is bypassed for experiment
-   dispatches.
-
-4. **Dispatch marking**: After the final prompt is assembled, the experiment is
-   marked dispatched with the prompt's content hash, completing the
-   Prepared -> Dispatched lifecycle transition.
-
-5. **Outcome recording**: After dispatch completes (success or failure),
-   `record_acp_experiment_outcome` persists the result for later analysis.
-
-**Source:** `crates/roko-acp/src/bridge_events/experiments.rs`
-
-### 4.2 Three-Phase Assignment Lifecycle
-
-```
-prepare_attempt_assignments -> mark_attempt_dispatched -> record_outcome
-```
-
-Each experiment assignment carries:
-- `experiment_id` and `variant_id` for the selected variant
-- `section_name` and `content` for prompt injection
-- `attempt_key` (durable receipt key: session_id / "acp" / mode / attempt 1)
-- `prepared_assignment_ids` for the dispatched subset
-
-The experiment store uses a `std::sync::Mutex` (via `EXPERIMENT_STORE_IO_LOCK`)
-for disk access. Since this blocks, assignment runs on a `spawn_blocking` thread
-to avoid stalling the tokio runtime.
-
-### 4.3 Interaction with Cascade Routing
-
-Experiment model overrides take priority over cascade selection. When an experiment
-specifies a model, the cascade router is not consulted. When no experiment is active
-and the user has not explicitly selected a model, cascade routing proceeds normally.
+An ACP prompt draws no prompt-experiment arm and neither reads nor writes
+`.roko/learn/experiments.json`. A prompt is a capture: no check settles it, so its
+outcome is no trial of an arm (find-e6f156, find-c4e0f8). Prompt experiments run on
+Graph tasks, which draw an arm per attempt and settle its trial from the attempt's
+verdict (`crates/roko-cli/src/graph_task_dispatch/prompt_experiment.rs`; managed with
+`roko learn experiments`).
 
 ---
 
@@ -458,14 +414,13 @@ fn build_provider_rate_limiter(
 
 ### 7.3 Cascade Router Integration
 
-When the user has not explicitly selected a model and no experiment overrides the
-choice, `cascade_select_model` consults the cascade router with the current health
-and rate state. The router considers prompt complexity, effort level, provider
-availability, and historical performance to choose the optimal model.
+When the user has not explicitly selected a model, `cascade_select_model` consults
+the cascade router with the current health and rate state. The router considers
+prompt complexity, effort level, provider availability, and historical performance
+to choose the optimal model.
 
-Cascade observations are recorded after each direct prompt (not after workflow
-dispatches, which own their own feedback) so the router learns from ACP usage
-patterns.
+A prompt reads the router and trains none: a prompt is a capture, and Graph runs own
+the router (find-e6f156).
 
 ---
 
@@ -709,7 +664,7 @@ This is implemented via `tokio::select!` with biased cancellation priority.
 
 ACP sessions support slash commands (prefixed with `/`) that bypass model dispatch
 and execute local operations. Slash commands are not counted against the session
-budget and do not generate experiment assignments.
+budget.
 
 Available commands are sent to the editor via `available_commands_update` after
 session creation and resume, adapting to bare mode configuration.
@@ -799,7 +754,7 @@ cargo test -p roko-acp           # 215 tests (180 inline + 35 integration)
 | Agent dispatch and provider kinds | [05-AGENT](05-AGENT.md) | ACP dispatches through the same provider factory |
 | Safety layer and tool policy | [12-SAFETY](12-SAFETY.md) | ACP pre/post-dispatch checks use SafetyLayer |
 | Cascade routing and model selection | [08-LEARNING](08-LEARNING.md) | ACP cascade selection uses the shared CascadeRouter |
-| Prompt experiments | [08-LEARNING](08-LEARNING.md) | ACP experiment assignment uses the shared ExperimentStore |
+| Prompt experiments | [08-LEARNING](08-LEARNING.md) | Graph tasks run them; an ACP prompt draws no arm (§4) |
 | Gate pipeline | [07-GATES](07-GATES.md) | ACP workflow pipelines run compile/test/clippy gates |
 | System prompt builder | [06-COMPOSITION](06-COMPOSITION.md) | ACP sessions build system prompts via SystemPromptBuilder |
 | Graph engine | [03-GRAPH](03-GRAPH.md) | ACP workflow engine path uses the Graph engine |

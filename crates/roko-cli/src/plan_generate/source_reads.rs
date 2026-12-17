@@ -246,7 +246,7 @@ mod tests {
                 crate::plan_policy::PlanExecutionPolicy::generated(8),
             )
             .iter()
-            .filter(|issue| issue.code == "PLAN_BUDGET_READ_FILES")
+            .filter(|issue| issue.rule == &crate::plan_rules::PLAN_BUDGET_READ_FILES)
             .count()
         };
         assert_eq!(over_budget(&plan), 0);
@@ -292,7 +292,7 @@ mod tests {
             .plans
             .iter()
             .flat_map(|plan| &plan.diagnostics)
-            .filter(|diagnostic| diagnostic.rule_id == "PLAN_061")
+            .filter(|diagnostic| diagnostic.is(&crate::plan_rules::PLAN_061))
             .map(|diagnostic| diagnostic.message.clone())
             .collect::<Vec<_>>()
         };

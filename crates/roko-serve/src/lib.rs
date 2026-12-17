@@ -533,7 +533,6 @@ impl ServerBuilder {
         let _orchestrator_bridge =
             start_orchestrator_event_bridge_dedup(Arc::clone(&state), bridge_dedup);
         let _state_saver = start_state_snapshot_saver(Arc::clone(&state));
-        let _cascade_router_saver = start_cascade_router_saver(Arc::clone(&state));
         let _job_runner = job_runner::start_job_runner(Arc::clone(&state));
         let _cold_archival = start_cold_archival_timer(Arc::clone(&state));
         let _handle_gc = start_handle_gc(Arc::clone(&state));
@@ -1235,7 +1234,6 @@ pub async fn run_server_with_state(state: Arc<AppState>, bind: &str, port: u16) 
     let _orchestrator_bridge =
         start_orchestrator_event_bridge_dedup(Arc::clone(&state), bridge_dedup);
     let _state_saver = start_state_snapshot_saver(Arc::clone(&state));
-    let _cascade_router_saver = start_cascade_router_saver(Arc::clone(&state));
     let _job_runner = job_runner::start_job_runner(Arc::clone(&state));
     let _cold_archival = start_cold_archival_timer(Arc::clone(&state));
     let router = build_server_router(
@@ -2599,25 +2597,6 @@ fn start_state_snapshot_saver(state: Arc<AppState>) -> JoinHandle<()> {
             }
             if let Err(err) = state.save_snapshot().await {
                 warn!(error = %err, "periodic server state snapshot save failed");
-            }
-        }
-    })
-}
-
-/// Periodically save the cascade router every serve surface shares
-/// (bug-012303), so what serve learns reaches other processes while it runs.
-/// Each save merges into the snapshot on disk; shutdown saves once more.
-fn start_cascade_router_saver(state: Arc<AppState>) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
-        interval.tick().await; // skip the first immediate tick
-        loop {
-            tokio::select! {
-                _ = state.cancel.cancelled() => break,
-                _ = interval.tick() => {}
-            }
-            if let Err(err) = state.save_cascade_router().await {
-                warn!(error = %err, "periodic cascade router save failed");
             }
         }
     })
@@ -4010,7 +3989,7 @@ mod tests {
     use roko_core::foundation::FeedbackEvent;
     use roko_gate::AdaptiveThresholds;
     use roko_learn::cascade_router::CascadeRouter;
-    use roko_learn::model_router::{CONTEXT_DIM, RoutingContext};
+    use roko_learn::model_router::CONTEXT_DIM;
     use serde_json::Value;
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
@@ -4394,40 +4373,11 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn shutdown_persists_cascade_router_state() {
-        let dir = tempdir().expect("tempdir");
-        let workdir = dir.path().to_path_buf();
-        let state = build_app_state(
-            workdir.clone(),
-            Arc::new(NoOpRuntime),
-            roko_core::config::schema::RokoConfig::default(),
-            None,
-            None,
-            None,
-        )
-        .expect("build_app_state");
-
-        let router = CascadeRouter::new(vec!["claude-sonnet-4-6".to_string()]);
-        router.observe(vec![0.0; CONTEXT_DIM], 0, 1.0);
-        {
-            let mut guard = state.cascade_router.write().await;
-            *guard = Some(Arc::new(router));
-        }
-
-        state.shutdown().await;
-
-        let reloaded = CascadeRouter::load_or_new(
-            &state.layout.cascade_router_path(),
-            vec!["claude-sonnet-4-6".to_string()],
-        );
-        assert_eq!(reloaded.total_observations(), 1);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn shared_cascade_router_persists_its_observations() {
-        // bug-012303: serve builds one cascade router. Observations through
-        // any handle on it land in it, and saving AppState's router persists
-        // them.
+    async fn serve_model_calls_train_no_router() {
+        // find-c4e0f8: serve routes with the cascade router it loads at
+        // start, and its model calls are captures: no check settles them, so
+        // the model-call service's feedback observes nothing on the router,
+        // and shutdown writes no snapshot. Graph runs own the router.
         let dir = tempdir().expect("tempdir");
         let model = "claude-sonnet-4-6";
         let mut config = roko_core::config::schema::RokoConfig::default();
@@ -4454,9 +4404,6 @@ mod tests {
             .await
             .clone()
             .expect("serve loads one cascade router");
-        // A failed attempt, observed through a handle on the shared router.
-        router.record_observation(&RoutingContext::default(), model, 0.0, false);
-        // A successful model call, as the model-call service reports one.
         state
             .model_call_service
             .feedback_sink()
@@ -4483,23 +4430,13 @@ mod tests {
             })
             .await
             .expect("record the model call");
-        assert_eq!(router.confidence_snapshot()[model], (2, 1));
+        assert_eq!(router.total_observations(), 0);
 
         state.shutdown().await;
 
-        let router_path = state.layout.cascade_router_path();
-        let reloaded = CascadeRouter::load_or_new(&router_path, vec![model.to_string()]);
-        assert_eq!(reloaded.confidence_snapshot()[model], (2, 1));
-        assert_eq!(reloaded.total_observations(), 2);
-        // The journaled model call is in the saved snapshot, and the save
-        // truncated the journal, so a replay cannot count it twice.
         let learn_dir = state.layout.learn_dir();
-        let segments_dir = learn_dir.join(roko_learn::wal::SEGMENTS_DIR);
-        for segment in std::fs::read_dir(&segments_dir).expect("the journal's segments") {
-            let path = segment.expect("segment").path();
-            let entries = roko_learn::wal::replay_wal(&path).expect("read the segment");
-            assert!(entries.is_empty(), "{} holds saved entries", path.display());
-        }
+        assert!(!state.layout.cascade_router_path().exists());
+        assert!(!learn_dir.join(roko_learn::wal::SEGMENTS_DIR).exists());
     }
 
     #[tokio::test]

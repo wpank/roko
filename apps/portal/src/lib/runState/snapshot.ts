@@ -1,18 +1,20 @@
 /**
  * A reload: the run state read from roko serve's materialized snapshot (`GET /api/statehub/snapshot`'s `state`),
  * which the server folds from the same events (`DashboardSnapshot` in crates/roko-core/src/dashboard_snapshot.rs).
- * TIME, SPENT and CHECKS must read the same live and after a reload (src/test/wire.test.ts). The snapshot keeps less
- * than the live fold, so this fills in what it can: each task's latest agent alone (its earlier tries' models are
+ * TIME, SPENT and CHECKS must read the same live and after a reload (src/test/wire.test.ts). SPENT's parts come over
+ * whole: each plan's settled spend, its carried spend and its running tries' calls. The snapshot keeps less than the
+ * live fold of the rest, so this fills in what it can: each task's latest agent alone (its earlier tries' models are
  * unknown), each check's latest verdict, and task output keyed by task id alone (a task id two plans share gets no
  * transcript).
  */
 
-import type { WireDashboardSnapshot } from '@/api/contracts';
+import type { WireDashboardSnapshot, WireLiveTry } from '@/api/contracts';
 import { decodeFrame } from '@/lib/streamRecord';
 import { parseCheckName, sortChecks } from './checks';
 import type {
   AgentRun,
   CheckRun,
+  LiveTry,
   PlanPhase,
   PlanRun,
   PlanSetMember,
@@ -46,6 +48,15 @@ function mapPlanPhase(phase: string, active: boolean): PlanPhase {
   }
 }
 
+/** A snapshot plan's running tries, as a plan's `liveTries` keeps them. */
+function liveTriesOf(wire: Record<string, WireLiveTry>): Record<string, LiveTry> {
+  const tries: Record<string, LiveTry> = {};
+  for (const [key, live] of Object.entries(wire)) {
+    tries[key] = { callsUsd: live.calls_usd, refusedUsd: live.refused_usd ?? 0 };
+  }
+  return tries;
+}
+
 /**
  * Map a materialized `WireDashboardSnapshot` to a `RunState`.
  *
@@ -67,6 +78,8 @@ export function fromSnapshot(snapshot: WireDashboardSnapshot): RunState {
       startedAtMs: p.started_at_ms ?? null,
       finishedAtMs: p.finished_at_ms ?? null,
       costUsd: p.cost_usd ?? 0,
+      ...(p.carried_usd ? { carriedUsd: p.carried_usd } : {}),
+      ...(p.live_tries ? { liveTries: liveTriesOf(p.live_tries) } : {}),
       planChecks: (p.plan_checks ?? []).map((c) => ({
         step: c.step,
         steps: c.steps,

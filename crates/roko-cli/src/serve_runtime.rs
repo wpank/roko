@@ -1681,7 +1681,7 @@ pub(crate) async fn dispatch_bench_prompt(
 }
 
 /// One `ModelCallService` call of `prompt` on `model` under `model_config`,
-/// with the cascade router and feedback of a bench dispatch. Provider health
+/// with a bench dispatch's feedback ([`bench_feedback_sink`]). Provider health
 /// is the caller's to record.
 async fn call_bench_model(
     workdir: &Path,
@@ -1690,40 +1690,9 @@ async fn call_bench_model(
     model: &str,
     prompt: &str,
 ) -> anyhow::Result<roko_core::foundation::ModelCallResponse> {
-    use crate::learning_helpers::capture_runtime_model_slugs;
     use roko_agent::model_call_service::ModelCallService;
-    use roko_core::foundation::{
-        ChatMessage, FeedbackSink, MessageRole, ModelCallRequest, ModelCaller, caller,
-    };
-    use roko_learn::feedback_service::FeedbackService;
-    use roko_learn::model_call_feedback::{ModelCallJournal, load_recovered_router};
+    use roko_core::foundation::{ChatMessage, MessageRole, ModelCallRequest, ModelCaller, caller};
 
-    // Set up cascade router for learning.
-    let cascade_path = workdir
-        .join(".roko")
-        .join("learn")
-        .join("cascade-router.json");
-    let cascade_model_slugs = capture_runtime_model_slugs(model_config, model);
-    // The snapshot first takes what a crashed writer journaled and never
-    // saved (bug-8a78e1).
-    let cascade_router = (!cascade_model_slugs.is_empty())
-        .then(|| Arc::new(load_recovered_router(&cascade_path, cascade_model_slugs)));
-    // Observations are journaled in the learning WAL until the save below
-    // (find-0dc1d5).
-    let cascade_journal = Arc::new(ModelCallJournal::for_snapshot(&cascade_path));
-
-    // Build feedback sink.
-    let feedback_service = FeedbackService::from_roko_dir(&workdir.join(".roko"));
-    let feedback_sink: Arc<dyn FeedbackSink> = match &cascade_router {
-        Some(router) => Arc::new(
-            feedback_service
-                .with_cascade_router(Arc::clone(router))
-                .with_cascade_journal(Arc::clone(&cascade_journal)),
-        ),
-        None => Arc::new(feedback_service),
-    };
-
-    // Build and call ModelCallService.
     let cost_table =
         roko_agent::CostTable::from_config_with_defaults(&model_config.billed_models());
     let mut service = ModelCallService::new(model.to_string())
@@ -1731,7 +1700,7 @@ async fn call_bench_model(
         .with_working_dir(workdir)
         .with_immune_root(workdir)
         .with_cost_table(cost_table)
-        .with_feedback_sink(feedback_sink)
+        .with_feedback_sink(bench_feedback_sink(workdir))
         .with_inference_observer(Arc::new(
             crate::inference_observer::RuntimeEventInferenceObserver::new(),
         ))
@@ -1752,20 +1721,14 @@ async fn call_bench_model(
         ..Default::default()
     };
 
-    let call_result = service.call(request).await;
+    service.call(request).await.map_err(anyhow::Error::from)
+}
 
-    // Persist cascade router observations.
-    if let Some(router) = &cascade_router
-        && let Err(err) = cascade_journal.save(router)
-    {
-        tracing::warn!(
-            path = %cascade_path.display(),
-            error = %err,
-            "failed to persist bench cascade observation"
-        );
-    }
-
-    call_result.map_err(anyhow::Error::from)
+/// The feedback a bench call records: its efficiency row and cost, and no
+/// router observation. A bench call is a capture, which no check settles, and
+/// Graph runs own the router (find-c4e0f8).
+fn bench_feedback_sink(workdir: &Path) -> Arc<dyn roko_core::foundation::FeedbackSink> {
+    Arc::new(roko_learn::feedback_service::FeedbackService::from_roko_dir(&workdir.join(".roko")))
 }
 
 /// Result from dispatching a bench prompt via `ModelCallService`.
@@ -2032,7 +1995,7 @@ pub(crate) fn plan_run_validation(
         .collect();
     let blocks = diagnostics
         .iter()
-        .any(|d| d.severity == "error" && !crate::plan_policy::is_advisory_code(&d.rule_id));
+        .any(|d| d.severity == "error" && crate::plan_rules::blocks_run(&d.rule_id));
     Ok(blocks.then(|| PlanValidationDto::from_diagnostics(diagnostics)))
 }
 
@@ -2092,9 +2055,211 @@ fn plan_diff_to_dto(diff: crate::plan_authoring::PlanDiff) -> PlanDiffDto {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Building roko serve's server
+// ---------------------------------------------------------------------------
+
+/// The command line's settings for a serve launcher's server, which hold for
+/// the server's life (bug-3eec27) and which `serve.json` records so `roko
+/// serve restart` starts it the same way (gap-fb1594).
+#[derive(Debug, Clone, Default)]
+pub struct ServeLaunch {
+    /// `--bind`, over `[server] bind`.
+    pub bind: Option<String>,
+    /// `--port`, over `[server] port`.
+    pub port: Option<u16>,
+    /// `--enable-terminal`.
+    pub enable_terminal: bool,
+    /// `--idle-exit`: seconds idle before the server exits.
+    pub idle_exit: Option<u64>,
+    /// `roko --config <file>`, absolute.
+    pub config_file: Option<PathBuf>,
+    /// The build `serve.json` and `/health` report.
+    pub build: roko_serve::BuildInfo,
+}
+
+/// A server built for `roko serve` or `roko daemon start`, before it starts,
+/// with what the launcher shows: the portal's address and sign-in token.
+pub struct ServeBuild {
+    /// The server, which advertises itself in `.roko/runtime/serve.json`.
+    pub builder: roko_serve::ServerBuilder,
+    /// The state hub the server and in-process runtimes share, which the
+    /// dashboard IPC serves.
+    pub state_hub: SharedStateHub,
+    /// The portal's one-time sign-in token, when auth is on, the bind is
+    /// loopback and no API key is configured.
+    pub launch_token: Option<String>,
+    /// The bind the server listens on.
+    pub bind: String,
+    /// The port it listens on, unless the OS picks one.
+    pub port: u16,
+}
+
+/// The workspace's configured `[[repos]]`. A list that does not load (an
+/// empty or duplicate name, a root that is not there) is reported and
+/// left out, so the server still starts and the person sees why the repos
+/// are missing.
+#[must_use]
+pub fn load_repo_registry(config: &Config, workdir: &Path) -> RepoRegistry {
+    RepoRegistry::load(config, workdir).unwrap_or_else(|error| {
+        tracing::warn!(error = format!("{error:#}"), "[[repos]] not loaded");
+        eprintln!("warning: [[repos]] in roko.toml not loaded: {error:#}");
+        RepoRegistry::default()
+    })
+}
+
+/// Build roko serve's server for `workdir`, the one way `roko serve` and
+/// `roko daemon start` both build it: the CLI runtime over the configured
+/// repos, with the extensions the workspace declares, a metric registry the
+/// runtime and `/metrics` share, the launcher's settings over `roko.toml`'s,
+/// and an advertised endpoint (`serve.json`, the machine's serve registry,
+/// `/health`), so `roko serve status`, `roko plan run` and the Hermes plugin
+/// find the server whichever launcher started it.
+///
+/// # Errors
+///
+/// The workspace's extensions or its config cannot be loaded.
+pub async fn build_server(
+    workdir: &Path,
+    config: Config,
+    launch: ServeLaunch,
+) -> anyhow::Result<ServeBuild> {
+    let repo_registry = load_repo_registry(&config, workdir);
+    let state_hub = roko_serve::state::AppState::state_hub_for_workdir(workdir);
+    // The runtime and the HTTP server expose the same counters on /metrics
+    // (E09-T03).
+    let metrics = Arc::new(roko_core::obs::metrics::MetricRegistry::new());
+    let runtime = RokoCliRuntime::new_with_state_hub_and_metrics(
+        config,
+        repo_registry,
+        state_hub.clone(),
+        Some(Arc::clone(&metrics)),
+    );
+    runtime.prepare_workspace_extensions(workdir).await?;
+    let runtime = runtime.into_arc();
+
+    let boot = crate::bootstrap::RokoBootstrap::new(
+        workdir,
+        crate::bootstrap::BootOpts {
+            // serve creates .roko/ itself (bootstrap_observability_dirs)
+            require_workspace: false,
+            require_provider: false,
+            // the launcher holds the workspace lock
+            acquire_lock: false,
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut roko_config = boot.config;
+    if let Some(bind) = launch.bind.as_ref() {
+        roko_config.server.bind = bind.clone();
+    }
+    if let Some(port) = launch.port {
+        roko_config.server.port = port;
+    }
+    if launch.enable_terminal {
+        roko_config.serve.terminal_enabled = true;
+    }
+    let bind = roko_config.server.bind.clone();
+    let port = roko_config
+        .server
+        .listen_port(launch.port, std::env::var("PORT").ok().as_deref())
+        .unwrap_or(roko_config.server.port);
+    // A one-time sign-in token when auth is on, the bind is loopback-only
+    // and no API key is configured. It reaches the person in the portal
+    // link's URL fragment, never a server log.
+    let launch_token = {
+        let auth = &roko_config.serve.auth;
+        (auth.enabled
+            && is_loopback_bind(&bind)
+            && auth.api_key.is_empty()
+            && auth.api_keys.is_empty())
+        .then(|| {
+            format!(
+                "{}{}",
+                uuid::Uuid::new_v4().as_simple(),
+                uuid::Uuid::new_v4().as_simple()
+            )
+        })
+    };
+    let mut server_config = roko_serve::ServerBuildConfig::new(
+        workdir.to_path_buf(),
+        runtime,
+        roko_config,
+        launch.bind,
+        launch.port,
+    )
+    .with_terminal_enabled(launch.enable_terminal)
+    .with_state_hub(state_hub.clone())
+    .with_metrics(metrics)
+    .with_advertised_endpoint()
+    .with_build_info(launch.build)
+    .with_idle_exit(launch.idle_exit)
+    .with_config_file(launch.config_file);
+    if let Some(token) = &launch_token {
+        server_config = server_config.with_launch_token(token.clone());
+    }
+    Ok(ServeBuild {
+        builder: roko_serve::ServerBuilder::new(server_config),
+        state_hub,
+        launch_token,
+        bind,
+        port,
+    })
+}
+
+/// Whether `bind` is a loopback address (or `localhost`).
+#[must_use]
+pub fn is_loopback_bind(bind: &str) -> bool {
+    if let Ok(ip) = bind.parse::<std::net::IpAddr>() {
+        ip.is_loopback()
+    } else {
+        bind.eq_ignore_ascii_case("localhost")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// find-c4e0f8: a bench call is a capture. Its feedback records the
+    /// call's efficiency row and trains no router: a successful call leaves
+    /// no `cascade-router.json` and journals nothing for one.
+    #[tokio::test]
+    async fn a_bench_call_trains_no_router() {
+        use roko_core::foundation::FeedbackEvent;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let sink = bench_feedback_sink(tmp.path());
+        sink.record(FeedbackEvent::ModelCall {
+            run_id: None,
+            request_id: Some("bench-call".to_string()),
+            prompt_section_ids: Vec::new(),
+            knowledge_ids: Vec::new(),
+            model: Some("claude-sonnet-4-6".to_string()),
+            provider: Some("anthropic".to_string()),
+            token_usage: Some(120),
+            cost: Some(0.01),
+            role: "bench".to_string(),
+            input_tokens: 100,
+            output_tokens: 20,
+            cost_usd: 0.01,
+            latency_ms: 1_500,
+            success: true,
+            error_class: None,
+            model_reported: None,
+            attempt_key: None,
+            cache_hit: false,
+        })
+        .await
+        .expect("record the call");
+        sink.flush().await.expect("flush the feedback");
+
+        let learn = tmp.path().join(".roko/learn");
+        let efficiency = std::fs::read_to_string(learn.join("efficiency.jsonl")).expect("rows");
+        assert!(efficiency.contains(r#""role":"bench""#), "{efficiency}");
+        assert!(!learn.join("cascade-router.json").exists());
+        assert!(!learn.join(roko_learn::wal::SEGMENTS_DIR).exists());
+    }
 
     /// A directory that contains `tasks.toml` is a single-plan directory.
     /// It must be returned unchanged (not copied into `.roko/plan-runs/`) so
@@ -2353,7 +2518,10 @@ depends_on = ["T9"]
             .expect("an unknown dependency stops the run");
         assert!(!refused.valid);
         assert!(
-            refused.diagnostics.iter().any(|d| d.rule_id == "PLAN_005"),
+            refused
+                .diagnostics
+                .iter()
+                .any(|d| d.rule_id == crate::plan_rules::PLAN_005.id),
             "{:?}",
             refused.diagnostics
         );

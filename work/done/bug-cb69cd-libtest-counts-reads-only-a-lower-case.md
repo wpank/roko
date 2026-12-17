@@ -2,14 +2,16 @@
 id = "bug-cb69cd"
 kind = "bug"
 title = "libtest::counts reads only a lower-case test result: line, so Forge's Test result: summaries never give a check its test counts, though test_counts says it reads them"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "truth"
 size = "S"
 subsystem = ["roko-core/libtest"]
 created = 2026-12-16
-updated = 2026-12-16
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "5f7ca6123"
 source = "refactor round 2, R2-14 layout, 2026-12-16 (while doing find-d0ac78)"
 discovered_from = "find-d0ac78"
 anchors = ["crates/roko-core/src/libtest.rs::counts", "crates/roko-gate/src/tool_output/test_counts.rs::parse_test_counts"]
@@ -17,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["find-d0ac78"], supersedes = 
 
 [[verify]]
 command = "grep -rqw 'fn forge_summaries_give_counts' crates/roko-core/src && cargo test -p roko-core --lib forge_summaries_give_counts"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T10:58:21Z"
+commit = "5f7ca6123"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-17T10:40:59Z"
+forced = false
+evidence = "roko_core::libtest::counts and failed_tests read summary lines through is_summary_line (any case); counts reads Forge skipped as ignored. forge_summaries_give_counts (red first) reads Test result: ok. 3 passed; 1 failed; 2 skipped as 3/1/2 and a Forge transcript as 2/1/0; rcargo test -p roko-core --lib libtest: 8 passed"
 +++
 
 ## Problem

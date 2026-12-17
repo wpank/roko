@@ -22,8 +22,9 @@ Different callers use different parts of the crate:
 2. **`ProductionGateService`, the rung ladder**: compile, lint, test, symbol, generated tests, property tests and
    integration. Only `roko plan run --rich-topology` (off by default) and the deep audit's re-runs reach it. A
    default run never does.
-3. **Other runners.** roko-acp runs `CompileGate`, `TestGate` and `ClippyGate` after an editor turn
-   (`crates/roko-acp/src/runner.rs`), and roko-serve's bench route runs a `ShellGate`.
+3. **Other runners.** roko-acp's workflow check phase (`check_phase_checks`, `crates/roko-acp/src/runner.rs`) runs
+   the workspace's required `[[gates.rungs]]` as `ShellGate`s, or `CompileGate`, `TestGate` and `ClippyGate` in a
+   Cargo workspace that declares none; a check that runs cargo waits for the compile lock (`src/compile_lock.rs`).
 4. **Kept for tests only.** roko-cli's `run_gate_once` (`crates/roko-cli/src/runner/gate_dispatch.rs`).
 
 The crate doc in `src/lib.rs` has the full map, rung by rung.
@@ -49,7 +50,8 @@ The crate doc in `src/lib.rs` has the full map, rung by rung.
   `attempt_diff` (the screens for weakened tests and edited checks), `spec_quality`, `error_patterns`,
   `process_reward` and `adaptive_threshold`.
 - Reading tool output, once for every caller (`src/tool_output.rs`, find-03b24a): libtest's summaries and failed
-  tests (`libtest`), any runner's test counts (`test_counts`, `parse_test_counts` at the crate root), unittest's
+  tests (`libtest`, which is `roko_core::libtest` re-exported, so the crates below roko-gate read libtest the same
+  way), any runner's test counts (`test_counts`, `parse_test_counts` at the crate root), unittest's
   and pytest's summaries (`python`), rustc's diagnostics from JSON or text (`rustc::diagnostics`), rustfmt's diff
   headers (`rustfmt`), where a tool reported an error (`locations`) and `relative_to` for paths printed through a
   symlink. roko-cli's verify steps, sibling blame and Rust checks, and roko-acp's gate classifier read through

@@ -67,7 +67,8 @@ semantic content.
 **In Roko:**
 - The ContextAssembler's compress() method COMPRESSES lower-ranked chunks to
   short summaries
-- History compaction COMPRESSES old conversation turns to summaries
+- roko-agent's tool loop COMPRESSES a long conversation by truncating its
+  older tool results (`compact_tool_results`); it writes no summaries
 - The hard_cap mechanism COMPRESSES sections by truncation
 - The PromptBudget system COMPRESSES by allocating smaller budgets to
   lower-priority sections

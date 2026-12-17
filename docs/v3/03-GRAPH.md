@@ -629,7 +629,7 @@ pub struct GraphSnapshotV2 {
 
 ```mermaid
 sequenceDiagram
-    participant CLI as roko plan run --resume
+    participant CLI as roko plan run --resume-plan
     participant Engine as GraphEngine
     participant Disk as .roko/state/graph/
     participant Recon as ReconcileOwner

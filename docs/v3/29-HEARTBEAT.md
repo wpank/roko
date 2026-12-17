@@ -570,9 +570,14 @@ computation).
 | Tier | Decay Multiplier | Promotion Threshold |
 |---|---|---|
 | Transient | 0.1x base | (initial state) |
-| Working | 0.5x base | confidence >= 0.50, used >= 2 times |
-| Consolidated | 1.0x base | confidence >= 0.70, used >= 5 times |
-| Persistent | 5.0x base | confidence >= 0.90, used >= 10 times |
+| Working | 0.5x base | `transient_confirmations` confirmations (default 2) and confidence >= 0.50 |
+| Consolidated | 1.0x base | `working_contexts` distinct contexts (default 3) and confidence >= 0.60 |
+| Persistent | 5.0x base | No promotion reaches it; the dream cycle writes the playbooks it compiles at this tier |
+
+`PromotionRule` (`crates/roko-neuro/src/tier_progression.rs`) is the one rule that promotes an
+entry, one tier at a time and never past Consolidated. Use alone never promotes: a confidence
+rise from use can lift an entry over the rule's confidence floor, but only confirmations and
+distinct contexts move it ([Delta Consolidation Loop](depth/29-heartbeat/delta-consolidation-loop.md#4-knowledge-tier-promotion)).
 
 This implements the Complementary Learning Systems framework (McClelland et al. 1995):
 fast episodic memory (gamma/theta) consolidates into slow semantic memory (delta)

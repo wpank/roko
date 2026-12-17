@@ -191,8 +191,8 @@ SafetyLayer::check_pre_execution()
 
 The shell-command policy lives in roko-std
 (`crates/roko-std/src/tool/builtin/sandbox.rs`) and is the same check every
-other path an agent's command takes applies: roko-std's and ACP's `bash`
-tools, the Codex stream broker and the Claude CLI hook
+other path an agent's command takes applies: roko-std's `bash` tool, which an
+editor (ACP) session runs too, the Codex stream broker and the Claude CLI hook
 (`roko hook pre-tool-use`); see
 [12-SAFETY section 17.3](../../12-SAFETY.md#173-the-shell-command-policy).
 

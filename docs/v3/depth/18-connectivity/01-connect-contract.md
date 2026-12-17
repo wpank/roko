@@ -168,7 +168,7 @@ The eleven connector kinds with backward-compatible serde aliases:
 
 ## 7. ConnectorRegistry
 
-In-memory descriptor registry for the HTTP discovery API:
+In-memory descriptor registry:
 
 ```rust
 pub struct ConnectorRegistry {
@@ -183,10 +183,13 @@ Operations:
 - `list()` -- slice of all entries
 - `healthy_count()` -- count of `Connected` entries
 
-The registry is `Clone + Serialize + Deserialize` for state persistence and HTTP responses.
+The registry is `Clone + Serialize + Deserialize`.
 
-Note: new transport implementations should implement `Connect` directly. The registry is
-retained for the existing HTTP discovery API surface.
+Note: new transport implementations should implement `Connect` directly. roko-runtime's
+`ConnectorRuntime` publishes its managed connectors' descriptors and health into a shared
+registry (`SharedConnectorRegistry`); nothing outside roko-runtime's tests starts a
+`ConnectorRuntime`, and `roko serve` has no connector routes, so no HTTP API reads the
+registry.
 
 ---
 

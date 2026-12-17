@@ -9,7 +9,8 @@
 > definitions ship by default (16 local executables + 19 GitHub MCP). Signed semantic-version
 > dependency graphs, range-aware relay/CLI graph validation, strict admission, kernel
 > confinement, verified registry install/publish, fail-fast required-extension startup,
-> Claude/Codex MCP, Cursor/Hermes ACP, and native authenticated Gemini CLI MCP are live.
+> Claude CLI MCP (roko's servers in Claude Code's shape), the per-call MCP endpoint for
+> Cursor and Hermes, and MCP servers held to their tiers in roko's own tool loops are live.
 > WASM hooks are not (checked at `7c556bc0a`, 2026-09-29): install still validates the
 > bounded no-import typed ABI for all 23 hooks (`validate_wasm_abi` in
 > `crates/roko-plugin/src/registry.rs`), but the runtime that executed them was removed
@@ -34,22 +35,23 @@ that an agent can invoke during the ACT step of the universal cognitive loop. To
 bridge between the agent's reasoning (LLM output) and the external world (filesystems, shells,
 APIs, memory stores).
 
-The tool architecture is designed around five principles:
+The tool architecture rests on four principles:
 
-1. **Static declaration** -- tools are described at compile time via `ToolDef` constants in
-   `roko-std`. Each tool carries its name, description, category, permission flags, parameter
-   schema, and source provenance.
-2. **Trust-tiered permissions** -- three permission classes (read-only, write, execute) are
-   enforced structurally. A tool's `ToolPermission` determines whether it can read files,
-   write files, execute processes, or access the network.
-3. **Profile-filtered loading** -- only relevant tools are registered at boot based on agent
-   configuration. Role-based access control via `StaticToolRegistry.for_role()` further
-   restricts which tools each agent role sees.
-4. **Role-based access** -- the `StaticToolRegistry` filters tools per agent role
-   (`Implementer`, `Reviewer`, `Researcher`, `Architect`, `Scribe`, `Auditor`, `Conductor`).
-5. **Dynamic extensibility** -- plugin-declared tools merge into the `DynamicToolRegistry`
-   at runtime. MCP tools are discovered from external servers. Each extension surface
-   inherits the same validation, sandboxing, and audit pipeline as builtins.
+1. **Static declaration** -- each of roko-std's tools is a module whose `tool_def()` builds its
+   `ToolDef`: name, description, category, permission flags, parameter schema, timeout,
+   concurrency, idempotence and source provenance.
+2. **Permission flags decide, categories describe** -- a tool's `ToolPermission` names the
+   capabilities it needs (`read`, `write`, `exec`, `git`, `network`), and each call is checked
+   against what it is granted. Its `ToolCategory` says what it touches and decides nothing
+   ([Tool Categories](depth/19-tools/tool-categories.md)).
+3. **One tool policy per call** -- nothing loads a subset of tools for a role. An agent is
+   offered its run's catalog less the tools its contract forbids, and roko-agent's
+   `EffectiveToolPolicy` decides each call from the role's contract, the task's `allowed_tools`
+   and `denied_tools`, `[agent.roles.<role>] tools` and the capabilities the tool needs
+   ([Tool Profiles](depth/19-tools/tool-profiles.md)).
+4. **Dynamic extensibility** -- plugin-declared tools merge into roko-std's
+   `DynamicToolRegistry` at runtime and MCP tools are discovered from their servers. A call to
+   one of them meets the same tool policy and safety layer as a call to a built-in tool.
 
 ### 1.1 Tools in the Processing Loop
 
@@ -67,49 +69,54 @@ Tools operate at the ACT step (step 5) of the nine-step cognitive loop:
 9. META-COGNIZE -> Daimon.assess()         Am I doing this well?
 ```
 
-The VERIFY step (step 6) can compare a `ToolResult`'s expected vs. actual outcome to produce
-a `Verdict`. This closes the perception-action loop: the agent acts via tools, verifies via
-gates, and adapts via policies.
+A tool's result goes back to the model within its turn. The VERIFY step is the task's checks
+([07-GATES](07-GATES.md)), which look at what the turn changed: the agent acts via tools, the
+checks verify, and the policies adapt.
 
 ### 1.2 Tool Audit Methodology
 
 Tool surface reduction follows the SkillReducer methodology (Gao et al. 2026, arXiv:2603.29919), which compresses agent skills rather than pruning tools: routing descriptions 48% shorter and skill bodies 39% shorter through progressive disclosure, with functional quality kept or improved for 86% of 600 skills (§IV, §V). Pruning whole tools is Roko's extension of that idea.
-Roko applies this principle through profile-based filtering and role-based access control:
-each agent role sees only the tools relevant to its task, rather than the full catalog.
-The `validate_tool_catalog()` function performs a static audit that detects unhandled tools,
-duplicate names, missing handlers, and deprecated entries.
+Roko prunes what a model is offered, not what is registered. An agent of roko's own tool loop
+gets its run's catalog less the tools its contract forbids or leaves out of its allowlist,
+capped at the model's tool ceiling (`tool_registry_for_options`,
+`crates/roko-agent/src/provider/openai_compat.rs`); a CLI agent gets the same narrowing as
+its CLI's own tool flags. `validate_tool_catalog()` audits a registry statically for unhandled
+tools, duplicate names, missing handlers and deprecated entries.
 
 ---
 
 ## 2. The ToolDef Pattern
 
 Every tool in Roko is defined via a `ToolDef` struct. `ToolDef` is the canonical declaration
-format -- it describes the tool's name, description, category, permission flags, parameter
-schema, and source provenance.
+format -- it describes the tool's name, description, parameter schema, category, permission
+flags, limits and source provenance. It does not hold the handler that runs the tool.
 
 ### 2.1 Core ToolDef Struct
 
 ```rust
-// crates/roko-core/src/tool.rs
+// crates/roko-core/src/tool/def.rs
 pub struct ToolDef {
-    /// Tool name: `snake_case` or `namespace.action` convention.
-    /// Examples: "read_file", "github.create_pr", "bash"
+    /// Canonical name: `snake_case` for roko-std's tools ("read_file", "bash"),
+    /// `<namespace>.<tool>` for the rest ("github.create_pr").
     pub name: String,
-
     /// LLM-facing description: when to call, what it returns, what it does NOT do.
     pub description: String,
-
-    /// Semantic category -- drives profile filtering.
-    pub category: ToolCategory,
-
-    /// Read/write/exec/network permission flags.
-    pub permission: ToolPermission,
-
-    /// JSON Schema for input arguments.
+    /// JSON Schema for the input arguments.
     pub parameters: ToolSchema,
-
-    /// Provenance: Builtin, Mcp { server }, or Plugin { name }.
+    /// What the tool touches. No runtime decision reads it.
+    pub category: ToolCategory,
+    /// The capabilities the tool needs: read, write, exec, git, network.
+    pub permission: ToolPermission,
+    /// Wall-clock limit before the dispatcher cancels the call.
+    pub timeout_ms: u64,
+    /// Whether the call may run beside others in the same turn (Serial or Parallel).
+    pub concurrency: ToolConcurrency,
+    /// Whether a second identical call has no further effect.
+    pub idempotent: bool,
+    /// Provenance: Builtin, Mcp, WebSearch, Retrieval or Plugin.
     pub source: ToolSource,
+    /// Source-specific data, such as an MCP tool's annotations.
+    pub metadata: Option<serde_json::Value>,
 }
 ```
 
@@ -117,42 +124,56 @@ pub struct ToolDef {
 
 ```rust
 pub struct ToolPermission {
-    pub read: bool,     // Can read files/data
-    pub write: bool,    // Can write files/modify state
-    pub execute: bool,  // Can execute processes
-    pub network: bool,  // Can make network requests
+    pub read: bool,     // reads files or data
+    pub write: bool,    // writes files or changes state
+    pub exec: bool,     // runs processes
+    pub git: bool,      // git operations
+    pub network: bool,  // outbound network requests
 }
 ```
 
-Named constructors:
+A tool sets the flags it needs; `ToolPermission::satisfied_by` checks them against a grant
+(`ToolPermissions`), and a flag the tool does not set is not checked. Named constructors:
 
-| Constructor | read | write | execute | network | Typical use |
-|---|---|---|---|---|---|
-| `read_only()` | true | false | false | false | `read_file`, `grep`, `glob`, `ls` |
-| `writes()` | true | true | false | false | `write_file`, `edit_file`, `notebook_edit` |
-| `executes()` | true | true | true | false | `bash`, `run_tests` |
-| `network()` | true | false | false | true | `web_fetch`, `web_search` |
+| Constructor | Flags set | roko's tools |
+|---|---|---|
+| `read_only()` | `read` | `read_file`, `glob`, `grep`, `ls` |
+| `writes()` | `read`, `write` | `write_file`, `edit_file`, `multi_edit`, `apply_patch`, `notebook_edit`, `task` |
+| `executes()` | `read`, `exec` | `bash`, `run_tests` |
+| `writes_and_executes()` | `read`, `write`, `exec` | none |
+| `git_ops()` | `read`, `write`, `exec`, `git` | none |
+| `networked()` | `read`, `network` | `web_fetch`, `web_search` |
+| `default()` | none | `todo_write`, `exit_plan_mode` |
 
 ### 2.3 ToolCategory Taxonomy
 
-| Category | Description | Examples |
+`ToolCategory` has eight variants. The category describes a tool; the permission flags, not
+the category, decide what it may do
+([Tool Categories](depth/19-tools/tool-categories.md) has every shipped tool's).
+
+| Category | What the tool touches | roko's tools |
 |---|---|---|
-| `Read` | Read-only data access | `read_file`, `glob`, `grep`, `ls` |
-| `Write` | File creation/modification | `write_file`, `edit_file`, `multi_edit`, `apply_patch` |
-| `Exec` | Process execution | `bash`, `run_tests` |
-| `Web` | Network access | `web_fetch`, `web_search` |
-| `Planning` | Task/plan management | `todo_write`, `exit_plan_mode` |
-| `Agent` | Sub-agent delegation | `task` |
-| `Mcp` | MCP-proxied tools | All `github.*` tools |
+| `Read` | Reads, globs or searches files without changing them | `read_file`, `glob`, `grep`, `ls` |
+| `Write` | Writes or edits files in the worktree | `write_file`, `edit_file`, `multi_edit`, `apply_patch` |
+| `Exec` | Runs shell commands or subprocesses | `bash`, `run_tests`, a plugin's declarative tools |
+| `Git` | Git operations | none |
+| `Network` | Outbound network requests | `web_fetch`, `web_search`, the `chain.*` tools |
+| `Meta` | Task delegation, plan mode, the agent's todo list | `task`, `todo_write`, `exit_plan_mode` |
+| `Notebook` | Notebook (`.ipynb`) cells | `notebook_edit` |
+| `Mcp` | Served by an MCP server | the `github.*` tools, an MCP server's tools |
 
 ### 2.4 ToolSource Provenance
 
 ```rust
 pub enum ToolSource {
-    /// Compiled into roko-std.
+    /// Compiled into roko's built-in registry.
     Builtin,
     /// Discovered from an MCP server.
     Mcp { server: String },
+    /// A provider's native web search.
+    WebSearch { provider: String, config: serde_json::Value },
+    /// A provider's native retrieval.
+    Retrieval { knowledge_id: String },
     /// Declared by a plugin manifest.
     Plugin { name: String },
 }
@@ -176,24 +197,24 @@ chain domain migrates to a standalone crate; see CLAUDE.md for current status.)
 Defined in `crates/roko-std/src/tool/builtin/`. Registration order follows
 `roko_core::tool::aliases::ALIASES`.
 
-| # | Name | Category | Permission | Description |
+| # | Name | Category | Permission flags | Description |
 |---|---|---|---|---|
-| 1 | `read_file` | Read | read | Read file contents with optional offset/limit |
-| 2 | `write_file` | Write | write | Write content to a file, creating if necessary |
-| 3 | `edit_file` | Write | write | Replace exact string matches in a file |
-| 4 | `multi_edit` | Write | write | Apply multiple edits to one or more files atomically |
-| 5 | `glob` | Read | read | Find files matching glob patterns |
-| 6 | `grep` | Read | read | Search file contents with a regular expression (the `regex` crate), optionally in the files an `include` glob matches |
-| 7 | `bash` | Exec | execute | Execute shell commands and return output |
-| 8 | `ls` | Read | read | List directory contents |
-| 9 | `web_fetch` | Web | network | Fetch content from a URL |
-| 10 | `web_search` | Web | network | Search the web for information |
-| 11 | `notebook_edit` | Write | write | Edit Jupyter notebook cells |
-| 12 | `todo_write` | Planning | write | Write todo items for task tracking |
-| 13 | `task` | Agent | execute | Spawn a sub-agent to handle a delegated task |
-| 14 | `exit_plan_mode` | Planning | write | Signal plan completion, request approval |
-| 15 | `apply_patch` | Write | write | Apply a unified diff patch to files |
-| 16 | `run_tests` | Exec | execute | Run the project's test suite |
+| 1 | `read_file` | `Read` | `read` | Read a file's text, or the lines an `offset` and `limit` select |
+| 2 | `write_file` | `Write` | `read`, `write` | Write content to a file, creating it or replacing its contents |
+| 3 | `edit_file` | `Write` | `read`, `write` | Replace exact string matches in a file |
+| 4 | `multi_edit` | `Write` | `read`, `write` | Apply several exact-string replacements to one file atomically |
+| 5 | `glob` | `Read` | `read` | Find files matching a glob pattern |
+| 6 | `grep` | `Read` | `read` | Search file contents with a regular expression (the `regex` crate), optionally in the files an `include` glob matches |
+| 7 | `bash` | `Exec` | `read`, `exec` | Run a shell command (`bash -c`) and return its output |
+| 8 | `ls` | `Read` | `read` | List directory contents |
+| 9 | `web_fetch` | `Network` | `read`, `network` | Fetch a URL, subject to the safety policy's domain allowlist |
+| 10 | `web_search` | `Network` | `read`, `network` | Query a configured web search provider |
+| 11 | `notebook_edit` | `Notebook` | `read`, `write` | Edit, insert or delete a Jupyter notebook cell |
+| 12 | `todo_write` | `Meta` | none | Manage the agent's todo list |
+| 13 | `task` | `Meta` | `read`, `write` | Launch a sub-agent for a focused task and return its result |
+| 14 | `exit_plan_mode` | `Meta` | none | Leave plan mode and submit the drafted plan for approval |
+| 15 | `apply_patch` | `Write` | `read`, `write` | Apply a unified diff (or a `*** Begin Patch` envelope) to one existing file |
+| 16 | `run_tests` | `Exec` | `read`, `exec` | Run the project's tests, or with `"build": "checks"` the task's own verify steps |
 
 Each module (`crates/roko-std/src/tool/builtin/<name>.rs`) exports:
 
@@ -277,16 +298,13 @@ impl ToolRegistry for StaticToolRegistry {
 }
 ```
 
-The `for_role()` method filters tools by agent role:
-
-| Role | Available Tools | Rationale |
-|---|---|---|
-| **Implementer** | read + write + exec, no web | What code work needs; the web is the researcher's (q-d5b61d) |
-| **Reviewer** | read-only (no write, no exec) | Can inspect but not modify |
-| **Researcher** | read + web | Can search and read, no write |
-| **Architect** | read + search | Can inspect and plan |
-| **Scribe** | read + write | Can read and write docs |
-| **Auditor** | read-only | Strictest: read-only inspection |
+`ToolRegistry` (roko-core, `crates/roko-core/src/tool/registry.rs`) also gives every registry
+a default `for_role(role)`, which keeps the tools whose permission flags the role's
+`AgentRole::tool_permissions` grants, and `for_call`, which ranks those by keyword overlap
+with a task. No runtime path calls either. A role's tools are decided call by call by the tool
+policy (`EffectiveToolPolicy`) from roko-std's role profiles, the role's contract, the task
+and `[agent.roles.<role>] tools`: [Tool Profiles](depth/19-tools/tool-profiles.md) has the
+profiles and the rules.
 
 ### 4.2 DynamicToolRegistry
 
@@ -796,10 +814,15 @@ registry update.
 
 roko reads MCP servers from a JSON file, not from `roko.toml`. `[agent] mcp_config` names
 the file; without it, a Claude CLI agent uses the workdir's own `.mcp.json`, never a file
-above it or in the home directory. roko passes the file to the Claude CLI as it is
-(`--mcp-config <file>`, with `--strict-mcp-config` so that no other server joins), and the
-CLI runs the servers and their tools in its own loop. roko gives the Codex CLI no MCP
-servers.
+above it or in the home directory. The Claude CLI reads only Claude Code's own shape, so
+roko writes the file's servers as `mcpServers` to a private file for the run
+(`ClaudeCliAgent::claude_mcp_config`, `McpConfig::to_claude_mcp_servers`) and passes that
+(`--mcp-config <file>`, with `--strict-mcp-config` so that no other server joins): a stdio
+server keeps its command, arguments and `env`, an HTTP server becomes its `url` with its
+`auth_token` as a bearer header, and an `untrusted` server is left out. A file already in
+Claude Code's shape is passed as it is. The CLI runs the servers and their tools in its own
+loop; under a role's contract, its PreToolUse hook holds each MCP tool call to the tool
+policy. roko gives the Codex CLI no MCP servers.
 
 Configuration:
 
@@ -823,23 +846,27 @@ mcp_config = ".roko/mcp.json"
 }
 ```
 
-The file lists `servers` (Claude Code's own `mcpServers` shape parses as no servers).
+The file lists `servers`: roko's own tool loops read a file in Claude Code's `mcpServers`
+shape as no servers. Each server's `tier` bounds what roko's own tool loops may call on it,
+and a server with no `tier` is `sandboxed` ([MCP Architecture](depth/19-tools/mcp-architecture.md)).
 `roko-mcp-github` takes no arguments: each tool call names its repository.
 [GitHub Integration](depth/19-tools/github-integration.md#5-mcp-github-tools-for-agents)
 says where each other consumer looks for the file.
 
 ### 11.2 Cursor and Hermes ACP
 
-The Agent Client Protocol (ACP) in `roko-acp` provides an editor integration surface.
-Cursor and Hermes consume canonical tool handlers through authenticated per-call MCP.
-ACP advertises resolved model capabilities and enforces mutation consent, experiments,
-truthful capabilities, persisted USD budgets, and shared health/rate-aware selection.
+A Cursor CLI agent, and a Hermes agent run over ACP, get roko's declarative-plugin tools
+through an authenticated per-call MCP endpoint (`crates/roko-cli/src/dispatch/plugin_mcp.rs`),
+which runs each call through roko's dispatcher. `roko-acp`, roko's ACP server for editors,
+runs the stdio MCP servers an editor attaches, held to the `sandboxed` tier, and asks the
+editor before one of its built-in tools writes a file or runs a command
+([27-ACP](27-ACP.md)).
 
 ### 11.3 Gemini CLI MCP
 
-The Gemini CLI path uses native stream-JSON transport, task-scoped system settings, and
-contract-derived filtering. MCP tool definitions are composed into the Gemini tool loop
-via authenticated per-call MCP, matching the Claude/Codex pattern.
+roko gives the Gemini CLI no MCP servers. A run under a contract that restricts its role's
+tools gets system settings of its own that shut out every MCP server and MCP tool
+(`crates/roko-agent/src/provider/gemini_cli.rs`).
 
 ### 11.4 Definition-Only MCP
 
@@ -1031,7 +1058,8 @@ roadmap items. Current tool execution is per-call through the dispatcher.
 - `builtin_count_matches` -- `ROKO_BUILTIN_TOOLS.len() == TOOL_COUNT`
 - `no_duplicate_names` -- all tool names are unique
 - `github_tool_catalog_entries` -- all 19 GitHub MCP tools present with correct source/category
-- `for_role_implementer_is_nonempty` / `for_role_auditor_is_read_only_subset` -- role filtering
+- `for_role_implementer_is_nonempty` / `for_role_auditor_is_read_only_subset` --
+  `ToolRegistry::for_role`'s permission filter, which no runtime path calls
 - `validate_default_registry_has_no_issues` -- clean catalog parity
 - `sandbox_tiers_form_ascending_permissiveness` -- tier ordering invariant
 - `dependency_resolve_diamond` / `dependency_resolve_direct_cycle` -- graph resolution
@@ -1062,8 +1090,6 @@ roadmap items. Current tool execution is per-call through the dispatcher.
   [spec](https://github.com/oai/openapi-specification/blob/main/versions/3.1.0.md)
 - **AGNTCY Agent Directory** (Cisco 2025) -- Distributed tool discovery.
   [arXiv:2509.18787](https://arxiv.org/abs/2509.18787)
-- **schemars** -- Derive JSON Schema from Rust types.
-  [crate](https://crates.io/crates/schemars)
 
 ---
 

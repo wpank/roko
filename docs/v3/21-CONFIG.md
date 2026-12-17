@@ -554,7 +554,7 @@ emit warnings when read.
 | `roko config check-secrets` | Check which secrets are set/unset |
 | `roko config secrets set\|get\|list\|rotate` | Profile-aware secret management |
 
-### Subscriptions, events, experiments, plugins, MCP
+### Subscriptions, events, plugins, MCP
 
 | Command | What it does |
 |---------|-------------|

@@ -2,7 +2,9 @@
 
 > Parent: [16-COORDINATION](../../16-COORDINATION.md) -- Section 13
 >
-> Source: `crates/roko-conductor/src/lib.rs`
+> Source: `crates/roko-conductor/src/lib.rs`,
+> `crates/roko-cli/src/graph_task_dispatch/supervision.rs`,
+> `crates/roko-cli/src/runner/conductor_adapter.rs`
 
 ---
 
@@ -15,27 +17,32 @@ system's behavior over time and intervenes when things go wrong.
 
 The Conductor operates at a different timescale than the executor. The
 executor is reactive (process this event, emit this action). The Conductor is
-reflective (over the last 30 seconds, are these signals healthy?).
+reflective (every 5 seconds: are this attempt's signals healthy?).
 
 ---
 
 ## Architecture
 
 ```
-                 +----------------+
-                 |   Conductor    |
-                 |                |
-  Vec<Signal> -->| 12 Watchers    |--> ConductorDecision
-                 | DiagnosisEngine|
-                 | Circuit Breaker|
-                 +----------------+
+                 +-----------------+
+                 |    Conductor    |
+                 |                 |
+  Vec<Signal> -->| Watchers        |--> ConductorDecision
+                 | Policy          |    + cognitive signals
+                 | Circuit breaker |
+                 | Pattern detector|
+                 +-----------------+
 ```
 
 The Conductor contains:
 
-- **12 watchers**: Pattern detectors scanning recent signals for anomalies
-- **DiagnosisEngine**: Correlates watcher findings into diagnoses
-- **Circuit breaker**: Prevents cascading failures by halting problematic plans
+- **Watchers**: Pattern detectors scanning an attempt's signals for anomalies
+- **Intervention policy**: `WorstSeverityPolicy`, which turns the worst
+  finding into one decision
+- **Circuit breaker**: A per-plan failure budget, checked before the watchers
+  run
+- **Pattern detector**: Groups watchers that fire together into compound
+  patterns
 
 ---
 
@@ -43,112 +50,103 @@ The Conductor contains:
 
 Each watcher checks for a specific anomaly pattern:
 
-| # | Watcher | Detects | Signal |
-|---|---------|---------|--------|
-| 1 | Silence detector | Agent hasn't produced output for > threshold | `conductor:alert:silence` |
-| 2 | Ghost turn detector | Agent looping without progress | `conductor:alert:ghost_turn` |
-| 3 | Compile failure escalation | Repeated compilation failures on same files | `conductor:alert:compile_loop` |
-| 4 | Review loop detector | Implementation-review-rejection cycle repeated | `conductor:alert:review_loop` |
-| 5 | Cost overrun detector | Cumulative cost exceeds budget threshold | `conductor:alert:cost_overrun` |
-| 6 | Context window pressure | Token usage approaching context limit | `conductor:alert:context_pressure` |
-| 7 | Gate failure rate | Gate failures exceed threshold per plan | `conductor:alert:gate_failure_rate` |
-| 8 | Deadlock detector | Multiple plans waiting on each other | `conductor:alert:deadlock` |
-| 9 | Resource pressure | Too many concurrent processes / disk usage | `conductor:alert:resource_pressure` |
-| 10 | Progress stall | No phase transitions for extended period | `conductor:alert:progress_stall` |
-| 11 | Provider health | Provider error rates exceed threshold | `conductor:alert:provider_health` |
-| 12 | Worktree pressure | Too many active worktrees consuming disk | `conductor:alert:worktree_pressure` |
+| # | Watcher | Detects | Reads |
+|---|---------|---------|-------|
+| 1 | `ghost-turn` | Three turns in a row with no meaningful output | `Custom("conductor.ghost_turn")` |
+| 2 | `iteration-loop` | A task's verify runs failing three times in a row | `GateVerdict` |
+| 3 | `test-failure-budget` | Test failures rising above the first count seen | `GateVerdict` |
+| 4 | `compile-fail-repeat` | The same compile error three times | `CompileDiagnostic` |
+
+Each fires at warning, which the policy turns into `Restart`. The Conductor
+has no watcher for agent silence (the stall watchdog covers it), spend, context
+window, review loops, disk or worktrees: no Graph run brings those signals to
+an evaluation. See [30-CONDUCTOR](../../30-CONDUCTOR.md), section 2.
 
 ### Signal-Based Operation
 
-Watchers consume Signal values from the signal log (`.roko/engrams.jsonl`).
-The WatcherRunner periodically reads the most recent signals and passes them
-to the conductor:
+Watchers consume Signal values from a ring that the Graph task dispatcher
+fills (`ConductorRing`, `crates/roko-cli/src/runner/conductor_adapter.rs`):
+each running attempt's start, and the messages and tool calls of its live
+output, tagged with the attempt. A task's settled verify runs become a
+`GateVerdict` and, for a compiler error, a `CompileDiagnostic`, kept apart as
+the task's evidence. On each tick the plan host evaluates every running
+attempt's own signals:
 
 ```rust
-let findings = self.conductor.check_all(&signals);
+match self.conductor.evaluate_full(&stream, &ctx).decision { /* ... */ }
 ```
 
-Alert signals are written back to the signal log, where they become visible
-to the orchestrator on the next evaluation cycle.
+Interventions are not written to the signal log. Each one is logged and
+published as a dashboard diagnosis.
 
 ---
 
-## Background Watcher Runner
+## Supervision Ticker
 
-The WatcherRunner runs as a background Tokio task:
+`GraphTaskDispatcher::spawn_conductor_ticker` runs the supervision as a
+background Tokio task, which stops when its handle drops:
 
 ```rust
-struct WatcherRunner {
+pub struct GraphConductor {
     conductor: Arc<Conductor>,
-    signals_path: PathBuf,
-    efficiency_path: PathBuf,
-    budget_usd: Option<f64>,
-    cancel: TokioCancellationToken,
+    ring: ConductorRing,
+    running: Arc<Mutex<HashMap<String, RunningAttempt>>>,
+    restarts: Arc<Mutex<HashMap<String, PendingRestart>>>,
+    settled: Arc<Mutex<HashMap<String, Vec<Signal>>>>,
 }
 ```
 
 ### Operation Cycle
 
-Every `WATCHER_INTERVAL_SECS` (30 seconds):
+Every `SUPERVISION_INTERVAL` (5 seconds), `GraphConductor::tick`:
 
-1. Read the most recent `WATCHER_SIGNAL_TAIL` (200) signals from
-   `.roko/engrams.jsonl`
-2. Load efficiency events and build cost metric signals
-3. Build context window pressure signals from efficiency data
-4. Run `conductor.check_all(&signals)`
-5. Filter for alert-type signals
-6. Persist alert signals back to the signal log
+1. Snapshots the ring
+2. For each running attempt, evaluates the Conductor over that attempt's own
+   signals
+3. On `Restart`, cancels the attempt, which fails and retries under its
+   task's `max_retries`
+4. On `Fail`, stops the run with an error that names the watcher
+5. On `Continue`, evaluates again after the task's settled verify runs and
+   publishes what that calls for as an advisory diagnosis, which cancels
+   nothing
+6. Drops an acted-on attempt's signals from the ring, so the same evidence
+   never acts twice
 
-The watcher respects the cancellation token for graceful shutdown.
+`[conductor] supervise = false` turns supervision off, as does setting both
+`silence_timeout_secs` and `task_stall_secs` to 0.
 
 ---
 
-## Cost Monitoring
+## Spend and Context
 
-Cost monitoring is tightly integrated with the conductor:
+The Conductor watches neither spend nor context.
 
 ### Budget Tracking
 
-Sums cost from recent efficiency events and emits metric signals:
-
-```
-{ "kind": "Metric", "name": "plan_cost", "value": "1.234567" }
-{ "kind": "Metric", "name": "plan_budget", "value": "5.000000" }
-```
-
-The cost overrun watcher compares plan cost against budget and fires
-`conductor:alert:cost_overrun` when the threshold is breached.
+A plan's spend is held to its budget at the Graph dispatch boundary
+(`crates/roko-cli/src/graph_task_dispatch/budget.rs`): each attempt holds part
+of the plan budget, and its agent's tool loop asks that hold before each model
+call. No spend reaches the Conductor.
 
 ### Context Window Pressure
 
-Reads the latest efficiency event to extract token usage. High token usage
-indicates the agent is approaching the model's context window limit, which
-degrades performance.
-
-```
-{ "kind": "TokenUsage", "plan_id": "01-workspace",
-  "model": "claude-sonnet-4-20250514", "tokens_used": "180000" }
-```
-
-The conductor can respond by:
-
-1. Escalating to a model with a larger context window
-2. Splitting the task into smaller subtasks
-3. Pruning context to reduce token usage
+No Graph run brings an attempt's token usage to an evaluation, so the
+Conductor has no context-window watcher.
 
 ---
 
 ## Yerkes-Dodson Dynamics
 
-The Conductor implements Yerkes-Dodson pressure dynamics [Yerkes, R.M. &
-Dodson, J.D. "The Relation of Strength of Stimulus to Rapidity of
-Habit-Formation." *J. Comparative Neurology and Psychology*, 18(5):459-482,
-1908]:
+`roko-conductor`'s `yerkes_dodson` module models Yerkes-Dodson pressure
+dynamics [Yerkes, R.M. & Dodson, J.D. "The Relation of Strength of Stimulus to
+Rapidity of Habit-Formation." *J. Comparative Neurology and Psychology*,
+18(5):459-482, 1908] as a Gaussian curve; nothing outside the crate calls it:
 
 > Moderate pressure maximizes multi-agent cooperation; extreme pressure
 > collapses it.
 
-The Daimon's arousal dimension maps to this pressure model:
+The Daimon's arousal dimension maps to this pressure model as a design. The
+Conductor reads no arousal and takes none of these actions:
 
 | Arousal Level | Behavior | Conductor Action |
 |---------------|----------|------------------|
@@ -156,7 +154,8 @@ The Daimon's arousal dimension maps to this pressure model:
 | Moderate (0.3-0.7) | Optimal zone | No intervention |
 | High (> 0.7) | Over-stressed, error-prone | Reduce load, pause low-priority plans |
 
-The conductor adjusts pressure by:
+On a plan run the Conductor adjusts no pressure: it restarts an attempt after
+ghost turns and advises on failing verify runs. The levers in the design are:
 
 1. **Pausing plans**: If too many plans are active and agents are struggling,
    pause lower-priority plans to reduce load
@@ -170,66 +169,57 @@ The conductor adjusts pressure by:
 
 ## Diagnosis Engine
 
-The DiagnosisEngine correlates multiple watcher findings into actionable
-diagnoses:
+The DiagnosisEngine (`crates/roko-conductor/src/diagnosis.rs`) classifies raw
+error text into a typed diagnosis with a suggested intervention. Nothing
+outside `roko-conductor` calls it, and the Conductor's evaluation does not
+either.
 
-```rust
-let findings = conductor.check_all(&signals);
-let diagnosis = diagnosis_engine.diagnose(&findings);
+What correlates watcher findings is the pattern detector
+(`crates/roko-conductor/src/pattern_detector.rs`). When two watchers of one
+family fire in the same evaluation, it reports a compound pattern at critical
+severity:
+
+```
+Watcher: compile-fail-repeat (3 consecutive identical compile failures)
+Watcher: test-failure-budget (test failures increased for plan-1: 1 -> 3)
+Pattern: quality_degradation
+Signal:  Escalate { to_tier: 3 }
 ```
 
-Example diagnosis:
+The pattern detector applies these rules:
 
-```
-Watcher: compile_loop (3 consecutive failures on roko-core/src/lib.rs)
-Watcher: cost_overrun (plan cost $2.34 exceeds 80% of $3.00 budget)
-Diagnosis: Plan 01-workspace is stuck in a compile-fix loop and burning
-           budget.
-Action: Escalate model from claude-sonnet to claude-opus for the fix task.
-```
+| Pattern | Watchers | Cognitive signal |
+|---------|----------|------------------|
+| `quality_degradation` | `compile-fail-repeat` + `test-failure-budget` | `Escalate` to tier 3 |
+| `progress_stall` | `ghost-turn` + `iteration-loop` | `Explore`, budget x2.0 |
 
-The DiagnosisEngine applies correlation rules:
-
-| Pattern | Diagnosis | Action |
-|---------|-----------|--------|
-| compile_loop + cost_overrun | Stuck in expensive retry loop | Escalate model or decompose task |
-| silence + progress_stall | Agent is hung or deadlocked | Restart agent or fail the task |
-| ghost_turn + context_pressure | Agent looping at context limit | Prune context and retry |
-| gate_failure_rate + review_loop | Quality loop not converging | Replan with different approach |
-| resource_pressure + deadlock | System overloaded | Pause all but highest-priority plan |
+The Conductor logs each pattern, and a critical pattern turns a `Continue`
+decision into a `Restart`. A Graph run acts on the decision alone; it reads
+none of the cognitive signals.
 
 ---
 
 ## Conductor Decisions
 
-The conductor produces `ConductorDecision` values:
+The conductor produces `ConductorDecision` values
+(`crates/roko-core/src/conductor.rs`):
 
-| Decision | Effect |
+| Decision | Effect on a Graph run |
 |----------|--------|
-| `Continue` | No intervention needed |
-| `PausePlan(plan_id)` | Pause a plan to reduce load |
-| `EscalateModel(plan_id, model)` | Use a more capable model |
-| `ReplanTask(plan_id, task_id)` | Regenerate the task plan |
-| `FailPlan(plan_id, reason)` | Mark a plan as failed |
-| `Alert(message)` | Emit an alert for operator attention |
+| `Continue` | No intervention; the task's verify runs may give advice |
+| `Restart { watcher, reason }` | The attempt is cancelled and retried under its task's `max_retries` |
+| `Fail { watcher, reason }` | The run stops; its error names the watcher |
+| `Nudge`, `ForceAdvance` | Not carried out; logged |
 
-The PlanRunner processes these decisions:
+The plan host processes these decisions in `GraphConductor::tick`
+(`crates/roko-cli/src/graph_task_dispatch/supervision.rs`):
 
 ```rust
-match decision {
-    ConductorDecision::PausePlan(plan_id) => {
-        executor.pause_plan(&plan_id)?;
-    }
-    ConductorDecision::EscalateModel(plan_id, model) => {
-        task_tracker.set_task_model_hint(task_id, Some(model))?;
-    }
-    ConductorDecision::FailPlan(plan_id, reason) => {
-        executor.fail_plan(&plan_id, &reason)?;
-    }
-    ConductorDecision::Alert(msg) => {
-        tracing::warn!("Conductor alert: {msg}");
-    }
-    _ => {}
+match self.conductor.evaluate_full(&stream, &ctx).decision {
+    ConductorDecision::Continue => { /* advice from the task's verify runs */ }
+    ConductorDecision::Restart { watcher, reason } => { /* cancel the attempt */ }
+    ConductorDecision::Fail { watcher, reason } => { /* return a ConductorStop */ }
+    decision => { /* logged, not carried out */ }
 }
 ```
 
@@ -237,77 +227,55 @@ match decision {
 
 ## Conductor and Coordination
 
-The Conductor connects to the broader coordination system at several points:
+The Conductor connects to the broader coordination system at few points.
 
 ### Pheromone Interaction
 
-Conductor alerts function as high-priority pheromone-like signals:
-
-| Alert | Equivalent Pheromone | Effect |
-|-------|---------------------|--------|
-| cost_overrun | Threat (intensity 0.8) | Agents constrain spending |
-| compile_loop | Threat (intensity 0.9) | Agents avoid the broken module |
-| gate_failure_rate | Anomaly (intensity 0.7) | Agents investigate quality issues |
-| progress_stall | Anomaly (intensity 0.5) | Agents reassess approach |
-| context_pressure | Alpha (intensity 0.6) | Agents reduce context size |
+Conductor interventions reach no pheromone field: a Graph run publishes them
+as dashboard diagnoses.
 
 ### c-factor Integration
 
-The Conductor's watcher outputs feed into the c-factor computation:
-
-- **delivery_rate**: Conductor monitors Bus health directly
-- **turn_taking_entropy**: Silence and ghost-turn detectors identify
-  monopolized or stalled conversations
-- **peer_prediction_accuracy**: Review loop detection signals calibration
-  failures
-
-When c-factor drops alongside worsening Conductor alerts, the system has
-both a process signal (c-factor) and a mechanism signal (Conductor) pointing
-to the same problem -- enabling more targeted intervention.
+The Conductor's watcher outputs feed no c-factor computation, and the
+c-factor is not fed back to the Conductor.
 
 ### Morphogenetic Feedback
 
-Conductor decisions influence morphogenetic specialization:
-
-- If the Conductor repeatedly escalates models for a particular task type,
-  this creates selection pressure for agents specializing in that domain
-- If budget reallocation consistently favors certain plan types, agents
-  specializing in those areas receive more resources (reinforcement)
-- Cost overruns in a domain raise the effective "niche cost," discouraging
-  new agents from competing in that saturated space
+Conductor decisions reach no morphogenetic specialization.
 
 ---
 
 ## Circuit Breaker
 
-The circuit breaker prevents cascading failures using the Nygard pattern
-[Nygard, M.T. *Release It!* Pragmatic Bookshelf, 2007]:
+The circuit breaker follows the Nygard pattern [Nygard, M.T. *Release It!*
+Pragmatic Bookshelf, 2007] in a simplified two-state form, per plan:
 
 ```
-States: Closed --> Open --> Half-Open --> Closed
-                     ^                      |
-                     |______________________|
-                       (failure threshold)
+States: Closed --> Tripped
+                 (failure count >= max_failures)
 ```
 
 | State | Behavior |
 |-------|----------|
-| Closed | Normal operation; failures counted |
-| Open | Plan execution blocked; waiting for cooldown |
-| Half-Open | Single probe attempt allowed; success resets, failure reopens |
+| Closed | Normal operation; each `Fail` decision is counted |
+| Tripped | Every evaluation for the plan returns `Fail` |
 
 Configuration:
 
 ```rust
-pub struct CircuitBreakerConfig {
-    /// Failures before tripping. Default: 5.
-    pub failure_threshold: u32,
-    /// Cooldown before half-open probe. Default: 60s.
-    pub cooldown: Duration,
-    /// Consecutive successes to close. Default: 2.
-    pub success_threshold: u32,
+pub const MAX_PLAN_FAILURES: u32 = 2;
+
+impl CircuitBreaker {
+    /// Default: MAX_PLAN_FAILURES.
+    pub fn new(max_failures: u32) -> Self;
 }
 ```
+
+It has no cooldown and no half-open probe. A predictive mode
+(`with_predictive`) can also trip it on a Holt forecast of the plan's error
+rate; the Conductor a Graph run builds does not turn it on. On a Graph run none
+of the watchers fires at critical, so the Conductor makes no `Fail` of its own
+and the breaker records nothing.
 
 ---
 
@@ -333,7 +301,7 @@ The Good Regulator theorem [Conant, R.C. & Ashby, W.R. "Every Good Regulator
 of a System Must Be a Model of That System." *Int. J. Systems Science*,
 1(2):89-97, 1970] requires that the Conductor maintains a model of the
 orchestration system -- signal patterns, cost trends, progress rates -- to
-regulate it effectively. The 12 watchers collectively form this model.
+regulate it effectively. The watchers collectively form this model.
 
 ---
 
@@ -341,26 +309,28 @@ regulate it effectively. The 12 watchers collectively form this model.
 
 | Component | Status | Source |
 |-----------|--------|--------|
-| Conductor struct with 12 watchers | Wired | `roko-conductor/src/lib.rs` |
-| WatcherRunner background task | Wired | `roko-cli/src/runner/` |
-| DiagnosisEngine | Wired | `roko-conductor/src/` |
-| Circuit breaker | Wired | `roko-conductor/src/` |
-| ConductorDecision processing | Wired | PlanRunner event loop |
-| Cost monitoring | Wired | Efficiency events integration |
-| Context pressure detection | Wired | Token usage signals |
-| c-factor integration | Partial | CFactorSummary computed but not fed back to Conductor |
+| Conductor with its watchers | Wired | `roko-conductor/src/conductor.rs` |
+| Supervision ticker (every 5 s) | Wired | `roko-cli/src/graph_task_dispatch/supervision.rs` |
+| Signal ring and mappers | Wired | `roko-cli/src/runner/conductor_adapter.rs` |
+| `Restart` and `Fail` decisions | Wired | `roko-cli/src/graph_task_dispatch/supervision.rs` |
+| `Nudge` and `ForceAdvance` decisions | Not carried out (gap-ebd656) | -- |
+| Advice from a task's verify runs | Wired; advisory only | `roko-cli/src/graph_task_dispatch/supervision.rs` |
+| Circuit breaker | Checked; records no failure on a Graph run | `roko-conductor/src/circuit_breaker.rs` |
+| Pattern detector | Wired; its patterns reach tracing only | `roko-conductor/src/pattern_detector.rs` |
+| DiagnosisEngine | Not called | `roko-conductor/src/diagnosis.rs` |
+| Cost monitoring | Not in the Conductor: the plan budget is held before each model call | `roko-cli/src/graph_task_dispatch/budget.rs` |
+| Context pressure detection | None | -- |
+| c-factor integration | None | -- |
 
 ---
 
 ## Cross-References
 
-- `12-collective-intelligence-metrics.md` -- c-factor axes that Conductor
-  data feeds
+- `12-collective-intelligence-metrics.md` -- c-factor axes
 - `11-exponential-flywheel.md` -- Conductor interventions prevent flywheel
   degradation
 - [07-GATES](../../07-GATES.md) -- Gate pipeline that Conductor monitors
-- [08-LEARNING](../../08-LEARNING.md) -- Learning runtime that Conductor
-  diagnosis feeds
+- [08-LEARNING](../../08-LEARNING.md) -- Learning runtime
 - [11-AFFECT](../../11-AFFECT.md) -- Daimon arousal maps to
   Yerkes-Dodson dynamics
 

@@ -36,8 +36,9 @@ open decision. Agent dispatch on the plan path never went through the gateway.
 
 ## Invariants and files
 
-- With `without_outcome_observation`, a call is observed once on a shared cascade router: the gateway routes with
-  the router and leaves observing to the model-call service, which already reports every attempt.
+- With `without_outcome_observation`, the gateway routes with a cascade router and observes no call's outcome on it.
+  roko's model-call recorder observes no router either (`ModelCallFeedbackRecorder::without_cascade_router`,
+  find-c4e0f8): only a Graph run trains the cascade router.
 - A failed attempt the router chose updates the router's learners with reward 0, as a success updates them.
 - A model the cost table does not price has an unknown cost, never a guessed one. A cache write costs the table's
   cache-write rate, and a cache hit is billed at zero.

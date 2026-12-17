@@ -60,9 +60,9 @@ too deeply nested to check. A quoted mention of a refused command is not
 refused: the policy judges the words that run.
 
 The same function runs on every other path an agent's command takes:
-roko-std's `bash` tool handler, ACP's `bash` tool, the Codex stream broker
-(after the command has started), and the Claude CLI's PreToolUse hook,
-which runs `roko hook pre-tool-use`
+roko-std's `bash` tool handler, which an editor (ACP) session's tool loops
+run too, the Codex stream broker (after the command has started), and the
+Claude CLI's PreToolUse hook, which runs `roko hook pre-tool-use`
 (`crates/roko-agent/src/claude_cli_agent/hook.rs`).
 `crates/roko-agent/src/safety/shell_policy_cases.txt` is the table of
 commands every path is tested on. The policy has no switches: a role or a

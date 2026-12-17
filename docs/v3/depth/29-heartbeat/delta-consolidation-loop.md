@@ -122,9 +122,15 @@ Cost: $0.00 (pure computation).
 | Tier | Decay Multiplier | Promotion Threshold |
 |---|---|---|
 | Transient | 0.1x base | (initial state) |
-| Working | 0.5x base | confidence >= 0.50, used >= 2 times |
-| Consolidated | 1.0x base | confidence >= 0.70, used >= 5 times |
-| Persistent | 5.0x base | confidence >= 0.90, used >= 10 times |
+| Working | 0.5x base | `transient_confirmations` confirmations (default 2) and confidence >= 0.50 |
+| Consolidated | 1.0x base | `working_contexts` distinct contexts (default 3) and confidence >= 0.60 |
+| Persistent | 5.0x base | No promotion reaches it; the dream cycle writes the playbooks it compiles at this tier |
+
+One rule promotes an entry, `PromotionRule` (`crates/roko-neuro/src/tier_progression.rs`). Every path
+that confirms or re-tiers an entry applies it (after a confidence change, `KnowledgeStore::maybe_adjust_tier`),
+one tier at a time and never past Consolidated. `[learning.knowledge]` sets the two counts. Usage counts alone never promote: a confidence rise from use, a reinforced
+anti-pattern or falsifier immunity can lift an entry over the rule's confidence floor, but only
+confirmations and distinct contexts move it. Confidence at 0.2 or below returns an entry to Transient.
 
 Base half-life by knowledge type:
 - Insight: 48 hours

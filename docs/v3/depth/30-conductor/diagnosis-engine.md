@@ -2,6 +2,10 @@
 
 > Depth file for [30-CONDUCTOR.md](../../30-CONDUCTOR.md) section 5.
 > Source: `crates/roko-conductor/src/diagnosis.rs`
+>
+> **Status:** `roko-conductor` exports the diagnosis engine, but nothing outside the
+> crate calls it, and the Conductor's evaluation does not either: no plan run
+> classifies an error through it.
 
 ---
 
@@ -196,9 +200,9 @@ diagnoses and can select the highest-confidence one.
 
 ### 5.1 With the Conductor
 
-When a watcher fires, the Conductor passes error context through the Diagnosis
-Engine before making its decision. This enriches the intervention signal with
-structured classification.
+The Conductor does not call the Diagnosis Engine: a watcher's intervention signal
+carries the watcher's own description and tags, and the decision is made from
+those alone.
 
 ### 5.2 With the Auto-Fix Pipeline
 

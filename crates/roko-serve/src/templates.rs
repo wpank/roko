@@ -10,6 +10,12 @@
 //!
 //! The [`TemplateRegistry`] scans the directory on startup and supports
 //! CRUD operations plus simple `{{key}}` interpolation.
+//!
+//! A template's system prompt is served as written: a template runs no
+//! prompt experiment, as nothing would settle its trials (an external reaction
+//! to a template's action is no settled verdict; find-c4e0f8, find-12cf1f). A
+//! file that still has the `[experiment]` table loads without it, with a
+//! warning in the load report.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -74,30 +80,19 @@ pub struct AgentTemplate {
     /// Tool denylist glob patterns.
     #[serde(default)]
     pub denied_tools: Vec<String>,
-    /// Optional prompt experiment hook for variant selection.
-    #[serde(default)]
-    pub experiment: Option<TemplateExperiment>,
     /// LLM provider backend for this template (e.g. "claude", "openai", "ollama").
     /// If `None`, the worker falls back to the global agent.command config.
     #[serde(default)]
     pub provider: Option<String>,
 }
 
-/// Optional prompt experiment attached to a template.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TemplateExperiment {
-    /// Experiment name used to resolve a variant from the experiment store.
-    pub name: String,
-    /// Prompt variants assigned by the experiment store.
-    #[serde(default)]
-    pub variants: Vec<String>,
-    /// Metric key recorded for the experiment.
-    #[serde(default)]
-    pub metric: String,
-    /// Human-readable description of how the metric is measured.
-    #[serde(default)]
-    pub measured_by: String,
-}
+/// Keys a template file may still set that templates no longer read: each
+/// with why, for the load report's warning.
+const REMOVED_TEMPLATE_KEYS: [(&str, &str); 1] = [(
+    "experiment",
+    "a template runs no prompt experiment, as nothing would settle its trials \
+     (find-12cf1f); the template serves its own system prompt",
+)];
 
 impl AgentTemplate {
     /// Validate the template for common startup-time issues.
@@ -106,8 +101,7 @@ impl AgentTemplate {
     ///
     /// Returns a list of validation errors when required fields are blank,
     /// names do not match the source filename, model or role values are
-    /// invalid, experiment configuration is incomplete, or required MCP
-    /// servers are not configured.
+    /// invalid, or required MCP servers are not configured.
     pub fn validate(
         &self,
         source_name: Option<&str>,
@@ -164,44 +158,6 @@ impl AgentTemplate {
                 self.name
             ));
         }
-        if let Some(experiment) = &self.experiment
-            && experiment.name.trim().is_empty()
-        {
-            errors.push(format!(
-                "template '{}' has an experiment section with an empty name",
-                self.name
-            ));
-        }
-        if let Some(experiment) = &self.experiment {
-            if experiment.variants.len() < 2 {
-                errors.push(format!(
-                    "template '{}' experiment '{}' must define at least two variants",
-                    self.name, experiment.name
-                ));
-            }
-            if experiment
-                .variants
-                .iter()
-                .any(|variant| variant.trim().is_empty())
-            {
-                errors.push(format!(
-                    "template '{}' experiment '{}' has an empty variant name",
-                    self.name, experiment.name
-                ));
-            }
-            if experiment.metric.trim().is_empty() {
-                errors.push(format!(
-                    "template '{}' experiment '{}' must define a metric",
-                    self.name, experiment.name
-                ));
-            }
-            if experiment.measured_by.trim().is_empty() {
-                errors.push(format!(
-                    "template '{}' experiment '{}' must define how the metric is measured",
-                    self.name, experiment.name
-                ));
-            }
-        }
 
         if !self.mcp_servers.is_empty() {
             match configured_mcp_servers {
@@ -246,6 +202,9 @@ pub struct TemplateLoadReport {
     pub loaded: usize,
     /// Validation and parse errors encountered while loading.
     pub validation_errors: Vec<String>,
+    /// Keys a loaded template sets that templates no longer read
+    /// ([`REMOVED_TEMPLATE_KEYS`]); the template loaded without them.
+    pub warnings: Vec<String>,
 }
 
 /// In-memory registry of agent templates backed by workspace template dirs.
@@ -320,6 +279,16 @@ impl TemplateRegistry {
                 }
             };
 
+            if let Ok(table) = toml::from_str::<toml::Table>(&text) {
+                for (key, why) in REMOVED_TEMPLATE_KEYS {
+                    if table.contains_key(key) {
+                        report
+                            .warnings
+                            .push(format!("{}: `{key}` is ignored: {why}", path.display()));
+                    }
+                }
+            }
+
             let stem = path.file_stem().and_then(|stem| stem.to_str());
             if let Err(errors) = template.validate(stem, configured_mcp_servers) {
                 for error in errors {
@@ -358,6 +327,9 @@ impl TemplateRegistry {
         );
         for error in &report.validation_errors {
             warn!("{error}");
+        }
+        for warning in &report.warnings {
+            warn!("{warning}");
         }
 
         report
@@ -585,7 +557,6 @@ pub fn pr_review_template() -> AgentTemplate {
         mcp_servers: vec!["github".into()],
         allowed_tools: vec![],
         denied_tools: vec!["write_file".into(), "edit_file".into(), "bash".into()],
-        experiment: None,
         provider: None,
     }
 }
@@ -609,7 +580,6 @@ pub fn code_implementer_template() -> AgentTemplate {
         mcp_servers: vec![],
         allowed_tools: vec![],
         denied_tools: vec![],
-        experiment: None,
         provider: None,
     }
 }
@@ -632,7 +602,6 @@ pub fn gate_fixer_template() -> AgentTemplate {
         mcp_servers: vec![],
         allowed_tools: vec![],
         denied_tools: vec![],
-        experiment: None,
         provider: None,
     }
 }
@@ -657,7 +626,6 @@ pub fn doc_lifecycle_template() -> AgentTemplate {
         mcp_servers: vec![],
         allowed_tools: vec![],
         denied_tools: vec!["bash".into(), "run_tests".into()],
-        experiment: None,
         provider: None,
     }
 }
@@ -686,7 +654,6 @@ pub fn slack_notify_template() -> AgentTemplate {
             "bash".into(),
             "run_tests".into(),
         ],
-        experiment: None,
         provider: None,
     }
 }
@@ -846,7 +813,16 @@ mcp_servers = ["github", "missing-server"]
         );
         assert!(registry.get("planner").is_some());
         assert!(registry.get("reviewer").is_some());
+        // find-12cf1f: a file with the removed `[experiment]` table loads
+        // without it, and the report says it was ignored.
         assert!(registry.get("reviewer-exp").is_some());
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert!(
+            report.warnings[0].contains("reviewer-exp.toml")
+                && report.warnings[0].contains("`experiment` is ignored"),
+            "{:?}",
+            report.warnings
+        );
         assert!(registry.get("broken").is_none());
     }
 
@@ -868,7 +844,6 @@ mcp_servers = ["github", "missing-server"]
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
 
@@ -904,7 +879,6 @@ mcp_servers = ["github", "missing-server"]
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         }
     }
@@ -965,7 +939,6 @@ mcp_servers = ["github", "missing-server"]
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
 
@@ -1046,7 +1019,6 @@ mcp_servers = ["github", "missing-server"]
             mcp_servers: vec![],
             allowed_tools: vec![],
             denied_tools: vec![],
-            experiment: None,
             provider: None,
         };
         registry.templates.insert("pr-review".into(), user_template);

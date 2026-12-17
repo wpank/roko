@@ -795,7 +795,6 @@ mod tests {
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         }
     }

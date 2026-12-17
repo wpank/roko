@@ -14,6 +14,9 @@ last_verified = 2026-12-16
 source = "refactor round 2026-12-09, round 2 (R2-10, closing find-c4e0f8)"
 anchors = ["crates/roko-serve/src/dispatch.rs::load_template_experiment_variant", "crates/roko-serve/src/templates.rs::TemplateExperiment"]
 links = { depends_on = [], blocks = [], related = ["find-c4e0f8", "find-2b05a1"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "! grep -rqE 'TemplateExperiment|load_template_experiment_variant|experiment_variant' crates/roko-serve/src/dispatch.rs crates/roko-serve/src/templates.rs && grep -q 'REMOVED_TEMPLATE_KEYS' crates/roko-serve/src/templates.rs && grep -rqw 'fn scan_loads_both_template_roots_and_reports_validation_errors' crates/roko-serve/src && cargo test -p roko-serve --lib scan_loads_both_template_roots_and_reports_validation_errors"
 +++
 
 ## Problem
@@ -50,3 +53,15 @@ Graph task, where a verdict settles the trial.
 ## Done when
 
 The decision is recorded here and the code follows it.
+
+## Decision
+
+2026-12-17 (R2-16, the lead's choice between the two the item offered): delete template experiment selection.
+`AgentTemplate::experiment`, `TemplateExperiment` and its validation, `load_template_experiment_variant`,
+`TemplateExperimentVariant`, the variant section replacement in `build_template_system_prompt`, the episode's
+`experiment_variant` tags and `WebhookEpisodeMetadata` (which carried only them) are gone, and so is roko-compose's
+`section_heading_for_name`, whose last caller this was. A template serves its own system prompt. A template file that
+still has an `[experiment]` table loads without it, and the load report says so (`TemplateLoadReport::warnings`,
+logged at startup). Running a template dispatch as a Graph task, so a verdict could settle a trial, was not taken:
+nothing asks for it.
+

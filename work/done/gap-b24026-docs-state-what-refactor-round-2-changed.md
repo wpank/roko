@@ -25,7 +25,9 @@ at = 2026-12-17
 at_ts = "2026-12-17T12:33:39Z"
 commit = "97ac9031e"
 by = "commit trailer"
-executor = "unknown"
+executor = "claude-agent"
+via = "manual"
+size = "M"
 forced = false
 evidence = "ca5961631..97ac9031e (work/r2-docs3): README.md's pitch is count-free; CONTRIBUTING.md, docs/ARCHITECTURE.md and seven crate READMEs, and docs/v3's conductor, HTTP/serve, MCP/ACP/safety, learning/compose/CLI/config, overview and chapter pages describe round 2's code (four conductor watchers and advice, build_router and ROUTE_GUARDS, the Claude CLI's MCP file and tiers, PromotionRule, Graph-only prompt experiments, bare roko as the chat, the removed flags); the sidebar drops the deleted enrichment page. The item's verify fails on main (42 lines) and passes; check_markdown_links.py, check_member_readmes.py, check_citation_errata.py --prose and the Docs Lint stale-phrase and executor.json steps pass"
 +++

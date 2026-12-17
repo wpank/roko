@@ -38,9 +38,8 @@ use ratatui::widgets::Paragraph;
 
 use roko_runtime::process::ProcessSupervisor;
 use sysinfo::{Disks, Networks, Pid, ProcessStatus, ProcessesToUpdate, System};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::watch;
 
-use super::approval_ipc::ApprovalRequest;
 use super::dashboard::{DashboardData, Theme};
 use super::effects_config::EffectsConfig;
 use super::event::{
@@ -126,10 +125,6 @@ pub struct App {
     git_watch: Option<GitWatchHandle>,
     /// Optional live process supervisor used for per-agent process sampling.
     process_supervisor: Option<Arc<ProcessSupervisor>>,
-    /// Optional approval request receiver from the orchestrator.
-    pub approval_rx: Option<mpsc::Receiver<ApprovalRequest>>,
-    /// Pending response channel for the active approval modal.
-    pending_approval_response: Option<oneshot::Sender<bool>>,
     /// The hub the TUI shows, its one source of run state: an in-process
     /// one fed by `event_log` for a standalone dashboard, the caller's for a
     /// connected TUI.
@@ -1085,8 +1080,6 @@ impl App {
             theme: Theme::from_env(),
             git_watch: None,
             process_supervisor: None,
-            approval_rx: None,
-            pending_approval_response: None,
             state_hub,
             shutdown_rx: None,
             exit_on_plan_completion: false,

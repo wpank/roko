@@ -456,58 +456,6 @@ fn app_new_standalone_follows_the_event_log() {
 }
 
 #[test]
-fn approval_request_opens_modal_and_resolves_response() {
-    use super::super::approval_ipc::ApprovalChannel;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
-    let dir = tempdir().unwrap();
-    let mut app = App::new(dir.path());
-    let channel = ApprovalChannel::new(1);
-    let ApprovalChannel { tx, rx } = channel;
-    let (response_tx, response_rx) = oneshot::channel();
-
-    app.approval_rx = Some(rx);
-    tx.try_send(ApprovalRequest {
-        role: "reviewer".to_string(),
-        command: "echo hello".to_string(),
-        approval_id: "approval-42".to_string(),
-        response_tx,
-    })
-    .unwrap();
-
-    app.drain_approval_requests();
-
-    assert!(matches!(
-        app.tui_state.active_modal,
-        Some(ModalState::Approval { ref role, ref command })
-            if role == "reviewer" && command == "echo hello"
-    ));
-    assert_eq!(
-        app.tui_state.pending_approval.as_ref().map(|pending| (
-            pending.agent_id.as_str(),
-            pending.description.as_str(),
-            pending.command.as_str(),
-        )),
-        Some(("reviewer", "approval-42", "echo hello"))
-    );
-    assert_eq!(app.tui_state.input_mode, InputMode::Confirm);
-
-    app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let approved = rt.block_on(async move { response_rx.await.unwrap() });
-
-    assert!(approved);
-    assert!(app.tui_state.active_modal.is_none());
-    assert!(app.pending_approval_response.is_none());
-    assert!(app.tui_state.pending_approval.is_none());
-    assert_eq!(app.tui_state.input_mode, InputMode::Normal);
-}
-
-#[test]
 fn dashboard_snapshot_updates_preserve_navigation_state() {
     let dir = tempdir().unwrap();
     let mut app = App::new(dir.path());
@@ -2084,8 +2032,7 @@ fn tui_offers_a_held_task_for_approval() {
         .pending_approval
         .as_ref()
         .expect("the held task is offered");
-    assert!(offered.held_task);
-    assert_eq!(offered.approval_id.as_deref(), Some("p1/T1"));
+    assert_eq!(offered.approval_id, "p1/T1");
     assert!(matches!(
         app.tui_state.active_modal,
         Some(ModalState::Approval { .. })
@@ -2133,6 +2080,48 @@ async fn agents_tab_records_hub_output_once() {
     }
     let records = app.tui_state.agent_output_history.records_for("a");
     assert_eq!(records.len(), before + 1, "{records:?}");
+}
+
+/// bug-e462e5: an agent's first output line reaches the TUI twice, in the
+/// hub's snapshot (its task's output ring, which the snapshot is given
+/// before the event goes out) and as its `AgentOutput` event; the Agents tab
+/// records it once.
+#[tokio::test]
+async fn first_agent_output_line_is_recorded_once() {
+    use crate::runner::tui_bridge::TuiBridge;
+
+    let dir = tempdir().expect("tempdir");
+    let hub = crate::state_hub::shared_state_hub();
+    let mut app = App::new_connected(dir.path(), &hub);
+    let bridge = TuiBridge::new(hub.sender());
+    bridge.agent_spawned("a", "p", "t", 1, "impl", "sonnet", "claude_cli");
+    app.drain_background_channels();
+
+    bridge.agent_text_delta("a", "p", "t", 0, "hello");
+    app.drain_background_channels();
+    let records = app.tui_state.agent_output_history.records_for("a");
+    let hello = records
+        .iter()
+        .filter(|record| record.text.contains("hello"))
+        .count();
+    assert_eq!(hello, 1, "{records:?}");
+
+    // The lines after it come once too, by whichever path brings them.
+    bridge.agent_text_delta("a", "p", "t", 0, "world");
+    app.drain_background_channels();
+    bridge.agent_text_delta("a", "p", "t", 0, "again");
+    app.drain_background_channels();
+    let texts: Vec<&str> = app
+        .tui_state
+        .agent_output_history
+        .records_for("a")
+        .iter()
+        .map(|record| record.text.as_str())
+        .collect();
+    for word in ["hello", "world", "again"] {
+        let seen = texts.iter().filter(|text| text.contains(word)).count();
+        assert_eq!(seen, 1, "{word}: {texts:?}");
+    }
 }
 
 /// bug-3587b3: the Agents tab's topology fetch asks the workspace's own roko

@@ -5,6 +5,91 @@ use anyhow::Context as _;
 use roko_cli::plan_validate;
 use roko_fs::RokoLayout;
 
+/// `roko plan validate`'s arguments.
+#[derive(Debug, clap::Args)]
+pub(crate) struct PlanValidateArgs {
+    /// Plans root directory.
+    #[arg(default_value = "plans/")]
+    pub(crate) dir: PathBuf,
+    /// Fail on warnings, not only errors.
+    #[arg(long)]
+    pub(crate) strict: bool,
+    /// Show DAG analysis: plan/task/edge counts, wave breakdown,
+    /// critical path, and dangling dependency references.
+    #[arg(long)]
+    pub(crate) dag: bool,
+    /// Score each task's spec with the speclint rules (`sq-2`): score,
+    /// band, rule scores and hard fails. With `--strict`, a hard fail
+    /// exits 1.
+    #[arg(long)]
+    pub(crate) spec_quality: bool,
+    /// With `--spec-quality`: first run each implementer task's verify
+    /// steps twice on a clean checkout of its base commit, so the scores
+    /// count SQ06 (red on base) and find HF3 (a check that already
+    /// passes). No step runs in this checkout. It also warns about a
+    /// check whose runner or Python module this machine lacks
+    /// (PLAN_060).
+    #[arg(long, requires = "spec_quality")]
+    pub(crate) dynamic: bool,
+    /// With `--dynamic`: the commit to check every plan against (default:
+    /// HEAD for a plan that has not run; none for the rest).
+    #[arg(long, requires = "dynamic", value_name = "REV")]
+    pub(crate) base: Option<String>,
+    /// With `--dynamic`: the most seconds one verify step may run
+    /// (default: `[spec_quality] red_on_base_timeout_secs`).
+    #[arg(
+        long,
+        requires = "dynamic",
+        value_name = "SECONDS",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    pub(crate) timeout: Option<u64>,
+    /// With `--dynamic`: an existing directory outside every checkout for
+    /// the base checkouts (default: the system temp directory).
+    #[arg(long, requires = "dynamic", value_name = "DIR")]
+    pub(crate) scratch: Option<PathBuf>,
+    /// With `--dynamic`: the workspace is a plain directory; check it
+    /// against a one-commit snapshot of itself.
+    #[arg(long, requires = "dynamic")]
+    pub(crate) fixture: bool,
+    /// With `--dynamic`: run every task's steps on the base again. Without
+    /// it, a task whose base, steps and plan files have not changed since a
+    /// check in the last 12 hours that decided it reuses that check's runs
+    /// (`.roko/cache/red-on-base/`).
+    #[arg(long, requires = "dynamic")]
+    pub(crate) fresh: bool,
+}
+
+/// `roko plan import`'s arguments.
+#[derive(Debug, clap::Args)]
+pub(crate) struct PlanImportArgs {
+    /// A mori plan directory, or a directory of them (`.mori/plans`) to
+    /// import every plan it holds.
+    #[arg(long, required = true, num_args = 1.., value_name = "DIR")]
+    pub(crate) mori: Vec<PathBuf>,
+    /// Plans directory to write into (default: `plans/` in the
+    /// workspace).
+    #[arg(long, value_name = "DIR")]
+    pub(crate) out: Option<PathBuf>,
+    /// Write the plans into `<out>/<SET>/`, a plan set that runs as one.
+    #[arg(long, value_name = "SET")]
+    pub(crate) set: Option<String>,
+    /// Replace plan directories that hold a `tasks.toml` already. This
+    /// takes the workspace lock, which a running roko serve holds; a
+    /// fresh import takes none.
+    #[arg(long)]
+    pub(crate) force: bool,
+    /// Do not make a reviewer task of `review-tasks.toml`.
+    #[arg(long)]
+    pub(crate) no_reviewer: bool,
+    /// Do not make docs tasks of `scribe-tasks.toml`.
+    #[arg(long)]
+    pub(crate) no_scribe: bool,
+    /// Fail on validation warnings, not only errors.
+    #[arg(long)]
+    pub(crate) strict: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum PlanCmd {
     /// List all plans in the workspace.
@@ -30,58 +115,7 @@ pub(crate) enum PlanCmd {
         description: String,
     },
     /// Lint every `tasks.toml` under a plans directory without executing it.
-    Validate {
-        /// Plans root directory.
-        #[arg(default_value = "plans/")]
-        dir: PathBuf,
-        /// Fail on warnings, not only errors.
-        #[arg(long)]
-        strict: bool,
-        /// Show DAG analysis: plan/task/edge counts, wave breakdown,
-        /// critical path, and dangling dependency references.
-        #[arg(long)]
-        dag: bool,
-        /// Score each task's spec with the speclint rules (`sq-2`): score,
-        /// band, rule scores and hard fails. With `--strict`, a hard fail
-        /// exits 1.
-        #[arg(long)]
-        spec_quality: bool,
-        /// With `--spec-quality`: first run each implementer task's verify
-        /// steps twice on a clean checkout of its base commit, so the scores
-        /// count SQ06 (red on base) and find HF3 (a check that already
-        /// passes). No step runs in this checkout. It also warns about a
-        /// check whose runner or Python module this machine lacks
-        /// (PLAN_060).
-        #[arg(long, requires = "spec_quality")]
-        dynamic: bool,
-        /// With `--dynamic`: the commit to check every plan against (default:
-        /// HEAD for a plan that has not run; none for the rest).
-        #[arg(long, requires = "dynamic", value_name = "REV")]
-        base: Option<String>,
-        /// With `--dynamic`: the most seconds one verify step may run
-        /// (default: `[spec_quality] red_on_base_timeout_secs`).
-        #[arg(
-            long,
-            requires = "dynamic",
-            value_name = "SECONDS",
-            value_parser = clap::value_parser!(u64).range(1..)
-        )]
-        timeout: Option<u64>,
-        /// With `--dynamic`: an existing directory outside every checkout for
-        /// the base checkouts (default: the system temp directory).
-        #[arg(long, requires = "dynamic", value_name = "DIR")]
-        scratch: Option<PathBuf>,
-        /// With `--dynamic`: the workspace is a plain directory; check it
-        /// against a one-commit snapshot of itself.
-        #[arg(long, requires = "dynamic")]
-        fixture: bool,
-        /// With `--dynamic`: run every task's steps on the base again. Without
-        /// it, a task whose base, steps and plan files have not changed since a
-        /// check in the last 12 hours that decided it reuses that check's runs
-        /// (`.roko/cache/red-on-base/`).
-        #[arg(long, requires = "dynamic")]
-        fresh: bool,
-    },
+    Validate(PlanValidateArgs),
     /// Write a plan's companion documents beside its `tasks.toml`: `brief.md`
     /// (its artifacts, task map and risks), which dispatch adds to each of its
     /// task prompts. No model runs unless `--full`. Documents that exist are
@@ -102,33 +136,7 @@ pub(crate) enum PlanCmd {
     /// the whole-plan check from `verify.sh` and the rubric, and the review
     /// and docs tasks. No model runs and the mori files are only read; the
     /// plans written are validated.
-    Import {
-        /// A mori plan directory, or a directory of them (`.mori/plans`) to
-        /// import every plan it holds.
-        #[arg(long, required = true, num_args = 1.., value_name = "DIR")]
-        mori: Vec<PathBuf>,
-        /// Plans directory to write into (default: `plans/` in the
-        /// workspace).
-        #[arg(long, value_name = "DIR")]
-        out: Option<PathBuf>,
-        /// Write the plans into `<out>/<SET>/`, a plan set that runs as one.
-        #[arg(long, value_name = "SET")]
-        set: Option<String>,
-        /// Replace plan directories that hold a `tasks.toml` already. This
-        /// takes the workspace lock, which a running roko serve holds; a
-        /// fresh import takes none.
-        #[arg(long)]
-        force: bool,
-        /// Do not make a reviewer task of `review-tasks.toml`.
-        #[arg(long)]
-        no_reviewer: bool,
-        /// Do not make docs tasks of `scribe-tasks.toml`.
-        #[arg(long)]
-        no_scribe: bool,
-        /// Fail on validation warnings, not only errors.
-        #[arg(long)]
-        strict: bool,
-    },
+    Import(PlanImportArgs),
     /// Rebuild or verify the deterministic plans index.
     Index {
         /// Verify exact generated content without writing any files.
@@ -631,148 +639,14 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             title,
             description,
         } => plan_create(cli, plan_id, title, description),
-        PlanCmd::Validate {
-            dir,
-            strict,
-            dag,
-            spec_quality,
-            dynamic,
-            base,
-            timeout,
-            scratch,
-            fixture,
-            fresh,
-        } => {
-            let workdir = resolve_workdir(cli);
-            // Read-only lint: skip the lock when a server owns the workspace;
-            // otherwise take the shared lock as usual.
-            let _lock = roko_cli::serve_client::read_lock_unless_served(&workdir)?;
-            let plans_dir = if dir.is_absolute() {
-                dir.clone()
-            } else {
-                workdir.join(&dir)
-            };
-            // 3214: `--dynamic` proves each task's checks red on the base;
-            // gap-d21da9: and runs what can tell whether the tasks the score
-            // leaves out can pass.
-            // gap-e02ec4: an unchanged task's decided runs are reused unless
-            // `--fresh`; a fixture's snapshot base is new each time.
-            let dynamic = dynamic.then(|| roko_cli::spec_red_on_base::RedOnBaseOptions {
-                base,
-                timeout: timeout.map(std::time::Duration::from_secs),
-                scratch,
-                fixture,
-                unscored: true,
-                cache: !fixture,
-                fresh,
-                ..Default::default()
-            });
-            // `--dag` prints the plans' DAG after the lint output, before Next.
-            cmd_plan_validate(
-                &plans_dir,
-                &workdir,
-                strict,
-                cli.json,
-                spec_quality,
-                dynamic,
-                dag,
-            )
-        }
-        PlanCmd::Index { check } => {
-            let workdir = resolve_workdir(cli);
-            if check {
-                // Read-only check: skip the lock when a server owns the
-                // workspace; otherwise take the shared lock as usual.
-                let _lock = roko_cli::serve_client::read_lock_unless_served(&workdir)?;
-                roko_cli::index::check_plans_index(&workdir)?;
-            } else {
-                // Rebuild writes the index: exclusive workspace lock.
-                let _lock = roko_cli::workspace_lock::acquire_workspace_lock(
-                    roko_fs::RokoLayout::for_project(&workdir).root(),
-                )?;
-                roko_cli::index::rebuild_plans_index(&workdir)?;
-            }
-            if !cli.quiet {
-                let status = if check { "current" } else { "rebuilt" };
-                println!("plans index {status}");
-            }
-            Ok(EXIT_SUCCESS)
-        }
+        PlanCmd::Validate(args) => plan_validate_dir(cli, args),
+        PlanCmd::Index { check } => plan_index(cli, check),
         PlanCmd::Prepare {
             plan_dir,
             full,
             force,
-        } => {
-            let workdir = resolve_workdir(cli);
-            let plan_dir = if plan_dir.is_absolute() {
-                plan_dir
-            } else {
-                workdir.join(plan_dir)
-            };
-            let _lock = roko_cli::workspace_lock::acquire_workspace_lock(
-                roko_fs::RokoLayout::for_project(&workdir).root(),
-            )?;
-            let prepared = if full {
-                let model = cli.model.clone();
-                roko_cli::plan_brief::prepare_full(&plan_dir, &workdir, force, model).await?
-            } else {
-                roko_cli::plan_brief::prepare(&plan_dir, &workdir, force)?
-            };
-            if !cli.quiet {
-                for path in &prepared.written {
-                    println!("wrote {}", path.display());
-                }
-                for path in &prepared.kept {
-                    println!("kept {} (it exists; --force overwrites it)", path.display());
-                }
-            }
-            Ok(EXIT_SUCCESS)
-        }
-        PlanCmd::Import {
-            mori,
-            out,
-            set,
-            force,
-            no_reviewer,
-            no_scribe,
-            strict,
-        } => {
-            let workdir = resolve_workdir(cli);
-            let out = match out {
-                Some(out) if out.is_absolute() => out,
-                Some(out) => workdir.join(out),
-                None => workdir.join("plans"),
-            };
-            let plans_root = match set {
-                Some(set) => out.join(set),
-                None => out,
-            };
-            // A fresh import needs no workspace lock, so it runs beside roko
-            // serve; --force does (bug-dfe4c5).
-            let _lock = roko_cli::plan_import::import_lock(&workdir, force)?;
-            let options = roko_cli::plan_import::MoriImportOptions {
-                reviewer: !no_reviewer,
-                scribe: !no_scribe,
-            };
-            let imported = roko_cli::plan_import::import_mori_plans(
-                &mori,
-                &workdir,
-                &plans_root,
-                options,
-                force,
-            )?;
-            let code = cmd_plan_import_report(&imported, &workdir, strict, cli.json, cli.quiet)?;
-            if !cli.json
-                && !cli.quiet
-                && let Some(serve) = roko_cli::doctor::serve_holding_workspace(&workdir)
-            {
-                println!(
-                    "roko serve (PID {}) runs in this workspace and lists the new plans",
-                    serve.pid
-                );
-            }
-            Ok(code)
-        }
+        } => plan_prepare(cli, plan_dir, full, force).await,
+        PlanCmd::Import(args) => plan_import(cli, args),
         PlanCmd::Run(args) => cmd_plan_run(cli, args).await,
         PlanCmd::Generate {
             source,
@@ -787,25 +661,15 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
         PlanCmd::Queue { cmd } => cmd_plan_queue(cli, cmd).await,
 
         // ── Plan control commands (#146, 1209) ──────────────────────
-        PlanCmd::Pause => {
-            let wd = resolve_workdir(cli);
-            send_plan_control(cli, &wd, "pause", None).await
-        }
-        PlanCmd::Resume => {
-            let wd = resolve_workdir(cli);
-            send_plan_control(cli, &wd, "resume", None).await
-        }
+        PlanCmd::Pause => send_plan_control(cli, &resolve_workdir(cli), "pause", None).await,
+        PlanCmd::Resume => send_plan_control(cli, &resolve_workdir(cli), "resume", None).await,
         PlanCmd::Cancel { plan_id } => {
-            let wd = resolve_workdir(cli);
-            send_plan_control(cli, &wd, "cancel", plan_id).await
+            send_plan_control(cli, &resolve_workdir(cli), "cancel", plan_id).await
         }
         PlanCmd::Retry {
             task_id: _,
             plan_id,
-        } => {
-            let wd = resolve_workdir(cli);
-            send_plan_control(cli, &wd, "retry", plan_id).await
-        }
+        } => send_plan_control(cli, &resolve_workdir(cli), "retry", plan_id).await,
         PlanCmd::Budget { cmd } => cmd_plan_budget(cli, cmd).await,
         PlanCmd::Audit => super::plan_audit::cmd_plan_audit(&resolve_workdir(cli), cli.json),
         PlanCmd::Review {
@@ -814,30 +678,160 @@ pub(crate) async fn cmd_plan(cli: &Cli, cmd: PlanCmd) -> Result<i32> {
             approve,
             reject: _,
             note,
-        } => {
-            let wd = resolve_workdir(cli);
-            let decision = if approve { "approved" } else { "rejected" };
-            let attempt_key = roko_cli::graph_task_dispatch::record_review(
-                &wd, &plan_id, &task_id, decision, &note,
-            )?;
-            if cli.json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "plan_id": plan_id,
-                        "task_id": task_id,
-                        "decision": decision,
-                        "attempt_key": attempt_key,
-                    })
-                );
-            } else if !cli.quiet {
-                println!("{decision} task {task_id} of plan {plan_id} (attempt {attempt_key})");
-            }
-            Ok(EXIT_SUCCESS)
-        }
-
+        } => plan_review(cli, &plan_id, &task_id, approve, &note),
         PlanCmd::Status { plan_dir } => plan_status(cli, plan_dir).await,
     }
+}
+
+/// `roko plan validate`: lint the plans under a directory. A read-only lint:
+/// it skips the lock when a server owns the workspace, else takes the
+/// shared lock.
+fn plan_validate_dir(cli: &Cli, args: PlanValidateArgs) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
+    let _lock = roko_cli::serve_client::read_lock_unless_served(&workdir)?;
+    let plans_dir = if args.dir.is_absolute() {
+        args.dir.clone()
+    } else {
+        workdir.join(&args.dir)
+    };
+    // 3214: `--dynamic` proves each task's checks red on the base;
+    // gap-d21da9: and runs what can tell whether the tasks the score leaves
+    // out can pass. gap-e02ec4: an unchanged task's decided runs are reused
+    // unless `--fresh`; a fixture's snapshot base is new each time.
+    let dynamic = args
+        .dynamic
+        .then(|| roko_cli::spec_red_on_base::RedOnBaseOptions {
+            base: args.base,
+            timeout: args.timeout.map(std::time::Duration::from_secs),
+            scratch: args.scratch,
+            fixture: args.fixture,
+            unscored: true,
+            cache: !args.fixture,
+            fresh: args.fresh,
+            ..Default::default()
+        });
+    // `--dag` prints the plans' DAG after the lint output, before Next.
+    cmd_plan_validate(
+        &plans_dir,
+        &workdir,
+        args.strict,
+        cli.json,
+        args.spec_quality,
+        dynamic,
+        args.dag,
+    )
+}
+
+/// `roko plan index`: verify the plans index (`--check`, read-only, beside
+/// a serve that owns the workspace), or rebuild it under the exclusive
+/// workspace lock.
+fn plan_index(cli: &Cli, check: bool) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
+    if check {
+        let _lock = roko_cli::serve_client::read_lock_unless_served(&workdir)?;
+        roko_cli::index::check_plans_index(&workdir)?;
+    } else {
+        let _lock = roko_cli::workspace_lock::acquire_workspace_lock(
+            roko_fs::RokoLayout::for_project(&workdir).root(),
+        )?;
+        roko_cli::index::rebuild_plans_index(&workdir)?;
+    }
+    if !cli.quiet {
+        let status = if check { "current" } else { "rebuilt" };
+        println!("plans index {status}");
+    }
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko plan prepare`: write a plan's companion documents, with the
+/// planner model's too under `--full`.
+async fn plan_prepare(cli: &Cli, plan_dir: PathBuf, full: bool, force: bool) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
+    let plan_dir = if plan_dir.is_absolute() {
+        plan_dir
+    } else {
+        workdir.join(plan_dir)
+    };
+    let _lock = roko_cli::workspace_lock::acquire_workspace_lock(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    )?;
+    let prepared = if full {
+        let model = cli.model.clone();
+        roko_cli::plan_brief::prepare_full(&plan_dir, &workdir, force, model).await?
+    } else {
+        roko_cli::plan_brief::prepare(&plan_dir, &workdir, force)?
+    };
+    if !cli.quiet {
+        for path in &prepared.written {
+            println!("wrote {}", path.display());
+        }
+        for path in &prepared.kept {
+            println!("kept {} (it exists; --force overwrites it)", path.display());
+        }
+    }
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko plan import --mori`: import mori plans and report them. A fresh
+/// import needs no workspace lock, so it runs beside roko serve; `--force`
+/// does (bug-dfe4c5).
+fn plan_import(cli: &Cli, args: PlanImportArgs) -> Result<i32> {
+    let workdir = resolve_workdir(cli);
+    let out = match args.out {
+        Some(out) if out.is_absolute() => out,
+        Some(out) => workdir.join(out),
+        None => workdir.join("plans"),
+    };
+    let plans_root = match args.set {
+        Some(set) => out.join(set),
+        None => out,
+    };
+    let _lock = roko_cli::plan_import::import_lock(&workdir, args.force)?;
+    let options = roko_cli::plan_import::MoriImportOptions {
+        reviewer: !args.no_reviewer,
+        scribe: !args.no_scribe,
+    };
+    let imported = roko_cli::plan_import::import_mori_plans(
+        &args.mori,
+        &workdir,
+        &plans_root,
+        options,
+        args.force,
+    )?;
+    let code = cmd_plan_import_report(&imported, &workdir, args.strict, cli.json, cli.quiet)?;
+    if !cli.json
+        && !cli.quiet
+        && let Some(serve) = roko_cli::doctor::serve_holding_workspace(&workdir)
+    {
+        println!(
+            "roko serve (PID {}) runs in this workspace and lists the new plans",
+            serve.pid
+        );
+    }
+    Ok(code)
+}
+
+/// `roko plan review`: approve or reject a held task, by a line in the
+/// review log that its held attempt polls.
+fn plan_review(cli: &Cli, plan_id: &str, task_id: &str, approve: bool, note: &str) -> Result<i32> {
+    let wd = resolve_workdir(cli);
+    let decision = if approve { "approved" } else { "rejected" };
+    let attempt_key =
+        roko_cli::graph_task_dispatch::record_review(&wd, plan_id, task_id, decision, note)?;
+    if cli.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "plan_id": plan_id,
+                "task_id": task_id,
+                "decision": decision,
+                "attempt_key": attempt_key,
+            })
+        );
+    } else if !cli.quiet {
+        println!("{decision} task {task_id} of plan {plan_id} (attempt {attempt_key})");
+    }
+    Ok(EXIT_SUCCESS)
 }
 
 /// `roko plan list`: the workspace's plans, or with `--waves` the execution waves.
@@ -1160,66 +1154,8 @@ async fn plan_generate(
     // No workspace lock needed (#226) — allows generating plans while
     // other plans are running.
 
-    // --from-notes: read .roko/notes/, cluster, generate one plan per cluster.
     if from_notes {
-        let notes_dir = roko_fs::RokoLayout::for_project(&workdir).notes_dir();
-        let notes = roko_cli::note_cluster::load_notes(&notes_dir, tag.as_deref());
-        if notes.is_empty() {
-            tracing::warn!(path = %notes_dir.display(), "no notes found");
-            return Ok(1);
-        }
-        let clusters = roko_cli::note_cluster::cluster_notes(notes);
-        tracing::info!(count = clusters.len(), "found note clusters");
-        for (i, cluster) in clusters.iter().enumerate() {
-            tracing::info!(
-                index = i + 1,
-                name = %cluster.notes[0].path.file_stem().unwrap_or_default().to_string_lossy(),
-                note_count = cluster.notes.len(),
-                theme = %cluster.theme,
-                "note cluster"
-            );
-        }
-
-        let model_key = roko_cli::model_selection::resolve_planner_model(
-            &workdir,
-            cli.model.clone(),
-            "plan generate --from-notes",
-        )?;
-
-        for cluster in &clusters {
-            let combined: String = cluster
-                .notes
-                .iter()
-                .map(|n| n.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n---\n\n");
-            let slug = cluster.theme.replace(' ', "-");
-            tracing::info!(%slug, "generating plan for cluster");
-
-            let request = roko_cli::plan_generate::PlanRequest {
-                model: Some(model_key.as_str()),
-                effort: Some("high"),
-                max_usd,
-                ..roko_cli::plan_generate::PlanRequest::new(
-                    roko_cli::plan_generate::PlanSource::Text {
-                        text: &combined,
-                        kind: "notes",
-                    },
-                    &slug,
-                    &workdir,
-                )
-            };
-            match roko_cli::plan_generate::generate_plan(request).await {
-                Ok(_) => {
-                    tracing::info!(%slug, "plan generated from notes cluster");
-                }
-                Err(err) => {
-                    tracing::warn!(%slug, error = %format!("{err:#}"), "plan generate for cluster failed");
-                }
-            }
-        }
-
-        return Ok(0);
+        return plan_generate_from_notes(cli, &workdir, tag.as_deref(), max_usd).await;
     }
 
     // Get the source content: either from a file or inline text
@@ -1257,20 +1193,7 @@ async fn plan_generate(
         "plan generate",
     )?;
 
-    let context_block = if context.is_empty() {
-        String::new()
-    } else {
-        let loaded = roko_cli::context_loader::load_context_files(
-            &context,
-            roko_cli::context_loader::DEFAULT_BUDGET,
-            &workdir,
-        );
-        if !loaded.is_empty() {
-            format!("<context>\n{loaded}</context>")
-        } else {
-            String::new()
-        }
-    };
+    let context_block = super::run_cmd::context_block(&workdir, &context);
 
     // The one plan generator (gap-2623b2) validates the plan and
     // writes it to the workspace plans directory, where every other
@@ -1295,6 +1218,70 @@ async fn plan_generate(
     // (bug-7a08a8).
     roko_cli::plan_generate::generate_plan(request).await?;
     Ok(EXIT_SUCCESS)
+}
+
+/// `roko plan generate --from-notes`: cluster the notes in `.roko/notes/`
+/// (those tagged `tag`, when given) and write one plan per cluster. A
+/// cluster whose plan fails is logged and the rest still written.
+async fn plan_generate_from_notes(
+    cli: &Cli,
+    workdir: &Path,
+    tag: Option<&str>,
+    max_usd: Option<f64>,
+) -> Result<i32> {
+    let notes_dir = roko_fs::RokoLayout::for_project(workdir).notes_dir();
+    let notes = roko_cli::note_cluster::load_notes(&notes_dir, tag);
+    if notes.is_empty() {
+        tracing::warn!(path = %notes_dir.display(), "no notes found");
+        return Ok(1);
+    }
+    let clusters = roko_cli::note_cluster::cluster_notes(notes);
+    tracing::info!(count = clusters.len(), "found note clusters");
+    for (i, cluster) in clusters.iter().enumerate() {
+        tracing::info!(
+            index = i + 1,
+            name = %cluster.notes[0].path.file_stem().unwrap_or_default().to_string_lossy(),
+            note_count = cluster.notes.len(),
+            theme = %cluster.theme,
+            "note cluster"
+        );
+    }
+
+    let model_key = roko_cli::model_selection::resolve_planner_model(
+        workdir,
+        cli.model.clone(),
+        "plan generate --from-notes",
+    )?;
+    for cluster in &clusters {
+        let combined: String = cluster
+            .notes
+            .iter()
+            .map(|n| n.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n---\n\n");
+        let slug = cluster.theme.replace(' ', "-");
+        tracing::info!(%slug, "generating plan for cluster");
+        let request = roko_cli::plan_generate::PlanRequest {
+            model: Some(model_key.as_str()),
+            effort: Some("high"),
+            max_usd,
+            ..roko_cli::plan_generate::PlanRequest::new(
+                roko_cli::plan_generate::PlanSource::Text {
+                    text: &combined,
+                    kind: "notes",
+                },
+                &slug,
+                workdir,
+            )
+        };
+        match roko_cli::plan_generate::generate_plan(request).await {
+            Ok(_) => tracing::info!(%slug, "plan generated from notes cluster"),
+            Err(err) => {
+                tracing::warn!(%slug, error = %format!("{err:#}"), "plan generate for cluster failed");
+            }
+        }
+    }
+    Ok(0)
 }
 
 /// `roko plan regenerate`: write a plan again from its `plan.md`.
@@ -1486,20 +1473,7 @@ async fn cmd_plan_dir_status(
     // Locate the tasks.toml inside this plan directory.
     let tasks_path = plan_dir.join("tasks.toml");
     if !tasks_path.is_file() {
-        if cli.json {
-            println!(
-                "{}",
-                serde_json::json!({
-                    "error": format!("no tasks.toml found in {}", plan_dir.display()),
-                    "hint": "run `roko plan list` to see available plans"
-                })
-            );
-        } else {
-            eprintln!(
-                "error: no tasks.toml found in {}\n  hint: run `roko plan list` to see available plans",
-                plan_dir.display()
-            );
-        }
+        report_missing_tasks_toml(cli.json, &plan_dir);
         return Ok(EXIT_FAILURE);
     }
 
@@ -1522,28 +1496,18 @@ async fn cmd_plan_dir_status(
         })
         .count();
 
-    let mut done_tasks = done_from_toml;
     let effective_total = total_tasks;
-
-    // Overlay the Graph engine checkpoint status. The graph engine writes
-    // terminal state to `.roko/state/graph/<safe-plan-id>/checkpoint.json`
-    // rather than updating tasks.toml. Read it here so that `plan status`
-    // reflects the same data as `plan list`.
     // A run whose process died reads interrupted, as serve says it
     // (bug-df0e79).
     let graph_status =
         roko_cli::graph_checkpoint::canonical_checkpoint_status_now(workdir, plan_id);
-    let checkpoint_succeeded =
-        graph_status == Some(roko_cli::graph_checkpoint::GraphCheckpointStatus::Succeeded);
-    if checkpoint_succeeded && done_tasks == 0 && effective_total > 0 {
-        // The graph engine completed all tasks; tasks.toml wasn't updated.
-        done_tasks = effective_total;
-    } else if let Ok(Some(inspection)) =
-        roko_cli::graph_checkpoint::inspect_canonical_checkpoint(workdir, plan_id)
-    {
-        // The tasks the checkpoint committed a pass for (bug-df0e79).
-        done_tasks = done_tasks.max(inspection.passed_tasks());
-    }
+    let done_tasks = tasks_done_by_run(
+        workdir,
+        plan_id,
+        graph_status,
+        done_from_toml,
+        effective_total,
+    );
 
     // Derive the human-readable status string.
     let status_str = plan_status_label(graph_status, done_tasks, effective_total);
@@ -1586,26 +1550,9 @@ async fn cmd_plan_dir_status(
                 "completed": status_str == "complete",
                 "status": status_str,
                 "plan_check_failure": plan_check_failure,
-                "delivery": delivery.as_ref().map(|delivery| serde_json::json!({
-                    "branch": delivery.branch,
-                    "merge_commit": delivery.merge_commit,
-                    "partial": delivery.partial,
-                    "merge_command": merge_command,
-                    // The whole-plan checks the delivery ran (backlog 3111).
-                    "checks": delivery
-                        .checks
-                        .iter()
-                        .map(|check| serde_json::json!({
-                            "command": check.command,
-                            "source": check.source,
-                            "exit_code": check.exit_code,
-                        }))
-                        .collect::<Vec<_>>(),
-                    "check_log": delivery.check_log,
-                    // What the checks started from, such as a cold check
-                    // (bug-2f70cd).
-                    "build_trees": delivery.build_trees,
-                })),
+                "delivery": delivery
+                    .as_ref()
+                    .map(|delivery| delivery_json(delivery, merge_command.as_deref())),
                 "tasks": task_entries,
             }))?
         );
@@ -1626,6 +1573,75 @@ async fn cmd_plan_dir_status(
         println!("{}", lines.join("\n"));
     }
     Ok(EXIT_SUCCESS)
+}
+
+/// `roko plan status`'s answer for a directory with no `tasks.toml`, on
+/// stderr, or as JSON on stdout.
+fn report_missing_tasks_toml(json: bool, plan_dir: &std::path::Path) {
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "error": format!("no tasks.toml found in {}", plan_dir.display()),
+                "hint": "run `roko plan list` to see available plans"
+            })
+        );
+    } else {
+        eprintln!(
+            "error: no tasks.toml found in {}\n  hint: run `roko plan list` to see available plans",
+            plan_dir.display()
+        );
+    }
+}
+
+/// How many of a plan's `total` tasks are done: those `tasks.toml` marks
+/// done, or every one when its Graph run succeeded without marking them,
+/// or as many as the run's checkpoint committed a pass for (bug-df0e79).
+/// The Graph engine writes its state to `.roko/state/graph/<plan>/`, not to
+/// `tasks.toml`, so `plan status` reads it as `plan list` does.
+fn tasks_done_by_run(
+    workdir: &std::path::Path,
+    plan_id: &str,
+    graph_status: Option<roko_cli::graph_checkpoint::GraphCheckpointStatus>,
+    done_in_toml: usize,
+    total: usize,
+) -> usize {
+    let succeeded =
+        graph_status == Some(roko_cli::graph_checkpoint::GraphCheckpointStatus::Succeeded);
+    if succeeded && done_in_toml == 0 && total > 0 {
+        return total;
+    }
+    match roko_cli::graph_checkpoint::inspect_canonical_checkpoint(workdir, plan_id) {
+        Ok(Some(inspection)) => done_in_toml.max(inspection.passed_tasks()),
+        _ => done_in_toml,
+    }
+}
+
+/// Where a delivered plan's work is, and how to take it into the checkout,
+/// as `roko plan status --json` gives it: its branch and merge, the
+/// whole-plan checks it ran (backlog 3111) and what they started from, such
+/// as a cold check (bug-2f70cd).
+fn delivery_json(
+    delivery: &roko_cli::graph_checkpoint::RecordedBatchDelivery,
+    merge_command: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "branch": delivery.branch,
+        "merge_commit": delivery.merge_commit,
+        "partial": delivery.partial,
+        "merge_command": merge_command,
+        "checks": delivery
+            .checks
+            .iter()
+            .map(|check| serde_json::json!({
+                "command": check.command,
+                "source": check.source,
+                "exit_code": check.exit_code,
+            }))
+            .collect::<Vec<_>>(),
+        "check_log": delivery.check_log,
+        "build_trees": delivery.build_trees,
+    })
 }
 
 // ---------------------------------------------------------------------------

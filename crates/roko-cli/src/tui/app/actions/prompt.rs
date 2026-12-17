@@ -69,9 +69,6 @@ impl App {
                 self.open_confirm_modal(self.resolve_confirm_action(action));
             }
             TuiAction::ConfirmYes => {
-                if self.resolve_active_approval(true) {
-                    return;
-                }
                 self.tui_state.input_mode = InputMode::Normal;
                 if matches!(self.tui_state.active_modal, Some(ModalState::Quit)) {
                     self.dismiss_all_modals();
@@ -135,11 +132,7 @@ impl App {
                 self.tui_state.pending_confirm = None;
                 self.tui_state.active_modal = None;
             }
-            TuiAction::ConfirmNo => {
-                if !self.resolve_active_approval(false) {
-                    self.dismiss_all_modals();
-                }
-            }
+            TuiAction::ConfirmNo => self.dismiss_all_modals(),
             other => unreachable!("dispatch_action routed {other:?} to the prompt actions"),
         }
     }

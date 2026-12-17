@@ -2,15 +2,16 @@
 id = "find-994459"
 kind = "finding"
 title = "The TUI's agent approval-request channel (ApprovalChannel, App::approval_rx) has no sender outside tests"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-cli/tui"]
 created = 2026-12-16
-updated = 2026-12-16
-last_verified = 2026-12-16
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "e085f373e"
 source = "agent:refactor-2026-12-09 R2-13 (tui), while fixing bug-04e175"
 discovered_from = "bug-04e175"
 anchors = ["crates/roko-cli/src/tui/approval_ipc.rs", "crates/roko-cli/src/tui/app/modals.rs::App::accept_approval_request"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["bug-04e175"], supersedes = [
 
 [[verify]]
 command = "! grep -rq 'ApprovalChannel' crates/roko-cli/src && cargo test -p roko-cli --lib tui::app"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T11:21:29Z"
+commit = "e085f373e"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-17T10:40:59Z"
+forced = false
+evidence = "tui/approval_ipc.rs (ApprovalChannel, ApprovalRequest), App::approval_rx, pending_approval_response, drain/accept/resolve approval request and the agent-request action arms deleted; PendingApproval is a held task only (no held_task flag, approval_id String); verify passes (no ApprovalChannel in roko-cli); rcargo test -p roko-cli --lib tui:: 697 passed"
 +++
 
 ## Problem

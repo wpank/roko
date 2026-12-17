@@ -185,7 +185,6 @@ impl App {
             }
 
             // -- 4. Coalesce: drain all background channels --
-            self.drain_approval_requests();
             self.drain_background_channels();
 
             // -- 5. Notification expiry --

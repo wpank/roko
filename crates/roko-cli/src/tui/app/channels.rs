@@ -189,7 +189,7 @@ impl App {
     /// open the approval prompt when no other prompt is open. The offer, and
     /// its prompt, go once that task no longer waits. A task this TUI already
     /// decided is not offered while it waits for the run to take the
-    /// decision. An agent's own approval request is never replaced.
+    /// decision.
     pub(super) fn offer_held_task(&mut self, snapshot: &roko_core::DashboardSnapshot) {
         use crate::graph_task_dispatch::AWAITING_APPROVAL_PHASE;
 
@@ -210,8 +210,7 @@ impl App {
             .tui_state
             .pending_approval
             .as_ref()
-            .filter(|pending| pending.held_task)
-            .and_then(|pending| pending.approval_id.clone());
+            .map(|pending| pending.approval_id.clone());
         if let Some(offered) = offered
             && !self.held_tasks.contains_key(&offered)
         {

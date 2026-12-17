@@ -37,21 +37,18 @@ pub fn is_summary_line(line: &str) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SUMMARY))
 }
 
-/// The passed, failed and ignored tests of every `test result:` line in
-/// `output`, summed (cargo prints one per test binary); `None` without one.
+/// The passed, failed and ignored tests of every summary line in `output`
+/// ([`is_summary_line`]), summed (cargo prints one per test binary); `None`
+/// without one. Forge's `skipped` tests are its ignored ones.
 #[must_use]
 pub fn counts(output: &str) -> Option<TestCount> {
     let mut total = TestCount::default();
     let mut saw_summary = false;
-    for line in output.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with(SUMMARY) {
-            continue;
-        }
+    for line in output.lines().filter(|line| is_summary_line(line)) {
         saw_summary = true;
-        total.passed += summary_count(trimmed, "passed");
-        total.failed += summary_count(trimmed, "failed");
-        total.ignored += summary_count(trimmed, "ignored");
+        total.passed += summary_count(line, "passed");
+        total.failed += summary_count(line, "failed");
+        total.ignored += summary_count(line, "ignored") + summary_count(line, "skipped");
     }
     saw_summary.then_some(total)
 }
@@ -129,7 +126,7 @@ pub fn failed_tests(output: &str) -> Option<BTreeSet<String>> {
                 return None;
             }
             runs.push((Vec::new(), false));
-        } else if line.starts_with(SUMMARY) {
+        } else if is_summary_line(line) {
             let (failed, finished) = runs.last_mut().filter(|(_, finished)| !*finished)?;
             let counts = counts(line)?;
             if counts.failed as usize != failed.len() {
@@ -202,6 +199,30 @@ mod tests {
             summary_count("Suite result: ok. 1 passed; 1 failed; 2 skipped", "skipped"),
             2
         );
+    }
+
+    /// Forge (Foundry) capitalises its summary, `Test result:`, and calls
+    /// its ignored tests `skipped` (bug-cb69cd): its counts are read as
+    /// libtest's are. The run is Forge's own output for one suite.
+    #[test]
+    fn forge_summaries_give_counts() {
+        assert_eq!(
+            counts("Test result: ok. 3 passed; 1 failed; 2 skipped"),
+            Some(TestCount::new(3, 1, 2))
+        );
+        let run = "Compiling 1 files with 0.8.21\n\
+                   Solc 0.8.21 finished in 1.04s\n\
+                   Compiler run successful!\n\
+                   \n\
+                   Running 3 tests for test/Counter.t.sol:CounterTest\n\
+                   [FAIL. Reason: Assertion failed.] test_Decrement() (gas: 13226)\n\
+                   [PASS] testFuzz_SetNumber(uint256) (runs: 256, μ: 27975, ~: 28409)\n\
+                   [PASS] test_Increment() (gas: 28379)\n\
+                   Test result: FAILED. 2 passed; 1 failed; 0 skipped; finished in 10.39ms\n\
+                   \n\
+                   Ran 1 test suites: 2 tests passed, 1 failed, 0 skipped (3 total tests)\n";
+        assert_eq!(counts(run), Some(TestCount::new(2, 1, 0)));
+        assert!(failed(run));
     }
 
     /// A summary line in libtest's case and Forge's, and lines that only

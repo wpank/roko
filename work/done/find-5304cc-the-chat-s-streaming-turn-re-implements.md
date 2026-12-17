@@ -2,14 +2,16 @@
 id = "find-5304cc"
 kind = "finding"
 title = "The chat's streaming turn re-implements the Claude CLI adapter: a hard-coded claude binary and Haiku fallback instead of ClaudeCliAgent"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "M"
 subsystem = ["roko-cli/chat"]
 created = 2026-12-16
-updated = 2026-12-16
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "1137b4847"
 source = "worker R2-12 (refactor round 2, 2026-12-16), left by find-ca7ccf (audit MISC-05)"
 discovered_from = "find-ca7ccf"
 anchors = ["crates/roko-cli/src/chat_session.rs::build_streaming_command", "crates/roko-cli/src/chat_session.rs::send_turn_streaming_with_program", "crates/roko-agent/src/claude_cli_agent.rs::run_streaming"]
@@ -17,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["find-ca7ccf"], supersedes = 
 
 [[verify]]
 command = "! grep -qE 'fn (build_streaming_command|send_turn_streaming_with_program)' crates/roko-cli/src/chat_session.rs && ! grep -q 'Path::new(\"claude\")' crates/roko-cli/src/chat_session.rs && cargo test -p roko-cli --lib chat_session"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T12:13:52Z"
+commit = "1137b4847"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-17T10:40:59Z"
+forced = false
+evidence = "ChatAgentSession::send_turn_streaming runs build_agent (ClaudeCliAgent, the provider command, MODEL_FAST fallback) through the new ClaudeCliAgent::run_with_runtime_events and keeps the stream session id for --resume; build_streaming_command and send_turn_streaming_with_program deleted. Verify passes; chat_session streaming tests run a fake claude through the new entry point; rcargo test -p roko-agent --lib claude_cli_agent 79, -p roko-cli --lib chat_ 152 passed"
 +++
 
 ## Problem

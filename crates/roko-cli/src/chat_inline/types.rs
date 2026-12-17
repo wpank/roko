@@ -91,65 +91,6 @@ pub(crate) enum Phase {
     Done,
 }
 
-/// All available slash commands for tab-completion.
-pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
-    // Session & display
-    ("/help", "show available commands"),
-    ("/version", "show version info"),
-    ("/stats", "detailed session statistics"),
-    ("/context", "show session context"),
-    ("/history", "show conversation turns"),
-    ("/input-history", "show typed input history"),
-    ("/copy", "copy last response to clipboard"),
-    ("/compact", "toggle compact output mode"),
-    ("/quiet", "toggle per-turn usage summary"),
-    ("/system", "set system message for session"),
-    ("/reset", "clear conversation, fresh start"),
-    ("/retry", "resend the last message"),
-    ("/export", "export conversation (markdown/json)"),
-    ("/cost", "session cost summary"),
-    ("/tools", "list available tools"),
-    ("/mcp", "show MCP config status"),
-    ("/clear", "clear scrollback"),
-    ("/quit", "exit the chat"),
-    ("/exit", "exit the chat"),
-    // Configuration
-    ("/config", "show or set configuration"),
-    ("/config providers", "list configured providers"),
-    ("/config models", "list available models"),
-    ("/config gates", "show gate configuration"),
-    ("/model", "show or change model"),
-    ("/provider", "show current auth/provider"),
-    ("/auth", "show current auth/provider"),
-    ("/effort", "set effort level (low/med/high/max)"),
-    // Workspace & git
-    ("/status", "workspace status"),
-    ("/doctor", "health check"),
-    ("/diff", "show git diff"),
-    ("/git", "git status"),
-    ("/log", "recent git commits"),
-    ("/branch", "show current branch"),
-    ("/changes", "changed files since last commit"),
-    // File operations
-    ("/file", "read and display a file"),
-    ("/search", "grep workspace for pattern"),
-    ("/find", "find files matching pattern"),
-    ("/tree", "show directory tree"),
-    // Agent & workflow
-    ("/agent", "show/switch agent identity"),
-    ("/agent list", "list configured agents"),
-    ("/run", "execute prompt through universal loop"),
-    ("/plan list", "list plans"),
-    ("/plan run", "execute a plan"),
-    ("/plan generate", "generate plan from prompt"),
-    ("/gate", "toggle gates (compile/test/clippy)"),
-    // Research
-    ("/research", "research a topic"),
-    // Knowledge & learning
-    ("/knowledge", "query knowledge store"),
-    ("/learn", "show learning state"),
-];
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ChatInlineDispatchError {
     #[error(

@@ -56,7 +56,7 @@ pub use roko_core::{
 pub use circuit_breaker::{
     CircuitBreaker, CircuitBreakerState, FailureRecord, HoltForecaster, ProactiveTripSignal,
 };
-pub use conductor::{Conductor, RoutingBias};
+pub use conductor::Conductor;
 pub use diagnosis::{
     Diagnosis, DiagnosisEngine, DiagnosisResult, ErrorCategory, ErrorPattern, SuggestedIntervention,
 };

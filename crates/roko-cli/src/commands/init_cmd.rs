@@ -29,35 +29,7 @@ pub(crate) async fn cmd_init(
             model.as_deref(),
         )?)
     };
-    tokio::fs::create_dir_all(&target)
-        .await
-        .with_context(|| format!("create {}", target.display()))?;
-    let roko_dir = roko_fs::RokoLayout::for_project(&target)
-        .root()
-        .to_path_buf();
-    roko_core::roko_dir::create_dir_all(&roko_dir)
-        .with_context(|| format!("create {}", roko_dir.display()))?;
-
-    // Create versioned filesystem layout directories for subsystems that
-    // still read roko-fs layout metadata directly.
-    let layout = RokoLayout::for_project(&target);
-    layout
-        .ensure_dirs()
-        .await
-        .with_context(|| "create .roko layout directories")?;
-
-    // Create additional directories used by CLI subsystems but not in
-    // RokoLayout::top_level_dirs() (jobs, task-outputs, etc.).
-    for extra in &[
-        roko_dir.join("jobs"),
-        roko_dir.join("task-outputs"),
-        roko_dir.join("research"),
-        roko_dir.join("subscriptions"),
-        roko_dir.join("templates"),
-    ] {
-        roko_core::roko_dir::create_dir_all(extra)
-            .with_context(|| format!("create {}", extra.display()))?;
-    }
+    let roko_dir = create_workspace_dirs(&target).await?;
 
     // The signal log is `signals.jsonl` (bug-a1c99a). A workspace an older
     // roko made may keep it as `engrams.jsonl`, which the log reads only while
@@ -73,61 +45,9 @@ pub(crate) async fn cmd_init(
         print_init_summary(&options.gates, &options.models()?);
         RokoConfig::from_toml(&default).ok()
     } else {
-        println!(
-            "{} already exists; leaving untouched.",
-            config_path.display()
-        );
-        if model.is_some() {
-            println!(
-                "--model was not applied: set [agent] default_model and the [routing.ladder] \
-                 rungs in roko.toml"
-            );
-        }
-        let existing = match tokio::fs::read_to_string(&config_path).await {
-            Ok(text) => RokoConfig::from_toml(&text).ok(),
-            Err(_) => None,
-        };
-        println!("initialized roko workspace at {}", target.display());
-        let gates = roko_cli::init::ProjectGates::detect(&target, profile.as_deref());
-        print_project(&gates);
-        let no_rungs = existing
-            .as_ref()
-            .is_some_and(|config| config.gates.custom_rungs.is_empty());
-        if no_rungs && !gates.rungs.is_empty() {
-            println!(
-                "roko.toml has no gate rungs, so runs end unverified; for this project roko init \
-                 writes these [[gates.rungs]]:"
-            );
-            for line in gates.describe_rungs() {
-                println!("  {line}");
-            }
-        }
-        print_ladder_skips(&target);
-        existing
+        report_existing_config(&target, &config_path, profile.as_deref(), model.is_some()).await
     };
-
-    // roko's state stays out of git (bug-2e887e).
-    match roko_cli::init::ensure_roko_gitignored(&target) {
-        Ok(roko_cli::init::GitignoreChange::Created) => {
-            println!("created .gitignore with .roko/, so git does not track roko's state");
-        }
-        Ok(roko_cli::init::GitignoreChange::Appended) => {
-            println!("added .roko/ to .gitignore, so git does not track roko's state");
-        }
-        Ok(roko_cli::init::GitignoreChange::Covered) => {}
-        Err(err) => println!("note: could not add .roko/ to .gitignore: {err:#}"),
-    }
-
-    // M1's shipped viability bounds, for a person to edit; an existing
-    // policy stays (gap-cad57a).
-    match roko_cli::init::write_viability_policy(&target) {
-        Ok(true) => println!(
-            "wrote .roko/policy/viability.toml: M1's shipped viability bounds, which keep it in \
-             shadow until you edit them"
-        ),
-        Ok(false) => {}
-        Err(err) => println!("note: could not write .roko/policy/viability.toml: {err:#}"),
-    }
+    write_workspace_policy(&target);
 
     if demo {
         let report = roko_cli::demo_seed::seed_demo_workspace(&target, demo_config.as_ref())?;
@@ -138,8 +58,114 @@ pub(crate) async fn cmd_init(
         }
     }
 
-    // Validate provider readiness (informational only — never fail init).
-    let auth = roko_cli::auth_detect::detect_auth_from_config(&target);
+    print_provider_readiness(&target);
+    print_next_step_hint(
+        "Next: roko doctor (verify setup) · roko setup (configure providers) · roko run \"your task\"\n\
+         Tip:  roko serve  — prints a portal URL with a one-time token so you can open the UI instantly",
+    );
+
+    Ok(())
+}
+
+/// Make `target`, its `.roko/`, the layout's directories (for the
+/// subsystems that read roko-fs's layout metadata) and the ones CLI
+/// subsystems use beside them (jobs, task outputs, research, subscriptions,
+/// templates). Returns the `.roko/` directory.
+async fn create_workspace_dirs(target: &Path) -> Result<PathBuf> {
+    tokio::fs::create_dir_all(target)
+        .await
+        .with_context(|| format!("create {}", target.display()))?;
+    let layout = RokoLayout::for_project(target);
+    let roko_dir = layout.root().to_path_buf();
+    roko_core::roko_dir::create_dir_all(&roko_dir)
+        .with_context(|| format!("create {}", roko_dir.display()))?;
+    layout
+        .ensure_dirs()
+        .await
+        .with_context(|| "create .roko layout directories")?;
+    for extra in &[
+        roko_dir.join("jobs"),
+        roko_dir.join("task-outputs"),
+        roko_dir.join("research"),
+        roko_dir.join("subscriptions"),
+        roko_dir.join("templates"),
+    ] {
+        roko_core::roko_dir::create_dir_all(extra)
+            .with_context(|| format!("create {}", extra.display()))?;
+    }
+    Ok(roko_dir)
+}
+
+/// `roko init` in a workspace whose roko.toml exists: leave it, say what
+/// roko found in the project, and the gate rungs it would write when the
+/// file has none. Returns the file's config when it parses.
+async fn report_existing_config(
+    target: &Path,
+    config_path: &Path,
+    profile: Option<&str>,
+    model_given: bool,
+) -> Option<RokoConfig> {
+    println!(
+        "{} already exists; leaving untouched.",
+        config_path.display()
+    );
+    if model_given {
+        println!(
+            "--model was not applied: set [agent] default_model and the [routing.ladder] \
+             rungs in roko.toml"
+        );
+    }
+    let existing = match tokio::fs::read_to_string(config_path).await {
+        Ok(text) => RokoConfig::from_toml(&text).ok(),
+        Err(_) => None,
+    };
+    println!("initialized roko workspace at {}", target.display());
+    let gates = roko_cli::init::ProjectGates::detect(target, profile);
+    print_project(&gates);
+    let no_rungs = existing
+        .as_ref()
+        .is_some_and(|config| config.gates.custom_rungs.is_empty());
+    if no_rungs && !gates.rungs.is_empty() {
+        println!(
+            "roko.toml has no gate rungs, so runs end unverified; for this project roko init \
+             writes these [[gates.rungs]]:"
+        );
+        for line in gates.describe_rungs() {
+            println!("  {line}");
+        }
+    }
+    print_ladder_skips(target);
+    existing
+}
+
+/// Keep roko's state out of git (bug-2e887e), and write M1's shipped
+/// viability bounds for a person to edit; an existing policy stays
+/// (gap-cad57a). Either one failing is a note, not a failed init.
+fn write_workspace_policy(target: &Path) {
+    match roko_cli::init::ensure_roko_gitignored(target) {
+        Ok(roko_cli::init::GitignoreChange::Created) => {
+            println!("created .gitignore with .roko/, so git does not track roko's state");
+        }
+        Ok(roko_cli::init::GitignoreChange::Appended) => {
+            println!("added .roko/ to .gitignore, so git does not track roko's state");
+        }
+        Ok(roko_cli::init::GitignoreChange::Covered) => {}
+        Err(err) => println!("note: could not add .roko/ to .gitignore: {err:#}"),
+    }
+    match roko_cli::init::write_viability_policy(target) {
+        Ok(true) => println!(
+            "wrote .roko/policy/viability.toml: M1's shipped viability bounds, which keep it in \
+             shadow until you edit them"
+        ),
+        Ok(false) => {}
+        Err(err) => println!("note: could not write .roko/policy/viability.toml: {err:#}"),
+    }
+}
+
+/// Whether a provider is ready to dispatch agents, and how to get one when
+/// none is: informational, never a failed init.
+fn print_provider_readiness(target: &Path) {
+    let auth = roko_cli::auth_detect::detect_auth_from_config(target);
     println!();
     match &auth {
         roko_cli::auth_detect::AuthMethod::NeedsSetup => {
@@ -161,13 +187,6 @@ pub(crate) async fn cmd_init(
             println!("provider: {} \u{2014} ready", other.label());
         }
     }
-
-    print_next_step_hint(
-        "Next: roko doctor (verify setup) · roko setup (configure providers) · roko run \"your task\"\n\
-         Tip:  roko serve  — prints a portal URL with a one-time token so you can open the UI instantly",
-    );
-
-    Ok(())
 }
 
 /// Give the workspace whose state is `roko_dir` its signal log,

@@ -950,6 +950,8 @@ pub(crate) async fn cmd_deploy_railway(
     workers: Vec<String>,
     unsafe_public: bool,
 ) -> Result<i32> {
+    use roko_serve::deploy::railway_api::{RailwayApiBackend, RailwayDeploySpec};
+
     let workdir = resolve_workdir(cli);
     run_release_build(&workdir).await?;
 
@@ -972,28 +974,13 @@ pub(crate) async fn cmd_deploy_railway(
         .railway_api_token
         .as_deref()
         .ok_or_else(|| anyhow!("deploy.railway_api_token is required for Railway deployment"))?;
-    let repo_slug = git_remote_slug(&workdir)?;
-    let branch =
-        git_current_branch(&workdir).unwrap_or_else(|_| config.project.fresh_base_branch.clone());
-    let mut env_vars = collect_railway_env_vars();
-
-    // Generate a callback token shared between the control plane and all workers.
-    // It is sent as X-Roko-Worker-Token by each worker and validated by roko-serve
-    // before accepting POST /api/deployments/:id/callback requests.
-    // The token stays out of roko.toml and deployment state to avoid accidental leaks.
-    let callback_token = format!(
-        "rkcb_{}{}",
-        uuid::Uuid::new_v4().as_simple(),
-        uuid::Uuid::new_v4().as_simple()
-    );
-    env_vars.insert("ROKO_WORKER_CALLBACK_TOKEN".to_string(), callback_token);
-
+    let env_vars = railway_shared_env();
     // dec-648cce option (a): the serve API key goes to the control plane
     // alone. `env_vars` stays the shared base that mirage and every worker
     // below are built from, so it must never hold the key.
     let control_plane_env = railway_control_plane_env(&env_vars, &config.serve.auth.api_key);
 
-    // Load persisted project context as fallback for config-level IDs.
+    // Persisted project context is the fallback for config-level IDs.
     let saved_ctx = load_railway_context(&workdir);
     let project_id = deploy_config
         .project_id
@@ -1003,100 +990,92 @@ pub(crate) async fn cmd_deploy_railway(
         .environment_id
         .clone()
         .or_else(|| saved_ctx.as_ref().map(|c| c.environment_id.clone()));
-
-    let backend = roko_serve::deploy::railway_api::RailwayApiBackend::new(
+    let backend = RailwayApiBackend::new(
         token.to_string(),
         project_id.clone(),
         environment_id.clone(),
     );
 
-    // 1. Deploy roko-serve (control plane)
-    let (deployment, railway_ctx) = backend
-        .deploy_roko_app(&roko_serve::deploy::railway_api::RailwayDeploySpec {
-            project_name: config.project.name.clone(),
-            project_id: project_id.clone(),
-            environment_id: environment_id.clone(),
-            service_name: "roko".to_string(),
-            repo_slug: repo_slug.clone(),
-            branch: branch.clone(),
-            dockerfile_path: "docker/roko.Dockerfile".to_string(),
-            root_directory: ".".to_string(),
-            healthcheck_path: "/api/health".to_string(),
-            volume_mount_path: "/workspace/.roko".to_string(),
-            region: deploy_config.default_region.clone(),
-            env_vars: control_plane_env,
-        })
-        .await?;
-
-    // Persist project context for subsequent deploys.
+    // 1. roko-serve, the control plane.
+    let control_spec = RailwayDeploySpec {
+        project_name: config.project.name.clone(),
+        project_id,
+        environment_id,
+        service_name: "roko".to_string(),
+        repo_slug: git_remote_slug(&workdir)?,
+        branch: git_current_branch(&workdir)
+            .unwrap_or_else(|_| config.project.fresh_base_branch.clone()),
+        dockerfile_path: "docker/roko.Dockerfile".to_string(),
+        root_directory: ".".to_string(),
+        healthcheck_path: "/api/health".to_string(),
+        volume_mount_path: "/workspace/.roko".to_string(),
+        region: deploy_config.default_region.clone(),
+        env_vars: control_plane_env,
+    };
+    let (deployment, railway_ctx) = backend.deploy_roko_app(&control_spec).await?;
     save_railway_context(&workdir, &railway_ctx)?;
-
     let control_url = deployment
         .url
         .as_deref()
         .ok_or_else(|| anyhow!("Railway deployment finished without a public URL"))?;
-
     println!("roko-serve: {control_url}");
 
-    // 2. Deploy mirage if requested
+    // The other services: the control plane's repository, branch and region,
+    // in the project and environment its deploy made or reused.
+    let in_project =
+        |service_name: String,
+         dockerfile: &str,
+         healthcheck: &str,
+         volume: &str,
+         env_vars: std::collections::HashMap<String, String>| RailwayDeploySpec {
+            project_id: Some(railway_ctx.project_id.clone()),
+            environment_id: Some(railway_ctx.environment_id.clone()),
+            service_name,
+            dockerfile_path: dockerfile.to_string(),
+            healthcheck_path: healthcheck.to_string(),
+            volume_mount_path: volume.to_string(),
+            env_vars,
+            ..control_spec.clone()
+        };
+
+    // 2. mirage, when asked for.
     if with_mirage {
         let mut mirage_env = env_vars.clone();
         mirage_env.insert(
             "MIRAGE_STATE_DIR".to_string(),
             "/workspace/.roko/state".to_string(),
         );
-
-        let (_mirage_dep, _) = backend
-            .deploy_roko_app(&roko_serve::deploy::railway_api::RailwayDeploySpec {
-                project_name: config.project.name.clone(),
-                project_id: Some(railway_ctx.project_id.clone()),
-                environment_id: Some(railway_ctx.environment_id.clone()),
-                service_name: "mirage".to_string(),
-                repo_slug: repo_slug.clone(),
-                branch: branch.clone(),
-                dockerfile_path: "docker/mirage.Dockerfile".to_string(),
-                root_directory: ".".to_string(),
-                healthcheck_path: "/relay/health".to_string(),
-                volume_mount_path: "/workspace/.roko".to_string(),
-                region: deploy_config.default_region.clone(),
-                env_vars: mirage_env,
-            })
-            .await?;
-
-        if let Some(url) = _mirage_dep.url.as_deref() {
+        let spec = in_project(
+            "mirage".to_string(),
+            "docker/mirage.Dockerfile",
+            "/relay/health",
+            "/workspace/.roko",
+            mirage_env,
+        );
+        let (mirage, _) = backend.deploy_roko_app(&spec).await?;
+        if let Some(url) = mirage.url.as_deref() {
             println!("mirage: {url}");
         }
     }
 
-    // 3. Deploy worker services for each requested template
+    // 3. A worker for each template, which it gets base64-encoded as
+    // ROKO_TEMPLATE_JSON.
     for template_name in &workers {
-        // Load the template to base64-encode as ROKO_TEMPLATE_JSON
         let template_json = load_template_for_deploy(&workdir, template_name)?;
         let template_b64 =
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &template_json);
-
         let callback_id = uuid::Uuid::new_v4().to_string();
         let worker_env = railway_worker_env(&env_vars, template_b64, control_url, callback_id);
-
         let service_name = format!("roko-worker-{template_name}");
-        let (_worker_dep, _) = backend
-            .deploy_roko_app(&roko_serve::deploy::railway_api::RailwayDeploySpec {
-                project_name: config.project.name.clone(),
-                project_id: Some(railway_ctx.project_id.clone()),
-                environment_id: Some(railway_ctx.environment_id.clone()),
-                service_name: service_name.clone(),
-                repo_slug: repo_slug.clone(),
-                branch: branch.clone(),
-                dockerfile_path: "docker/worker.Dockerfile".to_string(),
-                root_directory: ".".to_string(),
-                healthcheck_path: "/health".to_string(),
-                volume_mount_path: "/home/roko/.roko".to_string(),
-                region: deploy_config.default_region.clone(),
-                env_vars: worker_env,
-            })
-            .await?;
-
-        if let Some(url) = _worker_dep.url.as_deref() {
+        let spec = in_project(
+            service_name.clone(),
+            "docker/worker.Dockerfile",
+            "/health",
+            "/home/roko/.roko",
+            worker_env,
+        );
+        let (worker, _) = backend.deploy_roko_app(&spec).await?;
+        if let Some(url) = worker.url.as_deref() {
             println!("{service_name}: {url}");
         }
     }
@@ -1109,6 +1088,22 @@ pub(crate) async fn cmd_deploy_railway(
     .await?;
 
     Ok(EXIT_SUCCESS)
+}
+
+/// The environment every Railway service of a deploy shares: the variables
+/// roko collects for Railway, and a fresh callback token. Each worker sends
+/// the token as `X-Roko-Worker-Token`, and roko-serve checks it before it
+/// accepts `POST /api/deployments/:id/callback`; it stays out of roko.toml
+/// and the deployment state, where it could leak.
+fn railway_shared_env() -> std::collections::HashMap<String, String> {
+    let mut env_vars = collect_railway_env_vars();
+    let callback_token = format!(
+        "rkcb_{}{}",
+        uuid::Uuid::new_v4().as_simple(),
+        uuid::Uuid::new_v4().as_simple()
+    );
+    env_vars.insert("ROKO_WORKER_CALLBACK_TOKEN".to_string(), callback_token);
+    env_vars
 }
 
 pub(crate) async fn cmd_deploy_fly(

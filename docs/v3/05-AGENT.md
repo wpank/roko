@@ -11,7 +11,8 @@
 > (10/10 manifest): lifecycle type-state, five-phase VitalityTracker,
 > CorticalState energy fields, energy/affect coupling, EFE routing, GoalTree,
 > SlotManager, revisioned mode owners, and phase-aware runner dispatch are live.
-> 28 AgentRole variants map to 11 compose templates. The unused
+> Each AgentRole's system prompt opens with the identity `role_identity_for` gives it
+> (`crates/roko-compose/src/role_identity.rs`). The unused
 > AgentPool/MultiAgentPool were removed on 2026-10-01; `WarmPool` is the only
 > agent pool.
 
@@ -587,8 +588,9 @@ through the 9-layer `SystemPromptBuilder`.
 | **FullLoopValidator** | Validates end-to-end pipeline | Premium |
 
 `AgentRole::ALL_AGENTS` is a const array of all 27 working roles (everything
-except `Conductor`, which is a meta-watcher). The 11 compose templates group
-roles into behavioral families.
+except `Conductor`, which is a meta-watcher). `role_identity_for`
+(`crates/roko-compose/src/role_identity.rs`) gives the main roles an identity text of their own
+and every other role a one-line identity naming its label.
 
 ### Graduated autonomy by role
 

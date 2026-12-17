@@ -285,7 +285,7 @@ quality improves over time.
 |------|---------|
 | `crates/roko-agent/src/lifecycle.rs` | DomainPlugin enum, ChainConfig, CodingConfig, ResearchConfig |
 | `crates/roko-core/src/agent.rs` | AgentRole (28 variants) |
-| `crates/roko-compose/src/templates/` | Role templates (11 templates) |
+| `crates/roko-compose/src/role_identity.rs` | Role identities (`role_identity_for`) |
 | `crates/roko-gate/` | Gates and the gate pipeline |
 
 ---
@@ -295,4 +295,4 @@ quality improves over time.
 1. `crates/roko-agent/src/lifecycle.rs` -- DomainPlugin enum, lifecycle
    manifests.
 2. `crates/roko-core/src/agent.rs` -- AgentRole enum.
-3. `crates/roko-compose/src/templates/` -- Role prompt templates.
+3. `crates/roko-compose/src/role_identity.rs` -- Role identity texts.

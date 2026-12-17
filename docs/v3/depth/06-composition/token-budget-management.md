@@ -1,7 +1,7 @@
 # Token Budget Management
 
 > **Depth file for [06-COMPOSITION.md](../../06-COMPOSITION.md)**
-> Source: `crates/roko-compose/src/budget.rs`, `crates/roko-compose/src/templates/common.rs`
+> Source: `crates/roko-compose/src/budget.rs`
 > v1 source: `docs/archive/v1/03-composition/05-token-budget-management.md`
 
 ---
@@ -274,4 +274,4 @@ with comparable performance.
 - [role-templates-11.md](role-templates-11.md) -- Per-role allocation table
 - [lost-in-the-middle-u-shape.md](lost-in-the-middle-u-shape.md) -- Attention-aware placement
 - `crates/roko-compose/src/budget.rs` -- Complexity-adaptive budgets
-- `crates/roko-compose/src/templates/common.rs` -- budget_for() table
+- `crates/roko-compose/src/budget.rs` -- budget_for() table

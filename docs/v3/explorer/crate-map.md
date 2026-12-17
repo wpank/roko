@@ -1,21 +1,25 @@
 ---
 title: Crate Map
-description: Comprehensive dependency diagram of all 37 Roko workspace crates plus 3 apps, color-coded by tier with clickable navigation.
+description: Dependency diagram of Roko's crates and apps, read from their manifests, color-coded by tier with clickable navigation.
 outline: [2, 3]
 ---
 
 # Crate Map
 
-All 37 workspace crates and 3 standalone apps, organized by tier and showing
-the primary compile-time dependency edges. Color-coded by abstraction level.
-Click any crate to jump to its documentation.
+Roko's crates and apps, organized by tier and showing their compile-time
+dependency edges. Color-coded by abstraction level. Click any crate to jump to
+its documentation.
 
 ::: info Reading the diagram
 - **Arrows** point from dependent to dependency (A --> B means A depends on B).
 - **Tiers** are numbered 1-9 from most foundational (bottom) to most user-facing (top).
-- **Solid boxes** are shipped binaries or libraries. All 37 are workspace members.
-- Only primary/direct dependencies are shown. Transitive dependencies through
-  roko-core are omitted for clarity.
+- **Solid boxes** are shipped binaries or libraries. roko-demo, mirage-rs and
+  roko-chain-watcher are members of the separate chain workspace (`chain/Cargo.toml`).
+- The edges are the manifests' normal dependencies (roko-cli's on roko-acp is its
+  default `acp` feature); an edge that a longer path implies is left out, and the
+  integration tests' dev-dependencies are dotted.
+- The tiers group crates by purpose. They are not the layers the Layer Check
+  enforces (invariant 1).
 :::
 
 ## Full Dependency Graph
@@ -43,7 +47,7 @@ graph TB
     subgraph T3["Tier 3: Agent and Composition"]
         direction LR
         agent["<b>roko-agent</b><br/><sub>12 providers, tool loop,<br/>MCP, safety</sub>"]
-        compose["<b>roko-compose</b><br/><sub>9-layer prompts,<br/>11 templates</sub>"]
+        compose["<b>roko-compose</b><br/><sub>9-layer prompts,<br/>role identities</sub>"]
         gate["<b>roko-gate</b><br/><sub>gates, 7 rungs,<br/>adaptive EMA</sub>"]
         conductor["<b>roko-conductor</b><br/><sub>attempt watchers,<br/>circuit breaker</sub>"]
     end
@@ -62,7 +66,7 @@ graph TB
         direction LR
         cli["<b>roko-cli</b><br/><sub>85+ commands, TUI,<br/>plan runner, F1-F10</sub>"]
         serve["<b>roko-serve</b><br/><sub>REST, SSE, WS<br/>port 6677</sub>"]
-        acp["<b>roko-acp</b><br/><sub>Editor protocol<br/>180 tests</sub>"]
+        acp["<b>roko-acp</b><br/><sub>Editor protocol<br/>for Cursor and others</sub>"]
         agent_server["<b>roko-agent-server</b><br/><sub>Per-agent sidecar<br/>14 routes</sub>"]
     end
 
@@ -101,106 +105,65 @@ graph TB
         tests["<b>tests</b><br/><sub>E2E integration suite</sub>"]
     end
 
-    %% ── Dependency edges ─────────────────────────────────────────
+    %% ── Dependency edges (normal dependencies, transitively reduced) ──
 
-    %% T1 internal
+    %% Kernel and core libraries
     core --> primitives
-    core --> fs
-    std --> core
-
-    %% T2 depends on T1
-    graph_e --> core
-    graph_e --> runtime
-    execution --> graph_e
-    execution --> runtime
-    execution --> core
     runtime --> core
-
-    %% T3 depends on T1, T2
-    agent --> core
-    agent --> runtime
-    compose --> core
-    gate --> core
-    conductor --> core
-    conductor --> runtime
-
-    %% T4 depends on T1
-    learn --> core
-    learn --> primitives
-    neuro --> core
-    neuro --> primitives
-    dreams --> core
-    dreams --> neuro
-    dreams --> learn
+    fs --> core
+    std --> fs
+    graph_e --> core
+    execution --> graph_e
     daimon --> core
-    daimon --> primitives
-
-    %% T3 cross-deps to T4
-    agent --> learn
-    compose --> neuro
-    compose --> daimon
-    compose --> learn
-    gate --> learn
-
-    %% T5 depends on T2, T3, T4
-    cli --> execution
-    cli --> graph_e
-    cli --> agent
-    cli --> compose
-    cli --> gate
-    cli --> learn
-    cli --> neuro
-    cli --> dreams
-    cli --> daimon
-    cli --> conductor
-    cli --> runtime
-    cli --> core
-
-    serve --> execution
-    serve --> agent
-    serve --> core
-    serve --> learn
-    serve --> neuro
-
-    acp --> execution
-    acp --> agent
-    acp --> core
-    acp --> learn
-
-    agent_server --> agent
-    agent_server --> core
-
-    %% T6 depends on T1
-    index --> core
-    index --> primitives
-    mcp_code --> index
-    mcp_code --> core
-    lang_rs --> index
-    lang_ts --> index
-    lang_go --> index
-
-    %% T7 depends on T1
-    mcp_gh --> mcp_stdio
-    mcp_gh --> core
-    mcp_stdio --> core
     plugin --> core
-    gateway --> core
+    chain --> core
+
+    %% Agent, learning and memory
+    agent --> std
+    agent --> graph_e
+    learn --> agent
+    learn --> daimon
+    neuro --> learn
+    dreams --> neuro
+    compose --> dreams
+    gate --> learn
+    conductor --> learn
     gateway --> learn
 
-    %% T8 depends on T1
-    chain --> core
-    chain --> primitives
+    %% Code intelligence and MCP
+    lang_rs --> core
+    lang_ts --> core
+    lang_go --> core
+    index --> lang_rs
+    index --> lang_ts
+    index --> lang_go
+    mcp_code --> index
+    mcp_code --> mcp_stdio
+    mcp_gh --> mcp_stdio
 
-    %% T9 depends on various
-    relay --> core
-    relay --> runtime
-    mirage --> core
-    watcher --> core
-    watcher --> chain
-    demo --> core
-    demo --> agent
-    tests --> cli
-    tests --> core
+    %% Surfaces
+    acp --> compose
+    acp --> gate
+    acp --> runtime
+    agent_server --> neuro
+    agent_server --> relay
+    relay --> plugin
+    serve --> agent_server
+    serve --> compose
+    serve --> gate
+    serve --> mcp_stdio
+    serve --> runtime
+    cli --> serve
+    cli --> acp
+    cli --> conductor
+    cli --> execution
+    cli --> index
+    cli --> mcp_gh
+
+    %% Chain workspace and tests
+    mirage --> runtime
+    tests -.->|dev| compose
+    tests -.->|dev| gate
 
     %% ── Tier styling ─────────────────────────────────────────────
     style T1 fill:#fce4ec,stroke:#b71c1c,stroke-width:2px
@@ -261,56 +224,19 @@ graph TB
 | **T8: Chain** | roko-chain | Registry, marketplace, arena, DeFi state machines | Partial |
 | **T9: Apps** | agent-relay, mirage-rs, roko-chain-watcher, roko-demo, tests | Standalone binaries, integration tests | Mixed |
 
-## Dependency Counts
-
-How many direct dependencies each crate has on other workspace crates,
-sorted by dependency count (most dependent first):
-
-| Crate | Direct workspace deps | Tier |
-|-------|----------------------|------|
-| roko-cli | 12 | T5 |
-| roko-serve | 5 | T5 |
-| roko-acp | 4 | T5 |
-| roko-compose | 4 | T3 |
-| roko-graph | 3 | T2 |
-| roko-execution | 3 | T2 |
-| roko-dreams | 3 | T4 |
-| roko-agent | 3 | T3 |
-| roko-conductor | 2 | T3 |
-| roko-gateway | 2 | T7 |
-| roko-learn | 2 | T4 |
-| roko-neuro | 2 | T4 |
-| roko-chain | 2 | T8 |
-| roko-watcher | 2 | T9 |
-| roko-agent-server | 2 | T5 |
-| roko-core | 2 | T1 |
-| tests | 2 | T9 |
-| roko-mcp-code | 2 | T6 |
-| roko-demo | 2 | T9 |
-| roko-mcp-github | 2 | T7 |
-| agent-relay | 2 | T9 |
-| roko-gate | 1 | T3 |
-| roko-daimon | 1 | T4 |
-| roko-index | 1 | T6 |
-| roko-std | 1 | T1 |
-| roko-runtime | 1 | T2 |
-| roko-plugin | 1 | T7 |
-| roko-mcp-stdio | 1 | T7 |
-| roko-lang-rust | 1 | T6 |
-| roko-lang-typescript | 1 | T6 |
-| roko-lang-go | 1 | T6 |
-| mirage-rs | 1 | T9 |
-| roko-primitives | 0 | T1 |
-| roko-fs | 0 | T1 |
-
 ## Key Architectural Invariants
 
-1. **No upward dependencies.** Lower tiers never depend on higher tiers.
+1. **No edge to a higher layer.** Each crate declares a layer in its manifest
+   (`[package.metadata.roko] layer`): 0 for roko-primitives, 1 for roko-core and
+   roko-runtime, 2 for most libraries, 3 for roko-gate, roko-conductor,
+   roko-execution and roko-gateway, 4 for the surfaces. CI's Layer Check job
+   (`cargo run -p roko-layer-check`) fails on a dependency on a higher layer.
    roko-core does not know about roko-cli.
 
-2. **roko-core is the sole vocabulary.** Every workspace crate depends on
-   roko-core (directly or transitively). It defines the Signal type and the
-   8 kernel trait contracts.
+2. **roko-core is the sole vocabulary.** Every crate here depends on roko-core,
+   directly or through another crate, except roko-primitives (below it),
+   roko-mcp-stdio, roko-mcp-github, roko-demo and roko-chain-watcher. It defines
+   the Signal type and the 8 kernel trait contracts.
 
 3. **roko-graph is the sole engine.** Since #260/#276, all plan execution
    flows through the Graph DAG engine. Runner-v2 was deleted on 2026-09-06
@@ -322,9 +248,10 @@ sorted by dependency count (most dependent first):
    there is no shared service layer.
 
 
-5. **Learning is a cross-cut.** roko-learn is used by T3 (agent, gate), T5
-   (cli, serve), and T7 (gateway). Knowledge flows downward through
-   roko-neuro into roko-compose, which feeds back into agent dispatch.
+5. **Learning is a cross-cut.** roko-learn depends on roko-agent and is used by
+   roko-gate, roko-conductor, roko-neuro, roko-dreams, roko-compose, roko-gateway
+   and the surfaces. Knowledge flows through roko-neuro into roko-compose, which
+   feeds back into agent dispatch.
 
 ---
 

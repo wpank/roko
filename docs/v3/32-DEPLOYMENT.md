@@ -1397,7 +1397,7 @@ Isolation without separate code paths per tenant.
 
 ```bash
 cargo build --workspace --release       # All workspace members
-cargo test --workspace                  # 10,300+ tests
+cargo test --workspace
 cargo clippy --workspace --no-deps -- -D warnings
 cargo build -p roko-core --no-default-features  # Minimal build works
 ```

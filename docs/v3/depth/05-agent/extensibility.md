@@ -332,8 +332,8 @@ For adding a new domain-specific agent type (see also
 
 1. **Define the role** -- add a variant to `AgentRole` with default
    tier, budget, and permissions.
-2. **Create the role template** -- write a system prompt template in
-   `roko-compose/src/templates/`.
+2. **Write the role identity** -- add its identity text to
+   `roko-compose/src/role_identity.rs` and a `role_identity_for` arm.
 3. **Register tools** -- define domain-specific `ToolDef` entries and
    `ToolHandler` implementations.
 4. **Configure the model** -- add `[models.*]` entries for models suited

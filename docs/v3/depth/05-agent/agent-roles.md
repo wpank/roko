@@ -6,7 +6,7 @@
 **Parent:** [05-AGENT](../../05-AGENT.md)
 
 **Source:** `crates/roko-core/src/agent.rs` (AgentRole, ModelTier, TurnBudget,
-ToolPermissions), `crates/roko-compose/src/templates/` (role prompt templates)
+ToolPermissions), `crates/roko-compose/src/role_identity.rs` (role identities)
 
 ---
 
@@ -20,9 +20,9 @@ Every agent in Roko is assigned a **role** -- a named persona that determines:
    used as the CascadeRouter's starting point.
 3. **Budget control** -- Each role has a per-turn dollar ceiling (`TurnBudget`)
    that prevents runaway spending.
-4. **Prompt persona** -- Each role maps to one of 11 compose templates that
-   provide role-specific system prompt content through the 9-layer
-   `SystemPromptBuilder`.
+4. **Prompt persona** -- Each role's system prompt opens with its identity
+   text (`role_identity_for`), the first layer `RoleSystemPromptSpec` gives
+   the 9-layer `SystemPromptBuilder`.
 
 ---
 
@@ -197,22 +197,23 @@ pub struct AutonomyConfig {
 
 ---
 
-## 7. Role-to-Template Mapping
+## 7. Role Identities
 
-The 11 compose templates in `crates/roko-compose/src/templates/` group roles
-into behavioral families. The `RoleSystemPromptSpec` maps each role to its
-template for the 9-layer `SystemPromptBuilder`.
+`role_identity_for` (`crates/roko-compose/src/role_identity.rs`) gives a role
+its identity text: the opening of its system prompt, with its persona, rules
+and expected output. The Strategist, Implementer, Architect, Auditor,
+QuickReviewer, Scribe, Critic, AutoFixer, IntegrationTester, Refactorer,
+Researcher and Conductor have texts of their own; every other role gets a
+one-line identity naming its label. `RoleSystemPromptSpec`
+(`crates/roko-compose/src/role_prompts.rs`) puts the identity first and builds
+the rest of the prompt over the 9-layer `SystemPromptBuilder`: conventions, the
+tool allowlist, anti-patterns, the task's context, a retry's gate feedback and
+the learned extras.
 
-Templates provide:
-
-- Role persona description
-- Behavioral constraints
-- Expected output format
-- Tool usage guidance specific to the role family
-
-The mapping is many-to-one: multiple roles share a template when their
-behavioral requirements overlap (e.g., all validation roles share a testing
-template).
+The identities are byte-stable on purpose: providers cache the prompt prefix,
+so editing one invalidates every cached prompt of that role. The per-role
+template modules that once rendered whole prompts were never used by a run and
+are gone (find-d23ce7).
 
 ---
 
@@ -260,7 +261,8 @@ Roles compose into agent types for different task categories:
 1. `crates/roko-core/src/agent.rs` -- AgentRole enum (28 variants),
    AgentBackend, ModelTier, TurnBudget, ToolPermissions, AutonomyLevel,
    AutonomyConfig.
-2. `crates/roko-compose/src/templates/` -- 11 role-specific prompt templates.
+2. `crates/roko-compose/src/role_identity.rs` -- Role identity texts,
+   `role_identity_for`.
 3. `crates/roko-agent/src/dispatcher/mod.rs` -- Permission enforcement in
    dispatch pipeline.
 4. Lee, Y. et al. (2026). "Meta-Harness." arXiv:2603.28052. -- Automated

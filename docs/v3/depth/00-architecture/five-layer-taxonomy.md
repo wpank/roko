@@ -36,9 +36,10 @@
 ```
 
 **Dependencies flow STRICTLY downward.** Layer 4 may depend on Layer 3, never the reverse.
-Cross-cutting concerns are injected via trait objects, never via direct imports of higher
-layers. Higher-layer communication flows through Store and/or Bus, not through direct crate
-coupling.
+The crates' own layer numbers (`[package.metadata.roko] layer`) are what CI's Layer Check
+(`crates/roko-layer-check/`) enforces: no crate depends on one of a higher layer. The
+cross-cutting crates are libraries of the same layer as roko-agent, and roko-cli,
+roko-serve and roko-compose import them directly.
 
 ---
 
@@ -102,7 +103,7 @@ together without conflict.
 **Purpose**: Context engineering, prompt assembly, enrichment, memory access.
 
 **Key Crates**:
-- `roko-compose` -- SystemPromptBuilder (9-layer prompt assembly with 11 role templates),
+- `roko-compose` -- SystemPromptBuilder (9-layer prompt assembly opened by each role's identity),
   prompt templates, context enrichment, token budget management
 
 **What Lives Here**:
@@ -165,7 +166,8 @@ together without conflict.
 ## 7. Cognitive Cross-Cuts
 
 Cross-cutting concerns are injected across multiple layers rather than living at any single
-level. They are provided as trait objects, never as direct imports:
+level. The crates that use them import them directly (roko-cli, roko-serve and
+roko-compose import roko-neuro, roko-daimon and roko-dreams):
 
 | Cross-Cut | Crate | Injected Into | Role |
 |---|---|---|---|
@@ -248,7 +250,7 @@ crates directly.
 | **L1** | `roko-agent` | Shipping | 12 LLM providers, tool dispatch, MCP, safety |
 | **L1** | `roko-std` | Shipping | Default trait impls, 35+ tool definitions |
 | **L1** | `roko-plugin` | Shipping | Plugin SDK, signed dependencies, WASM hooks |
-| **L2** | `roko-compose` | Shipping | Prompt assembly, 11 role templates |
+| **L2** | `roko-compose` | Shipping | Prompt assembly, role identities |
 | **L3** | `roko-gate` | Shipping | Gates, 7-rung pipeline |
 | **L4** | `roko-graph` | Shipping | Sole execution engine, DAG cells, cost state |
 | **L4** | `roko-conductor` | Shipping | Watchers, circuit breaker, diagnosis |

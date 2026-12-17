@@ -1,8 +1,7 @@
 # Architecture Guide
 
 > **Implementation status (2026-09):** REFERENCE -- This chapter is a comprehensive
-> architecture guide verified against the codebase as of 2026-09-15. 39 workspace
-> members. ~1M lines of Rust. 10,300+ tests. Graph engine is the sole executor
+> architecture guide verified against the codebase as of 2026-09-15. Graph engine is the sole executor
 > since #260/#276. All 48 epics accepted. See `.roko/GAPS.md` for product residuals.
 
 ---
@@ -201,7 +200,7 @@ graph TB
 
     subgraph Operations ["Operational Core"]
         AGENT["roko-agent<br/><i>12 LLM providers,<br/>tool loop, MCP, safety</i>"]
-        COMPOSE["roko-compose<br/><i>9-layer prompt builder,<br/>11 role templates</i>"]
+        COMPOSE["roko-compose<br/><i>9-layer prompt builder,<br/>role identities</i>"]
         GATE["roko-gate<br/><i>gates, 7 rungs,<br/>adaptive thresholds</i>"]
         CONDUCTOR["roko-conductor<br/><i>attempt watchers,<br/>circuit breaker</i>"]
     end
@@ -453,8 +452,8 @@ sequenceDiagram
     Gate-->>Runner: pass or fail + diagnostics
 
     alt Gates passed
-        Runner->>Store: 6. PERSIST: write episode + signal
-        Note right of Store: .roko/episodes.jsonl<br/>.roko/engrams.jsonl<br/>.roko/state/graph/
+        Runner->>Store: 6. PERSIST: write episode + verdict + checkpoint
+        Note right of Store: .roko/episodes.jsonl<br/>.roko/runs/<br/>.roko/state/graph/
         Runner->>Learn: 7. LEARN: update feedback
         Note right of Learn: Router reward, affect update,<br/>knowledge admission,<br/>efficiency event, threshold EMA
     else Gates failed
@@ -516,7 +515,8 @@ Step 5: VERIFY -- run gates
 Step 6: PERSIST -- record results
   On success: the episode is written to .roko/episodes.jsonl
   The Graph engine checkpoints state to .roko/state/graph/
-  The Signal is stored in the substrate (.roko/engrams.jsonl)
+  The attempt's verdict is recorded in .roko/runs/<run>/attempts.jsonl
+  (a plan run writes nothing to the Signal log, .roko/signals.jsonl)
      |
      v
 Step 7: LEARN -- update the feedback loop
@@ -926,7 +926,7 @@ cargo build --workspace       # build all 36 workspace members
 ### Run the test suite
 
 ```bash
-cargo test --workspace        # 10,300+ tests
+cargo test --workspace
 ```
 
 ### Check for lint violations

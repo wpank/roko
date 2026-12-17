@@ -642,9 +642,8 @@ agent is called. This provides three benefits:
 
 **Where implemented**: `crates/roko-compose/src/system_prompt_builder.rs`
 (SystemPromptBuilder with `build()`, `with_role()`, `with_task()`, etc.),
-`crates/roko-compose/src/templates/` (11 role templates: implementer.rs, reviewer.rs,
-researcher.rs, refactorer.rs, strategist.rs, conductor.rs, integration.rs, scribe.rs,
-quick.rs, task_impl.rs, common.rs).
+`crates/roko-compose/src/role_identity.rs` (each role's identity text, `role_identity_for`) and
+`crates/roko-compose/src/role_prompts.rs` (`RoleSystemPromptSpec`, which builds every system prompt).
 
 ---
 

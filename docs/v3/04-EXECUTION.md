@@ -774,10 +774,11 @@ V1 snapshots deserialize into V2 via serde defaults (no migration code).
 
 | What | Path |
 |---|---|
-| Graph checkpoints | `.roko/state/graph/` |
-| Activity recordings | `.roko/state/graph/<run-id>/activities/*.jsonl` |
+| Graph checkpoints | `.roko/state/graph/<plan>/checkpoint.json` |
+| Activity recordings | `.roko/state/graph/<plan>/activities.jsonl` |
+| Attempt verdicts and run manifest | `.roko/runs/<run>/attempts.jsonl`, `manifest.json` |
 | Episode log | `.roko/episodes.jsonl` |
-| Signal log | `.roko/engrams.jsonl` |
+| Signal log (`roko serve` writes it; plan runs do not) | `.roko/signals.jsonl` |
 
 ### Atomic writes
 

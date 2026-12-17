@@ -199,7 +199,7 @@ Step  Name       Crate             What happens
                                    Thresholds adapt via EMA -- auto-tighten/relax.
 
   6   PERSIST    roko-learn        EpisodeLogger writes to .roko/episodes.jsonl.
-                 roko-fs           Agent output Signal stored in .roko/engrams.jsonl.
+                 roko-learn        Attempt verdicts recorded in .roko/runs/<run>/attempts.jsonl.
                  roko-graph        Graph engine checkpoints to .roko/state/graph/.
 
   7   LEARN      roko-learn        CascadeRouter.feedback() updates model arm.
@@ -336,7 +336,7 @@ and work down only when you need to.
 | **roko-graph** | The sole execution engine: DAG cells, parallel waves, checkpoints |
 | **roko-agent** | 12 LLM backends, tool loop, safety layer |
 | **roko-gate** | Gates, 7-rung pipeline, adaptive thresholds |
-| **roko-compose** | 9-layer prompt builder, 11 role templates |
+| **roko-compose** | 9-layer prompt builder, role identities, `RoleSystemPromptSpec` |
 | **roko-cli** | The `roko` binary: all commands, plan runner, TUI dashboard |
 
 ### Important for understanding behavior
@@ -517,7 +517,7 @@ roko/
   README.md            Quick start and overview
 
   .roko/               All runtime state (gitignored except config)
-  |  engrams.jsonl       Signal log (every Signal ever created, append-only JSONL)
+  |  signals.jsonl       Signal log (append-only JSONL; roko serve writes it, plan runs do not)
   |  episodes.jsonl      Episode log (one record per agent task execution)
   |  GAPS.md             Canonical gap tracker -- check before starting any work
   |
@@ -774,7 +774,8 @@ control during early runs, configure `[budget]` limits in `roko.toml`.
 
 They are the same thing. `Signal` is the canonical name. `Engram` is a backward-
 compatible type alias (`pub type Engram = Signal`). You may see either in logs, code,
-and file names (e.g., `engrams.jsonl` is the Signal log).
+and file names (e.g., an older workspace's Signal log is `engrams.jsonl`, which roko still
+reads when `signals.jsonl` is missing).
 
 ---
 
@@ -816,7 +817,7 @@ and file names (e.g., `engrams.jsonl` is the Signal log).
 
 ### How big is the codebase?
 
-Approximately 1 million lines of Rust across 39 workspace crates, with 10,300+ tests.
+Approximately 1 million lines of Rust across the workspace's crates.
 48 out of 48 planned epics are accepted.
 
 ### Which LLM providers are supported?

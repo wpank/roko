@@ -6,12 +6,10 @@
 > the `roko-mcp-code` server binary.
 
 > **Implementation status (2026-09):** `roko-index` ships 6 modules
-> (parser, symbol, graph, hdc, workspace, sqlite) at ~5,822 lines with
-> 88 tests. Three language providers ship (Rust at 1,387 lines with a
-> feature-gated tree-sitter backend, TypeScript at 939 lines, Go at 672
-> lines) totaling 104 tests across the three crates. The `roko-mcp-code`
-> MCP server binary implements all 10 planned tools (2,330 lines, 16
-> tests). SQLite persistence (`roko-index/sqlite`) is feature-gated and
+> (parser, symbol, graph, hdc, workspace, sqlite). Three language providers
+> ship (Rust, with a feature-gated tree-sitter backend, TypeScript and Go).
+> The `roko-mcp-code` MCP server binary implements all 10 planned tools
+> (2,330 lines, 16 tests). SQLite persistence (`roko-index/sqlite`) is feature-gated and
 > enabled by `roko-cli`. CLI commands (`roko index build/rebuild/search/stats`,
 > `roko run-index repair`) are wired. The `WorkspaceIndex` facade in
 > `roko-index/workspace` stitches parsing, graph, fingerprints, and
@@ -296,7 +294,7 @@ produce `SymbolKind::Trait` nodes in the dependency graph.
 
 ## 4. Heuristic Parsers
 
-### 4.1 Rust: `roko-lang-rust` (902 lines, 39 tests)
+### 4.1 Rust: `roko-lang-rust`
 
 The `RustLanguageProvider` implements line-by-line heuristic parsing:
 
@@ -323,7 +321,7 @@ Angle bracket skipping handles generic type parameters.
 signatures where `fn` and the name are on different lines, macro-generated
 code, or `#[cfg]`-gated items.
 
-### 4.2 TypeScript: `roko-lang-typescript` (939 lines, 33 tests)
+### 4.2 TypeScript: `roko-lang-typescript`
 
 The `TypeScriptLanguageProvider` handles TypeScript and JavaScript:
 
@@ -340,7 +338,7 @@ The `TypeScriptLanguageProvider` handles TypeScript and JavaScript:
 **Known limitations**: Cannot parse destructured exports, dynamic `import()`
 calls, or JSX/TSX component definitions.
 
-### 4.3 Go: `roko-lang-go` (672 lines, 25 tests)
+### 4.3 Go: `roko-lang-go`
 
 The `GoLanguageProvider` handles Go:
 
@@ -1210,11 +1208,11 @@ querying, one re-indexer updating.
 - Graceful handling of parse errors
 - Heuristic vs tree-sitter parity
 
-### 16.9 Language Provider Tests (97 total)
+### 16.9 Language Provider Tests
 
-- Rust heuristic provider: 39 tests
-- TypeScript provider: 33 tests
-- Go provider: 25 tests
+- Rust heuristic provider: `crates/roko-lang-rust/src/lib.rs`
+- TypeScript provider: `crates/roko-lang-typescript/src/lib.rs`
+- Go provider: `crates/roko-lang-go/src/lib.rs`
 
 ---
 

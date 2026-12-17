@@ -24,7 +24,7 @@ structure.
 
 ## Rust Provider: `roko-lang-rust`
 
-### Heuristic parser (902 lines, 39 tests)
+### Heuristic parser
 
 The `RustLanguageProvider` implements line-by-line heuristic parsing:
 
@@ -114,7 +114,7 @@ as the heuristic parser for standard Rust source.
 
 ## TypeScript Provider: `roko-lang-typescript`
 
-### Parser (939 lines, 33 tests)
+### Parser (TypeScript)
 
 The `TypeScriptLanguageProvider` handles both TypeScript and JavaScript:
 
@@ -156,7 +156,7 @@ workspace configurations.
 
 ## Go Provider: `roko-lang-go`
 
-### Parser (672 lines, 25 tests)
+### Parser (Go)
 
 The `GoLanguageProvider` handles Go:
 
@@ -249,7 +249,7 @@ backend is an internal implementation detail.
 
 ## Verified Behaviors
 
-### Rust heuristic (39 tests)
+### Rust heuristic
 - Function extraction (regular, async, unsafe, const, pub, pub(crate))
 - Struct, enum, trait extraction with visibility
 - Impl block extraction with trait names
@@ -264,14 +264,14 @@ backend is an internal implementation detail.
 - Parse error recovery
 - Heuristic vs tree-sitter parity
 
-### TypeScript (33 tests)
+### TypeScript
 - ES module imports (named, default, star, type-only)
 - CommonJS require
 - Function, class, interface, enum extraction
 - Export and export default handling
 - NpmBuildSystem, PnpmBuildSystem, YarnBuildSystem detection
 
-### Go (25 tests)
+### Go
 - Single and grouped imports with aliases
 - Function and method extraction (receiver detection)
 - Struct and interface extraction

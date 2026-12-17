@@ -241,7 +241,7 @@ Variety of problems -----> Must be matched by -----> Variety of responses
 
 The five primitives (Signal, Pulse, Cell, Graph, Protocol) provide the fixed
 structural variety. The kernel traits provide the fixed behavioral variety. Everything
-else -- tool definitions, provider adapters, gate implementations, role templates,
+else -- tool definitions, provider adapters, gate implementations, role identities,
 plugin surfaces -- is extensible variety that grows with the problem domain.
 
 ### 4.3 Conant-Ashby and Self-Models

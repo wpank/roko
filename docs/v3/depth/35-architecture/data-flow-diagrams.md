@@ -207,8 +207,8 @@ system. Every arrow is a function call with real code behind it.
   | EpisodeLogger   |  crates/roko-learn/src/episode_logger.rs
   | episodes.jsonl  |  Record: task, model, cost, tokens, duration, verdicts
   |                 |
-  | engrams.jsonl   |  crates/roko-fs/src/file_substrate.rs
-  |                 |  Store agent output Signal in substrate
+  | attempts.jsonl  |  .roko/runs/<run>/: one settled verdict per attempt
+  |                 |  (a plan run writes no Signal to signals.jsonl)
   |                 |
   | state/graph/    |  crates/roko-graph/src/snapshot.rs
   |                 |  Checkpoint execution state for resume
@@ -805,8 +805,8 @@ No global database, no external server dependency.
 ```
   .roko/                            (gitignored -- local state only)
     |
-    +-- engrams.jsonl              Signal log (append-only JSONL)
-    |                              Every Signal ever created
+    +-- signals.jsonl              Signal log (append-only JSONL)
+    |                              What roko serve stores; plan runs do not write it
     |                              Content-addressed, immutable lines
     |
     +-- episodes.jsonl             Episode log (agent turn records)
@@ -871,7 +871,7 @@ How a Signal is born, lives, and (optionally) dies.
     v
   Store.put(signal) -> ContentHash
     |  Idempotent: same content = same hash = no duplicate
-    |  Written to .roko/engrams.jsonl
+    |  Written to .roko/signals.jsonl
     v
   Active life
     |  Queried via Store.query() or Store.query_similar() (HDC)
@@ -919,10 +919,9 @@ How the SystemPromptBuilder assembles the 9 layers into a single prompt.
          |
          v
   Layer 1: ROLE IDENTITY                               [Cache tier: SYSTEM]
-    "You are a senior Rust engineer working on the roko project."
-    Source: crates/roko-compose/src/templates/{role}.rs
-    11 role templates: implementer, reviewer, researcher, refactorer,
-    strategist, conductor, integration, scribe, quick, task_impl, common
+    "You are the Implementer. Your job is to write production-quality code..."
+    Source: crates/roko-compose/src/role_identity.rs (role_identity_for)
+    the main roles' texts; any other role gets a line naming its label
          |
   Layer 2: CONVENTIONS                                  [Cache tier: SYSTEM]
     "Follow these conventions: snake_case, thiserror for errors,

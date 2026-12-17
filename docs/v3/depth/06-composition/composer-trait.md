@@ -291,8 +291,8 @@ is the "augmentation" module in Modular RAG.
 | Aspect | Status |
 |--------|--------|
 | Trait definition in `roko-core` | **Shipped** |
-| `PromptComposer` implementation | **Shipped** (18+ tests) |
-| `SectionScorer` implementation | **Shipped** (6 tests) |
+| `PromptComposer` implementation | **Shipped** |
+| `SectionScorer` implementation | **Shipped** |
 | Budget types | **Shipped** |
 | ContextTier derivation | **Shipped** |
 | VCG allocation with LearningBidder | **Shipped** |

@@ -2,15 +2,16 @@
 id = "find-98b6e4"
 kind = "finding"
 title = "Serve's run table still wraps three handle types with three status vocabularies (OperationStatus, PlanRunStatus, RunState): fold them into one RunState with result and error"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "M"
 subsystem = ["roko-serve/runs"]
 created = 2026-12-16
-updated = 2026-12-16
-last_verified = 2026-12-16
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "b12f0e94e"
 source = "refactor round 2 (R2-7 serve), follow-up of gap-52efa3"
 discovered_from = "gap-52efa3"
 anchors = ["crates/roko-serve/src/run_table.rs::Run", "crates/roko-serve/src/state.rs::OperationStatus"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["gap-52efa3"], supersedes = [
 
 [[verify]]
 command = "! grep -rqE 'enum OperationStatus|struct PlanRunStatus' crates/roko-serve/src"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T16:17:51Z"
+commit = "b12f0e94e"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-17T15:42:47Z"
+forced = false
+evidence = "OperationStatus, PlanRunStatus and RunHandle::verdict folded into one RunStatus (state, result, error, ended_at) on every run table handle, with the dead-task rule once in RunStatus::state_while (crates/roko-serve/src/state.rs); operations.jsonl rows convert at the file edge through a private OperationRow in the old tagged shape (operations.rs). crates/roko-serve/tests/run_status_replies.rs, the whole-reply characterization of the REST status routes, the MCP tools and the kept record both ways, committed before the fold (4296551f3), passes unchanged; rcargo test -p roko-serve green; the verify grep is empty."
 +++
 
 ## Problem

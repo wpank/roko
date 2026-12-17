@@ -228,10 +228,13 @@ system. Every arrow is a function call with real code behind it.
   | GateFailureRepl |  crates/roko-cli/src/runner/gate_dispatch.rs
   |                 |  Build revision plan from failure details
   | CascadeRouter   |  Record escalation outcome (if model was changed)
-  | Conductor       |  crates/roko-conductor/src/lib.rs
-  |  12 watchers:   |  Check for anomalies:
-  |  - stuck agent  |    budget exhaustion, quality degradation,
-  |  - circuit break|    latency spike, cost anomaly, stuck loops
+  | Conductor       |  crates/roko-conductor/src/lib.rs, evaluated every 5 s by
+  |  watchers:      |  crates/roko-cli/src/graph_task_dispatch/supervision.rs
+  |  - ghost-turn   |    on each running attempt: empty or repeated messages
+  |                 |    -> restart the attempt
+  |  - verify-run   |    iteration-loop, test-failure-budget, compile-fail-
+  |    watchers     |    repeat read the task's verify runs -> advice
+  |  - circuit break|  The plan's budget is held at dispatch, not by a watcher
   +------+---------+
 ```
 
@@ -353,7 +356,8 @@ verify steps and the workspace `[[gates.rungs]]` commands, each run as a `ShellG
          |
          v
   Rung 0: COMPILE -----> cargo check / tsc / go build
-         |                compile_errors.rs parses diagnostics
+         |                tool_output/rustc.rs parses rustc's diagnostics,
+         |                compile_errors.rs classifies them
          | pass?           |
          |            fail: Verdict { passed: false,
          v                   gate: "compile", details: error_msg }
@@ -746,9 +750,9 @@ How an API request flows through `roko serve`.
   +------+--------+
   | Axum Router    |  crates/roko-serve/src/routes/
   | (roko-serve)   |  REST routes organized by subsystem:
-  |                |   /health, /api/metrics, /api/plans, /api/research,
-  |                |   /api/agents, /api/knowledge, /api/learn,
-  |                |   /api/config, /api/events, /api/feeds, etc.
+  |                |   /health, /metrics, /api/plans, /api/agents,
+  |                |   /api/knowledge, /api/learn, /api/config,
+  |                |   /api/events, /api/feeds, etc.
   +------+--------+
          |
          v

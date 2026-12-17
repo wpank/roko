@@ -171,7 +171,7 @@ impl TuiDashboardModel {
         let root = resolve_snapshot_root(root.as_ref());
         let learn_dir = root.join(LEARN_DIR);
         let episodes_path = resolve_episodes_path(&root);
-        let signals_path = root.join(".roko").join("signals.jsonl");
+        let signals_path = roko_fs::RokoLayout::for_project(&root).signals_path();
 
         let episodes_logger = EpisodeLogger::new(&episodes_path);
         let episodes = EpisodeLogger::read_all_lossy(episodes_logger.path())
@@ -683,7 +683,9 @@ impl TuiDashboardModel {
         let _ = writeln!(
             out,
             "source: {}/signals.jsonl",
-            self.root.join(".roko").display()
+            roko_fs::RokoLayout::for_project(&self.root)
+                .root()
+                .display()
         );
         let _ = writeln!(
             out,
@@ -1098,7 +1100,7 @@ impl TuiDashboardModel {
     }
 
     pub(super) fn render_log_view_page(&self, page: &PageScaffold) -> Option<String> {
-        let signals_path = self.root.join(".roko").join("signals.jsonl");
+        let signals_path = roko_fs::RokoLayout::for_project(&self.root).signals_path();
         let episodes_path = resolve_episodes_path(&self.root);
 
         let signals_exist = signals_path.exists();
@@ -1167,7 +1169,9 @@ impl TuiDashboardModel {
         let _ = writeln!(
             out,
             "source: {}/signals.jsonl",
-            self.root.join(".roko").display()
+            roko_fs::RokoLayout::for_project(&self.root)
+                .root()
+                .display()
         );
         let _ = writeln!(out, "window: last {} signals", signals.len());
 
@@ -1395,9 +1399,9 @@ impl TuiDashboardModel {
     }
 
     pub(super) fn render_dreams_page(&self, page: &PageScaffold) -> Option<String> {
-        let dream_dir = self.root.join(".roko").join("dreams");
-        let journal_path = dream_dir.join("journal.jsonl");
-        let archive_path = dream_dir.join("archive.jsonl");
+        let layout = roko_fs::RokoLayout::for_project(&self.root);
+        let journal_path = layout.dream_journal_path();
+        let archive_path = layout.dream_archive_path();
         let journal_exists = journal_path.exists();
         let archive_exists = archive_path.exists();
 

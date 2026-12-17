@@ -566,7 +566,7 @@ async fn create_agent(
     State(state): State<Arc<AppState>>,
     ValidJson(req): ValidJson<CreateAgentRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let agents_root = state.workdir.join(".roko").join("agents");
+    let agents_root = roko_fs::RokoLayout::for_project(&state.workdir).agents_dir();
     let agents_dir = resolve_agent_dir(&agents_root, &req.name)?;
     let manifest_path = agents_dir.join("manifest.toml");
 
@@ -835,11 +835,8 @@ async fn start_agent(
     // Validate first — agent_id is used in a filesystem path join below.
     validate_agent_path_segment(&agent_id)?;
     // 1. Verify agent manifest exists.
-    let manifest_path = state
-        .workdir
-        .join(".roko")
-        .join("agents")
-        .join(&agent_id)
+    let manifest_path = roko_fs::RokoLayout::for_project(&state.workdir)
+        .agent_dir(&agent_id)
         .join("manifest.toml");
     let known_in_discovery = state.discovered_agent(&agent_id).await.is_some();
 
@@ -1075,7 +1072,7 @@ async fn get_agent_config(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let agents_root = state.workdir.join(".roko").join("agents");
+    let agents_root = roko_fs::RokoLayout::for_project(&state.workdir).agents_dir();
     let agent_dir = resolve_agent_dir(&agents_root, &id)?;
     let manifest_path = agent_dir.join("manifest.toml");
     let deleted = agent_dir.join("DELETED").exists();

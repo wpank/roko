@@ -556,7 +556,7 @@ impl AgentDispatcher for TemplateAgentDispatcher {
         let mcp_config = resolve_template_mcp_config(
             self.base_mcp_config.as_ref(),
             effective_workdir,
-            &self.workdir.join(".roko"),
+            roko_fs::RokoLayout::for_project(&self.workdir).root(),
             &template,
         )?;
         let agent = build_agent(
@@ -864,7 +864,7 @@ impl SubscriptionRegistry {
             })
             .collect();
 
-        let subs_dir = workdir.as_ref().join(".roko").join("subscriptions");
+        let subs_dir = roko_fs::RokoLayout::for_project(workdir.as_ref()).subscriptions_dir();
         if let Ok(entries) = fs::read_dir(&subs_dir) {
             let mut files: Vec<PathBuf> = entries
                 .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -2317,7 +2317,7 @@ fn load_template_experiment_variant(
     workdir: &Path,
     experiment_name: &str,
 ) -> Option<(String, String, String)> {
-    let path = workdir.join(".roko").join("learn").join("experiments.json");
+    let path = roko_fs::RokoLayout::for_project(workdir).experiments_path();
     let store = ExperimentStore::load_or_new(&path);
     store.assign_variant_with_section(experiment_name)
 }

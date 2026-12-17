@@ -24,7 +24,9 @@ pub(crate) async fn cmd_status(
 
     // A shared lock: status reads beside other readers, and waits or fails while an
     // exclusive writer holds the workspace.
-    let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(&workdir.join(".roko"))?;
+    let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    )?;
 
     if quick {
         return Ok(print_quick_status(&workdir));
@@ -65,7 +67,10 @@ fn print_quick_status(workdir: &Path) -> i32 {
         }
         other => format!("provider:   {}", other.label()),
     };
-    let learn_line = if workdir.join(".roko/learn/cascade-router.json").exists() {
+    let learn_line = if roko_fs::RokoLayout::for_project(workdir)
+        .cascade_router_path()
+        .exists()
+    {
         "learning:   active (cascade router data present)"
     } else {
         "learning:   no data yet"
@@ -393,8 +398,9 @@ impl StatusDetails {
 
 /// Read roko's internals once, for both views.
 async fn collect_details(workdir: &Path, with_cfactor: bool) -> Result<StatusDetails> {
-    let roko_dir = workdir.join(".roko");
-    let learn_dir = roko_dir.join("learn");
+    let layout = roko_fs::RokoLayout::for_project(workdir);
+    let roko_dir = layout.root().to_path_buf();
+    let learn_dir = layout.learn_dir();
     let substrate = FileSubstrate::open(&roko_dir)
         .await
         .map_err(|e| anyhow!("open substrate: {e}"))?;
@@ -689,11 +695,11 @@ struct FileEpisodeStatus {
 }
 
 fn read_file_episode_status(workdir: &Path) -> Option<FileEpisodeStatus> {
-    let roko_dir = workdir.join(".roko");
+    let layout = roko_fs::RokoLayout::for_project(workdir);
     for path in [
-        roko_dir.join("episodes.jsonl"),
-        roko_dir.join("learn").join("episodes.jsonl"),
-        roko_dir.join("memory").join("episodes.jsonl"),
+        layout.episodes_path(),
+        layout.learn_dir().join("episodes.jsonl"),
+        layout.memory_dir().join("episodes.jsonl"),
     ] {
         let Ok(text) = std::fs::read_to_string(path) else {
             continue;
@@ -765,7 +771,9 @@ fn latest_episode_timestamp(
 /// Read `.roko/events.jsonl` in one pass: the newest `run.started`/`run.completed` line, and
 /// the gate verdicts of each run, so only the newest run's count is kept, not the file.
 fn read_latest_run(workdir: &Path) -> Option<LatestRun> {
-    let text = std::fs::read_to_string(workdir.join(".roko").join("events.jsonl")).ok()?;
+    let text =
+        std::fs::read_to_string(roko_fs::RokoLayout::for_project(workdir).events_jsonl_path())
+            .ok()?;
     let mut latest: Option<(u64, serde_json::Value)> = None;
     let mut gates_by_run: HashMap<Option<String>, (usize, usize)> = HashMap::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {

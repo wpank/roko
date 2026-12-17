@@ -146,14 +146,28 @@ pub struct CellRegistry {
 }
 ```
 
-You register a factory function and a descriptor:
+You register a factory function and a descriptor
+(`crates/roko-graph/src/builtin_cells.rs`):
 ```rust
 registry.register_with_descriptor(
-    "gate.compile",
-    CellDescriptor::new("gate.compile", (1, 0, 0), input_schema, output_schema),
-    |config| Box::new(CompileGateCell::from_config(config)),
+    "sense",
+    CellDescriptor::new(
+        "sense",
+        (0, 2, 0),
+        None,
+        Some(TypeSchema::OfKind(Kind::AgentMessage)),
+    )
+    .with_protocols(vec![ProtocolId::Observe])
+    .with_display_name("SenseCell"),
+    |_config| Box::new(crate::cells::cognitive::SenseCell::new()),
 );
 ```
+
+`register` takes a factory alone and records an untyped descriptor. The
+cargo gate kinds `gate.compile`, `gate.test` and `gate.clippy` register that
+way: `register_cargo_gates` (`crates/roko-graph/src/cells/shell_exec.rs`)
+maps each to a `ShellExecCell` whose `command` defaults to its cargo command
+(`CARGO_GATES`).
 
 When the engine encounters `cell_type = "gate.compile"` in a TOML
 node definition, it looks up the factory and calls it with the node

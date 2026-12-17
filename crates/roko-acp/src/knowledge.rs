@@ -103,7 +103,8 @@ async fn query_knowledge_hits(workdir: PathBuf, prompt: String) -> Vec<Knowledge
 }
 
 async fn query_playbooks(workdir: PathBuf, prompt: String) -> Vec<Playbook> {
-    let store = PlaybookStore::new(workdir.join(".roko").join("learn").join("playbooks"));
+    let store =
+        PlaybookStore::new(roko_core::layout::RokoLayout::for_project(&workdir).playbooks_dir());
     match store.relevant(&prompt, 3).await {
         Ok(playbooks) => playbooks,
         Err(err) => {

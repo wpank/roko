@@ -14,11 +14,13 @@
 
 ## 1. Overview
 
-The `gate_dispatch.rs` module (3,393 lines) in `crates/roko-cli/src/runner/`
-is the bridge between the plan execution event loop and the gate
-infrastructure in `roko-gate`. It constructs gate payloads, manages compile
-coordination, dispatches gate runs as background Tokio tasks, and routes
-verdicts back to the runner.
+The `gate_dispatch.rs` module in `crates/roko-cli/src/runner/` holds
+`run_gate_once`, the inline gate rung executor, which no production path calls
+(its doc comment says what its tests still pin), and the helpers Graph dispatch
+takes from it, `attempt_auto_fix` among them. It constructs gate payloads and
+the advanced rungs' inputs; the compile lock that its cargo steps, and a Graph
+task's cargo verify steps, take lives in `roko-gate`
+(`crates/roko-gate/src/compile_lock.rs`, section 6).
 
 Four sub-modules are extracted for clarity:
 

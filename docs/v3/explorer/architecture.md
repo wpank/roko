@@ -89,7 +89,7 @@ graph TB
         AGENT["roko-agent<br/><i>12 LLM providers,<br/>tool loop, MCP, safety</i>"]
         COMPOSE["roko-compose<br/><i>9-layer prompt builder,<br/>11 role templates</i>"]
         GATE["roko-gate<br/><i>gates, 7 rungs,<br/>adaptive thresholds</i>"]
-        CONDUCTOR["roko-conductor<br/><i>12 watchers,<br/>circuit breaker</i>"]
+        CONDUCTOR["roko-conductor<br/><i>attempt watchers,<br/>circuit breaker</i>"]
     end
 
     subgraph T2["Tier 2: Execution Engine"]
@@ -235,9 +235,9 @@ LLM dispatch, prompt assembly, and verification.
 | Crate | Primary responsibility | Key types |
 |-------|----------------------|-----------|
 | [roko-agent](/05-AGENT) | 12 LLM provider backends, tool loop, MCP, safety layer | `AgentDispatcher`, `SafetyLayer` |
-| [roko-compose](/06-COMPOSITION) | 9-layer prompt builder, 11 role templates, enrichment | `SystemPromptBuilder`, `RoleSystemPromptSpec` |
+| [roko-compose](/06-COMPOSITION) | 9-layer prompt builder, role identities, budget-fitted composition | `SystemPromptBuilder`, `RoleSystemPromptSpec` |
 | [roko-gate](/07-GATES) | 19 gate types, 7-rung pipeline, adaptive thresholds | `GatePipeline`, `AdaptiveThresholds` |
-| [roko-conductor](/30-CONDUCTOR) | 12 watchers, circuit breaker, diagnosis engine | `Conductor`, `CircuitBreaker` |
+| [roko-conductor](/30-CONDUCTOR) | Watchers that supervise a Graph run's attempts (ghost-turn, iteration-loop, test-failure-budget, compile-fail-repeat), circuit breaker, diagnosis engine | `Conductor`, `CircuitBreaker` |
 
 ### Tier 4: Learning and Memory {#tier-4}
 

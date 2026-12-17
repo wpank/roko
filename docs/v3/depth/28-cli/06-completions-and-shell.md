@@ -126,13 +126,15 @@ roko config providers <TAB> -> list, health, test, available, discover, ...
 
 ### Value Hints
 
-Enum flags complete with valid values:
+The fish script completes each command's enum flags with their values:
 
 ```
-roko --effort <TAB>  -> low, medium, high, max
-roko run --complexity <TAB> -> trivial, simple, standard, complex
-roko doctor <TAB> -> disk, network, clean
+roko run --effort <TAB>  -> low, medium, high, max
+roko run --complexity <TAB> -> trivial, simple, medium, complex
 ```
+
+The bash and zsh scripts pass `__complete` the command path without its
+flags, so they complete no flag values.
 
 ### File Path Arguments
 
@@ -211,14 +213,16 @@ alias rkdoc='roko doctor'
 
 ## One-Shot Mode
 
-The positional `[prompt]` argument enables quick one-shot execution without
-a subcommand:
+The positional `[prompt]` argument sends one chat turn without a subcommand
+(`unified::cmd_oneshot_inline`) and prints the reply:
 
 ```bash
-# These are equivalent:
 roko "Fix the import statement"
-roko run "Fix the import statement"
 ```
+
+It is not `roko run`, which sizes the prompt and runs it as a checked task or
+a plan. A one-word prompt reads as a subcommand, and the error suggests
+`roko run <word>`.
 
 This works well with shell history and aliases.
 
@@ -269,7 +273,8 @@ chats with one running agent, through its sidecar or roko serve, or in process o
 ## Source
 
 - `crates/roko-cli/src/main.rs` -- CLI definition with clap derives
-- `crates/roko-cli/src/commands/util.rs` -- Completion tree builder and generators
+- `crates/roko-cli/src/commands/completions.rs` -- Completion tree builder, generators and the `__complete` endpoint
+- `crates/roko-cli/src/commands/util.rs` -- The piped-prompt path (`cmd_pipe`)
 - `crates/roko-cli/src/chat_inline/` -- The chat front end and its slash commands
 - `crates/roko-cli/src/chat_session.rs` -- The chat's in-process turns; a Claude CLI turn is a `ClaudeCliAgent` run
 - `crates/roko-cli/src/pipe.rs` -- Pipe mode detection

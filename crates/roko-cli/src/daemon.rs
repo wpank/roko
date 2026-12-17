@@ -323,7 +323,7 @@ impl DaemonMode {
     #[must_use]
     pub fn with_workdir(workdir: &Path, session_id: String) -> Self {
         let config = DaemonConfig {
-            runtime_dir: workdir.join(".roko").join("run"),
+            runtime_dir: roko_fs::RokoLayout::for_project(workdir).daemon_runtime_dir(),
             session_id,
         };
         Self::new(config)
@@ -420,7 +420,9 @@ pub async fn daemon_start(workdir: &Path, foreground: bool, port: u16) -> Result
 
     // The detached parent returns immediately; the foreground child owns the
     // single-writer guard for the daemon's complete state-mutating lifetime.
-    let _workspace_lock = crate::workspace_lock::acquire_workspace_lock(&workdir.join(".roko"))?;
+    let _workspace_lock = crate::workspace_lock::acquire_workspace_lock(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    )?;
 
     let core_config = load_config_unified(workdir)?;
     // Refuse an unsafe bind before daemon.json and the loops (bug-96b6d9);
@@ -640,7 +642,7 @@ fn daemon_install_launchd() -> Result<()> {
     fs::create_dir_all(plist_dir).with_context(|| format!("create {}", plist_dir.display()))?;
 
     let home_dir = dirs::home_dir().context("resolve home directory")?;
-    let logs_dir = home_dir.join(".roko").join("logs");
+    let logs_dir = roko_fs::RokoLayout::for_project(&home_dir).logs_dir();
     fs::create_dir_all(&logs_dir).with_context(|| format!("create {}", logs_dir.display()))?;
 
     let plist = launchd::generate_plist(crate::DEFAULT_SERVE_PORT);
@@ -839,11 +841,13 @@ fn ensure_runtime_dirs(workdir: &Path) -> Result<()> {
 }
 
 fn daemon_root_dir(workdir: &Path) -> PathBuf {
-    workdir.join(".roko")
+    roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf()
 }
 
 fn daemon_logs_dir(workdir: &Path) -> PathBuf {
-    daemon_root_dir(workdir).join("logs")
+    roko_fs::RokoLayout::for_project(workdir).logs_dir()
 }
 
 fn daemon_json_path(workdir: &Path) -> PathBuf {
@@ -1180,7 +1184,7 @@ fn format_uptime(total_secs: u64) -> String {
 }
 
 async fn count_signals_processed(workdir: &Path) -> Result<usize> {
-    let path = workdir.join(".roko").join("engrams.jsonl");
+    let path = roko_fs::RokoLayout::for_project(workdir).engrams_path();
     match tokio::fs::read_to_string(&path).await {
         Ok(text) => Ok(text.lines().filter(|line| !line.trim().is_empty()).count()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(0),
@@ -1590,12 +1594,13 @@ async fn graceful_shutdown_daemon(
 }
 
 async fn flush_daemon_artifacts(workdir: &Path) -> Result<()> {
-    flush_file(workdir.join(".roko").join("engrams.jsonl")).await?;
-    flush_file(workdir.join(".roko").join("episodes.jsonl")).await?;
-    flush_file(workdir.join(".roko").join("learn").join("heartbeat.json")).await?;
-    flush_file(workdir.join(".roko").join("learn").join("heartbeat.jsonl")).await?;
-    flush_file(workdir.join(".roko").join("logs").join("daemon.log")).await?;
-    flush_file(workdir.join(".roko").join("logs").join("daemon.err")).await?;
+    let layout = roko_fs::RokoLayout::for_project(workdir);
+    flush_file(layout.engrams_path()).await?;
+    flush_file(layout.episodes_path()).await?;
+    flush_file(layout.learn_dir().join("heartbeat.json")).await?;
+    flush_file(layout.learn_dir().join("heartbeat.jsonl")).await?;
+    flush_file(log_path(workdir, "daemon.log")).await?;
+    flush_file(log_path(workdir, "daemon.err")).await?;
     std::io::stdout().flush().context("flush stdout")?;
     std::io::stderr().flush().context("flush stderr")?;
     Ok(())
@@ -1647,7 +1652,9 @@ impl RepoSubscription {
     /// Create a subscription for a repository.
     #[must_use]
     pub fn new(id: String, repo_path: PathBuf, template: String, trigger: String) -> Self {
-        let state_dir = repo_path.join(".roko");
+        let state_dir = roko_fs::RokoLayout::for_project(&repo_path)
+            .root()
+            .to_path_buf();
         Self {
             id,
             repo_path,

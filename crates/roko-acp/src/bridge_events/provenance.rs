@@ -101,7 +101,7 @@ pub(crate) async fn build_provenance(
         });
     }
 
-    let episodes_path = workdir.join(".roko").join("episodes.jsonl");
+    let episodes_path = roko_core::layout::RokoLayout::for_project(workdir).episodes_path();
     let prompt_keywords = prompt_keywords(prompt);
     let episodes_future = EpisodeLogger::read_all_lossy(&episodes_path);
     let dreams_future = async {

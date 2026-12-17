@@ -731,7 +731,9 @@ fn plan_index(cli: &Cli, check: bool) -> Result<i32> {
         let _lock = roko_cli::serve_client::read_lock_unless_served(&workdir)?;
         roko_cli::index::check_plans_index(&workdir)?;
     } else {
-        let _lock = roko_cli::workspace_lock::acquire_workspace_lock(&workdir.join(".roko"))?;
+        let _lock = roko_cli::workspace_lock::acquire_workspace_lock(
+            roko_fs::RokoLayout::for_project(&workdir).root(),
+        )?;
         roko_cli::index::rebuild_plans_index(&workdir)?;
     }
     if !cli.quiet {
@@ -750,7 +752,9 @@ async fn plan_prepare(cli: &Cli, plan_dir: PathBuf, full: bool, force: bool) -> 
     } else {
         workdir.join(plan_dir)
     };
-    let _lock = roko_cli::workspace_lock::acquire_workspace_lock(&workdir.join(".roko"))?;
+    let _lock = roko_cli::workspace_lock::acquire_workspace_lock(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    )?;
     let prepared = if full {
         let model = cli.model.clone();
         roko_cli::plan_brief::prepare_full(&plan_dir, &workdir, force, model).await?
@@ -840,7 +844,7 @@ fn plan_list(cli: &Cli, waves: bool) -> Result<i32> {
     let summaries = roko_cli::plan::summarize_discovered_plans(&wd).map_err(|e| anyhow!("{e}"))?;
     // A plan has run state when it has a Graph checkpoint.
     let has_run_state = {
-        let graph_root = wd.join(".roko/state/graph");
+        let graph_root = roko_fs::RokoLayout::for_project(&wd).graph_root();
         graph_root.is_dir()
             && std::fs::read_dir(&graph_root)
                 .map(|mut rd| rd.next().is_some())
@@ -1077,7 +1081,9 @@ fn plan_create(cli: &Cli, plan_id: String, title: String, description: String) -
         .or_else(|| plan_id.strip_prefix("plans\\"))
         .unwrap_or(&plan_id)
         .to_string();
-    let _workspace_lock = roko_cli::workspace_lock::acquire_workspace_lock(&wd.join(".roko"))?;
+    let _workspace_lock = roko_cli::workspace_lock::acquire_workspace_lock(
+        roko_fs::RokoLayout::for_project(&wd).root(),
+    )?;
     let plan = Plan::new(plan_id.clone(), title, description);
     plan.validate()
         .map_err(|errs| anyhow!("plan validation failed: {}", errs.join("; ")))?;
@@ -1223,7 +1229,7 @@ async fn plan_generate_from_notes(
     tag: Option<&str>,
     max_usd: Option<f64>,
 ) -> Result<i32> {
-    let notes_dir = workdir.join(".roko").join("notes");
+    let notes_dir = roko_fs::RokoLayout::for_project(workdir).notes_dir();
     let notes = roko_cli::note_cluster::load_notes(&notes_dir, tag);
     if notes.is_empty() {
         tracing::warn!(path = %notes_dir.display(), "no notes found");
@@ -1357,7 +1363,7 @@ async fn plan_status(cli: &Cli, plan_dir: Option<PathBuf>) -> Result<i32> {
         return cmd_plan_dir_status(cli, &wd, &raw_plan_dir).await;
     }
 
-    let status_path = wd.join(".roko").join("state").join("status.json");
+    let status_path = roko_fs::RokoLayout::for_project(&wd).runner_status_path();
     if !status_path.is_file() {
         if cli.json {
             println!(
@@ -1785,7 +1791,7 @@ pub(crate) async fn cmd_resume(cli: &Cli, run_id: Option<String>, max_tasks: usi
         };
         return resume_graph_run(cli, &workdir, &plan_id, id, max_tasks).await;
     }
-    let snapshot = workdir.join(".roko/state/graph");
+    let snapshot = roko_fs::RokoLayout::for_project(&workdir).graph_root();
     if !snapshot.exists() {
         eprintln!("no Graph checkpoints at {}", snapshot.display());
         eprintln!("hint: run `roko plan run <dir>` first to create a checkpoint");
@@ -1809,7 +1815,7 @@ pub(crate) async fn cmd_resume(cli: &Cli, run_id: Option<String>, max_tasks: usi
     let plan_dir = super::super::resolve_plans_dir(&workdir, None);
     if !plan_dir.exists() {
         let canonical = workdir.join("plans");
-        let fallback = workdir.join(".roko").join("plans");
+        let fallback = roko_fs::RokoLayout::for_project(&workdir).plans_dir();
         eprintln!(
             "error: no plans directory found. Checked:\n  canonical: {}\n  fallback: {}",
             canonical.display(),
@@ -1847,7 +1853,9 @@ async fn resume_graph_run(
     };
     let restored = {
         // No run may hold the workspace while its checkpoint files move.
-        let _runner = roko_cli::workspace_lock::acquire_runner_lock(&workdir.join(".roko"))?;
+        let _runner = roko_cli::workspace_lock::acquire_runner_lock(
+            roko_fs::RokoLayout::for_project(&workdir).root(),
+        )?;
         roko_cli::graph_checkpoint::restore_set_aside_checkpoint(workdir, plan, run_id)?
     };
     if !cli.quiet {
@@ -1859,7 +1867,7 @@ async fn resume_graph_run(
         }
     }
     let plan_cmd = PlanCmd::Run(PlanRunArgs {
-        resume_plan: Some(workdir.join(".roko/state/graph")),
+        resume_plan: Some(roko_fs::RokoLayout::for_project(&workdir).graph_root()),
         max_tasks,
         ..PlanRunArgs::for_plans(plan.dir.clone())
     });
@@ -2182,7 +2190,7 @@ fn validate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> Op
     let models = if config_path.is_file() {
         std::fs::read_to_string(&config_path)
             .ok()
-            .and_then(|text| toml::from_str::<roko_core::config::schema::RokoConfig>(&text).ok())
+            .and_then(|text| roko_core::config::schema::RokoConfig::from_toml(&text).ok())
             .map(|config| crate::commands::config_cmd::configured_models(&config))
     } else {
         None
@@ -2284,7 +2292,7 @@ fn validate_view<'a>(
 fn spec_gate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> Option<i32> {
     let mut config = std::fs::read_to_string(workdir.join("roko.toml"))
         .ok()
-        .and_then(|text| toml::from_str::<roko_core::config::schema::RokoConfig>(&text).ok())
+        .and_then(|text| roko_core::config::schema::RokoConfig::from_toml(&text).ok())
         .unwrap_or_default();
     roko_cli::graph_execution::plan_runner::apply_run_switches(
         &mut config,
@@ -2366,7 +2374,9 @@ fn workspace_roko_toml(workdir: &Path) -> Result<Option<RokoConfig>> {
     }
     let config_text = std::fs::read_to_string(&config_path)
         .with_context(|| format!("read {}", config_path.display()))?;
-    let config: RokoConfig = toml::from_str(&config_text)
+    // `from_toml` drops a section roko removed (`[tools]`, `[retrieval]`)
+    // with a warning, as loading does, so an old file still validates.
+    let config = RokoConfig::from_toml(&config_text)
         .map_err(|error| anyhow!(error))
         .with_context(|| format!("parse {}", config_path.display()))?;
     Ok(Some(config))
@@ -2773,7 +2783,9 @@ async fn cmd_plan_run(cli: &Cli, args: PlanRunArgs) -> Result<i32> {
     {
         let workspace_root = wd
             .ancestors()
-            .find(|p| p.join("Cargo.toml").exists() || p.join(".roko").exists())
+            .find(|p| {
+                p.join("Cargo.toml").exists() || roko_fs::RokoLayout::for_project(p).root().exists()
+            })
             .unwrap_or(&wd);
         anyhow::bail!(
             "plans directory not found at {}.\n\

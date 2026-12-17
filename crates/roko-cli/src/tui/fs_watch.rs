@@ -257,7 +257,9 @@ pub fn watch_roko_dir_with_fallback(workdir: &Path) -> FsWatchHandle {
 }
 
 fn spawn_poll_fallback_with_interval(workdir: PathBuf, interval: Duration) -> FsWatchHandle {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(&workdir)
+        .root()
+        .to_path_buf();
     if let Err(error) = roko_core::roko_dir::create_dir_all(&roko_dir) {
         tracing::warn!(
             error = %error,
@@ -315,7 +317,9 @@ fn spawn_poll_fallback_with_interval(workdir: PathBuf, interval: Duration) -> Fs
 }
 
 fn prepare_roko_dir(workdir: &Path) -> Result<PathBuf> {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf();
     roko_core::roko_dir::create_dir_all(&roko_dir)
         .with_context(|| format!("failed to create {}", roko_dir.display()))?;
     Ok(roko_dir)

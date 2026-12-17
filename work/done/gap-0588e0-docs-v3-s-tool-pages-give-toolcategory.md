@@ -2,15 +2,16 @@
 id = "gap-0588e0"
 kind = "gap"
 title = "docs/v3's tool pages give ToolCategory variants and ToolPermission flags roko does not have (Web, Planning, Agent; execute) and say a tool's category drives profile filtering at boot"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "tooling"
 size = "S"
 subsystem = ["docs"]
 created = 2026-12-16
-updated = 2026-12-16
-last_verified = 2026-12-16
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "3f5185bc6"
 source = "refactor round 2 (R2-N5 portal2) while fixing gap-e2e181, 2026-12-16"
 discovered_from = "gap-e2e181"
 anchors = ["docs/v3/19-TOOLS-PLUGINS.md", "docs/v3/depth/19-tools/tool-architecture.md", "docs/v3/depth/19-tools/builtin-tools.md"]
@@ -19,6 +20,18 @@ links = { depends_on = [], blocks = [], related = ["gap-e2e181", "gap-1149ce"], 
 
 [[verify]]
 command = "! grep -rqiE 'profile[- ]filter|[|] `?(Web|Planning|Agent)`? [|]|pub execute: bool' docs/v3/19-TOOLS-PLUGINS.md docs/v3/depth/19-tools && python3 tools/docs_integrity/check_markdown_links.py"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T11:23:41Z"
+commit = "3f5185bc6"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-17T10:41:19Z"
+forced = false
+evidence = "3f5185bc6: docs/v3/19-TOOLS-PLUGINS.md (sections 1-4.1, 16.2), depth/19-tools/tool-architecture.md and builtin-tools.md give the eight ToolCategory variants, the five ToolPermission flags and seven constructors, each local tool's category and flags from its tool_def(), ToolSource's five variants, and describe for_role as an uncalled ToolRegistry default with EffectiveToolPolicy as the role check; the item's verify passes (no Web/Planning/Agent cell, no profile filtering, no execute field; check_markdown_links.py passes)"
 +++
 
 ## Problem

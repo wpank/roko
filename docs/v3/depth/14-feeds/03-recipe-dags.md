@@ -322,25 +322,12 @@ blend = (0.20*0.3 + 0.85*0.4 + 0.776*0.3) / (0.3+0.4+0.3) = 0.633
 
 ---
 
-## 7. REST and CLI Integration
+## 7. CLI Integration
 
-### 7.1 REST Evaluation
+`roko serve` has no recipe routes; the CLI evaluates a recipe from the workspace's
+`.roko/recipes/`.
 
-```
-POST /api/recipes/quality-score/evaluate
-Content-Type: application/json
-
-{
-  "lint_warnings": 20,
-  "test_coverage": 85,
-  "complexity": 12
-}
-
--> 200 OK
-0.6328
-```
-
-### 7.2 CLI Evaluation
+### 7.1 CLI Evaluation
 
 ```bash
 roko recipe run quality-score \
@@ -359,5 +346,4 @@ roko recipe run quality-score \
 |---|---|
 | `crates/roko-core/src/recipe.rs` | `Recipe`, `RecipeNode`, `RecipeEdge`, `ScoreOp`, `validate()`, `evaluate()`, topological sort |
 | `crates/roko-core/src/recipe_store.rs` | `RecipeStore`, TOML load/save/list/delete, path safety |
-| `crates/roko-serve/src/routes/recipes.rs` | REST routes: list, get, save, delete, evaluate |
 | `crates/roko-cli/src/commands/recipe.rs` | CLI commands: list, show, validate, run |

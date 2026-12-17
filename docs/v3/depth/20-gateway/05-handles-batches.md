@@ -173,7 +173,7 @@ The custom ID format `roko-{uuid}` is stable and can be used as a correlation ke
 |---------|-----------|----------|
 | **Item count** | 50 items accumulated | Immediate flush on submit |
 | **Time** | 30 seconds since oldest item | Periodic check via `spawn_auto_flush` |
-| **Manual** | `POST /api/gateway/batch/flush` | Force-flush the current queue |
+| **Manual** | `BatchQueue::flush`, or `POST /api/gateway/batch/flush` on the HTTP adapter (section 5) | Force-flush the current queue |
 
 ### BatchProcessor Trait
 
@@ -204,8 +204,8 @@ pub struct BatchResult {
 }
 ```
 
-Results are stored in a `DashMap<String, BatchResult>` and retrieved via
-`GET /api/gateway/batch/result/{id}`. The `Pending` -> `Complete`/`Failed` transition
+Results are stored in a `DashMap<String, BatchResult>`; the HTTP adapter (section 5) serves
+one at `GET /api/gateway/batch/result/{id}`. The `Pending` -> `Complete`/`Failed` transition
 happens atomically when the processor finishes an item.
 
 ### Queue Bounds
@@ -236,6 +236,9 @@ pub struct GatewayHttpState {
 `ClientBatchProcessor` backed by the same gateway. `spawn_batch_loop()` starts the
 periodic auto-flush timer.
 
-The host merges these routes into its Axum router via `gateway_routes(state)`.
+`gateway_routes(state)` builds the adapter's routes (`POST /api/gateway/inference`,
+`GET /api/gateway/stats`, `POST /api/gateway/batch/submit`, `POST /api/gateway/batch/flush`,
+`GET /api/gateway/batch/result/{id}`) for a host to merge into its Axum router. No binary
+mounts them: roko-serve does not depend on roko-gateway.
 Authentication is a host middleware concern -- the gateway routes do not validate
 tokens themselves.

@@ -32,9 +32,8 @@ pub enum Anomaly {
 ### 1.1 Prompt Loop Detection
 
 Hashes each prompt and tracks in a sliding window of 20. Five identical hashes
-trigger `PromptLoop`. This catches a broader class of loops than the stuck-pattern
-watcher. The watcher looks at agent output; the anomaly detector looks at agent
-input.
+trigger `PromptLoop`. This catches loops at the input, where the ghost-turn
+watcher looks at agent output: empty messages, or one that repeats the one before.
 
 ### 1.2 Cost Spike Detection (EWMA + z-score)
 
@@ -126,40 +125,41 @@ watcher catches spikes; CUSUM catches gradual worsening.
 
 ### 4.1 Interventions as Learning Signals
 
-Every conductor intervention produces data:
+On a Graph run a Conductor intervention reaches one learner, the Conductor's own:
 
 ```
-Conductor fires "compile-fail-repeat" for plan-42
+Conductor restarts an attempt of plan-42/task-1 (ghost-turn)
     |
     v
-AgentEfficiencyEvent {
-    outcome: "conductor_intervention",
-    gate_errors: [{ category: "TypeMismatch", count: 3 }],
-}
+The attempt fails and settles as a provider failure; the task retries
     |
     v
-Cascade Router records negative observation
-    |
-    v
-Next similar task routed to a more capable model
+When the task's next attempt ends, the threshold learner records whether
+the restart helped (InterventionOutcome)
 ```
+
+Nothing reads the thresholds the learner moves, and nothing saves it: it lives as
+long as its Conductor. Advice drawn from a task's verify runs reaches no learner.
 
 ### 4.2 Cascade Router Feedback
 
-| Conductor Event | Router Signal |
-|----------------|--------------|
-| Continue | Positive (task progressing) |
-| Restart (compile-fail) | Negative (model failed) |
-| Restart (stuck-pattern) | Negative (model got stuck) |
-| Restart (ghost-turn) | Strongly negative (model produced nothing) |
-| Fail (iteration-loop) | Strongly negative (model did not converge) |
+The Conductor sends nothing to the cascade router. It keeps a routing bias -- the
+model named in the latest signal, to deprioritize once any watcher fires -- but
+nothing outside `roko-conductor` reads it.
 
-Over time, the router accumulates enough data to route tasks away from
-model-context combinations that historically trigger interventions.
+| Conductor Event | What the learning system sees |
+|----------------|--------------|
+| Continue | Nothing |
+| Restart (ghost-turn) | A failed attempt, settled as a provider failure; a restart outcome for the threshold learner |
+| Advice (iteration-loop, test-failure-budget, compile-fail-repeat) | Nothing from the Conductor |
 
 ---
 
 ## 5. Feedback Loops
+
+These loops are the design. On a Graph run the Conductor closes none of the first
+three: it sends nothing to the router, nothing reads the thresholds it learns, and
+it does not call the diagnosis engine.
 
 ### Loop 1: Intervention -> Routing Improvement
 

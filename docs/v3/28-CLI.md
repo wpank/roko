@@ -228,7 +228,7 @@ roko init [path] [--cloud] [--profile <name>] [--demo]
 
 | Arg/Flag | Default | Description |
 |---|---|---|
-| `path` | cwd | Directory to initialize. |
+| `path` | `--workdir`, else `--repo`, else cwd | Directory to initialize. A path that names another directory than `--workdir` or `--repo` is refused. |
 | `--cloud` | false | Generate cloud-ready defaults for deployment. |
 | `--profile <name>` | -- | Project profile: `rust`, `typescript`, `go`, `python`, `general`. |
 | `--demo` | false | Seed realistic demo data after initialization. |
@@ -273,6 +273,7 @@ The one entry point for work. `roko run` takes a prompt or an existing plan dire
 roko run <prompt...|plan-dir> [--plan] [--dry-run] [--yes]
                               [--complexity trivial|simple|medium|complex]
                               [--context <path>...] [--no-cascade] [--provider <name>]
+                              [--role <role>] [--effort low|medium|high|max]
                               [--workdir <path>] [--max-retries <n>] [--domain <label>]
                               [--serve] [--share] [--fresh] [--resume-plan [<path>]]
                               [--no-holdout] [--no-audit] [--tui]
@@ -288,6 +289,8 @@ roko run <prompt...|plan-dir> [--plan] [--dry-run] [--yes]
 | `--context <path>` | -- | Extra context for the planner: files, directories or globs (repeatable). |
 | `--no-cascade` | false | Disable cascade routing for this run. |
 | `--provider <name>` | config | Override the provider for this run. |
+| `--role <role>` | `implementer` | One-task runs only: the task's role, one a plan task can take; any other stops the run with the list. `ROKO_ROLE` stands in for it. |
+| `--effort <level>` | config | Reasoning effort (`low`, `medium`, `high`, `max`) of the run's agent calls, over `[agent] default_effort`: the one task's, or, when `roko run` writes a plan, the planner's (default `high`) and the plan's tasks'. A plan directory's tasks take their effort from the plan and `[agent]`. `ROKO_EFFORT` stands in for it. |
 | `--workdir <path>` | cwd | Override the working directory. |
 | `--max-retries <n>` | config | Maximum retry attempts per task. A task that fails its gates is retried with the gate's feedback. |
 | `--domain <label>` | `[project] default_domain` | One-task runs only: the task's work domain (`code`, `research`, `docs`, `chain` or a custom label), which picks its tool policy and its verifier pack (`[gates.packs.<label>]`; a domain other than `code` without a pack gets no workspace rungs). |
@@ -303,7 +306,7 @@ roko run <prompt...|plan-dir> [--plan] [--dry-run] [--yes]
 first. With a plan directory they apply as on `roko plan run`, which refuses them while a server
 owns the workspace.
 
-The global flags (`--model`, `--role`, `--json`, `--effort`, `--quiet`) apply as usual. For
+The [global flags](#global-flags) (`--model`, `--json`, `--quiet` and the rest) apply as usual. For
 the full set of plan-run options (budgets, worktrees, topology, the dashboard), use
 [`roko plan run`](#roko-plan-run). What a run prints, the live view and its summary, is
 described there under [What a run shows](#what-a-run-shows).
@@ -351,10 +354,14 @@ roko run --dry-run "Refactor the API errors"       # show size, route and gates;
 `roko do`, `roko develop` and `roko prd` were removed; see
 [Removed commands](#removed-commands) for what replaces each.
 
-When invoked with no subcommand and a bare string argument, Roko treats it as `roko run`:
+With no subcommand, a quoted prompt of several words is one chat turn, not a run: Roko sends it to
+the chat agent, prints the reply on stdout and exits, and nothing is planned or checked. Text piped
+on stdin (`echo "…" | roko`) is one chat turn too. A single word is read as a subcommand, so a
+one-word prompt is refused as an unknown command; send it with `roko run <word>`.
 
 ```bash
-roko "Fix the login bug"        # equivalent to: roko run "Fix the login bug"
+roko "Explain how the login flow works"   # one chat turn; prints the reply
+roko run "Fix the login bug"              # a checked run
 ```
 
 When invoked with no arguments and stdin is a TTY, Roko launches the unified chat REPL.
@@ -385,7 +392,7 @@ internals below: signal counts, efficiency events by role, prompt experiments, a
 by model and plan.
 
 ```
-roko status [--workdir <path>] [--details] [--quick] [--cfactor] [--surfaces]
+roko status [--workdir <path>] [--details] [--quick] [--cfactor]
 ```
 
 | Flag | Default | Description |
@@ -394,7 +401,6 @@ roko status [--workdir <path>] [--details] [--quick] [--cfactor] [--surfaces]
 | `--details` | false | Also print roko's internals: signal counts, efficiency events, experiments, gate thresholds, cost by model and plan. |
 | `--quick` | false | Print a compact 3-line health summary (provider, learning state, workspace). |
 | `--cfactor` | false | Compute and persist the latest C-Factor snapshot, and print it with the internals. |
-| `--surfaces` | false | Print the CLI/TUI/backend surface inventory instead of session status. |
 
 ```bash
 roko status
@@ -1236,16 +1242,19 @@ roko agent serve --agent-id <id> [--bind <addr>] [--relay-url <url>]
 
 ### `roko agent chat`
 
-Interactive chat REPL with an agent.
+Interactive chat REPL with one agent: over HTTP through roko-serve, or in process with `--provider`.
 
 ```
-roko agent chat [--agent <id>] [--serve-url <url>]
+roko agent chat [--agent <id>] [--serve-url <url>] [--provider <name>] [--model <key>] [--text]
 ```
 
 | Flag | Default | Description |
 |---|---|---|
-| `--agent <id>` | `nunchi-intelligence` | Agent ID to chat with. |
+| `--agent <id>` | `[agent] default_agent_id`, else the one registered agent that is running | Agent ID to chat with. When neither gives one (no agent running, or several), the command stops and asks for `--agent`. |
 | `--serve-url <url>` | `http://localhost:6677` | roko-serve base URL. |
+| `--provider <name>` | -- | Chat in process, on a model of this configured provider, instead of through roko-serve. |
+| `--model <key>` | the global `--model`, else config | With `--provider`: the `[models.*]` key to chat with. |
+| `--text` | false | Use the line REPL even on a terminal (the default when stdout is not one). |
 
 ---
 
@@ -2141,7 +2150,7 @@ roko serve [--bind <addr>] [--port <port>] [--workdir <path>]
 | Flag | Default | Description |
 |---|---|---|
 | `--bind <addr>` | `127.0.0.1` | Address to bind. |
-| `--port <port>` | `6677` | Port number. |
+| `--port <port>` | `PORT`, else `[server] port` (6677) | Port number. |
 | `--tui` | false | Run the interactive TUI dashboard embedded in the server process. Reads live state from StateHub (zero-copy, no file polling). |
 | `--enable-terminal` | false | Expose the PTY terminal routes. |
 
@@ -2617,7 +2626,7 @@ roko bench swe [--dataset <path>] [--batch-size <n>] [--offset <n>]
 | `NUNCHI_DASHBOARD_URL` | Override the dashboard URL for browser auth (`roko login`). |
 | `PERPLEXITY_API_KEY` | Required for `roko research search` and Perplexity-backed research. |
 | `GEMINI_API_KEY` | Required for Gemini-grounded research. |
-| `PORT` | Override the worker server port (used by `roko worker`). |
+| `PORT` | The port `roko serve` listens on when neither `--port` nor `--detach` is given, over `[server] port`; the port `roko worker` listens on, over its `--port`. |
 | `GITHUB_TOKEN` | Required for `roko github status` remote sections. |
 | `ROKO_AUDIT_HOME` | Root of the audit vault that runs write and `roko audit` reads (default `~/.roko/audit`; wins over `[audit] home`). |
 | `ROKO_SHOWCASE_PASSPHRASE_HASH` | The showcase passphrase's Argon2id PHC string, which `roko serve` needs in showcase mode; `roko showcase passphrase` makes it. |
@@ -2632,7 +2641,9 @@ roko bench swe [--dataset <path>] [--batch-size <n>] [--offset <n>]
 Roko uses a layered config system. Lower numbers override higher numbers:
 
 1. **CLI flags** -- `--model`, `--role`, `--effort`, etc. (highest priority)
-2. **Environment variables** -- `ROKO_MODEL`, `ROKO_ROLE` (if supported by the config loader)
+2. **Environment variables** -- the config loader's own, such as `ROKO_MODEL` (`[agent] default_model`) and
+   `ROKO_EFFORT` (`[agent] default_effort`), and a key's `ROKO__SECTION__KEY` variable. `ROKO_ROLE` is not one:
+   it stands in only for `--role` on the commands that take it
 3. **Project config** -- `./roko.toml` (or path from `--config`)
 4. **Global config** -- `~/.roko/config.toml`
 5. **Built-in defaults** (lowest priority)
@@ -2690,7 +2701,7 @@ All runtime data lives under `.roko/` in the workspace root.
 +-- logs/
 |   +-- tui.log             # The dashboard's own log (roko dashboard, plan run --tui)
 +-- queue.toml              # Queue manifest (roko plan queue)
-+-- screenshots/            # Event-driven screenshots (roko plan run --screenshots)
++-- screenshots/            # TUI tab captures (roko screenshot)
 ```
 
 Plans live outside `.roko/`, in `plans/<slug>/` at the workspace root. A workspace used with
@@ -2716,8 +2727,8 @@ These items are actively being worked on and may change behavior in the next rel
 
 The PRD pipeline was removed: plans are the only unit of work, and `roko run` is the one
 entry point. `roko do`, `roko prd ...` and `roko develop` are unknown commands, as are the
-deprecated aliases that outlived their release (the last rows). Use this table to migrate scripts
-and older docs:
+deprecated aliases that outlived their release (the rows from `roko tune` to `roko replay --as-of`).
+Use this table to migrate scripts and older docs:
 
 | Removed | Replacement |
 |---|---|
@@ -2726,9 +2737,9 @@ and older docs:
 | `roko develop "<prompt>"` (an error since 2026-09-04; now an unknown command) | `roko run --plan "<prompt>"` |
 | `roko research enhance-prd <slug>` | `roko research enhance-plan <slug>` |
 | `roko backlog list` / `mark-done` / `import` and `roko plan generate --from-backlog` (`tmp/backlog`, frozen since `work/items/` replaced it) | `python3 tools/work.py` (`list`, `close`); a plan from a spec with `roko plan generate --from-file <spec>` |
-| `roko backlog audit` | `roko plan audit` |
+| `roko backlog audit [--fix-safe]` | `roko plan audit`, which changes no file. `--fix-safe` repaired only the frozen `tmp/backlog` index and has no replacement |
 | HTTP `/api/prds`, `/api/prds/ideas`, `/api/prds/status`, `/api/prds/{slug}`, `/api/prds/{slug}/draft`, `/api/prds/{slug}/promote`, `/api/prds/{slug}/plan`, `/api/prd/consolidate`, `/api/prds/consolidate` | `POST /api/plans/generate {"prompt": "..."}` (takes `prompt` only; `slug` is rejected with 422) |
-| `POST /api/research/enhance-prd/{slug}` | `POST /api/research/enhance-plan/{plan}` |
+| `POST /api/research/enhance-prd/{slug}` | `roko research enhance-plan <slug>` (roko-serve has no research route) |
 | Auto-plan on PRD publish (`[prd] auto_plan`) | None: plans come straight from a prompt |
 | `[prd]` section of `roko.toml` | Dropped with a warning when an old `roko.toml` still has it |
 | TUI F9 Atelier tab (PRD workshop) | F2 Plans. The tabs after it move up: F9 Learning, F10 Providers |
@@ -2743,6 +2754,14 @@ and older docs:
 | `roko show --live` | `roko show --dashboard` |
 | `roko replay --as-of <step>` | `roko replay --from-event <step>` |
 | `roko config experiments model create` / `show` / `list` (model A/B experiments, which no dispatch path consulted, so an experiment never changed which model ran; find-2b05a1) | None. Prompt experiments (`roko learn experiments`) run on Graph tasks; `.roko/learn/model-experiments.json` is no longer read |
+| `roko chat` | `roko` with no subcommand, on a terminal; `roko agent chat` to chat with one agent |
+| `roko status --surfaces` | None: `roko --help` lists the commands, by group |
+| `--role`, `--effort` and `--resume <session>` as global flags, on every command | `--role` and `--effort` on `roko run` and `roko research`, `--resume` on `roko research`; a plan run takes each task's role and effort from the plan and `[agent]` |
+| `roko --headless` | `roko daemon start` |
+| `roko plan run --approval` | `roko plan run --tui`. A plan with `[meta] approval = "per_task"` holds each verified task until it is approved or rejected in the dashboard, with `roko plan review`, or in the portal |
+| `roko plan run --no-tui` | `roko plan run` (the live view is the default) |
+| `roko plan run --screenshots` / `--screenshot-interval` / `--screenshot-dir` | `roko screenshot`, which captures the dashboard's tabs |
+| `roko plan run --skip-preflight` / `--batch-size` | None |
 
 ---
 

@@ -33,7 +33,6 @@ pub use super::routing::*;
 pub use super::serve::*;
 pub use super::spec_quality::*;
 pub use super::subscriptions::*;
-pub use super::tools::*;
 pub use super::tui_cfg::*;
 
 /// Current schema version. Bump on incompatible changes.
@@ -171,8 +170,6 @@ pub struct RokoConfig {
     pub perplexity: PerplexityConfig,
     #[serde(default)]
     pub gemini: GeminiConfig,
-    #[serde(default)]
-    pub tools: ToolsConfig,
     #[serde(default)]
     pub chain: ChainConfig,
     #[serde(default)]
@@ -517,7 +514,6 @@ impl Default for RokoConfig {
             deploy: DeployConfig::default(),
             perplexity: PerplexityConfig::default(),
             gemini: GeminiConfig::default(),
-            tools: ToolsConfig::default(),
             chain: ChainConfig::default(),
             relay: RelayConfig::default(),
             feed_agents: FeedAgentsConfig::default(),

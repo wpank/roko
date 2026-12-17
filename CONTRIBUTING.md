@@ -427,13 +427,22 @@ A new kind of gate is Rust code in `crates/roko-gate/src/`:
 
 1. Add a variant to `enum Command` in `crates/roko-cli/src/main.rs`. Its doc comment becomes the help text, and
    an `after_help` block gives examples. Subcommands of an existing command go in that command's enum, for
-   example `PlanCmd` in `crates/roko-cli/src/commands/plan.rs`.
+   example `PlanCmd` in `crates/roko-cli/src/commands/plan.rs`. A new top-level command also goes in one group
+   of `COMMAND_GROUPS` in `main.rs`, which `roko --help` lists; `command_groups_cover_the_visible_commands`
+   fails for a visible command that is in no group.
 2. Add the arm to the `match` in `main.rs` that calls your handler, and put the handler in
    `crates/roko-cli/src/commands/<name>.rs`, declared in `commands/mod.rs`.
 3. Test the logic with unit tests in the module. Test the command itself with an integration test in
    `crates/roko-cli/tests/` that starts the binary through `Isolated` (see
    [Writing tests](#writing-tests)).
 4. Document it in CLAUDE.md's CLI tables, `docs/v3/28-CLI.md` and `crates/roko-cli/README.md`.
+
+### A file under `.roko/`
+
+Build its path with an accessor of `RokoLayout` (`crates/roko-core/src/layout.rs`), roko's one catalog of
+workspace paths; for a new file, add an accessor named for it, with a doc line saying who writes it and who reads
+it. `crates/roko-core/tests/layout_ratchet.rs` counts the `.roko` paths each crate builds by hand and fails when a
+crate has more than its entry allows. A file another binary reads is an external contract (see below).
 
 ### A serve route
 

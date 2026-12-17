@@ -103,7 +103,9 @@ impl VerdictsAggregator {
             .build()
             .context("build verdict reader runtime")?;
         let substrate = runtime
-            .block_on(FileSubstrate::open(workdir.join(".roko")))
+            .block_on(FileSubstrate::open(
+                roko_fs::RokoLayout::for_project(workdir).root(),
+            ))
             .context("open verdict substrate")?;
         Ok(Self {
             runtime: Some(runtime),

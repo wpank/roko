@@ -2,15 +2,16 @@
 id = "gap-dc69ae"
 kind = "gap"
 title = "MCP tier checks read a tool's capability from words in its name: merge_pr, close_issue and comment_pr read as reads, so a sandboxed server may merge"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
 size = "S"
 subsystem = ["roko-agent/mcp"]
 created = 2026-12-16
-updated = 2026-12-16
-last_verified = 2026-12-16
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "094617008"
 source = "R2-15 (mcp), refactor round 2, 2026-12-16, while enforcing MCP server tiers (gap-20e58c)"
 discovered_from = "gap-20e58c"
 anchors = ["crates/roko-agent/src/mcp/handler.rs::capability_for_tool", "crates/roko-agent/src/mcp/to_tool_def.rs"]
@@ -18,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["gap-20e58c"], supersedes = [
 
 [[verify]]
 command = "grep -rqw 'fn a_sandboxed_server_may_not_merge' crates/roko-agent/src && cargo test -p roko-agent --lib a_sandboxed_server_may_not_merge"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T11:06:26Z"
+commit = "094617008"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-17T10:41:09Z"
+forced = false
+evidence = "An MCP tool needs what its annotations say (EffectiveHints::permission, the bits mcp_to_tool_def gives it), and check_tool_tier holds each of those capabilities to its server tier in McpHandlerResolver (given the tools by McpRuntime::resolver) and in ACP session servers; capability_for_tool is gone. a_sandboxed_server_may_not_merge (roko-mcp-github merge_pr, close_issue and comment_pr on a sandboxed server are refused before they reach it; a standard one merges) failed first and passes: rcargo test -p roko-agent --lib mcp:: 123 passed, -p roko-acp --lib 231 passed."
 +++
 
 ## Problem

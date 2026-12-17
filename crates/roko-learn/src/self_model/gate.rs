@@ -806,6 +806,11 @@ mod tests {
         let report = CalibrationGate::default().evaluate(&calibrated());
         let path = write_calibration(&report, dir.path()).expect("write the export");
         assert_eq!(path, dir.path().join(CALIBRATION_FILE));
+        // serve's showcase economics reads it at the layout's path.
+        assert_eq!(
+            path,
+            roko_fs::RokoLayout::new(dir.path()).self_model_calibration_path()
+        );
         assert!(!path.with_extension("json.tmp").exists());
         let text = std::fs::read_to_string(&path).expect("read the export");
         let json: serde_json::Value = serde_json::from_str(&text).expect("json");

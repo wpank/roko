@@ -6,9 +6,11 @@
 
 > **Implementation status (2026-09):** E29 contract tranche, R01 HTTP connector, and R02
 > relay transport are complete. The portable kernel contracts (`Connect` trait, `WireEnvelope`,
-> `ConnectorRegistry`) are shipped and tested. One concrete HTTP JSON adapter runs behind the
+> `ConnectorRegistry`) are shipped and tested. One concrete HTTP JSON adapter
+> (`HttpJsonConnector`, supervised by roko-runtime's `ConnectorRuntime`) implements the
 > canonical `Connect`/`ConnectorRegistry` boundary with real health checks, bounded reconnect
-> supervision, cancellation-safe replacement and teardown, and secret-safe status. The
+> supervision, cancellation-safe replacement and teardown, and secret-safe status; nothing
+> outside roko-runtime's tests starts it, and `roko serve` has no connector routes. The
 > `agent-relay` server and the supervised `roko-agent-server` client provide bounded
 > canonical-envelope delivery, atomic room restore plus replay, durable cursors, and
 > fail-closed recovery. `roko serve` executes enabled exact-room subscriptions only after
@@ -138,9 +140,10 @@ Backward-compatible serde aliases ensure wire stability: `"chain_rpc"`, `"chain-
 
 ### 2.5 ConnectorRegistry
 
-An in-memory `Vec<ConnectorInfo>` registry retained for the HTTP discovery API. New
-transport implementations should implement `Connect` directly rather than going through
-the registry.
+An in-memory `Vec<ConnectorInfo>` registry. roko-runtime's `ConnectorRuntime` publishes its
+managed connectors' descriptors and health into one; serve has no connector routes, so no
+HTTP API reads it. New transport implementations should implement `Connect` directly rather
+than going through the registry.
 
 Key operations:
 - `register(info)` -- upsert by name
@@ -895,7 +898,7 @@ cargo test -p roko-serve --lib subscription_relay
 | Relay health (serve-side) | `crates/roko-serve/src/relay.rs` |
 | Subscription relay journal | `crates/roko-serve/src/subscription_relay.rs` |
 | Relay proxy routes | `crates/roko-serve/src/routes/relay_proxy.rs` |
-| Subscription routes | `crates/roko-serve/src/routes/subscriptions.rs` |
+| Relay subscription status route (`GET /api/subscriptions/relay/status`) | `crates/roko-serve/src/routes/subscriptions.rs` |
 | Relay integration tests | `crates/roko-agent-server/tests/relay_registration.rs` |
 
 ### Related chapters

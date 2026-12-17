@@ -319,7 +319,6 @@ Sections are classified as hot-reloadable or restart-required:
 | Section | Hot-reload | Notes |
 |---------|-----------|-------|
 | `[budget]` | Yes | Spending limits, thresholds, degradation mode |
-| `[tools]` | Yes | Tool profile allow/deny lists |
 | `[learning]` | Yes | Learning subsystem toggles |
 | `[gates]` | Yes | Verify thresholds and pipeline settings |
 | `[conductor]` | Yes | Conductor meta-orchestrator settings |
@@ -555,7 +554,7 @@ emit warnings when read.
 | `roko config check-secrets` | Check which secrets are set/unset |
 | `roko config secrets set\|get\|list\|rotate` | Profile-aware secret management |
 
-### Subscriptions, events, experiments, plugins, MCP
+### Subscriptions, events, plugins, MCP
 
 | Command | What it does |
 |---------|-------------|

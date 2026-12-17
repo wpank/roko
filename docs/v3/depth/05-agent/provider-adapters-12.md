@@ -75,7 +75,7 @@ pub struct AgentOptions {
 |-------|-------|
 | **Config key** | `kind = "claude_cli"` |
 | **Protocol** | Stream-JSON subprocess (`claude` binary) |
-| **Capabilities** | Tool calling (internal loop), MCP passthrough (`--mcp-config`), `--system-prompt`/`--append-system-prompt`, `--allowedTools`, `--model`, `--permission-prompt-tool`, `--effort` |
+| **Capabilities** | Tool calling (internal loop), roko's MCP servers in Claude Code's shape (`--mcp-config`, `--strict-mcp-config`), `--system-prompt`/`--append-system-prompt`, `--tools`/`--disallowed-tools`, `--model`, `--effort` |
 | **Models** | All Anthropic models via `--model` flag |
 | **Config** | `command` (default: `"claude"`), `args`, `timeout_ms` |
 | **Quirks** | Drives its own internal tool loop -- Roko's ToolDispatcher/SafetyLayer are bypassed (Claude CLI has its own safety). Cost reported natively. `bare_mode = true` replaces built-in prompt via `--system-prompt`; full mode uses `--append-system-prompt` |
@@ -111,11 +111,11 @@ pub struct AgentOptions {
 | Field | Value |
 |-------|-------|
 | **Config key** | `kind = "cursor_acp"` |
-| **Protocol** | Agent Client Protocol (JSON-RPC) |
-| **Capabilities** | Mutation consent, experiments, Anthropic MCP parity, truthful capabilities, USD budgets, health-aware selection, sandboxing, worktree inspection. 180 ACP tests pass |
+| **Protocol** | Cursor's ACP-over-HTTPS fallback: a `POST /v1/prompt` carrying an ACP-envelope prompt (`CursorAgent`, `crates/roko-agent/src/cursor_agent.rs`) |
+| **Capabilities** | Text prompts; one request runs Cursor's whole remote agent loop |
 | **Models** | Any model available through Cursor's agent runtime |
-| **Config** | `command` (e.g., `"cursor-agent"`), `timeout_ms` |
-| **Quirks** | Definition-only MCP advertisements fail closed. ACP/serve experiment injection still needs canonical-section/receipt parity with runner |
+| **Config** | `base_url` (default `https://api.cursor.sh`), `api_key_env`, `extra_headers`, `timeout_ms` |
+| **Quirks** | The turn cap is advisory: the HTTP fallback takes no turn limit |
 | **Tool loop** | Internal (Cursor) |
 
 ### 3.6 CursorCli
@@ -124,9 +124,9 @@ pub struct AgentOptions {
 |-------|-------|
 | **Config key** | `kind = "cursor_cli"` |
 | **Protocol** | ACP JSON-RPC over stdio subprocess |
-| **Capabilities** | Same as CursorAcp, via subprocess transport |
+| **Capabilities** | An ACP session with Cursor's agent (`agent --force acp`, `CursorCliAgent`); roko's plugin tools through an authenticated per-call MCP endpoint, passed in `session/new` |
 | **Config** | `command`, `args`, `timeout_ms` |
-| **Quirks** | Subprocess variant of CursorAcp; shares its limitations |
+| **Quirks** | Cursor has no turn flag: roko counts the tool calls the ACP stream reports and stops the run past the cap |
 | **Tool loop** | Internal (Cursor) |
 
 ### 3.7 PerplexityApi
@@ -159,8 +159,8 @@ pub struct AgentOptions {
 | Field | Value |
 |-------|-------|
 | **Config key** | `kind = "gemini_cli"` |
-| **Protocol** | `gemini` CLI subprocess with MCP |
-| **Capabilities** | Native authenticated Gemini CLI MCP integration |
+| **Protocol** | `gemini -m <slug> -p` subprocess, the prompt on stdin |
+| **Capabilities** | The CLI's own tools. roko passes it no MCP config. A run's turn cap goes in a system settings file of the run's own, and so do the tools of a contract that restricts its role's tools, with every MCP server shut out |
 | **Config** | `command` (default: `"gemini"`), `args`, `timeout_ms` |
 | **Quirks** | Subprocess variant; requires local gemini CLI installation |
 | **Tool loop** | Internal (Gemini CLI) |
@@ -240,10 +240,14 @@ The retry policy is deterministic and provider-agnostic:
 | Tool calling | Blocks | Internal | Internal | Functions | Internal | Functions | Native | Functions |
 | Thinking | Budget | --effort | Reasoning | reasoning_content | N/A | N/A | thinkingConfig | N/A |
 | Vision | Blocks | N/A | N/A | image_url | N/A | N/A | Parts | N/A |
-| MCP | Native | --mcp-config | N/A | N/A | N/A | N/A | CLI MCP | N/A |
+| MCP | Tool loop | --mcp-config | None | Tool loop | None | Tool loop | Tool loop | Tool loop |
 | Caching | Server 90% | Built-in | N/A | Auto 50% | N/A | N/A | Context API | N/A |
 | Web search | Via tools | Via tools | N/A | Native (some) | N/A | Native | Grounding | N/A |
 | Max context | 200K | 200K | Varies | 1M (GPT-4.1) | Varies | 200K | 1M | Varies |
+
+In the MCP row, *Tool loop* means roko's own tool loop runs the servers of the MCP
+config for a model with tools, each call held to its server's trust tier
+([MCP Integration](mcp-integration.md)).
 
 ---
 

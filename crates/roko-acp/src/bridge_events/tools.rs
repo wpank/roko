@@ -12,13 +12,13 @@ use std::{
 
 use async_trait::async_trait;
 use roko_agent::dispatcher::HandlerResolver;
-use roko_agent::mcp::handler::capability_for_tool;
+use roko_agent::mcp::handler::check_tool_tier;
 use roko_agent::mcp::{McpClient, StdioTransport as McpStdioTransport, mcp_to_tool_def};
-use roko_agent::safety::capabilities::{PluginTier, check_plugin_tier};
+use roko_agent::safety::capabilities::PluginTier;
 use roko_agent::safety::contract::{AgentContract, ContractLoadMode, GovernanceRule};
 use roko_core::defaults::DEFAULT_MCP_DISCOVERY_TIMEOUT_SECS;
 use roko_core::tool::{
-    ToolCall, ToolContext, ToolDef, ToolError, ToolHandler, ToolResult, ToolSource,
+    ToolCall, ToolContext, ToolDef, ToolError, ToolHandler, ToolPermission, ToolResult, ToolSource,
 };
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -67,9 +67,9 @@ pub(crate) fn write_session_mcp_config(
     }
 
     let config = serde_json::json!({ "mcpServers": servers });
-    let roko_dir = workdir.join(".roko");
-    let _ = roko_core::roko_dir::create_dir_all(&roko_dir);
-    let path = roko_dir.join("session-mcp.json");
+    let layout = roko_core::layout::RokoLayout::for_project(workdir);
+    let _ = roko_core::roko_dir::create_dir_all(layout.root());
+    let path = layout.session_mcp_config_path();
     match std::fs::write(
         &path,
         serde_json::to_string_pretty(&config).unwrap_or_default(),
@@ -251,6 +251,7 @@ pub(crate) async fn setup_session_mcp_tools(
                     remote_name: tool.name.clone(),
                     event_sender: event_sender.clone(),
                     plugin_tier,
+                    needs: def.permission,
                     role: role.to_owned(),
                 }),
             );
@@ -328,10 +329,15 @@ pub(crate) struct AcpMcpToolHandler {
     exposed_name: String,
     remote_name: String,
     event_sender: mpsc::Sender<CognitiveEvent>,
-    /// Plugin trust tier for this MCP server. Controls which capabilities the
-    /// tool may exercise: `Sandboxed` allows only reads, `Standard` and above
-    /// permit writes/exec/network according to the `check_plugin_tier` policy.
+    /// Plugin trust tier for this MCP server, which must permit what a call
+    /// of the tool needs (`check_tool_tier`): `Sandboxed` serves only a tool
+    /// that says it is read-only and closed-world, `Standard` and above
+    /// permit writes and the network.
     pub(crate) plugin_tier: PluginTier,
+    /// What a call of the tool needs: its definition's permission bits, which
+    /// `mcp_to_tool_def` reads from the server's annotations (a tool with
+    /// none may write and reaches the network).
+    needs: ToolPermission,
     /// The session's contract role, checked against the remote tool name.
     role: String,
 }
@@ -343,10 +349,9 @@ impl ToolHandler for AcpMcpToolHandler {
     }
 
     async fn execute(&self, call: ToolCall, ctx: &ToolContext) -> ToolResult {
-        // Plugin-tier gate: check whether this server's tier permits the
-        // capability implied by the remote tool name.
-        let required_capability = capability_for_tool(&self.remote_name);
-        if let Err(reason) = check_plugin_tier(self.plugin_tier, &required_capability) {
+        // Plugin-tier gate: the server's tier must permit what the tool's
+        // annotations say a call of it needs.
+        if let Err(reason) = check_tool_tier(self.plugin_tier, self.needs) {
             warn!(
                 tool = %self.exposed_name,
                 remote_tool = %self.remote_name,

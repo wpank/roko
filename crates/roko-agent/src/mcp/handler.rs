@@ -6,20 +6,30 @@
 //! static resolver for built-in tools first.
 //!
 //! It also holds each call to its server's trust tier, the `tier` of the
-//! server in the MCP config: a tool whose name implies a capability the tier
-//! does not permit ([`capability_for_tool`], [`check_plugin_tier`]) resolves
-//! to a [`DeniedToolHandler`]. The check fails closed: a server whose tier
-//! the resolver was not given is `Sandboxed`, the config's default
-//! (gap-20e58c).
+//! server in the MCP config: a tool that needs a capability the tier does not
+//! permit ([`check_tool_tier`]) resolves to a [`DeniedToolHandler`]. What a
+//! tool needs is what its server's annotations say (`readOnlyHint`,
+//! `destructiveHint`, `openWorldHint`), read once into its definition's
+//! permission bits ([`EffectiveHints::permission`]), never words in its
+//! name: `merge_pr` reads as a read by name, and is a destructive write by
+//! its annotations (gap-dc69ae). The check fails closed twice over: a server
+//! whose tier the resolver was not given is `Sandboxed`, the config's default
+//! (gap-20e58c), and a tool whose definition it was not given, or whose
+//! server sends no annotations, may write and reaches the network, as the
+//! MCP spec's defaults say.
+//!
+//! [`EffectiveHints::permission`]: super::client::EffectiveHints::permission
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use roko_core::plugin::PluginTier;
-use roko_core::tool::{ToolCall, ToolContext, ToolError, ToolHandler, ToolResult};
+use roko_core::tool::{
+    ToolCall, ToolContext, ToolDef, ToolError, ToolHandler, ToolPermission, ToolResult,
+};
 
-use super::client::{McpContent, McpError, McpToolResult};
+use super::client::{McpContent, McpError, McpToolAnnotations, McpToolResult};
 use super::error_accumulator::McpErrorAccumulator;
 use super::{McpClient, Transport};
 use crate::dispatcher::HandlerResolver;
@@ -36,6 +46,10 @@ pub struct McpHandlerResolver<T: Transport> {
     /// Each server's trust tier, which `resolve` checks every MCP tool
     /// against. A server missing here is `Sandboxed`.
     server_tiers: HashMap<String, PluginTier>,
+    /// What a call of each tool needs, by its `{server}.{tool}` name: its
+    /// definition's permission bits. A tool missing here needs what an
+    /// unannotated one does.
+    tool_needs: HashMap<String, ToolPermission>,
 }
 
 impl<T: Transport> McpHandlerResolver<T> {
@@ -53,6 +67,7 @@ impl<T: Transport> McpHandlerResolver<T> {
             mcp_clients,
             error_accumulator: None,
             server_tiers: HashMap::new(),
+            tool_needs: HashMap::new(),
         }
     }
 
@@ -70,13 +85,27 @@ impl<T: Transport> McpHandlerResolver<T> {
     /// Give the servers their trust tiers, the `tier` each has in the MCP
     /// config.
     ///
-    /// `resolve` verifies that a server's tier permits the capability implied
-    /// by the tool name; a server missing from `tiers` is
+    /// `resolve` verifies that a server's tier permits what a call of the
+    /// tool needs ([`check_tool_tier`]); a server missing from `tiers` is
     /// [`PluginTier::Sandboxed`]. If the tier check fails, a
     /// [`DeniedToolHandler`] is returned instead of the live MCP handler.
     #[must_use]
     pub fn with_server_tiers(mut self, tiers: HashMap<String, PluginTier>) -> Self {
         self.server_tiers = tiers;
+        self
+    }
+
+    /// Give the resolver the definitions of the servers' tools, whose
+    /// permission bits ([`mcp_to_tool_def`](super::mcp_to_tool_def) reads
+    /// them from each tool's annotations) say what a call of it needs. A
+    /// tool not among `tools` needs what an unannotated tool does: to write
+    /// and to reach the network.
+    #[must_use]
+    pub fn with_tools(mut self, tools: &[ToolDef]) -> Self {
+        self.tool_needs = tools
+            .iter()
+            .map(|tool| (tool.name.clone(), tool.permission))
+            .collect();
         self
     }
 
@@ -96,15 +125,18 @@ impl<T: Transport + 'static> HandlerResolver for McpHandlerResolver<T> {
         let (server_name, remote_name) = split_prefixed_tool_name(name)?;
         let client = self.mcp_clients.get(server_name)?;
 
-        // The server's trust tier must permit the capability the tool's name
-        // implies.
+        // The server's trust tier must permit what a call of the tool needs.
         let tier = self
             .server_tiers
             .get(server_name)
             .copied()
             .unwrap_or(PluginTier::Sandboxed);
-        let capability = capability_for_tool(remote_name);
-        if let Err(reason) = check_plugin_tier(tier, &capability) {
+        let needs = self
+            .tool_needs
+            .get(name)
+            .copied()
+            .unwrap_or_else(|| McpToolAnnotations::effective(None).permission());
+        if let Err(reason) = check_tool_tier(tier, needs) {
             tracing::warn!(
                 server = server_name,
                 tool = name,
@@ -112,8 +144,10 @@ impl<T: Transport + 'static> HandlerResolver for McpHandlerResolver<T> {
                 "MCP tier check denied tool"
             );
             let reason = format!(
-                "{reason}: MCP server `{server_name}` is tier `{}` (`sandboxed` when its MCP \
-                 config sets no \"tier\"); a higher \"tier\" for it there allows `{name}`",
+                "{reason}, which `{name}` needs by its MCP annotations (a tool with none may \
+                 write and reach the network): MCP server `{server_name}` is tier `{}` \
+                 (`sandboxed` when its MCP config sets no \"tier\"); a higher \"tier\" for it \
+                 there allows `{name}`",
                 tier.label()
             );
             return Some(Arc::new(DeniedToolHandler::new(name, reason)));
@@ -132,31 +166,36 @@ impl<T: Transport + 'static> HandlerResolver for McpHandlerResolver<T> {
 
 // ─── Tier-check helpers ─────────────────────────────────────────────
 
-/// Map a remote MCP tool name to the primary [`Capability`] it requires.
+/// Whether an MCP server of trust tier `tier` may serve a call that needs
+/// `needs`, a tool definition's permission bits: each capability they name
+/// (reading, writing, running commands, the network) must pass
+/// [`check_plugin_tier`]. The error is the first capability the tier
+/// refuses.
 ///
-/// Write-oriented tools map to [`Capability::WritePath`], execution tools
-/// to [`Capability::Exec`], network tools to [`Capability::Network`], and
-/// everything else to [`Capability::ReadPath`] (the least-privilege default).
-#[must_use]
-pub fn capability_for_tool(tool_name: &str) -> Capability {
-    let lower = tool_name.to_ascii_lowercase();
-    if lower.contains("write") || lower.contains("edit") || lower.contains("create") {
-        Capability::WritePath(std::path::PathBuf::from("/"))
-    } else if lower.contains("bash")
-        || lower.contains("exec")
-        || lower.contains("run")
-        || lower.contains("shell")
-        || lower.contains("command")
-    {
-        Capability::Exec("*".into())
-    } else if lower.contains("fetch") || lower.contains("http") || lower.contains("request") {
-        Capability::Network {
-            host: "*".into(),
-            port: 0,
+/// # Errors
+///
+/// The reason [`check_plugin_tier`] gives for the first capability `tier`
+/// does not permit.
+pub fn check_tool_tier(tier: PluginTier, needs: ToolPermission) -> Result<(), String> {
+    let root = || std::path::PathBuf::from("/");
+    let wanted = [
+        (needs.read, Capability::ReadPath(root())),
+        (needs.write, Capability::WritePath(root())),
+        (needs.exec || needs.git, Capability::Exec("*".into())),
+        (
+            needs.network,
+            Capability::Network {
+                host: "*".into(),
+                port: 0,
+            },
+        ),
+    ];
+    for (needed, capability) in wanted {
+        if needed {
+            check_plugin_tier(tier, &capability)?;
         }
-    } else {
-        Capability::ReadPath(std::path::PathBuf::from("/"))
     }
+    Ok(())
 }
 
 /// A [`ToolHandler`] that always returns [`ToolError::PermissionDenied`].
@@ -330,7 +369,7 @@ fn mcp_result_text(content: &[McpContent]) -> String {
 mod tests {
     use super::*;
     use crate::dispatcher::ToolDispatcher;
-    use crate::mcp::{McpRequest, McpResponse, McpToolDef, mcp_to_tool_def};
+    use crate::mcp::{McpRequest, McpResponse, McpToolAnnotations, McpToolDef, mcp_to_tool_def};
     use roko_core::tool::{ToolRegistry, VecToolRegistry};
     use serde_json::json;
     use std::sync::Mutex;
@@ -403,7 +442,7 @@ mod tests {
             }),
         )]));
         let client = Arc::new(McpClient::new(Arc::clone(&transport)));
-        let registry = Arc::new(VecToolRegistry::from_tools(vec![mcp_to_tool_def(
+        let echo = mcp_to_tool_def(
             &McpToolDef {
                 name: "echo".to_string(),
                 description: Some("Echo".to_string()),
@@ -412,20 +451,27 @@ mod tests {
                     "properties": {"text": {"type": "string"}},
                     "required": ["text"]
                 })),
-                // A local echo: closed-world, so the test context, which
-                // grants no network, may call it.
-                annotations: Some(crate::mcp::client::McpToolAnnotations {
+                // A local echo: read-only and closed-world, so the test
+                // context, which grants no network, and the default
+                // `sandboxed` tier both let it run.
+                annotations: Some(McpToolAnnotations {
+                    read_only_hint: Some(true),
                     open_world_hint: Some(false),
                     ..Default::default()
                 }),
             },
             "local",
-        )])) as Arc<dyn ToolRegistry>;
+        );
+        let registry =
+            Arc::new(VecToolRegistry::from_tools(vec![echo.clone()])) as Arc<dyn ToolRegistry>;
 
-        let resolver: Arc<dyn HandlerResolver> = Arc::new(McpHandlerResolver::new(
-            Arc::new(|_: &str| None),
-            HashMap::from([("local".to_string(), client)]),
-        ));
+        let resolver: Arc<dyn HandlerResolver> = Arc::new(
+            McpHandlerResolver::new(
+                Arc::new(|_: &str| None),
+                HashMap::from([("local".to_string(), client)]),
+            )
+            .with_tools(&[echo]),
+        );
         let dispatcher = ToolDispatcher::new_unguarded(Arc::clone(&registry), resolver);
 
         let result = dispatcher
@@ -474,10 +520,12 @@ mod tests {
         let client = Arc::new(McpClient::new(Arc::clone(&transport)));
         let accumulator = McpErrorAccumulator::new();
 
+        // A trusted server, whose tier lets the unannotated tool reach it.
         let resolver = McpHandlerResolver::new(
             Arc::new(|_: &str| None),
             HashMap::from([("git".to_string(), client)]),
         )
+        .with_server_tiers(HashMap::from([("git".to_string(), PluginTier::Trusted)]))
         .with_error_accumulator(accumulator.clone());
 
         let handler = resolver.resolve("git.status").expect("handler");
@@ -553,6 +601,7 @@ mod tests {
             Arc::new(|_: &str| None),
             HashMap::from([("fs".to_string(), client)]),
         )
+        .with_tools(&[local_read("fs", "read_file")])
         .with_error_accumulator(accumulator.clone());
 
         let handler = resolver.resolve("fs.read_file").expect("handler");
@@ -655,8 +704,9 @@ mod tests {
     }
 
     /// gap-20e58c: a resolver given no tiers fails closed: every server is
-    /// `Sandboxed`, so a write tool is refused, naming the tier, and a read
-    /// tool reaches the server.
+    /// `Sandboxed`, so a tool that may write (here one the resolver has no
+    /// definition of) is refused, naming the tier, and a read-only,
+    /// closed-world tool reaches the server.
     #[tokio::test]
     async fn a_resolver_without_tiers_holds_every_server_to_sandboxed() {
         let transport = Arc::new(MockTransport::new(vec![ok_response(
@@ -667,7 +717,8 @@ mod tests {
         let resolver = McpHandlerResolver::new(
             Arc::new(|_: &str| None),
             HashMap::from([("fs".to_string(), client)]),
-        );
+        )
+        .with_tools(&[local_read("fs", "read_file")]);
         let ctx = ToolContext::testing("/tmp/mcp-tier-default");
 
         let write = resolver
@@ -690,67 +741,75 @@ mod tests {
         assert_eq!(transport.take_requests().len(), 1, "only the read was sent");
     }
 
-    // ─── capability_for_tool tests ──────────────────────────────────
+    // ─── check_tool_tier tests ──────────────────────────────────────
 
-    #[test]
-    fn capability_for_write_tools() {
-        assert!(matches!(
-            capability_for_tool("write_file"),
-            Capability::WritePath(_)
-        ));
-        assert!(matches!(
-            capability_for_tool("edit_file"),
-            Capability::WritePath(_)
-        ));
-        assert!(matches!(
-            capability_for_tool("create_dir"),
-            Capability::WritePath(_)
-        ));
+    /// A tool of `server` whose annotations say it only reads, locally:
+    /// read-only and closed-world.
+    fn local_read(server: &str, name: &str) -> ToolDef {
+        mcp_to_tool_def(
+            &McpToolDef {
+                name: name.to_string(),
+                description: None,
+                input_schema: None,
+                annotations: Some(McpToolAnnotations {
+                    read_only_hint: Some(true),
+                    open_world_hint: Some(false),
+                    ..Default::default()
+                }),
+            },
+            server,
+        )
     }
 
+    /// gap-dc69ae: what a tool needs comes from its annotations, read into
+    /// its definition's permission bits, whatever its name says: a
+    /// `sandboxed` tier serves only a read-only, closed-world tool, a tool
+    /// with no annotations needs `standard`, and `untrusted` serves nothing.
     #[test]
-    fn capability_for_exec_tools() {
-        assert!(matches!(capability_for_tool("bash"), Capability::Exec(_)));
-        assert!(matches!(
-            capability_for_tool("run_command"),
-            Capability::Exec(_)
-        ));
-        assert!(matches!(
-            capability_for_tool("exec_script"),
-            Capability::Exec(_)
-        ));
-        assert!(matches!(capability_for_tool("shell"), Capability::Exec(_)));
-    }
+    fn a_tools_annotations_decide_the_tier_it_needs() {
+        let needs = |annotations: Option<McpToolAnnotations>| {
+            McpToolAnnotations::effective(annotations.as_ref()).permission()
+        };
+        let hints = |read_only: bool, destructive: bool, open_world: bool| {
+            Some(McpToolAnnotations {
+                read_only_hint: Some(read_only),
+                destructive_hint: Some(destructive),
+                open_world_hint: Some(open_world),
+                ..Default::default()
+            })
+        };
+        let local_read = needs(hints(true, false, false));
+        let remote_read = needs(hints(true, false, true));
+        let local_write = needs(hints(false, false, false));
+        let merge = needs(hints(false, true, true));
+        // Conflicting claims take the dangerous one: a tool that says it is
+        // destructive writes, whatever readOnlyHint says.
+        let conflicting = needs(hints(true, true, false));
+        let unannotated = needs(None);
+        assert!(conflicting.write);
+        assert!(unannotated.write && unannotated.network);
 
-    #[test]
-    fn capability_for_network_tools() {
-        assert!(matches!(
-            capability_for_tool("web_fetch"),
-            Capability::Network { .. }
-        ));
-        assert!(matches!(
-            capability_for_tool("http_get"),
-            Capability::Network { .. }
-        ));
-        assert!(matches!(
-            capability_for_tool("request"),
-            Capability::Network { .. }
-        ));
-    }
-
-    #[test]
-    fn capability_for_read_tools() {
-        assert!(matches!(
-            capability_for_tool("read_file"),
-            Capability::ReadPath(_)
-        ));
-        assert!(matches!(
-            capability_for_tool("list_dir"),
-            Capability::ReadPath(_)
-        ));
-        assert!(matches!(
-            capability_for_tool("grep"),
-            Capability::ReadPath(_)
-        ));
+        for (needs, sandboxed) in [
+            (local_read, true),
+            (remote_read, false),
+            (local_write, false),
+            (merge, false),
+            (conflicting, false),
+            (unannotated, false),
+        ] {
+            assert_eq!(
+                check_tool_tier(PluginTier::Sandboxed, needs).is_ok(),
+                sandboxed,
+                "{needs:?}"
+            );
+            assert!(
+                check_tool_tier(PluginTier::Standard, needs).is_ok(),
+                "{needs:?}"
+            );
+            assert!(
+                check_tool_tier(PluginTier::Untrusted, needs).is_err(),
+                "{needs:?}"
+            );
+        }
     }
 }

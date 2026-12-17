@@ -222,7 +222,9 @@ to the natural pass rate of the system:
 - The full 7-rung pipeline is slow (minutes per task). For quick iterations, lower
   rungs can be selected via `[gates] max_rung = 2` in config.
 - Adaptive thresholds can drift if the input distribution shifts (e.g., suddenly doing
-  much harder tasks). The conductor's 12 watchers monitor for threshold degradation.
+  much harder tasks). The per-rung drift detectors (CUSUM, EWMA chart, BOCPD) are parked
+  behind roko-gate's `spc` feature, and the conductor's watchers read an attempt's
+  turns and a task's verify runs, not the thresholds.
 - LlmJudgeGate (Rung 6) adds LLM API cost on top of the agent's cost. This is
   acceptable because it catches issues that syntactic gates cannot, but it means
   full-rung verification costs ~1.5x a single agent call.
@@ -558,7 +560,7 @@ the mapping influenced real design choices about how to decompose agent capabili
 | Procedural memory | PlaybookStore (when/then patterns) | roko-learn |
 | Decision-making | CascadeRouter + DaimonState | roko-learn + roko-daimon |
 | Action | AgentDispatcher (12 LLM backends) | roko-agent |
-| Perception | Conductor observers (12 watchers) | roko-conductor |
+| Perception | Conductor watchers over a Graph run's attempts | roko-conductor |
 | Learning | Online (feedback) + Offline (dreams) | roko-learn + roko-dreams |
 | Grounding | Gates verify against reality | roko-gate |
 
@@ -581,9 +583,11 @@ action. This produced several concrete design improvements:
    of agent behavior. This justified building roko-daimon as a dedicated crate
    rather than burying temperature adjustment inside the dispatch loop.
 
-4. **Perception as distinct from action.** The conductor's 12 watchers are passive
-   observers that detect anomalies, separate from the agents that take action. This
-   separation prevents the system from acting on incomplete information.
+4. **Perception as distinct from action.** The conductor's watchers are pure: they read
+   a stream of signals and return intervention signals, with no side effects. roko-cli's
+   supervision acts on the conductor's decision (a restart cancels the attempt), apart
+   from the agents that do the work. This separation prevents the system from acting
+   on incomplete information.
 
 5. **Grounding through verification.** CoALA emphasizes that agent decisions must be
    grounded in reality. The gate pipeline is the grounding mechanism: it connects LLM
@@ -594,7 +598,7 @@ action. This produced several concrete design improvements:
 - `crates/roko-learn/` (episodic + procedural memory, model routing decisions)
 - `crates/roko-daimon/` (affect engine with PAD vectors and somatic markers)
 - `crates/roko-dreams/` (offline learning with 7-phase consolidation cycle)
-- `crates/roko-conductor/` (perception: 12 watchers with circuit breaker)
+- `crates/roko-conductor/` (perception: watchers and a circuit breaker)
 - `crates/roko-agent/` (action: 12 LLM backends with tool loop)
 - `crates/roko-gate/` (grounding: gates verify against reality)
 

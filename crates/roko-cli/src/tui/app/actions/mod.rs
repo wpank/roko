@@ -400,7 +400,7 @@ impl App {
             ..Default::default()
         };
 
-        let jobs_dir = self.workdir.join(".roko").join("jobs");
+        let jobs_dir = roko_fs::RokoLayout::for_project(&self.workdir).jobs_dir();
         if let Err(e) = std::fs::create_dir_all(&jobs_dir) {
             self.notifications
                 .push_back(super::super::modals::Notification::error(&format!(

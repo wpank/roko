@@ -1941,7 +1941,7 @@ pub(crate) async fn cmd_plugin(cli: &Cli, cmd: PluginCmd) -> Result<i32> {
 async fn plugin_list(cli: &Cli, workdir: &Path) -> Result<i32> {
     let extensions_dir = RokoLayout::for_project(&workdir).extensions_dir();
     let plugins_dir = workdir.join("plugins");
-    let roko_plugins = workdir.join(".roko").join("plugins");
+    let roko_plugins = RokoLayout::for_project(workdir).plugins_dir();
     let catalog =
         roko_cli::runner::extension_loader::resolve_plugin_tool_catalog(&workdir, &[], &[])?;
     let all_plugins = catalog.plugins();
@@ -2119,9 +2119,8 @@ async fn plugin_install(workdir: &Path, source: String) -> Result<i32> {
         .with_context(|| format!("load plugin manifest {}", manifest_path.display()))?;
 
     // Copy to .roko/plugins/<name>/
-    let install_dir = workdir
-        .join(".roko")
-        .join("plugins")
+    let install_dir = RokoLayout::for_project(workdir)
+        .plugins_dir()
         .join(&manifest.plugin.name);
     std::fs::create_dir_all(&install_dir)?;
 
@@ -2205,7 +2204,7 @@ async fn plugin_publish(
 
 /// `roko config plugins remove`: remove the installed plugin `name`.
 async fn plugin_remove(workdir: &Path, name: String) -> Result<i32> {
-    let install_dir = workdir.join(".roko").join("plugins").join(&name);
+    let install_dir = RokoLayout::for_project(workdir).plugins_dir().join(&name);
     if !install_dir.exists() {
         anyhow::bail!(
             "plugin `{name}` is not installed (expected at: {})",

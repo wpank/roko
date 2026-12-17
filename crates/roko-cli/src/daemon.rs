@@ -752,20 +752,7 @@ pub async fn daemon_status(workdir: &Path) -> Result<()> {
     }
 
     // PID is alive and HTTP is healthy — fetch richer IPC status.
-    let socket_path = daemon_bound_socket_path(&workdir);
-    let ipc_result: Option<DaemonStatusResponse> = match UnixStream::connect(&socket_path).await {
-        Err(_) => None,
-        Ok(mut stream) => {
-            let _ = stream.write_all(b"status").await;
-            let _ = stream.shutdown().await;
-            let mut buf = Vec::new();
-            if stream.read_to_end(&mut buf).await.is_ok() {
-                serde_json::from_slice(&buf).ok()
-            } else {
-                None
-            }
-        }
-    };
+    let ipc_result = ipc_status(&daemon_bound_socket_path(&workdir)).await;
 
     print_daemon_status_table(
         info.state.clone(),
@@ -1074,11 +1061,28 @@ async fn print_recent_daemon_logs(path: &Path, lines: usize) -> Result<()> {
     Ok(())
 }
 
+/// What the daemon's `status` command reports, the `data` of its
+/// [`DaemonResponse`] ([`dispatch_daemon_cmd`]).
 #[derive(Debug, Deserialize)]
 struct DaemonStatusResponse {
     active_agents: usize,
     subscriptions: usize,
     uptime_secs: u64,
+}
+
+/// Ask the daemon listening on `socket_path` for its status; `None` when it
+/// cannot be asked, refuses, or its reply cannot be read.
+async fn ipc_status(socket_path: &Path) -> Option<DaemonStatusResponse> {
+    let mut stream = UnixStream::connect(socket_path).await.ok()?;
+    let _ = stream.write_all(b"status").await;
+    let _ = stream.shutdown().await;
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.ok()?;
+    let reply: DaemonResponse = serde_json::from_slice(&buf).ok()?;
+    if !reply.ok {
+        return None;
+    }
+    serde_json::from_value(reply.data).ok()
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -2322,6 +2326,45 @@ mod tests {
         assert_eq!(again, bound);
         remove_daemon_socket(&workdir);
         assert!(!short_dir.exists());
+    }
+
+    /// bug-e81ad3: `roko daemon status` reads the uptime, agents and
+    /// subscriptions a running daemon reports over its IPC socket.
+    #[tokio::test]
+    async fn daemon_status_reads_the_ipc_status_reply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let workdir = dir.path();
+        let deploy_backend = Arc::from(
+            roko_serve::deploy::create_backend("manual", None, None, None)
+                .expect("manual backend"),
+        );
+        let runtime = crate::serve_runtime::RokoCliRuntime::new(
+            crate::config::Config::default(),
+            crate::config::RepoRegistry::default(),
+        );
+        let state = Arc::new(
+            AppState::new(
+                workdir.to_path_buf(),
+                runtime.into_arc(),
+                roko_core::config::schema::RokoConfig::default(),
+                deploy_backend,
+            )
+            .expect("serve state"),
+        );
+        let shutdown = CancellationToken::new();
+        let server = start_ipc_server(Arc::clone(&state), shutdown.clone())
+            .await
+            .expect("the daemon's IPC socket");
+
+        let status = ipc_status(&daemon_bound_socket_path(workdir))
+            .await
+            .expect("the daemon's status");
+        assert_eq!(status.active_agents, 0);
+        assert_eq!(status.subscriptions, state.subscriptions.all().len());
+        assert!(status.uptime_secs < 60, "{status:?}");
+
+        shutdown.cancel();
+        server.await.expect("the IPC server stops");
     }
 
     /// Verify that a dead PID results in `Stale` and that stale runtime files

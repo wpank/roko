@@ -1,15 +1,17 @@
-//! The plan rules: every finding `roko plan validate`, plan generation, plan
-//! authoring and the runner's plan loader can report about a plan, in one
-//! table ([`ALL`]).
+//! The plan rules: every finding `roko plan validate`, plan generation, the
+//! editor's save and the runner's plan loader can report about a plan, in
+//! one table ([`ALL`]).
 //!
-//! "Can this plan run?" is answered in several places: the lint
-//! (`plan_validate`, with the checks it runs from `task_parser` and
-//! `plan_generate`), the execution policy (`plan_policy`, which the runner's
-//! plan loader also enforces), the authoring save (`plan_authoring`) and
-//! roko-gate's acceptance-contract shape checks. Each of them reports a
-//! finding as one of the rules below, so that a rule id is spelled in one
-//! place, its severity and whether it stops a run are decided in one place,
-//! and a consumer that treats a rule specially names the rule, not a string.
+//! A plan is checked by several checks: the lint (`plan_validate`, with the
+//! checks it runs from `task_parser` and `plan_generate`), the execution
+//! policy (`plan_policy`) and roko-gate's acceptance-contract shape checks.
+//! The lint runs the others, and every layer that asks "can this plan run?"
+//! asks it through the lint's per-plan check (`plan_validate`'s
+//! `validate_plan_text`, and the directory validation built on it). Each
+//! check reports a finding as one of the rules below, so that a rule id is
+//! spelled in one place, its severity and whether it stops a run are decided
+//! in one place, and a consumer that treats a rule specially names the rule,
+//! not a string.
 //!
 //! Invariants:
 //! - A rule's `id` is the string `rule_id` holds in `plan validate --json`,
@@ -17,12 +19,16 @@
 //! - [`PlanRule::severity`] is the severity a finding has unless its check
 //!   says otherwise for that case (a [`Diagnostic::with_severity`] call
 //!   beside it); a rule whose findings can be errors has `Error` here.
-//! - [`PlanRule::blocks_run`] is what `plan run`'s preflight, the runner's
-//!   plan loader, serve's run and the portal's run button refuse: an
-//!   error-severity finding of a rule that blocks. `plan validate` exits 1
+//! - [`PlanRule::blocks_run`] is what refuses a plan: `plan run`'s
+//!   preflight, serve's run, the editor's save (serve's validate, save and
+//!   create routes, `roko plan revise`) and the runner's plan loader refuse
+//!   it on exactly the error-severity findings of rules that block
+//!   ([`PlanDiagnostics::blocking`]), and show every other finding as a
+//!   warning, which the portal's run button reads. `plan validate` exits 1
 //!   on any error, and with `--strict` on any warning, whatever the rule.
 //!
 //! [`Diagnostic::with_severity`]: crate::plan_validate::Diagnostic::with_severity
+//! [`PlanDiagnostics::blocking`]: crate::plan_validate::PlanDiagnostics::blocking
 
 use serde::Serialize;
 
@@ -48,10 +54,8 @@ pub enum Layer {
     /// (`plan_generate`), which the lint runs when it has a workspace.
     Generation,
     /// The execution policy (`plan_policy`): budgets and declared context,
-    /// which the runner's plan loader enforces too.
+    /// which the lint runs when it has a workspace.
     Policy,
-    /// The authoring save (`plan_authoring`).
-    Authoring,
     /// roko-gate's acceptance-contract shape checks, which the lint runs on a
     /// task's `acceptance_contract`.
     Contract,
@@ -66,7 +70,6 @@ impl Layer {
             Self::Lint => "lint",
             Self::Generation => "generation",
             Self::Policy => "policy",
-            Self::Authoring => "authoring",
             Self::Contract => "contract",
         }
     }
@@ -85,7 +88,7 @@ pub struct PlanRule {
     pub blocks_run: bool,
     /// The rule the lint reports this rule's findings as, when it reports
     /// them as another: the lint then leaves this rule out, so one finding
-    /// is not reported twice.
+    /// is not shown twice, and a plan is still refused on it when it blocks.
     pub lint_reports_as: Option<&'static PlanRule>,
     /// Whether the rule asks whether the plan's tasks.toml is saved, which a
     /// check of the text in hand answers by holding it.
@@ -121,15 +124,6 @@ impl PlanRule {
     const fn warning(id: &'static str, layer: Layer, summary: &'static str) -> Self {
         Self::new(id, Severity::Warning, layer, summary)
     }
-
-    /// Whether a check of a plan's text reports this rule's findings: not
-    /// when the lint reports them as another rule
-    /// ([`Self::lint_reports_as`]), nor when the rule asks whether the text
-    /// is saved ([`Self::checks_saved_file`]).
-    #[must_use]
-    pub const fn reported_on_text(&self) -> bool {
-        self.lint_reports_as.is_none() && !self.checks_saved_file
-    }
 }
 
 /// Two rules are the same rule when their ids are.
@@ -160,7 +154,7 @@ pub fn blocks_run(id: &str) -> bool {
     by_id(id).is_none_or(|rule| rule.blocks_run)
 }
 
-use Layer::{Authoring, Contract, Generation, Lint, Parser, Policy};
+use Layer::{Contract, Generation, Lint, Parser, Policy};
 
 // ---- The lint (plan_validate) ------------------------------------------------
 
@@ -550,14 +544,6 @@ pub static PLAN_ARTIFACT_MISSING: PlanRule = PlanRule {
     )
 };
 
-// ---- The authoring save (plan_authoring) -------------------------------------
-
-pub static PLAN_PARSE: PlanRule = PlanRule::error(
-    "PLAN_PARSE",
-    Authoring,
-    "the plan source an editor or a revision sent does not parse",
-);
-
 // ---- roko-gate's acceptance-contract shape checks ----------------------------
 
 pub static ACCEPT_001: PlanRule = PlanRule::error(
@@ -703,7 +689,6 @@ pub static ALL: &[&PlanRule] = &[
     &PLAN_CONTEXT_RANGE_BUDGET,
     &PLAN_CONTEXT_SYMBOL,
     &PLAN_ARTIFACT_MISSING,
-    &PLAN_PARSE,
     &ACCEPT_001,
     &ACCEPT_002,
     &ACCEPT_003,
@@ -794,7 +779,7 @@ read_files = [{ path = "docs/missing.md" }]
 
     /// Every rule a check reports is in [`ALL`], whichever layer reports it:
     /// the lint and the checks it runs, the policy under the FAST lane's
-    /// bounds, the authoring save, and roko-gate's contract check, the one
+    /// bounds, the editor's save, and roko-gate's contract check, the one
     /// layer that names its rules itself. And every rule this file defines
     /// is in [`ALL`], once.
     #[test]
@@ -858,7 +843,7 @@ read_files = [{ path = "docs/missing.md" }]
         let unregistered: Vec<&String> = emitted.iter().filter(|id| by_id(id).is_none()).collect();
         assert!(unregistered.is_empty(), "unregistered: {unregistered:?}");
         // The fixtures reach every layer, and every contract check.
-        for layer in [Parser, Lint, Policy, Authoring, Contract] {
+        for layer in [Parser, Lint, Policy, Contract] {
             assert!(
                 emitted
                     .iter()
@@ -878,10 +863,15 @@ read_files = [{ path = "docs/missing.md" }]
     /// stops a run, and only overlapping writers leave a plan runnable.
     #[test]
     fn rule_properties_say_what_the_special_cases_were() {
-        assert!(!PLAN_CONTEXT_MISSING.reported_on_text());
         assert_eq!(PLAN_CONTEXT_MISSING.lint_reports_as, Some(&PLAN_031));
         assert!(PLAN_CONTEXT_MISSING.blocks_run);
-        assert!(!PLAN_ARTIFACT_MISSING.reported_on_text());
+        assert!(PLAN_ARTIFACT_MISSING.checks_saved_file);
+        let shown_as_other: Vec<&str> = ALL
+            .iter()
+            .filter(|rule| rule.lint_reports_as.is_some())
+            .map(|rule| rule.id)
+            .collect();
+        assert_eq!(shown_as_other, ["PLAN_CONTEXT_MISSING"]);
         let advisory: Vec<&str> = ALL
             .iter()
             .filter(|rule| rule.severity == Severity::Error && !rule.blocks_run)

@@ -1062,9 +1062,11 @@ pub(super) struct PutPlanSourceRequest {
 
 /// `PUT /api/plans/{id}/source` — overwrite the raw `tasks.toml` for a plan.
 ///
-/// - 200 `{ "saved": true, "errors", "warnings", "diagnostics" }` on success.
+/// - 200 `{ "saved": true, "errors", "warnings", "diagnostics" }` on success,
+///   the plan's other findings among the warnings.
 /// - 422 `{ "code": "invalid_plan", "message", "errors", "warnings", "diagnostics" }`
-///   when validation rejects the content (file on disk untouched).
+///   when a finding keeps the plan from running, as `roko plan run` would
+///   refuse it (file on disk untouched).
 /// - 404 for an unknown plan.
 /// - 409 when an active run already includes the plan (it reads the source
 ///   mid-flight; changing it would corrupt the run).
@@ -1144,7 +1146,8 @@ pub(super) struct ValidatePlanRequest {
 ///
 /// Always returns 200 with `{ "valid", "errors", "warnings", "diagnostics" }`
 /// regardless of whether the plan is valid — an invalid plan is a normal
-/// editing state. `errors` and `warnings` are arrays of lines; the portal
+/// editing state. `errors` and `warnings` are arrays of lines: an error is a
+/// finding that keeps the plan from running, a warning any other. The portal
 /// renders its badge from `valid` and the diagnostics, and anchors each
 /// diagnostic to the task it names via `task_id`.
 ///

@@ -2190,6 +2190,14 @@ fn print_plan_diff(diff: &roko_cli::plan_authoring::PlanDiff, json: bool) -> Res
 /// Run plan validation before `plan run` starts any agents; `no_holdout`
 /// (`--no-holdout`) turns on maximize mode for the spec gate's holdout.
 ///
+/// The plans are refused on exactly the findings that keep a plan from
+/// running, as the runner's plan loader and the editor's save refuse them
+/// ([`plan_validate::ValidationReport::as_refusal`]): every other finding,
+/// a warning or an error of a rule that does not block (two tasks that
+/// could run together but write overlapping files only cost parallelism,
+/// since the engine runs them one after the other), is shown with a refusal
+/// and stops nothing.
+///
 /// Returns `Some(exit_code)` when validation fails, or `None` when the plan
 /// set is valid enough to continue.
 fn validate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> Option<i32> {
@@ -2227,40 +2235,37 @@ fn validate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> Op
         return None;
     }
 
-    // An error of a rule that does not block a run does not stop it: tasks
-    // that could run together but write overlapping files only cost
-    // parallelism, since the engine runs them one after the other.
-    let (advisory, blocking): (Vec<_>, Vec<_>) = report
-        .plans
-        .iter()
-        .flat_map(|plan| &plan.diagnostics)
-        .filter(|diagnostic| diagnostic.severity == plan_validate::Severity::Error)
-        .partition(|diagnostic| !diagnostic.blocks_run());
-    for diagnostic in advisory {
-        tracing::warn!(
-            rule = %diagnostic.rule_id,
-            plan_id = diagnostic.plan_id.as_deref().unwrap_or_default(),
-            message = %diagnostic.message,
-            "plan validation finding; the plan still runs"
-        );
-    }
-    if blocking.is_empty() {
+    let refusal = report.as_refusal();
+    if refusal.totals.errors == 0 {
+        for diagnostic in report
+            .plans
+            .iter()
+            .flat_map(|plan| &plan.diagnostics)
+            .filter(|diagnostic| diagnostic.severity == plan_validate::Severity::Error)
+        {
+            tracing::warn!(
+                rule = %diagnostic.rule_id,
+                plan_id = diagnostic.plan_id.as_deref().unwrap_or_default(),
+                message = %diagnostic.message,
+                "plan validation finding; the plan still runs"
+            );
+        }
         spec_gate_before_run(plans_dir, workdir, no_holdout)
     } else {
         // On stderr as well as in the log: without `--verbose` an operator
         // sees no tracing output (gap-5043c6: in the run's own words).
-        let view = validate_view(&report, plans_dir, workdir, None, false);
+        let view = validate_view(&refusal, plans_dir, workdir, None, false);
         let view = plan_validate::ValidateView {
             before_run: true,
             ..view
         };
         let style = roko_cli::term_style::Style::stderr();
-        let mut lines = plan_validate::view_lines(&report, &view, style);
-        if let Some(next) = plan_validate::next_command(&report, &view) {
+        let mut lines = plan_validate::view_lines(&refusal, &view, style);
+        if let Some(next) = plan_validate::next_command(&refusal, &view) {
             lines.extend(roko_cli::term_style::next_lines(style, &next));
         }
         eprintln!("{}", lines.join("\n"));
-        tracing::error!(report = %plan_validate::render_text(&report), "plan validation failed — fix the errors above before running");
+        tracing::error!(report = %plan_validate::render_text(&refusal), "plan validation failed — fix the errors above before running");
         Some(1)
     }
 }
@@ -3209,6 +3214,7 @@ id = "T1"
 title = "Consume foundation"
 role = "researcher"
 depends_on_plan = ["missing-foundation"]
+verify = [{ phase = "test", command = "true" }]
 "#,
         )
         .expect("write consumer plan");
@@ -3280,6 +3286,66 @@ verify = [{{ phase = "test", command = "cargo test -p demo --lib retry" }}]
 
         write_plan("");
         assert_eq!(validate_before_run(&plans, workspace.path(), false), None);
+    }
+
+    /// gap-9310eb: `plan run` refuses a plan before any agent starts on every
+    /// finding that keeps it from running, as the runner's plan loader and
+    /// the editor's save do: a read prerequisite that is missing, which the
+    /// lint shows as a PLAN_031 warning, stops it as PLAN_CONTEXT_MISSING.
+    /// Once the file is there it runs, and so does a plan whose only error
+    /// is PLAN_CONCURRENT_OVERLAP.
+    #[test]
+    fn plan_run_refuses_what_the_loader_refuses_before_it_starts() {
+        let workspace = tempdir().expect("tempdir");
+        let plans = workspace.path().join("plans");
+        let write_plan = |id: &str, extra: &str, max_parallel: u32| {
+            std::fs::create_dir_all(plans.join(id)).expect("plan dir");
+            let tasks = format!(
+                r#"
+[meta]
+plan = "{id}"
+max_parallel = {max_parallel}
+
+[[task]]
+id = "T1"
+title = "Write the parser"
+role = "implementer"
+files = ["src/parser.rs"]
+{extra}
+[[task.verify]]
+phase = "test"
+command = "test -f src/parser.rs"
+
+[[task]]
+id = "T2"
+title = "Document the parser"
+role = "implementer"
+files = ["src/parser.rs"]
+
+[[task.verify]]
+phase = "test"
+command = "grep -q '///' src/parser.rs"
+"#
+            );
+            std::fs::write(plans.join(id).join("tasks.toml"), tasks).expect("write the plan");
+            plans.join(id)
+        };
+
+        let reads = write_plan(
+            "reads",
+            "[task.context]\nread_files = [{ path = \"docs/grammar.md\" }]\n",
+            1,
+        );
+        assert_eq!(
+            validate_before_run(&reads, workspace.path(), false),
+            Some(1)
+        );
+        std::fs::create_dir_all(workspace.path().join("docs")).expect("docs dir");
+        std::fs::write(workspace.path().join("docs/grammar.md"), "# Grammar\n").expect("doc");
+        assert_eq!(validate_before_run(&reads, workspace.path(), false), None);
+
+        let overlap = write_plan("overlap", "", 2);
+        assert_eq!(validate_before_run(&overlap, workspace.path(), false), None);
     }
 
     /// 3211: `plan run` refuses a plan whose verify step can never fail

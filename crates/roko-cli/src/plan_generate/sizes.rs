@@ -769,7 +769,7 @@ mod tests {
                 .plans
                 .iter()
                 .flat_map(|plan| &plan.diagnostics)
-                .filter(|diagnostic| diagnostic.rule_id == "PLAN_064")
+                .filter(|diagnostic| diagnostic.is(&crate::plan_rules::PLAN_064))
                 .map(|diagnostic| diagnostic.message.clone())
                 .collect::<Vec<_>>()
         };

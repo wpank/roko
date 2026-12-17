@@ -284,27 +284,45 @@ mod tests {
         assert!(all.iter().all(|entry| entry.id != "k3"));
     }
 
+    /// q-2f6253 (Will's decision of 2026-12-15, "Promote via
+    /// PromotionRule"): a confidence change promotes an entry only by
+    /// `PromotionRule`. A Working entry confirmed in three contexts becomes
+    /// Consolidated once its confidence clears the rule's floor; one confirmed
+    /// in none stays Working at any confidence.
     #[test]
-    fn update_confidence_clamps_and_promotes_tier() {
+    fn update_confidence_clamps_and_promotes_by_the_promotion_rule() {
         let tmp = TempDir::new().expect("tempdir");
         let mut store = KnowledgeStore::new(tmp.path().join("neuro").join("knowledge.jsonl"));
-        let mut knowledge = entry(
-            KnowledgeKind::Insight,
-            "confidence-up",
-            "Confidence reinforcement should promote validated knowledge.",
-            &["confidence"],
-            0.89,
-            &["ep1"],
-            Utc::now(),
+        let working = |id: &str, content: &str, contexts: &[&str]| {
+            let mut knowledge = entry(
+                KnowledgeKind::Insight,
+                id,
+                content,
+                &["confidence"],
+                0.89,
+                &["ep1"],
+                Utc::now(),
+            );
+            knowledge.tier = KnowledgeTier::Working;
+            knowledge.distinct_contexts = contexts.iter().map(|c| (*c).to_owned()).collect();
+            knowledge
+        };
+        let confirmed = working(
+            "confirmed",
+            "Confidence reinforcement promotes knowledge confirmed across contexts.",
+            &["plan-a:T1", "plan-b:T2", "plan-c:T3"],
         );
-        knowledge.tier = KnowledgeTier::Working;
-        store.add(knowledge).expect("add knowledge");
+        let unconfirmed = working(
+            "unconfirmed",
+            "Usage alone never promotes an unconfirmed entry past its tier.",
+            &[],
+        );
+        store.add(confirmed).expect("add confirmed");
+        store.add(unconfirmed).expect("add unconfirmed");
 
-        assert!(
-            store
-                .update_confidence("confidence-up", 0.20)
-                .expect("update confidence")
-        );
+        for id in ["confirmed", "unconfirmed"] {
+            assert!(store.update_confidence(id, 0.20).expect("update"), "{id}");
+        }
         assert!(
             !store
                 .update_confidence("missing", 0.20)
@@ -312,9 +330,53 @@ mod tests {
         );
 
         let all = store.read_all().expect("read all");
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].confidence, 1.0);
-        assert_eq!(all[0].tier, KnowledgeTier::Consolidated);
+        let tier = |id: &str| {
+            let stored = all.iter().find(|entry| entry.id == id).expect(id);
+            assert_eq!(stored.confidence, 1.0, "{id}");
+            stored.tier
+        };
+        assert_eq!(tier("confirmed"), KnowledgeTier::Consolidated);
+        assert_eq!(tier("unconfirmed"), KnowledgeTier::Working);
+    }
+
+    /// q-2f6253: a usage burst that lifts a run-time lesson's confidence to
+    /// 0.9 is no confirmation from another context, so the lesson stays
+    /// Transient; once it has the confirmations `PromotionRule` asks for, the
+    /// next usage moves it one tier, to Working.
+    #[test]
+    fn a_usage_burst_promotes_a_lesson_only_by_the_promotion_rule() {
+        let tmp = TempDir::new().expect("tempdir");
+        let mut store = KnowledgeStore::new(tmp.path().join("neuro").join("knowledge.jsonl"));
+        let mut lesson = entry(
+            KnowledgeKind::StrategyFragment,
+            "lesson",
+            "Run the parser tests before the lexer tests.",
+            &["lesson", "runtime"],
+            0.5,
+            &["ep-1"],
+            Utc::now(),
+        );
+        lesson.tier = KnowledgeTier::Transient;
+        store.add(lesson).expect("add lesson");
+        let stored = |store: &KnowledgeStore| store.read_all().expect("read").remove(0);
+
+        // Twenty successful uses, +0.02 each: 0.5 -> 0.9.
+        let burst = vec![("lesson".to_owned(), true); 19];
+        assert_eq!(store.batch_record_usage(&burst).expect("burst"), 1);
+        store.record_usage("lesson", true).expect("usage");
+        let after_burst = stored(&store);
+        assert!(after_burst.confidence >= 0.9 - 1e-9, "{after_burst:?}");
+        assert_eq!(after_burst.tier, KnowledgeTier::Transient);
+
+        let confirmations = crate::PromotionRule::default().transient_confirmations;
+        store
+            .update_entries(|entry| {
+                entry.confirmation_count = confirmations;
+                true
+            })
+            .expect("confirm");
+        store.record_usage("lesson", true).expect("usage");
+        assert_eq!(stored(&store).tier, KnowledgeTier::Working);
     }
 
     /// A prompt's access is counted (S01 P0-9) without the spaced half-life
@@ -3650,7 +3712,9 @@ mod anti_pattern_tests {
         );
         let entries = store.read_all().expect("read");
         let survivor = entries.iter().find(|entry| entry.id == "survivor").unwrap();
-        assert_eq!(survivor.tier, KnowledgeTier::Consolidated);
+        // Immunity raises its confidence; with no confirmations, PromotionRule
+        // leaves its tier (q-2f6253).
+        assert_eq!(survivor.tier, KnowledgeTier::Transient);
         assert!(survivor.confidence >= 0.9);
         let discredited = entries
             .iter()
@@ -3658,6 +3722,34 @@ mod anti_pattern_tests {
             .unwrap();
         assert_eq!(discredited.confidence, 0.4);
         assert!(!discredited.falsifier.as_ref().unwrap().active);
+    }
+
+    /// q-2f6253: a falsifier's immunity promotes an entry only by
+    /// `PromotionRule`, one tier at a time: a survivor with the confirmations
+    /// the rule asks for becomes Working, not Consolidated.
+    #[test]
+    fn falsifier_immunity_promotes_only_by_the_promotion_rule() {
+        let (_temp, store) = e24_store();
+        let mut survivor = e24_entry("confirmed-survivor");
+        survivor.confirmation_count = crate::PromotionRule::default().transient_confirmations;
+        survivor.falsifier = Some(Falsifier {
+            predicate: "retries remain bounded".to_string(),
+            observations: 2,
+            violations: 0,
+            last_checked: Utc::now(),
+            active: true,
+        });
+        store.add(survivor).expect("add");
+
+        assert_eq!(
+            store
+                .check_falsifier("confirmed-survivor", false)
+                .expect("check"),
+            FalsifierOutcome::Immunized
+        );
+        let survivor = store.read_all().expect("read").remove(0);
+        assert!(survivor.confidence >= 0.9);
+        assert_eq!(survivor.tier, KnowledgeTier::Working);
     }
 
     #[test]

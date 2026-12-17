@@ -206,10 +206,12 @@ pub(crate) fn merge_results(results: Vec<(SubTask, DispatchResult)>) -> Dispatch
         return DispatchResult {
             text: String::new(),
             model: String::new(),
-            input_tokens: 0,
-            output_tokens: 0,
+            input_tokens: Some(0),
+            output_tokens: Some(0),
             tool_outputs: Vec::new(),
             session_id: None,
+            api_history: None,
+            reasoning: None,
         };
     }
 
@@ -220,23 +222,32 @@ pub(crate) fn merge_results(results: Vec<(SubTask, DispatchResult)>) -> Dispatch
 
     let total = results.len();
     let mut text_parts: Vec<String> = Vec::with_capacity(total);
-    let mut input_tokens: u64 = 0;
-    let mut output_tokens: u64 = 0;
+    // A total is known only when every sub-task's usage is.
+    let mut input_tokens = Some(0_u64);
+    let mut output_tokens = Some(0_u64);
     let mut model = String::new();
     let mut tool_outputs = Vec::new();
     let mut session_id: Option<String> = None;
+    let mut api_history = None;
 
     for (task, result) in results {
         // Label each section by its sub-task number (1-based for humans).
         text_parts.push(format!("**Task {}:** {}", task.index + 1, result.text));
-        input_tokens = input_tokens.saturating_add(result.input_tokens);
-        output_tokens = output_tokens.saturating_add(result.output_tokens);
+        input_tokens = input_tokens
+            .zip(result.input_tokens)
+            .map(|(total, tokens)| total.saturating_add(tokens));
+        output_tokens = output_tokens
+            .zip(result.output_tokens)
+            .map(|(total, tokens)| total.saturating_add(tokens));
         if model.is_empty() {
             model = result.model;
         }
         tool_outputs.extend(result.tool_outputs);
         if result.session_id.is_some() {
             session_id = result.session_id;
+        }
+        if result.api_history.is_some() {
+            api_history = result.api_history;
         }
     }
 
@@ -247,6 +258,8 @@ pub(crate) fn merge_results(results: Vec<(SubTask, DispatchResult)>) -> Dispatch
         output_tokens,
         tool_outputs,
         session_id,
+        api_history,
+        reasoning: None,
     }
 }
 
@@ -352,10 +365,12 @@ mod tests {
         DispatchResult {
             text: text.to_string(),
             model: model.to_string(),
-            input_tokens: input,
-            output_tokens: output,
+            input_tokens: Some(input),
+            output_tokens: Some(output),
             tool_outputs: Vec::new(),
             session_id: None,
+            api_history: None,
+            reasoning: None,
         }
     }
 
@@ -370,8 +385,8 @@ mod tests {
     fn merge_empty_returns_empty() {
         let r = merge_results(vec![]);
         assert!(r.text.is_empty());
-        assert_eq!(r.input_tokens, 0);
-        assert_eq!(r.output_tokens, 0);
+        assert_eq!(r.input_tokens, Some(0));
+        assert_eq!(r.output_tokens, Some(0));
     }
 
     #[test]
@@ -381,8 +396,8 @@ mod tests {
         let merged = merge_results(vec![(task, result)]);
         assert_eq!(merged.text, "hello");
         assert_eq!(merged.model, "claude-sonnet-4-6");
-        assert_eq!(merged.input_tokens, 10);
-        assert_eq!(merged.output_tokens, 20);
+        assert_eq!(merged.input_tokens, Some(10));
+        assert_eq!(merged.output_tokens, Some(20));
     }
 
     #[test]
@@ -393,8 +408,8 @@ mod tests {
             (make_task(0, "task 1"), r1),
             (make_task(1, "task 2"), r2),
         ]);
-        assert_eq!(merged.input_tokens, 25);
-        assert_eq!(merged.output_tokens, 50);
+        assert_eq!(merged.input_tokens, Some(25));
+        assert_eq!(merged.output_tokens, Some(50));
         assert!(merged.text.contains("Task 1"));
         assert!(merged.text.contains("Task 2"));
         assert!(merged.text.contains("---"));
@@ -416,5 +431,15 @@ mod tests {
         r2.session_id = Some("sess-2".to_string());
         let merged = merge_results(vec![(make_task(0, "t1"), r1), (make_task(1, "t2"), r2)]);
         assert_eq!(merged.session_id.as_deref(), Some("sess-2"));
+    }
+
+    #[test]
+    fn merge_knows_a_total_only_when_every_usage_is_known() {
+        let r1 = make_result("r1", "m", 10, 20);
+        let mut r2 = make_result("r2", "m", 1, 1);
+        r2.input_tokens = None;
+        let merged = merge_results(vec![(make_task(0, "t1"), r1), (make_task(1, "t2"), r2)]);
+        assert_eq!(merged.input_tokens, None);
+        assert_eq!(merged.output_tokens, Some(21));
     }
 }

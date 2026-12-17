@@ -3451,7 +3451,7 @@ pub(super) mod tests {
         let warned: Vec<&str> = report.plans[0]
             .diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic.rule_id == "PLAN_057")
+            .filter(|diagnostic| diagnostic.is(&crate::plan_rules::PLAN_057))
             .filter_map(|diagnostic| diagnostic.task_id.as_deref())
             .collect();
         assert_eq!(warned, ["T1", "T2", "T3", "T4"]);
@@ -3686,7 +3686,7 @@ pub(super) mod tests {
         let flagged: Vec<(String, Option<&str>)> = report.plans[0]
             .diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic.rule_id == "PLAN_058")
+            .filter(|diagnostic| diagnostic.is(&crate::plan_rules::PLAN_058))
             .map(|diagnostic| {
                 (
                     format!("{:?}", diagnostic.severity),
@@ -3839,7 +3839,7 @@ pub(super) mod tests {
         let mut severities: Vec<(String, bool)> = report.plans[0]
             .diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic.rule_id == "PLAN_058")
+            .filter(|diagnostic| diagnostic.is(&crate::plan_rules::PLAN_058))
             .map(|diagnostic| {
                 (
                     format!("{:?}", diagnostic.severity),

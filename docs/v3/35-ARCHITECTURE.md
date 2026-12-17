@@ -671,7 +671,7 @@ The operational core: LLM dispatch, prompt assembly, verification.
 | Crate | What it does | Key types |
 |-------|-------------|-----------|
 | **roko-agent** | 12 LLM provider backends, agent pools, MCP tool integration, tool dispatch loop, safety layer with role-based access. Largest non-CLI crate. | `AgentDispatcher`, `ToolDispatcher`, `SafetyLayer` |
-| **roko-compose** | 9-layer SystemPromptBuilder, 11 role templates, enrichment pipeline, context assembly, symbol resolution. | `SystemPromptBuilder`, `RoleSystemPromptSpec`, `PromptComposer` |
+| **roko-compose** | 9-layer SystemPromptBuilder, the role identities, budget-fitted prompt composition, context assembly. | `SystemPromptBuilder`, `RoleSystemPromptSpec`, `PromptComposer` |
 | **roko-gate** | 19 gate types in a 7-rung pipeline. Adaptive EMA thresholds. Compile, test, clippy, diff, LLM judge, fact check, and more. | `GatePipeline`, `AdaptiveThresholds`, `CompileGate`, `TestGate` |
 | **roko-conductor** | 12 reactive watchers, circuit breaker, diagnosis engine. Detects stuck agents, budget exhaustion, quality degradation. | `Conductor`, `CircuitBreaker`, `DiagnosisEngine` |
 

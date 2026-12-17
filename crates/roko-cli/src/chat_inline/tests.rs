@@ -2,7 +2,6 @@
 
 use super::*;
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::chat_session::ChatAgentSession;
@@ -96,51 +95,6 @@ fn chat_session_init_error_blocks_dispatch_direct_fallback() {
     assert!(message.contains("refusing to fall back"));
     assert!(message.contains("dispatch_direct"));
     assert!(message.contains("synthetic init failure"));
-}
-
-#[test]
-fn direct_dispatch_mode_returns_visible_failure() {
-    use crate::auth_detect::AuthMethod;
-
-    let mut session = ChatSession {
-        phase: Phase::Input,
-        input: InputState::new(),
-        streaming: StreamingState::new(""),
-        cost: CostMeter::new(),
-        cost_table: CostTable {
-            models: HashMap::new(),
-        }
-        .with_defaults(),
-        agent_id: "roko".to_string(),
-        tick: 0,
-        started_at: Instant::now(),
-        dispatch: DispatchMode::Direct {
-            auth: AuthMethod::ClaudeCli,
-        },
-        response_rx: None,
-        streaming_event_rx: None,
-        turn_count: 0,
-        thinking_started: None,
-        conversation: Vec::new(),
-        last_prompt: None,
-        system_message: None,
-        compact: false,
-        quiet: false,
-        agent_session: None,
-        last_ctrl_c: None,
-    };
-
-    dispatch_prompt(&mut session, "hello");
-    let err = session
-        .response_rx
-        .as_mut()
-        .expect("response channel")
-        .try_recv()
-        .expect("direct failure result")
-        .expect_err("direct dispatch should fail");
-
-    assert!(err.contains("direct inline dispatch is disabled"));
-    assert!(err.contains("ChatAgentSession"));
 }
 
 #[test]
@@ -695,7 +649,7 @@ fn render_handles_a_narrow_area() {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
-    let mut session = make_session(DispatchMode::Session, None);
+    let mut session = http_chat();
     session.phase = Phase::Error {
         prompt: "hi".to_string(),
         error: "provider error: café closed".to_string(),
@@ -713,7 +667,7 @@ fn render_handles_a_narrow_area() {
 // /model atomic switch tests
 // -----------------------------------------------------------------------
 
-fn make_session(dispatch: DispatchMode, agent_session: Option<ChatAgentSession>) -> ChatSession {
+fn make_session(backend: ChatBackend) -> ChatSession {
     ChatSession {
         phase: Phase::Input,
         input: InputState::new(),
@@ -723,7 +677,7 @@ fn make_session(dispatch: DispatchMode, agent_session: Option<ChatAgentSession>)
         agent_id: "test".to_string(),
         tick: 0,
         started_at: Instant::now(),
-        dispatch,
+        backend,
         response_rx: None,
         streaming_event_rx: None,
         turn_count: 0,
@@ -733,7 +687,6 @@ fn make_session(dispatch: DispatchMode, agent_session: Option<ChatAgentSession>)
         system_message: None,
         compact: false,
         quiet: false,
-        agent_session,
         last_ctrl_c: None,
     }
 }
@@ -769,26 +722,11 @@ fn make_agent_session(workdir: std::path::PathBuf) -> ChatAgentSession {
 
 #[test]
 fn apply_model_switch_rejects_empty_arg() {
-    use crate::auth_detect::AuthMethod;
-    let mut session = make_session(
-        DispatchMode::Direct {
-            auth: AuthMethod::AnthropicApi {
-                key: "sk".to_string(),
-                model: Some("claude-sonnet-4-6".to_string()),
-            },
-        },
-        None,
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut session = session_chat(dir.path());
     let err = apply_model_switch(&mut session, "   ").unwrap_err();
     assert!(err.message.contains("empty"));
-    if let DispatchMode::Direct {
-        auth: AuthMethod::AnthropicApi { model, .. },
-    } = &session.dispatch
-    {
-        assert_eq!(model.as_deref(), Some("claude-sonnet-4-6"));
-    } else {
-        panic!("dispatch mode should still be Direct/AnthropicApi");
-    }
+    assert_eq!(active_model_name(&session), "model-original");
 }
 
 #[test]
@@ -800,14 +738,14 @@ fn apply_model_switch_session_failure_leaves_selection_untouched() {
     let original_provider = agent_session.model_selection.provider_key.clone();
     let original_model = agent_session.model.clone();
 
-    let mut session = make_session(DispatchMode::Session, Some(agent_session));
+    let mut session = make_session(ChatBackend::Session(Box::new(agent_session)));
 
     let err = apply_model_switch(&mut session, "no-such-bogus-model").unwrap_err();
     assert!(!err.message.is_empty(), "error must surface a message");
 
     let restored = session
-        .agent_session
-        .as_ref()
+        .backend
+        .agent_session()
         .expect("agent_session preserved");
     assert_eq!(
         restored.model_selection.backend_slug, original_backend,
@@ -824,22 +762,6 @@ fn apply_model_switch_session_failure_leaves_selection_untouched() {
     assert_eq!(
         restored.model, original_model,
         "agent_session.model must be unchanged on failure"
-    );
-}
-
-#[test]
-fn apply_model_switch_direct_unsupported_auth_returns_hint() {
-    use crate::auth_detect::AuthMethod;
-    let mut session = make_session(
-        DispatchMode::Direct {
-            auth: AuthMethod::ClaudeCli,
-        },
-        None,
-    );
-    let err = apply_model_switch(&mut session, "claude-haiku-4-5").unwrap_err();
-    assert!(
-        err.hint.is_some(),
-        "ClaudeCli switch should suggest setting an API key"
     );
 }
 
@@ -974,14 +896,382 @@ fn session_banner_label_source_does_not_affect_output() {
 fn active_model_name_returns_agent_session_model_for_session_dispatch() {
     let workdir = std::path::PathBuf::from("/tmp/test");
     let agent_session = make_agent_session(workdir);
-    let session = make_session(DispatchMode::Session, Some(agent_session));
+    let session = make_session(ChatBackend::Session(Box::new(agent_session)));
     let name = active_model_name(&session);
     assert_eq!(name, "model-original");
 }
 
 #[test]
-fn active_model_name_returns_fallback_for_session_dispatch_without_agent_session() {
-    let session = make_session(DispatchMode::Session, None);
-    let name = active_model_name(&session);
-    assert_eq!(name, "session");
+fn active_model_name_over_http_is_the_backend() {
+    assert_eq!(active_model_name(&http_chat()), "HTTP backend");
+}
+
+// -----------------------------------------------------------------------
+// Slash commands, as a person sees them
+// -----------------------------------------------------------------------
+
+/// A chat with the in-process agent session, which bare `roko` runs.
+fn session_chat(workdir: &std::path::Path) -> ChatSession {
+    let mut agent_session = make_agent_session(workdir.to_path_buf());
+    agent_session.system_prompt = "You are roko.".to_string();
+    make_session(ChatBackend::Session(Box::new(agent_session)))
+}
+
+/// A chat over HTTP, which `roko agent chat` runs against roko serve.
+fn http_chat() -> ChatSession {
+    make_session(ChatBackend::Http(
+        crate::serve_client::HttpChatBackend::new(
+            reqwest::Client::new(),
+            "test",
+            crate::serve_client::ChatEndpoint::Serve("http://127.0.0.1:9".to_string()),
+            false,
+        ),
+    ))
+}
+
+/// Run one slash command: the lines it showed, and whether it ends the chat.
+fn slash(chat: &mut ChatSession, command: &str) -> (Vec<String>, bool) {
+    let theme = crate::tui::Theme::default();
+    let mut out: Vec<String> = Vec::new();
+    let exit = super::commands::handle_slash_command(command, chat, &mut out, &theme)
+        .expect("slash command");
+    (out, exit)
+}
+
+/// Whether some line shows `text`.
+fn shows(out: &[String], text: &str) -> bool {
+    out.iter().any(|line| line.contains(text))
+}
+
+#[test]
+fn slash_commands_on_the_session_change_and_show_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut chat = session_chat(dir.path());
+
+    let (out, exit) = slash(&mut chat, "/model");
+    assert!(!exit);
+    assert!(
+        shows(&out, "config    Current model: model-original"),
+        "{out:?}"
+    );
+
+    let (out, _) = slash(&mut chat, "/system");
+    assert!(
+        shows(&out, "Current system prompt (13 chars): You are roko."),
+        "{out:?}"
+    );
+    let (out, _) = slash(&mut chat, "/system be terse");
+    assert!(
+        shows(&out, "config    System prompt set (8 chars)"),
+        "{out:?}"
+    );
+    let agent = chat.backend.agent_session().expect("agent session");
+    assert_eq!(agent.system_prompt, "be terse");
+    assert_eq!(chat.system_message.as_deref(), Some("be terse"));
+
+    let (out, _) = slash(&mut chat, "/effort");
+    assert!(shows(&out, "config    Current effort: medium"), "{out:?}");
+    let (out, _) = slash(&mut chat, "/effort high");
+    assert!(shows(&out, "config    Effort set to: high"), "{out:?}");
+    let (out, _) = slash(&mut chat, "/effort med");
+    assert!(
+        shows(
+            &out,
+            "error     Invalid effort level: med (use low/medium/high/max)"
+        ),
+        "{out:?}"
+    );
+    assert_eq!(chat.backend.agent_session().expect("agent").effort, "high");
+
+    let (out, _) = slash(&mut chat, "/tools");
+    assert!(shows(&out, "config    Current tools: "), "{out:?}");
+    let (out, _) = slash(&mut chat, "/tools Read,Bash");
+    assert!(shows(&out, "config    Tools set to: Read,Bash"), "{out:?}");
+    assert_eq!(
+        chat.backend
+            .agent_session()
+            .expect("agent")
+            .allowed_tools_csv,
+        "Read,Bash"
+    );
+
+    let (out, _) = slash(&mut chat, "/mcp");
+    assert!(shows(&out, "config    No MCP config"), "{out:?}");
+    let (out, _) = slash(&mut chat, "/mcp /no/such/mcp.json");
+    assert!(
+        shows(&out, "error     MCP config not found: /no/such/mcp.json"),
+        "{out:?}"
+    );
+
+    let (out, _) = slash(&mut chat, "/context");
+    assert!(shows(&out, "◆ context  session"), "{out:?}");
+    assert!(shows(&out, "model     model-original"), "{out:?}");
+    assert!(shows(&out, "provider  anthropic_api"), "{out:?}");
+    assert!(shows(&out, "effort    high"), "{out:?}");
+    assert!(shows(&out, "tools     2 configured"), "{out:?}");
+
+    let (out, _) = slash(&mut chat, "/provider");
+    assert!(
+        shows(&out, "provider  model-original (anthropic_api)"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn slash_reset_on_the_session_forgets_the_conversation_and_its_resume() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut chat = session_chat(dir.path());
+    chat.backend.agent_session_mut().expect("agent").session_id = Some("sess-1".to_string());
+    chat.conversation.push(super::types::ConversationMessage {
+        role: "user".to_string(),
+        text: "hello".to_string(),
+        timestamp: String::new(),
+    });
+    chat.turn_count = 1;
+    chat.last_prompt = Some("hello".to_string());
+
+    let (out, exit) = slash(&mut chat, "/reset");
+    assert!(!exit);
+    assert!(
+        shows(
+            &out,
+            "config    Session reset: cleared session_id and history"
+        ),
+        "{out:?}"
+    );
+    assert!(
+        chat.backend
+            .agent_session()
+            .expect("agent")
+            .session_id
+            .is_none()
+    );
+    assert!(chat.conversation.is_empty());
+    assert_eq!(chat.turn_count, 0);
+    assert!(chat.last_prompt.is_none());
+}
+
+#[test]
+fn slash_commands_over_http_say_what_the_agent_owns() {
+    let mut chat = http_chat();
+
+    let (out, _) = slash(&mut chat, "/model");
+    assert!(
+        shows(&out, "model     HTTP backend (model set server-side)"),
+        "{out:?}"
+    );
+    let (out, _) = slash(&mut chat, "/model other");
+    assert!(
+        shows(&out, "model     model switching not supported in HTTP mode"),
+        "{out:?}"
+    );
+
+    let (out, _) = slash(&mut chat, "/effort");
+    assert!(
+        shows(
+            &out,
+            "effort    current: medium  ·  use: low, medium, high, max"
+        ),
+        "{out:?}"
+    );
+
+    let (out, _) = slash(&mut chat, "/provider");
+    assert!(
+        shows(&out, "provider  HTTP http://127.0.0.1:9 (serve)"),
+        "{out:?}"
+    );
+
+    let (out, _) = slash(&mut chat, "/context");
+    assert!(shows(&out, "provider  roko-serve"), "{out:?}");
+    assert!(shows(&out, "agent     test"), "{out:?}");
+
+    let (out, _) = slash(&mut chat, "/history");
+    assert!(shows(&out, "◆ history  no turns yet"), "{out:?}");
+
+    let (out, _) = slash(&mut chat, "/reset");
+    assert!(shows(&out, "reset     conversation cleared"), "{out:?}");
+}
+
+#[test]
+fn slash_commands_shared_by_every_chat() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for mut chat in [session_chat(dir.path()), http_chat()] {
+        let (out, _) = slash(&mut chat, "/compact");
+        assert!(shows(&out, "compact   on"), "{out:?}");
+        let (out, _) = slash(&mut chat, "/quiet");
+        assert!(shows(&out, "quiet     usage line on"), "{out:?}");
+        let (out, _) = slash(&mut chat, "/retry");
+        assert!(
+            shows(&out, "retry     no previous message to retry"),
+            "{out:?}"
+        );
+        let (out, _) = slash(&mut chat, "/cost");
+        assert!(shows(&out, "◆ cost  session summary"), "{out:?}");
+        let (out, _) = slash(&mut chat, "/export");
+        assert!(shows(&out, "export    no messages to export"), "{out:?}");
+        let (out, _) = slash(&mut chat, "/agent");
+        assert!(shows(&out, "current   test"), "{out:?}");
+        let (out, _) = slash(&mut chat, "/nope");
+        assert!(
+            shows(&out, "command   command: /nope  ·  try /help"),
+            "{out:?}"
+        );
+        let (out, _) = slash(&mut chat, "/help");
+        assert!(shows(&out, "◆ help  session & display"), "{out:?}");
+        assert!(shows(&out, "/changes"), "{out:?}");
+        let (out, _) = slash(&mut chat, "/clear");
+        assert_eq!(out, vec![String::new(); 3]);
+        let (_, exit) = slash(&mut chat, "/quit");
+        assert!(exit);
+        assert_eq!(chat.phase, Phase::Done);
+    }
+}
+
+// -----------------------------------------------------------------------
+// One engine for every chat
+// -----------------------------------------------------------------------
+
+/// A turn runs on a copy of the agent session: what it learned, the
+/// Claude CLI's resume id and an API provider's conversation, comes back
+/// into the chat's session, so the next turn remembers it. Before, only the
+/// resume id did, and an API-provider chat forgot every turn.
+#[test]
+fn a_turn_carries_its_conversation_into_the_next() {
+    use roko_core::foundation::{ChatMessage, MessageRole};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut chat = session_chat(dir.path());
+    let mut result = turn_result_to_dispatch_result(crate::chat_session::TurnResult {
+        text: "hi there".to_string(),
+        model: "model-original".to_string(),
+        input_tokens: 3,
+        output_tokens: 2,
+        tool_calls: Vec::new(),
+        session_id: Some("sess-2".to_string()),
+        duration: Duration::from_millis(5),
+        cancelled: false,
+    });
+    result.api_history = Some(vec![
+        ChatMessage {
+            role: MessageRole::User,
+            content: "hello".to_string(),
+        },
+        ChatMessage {
+            role: MessageRole::Assistant,
+            content: "hi there".to_string(),
+        },
+    ]);
+
+    super::event_loop::record_turn(&mut chat, &mut result, String::new());
+
+    let agent = chat.backend.agent_session().expect("agent session");
+    assert_eq!(agent.session_id.as_deref(), Some("sess-2"));
+    assert_eq!(agent.api_history.len(), 2);
+    assert_eq!(chat.turn_count, 1);
+    assert_eq!(chat.conversation.last().expect("reply").text, "hi there");
+    assert_eq!((chat.cost.input_tokens, chat.cost.output_tokens), (3, 2));
+}
+
+/// The two commands whose session answer was wrong: `/model <name>` set
+/// only the label, so the next turn still ran the old model, and `/history`
+/// read the API history, empty for a Claude CLI session however many turns
+/// it had. Now `/model` switches the model turns run on, and `/history`
+/// shows the chat's own conversation whatever the backend.
+#[test]
+fn slash_model_switches_the_turns_model_and_history_shows_every_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("roko.toml"),
+        r#"
+[providers.alpha]
+kind = "openai_compat"
+base_url = "http://127.0.0.1:9/v1"
+api_key_env = "ALPHA_KEY"
+
+[models.alpha-small]
+provider = "alpha"
+slug = "alpha-small-v2"
+"#,
+    )
+    .expect("write roko.toml");
+    let mut chat = session_chat(dir.path());
+
+    let (out, _) = slash(&mut chat, "/model alpha-small");
+    assert!(
+        shows(&out, "config    Model set to: alpha-small"),
+        "{out:?}"
+    );
+    let agent = chat.backend.agent_session().expect("agent");
+    assert_eq!(agent.model_selection.effective_model_key, "alpha-small");
+    assert_eq!(agent.model_selection.backend_slug, "alpha-small-v2");
+
+    chat.conversation.push(super::types::ConversationMessage {
+        role: "user".to_string(),
+        text: "hello".to_string(),
+        timestamp: String::new(),
+    });
+    chat.turn_count = 1;
+    let (out, _) = slash(&mut chat, "/history");
+    assert!(shows(&out, "◆ history  1 turns"), "{out:?}");
+    assert!(shows(&out, "#1 user"), "{out:?}");
+}
+
+/// `roko agent chat --provider <p>` chats in process on one of the
+/// provider's models: `--model` when it is one, else `[agent]
+/// default_model` when it is one, else the provider's first; a provider
+/// with no model is refused with how to add one.
+#[test]
+fn an_agent_chat_on_a_provider_runs_one_of_its_models() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("roko.toml"),
+        r#"
+[agent]
+default_model = "beta-big"
+
+[providers.alpha]
+kind = "openai_compat"
+base_url = "http://127.0.0.1:9/v1"
+api_key_env = "ALPHA_KEY"
+
+[providers.beta]
+kind = "openai_compat"
+base_url = "http://127.0.0.1:9/v1"
+api_key_env = "BETA_KEY"
+
+[models.alpha-small]
+provider = "alpha"
+slug = "alpha-small"
+
+[models.alpha-large]
+provider = "alpha"
+slug = "alpha-large"
+
+[models.beta-big]
+provider = "beta"
+slug = "beta-big"
+"#,
+    )
+    .expect("write roko.toml");
+    let workdir = dir.path().to_path_buf();
+    let model_of = |provider: &str, model: Option<&str>| {
+        let (agent_session, _) =
+            super::session::build_agent_session(workdir.clone(), Some(provider), model)
+                .expect("agent session");
+        agent_session.model_selection.effective_model_key
+    };
+
+    assert_eq!(model_of("beta", None), "beta-big");
+    assert_eq!(model_of("alpha", None), "alpha-large");
+    assert_eq!(model_of("alpha", Some("alpha-small")), "alpha-small");
+    assert_eq!(model_of("alpha", Some("beta-big")), "alpha-large");
+
+    let refused = super::session::build_agent_session(workdir.clone(), Some("gamma"), None)
+        .expect_err("no gamma model");
+    assert!(
+        refused
+            .to_string()
+            .contains("no model configured for provider 'gamma'"),
+        "{refused}"
+    );
 }

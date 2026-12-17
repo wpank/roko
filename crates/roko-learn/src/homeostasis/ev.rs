@@ -492,27 +492,17 @@ pub fn estimate_pass_rate(window: &[TaskResolution]) -> Estimate {
         .filter(|resolution| resolution.verified_success())
         .count();
     let rate = passed as f64 / n as f64;
-    Estimate::of(Ev::PassRate, rate, Some(wilson_interval(passed, n)), n)
+    let interval = wilson_interval_at(passed, n, Z90);
+    Estimate::of(Ev::PassRate, rate, Some(interval), n)
 }
 
-/// The Wilson score interval at 90% of `successes` in `trials` (at least
-/// one).
-#[must_use]
-pub fn wilson_interval(successes: usize, trials: usize) -> (f64, f64) {
-    wilson_interval_at(successes, trials, Z90)
-}
-
-/// The Wilson score interval of `successes` in `trials` (at least one) at
-/// the normal quantile `z`: [`Z90`] for 90%, [`Z95`] for 95%.
+/// The Wilson score interval ([`roko_core::stats::wilson`]) of `successes`
+/// in `trials` (at least one) at the normal quantile `z`: [`Z90`] for 90%,
+/// [`Z95`] for 95%.
 #[must_use]
 pub fn wilson_interval_at(successes: usize, trials: usize, z: f64) -> (f64, f64) {
     let n = trials.max(1) as f64;
-    let p = successes as f64 / n;
-    let z2 = z * z;
-    let denominator = 1.0 + z2 / n;
-    let center = (p + z2 / (2.0 * n)) / denominator;
-    let half = z * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt() / denominator;
-    ((center - half).max(0.0), (center + half).min(1.0))
+    roko_core::stats::wilson(successes as f64 / n, n, z).unwrap_or((0.0, 1.0))
 }
 
 /// E2: every resolution's API-equivalent cost, failed ones included, over

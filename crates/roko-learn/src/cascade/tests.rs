@@ -5,7 +5,6 @@ use super::persistence::*;
 use super::types::*;
 use crate::cascade_router::CascadeRouter;
 use crate::cfactor::CFactor;
-use crate::model_experiment::{ModelExperiment, ModelExperimentStore, ModelVariant};
 use crate::model_router::RoutingContext;
 use crate::provider_health::{ErrorClass, ProviderHealthRegistry};
 use crate::routing_log::{RoutingDecisionMeta, RoutingLogger};
@@ -177,36 +176,6 @@ fn append_routing_log_records_candidates() {
     let stored = std::fs::read_to_string(&path).expect("read log");
     let entry: serde_json::Value = serde_json::from_str(stored.trim()).expect("parse json");
     assert_eq!(entry["task_id"], "task-2m14");
-}
-
-#[test]
-fn experiment_override_for_active_model_experiment() {
-    let cascade = CascadeRouter::new(test_slugs());
-    let ctx = default_ctx();
-
-    let mut store = ModelExperimentStore::default();
-    let mut experiment = ModelExperiment::new(
-        "impl-model-ab",
-        "Override implementer implementation routing",
-        vec![ModelVariant {
-            id: "override".into(),
-            model_key: "override-model".into(),
-            slug: "override-model-slug".into(),
-            provider: "test-provider".into(),
-        }],
-    );
-    experiment.role = Some("implementer".into());
-    experiment.task_category = Some("implementation".into());
-    experiment.min_trials_per_variant = 1;
-    store.register(experiment);
-
-    let routed = cascade.route_with_experiments(&ctx, &store);
-
-    assert_eq!(routed.primary.slug, "override-model-slug");
-    assert!(routed.fallback_chain.is_empty());
-    assert_eq!(routed.context_overflow_fallback, None);
-    assert_eq!(routed.latency_sla_ms, 30_000);
-    assert_eq!(routed.stage, CascadeStage::Static);
 }
 
 // ── Test 4: fast tier has no fallback ────────────────────────────────

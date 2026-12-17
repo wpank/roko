@@ -9,8 +9,7 @@ pub mod scratch;
 pub mod worktree;
 
 pub use plan_discovery::{
-    DiscoveryError, PlanFrontmatter, PlanInfo, ValidationError, discover_plans, parse_frontmatter,
-    rank_plans, validate_frontmatter,
+    DiscoveryError, PlanFrontmatter, PlanInfo, discover_plans, parse_frontmatter,
 };
 pub use worktree::{
     WorktreeConfig, WorktreeError, WorktreeHandle, WorktreeHealth, WorktreeIsolationStatus,

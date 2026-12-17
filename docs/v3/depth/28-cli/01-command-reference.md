@@ -162,7 +162,6 @@ roko config providers available|discover|add|catalog|validate
 roko config models list|route          Model inspection
 roko config subscriptions list|add|remove
 roko config events                     Configured event sources
-roko config experiments                Model A/B experiments
 roko config plugins list|install|remove|audit|publish
 roko config secrets set|get|list|rotate
 roko config mcp list|test|add          MCP server configuration

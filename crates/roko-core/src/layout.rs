@@ -7,7 +7,7 @@
 //!   runtime/        # pid files, sockets, locks
 //!   memory/         # legacy compatibility artifacts
 //!   episodes.jsonl  # canonical episode log
-//!   plans/          # enrichment artifacts per plan
+//!   plans/          # an older workspace's plans (new ones: <workspace>/plans/)
 //!     {plan_id}/
 //!   runs/           # per-run metrics, traces, snapshots
 //!     {run_id}/
@@ -151,7 +151,8 @@ impl RokoLayout {
         self.root.join("memory")
     }
 
-    /// `.roko/plans/` — enrichment artifacts per plan.
+    /// `.roko/plans/` — where an older workspace keeps its plans; a newer one
+    /// keeps them in `<workspace>/plans/` (roko-fs's `workspace_plans` picks).
     #[must_use]
     pub fn plans_dir(&self) -> PathBuf {
         self.root.join("plans")
@@ -407,6 +408,14 @@ impl RokoLayout {
     #[must_use]
     pub fn group_state_path(&self) -> PathBuf {
         self.root.join("groups").join("state.json")
+    }
+
+    /// `.roko/plan-drafts/` — the planner's replies that held no plan that
+    /// validates, one directory per plan slug (bug-f0d60c), which `roko plan
+    /// generate` keeps and names when it gives up.
+    #[must_use]
+    pub fn plan_drafts_dir(&self) -> PathBuf {
+        self.root.join("plan-drafts")
     }
 
     /// `.roko/prompt-logs/` — each attempt's prompts when `[runner]
@@ -685,6 +694,15 @@ impl RokoLayout {
         self.root.join("runner-stderr.log")
     }
 
+    /// `.roko/logs/tui.log` — the interactive dashboard's own log (`roko
+    /// dashboard`, `roko plan run --tui`), which only it writes. It sits in
+    /// `logs/`, outside what the dashboard's `.roko/` watcher follows, so a
+    /// line the dashboard logs never wakes the dashboard (bug-868081).
+    #[must_use]
+    pub fn tui_log(&self) -> PathBuf {
+        self.root.join("logs").join("tui.log")
+    }
+
     /// `.roko/learn/efficiency.jsonl` — per-turn efficiency events.
     #[must_use]
     pub fn efficiency_path(&self) -> PathBuf {
@@ -741,7 +759,8 @@ impl RokoLayout {
         self.root.join("config-journal.jsonl")
     }
 
-    /// `.roko/plans/{plan_id}/` — enrichment artifacts for one plan.
+    /// `.roko/plans/{plan_id}/` — one plan in an older workspace's
+    /// [`plans_dir`](Self::plans_dir).
     #[must_use]
     pub fn plan_dir(&self, plan_id: &str) -> PathBuf {
         self.plans_dir().join(plan_id)
@@ -1008,8 +1027,7 @@ impl RokoLayout {
 
     /// All top-level subdirectories that should exist for a working layout.
     /// `.roko/plans/` is not one (bug-a1c99a): plans live in the workspace's
-    /// `plans/`, and the enrichment pipeline makes `.roko/plans/<plan>/` when
-    /// it writes there.
+    /// `plans/`.
     #[must_use]
     pub fn top_level_dirs(&self) -> Vec<PathBuf> {
         vec![

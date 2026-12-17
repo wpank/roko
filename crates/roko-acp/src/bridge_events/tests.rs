@@ -43,10 +43,10 @@ use crate::types::{
 use super::context::*;
 use super::cost::*;
 use super::dispatch::*;
-use super::experiments::*;
 use super::helpers::*;
 use super::permissions::*;
 use super::provenance::*;
+use super::routing::*;
 use super::slash_commands::*;
 use super::tools::*;
 use super::*;
@@ -344,8 +344,6 @@ async fn capabilities_reflect_session() {
 
 #[tokio::test]
 async fn acp_conformance() {
-    use roko_learn::prompt_experiment::{PromptExperiment, PromptVariant};
-
     let tmp = tempfile::tempdir().expect("tempdir");
 
     // Consent: the permission event must arrive before the handler can
@@ -384,69 +382,6 @@ async fn acp_conformance() {
         ToolResult::Err(ToolError::PermissionDenied(_))
     ));
     assert!(!target.exists(), "Reject must block the write");
-
-    // Experiments: apply both content and model selection, then record the
-    // outcome against the assigned experiment even when variant ids overlap.
-    let experiment_path = tmp.path().join(".roko/learn/experiments.json");
-    std::fs::create_dir_all(experiment_path.parent().expect("experiment parent"))
-        .expect("create experiment parent");
-    let variant = |content: &str, slug: Option<&str>| PromptVariant {
-        id: "shared".into(),
-        name: "shared".into(),
-        section_name: "constraints".into(),
-        content: content.into(),
-        slug: slug.map(str::to_string),
-        active: true,
-    };
-    let mut store = ExperimentStore::new();
-    store.register(PromptExperiment::new(
-        "exp-z",
-        "other",
-        vec![variant("wrong experiment", None)],
-    ));
-    store.register(PromptExperiment::new(
-        "exp-a",
-        "constraints",
-        vec![variant("Use the ACP variant.", Some("vision-wire"))],
-    ));
-    store.save(&experiment_path).expect("save experiments");
-    let assignment =
-        assign_acp_experiment(&experiment_path, AcpMode::Code, "test-session").expect("assignment");
-    let mut config = RokoConfig::default();
-    config.models.insert(
-        "vision-key".into(),
-        ModelProfile {
-            slug: "vision-wire".into(),
-            supports_vision: true,
-            ..ModelProfile::default()
-        },
-    );
-    let (assignment, model_override) = applicable_acp_experiment(
-        &config,
-        &experiment_path,
-        "default",
-        false,
-        Some(assignment),
-    );
-    let assignment = assignment.expect("applicable assignment");
-    assert_eq!(model_override.as_deref(), Some("vision-key"));
-    assert!(render_experiment_context(&assignment).contains("Use the ACP variant."));
-    // P2-ACP-1: mark dispatched before settling so the assignment moves from
-    // Prepared to Dispatched state; settle_attempt only counts Dispatched
-    // assignments, matching the graph engine runner's three-phase protocol.
-    let prompt_hash = roko_core::ContentHash::of(b"acp-conformance-test-prompt").to_hex();
-    mark_acp_experiment_dispatched(&experiment_path, &assignment, &prompt_hash);
-    record_acp_experiment_outcome(&experiment_path, &assignment, true)
-        .expect("record scoped outcome");
-    let recorded = ExperimentStore::load_or_new(&experiment_path);
-    assert_eq!(
-        recorded.get("exp-a").expect("exp-a").stats["shared"].trials,
-        1
-    );
-    assert_eq!(
-        recorded.get("exp-z").expect("exp-z").stats["shared"].trials,
-        0
-    );
 
     // MCP: an Anthropic-shaped session attachment discovers and exposes
     // the fixture tool without a network service.
@@ -539,353 +474,6 @@ async fn acp_conformance() {
     assert!(!tmp.path().join("capability-blocked.txt").exists());
 }
 
-#[test]
-fn experiment_assignment_selects_applies_and_records_acp_variant() {
-    use roko_learn::prompt_experiment::{PromptExperiment, PromptVariant};
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let path = tmp.path().join(".roko/learn/experiments.json");
-    std::fs::create_dir_all(path.parent().expect("experiment parent"))
-        .expect("create experiment parent");
-
-    let variant = |id: &str, content: &str, slug: Option<&str>| PromptVariant {
-        id: id.to_string(),
-        name: id.to_string(),
-        section_name: "constraints".to_string(),
-        content: content.to_string(),
-        slug: slug.map(str::to_string),
-        active: true,
-    };
-    let mut store = ExperimentStore::new();
-    store.register(PromptExperiment::new(
-        "exp-b",
-        "style",
-        vec![variant("b", "later", None)],
-    ));
-    store.register(PromptExperiment::new(
-        "exp-a",
-        "constraints",
-        vec![variant(
-            "a",
-            "Use the selected constraint.",
-            Some("vision-model"),
-        )],
-    ));
-    store.save(&path).expect("save experiments");
-
-    let assignment =
-        assign_acp_experiment(&path, AcpMode::Code, "test-session-2").expect("active assignment");
-    assert_eq!(assignment.experiment_id, "exp-a");
-    assert_eq!(assignment.variant_id, "a");
-    assert!(render_experiment_context(&assignment).contains("Use the selected constraint."));
-
-    let mut config = RokoConfig::default();
-    config.models.insert(
-        "configured-vision".to_string(),
-        ModelProfile {
-            slug: "vision-model".to_string(),
-            ..ModelProfile::default()
-        },
-    );
-    assert_eq!(
-        experiment_model_key(&config, &assignment).as_deref(),
-        Some("configured-vision")
-    );
-
-    // P2-ACP-1: mark dispatched first so the assignment moves to Dispatched
-    // state; the canonical receipt protocol (settle_attempt) only counts
-    // Dispatched assignments toward trials, matching the runner's path.
-    let prompt_hash = roko_core::ContentHash::of(b"test-session-2-prompt").to_hex();
-    mark_acp_experiment_dispatched(&path, &assignment, &prompt_hash);
-    record_acp_experiment_outcome(&path, &assignment, true).expect("record outcome");
-    let recorded = ExperimentStore::load_or_new(&path);
-    let stats = &recorded.get("exp-a").expect("experiment").stats["a"];
-    assert_eq!(stats.trials, 1);
-    assert_eq!(stats.successes, 1);
-}
-
-#[test]
-fn concurrent_acp_and_external_experiment_writers_preserve_all_outcomes() {
-    use roko_learn::prompt_experiment::{PromptExperiment, PromptVariant};
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let path = tmp.path().join(".roko/learn/experiments.json");
-    std::fs::create_dir_all(path.parent().expect("experiment parent"))
-        .expect("create experiment parent");
-    let mut store = ExperimentStore::new();
-    store.register(PromptExperiment::new(
-        "concurrent-exp",
-        "constraints",
-        vec![PromptVariant {
-            id: "variant".to_string(),
-            name: "Variant".to_string(),
-            section_name: "constraints".to_string(),
-            content: "Concurrent content".to_string(),
-            slug: None,
-            active: true,
-        }],
-    ));
-    store.save(&path).expect("seed experiments");
-    let assignment = AcpExperimentAssignment {
-        experiment_id: "concurrent-exp".to_string(),
-        variant_id: "variant".to_string(),
-        section_name: "constraints".to_string(),
-        content: "Concurrent content".to_string(),
-        model_slug: None,
-        attempt_key: None,
-        prepared_assignment_ids: Vec::new(),
-    };
-    let barrier = Arc::new(std::sync::Barrier::new(3));
-
-    let acp_path = path.clone();
-    let acp_assignment = assignment.clone();
-    let acp_barrier = barrier.clone();
-    let acp_writer = std::thread::spawn(move || {
-        acp_barrier.wait();
-        for _ in 0..20 {
-            record_acp_experiment_outcome(&acp_path, &acp_assignment, true)
-                .expect("record ACP outcome");
-        }
-    });
-    let external_path = path.clone();
-    let external_barrier = barrier.clone();
-    let external_writer = std::thread::spawn(move || {
-        external_barrier.wait();
-        for _ in 0..20 {
-            ExperimentStore::transaction(&external_path, |store| {
-                if !store.record_outcome_for_experiment("concurrent-exp", "variant", true) {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "missing concurrent experiment",
-                    ));
-                }
-                Ok(())
-            })
-            .expect("record external outcome");
-        }
-    });
-    barrier.wait();
-    acp_writer.join().expect("ACP writer joins");
-    external_writer.join().expect("external writer joins");
-
-    let committed = ExperimentStore::load_or_new(&path);
-    let stats = &committed.get("concurrent-exp").expect("experiment").stats["variant"];
-    assert_eq!(stats.trials, 40);
-    assert_eq!(stats.successes, 40);
-}
-
-// P2-ACP-1: Verify that the canonical receipt protocol does not double-count
-// trials.  The graph engine runner calls settle_attempt as the sole stats writer;
-// ACP must do the same when attempt_key is Some so both paths record exactly one
-// trial per observed outcome.
-#[test]
-fn record_acp_experiment_outcome_does_not_double_count_trials_with_receipt_protocol() {
-    use roko_learn::prompt_experiment::{PromptExperiment, PromptVariant};
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let path = tmp.path().join(".roko/learn/experiments.json");
-    std::fs::create_dir_all(path.parent().expect("experiment parent"))
-        .expect("create experiment parent");
-
-    let mut store = ExperimentStore::new();
-    store.register(PromptExperiment::new(
-        "no-dup-exp",
-        "constraints",
-        vec![PromptVariant {
-            id: "v1".to_string(),
-            name: "V1".to_string(),
-            section_name: "constraints".to_string(),
-            content: "No double count.".to_string(),
-            slug: None,
-            active: true,
-        }],
-    ));
-    store.save(&path).expect("save experiments");
-
-    // Full three-phase lifecycle: prepare → dispatch → settle.
-    let assignment =
-        assign_acp_experiment(&path, AcpMode::Code, "no-dup-session").expect("assignment");
-    assert!(assignment.attempt_key.is_some(), "attempt_key must be set");
-
-    let prompt_hash = roko_core::ContentHash::of(b"no-dup-prompt").to_hex();
-    mark_acp_experiment_dispatched(&path, &assignment, &prompt_hash);
-
-    record_acp_experiment_outcome(&path, &assignment, true).expect("record outcome");
-
-    let reloaded = ExperimentStore::load_or_new(&path);
-    let stats = &reloaded.get("no-dup-exp").expect("experiment").stats["v1"];
-    assert_eq!(
-        stats.trials, 1,
-        "exactly one trial must be recorded; got {} (double-counting would yield 2)",
-        stats.trials
-    );
-    assert_eq!(stats.successes, 1);
-}
-
-// P2-ACP-1: When the prepare phase failed (attempt_key is None), the legacy
-// direct-mutation path must still record the outcome so results are never lost.
-#[test]
-fn record_acp_experiment_outcome_legacy_fallback_when_no_attempt_key() {
-    use roko_learn::prompt_experiment::{PromptExperiment, PromptVariant};
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let path = tmp.path().join(".roko/learn/experiments.json");
-    std::fs::create_dir_all(path.parent().expect("experiment parent"))
-        .expect("create experiment parent");
-
-    let mut store = ExperimentStore::new();
-    store.register(PromptExperiment::new(
-        "fallback-exp",
-        "constraints",
-        vec![PromptVariant {
-            id: "fv1".to_string(),
-            name: "FV1".to_string(),
-            section_name: "constraints".to_string(),
-            content: "Fallback content.".to_string(),
-            slug: None,
-            active: true,
-        }],
-    ));
-    store.save(&path).expect("save experiments");
-
-    // Construct an assignment with no attempt_key to simulate a failed prepare.
-    let assignment = AcpExperimentAssignment {
-        experiment_id: "fallback-exp".to_string(),
-        variant_id: "fv1".to_string(),
-        section_name: "constraints".to_string(),
-        content: "Fallback content.".to_string(),
-        model_slug: None,
-        attempt_key: None,
-        prepared_assignment_ids: Vec::new(),
-    };
-
-    record_acp_experiment_outcome(&path, &assignment, true).expect("record outcome");
-
-    let reloaded = ExperimentStore::load_or_new(&path);
-    let stats = &reloaded.get("fallback-exp").expect("experiment").stats["fv1"];
-    assert_eq!(
-        stats.trials, 1,
-        "legacy fallback must still record exactly one trial"
-    );
-    assert_eq!(stats.successes, 1);
-}
-
-/// bug-a3f005: the variant ACP serves is the one its receipt drew and settles.
-/// Each of a session's dispatches is its own attempt with its own draw, and
-/// over many draws the served and the settled variant never part.
-#[test]
-fn acp_settles_the_same_variant_it_served() {
-    use roko_learn::prompt_experiment::{PromptAssignmentState, PromptExperiment, PromptVariant};
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let path = tmp.path().join(".roko/learn/experiments.json");
-    std::fs::create_dir_all(path.parent().expect("experiment parent"))
-        .expect("create experiment parent");
-    let variant = |id: &str| PromptVariant {
-        id: id.to_string(),
-        name: id.to_string(),
-        section_name: "constraints".to_string(),
-        content: format!("Constraint variant {id}."),
-        slug: None,
-        active: true,
-    };
-    let variants = ["v-a", "v-b", "v-c", "v-d"].map(variant).to_vec();
-    let mut experiment = PromptExperiment::new("draw-exp", "constraints", variants);
-    // The experiment keeps running, so every dispatch draws.
-    experiment.min_trials_per_variant = 1_000;
-    let mut store = ExperimentStore::new();
-    store.register(experiment);
-    store.save(&path).expect("save experiments");
-
-    let mut served = HashSet::new();
-    let mut attempts = HashSet::new();
-    for turn in 0..40 {
-        let assignment = assign_acp_experiment(&path, AcpMode::Code, "draws").expect("assignment");
-        let attempt_key = assignment.attempt_key.clone().expect("a receipt");
-        assert!(
-            attempts.insert(attempt_key.clone()),
-            "turn {turn} reused an attempt"
-        );
-        assert_eq!(
-            assignment.content,
-            format!("Constraint variant {}.", assignment.variant_id)
-        );
-        let prompt_hash = format!("prompt-{turn}");
-        mark_acp_experiment_dispatched(&path, &assignment, &prompt_hash);
-        record_acp_experiment_outcome(&path, &assignment, true).expect("record outcome");
-
-        let store = ExperimentStore::load_or_new(&path);
-        let Some([receipt]) = store.assignments_for_attempt(&attempt_key) else {
-            panic!("turn {turn}: one receipt per dispatch");
-        };
-        assert_eq!(receipt.variant_id, assignment.variant_id, "turn {turn}");
-        assert_eq!(receipt.state, PromptAssignmentState::Observed);
-        served.insert(assignment.variant_id);
-    }
-    assert!(served.len() > 1, "the draws vary: {served:?}");
-    let store = ExperimentStore::load_or_new(&path);
-    let stats = &store.get("draw-exp").expect("experiment").stats;
-    let trials: u64 = stats.values().map(|counts| counts.trials).sum();
-    assert_eq!(trials, 40, "each dispatch settles once");
-}
-
-/// bug-e3bbee: an assignment ACP draws but drops, a model variant that would
-/// override a model the session picked or whose model is not configured,
-/// settles its receipt as abandoned instead of leaving it `Prepared`, and
-/// counts no trial.
-#[test]
-fn dropped_acp_assignment_settles_as_abandoned() {
-    use roko_learn::prompt_experiment::{PromptAssignmentState, PromptExperiment, PromptVariant};
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let path = tmp.path().join(".roko/learn/experiments.json");
-    std::fs::create_dir_all(path.parent().expect("experiment parent"))
-        .expect("create experiment parent");
-    let mut store = ExperimentStore::new();
-    store.register(PromptExperiment::new(
-        "model-exp",
-        "constraints",
-        vec![PromptVariant {
-            id: "wired".to_string(),
-            name: "Wired".to_string(),
-            section_name: "constraints".to_string(),
-            content: "Use the wired model.".to_string(),
-            slug: Some("wired-model".to_string()),
-            active: true,
-        }],
-    ));
-    store.save(&path).expect("save experiments");
-    let mut config = RokoConfig::default();
-    config.models.insert(
-        "wired-key".to_string(),
-        ModelProfile {
-            slug: "wired-model".to_string(),
-            ..ModelProfile::default()
-        },
-    );
-
-    // The session picked its own model; then no model has the variant's slug.
-    let cases = [(&config, true), (&RokoConfig::default(), false)];
-    for (turn, (config, explicit)) in cases.into_iter().enumerate() {
-        let assignment = assign_acp_experiment(&path, AcpMode::Code, "drops").expect("assignment");
-        let attempt_key = assignment.attempt_key.clone().expect("a receipt");
-
-        let (served, model_override) =
-            applicable_acp_experiment(config, &path, "default", explicit, Some(assignment));
-
-        assert!(served.is_none(), "turn {turn}");
-        assert_eq!(model_override, None, "turn {turn}");
-        let store = ExperimentStore::load_or_new(&path);
-        let Some([receipt]) = store.assignments_for_attempt(&attempt_key) else {
-            panic!("turn {turn}: one receipt per dispatch");
-        };
-        assert_eq!(receipt.state, PromptAssignmentState::Abandoned);
-    }
-    let store = ExperimentStore::load_or_new(&path);
-    let stats = &store.get("model-exp").expect("experiment").stats["wired"];
-    assert_eq!(stats.trials, 0, "an abandoned receipt counts no trial");
-}
-
 /// A config whose one model, `offline`, no provider can take: its key
 /// variable is unset, and no model stands in for it (bug-897879).
 fn unusable_model_config(supports_vision: bool) -> RokoConfig {
@@ -915,17 +503,23 @@ fn unusable_model_config(supports_vision: bool) -> RokoConfig {
     config
 }
 
-/// The experiment store of `workdir`, with one running experiment that every
-/// ACP prompt draws from.
-fn receipt_experiment_store(workdir: &Path) -> std::path::PathBuf {
+/// find-c4e0f8: an ACP prompt is a capture, with no check to settle a trial,
+/// so it draws no prompt-experiment arm and leaves the experiment store as it
+/// found it: a running experiment for every mode, a prompt that fails before
+/// it reaches a model and one whose image is refused, and the store's bytes
+/// unchanged after each. A draw used to prepare a receipt, and its outcome to
+/// settle it.
+#[tokio::test]
+async fn an_acp_prompt_leaves_the_experiment_store_unchanged() {
     use roko_learn::prompt_experiment::{PromptExperiment, PromptVariant};
 
-    let path = workdir.join(".roko/learn/experiments.json");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = tmp.path().join(".roko/learn/experiments.json");
     std::fs::create_dir_all(path.parent().expect("experiment parent"))
         .expect("create experiment parent");
     let mut store = ExperimentStore::new();
     store.register(PromptExperiment::new(
-        "receipt-exp",
+        "running-exp",
         "constraints",
         vec![PromptVariant {
             id: "v1".to_string(),
@@ -937,65 +531,41 @@ fn receipt_experiment_store(workdir: &Path) -> std::path::PathBuf {
         }],
     ));
     store.save(&path).expect("save experiments");
-    path
-}
+    let seeded = std::fs::read(&path).expect("read the seeded store");
 
-/// The state of the receipt of `session`'s first ACP dispatch in the store at
-/// `path`, and the trials its experiment counted.
-fn first_receipt(
-    path: &Path,
-    session: &AcpSession,
-) -> (roko_learn::prompt_experiment::PromptAssignmentState, u64) {
-    use roko_learn::prompt_experiment::PromptAttemptKey;
-
-    let key = PromptAttemptKey::new(
-        &session.session_id,
-        "acp",
-        session.config_state.agent_mode.id(),
-        1,
-    );
-    let store = ExperimentStore::load_or_new(path);
-    let Some([receipt]) = store.assignments_for_attempt(&key) else {
-        panic!("no single receipt for {key:?}");
+    // An empty payload is no image.
+    let image = ContentBlock::Image {
+        data: String::new(),
+        mime_type: "image/png".to_owned(),
     };
-    let trials = store.get("receipt-exp").expect("experiment").stats["v1"].trials;
-    (receipt.state, trials)
-}
-
-/// bug-897879: a prompt that fails before it reaches a model, here because no
-/// provider can take it, settles its experiment receipt as abandoned. The
-/// receipt is marked dispatched only at the launch, so this failure, which
-/// used to come after the mark, leaves it `Prepared`, and the prompt's
-/// outcome abandons it: no trial counts.
-#[tokio::test]
-async fn dispatch_failure_after_mark_settles_the_receipt_as_abandoned() {
-    use roko_learn::prompt_experiment::PromptAssignmentState;
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let path = receipt_experiment_store(tmp.path());
-    let mut transport = StdioTransport::from_io(empty(), tokio::io::sink());
-    let mut session = test_session("offline", "none");
-    let params = SessionPromptParams {
-        session_id: session.session_id.clone(),
-        prompt: vec![ContentBlock::Text {
-            text: "Keep the wiring small".to_owned(),
-        }],
-        include_context: false,
+    let text = ContentBlock::Text {
+        text: "Keep the wiring small".to_owned(),
     };
-
-    let _ = handle_session_prompt(
-        &mut transport,
-        &mut session,
-        params,
-        tmp.path(),
-        &unusable_model_config(false),
-    )
-    .await;
-
-    assert_eq!(
-        first_receipt(&path, &session),
-        (PromptAssignmentState::Abandoned, 0)
-    );
+    for (turn, prompt) in [vec![text.clone()], vec![text, image]]
+        .into_iter()
+        .enumerate()
+    {
+        let mut transport = StdioTransport::from_io(empty(), tokio::io::sink());
+        let mut session = test_session("offline", "none");
+        let params = SessionPromptParams {
+            session_id: session.session_id.clone(),
+            prompt,
+            include_context: false,
+        };
+        let _ = handle_session_prompt(
+            &mut transport,
+            &mut session,
+            params,
+            tmp.path(),
+            &unusable_model_config(true),
+        )
+        .await;
+        assert_eq!(
+            std::fs::read(&path).expect("read the store"),
+            seeded,
+            "turn {turn}: an ACP prompt wrote the experiment store"
+        );
+    }
 }
 
 /// bug-0e081d: a prompt's learning writes have landed when it returns, so a
@@ -1044,189 +614,6 @@ async fn a_returned_prompt_has_written_its_learning_records() {
     assert!(
         !learn.join("wal").exists(),
         "nothing journaled for the router"
-    );
-}
-
-/// bug-897879: a prompt whose image fails validation returns before its
-/// dispatch, and the early return settles its experiment receipt as
-/// abandoned instead of leaving it `Prepared`.
-#[tokio::test]
-async fn invalid_image_prompt_settles_the_receipt_as_abandoned() {
-    use roko_learn::prompt_experiment::PromptAssignmentState;
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let path = receipt_experiment_store(tmp.path());
-    let mut transport = StdioTransport::from_io(empty(), tokio::io::sink());
-    let mut session = test_session("offline", "none");
-    let params = SessionPromptParams {
-        session_id: session.session_id.clone(),
-        prompt: vec![
-            ContentBlock::Text {
-                text: "Describe the screenshot".to_owned(),
-            },
-            // An empty payload is no image.
-            ContentBlock::Image {
-                data: String::new(),
-                mime_type: "image/png".to_owned(),
-            },
-        ],
-        include_context: false,
-    };
-
-    let error = handle_session_prompt(
-        &mut transport,
-        &mut session,
-        params,
-        tmp.path(),
-        &unusable_model_config(true),
-    )
-    .await
-    .expect_err("an empty image fails validation");
-
-    assert!(
-        matches!(&error, BridgeEventsError::UnsupportedPromptContent(message)
-            if message.contains("invalid image input")),
-        "{error:?}"
-    );
-    assert_eq!(
-        first_receipt(&path, &session),
-        (PromptAssignmentState::Abandoned, 0)
-    );
-}
-
-/// bug-897879: an open receipt dropped before its prompt's outcome is
-/// recorded settles as abandoned; one whose outcome was recorded is left as
-/// the recording settled it.
-#[test]
-fn open_experiment_receipt_abandons_unless_settled() {
-    use roko_learn::prompt_experiment::PromptAssignmentState;
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let path = receipt_experiment_store(tmp.path());
-    let state = |assignment: &AcpExperimentAssignment| {
-        let key = assignment.attempt_key.as_ref().expect("a receipt");
-        let store = ExperimentStore::load_or_new(&path);
-        store.assignments_for_attempt(key).expect("receipts")[0].state
-    };
-
-    let dropped = assign_acp_experiment(&path, AcpMode::Code, "receipts").expect("assignment");
-    drop(OpenExperimentReceipt::new(&path, Some(&dropped)));
-    assert_eq!(state(&dropped), PromptAssignmentState::Abandoned);
-
-    let kept = assign_acp_experiment(&path, AcpMode::Code, "receipts").expect("assignment");
-    OpenExperimentReceipt::new(&path, Some(&kept)).settled();
-    assert_eq!(state(&kept), PromptAssignmentState::Prepared);
-}
-
-#[test]
-fn replace_experiment_section_replaces_named_canonical_section() {
-    // P1-ACP-2: replace_experiment_section must replace the named section in
-    // the system prompt rather than appending a new heading.
-    let prompt =
-        "Preamble.\n\n## Project Conventions\n\nOriginal conventions.\n\n## Other\n\nOther text.";
-    let assignment = AcpExperimentAssignment {
-        experiment_id: "exp".to_string(),
-        variant_id: "v1".to_string(),
-        section_name: "conventions".to_string(),
-        content: "Experiment conventions content.".to_string(),
-        model_slug: None,
-        attempt_key: None,
-        prepared_assignment_ids: Vec::new(),
-    };
-    let result = replace_experiment_section(prompt, &assignment);
-    assert!(
-        result.contains("Experiment conventions content."),
-        "result should contain experiment content: {result}"
-    );
-    assert!(
-        !result.contains("Original conventions."),
-        "result should not contain original section: {result}"
-    );
-    assert!(
-        result.contains("Other text."),
-        "result should retain other sections: {result}"
-    );
-}
-
-#[test]
-fn replace_experiment_section_falls_back_to_append_when_heading_missing() {
-    let prompt = "A prompt without a conventions section.";
-    let assignment = AcpExperimentAssignment {
-        experiment_id: "exp".to_string(),
-        variant_id: "v1".to_string(),
-        section_name: "conventions".to_string(),
-        content: "Experiment content.".to_string(),
-        model_slug: None,
-        attempt_key: None,
-        prepared_assignment_ids: Vec::new(),
-    };
-    let result = replace_experiment_section(prompt, &assignment);
-    assert!(
-        result.contains("Experiment content."),
-        "fallback result should contain experiment content: {result}"
-    );
-    // Original prompt must still be present in the fallback path.
-    assert!(
-        result.contains("A prompt without a conventions section."),
-        "fallback result should retain original prompt: {result}"
-    );
-}
-
-#[test]
-fn mark_acp_experiment_dispatched_records_dispatched_state_for_prepared_attempt() {
-    use roko_learn::prompt_experiment::{ExperimentStatus, PromptExperiment, PromptVariant};
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let path = tmp.path().join(".roko/learn/experiments.json");
-    std::fs::create_dir_all(path.parent().expect("experiment parent"))
-        .expect("create experiment parent");
-
-    let mut store = ExperimentStore::new();
-    store.register(PromptExperiment::new(
-        "dispatch-exp",
-        "conventions",
-        vec![PromptVariant {
-            id: "v1".to_string(),
-            name: "V1".to_string(),
-            section_name: "conventions".to_string(),
-            content: "Content for dispatch test.".to_string(),
-            slug: None,
-            active: true,
-        }],
-    ));
-    store.save(&path).expect("save experiments");
-
-    // Assign and prepare a receipt.
-    let assignment =
-        assign_acp_experiment(&path, AcpMode::Code, "test-dispatch-session").expect("assignment");
-    assert_eq!(assignment.experiment_id, "dispatch-exp");
-    assert!(
-        assignment.attempt_key.is_some(),
-        "attempt key must be set after prepare"
-    );
-    assert!(
-        !assignment.prepared_assignment_ids.is_empty(),
-        "prepared_assignment_ids must be non-empty"
-    );
-
-    // Simulate what the pipeline path does: mark as dispatched.
-    let prompt_hash = roko_core::ContentHash::of(b"simulated-pipeline-prompt").to_hex();
-    mark_acp_experiment_dispatched(&path, &assignment, &prompt_hash);
-
-    // Verify the assignment moved to Dispatched state in the store.
-    let reloaded = ExperimentStore::load_or_new(&path);
-    let exp = reloaded.get("dispatch-exp").expect("experiment");
-    assert_eq!(exp.status, ExperimentStatus::Running);
-    // The attempt bucket should exist; we verify via a successful settle.
-    let attempt_key = assignment.attempt_key.as_ref().expect("attempt key");
-    let settle_result = ExperimentStore::settle_attempt(
-        &path,
-        attempt_key,
-        roko_learn::prompt_experiment::AssignmentSettlement::Observed { success: true },
-    );
-    assert!(
-        settle_result.is_ok(),
-        "settle_attempt should succeed after mark_attempt_dispatched: {settle_result:?}"
     );
 }
 
@@ -1964,39 +1351,6 @@ async fn cost_budget_exhaustion_rejects_before_provider_dispatch() {
     assert!(session.conversation_history.is_empty());
     assert!(!session.is_busy());
     assert!(!tmp.path().join(".roko/learn/efficiency.jsonl").exists());
-}
-
-/// bug-7e8dae: what a turn teaches its prompt's experiment, as Graph
-/// dispatch's learning label does: a success or a failure of the turn, and
-/// nothing when a provider failure ended it, unless a timeout cut off an
-/// answer already under way.
-#[test]
-fn acp_learning_success_says_nothing_after_a_provider_failure() {
-    let ended = |text: &str| StreamResult {
-        prompt_result: SessionPromptResult {
-            stop_reason: StopReason::EndTurn,
-        },
-        assistant_text: text.to_string(),
-        usage: None,
-    };
-    let (silent, partial) = (ended(""), ended("Half an answer"));
-    let refusal = "ACP pipeline error: model stream failed: You've hit your session limit";
-    let outage = "model stream failed: HTTP 503 Service Unavailable";
-    let timeout = "model stream failed: request timed out";
-    let budget = "ACP builtin tool loop budget exhausted";
-    let cases = [
-        (&silent, None, Some(true)),
-        (&silent, Some(refusal), None),
-        (&silent, Some(outage), None),
-        (&silent, Some(timeout), None),
-        (&partial, Some(timeout), Some(false)),
-        (&silent, Some(budget), Some(false)),
-    ];
-
-    for (stream_result, task_error, expected) in cases {
-        let learned = acp_learning_success(Some(stream_result), task_error, None);
-        assert_eq!(learned, expected, "{task_error:?}");
-    }
 }
 
 #[test]

@@ -1039,23 +1039,11 @@ fn server_deploy() -> Vec<EnvVarSpec> {
             purpose: "URL of the roko serve instance",
             value_type: ValueType::Url,
             default: "http://localhost:6677",
-            precedence: "ROKO_SERVE_URL > ROKO_SERVER_URL > default",
+            precedence: "env > default",
             scope: Scope::Global,
             sensitivity: Sensitivity::Public,
             stability: Stability::Stable,
             replacement: None,
-        },
-        EnvVarSpec {
-            name: "ROKO_SERVER_URL",
-            owner: "Server / deploy",
-            purpose: "Fallback serve URL (use ROKO_SERVE_URL instead)",
-            value_type: ValueType::Url,
-            default: "http://localhost:6677",
-            precedence: "ROKO_SERVE_URL > ROKO_SERVER_URL > default",
-            scope: Scope::Global,
-            sensitivity: Sensitivity::Public,
-            stability: Stability::Deprecated,
-            replacement: Some("ROKO_SERVE_URL"),
         },
         EnvVarSpec {
             name: "ROKO_API_KEY",
@@ -2060,7 +2048,6 @@ mod tests {
     fn deprecated_aliases_name_their_replacement() {
         let registry = env_registry();
         for (alias, replacement) in [
-            ("ROKO_SERVER_URL", "ROKO_SERVE_URL"),
             ("ROKO_VERBOSE", "ROKO_LOG=debug"),
             ("ROKO_DEBUG", "ROKO_LOG=debug"),
         ] {

@@ -169,12 +169,6 @@ pub(crate) enum ConfigCmd {
     // ── Event sources ───────────────────────────────────────────────
     /// Inspect configured event sources (cron, file watchers).
     Events,
-    // ── Experiments ─────────────────────────────────────────────────
-    /// Manage model A/B experiments.
-    Experiments {
-        #[command(subcommand)]
-        cmd: ExperimentCmd,
-    },
     // ── Plugins ─────────────────────────────────────────────────────
     /// Manage plugins (list, install, remove, audit).
     Plugins {
@@ -313,11 +307,10 @@ pub(crate) const fn edit_target(global: bool, project: bool) -> EditTarget {
 }
 
 /// `roko config`: every subcommand, each to its handler. The ones that
-/// answer with their own exit code (experiments, plugins, presets) return it;
-/// the rest exit 0 once they succeed.
+/// answer with their own exit code (plugins, presets) return it; the rest
+/// exit 0 once they succeed.
 pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
     let done: Result<()> = match cmd {
-        ConfigCmd::Experiments { cmd } => return dispatch_experiment(cli, cmd),
         ConfigCmd::Plugins { cmd } => return cmd_plugin(cli, cmd).await,
         ConfigCmd::Preset { cmd } => {
             return super::config_preset::cmd_config_preset(cli, cmd).await;
@@ -335,33 +328,16 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             enable_gates,
             path,
             non_interactive,
-        } => {
-            let mut inputs = WizardInputs {
-                agent_command: agent.clone(),
-                token_budget: budget,
-                model: model.clone(),
-                role,
-                enable_gates: if enable_gates { Some(true) } else { None },
-                yes,
-                ..Default::default()
-            };
-            if let (Some("ollama"), Some(m)) = (agent.as_deref(), model.as_ref()) {
-                inputs.agent_args = Some(vec!["run".into(), m.clone()]);
-            }
-            if non_interactive {
-                if inputs.agent_command.is_none() {
-                    return Err(anyhow!("--non-interactive requires --agent"));
-                }
-                inputs.token_budget.get_or_insert(8000);
-                inputs.enable_gates.get_or_insert(false);
-                inputs.yes = true;
-                if inputs.agent_args.is_none() {
-                    inputs.agent_args = Some(vec![]);
-                }
-            }
-            let _ = run_init_wizard(path, &inputs)?;
-            Ok(())
-        }
+        } => config_init(
+            yes,
+            agent,
+            model,
+            budget,
+            role,
+            enable_gates,
+            path,
+            non_interactive,
+        ),
         ConfigCmd::Show { section, effective } => {
             let wd = resolve_workdir(cli);
             if let Some(section) = section {
@@ -412,115 +388,9 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             let wd = resolve_workdir(cli);
             config_cmd::cmd_migrate(&wd, dry_run, yes)
         }
-        // ── Providers ───────────────────────────────────────────────
-        ConfigCmd::Providers { cmd } => match cmd {
-            ConfigProviderCmd::List => {
-                let wd = resolve_workdir(cli);
-                cmd_provider_list(&wd).await?;
-                Ok(())
-            }
-            ConfigProviderCmd::Health { check_credits } => {
-                let wd = resolve_workdir(cli);
-                cmd_provider_health(&wd, check_credits).await?;
-                Ok(())
-            }
-            ConfigProviderCmd::ResetHealth { provider } => {
-                let wd = resolve_workdir(cli);
-                cmd_provider_reset_health(&wd, provider.as_deref())
-            }
-            ConfigProviderCmd::Test {
-                provider,
-                all,
-                role,
-            } => {
-                let wd = resolve_workdir(cli);
-                if all {
-                    cmd_provider_test_all(&wd, cli.json).await?;
-                } else if provider.is_some() || cli.model.is_some() {
-                    cmd_provider_test(
-                        &wd,
-                        provider.as_deref(),
-                        cli.model.as_deref(),
-                        role.as_deref(),
-                        cli.json,
-                    )
-                    .await?;
-                } else {
-                    bail!("provide a provider name or use --all");
-                }
-                Ok(())
-            }
-            ConfigProviderCmd::Available => {
-                cmd_provider_available();
-                Ok(())
-            }
-            ConfigProviderCmd::Discover => {
-                let wd = resolve_workdir(cli);
-                cmd_provider_discover(&wd);
-                Ok(())
-            }
-            ConfigProviderCmd::Add { name, dry_run } => {
-                let wd = resolve_workdir(cli);
-                cmd_provider_add(&wd, &name, dry_run)?;
-                Ok(())
-            }
-            ConfigProviderCmd::Catalog => {
-                let wd = resolve_workdir(cli);
-                cmd_provider_catalog(&wd);
-                Ok(())
-            }
-            ConfigProviderCmd::Validate => {
-                let wd = resolve_workdir(cli);
-                config_cmd::cmd_validate(&wd).await
-            }
-        },
-        // ── Models ──────────────────────────────────────────────────
-        ConfigCmd::Models { cmd } => match cmd {
-            ConfigModelCmd::List { names_only } => {
-                let wd = resolve_workdir(cli);
-                cmd_model_list(&wd, names_only)?;
-                Ok(())
-            }
-            ConfigModelCmd::Route {
-                model,
-                explain,
-                complexity,
-                role,
-            } => {
-                let wd = resolve_workdir(cli);
-                cmd_model_route(
-                    &wd,
-                    cli.model.as_deref(),
-                    role.as_deref(),
-                    &model,
-                    explain,
-                    complexity.as_deref(),
-                )?;
-                Ok(())
-            }
-        },
-        // ── Subscriptions ───────────────────────────────────────────
-        ConfigCmd::Subscriptions { cmd } => {
-            let workdir = resolve_workdir(cli);
-            match cmd {
-                ConfigSubscriptionCmd::List => {
-                    roko_cli::subscriptions::cmd_list(&workdir, cli.json)?
-                }
-                ConfigSubscriptionCmd::Add { template, trigger } => {
-                    roko_cli::subscriptions::cmd_add(&workdir, &template, &trigger)?
-                }
-                ConfigSubscriptionCmd::Remove { id } => {
-                    roko_cli::subscriptions::cmd_remove(&workdir, &id)?
-                }
-                ConfigSubscriptionCmd::Enable { id } => {
-                    roko_cli::subscriptions::cmd_set_enabled(&workdir, &id, true)?
-                }
-                ConfigSubscriptionCmd::Disable { id } => {
-                    roko_cli::subscriptions::cmd_set_enabled(&workdir, &id, false)?
-                }
-            }
-            Ok(())
-        }
+        ConfigCmd::Providers { cmd } => dispatch_providers(cli, cmd).await,
+        ConfigCmd::Models { cmd } => dispatch_models(cli, cmd),
+        ConfigCmd::Subscriptions { cmd } => dispatch_subscriptions(cli, cmd),
         // ── Event sources ───────────────────────────────────────────
         ConfigCmd::Events => {
             let wd = resolve_workdir(cli);
@@ -534,6 +404,158 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
         }
     };
     done.map(|()| EXIT_SUCCESS)
+}
+
+/// `roko config init`: the setup wizard, with the flags as its answers;
+/// `--non-interactive` needs `--agent` and takes defaults for the rest.
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+fn config_init(
+    yes: bool,
+    agent: Option<String>,
+    model: Option<String>,
+    budget: Option<usize>,
+    role: Option<String>,
+    enable_gates: bool,
+    path: Option<PathBuf>,
+    non_interactive: bool,
+) -> Result<()> {
+    let mut inputs = WizardInputs {
+        agent_command: agent.clone(),
+        token_budget: budget,
+        model: model.clone(),
+        role,
+        enable_gates: if enable_gates { Some(true) } else { None },
+        yes,
+        ..Default::default()
+    };
+    if let (Some("ollama"), Some(m)) = (agent.as_deref(), model.as_ref()) {
+        inputs.agent_args = Some(vec!["run".into(), m.clone()]);
+    }
+    if non_interactive {
+        if inputs.agent_command.is_none() {
+            return Err(anyhow!("--non-interactive requires --agent"));
+        }
+        inputs.token_budget.get_or_insert(8000);
+        inputs.enable_gates.get_or_insert(false);
+        inputs.yes = true;
+        if inputs.agent_args.is_none() {
+            inputs.agent_args = Some(vec![]);
+        }
+    }
+    let _ = run_init_wizard(path, &inputs)?;
+    Ok(())
+}
+
+/// `roko config providers <cmd>`.
+async fn dispatch_providers(cli: &Cli, cmd: ConfigProviderCmd) -> Result<()> {
+    match cmd {
+        ConfigProviderCmd::List => {
+            let wd = resolve_workdir(cli);
+            cmd_provider_list(&wd).await?;
+            Ok(())
+        }
+        ConfigProviderCmd::Health { check_credits } => {
+            let wd = resolve_workdir(cli);
+            cmd_provider_health(&wd, check_credits).await?;
+            Ok(())
+        }
+        ConfigProviderCmd::ResetHealth { provider } => {
+            let wd = resolve_workdir(cli);
+            cmd_provider_reset_health(&wd, provider.as_deref())
+        }
+        ConfigProviderCmd::Test {
+            provider,
+            all,
+            role,
+        } => {
+            let wd = resolve_workdir(cli);
+            if all {
+                cmd_provider_test_all(&wd, cli.json).await?;
+            } else if provider.is_some() || cli.model.is_some() {
+                cmd_provider_test(
+                    &wd,
+                    provider.as_deref(),
+                    cli.model.as_deref(),
+                    role.as_deref(),
+                    cli.json,
+                )
+                .await?;
+            } else {
+                bail!("provide a provider name or use --all");
+            }
+            Ok(())
+        }
+        ConfigProviderCmd::Available => {
+            cmd_provider_available();
+            Ok(())
+        }
+        ConfigProviderCmd::Discover => {
+            let wd = resolve_workdir(cli);
+            cmd_provider_discover(&wd);
+            Ok(())
+        }
+        ConfigProviderCmd::Add { name, dry_run } => {
+            let wd = resolve_workdir(cli);
+            cmd_provider_add(&wd, &name, dry_run)?;
+            Ok(())
+        }
+        ConfigProviderCmd::Catalog => {
+            let wd = resolve_workdir(cli);
+            cmd_provider_catalog(&wd);
+            Ok(())
+        }
+        ConfigProviderCmd::Validate => {
+            let wd = resolve_workdir(cli);
+            config_cmd::cmd_validate(&wd).await
+        }
+    }
+}
+
+/// `roko config models <cmd>`.
+fn dispatch_models(cli: &Cli, cmd: ConfigModelCmd) -> Result<()> {
+    match cmd {
+        ConfigModelCmd::List { names_only } => {
+            let wd = resolve_workdir(cli);
+            cmd_model_list(&wd, names_only)?;
+            Ok(())
+        }
+        ConfigModelCmd::Route {
+            model,
+            explain,
+            complexity,
+            role,
+        } => {
+            let wd = resolve_workdir(cli);
+            cmd_model_route(
+                &wd,
+                cli.model.as_deref(),
+                role.as_deref(),
+                &model,
+                explain,
+                complexity.as_deref(),
+            )?;
+            Ok(())
+        }
+    }
+}
+
+/// `roko config subscriptions <cmd>`.
+fn dispatch_subscriptions(cli: &Cli, cmd: ConfigSubscriptionCmd) -> Result<()> {
+    let workdir = resolve_workdir(cli);
+    match cmd {
+        ConfigSubscriptionCmd::List => roko_cli::subscriptions::cmd_list(&workdir, cli.json)?,
+        ConfigSubscriptionCmd::Add { template, trigger } => {
+            roko_cli::subscriptions::cmd_add(&workdir, &template, &trigger)?
+        }
+        ConfigSubscriptionCmd::Remove { id } => roko_cli::subscriptions::cmd_remove(&workdir, &id)?,
+        ConfigSubscriptionCmd::Enable { id } => {
+            roko_cli::subscriptions::cmd_set_enabled(&workdir, &id, true)?
+        }
+        ConfigSubscriptionCmd::Disable { id } => {
+            roko_cli::subscriptions::cmd_set_enabled(&workdir, &id, false)?
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -1302,6 +1324,8 @@ async fn test_provider_credit(_provider_id: &str, provider: &ProviderConfig) -> 
     }
 }
 
+/// `roko config providers test <provider>` (or `--model`): one live call to
+/// the provider, on the model it would run, printed (as JSON with `--json`).
 pub(crate) async fn cmd_provider_test(
     workdir: &Path,
     provider_name: Option<&str>,
@@ -1320,14 +1344,44 @@ pub(crate) async fn cmd_provider_test(
     }
 
     let cli_model = cli_model.map(str::trim).filter(|model| !model.is_empty());
-    let role = role_arg.map(str::to_string);
+    let (provider_name, model, selection_note) =
+        provider_test_selection(&config, &providers, provider_name, cli_model, role_arg)?;
+    let provider = providers
+        .get(&provider_name)
+        .ok_or_else(|| anyhow!("provider '{provider_name}' is not configured"))?;
 
-    let (provider_name, provider, model, selection_note) = if let Some(cli_model) = cli_model {
+    if let Some(note) = selection_note.as_ref() {
+        println!("{note}");
+        println!();
+    }
+
+    let report = run_provider_test(&provider_name, provider, model.as_ref(), json).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    }
+
+    Ok(report)
+}
+
+/// What `roko config providers test` tests: with `--model`, the provider and
+/// model it resolves to (which must be the named provider, when one is
+/// named); else the named provider, on the model the workspace would run on
+/// it, else its first configured model (an API provider needs one). Returns
+/// the provider's name, the model, and a note to print first.
+fn provider_test_selection(
+    config: &RokoConfig,
+    providers: &IndexMap<String, ProviderConfig>,
+    provider_name: Option<&str>,
+    cli_model: Option<&str>,
+    role_arg: Option<&str>,
+) -> Result<(String, Option<ModelProfile>, Option<String>)> {
+    let role = role_arg.map(str::to_string);
+    if let Some(cli_model) = cli_model {
         let selection = roko_cli::model_selection::resolve_effective_model(
             Some(cli_model.to_string()),
             None,
-            role.clone(),
-            &config,
+            role,
+            config,
             None,
         )
         .map_err(|err| anyhow!("resolve provider test selection: {err}"))?;
@@ -1342,140 +1396,99 @@ pub(crate) async fn cmd_provider_test(
         }
 
         let provider_name = selection.provider_key.clone();
-        let provider = providers
-            .get(&provider_name)
-            .ok_or_else(|| anyhow!("provider '{provider_name}' is not configured"))?;
-        let model = model_profile_for_effective_selection(&config, &selection);
+        if !providers.contains_key(&provider_name) {
+            bail!("provider '{provider_name}' is not configured");
+        }
+        let model = model_profile_for_effective_selection(config, &selection);
         selection.print_stderr();
         let note = "Resolved provider test selection".to_string();
-        (provider_name, provider, Some(model), Some(note))
-    } else {
-        let provider_name = provider_name
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow!("provide a provider name or use --all"))?
-            .to_string();
-        let provider = providers
-            .get(&provider_name)
-            .ok_or_else(|| anyhow!("provider '{provider_name}' is not configured"))?;
-        let runtime_selection = roko_cli::model_selection::resolve_effective_model(
-            None,
-            None,
-            role.clone(),
-            &config,
-            None,
-        )
-        .ok();
-        let model = match provider.kind {
-            ProviderKind::OpenAiCompat
-            | ProviderKind::AnthropicApi
-            | ProviderKind::GeminiApi
-            | ProviderKind::GeminiCli
-            | ProviderKind::PerplexityApi
-            | ProviderKind::CerebrasApi => Some(
-                if let Some(selection) = runtime_selection
-                    .as_ref()
-                    .filter(|selection| selection.provider_key == provider_name.as_str())
-                {
-                    model_profile_for_effective_selection(&config, selection)
-                } else {
-                    select_provider_test_model(&config, &provider_name)
-                        .ok_or_else(|| {
-                            anyhow!(
-                                "provider '{provider_name}' has no configured models; add a [models.*] entry or use --model"
-                            )
-                        })?
-                        .1
-                },
-            ),
-            ProviderKind::ClaudeCli
-            | ProviderKind::CodexCli
-            | ProviderKind::CursorAcp
-            | ProviderKind::CursorCli
-            | ProviderKind::Hermes
-            | ProviderKind::OpenClaw => runtime_selection
+        return Ok((provider_name, Some(model), Some(note)));
+    }
+
+    let provider_name = provider_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("provide a provider name or use --all"))?
+        .to_string();
+    let provider = providers
+        .get(&provider_name)
+        .ok_or_else(|| anyhow!("provider '{provider_name}' is not configured"))?;
+    let runtime_selection =
+        roko_cli::model_selection::resolve_effective_model(None, None, role, config, None).ok();
+    let model = match provider.kind {
+        ProviderKind::OpenAiCompat
+        | ProviderKind::AnthropicApi
+        | ProviderKind::GeminiApi
+        | ProviderKind::GeminiCli
+        | ProviderKind::PerplexityApi
+        | ProviderKind::CerebrasApi => Some(
+            if let Some(selection) = runtime_selection
                 .as_ref()
                 .filter(|selection| selection.provider_key == provider_name.as_str())
-                .map(|selection| model_profile_for_effective_selection(&config, selection)),
-        };
-        (provider_name, provider, model, None)
+            {
+                model_profile_for_effective_selection(config, selection)
+            } else {
+                select_provider_test_model(config, &provider_name)
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "provider '{provider_name}' has no configured models; add a [models.*] entry or use --model"
+                        )
+                    })?
+                    .1
+            },
+        ),
+        ProviderKind::ClaudeCli
+        | ProviderKind::CodexCli
+        | ProviderKind::CursorAcp
+        | ProviderKind::CursorCli
+        | ProviderKind::Hermes
+        | ProviderKind::OpenClaw => runtime_selection
+            .as_ref()
+            .filter(|selection| selection.provider_key == provider_name.as_str())
+            .map(|selection| model_profile_for_effective_selection(config, selection)),
     };
+    Ok((provider_name, model, None))
+}
 
-    if let Some(note) = selection_note.as_ref() {
-        println!("{note}");
-        println!();
-    }
-
-    let report = match provider.kind {
-        ProviderKind::OpenAiCompat => {
-            let model = model.as_ref().ok_or_else(|| {
-                anyhow!(
-                    "provider {} requires a model profile for testing",
-                    provider_name
-                )
-            })?;
-            run_openai_compat_provider_test(&provider_name, provider, model, json).await?
+/// The live test for `provider`'s kind. An API provider needs a model
+/// profile; a CLI provider runs without one.
+async fn run_provider_test(
+    provider_name: &str,
+    provider: &ProviderConfig,
+    model: Option<&ModelProfile>,
+    json: bool,
+) -> Result<ProviderTestReport> {
+    let required = || {
+        model
+            .ok_or_else(|| anyhow!("provider {provider_name} requires a model profile for testing"))
+    };
+    match provider.kind {
+        ProviderKind::OpenAiCompat | ProviderKind::PerplexityApi | ProviderKind::CerebrasApi => {
+            run_openai_compat_provider_test(provider_name, provider, required()?, json).await
         }
         ProviderKind::AnthropicApi => {
-            let model = model.as_ref().ok_or_else(|| {
-                anyhow!(
-                    "provider {} requires a model profile for testing",
-                    provider_name
-                )
-            })?;
-            run_anthropic_provider_test(&provider_name, provider, model, json).await?
+            run_anthropic_provider_test(provider_name, provider, required()?, json).await
         }
         ProviderKind::ClaudeCli | ProviderKind::CodexCli => {
-            run_claude_cli_provider_test(&provider_name, provider, model.as_ref(), json).await?
+            run_claude_cli_provider_test(provider_name, provider, model, json).await
         }
         ProviderKind::GeminiApi | ProviderKind::GeminiCli => {
-            let model = model.as_ref().ok_or_else(|| {
-                anyhow!(
-                    "provider {} requires a model profile for testing",
-                    provider_name
-                )
-            })?;
-            run_gemini_provider_test(&provider_name, provider, model, json).await?
-        }
-        ProviderKind::PerplexityApi => {
-            let model = model.as_ref().ok_or_else(|| {
-                anyhow!(
-                    "provider {} requires a model profile for testing",
-                    provider_name
-                )
-            })?;
-            run_openai_compat_provider_test(&provider_name, provider, model, json).await?
+            run_gemini_provider_test(provider_name, provider, required()?, json).await
         }
         ProviderKind::CursorAcp | ProviderKind::CursorCli => {
-            run_cursor_provider_test(&provider_name, provider, model.as_ref(), json).await?
+            run_cursor_provider_test(provider_name, provider, model, json).await
         }
-        ProviderKind::CerebrasApi => {
-            let model = model.as_ref().ok_or_else(|| {
-                anyhow!(
-                    "provider {} requires a model profile for testing",
-                    provider_name
-                )
-            })?;
-            run_openai_compat_provider_test(&provider_name, provider, model, json).await?
-        }
-        ProviderKind::Hermes | ProviderKind::OpenClaw => {
-            // Harness adapters use their own probe mechanism for health testing.
-            // Fall through to the OpenAI-compat test path if a model is configured.
-            if let Some(model) = model.as_ref() {
-                run_openai_compat_provider_test(&provider_name, provider, model, json).await?
-            } else {
-                anyhow::bail!(
-                    "harness provider '{provider_name}' requires a model profile for testing"
-                );
+        // Harness adapters have their own health probes; with a model they
+        // take the OpenAI-compatible test.
+        ProviderKind::Hermes | ProviderKind::OpenClaw => match model {
+            Some(model) => {
+                run_openai_compat_provider_test(provider_name, provider, model, json).await
             }
-        }
-    };
-
-    if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+            None => anyhow::bail!(
+                "harness provider '{provider_name}' requires a model profile for testing"
+            ),
+        },
     }
-
-    Ok(report)
 }
 
 pub(crate) async fn cmd_provider_test_all(workdir: &Path, json: bool) -> Result<()> {
@@ -1911,432 +1924,444 @@ pub(crate) async fn cmd_plugin(cli: &Cli, cmd: PluginCmd) -> Result<i32> {
     let workdir = resolve_workdir(cli);
 
     match cmd {
-        PluginCmd::List => {
-            let extensions_dir = RokoLayout::for_project(&workdir).extensions_dir();
-            let plugins_dir = workdir.join("plugins");
-            let roko_plugins = workdir.join(".roko").join("plugins");
-            let catalog = roko_cli::runner::extension_loader::resolve_plugin_tool_catalog(
-                &workdir,
-                &[],
-                &[],
-            )?;
-            let all_plugins = catalog.plugins();
-
-            let emit_json = cli.json;
-
-            if emit_json {
-                let entries: Vec<PluginListEntry> = all_plugins
-                    .iter()
-                    .map(|plugin| {
-                        let m = &plugin.manifest;
-                        let sandbox = m.effective_sandbox();
-                        let tools = catalog
-                            .registry()
-                            .by_extension(&m.plugin.name)
-                            .into_iter()
-                            .map(|tool| tool.name.clone())
-                            .collect::<Vec<_>>();
-                        PluginListEntry {
-                            name: m.plugin.name.clone(),
-                            version: m.plugin.version.clone(),
-                            description: m.plugin.description.clone(),
-                            tier: m.tier().label().to_string(),
-                            tier_level: m.tier().level(),
-                            wire_status: m.wire_status().to_string(),
-                            sandbox: PluginSandboxSummary {
-                                network: sandbox.network,
-                                secrets: sandbox.secrets,
-                                allowed_path_count: sandbox.allowed_paths.len(),
-                                denied_path_count: sandbox.denied_paths.len(),
-                            },
-                            tool_count: tools.len(),
-                            tools,
-                            prompt_count: m.prompts.len(),
-                            profile_count: m.profiles.len(),
-                            trigger_count: m.triggers.len(),
-                            location: plugin.base_dir.display().to_string(),
-                        }
-                    })
-                    .collect();
-                println!("{}", serde_json::to_string_pretty(&entries)?);
-            } else if all_plugins.is_empty() {
-                println!("no plugins found");
-                println!(
-                    "  search paths: {}, {}, {}",
-                    extensions_dir.display(),
-                    plugins_dir.display(),
-                    roko_plugins.display()
-                );
-                println!("  install a plugin with: roko plugin install <path>");
-            } else {
-                println!("installed plugins ({}):", all_plugins.len());
-                for plugin in all_plugins {
-                    let m = &plugin.manifest;
-                    let meta = &m.plugin;
-                    let desc = meta.description.as_deref().unwrap_or("no description");
-                    let tier = m.tier();
-                    let sandbox = m.effective_sandbox();
-
-                    // Header line: name, version, tier, wire status.
-                    println!(
-                        "  {} v{} [tier:{} wire:{}] — {}",
-                        meta.name,
-                        meta.version,
-                        tier.label(),
-                        m.wire_status(),
-                        desc
-                    );
-
-                    // Sandbox summary.
-                    let path_count = sandbox.allowed_paths.len() + sandbox.denied_paths.len();
-                    println!(
-                        "    sandbox: network={}, secrets={}, paths={}",
-                        if sandbox.network { "yes" } else { "no" },
-                        if sandbox.secrets { "yes" } else { "no" },
-                        path_count
-                    );
-
-                    // Tool count and names.
-                    if !m.tools.is_empty() {
-                        let tool_names = catalog
-                            .registry()
-                            .by_extension(&meta.name)
-                            .into_iter()
-                            .map(|tool| tool.name.as_str())
-                            .collect::<Vec<_>>();
-                        println!(
-                            "    tools: {} (tier: {}) — {}",
-                            tool_names.len(),
-                            tier.label(),
-                            tool_names.join(", ")
-                        );
-                    }
-                    if !m.prompts.is_empty() {
-                        println!(
-                            "    prompts ({}): {}",
-                            m.prompts.len(),
-                            m.prompts
-                                .iter()
-                                .map(|p| p.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        );
-                    }
-                    if !m.profiles.is_empty() {
-                        println!(
-                            "    profiles ({}): {}",
-                            m.profiles.len(),
-                            m.profiles
-                                .iter()
-                                .map(|p| p.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        );
-                    }
-                }
-            }
-            Ok(EXIT_SUCCESS)
-        }
-        PluginCmd::Install { source, .. } => {
-            let source_path = std::path::Path::new(&source);
-
-            // A non-path source is a registry extension name. Registry
-            // installation validates checksum, identity, capabilities, and
-            // every package path before atomically exposing the directory.
-            if !source_path.exists() {
-                let config = roko_core::config::loader::load_config_unified(&workdir)
-                    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-                let registry_base =
-                    roko_cli::runner::extension_registry::registry_base_url(
-                        config.relay.url.as_deref(),
-                    )
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "cannot install registry extension `{source}`: configure relay.url or ROKO_EXTENSION_REGISTRY_URL"
-                        )
-                    })?;
-                let (name, requirement) =
-                    roko_cli::runner::extension_registry::parse_registry_selector(&source)
-                        .map_err(anyhow::Error::msg)?;
-                let installed =
-                    roko_cli::runner::extension_registry::install_registry_extension_requirement(
-                        &workdir,
-                        &name,
-                        &requirement,
-                        &registry_base,
-                    )
-                    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-                println!(
-                    "installed registry extension `{source}` to {}",
-                    installed.display()
-                );
-                return Ok(EXIT_SUCCESS);
-            }
-
-            // Find the manifest file.
-            let manifest_path = if source_path.is_file() {
-                source_path.to_path_buf()
-            } else if source_path.is_dir() {
-                let candidate = source_path.join("plugin.toml");
-                if candidate.exists() {
-                    candidate
-                } else {
-                    anyhow::bail!("no plugin.toml found in {}", source_path.display());
-                }
-            } else {
-                anyhow::bail!("source path does not exist: {source}");
-            };
-
-            // Load and validate the manifest.
-            let manifest = roko_plugin::manifest::load_manifest(&manifest_path)
-                .with_context(|| format!("load plugin manifest {}", manifest_path.display()))?;
-
-            // Copy to .roko/plugins/<name>/
-            let install_dir = workdir
-                .join(".roko")
-                .join("plugins")
-                .join(&manifest.plugin.name);
-            std::fs::create_dir_all(&install_dir)?;
-
-            // Copy the manifest.
-            let dest_manifest = install_dir.join("plugin.toml");
-            std::fs::copy(&manifest_path, &dest_manifest)?;
-
-            // Copy the containing directory's files if source is a directory.
-            if source_path.is_dir()
-                && let Ok(entries) = std::fs::read_dir(source_path)
-            {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_file() && path != manifest_path {
-                        let dest = install_dir.join(entry.file_name());
-                        std::fs::copy(&path, &dest)?;
-                    }
-                }
-            }
-
-            println!(
-                "installed plugin `{}` v{} to {}",
-                manifest.plugin.name,
-                manifest.plugin.version,
-                install_dir.display()
-            );
-            println!(
-                "  {} prompt(s), {} profile(s), {} tool(s), {} trigger(s)",
-                manifest.prompts.len(),
-                manifest.profiles.len(),
-                manifest.tools.len(),
-                manifest.triggers.len(),
-            );
-            Ok(EXIT_SUCCESS)
-        }
+        PluginCmd::List => plugin_list(cli, &workdir).await,
+        PluginCmd::Install { source, .. } => plugin_install(&workdir, source).await,
         PluginCmd::Publish {
             source,
             publisher,
             registry,
-            ..
-        } => {
-            let source = source.canonicalize().with_context(|| {
-                format!("resolve extension source directory {}", source.display())
-            })?;
-            if !source.is_dir() {
-                anyhow::bail!(
-                    "extension publish source must be a directory: {}",
-                    source.display()
+        } => plugin_publish(&workdir, source, publisher, registry).await,
+        PluginCmd::Remove { name, .. } => plugin_remove(&workdir, name).await,
+        PluginCmd::Audit => plugin_audit(&workdir).await,
+    }
+}
+
+/// `roko config plugins list`: the plugins in `.roko/extensions/`, `plugins/` and
+/// `.roko/plugins/`, with their tools (as JSON with `--json`).
+async fn plugin_list(cli: &Cli, workdir: &Path) -> Result<i32> {
+    let extensions_dir = RokoLayout::for_project(&workdir).extensions_dir();
+    let plugins_dir = workdir.join("plugins");
+    let roko_plugins = workdir.join(".roko").join("plugins");
+    let catalog =
+        roko_cli::runner::extension_loader::resolve_plugin_tool_catalog(&workdir, &[], &[])?;
+    let all_plugins = catalog.plugins();
+
+    let emit_json = cli.json;
+
+    if emit_json {
+        let entries: Vec<PluginListEntry> = all_plugins
+            .iter()
+            .map(|plugin| {
+                let m = &plugin.manifest;
+                let sandbox = m.effective_sandbox();
+                let tools = catalog
+                    .registry()
+                    .by_extension(&m.plugin.name)
+                    .into_iter()
+                    .map(|tool| tool.name.clone())
+                    .collect::<Vec<_>>();
+                PluginListEntry {
+                    name: m.plugin.name.clone(),
+                    version: m.plugin.version.clone(),
+                    description: m.plugin.description.clone(),
+                    tier: m.tier().label().to_string(),
+                    tier_level: m.tier().level(),
+                    wire_status: m.wire_status().to_string(),
+                    sandbox: PluginSandboxSummary {
+                        network: sandbox.network,
+                        secrets: sandbox.secrets,
+                        allowed_path_count: sandbox.allowed_paths.len(),
+                        denied_path_count: sandbox.denied_paths.len(),
+                    },
+                    tool_count: tools.len(),
+                    tools,
+                    prompt_count: m.prompts.len(),
+                    profile_count: m.profiles.len(),
+                    trigger_count: m.triggers.len(),
+                    location: plugin.base_dir.display().to_string(),
+                }
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&entries)?);
+    } else if all_plugins.is_empty() {
+        println!("no plugins found");
+        println!(
+            "  search paths: {}, {}, {}",
+            extensions_dir.display(),
+            plugins_dir.display(),
+            roko_plugins.display()
+        );
+        println!("  install a plugin with: roko plugin install <path>");
+    } else {
+        println!("installed plugins ({}):", all_plugins.len());
+        for plugin in all_plugins {
+            let m = &plugin.manifest;
+            let meta = &m.plugin;
+            let desc = meta.description.as_deref().unwrap_or("no description");
+            let tier = m.tier();
+            let sandbox = m.effective_sandbox();
+
+            // Header line: name, version, tier, wire status.
+            println!(
+                "  {} v{} [tier:{} wire:{}] — {}",
+                meta.name,
+                meta.version,
+                tier.label(),
+                m.wire_status(),
+                desc
+            );
+
+            // Sandbox summary.
+            let path_count = sandbox.allowed_paths.len() + sandbox.denied_paths.len();
+            println!(
+                "    sandbox: network={}, secrets={}, paths={}",
+                if sandbox.network { "yes" } else { "no" },
+                if sandbox.secrets { "yes" } else { "no" },
+                path_count
+            );
+
+            // Tool count and names.
+            if !m.tools.is_empty() {
+                let tool_names = catalog
+                    .registry()
+                    .by_extension(&meta.name)
+                    .into_iter()
+                    .map(|tool| tool.name.as_str())
+                    .collect::<Vec<_>>();
+                println!(
+                    "    tools: {} (tier: {}) — {}",
+                    tool_names.len(),
+                    tier.label(),
+                    tool_names.join(", ")
                 );
             }
-            let config = roko_core::config::loader::load_config_unified(&workdir)
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            let registry_base = registry
-                .or_else(|| {
-                    roko_cli::runner::extension_registry::registry_base_url(
-                        config.relay.url.as_deref(),
-                    )
-                })
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "configure relay.url, --registry, or ROKO_EXTENSION_REGISTRY_URL"
-                    )
-                })?;
-            let bearer_token = std::env::var("ROKO_EXTENSION_REGISTRY_PUBLISH_TOKEN")
-                .context("ROKO_EXTENSION_REGISTRY_PUBLISH_TOKEN is required")?;
-            let signing_key = std::env::var("ROKO_EXTENSION_REGISTRY_SIGNING_KEY")
-                .context("ROKO_EXTENSION_REGISTRY_SIGNING_KEY is required")?;
-            let package = roko_cli::runner::extension_registry::publish_registry_extension(
-                &source,
-                &publisher,
-                &bearer_token,
-                &signing_key,
+            if !m.prompts.is_empty() {
+                println!(
+                    "    prompts ({}): {}",
+                    m.prompts.len(),
+                    m.prompts
+                        .iter()
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            if !m.profiles.is_empty() {
+                println!(
+                    "    profiles ({}): {}",
+                    m.profiles.len(),
+                    m.profiles
+                        .iter()
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+        }
+    }
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko config plugins install`: install the plugin whose manifest (or
+/// directory) `source` names.
+async fn plugin_install(workdir: &Path, source: String) -> Result<i32> {
+    let source_path = std::path::Path::new(&source);
+
+    // A non-path source is a registry extension name. Registry
+    // installation validates checksum, identity, capabilities, and
+    // every package path before atomically exposing the directory.
+    if !source_path.exists() {
+        let config = roko_core::config::loader::load_config_unified(&workdir)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        let registry_base =
+            roko_cli::runner::extension_registry::registry_base_url(
+                config.relay.url.as_deref(),
+            )
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "cannot install registry extension `{source}`: configure relay.url or ROKO_EXTENSION_REGISTRY_URL"
+                )
+            })?;
+        let (name, requirement) =
+            roko_cli::runner::extension_registry::parse_registry_selector(&source)
+                .map_err(anyhow::Error::msg)?;
+        let installed =
+            roko_cli::runner::extension_registry::install_registry_extension_requirement(
+                &workdir,
+                &name,
+                &requirement,
                 &registry_base,
             )
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            println!(
-                "published extension {}@{} as {} ({})",
-                package.name, package.version, package.publisher, package.sha256
-            );
-            Ok(EXIT_SUCCESS)
+        println!(
+            "installed registry extension `{source}` to {}",
+            installed.display()
+        );
+        return Ok(EXIT_SUCCESS);
+    }
+
+    // Find the manifest file.
+    let manifest_path = if source_path.is_file() {
+        source_path.to_path_buf()
+    } else if source_path.is_dir() {
+        let candidate = source_path.join("plugin.toml");
+        if candidate.exists() {
+            candidate
+        } else {
+            anyhow::bail!("no plugin.toml found in {}", source_path.display());
         }
-        PluginCmd::Remove { name, .. } => {
-            let install_dir = workdir.join(".roko").join("plugins").join(&name);
-            if !install_dir.exists() {
-                anyhow::bail!(
-                    "plugin `{name}` is not installed (expected at: {})",
-                    install_dir.display()
+    } else {
+        anyhow::bail!("source path does not exist: {source}");
+    };
+
+    // Load and validate the manifest.
+    let manifest = roko_plugin::manifest::load_manifest(&manifest_path)
+        .with_context(|| format!("load plugin manifest {}", manifest_path.display()))?;
+
+    // Copy to .roko/plugins/<name>/
+    let install_dir = workdir
+        .join(".roko")
+        .join("plugins")
+        .join(&manifest.plugin.name);
+    std::fs::create_dir_all(&install_dir)?;
+
+    // Copy the manifest.
+    let dest_manifest = install_dir.join("plugin.toml");
+    std::fs::copy(&manifest_path, &dest_manifest)?;
+
+    // Copy the containing directory's files if source is a directory.
+    if source_path.is_dir()
+        && let Ok(entries) = std::fs::read_dir(source_path)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && path != manifest_path {
+                let dest = install_dir.join(entry.file_name());
+                std::fs::copy(&path, &dest)?;
+            }
+        }
+    }
+
+    println!(
+        "installed plugin `{}` v{} to {}",
+        manifest.plugin.name,
+        manifest.plugin.version,
+        install_dir.display()
+    );
+    println!(
+        "  {} prompt(s), {} profile(s), {} tool(s), {} trigger(s)",
+        manifest.prompts.len(),
+        manifest.profiles.len(),
+        manifest.tools.len(),
+        manifest.triggers.len(),
+    );
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko config plugins publish`: sign a WASM extension directory and publish
+/// it to the relay registry.
+async fn plugin_publish(
+    workdir: &Path,
+    source: PathBuf,
+    publisher: String,
+    registry: Option<String>,
+) -> Result<i32> {
+    let source = source
+        .canonicalize()
+        .with_context(|| format!("resolve extension source directory {}", source.display()))?;
+    if !source.is_dir() {
+        anyhow::bail!(
+            "extension publish source must be a directory: {}",
+            source.display()
+        );
+    }
+    let config = roko_core::config::loader::load_config_unified(&workdir)
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let registry_base = registry
+        .or_else(|| {
+            roko_cli::runner::extension_registry::registry_base_url(config.relay.url.as_deref())
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!("configure relay.url, --registry, or ROKO_EXTENSION_REGISTRY_URL")
+        })?;
+    let bearer_token = std::env::var("ROKO_EXTENSION_REGISTRY_PUBLISH_TOKEN")
+        .context("ROKO_EXTENSION_REGISTRY_PUBLISH_TOKEN is required")?;
+    let signing_key = std::env::var("ROKO_EXTENSION_REGISTRY_SIGNING_KEY")
+        .context("ROKO_EXTENSION_REGISTRY_SIGNING_KEY is required")?;
+    let package = roko_cli::runner::extension_registry::publish_registry_extension(
+        &source,
+        &publisher,
+        &bearer_token,
+        &signing_key,
+        &registry_base,
+    )
+    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    println!(
+        "published extension {}@{} as {} ({})",
+        package.name, package.version, package.publisher, package.sha256
+    );
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko config plugins remove`: remove the installed plugin `name`.
+async fn plugin_remove(workdir: &Path, name: String) -> Result<i32> {
+    let install_dir = workdir.join(".roko").join("plugins").join(&name);
+    if !install_dir.exists() {
+        anyhow::bail!(
+            "plugin `{name}` is not installed (expected at: {})",
+            install_dir.display()
+        );
+    }
+    std::fs::remove_dir_all(&install_dir)?;
+    println!("removed plugin `{name}` from {}", install_dir.display());
+    Ok(EXIT_SUCCESS)
+}
+
+/// `roko config plugins audit`: each installed plugin's capabilities and
+/// what its policy allows.
+async fn plugin_audit(workdir: &Path) -> Result<i32> {
+    let catalog =
+        match roko_cli::runner::extension_loader::resolve_plugin_tool_catalog(&workdir, &[], &[]) {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                println!("plugin audit could not resolve the catalog: {error}");
+                println!("catalog counts unavailable; audit failed closed");
+                return Ok(EXIT_FAILURE);
+            }
+        };
+    let all_plugins = catalog.plugins();
+    let catalog_issues = catalog.validation_issues();
+    let builtin_unhandled = catalog_issues
+        .iter()
+        .filter(|issue| {
+            let roko_std::tool::ToolValidationIssue::UnhandledTool { name } = issue else {
+                return false;
+            };
+            catalog
+                .registry()
+                .get(name)
+                .is_some_and(|tool| matches!(&tool.source, ToolSource::Builtin))
+        })
+        .count();
+    let mut tier_violations = 0_usize;
+
+    if all_plugins.is_empty() {
+        println!("no plugins to audit");
+    } else {
+        println!("plugin audit ({} plugins):", all_plugins.len());
+        for plugin in all_plugins {
+            let m = &plugin.manifest;
+            println!("\n  {} v{}", m.plugin.name, m.plugin.version);
+            println!("    location: {}", plugin.base_dir.display());
+
+            // Tier capabilities
+            let mut tiers = Vec::new();
+            if !m.prompts.is_empty() {
+                tiers.push(format!("T1:prompts({})", m.prompts.len()));
+            }
+            if !m.profiles.is_empty() {
+                tiers.push(format!("T2:profiles({})", m.profiles.len()));
+            }
+            if !m.tools.is_empty() {
+                tiers.push(format!("T3:tools({})", m.tools.len()));
+            }
+            println!(
+                "    capabilities: {}",
+                if tiers.is_empty() {
+                    "none".to_string()
+                } else {
+                    tiers.join(", ")
+                }
+            );
+
+            // Tools with their commands (security audit)
+            let capabilities = m.capabilities();
+            for tool in &m.tools {
+                let mut violations = capabilities.denied_by(m.tier());
+                if !capabilities.exec {
+                    violations.push("exec");
+                }
+                let uses_proxy = tool
+                    .env
+                    .keys()
+                    .any(|name| name.to_ascii_uppercase().contains("PROXY"));
+                if uses_proxy && !capabilities.network_egress {
+                    violations.push("network_egress");
+                }
+                violations.sort_unstable();
+                violations.dedup();
+                if !violations.is_empty() {
+                    tier_violations += 1;
+                }
+                println!(
+                    "    tool `{}`: `{}` (timeout: {}ms){}",
+                    roko_cli::runner::extension_loader::declarative_to_tool_def(
+                        tool,
+                        &m.plugin.name,
+                    )
+                    .name,
+                    tool.command,
+                    tool.timeout_ms,
+                    if violations.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [tier violation: {}]", violations.join(", "))
+                    }
                 );
             }
-            std::fs::remove_dir_all(&install_dir)?;
-            println!("removed plugin `{name}` from {}", install_dir.display());
-            Ok(EXIT_SUCCESS)
-        }
-        PluginCmd::Audit => {
-            let catalog = match roko_cli::runner::extension_loader::resolve_plugin_tool_catalog(
-                &workdir,
-                &[],
-                &[],
-            ) {
-                Ok(catalog) => catalog,
-                Err(error) => {
-                    println!("plugin audit could not resolve the catalog: {error}");
-                    println!("catalog counts unavailable; audit failed closed");
-                    return Ok(EXIT_FAILURE);
-                }
-            };
-            let all_plugins = catalog.plugins();
-            let catalog_issues = catalog.validation_issues();
-            let builtin_unhandled = catalog_issues
-                .iter()
-                .filter(|issue| {
-                    let roko_std::tool::ToolValidationIssue::UnhandledTool { name } = issue else {
-                        return false;
-                    };
-                    catalog
-                        .registry()
-                        .get(name)
-                        .is_some_and(|tool| matches!(&tool.source, ToolSource::Builtin))
-                })
-                .count();
-            let mut tier_violations = 0_usize;
 
-            if all_plugins.is_empty() {
-                println!("no plugins to audit");
-            } else {
-                println!("plugin audit ({} plugins):", all_plugins.len());
-                for plugin in all_plugins {
-                    let m = &plugin.manifest;
-                    println!("\n  {} v{}", m.plugin.name, m.plugin.version);
-                    println!("    location: {}", plugin.base_dir.display());
-
-                    // Tier capabilities
-                    let mut tiers = Vec::new();
-                    if !m.prompts.is_empty() {
-                        tiers.push(format!("T1:prompts({})", m.prompts.len()));
+            // Triggers
+            for trigger in &m.triggers {
+                match trigger {
+                    roko_plugin::manifest::TriggerDef::Cron { expression, .. } => {
+                        println!("    trigger: cron({expression})");
                     }
-                    if !m.profiles.is_empty() {
-                        tiers.push(format!("T2:profiles({})", m.profiles.len()));
+                    roko_plugin::manifest::TriggerDef::FileWatch { paths, .. } => {
+                        println!("    trigger: file_watch({})", paths.join(", "));
                     }
-                    if !m.tools.is_empty() {
-                        tiers.push(format!("T3:tools({})", m.tools.len()));
+                    roko_plugin::manifest::TriggerDef::Webhook { path, scope, .. } => {
+                        println!("    trigger: webhook({path}) [scope: {scope}]");
                     }
-                    println!(
-                        "    capabilities: {}",
-                        if tiers.is_empty() {
-                            "none".to_string()
-                        } else {
-                            tiers.join(", ")
-                        }
-                    );
-
-                    // Tools with their commands (security audit)
-                    let capabilities = m.capabilities();
-                    for tool in &m.tools {
-                        let mut violations = capabilities.denied_by(m.tier());
-                        if !capabilities.exec {
-                            violations.push("exec");
-                        }
-                        let uses_proxy = tool
-                            .env
-                            .keys()
-                            .any(|name| name.to_ascii_uppercase().contains("PROXY"));
-                        if uses_proxy && !capabilities.network_egress {
-                            violations.push("network_egress");
-                        }
-                        violations.sort_unstable();
-                        violations.dedup();
-                        if !violations.is_empty() {
-                            tier_violations += 1;
-                        }
-                        println!(
-                            "    tool `{}`: `{}` (timeout: {}ms){}",
-                            roko_cli::runner::extension_loader::declarative_to_tool_def(
-                                tool,
-                                &m.plugin.name,
-                            )
-                            .name,
-                            tool.command,
-                            tool.timeout_ms,
-                            if violations.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" [tier violation: {}]", violations.join(", "))
-                            }
-                        );
+                    roko_plugin::manifest::TriggerDef::SignalMatch {
+                        signal_kind,
+                        filter_path,
+                        filter_value,
+                        ..
+                    } => {
+                        let filter = match (filter_path.as_deref(), filter_value.as_deref()) {
+                            (Some(path), Some(val)) => format!(" [filter: {path}={val}]"),
+                            _ => String::new(),
+                        };
+                        println!("    trigger: signal_match({signal_kind}){filter}");
                     }
-
-                    // Triggers
-                    for trigger in &m.triggers {
-                        match trigger {
-                            roko_plugin::manifest::TriggerDef::Cron { expression, .. } => {
-                                println!("    trigger: cron({expression})");
-                            }
-                            roko_plugin::manifest::TriggerDef::FileWatch { paths, .. } => {
-                                println!("    trigger: file_watch({})", paths.join(", "));
-                            }
-                            roko_plugin::manifest::TriggerDef::Webhook { path, scope, .. } => {
-                                println!("    trigger: webhook({path}) [scope: {scope}]");
-                            }
-                            roko_plugin::manifest::TriggerDef::SignalMatch {
-                                signal_kind,
-                                filter_path,
-                                filter_value,
-                                ..
-                            } => {
-                                let filter = match (filter_path.as_deref(), filter_value.as_deref())
-                                {
-                                    (Some(path), Some(val)) => format!(" [filter: {path}={val}]"),
-                                    _ => String::new(),
-                                };
-                                println!("    trigger: signal_match({signal_kind}){filter}");
-                            }
-                            roko_plugin::manifest::TriggerDef::Manual { label, .. } => {
-                                let label_str = label.as_deref().unwrap_or("(no label)");
-                                println!("    trigger: manual [{label_str}]");
-                            }
-                        }
-                    }
-
-                    // Dependencies
-                    for dep in &m.dependencies {
-                        println!(
-                            "    requires: {} {}",
-                            dep.name,
-                            dep.version.as_deref().unwrap_or("*")
-                        );
+                    roko_plugin::manifest::TriggerDef::Manual { label, .. } => {
+                        let label_str = label.as_deref().unwrap_or("(no label)");
+                        println!("    trigger: manual [{label_str}]");
                     }
                 }
             }
-            for issue in &catalog_issues {
-                println!("  catalog: {issue}");
-            }
-            println!(
-                "{builtin_unhandled} builtins without handlers, {tier_violations} plugin tools exceeding tier, {} catalog issues",
-                catalog_issues.len()
-            );
-            if catalog_issues.is_empty() && tier_violations == 0 {
-                Ok(EXIT_SUCCESS)
-            } else {
-                Ok(EXIT_FAILURE)
+
+            // Dependencies
+            for dep in &m.dependencies {
+                println!(
+                    "    requires: {} {}",
+                    dep.name,
+                    dep.version.as_deref().unwrap_or("*")
+                );
             }
         }
+    }
+    for issue in &catalog_issues {
+        println!("  catalog: {issue}");
+    }
+    println!(
+        "{builtin_unhandled} builtins without handlers, {tier_violations} plugin tools exceeding tier, {} catalog issues",
+        catalog_issues.len()
+    );
+    if catalog_issues.is_empty() && tier_violations == 0 {
+        Ok(EXIT_SUCCESS)
+    } else {
+        Ok(EXIT_FAILURE)
     }
 }
 

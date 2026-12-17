@@ -1,6 +1,6 @@
 //! ACP protocol types: errors, cognitive events, stream results.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use thiserror::Error;
 
@@ -75,8 +75,6 @@ impl BridgeEventsError {
 
 /// Result alias for ACP event bridge operations.
 pub type Result<T> = std::result::Result<T, BridgeEventsError>;
-
-pub(crate) static EXPERIMENT_STORE_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 // ── Cognitive events ─────────────────────────────────────────────────
 

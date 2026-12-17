@@ -37,6 +37,7 @@ export type {
 export { initialRunState, taskKey } from './state';
 export { applyEvent } from './fold';
 export { fromSnapshot } from './snapshot';
+export { liveTrySpentUsd } from './spend';
 export { parseCheckName } from './checks';
 export { MAX_ERRORS } from './run';
 export { MAX_TRANSCRIPT_ENTRIES } from './transcripts';

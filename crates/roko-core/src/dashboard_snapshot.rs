@@ -4545,7 +4545,7 @@ fn persisted_experiment_winner_summary(
         return None;
     }
 
-    let (ci_lower, ci_upper) = wilson_confidence_interval(winner_stats);
+    let (ci_lower, ci_upper) = crate::stats::wilson_95(winner_stats.successes, winner_stats.trials);
 
     Some(ExperimentWinnerSummary {
         experiment_id: experiment.experiment_id.clone(),
@@ -4626,25 +4626,6 @@ fn variant_success_rate(stats: &PersistedVariantStats) -> f64 {
     } else {
         stats.successes as f64 / stats.trials as f64
     }
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn wilson_confidence_interval(stats: &PersistedVariantStats) -> (f64, f64) {
-    if stats.trials == 0 {
-        return (0.0, 0.0);
-    }
-
-    let n = stats.trials as f64;
-    let p = stats.successes as f64 / n;
-    let z = 1.96_f64;
-    let z_sq = z * z;
-    let denom = 1.0 + z_sq / n;
-    let center = (p + z_sq / (2.0 * n)) / denom;
-    let margin = (z / denom) * ((p * (1.0 - p) / n + z_sq / (4.0 * n * n)).sqrt());
-    (
-        (center - margin).clamp(0.0, 1.0),
-        (center + margin).clamp(0.0, 1.0),
-    )
 }
 
 fn resolve_snapshot_root(start: &Path) -> PathBuf {

@@ -1,9 +1,16 @@
-//! Headless daemon mode (`roko daemon start`).
+//! `roko daemon`: a long-lived roko serve with the loops that run nowhere
+//! else.
 //!
-//! Runs roko as a background service that listens on a Unix-domain socket
-//! for commands (status queries, signal injection, prompt dispatch). This
-//! mode is used by IDE integrations and CI pipelines that want to keep a
-//! long-lived agent session warm.
+//! `roko daemon start --foreground` builds roko serve's server the way `roko
+//! serve` builds it ([`crate::serve_runtime::build_server`]), so the daemon's
+//! serve advertises itself in `.roko/runtime/serve.json`, and `roko serve
+//! status`, plan runs and the Hermes plugin find it like any other. On top it
+//! runs the subscription scheduler, the file watchers and the resident dream
+//! loop (gap-4d1bff's hold keeps that loop out of `roko serve`), a
+//! Unix-socket IPC server ([`DaemonCmd`]: status, stop, reload,
+//! subscriptions), SIGHUP reload, and its own record in `.roko/daemon.json`,
+//! which `roko daemon status|stop|logs` read. Without `--foreground` it starts
+//! itself detached; `roko daemon install` sets it up under launchd or systemd.
 
 use std::fs::{self, File as StdFile};
 use std::io::Write as _;
@@ -13,14 +20,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use axum::serve;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use tokio::fs::File;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader, SeekFrom};
-use tokio::net::{TcpListener, UnixListener, UnixStream};
+use tokio::net::{UnixListener, UnixStream};
 #[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
@@ -128,11 +134,9 @@ pub struct SubscriptionSummary {
     pub concurrency_limit: usize,
 }
 
-use crate::config::RepoRegistry;
 use crate::load_resolved_config;
-use crate::serve_runtime::RokoCliRuntime;
 use roko_core::config::loader::load_config_unified;
-use roko_serve::{self, deploy, dispatch, dreams, feedback, fswatcher, scheduler, state::AppState};
+use roko_serve::{self, dreams, fswatcher, scheduler, state::AppState};
 
 /// State of the headless daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,7 +191,7 @@ const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 ///
 /// 1. If the PID is dead, cleans up stale runtime files and returns
 ///    [`DaemonHealthState::Stale`].
-/// 2. If the PID is alive, sends a GET to `http://127.0.0.1:{port}/api/health`
+/// 2. If the PID is alive, sends a GET to `http://127.0.0.1:{port}/health`
 ///    with a [`HEALTH_PROBE_TIMEOUT`] deadline.
 ///    - 2xx response → [`DaemonHealthState::Running`] with measured latency.
 ///    - Any error (connection refused, timeout, non-2xx) →
@@ -205,11 +209,12 @@ pub async fn classify_daemon_health(workdir: &Path, info: &DaemonInfo) -> Daemon
     http_health_probe(info.port).await
 }
 
-/// Send a GET request to `http://127.0.0.1:{port}/api/health` with a
-/// [`HEALTH_PROBE_TIMEOUT`] deadline.  Returns the measured latency on
-/// success.
+/// Send a GET request to `http://127.0.0.1:{port}/health`, roko serve's
+/// public liveness route, with a [`HEALTH_PROBE_TIMEOUT`] deadline. The API's
+/// own `/api/health` needs the serve's credentials when auth is on. Returns
+/// the measured latency on success.
 pub async fn http_health_probe(port: u16) -> DaemonHealthState {
-    let url = format!("http://127.0.0.1:{port}/api/health");
+    let url = format!("http://127.0.0.1:{port}/health");
     let start = std::time::Instant::now();
 
     let client = match reqwest::Client::builder()
@@ -419,47 +424,43 @@ pub async fn daemon_start(workdir: &Path, foreground: bool, port: u16) -> Result
 
     let core_config = load_config_unified(workdir)?;
     // Refuse an unsafe bind before daemon.json and the loops (bug-96b6d9);
-    // the HTTP task checks the address it binds again.
+    // the server checks the address it binds again.
     daemon_http_addr(&core_config, port)?;
     let cli_config = load_resolved_config(workdir)?.config;
-    let dream_settings = cli_config.dreams.clone();
-    let agent_settings = cli_config.agent.clone();
-    let daimon_strategy_space = cli_config.daimon.strategy_space.clone();
-    let repo_registry = RepoRegistry::load(&cli_config, workdir).unwrap_or_default();
-    let state_hub = AppState::state_hub_for_workdir(workdir);
-    let runtime = RokoCliRuntime::new_with_state_hub(cli_config, repo_registry, state_hub.clone());
-    runtime.prepare_workspace_extensions(workdir).await?;
-    let runtime = runtime.into_arc();
-    let deploy_backend = Arc::from(deploy::create_backend("manual", None, None, None)?);
-    let state = Arc::new(AppState::new_with_daimon_strategy_and_state_hub(
-        workdir.to_path_buf(),
-        runtime,
-        core_config,
-        deploy_backend,
-        daimon_strategy_space,
-        Some(state_hub),
-    )?);
-
-    let dream_config = dreams::DreamLoopConfig {
-        auto_dream: dream_settings.auto_dream,
-        idle_threshold_mins: dream_settings.idle_threshold_mins,
-        min_episodes_for_dream: dream_settings.min_episodes_for_dream,
-        schedule: dream_settings.schedule_policy(),
-        agent: dreams::DreamAgentConfig {
-            command: agent_settings.command,
-            args: agent_settings.args,
-            model: agent_settings.model,
-            bare_mode: agent_settings.bare_mode,
-            effort: agent_settings.effort,
-            fallback_model: agent_settings.fallback_model,
-            timeout_ms: agent_settings.timeout_ms,
-            env: agent_settings.env,
-        },
-    };
+    let dream_config = cli_config.dream_loop_config();
     dream_config
         .effective_schedule()
         .validate()
         .context("validate dream schedule")?;
+    let strategy_space = cli_config.daimon.strategy_space.clone();
+
+    // roko serve's own server, built as `roko serve` builds it: it
+    // advertises itself in serve.json, so `roko serve status`, plan runs and
+    // the Hermes plugin find the daemon's serve (find-018585). It binds
+    // before daemon.json is written, so a port in use fails the start.
+    let workdir_path = workdir
+        .canonicalize()
+        .unwrap_or_else(|_| workdir.to_path_buf());
+    let built = crate::serve_runtime::build_server(
+        &workdir_path,
+        cli_config,
+        crate::serve_runtime::ServeLaunch {
+            port: Some(port),
+            build: roko_serve::BuildInfo::from_build_script(
+                env!("ROKO_GIT_HASH"),
+                env!("ROKO_GIT_DIRTY"),
+            ),
+            ..crate::serve_runtime::ServeLaunch::default()
+        },
+    )
+    .await?;
+    let (state, server_task) = built.builder.start_background().await?;
+    // The daimon explores the workspace's `[daimon] strategy_space`.
+    let _ = state
+        .affect_engine
+        .lock()
+        .await
+        .configure_strategy_space(strategy_space);
 
     let info = DaemonInfo {
         pid: std::process::id(),
@@ -470,13 +471,13 @@ pub async fn daemon_start(workdir: &Path, foreground: bool, port: u16) -> Result
     };
     write_daemon_info(workdir, &info)?;
 
+    // The server runs the dispatch and feedback loops, as every roko serve
+    // does; the daemon adds its scheduler, its file watchers and the resident
+    // dream loop, which gap-4d1bff's hold keeps out of roko serve.
     let _scheduler = scheduler::start_scheduler(Arc::clone(&state));
     let _watchers = fswatcher::start_watchers(Arc::clone(&state));
-    let _dispatch = dispatch::start_dispatch_loop(Arc::clone(&state));
-    let _feedback = feedback::start_feedback_loop(Arc::clone(&state));
     let _dreams = dreams::start_dream_loop(Arc::clone(&state), dream_config)?;
     let shutdown_request = CancellationToken::new();
-    let http_shutdown = CancellationToken::new();
     let ipc_server = match start_ipc_server(Arc::clone(&state), shutdown_request.clone()).await {
         Ok(handle) => handle,
         Err(err) => {
@@ -486,21 +487,22 @@ pub async fn daemon_start(workdir: &Path, foreground: bool, port: u16) -> Result
         }
     };
 
+    // A server that stops by itself (an error) stops the daemon.
     let server_shutdown = shutdown_request.clone();
-    let server_state = Arc::clone(&state);
-    let server_http_shutdown = http_shutdown.clone();
     let server = tokio::spawn(async move {
-        match run_daemon_http_server(server_state, port, server_http_shutdown).await {
-            Ok(()) => Ok(()),
-            Err(err) => {
-                if !server_shutdown.is_cancelled() {
-                    server_shutdown.cancel();
-                }
-                Err(err)
-            }
+        let result = server_task
+            .await
+            .unwrap_or_else(|join_err| Err(anyhow!("the server task failed: {join_err}")));
+        if !server_shutdown.is_cancelled() {
+            server_shutdown.cancel();
         }
+        result
     });
     let reload_signal_task = tokio::spawn(wait_for_reload_signal(Arc::clone(&state)));
+    // The daemon stops gracefully on SIGINT and SIGTERM, as `roko serve`
+    // does, rather than through the binary's exit-143 handler, so its server
+    // removes the serve.json it wrote.
+    let _signals = crate::cli_signals::claim_termination_signals();
     let signal_task = tokio::spawn(wait_for_shutdown_signal());
 
     tokio::select! {
@@ -522,7 +524,6 @@ pub async fn daemon_start(workdir: &Path, foreground: bool, port: u16) -> Result
         Arc::clone(&state),
         &info,
         shutdown_request,
-        http_shutdown,
         reload_signal_task,
         server,
         ipc_server,
@@ -1488,38 +1489,6 @@ async fn wait_for_shutdown_signal() {
     }
 }
 
-async fn run_daemon_http_server(
-    state: Arc<AppState>,
-    port: u16,
-    shutdown: CancellationToken,
-) -> Result<()> {
-    let roko_config = state.load_roko_config().as_ref().clone();
-    let addr = daemon_http_addr(&roko_config, port)?;
-    state.configure_listener_security(&roko_config.server.bind, roko_config.serve.auth.enabled);
-    let router = roko_serve::routes::build_router(
-        Arc::clone(&state),
-        &roko_config.server.cors_origins,
-        roko_config.serve.auth.clone(),
-    );
-    let listener = TcpListener::bind(&addr)
-        .await
-        .with_context(|| format!("bind to {addr}"))?;
-
-    info!("roko server listening on http://{addr}");
-    info!("workdir: {}", state.workdir.display());
-
-    let shutdown = shutdown.clone();
-    serve(listener, router)
-        .with_graceful_shutdown(async move {
-            shutdown.cancelled().await;
-        })
-        .await
-        .context("axum server error")?;
-
-    info!("server stopped");
-    Ok(())
-}
-
 fn daemon_http_addr(config: &roko_core::config::RokoConfig, port: u16) -> Result<String> {
     // The daemon must bind to the same address used to initialize AppState's
     // immutable listener-security facts. Hard-coding a public bind here would
@@ -1535,7 +1504,6 @@ async fn graceful_shutdown_daemon(
     state: Arc<AppState>,
     info: &DaemonInfo,
     shutdown_request: CancellationToken,
-    http_shutdown: CancellationToken,
     reload_signal_task: JoinHandle<()>,
     server: JoinHandle<Result<()>>,
     ipc_server: JoinHandle<()>,
@@ -1544,7 +1512,9 @@ async fn graceful_shutdown_daemon(
     stopping.state = DaemonState::Stopping;
     write_daemon_info(workdir, &stopping)?;
 
-    http_shutdown.cancel();
+    // The server stops on its cancel token, and removes the serve.json it
+    // wrote.
+    state.cancel.cancel();
 
     // A server that stopped with an error (an address in use) fails the
     // daemon once it has shut down cleanly, so its exit status says so.
@@ -1566,7 +1536,6 @@ async fn graceful_shutdown_daemon(
     }
 
     shutdown_request.cancel();
-    state.cancel.cancel();
     reload_signal_task.abort();
     let _ = reload_signal_task.await;
 

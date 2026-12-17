@@ -15,19 +15,18 @@ use roko_gate::AcceptanceContract;
 use serde::Serialize;
 use toml::Value;
 
+use roko_cli::plan_rules::{self as rules, PlanRule};
 use roko_cli::task_parser::{
     CONTEXT_KEYS, META_KEYS, TASK_KEYS, TaskDef, TasksFile, VERIFY_KEYS, detect_cycle_nodes,
     normalize_model_alias, suggest_field_correction,
 };
 use roko_gate::spec_quality::{HiddenRunnerOutput, ac_id, hidden_runner_output};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Severity {
-    Error,
-    Warning,
-}
+pub use roko_cli::plan_rules::Severity;
 
+/// One finding about a plan: a finding of one of the rules in
+/// [`rules::ALL`], where it applies and what is wrong. `rule_id` is the
+/// rule's id, as `--json` and serve give it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Diagnostic {
     pub severity: Severity,
@@ -37,6 +36,45 @@ pub struct Diagnostic {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
     pub message: String,
+}
+
+impl Diagnostic {
+    /// A finding of `rule`, at the rule's severity.
+    #[must_use]
+    pub fn new(
+        rule: &PlanRule,
+        plan_id: Option<String>,
+        task_id: Option<String>,
+        message: String,
+    ) -> Self {
+        Self {
+            severity: rule.severity,
+            rule_id: rule.id.to_string(),
+            plan_id,
+            task_id,
+            message,
+        }
+    }
+
+    /// This finding at `severity`, for a rule whose check decides the
+    /// severity case by case.
+    #[must_use]
+    pub fn with_severity(self, severity: Severity) -> Self {
+        Self { severity, ..self }
+    }
+
+    /// Whether this is a finding of `rule`.
+    #[must_use]
+    pub fn is(&self, rule: &PlanRule) -> bool {
+        self.rule_id == rule.id
+    }
+
+    /// Whether this finding keeps its plan from running: an error of a rule
+    /// that blocks a run ([`rules::blocks_run`]).
+    #[must_use]
+    pub fn blocks_run(&self) -> bool {
+        self.severity == Severity::Error && rules::blocks_run(&self.rule_id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -268,23 +306,21 @@ impl<'a> PlanChecks<'a> {
                     plan_dir,
                     roko_cli::plan_policy::PlanExecutionPolicy::for_environment(),
                 ) {
-                    // The file-reference pass already classifies missing read
-                    // prerequisites as PLAN_030/PLAN_031 warnings, including
-                    // declared cross-plan outputs. Do not duplicate and promote
-                    // the same finding to a fail-fast runner-policy error here.
+                    // A missing read prerequisite is reported once, by the
+                    // file-reference pass above as a PLAN_030/PLAN_031
+                    // warning, which knows declared cross-plan outputs; and
                     // `content` is the plan's tasks.toml, read from
                     // `tasks_path` or about to be saved there, so whether that
-                    // file exists (PLAN_ARTIFACT_MISSING) answers itself.
-                    if matches!(issue.code, "PLAN_CONTEXT_MISSING" | "PLAN_ARTIFACT_MISSING") {
+                    // file is saved answers itself.
+                    if !issue.rule.reported_on_text() {
                         continue;
                     }
-                    plan.diagnostics.push(Diagnostic {
-                        severity: Severity::Error,
-                        rule_id: issue.code.to_string(),
-                        plan_id: Some(plan.plan_id.clone()),
-                        task_id: issue.task_id,
-                        message: issue.message,
-                    });
+                    plan.diagnostics.push(Diagnostic::new(
+                        issue.rule,
+                        Some(plan.plan_id.clone()),
+                        issue.task_id,
+                        issue.message,
+                    ));
                 }
                 if let Some(ladder) = ladder {
                     let diagnostics = ladder_diagnostics(&tasks_file, &plan.plan_id, ladder);
@@ -296,31 +332,29 @@ impl<'a> PlanChecks<'a> {
                 for (task, file) in
                     roko_cli::plan_generate::creates_without_write(&tasks_file, workdir)
                 {
-                    plan.diagnostics.push(Diagnostic {
-                        severity: Severity::Warning,
-                        rule_id: "PLAN_052".to_string(),
-                        plan_id: Some(plan.plan_id.clone()),
-                        task_id: Some(task.clone()),
-                        message: format!(
+                    plan.diagnostics.push(Diagnostic::new(
+                        &rules::PLAN_052,
+                        Some(plan.plan_id.clone()),
+                        Some(task.clone()),
+                        format!(
                             "task '{task}' creates `{file}`, but its allowed_tools do not include \
                              write_file, so no try can create it"
                         ),
-                    });
+                    ));
                 }
                 for (task, dependency, module) in
                     roko_cli::plan_generate::missing_dependencies(&tasks_file, workdir)
                 {
-                    plan.diagnostics.push(Diagnostic {
-                        severity: Severity::Warning,
-                        rule_id: "PLAN_053".to_string(),
-                        plan_id: Some(plan.plan_id.clone()),
-                        task_id: Some(task.clone()),
-                        message: format!(
+                    plan.diagnostics.push(Diagnostic::new(
+                        &rules::PLAN_053,
+                        Some(plan.plan_id.clone()),
+                        Some(task.clone()),
+                        format!(
                             "task '{task}' uses `{module}` (its tests import it, or it names what \
                              the plan's tests import from it), which task '{dependency}' writes, \
                              but it does not depend on '{dependency}', so it can run first"
                         ),
-                    });
+                    ));
                 }
                 // bug-27f00b: a check that only reads files no task of the
                 // plan writes is settled before the plan runs. One that fails
@@ -329,24 +363,23 @@ impl<'a> PlanChecks<'a> {
                 // The steps a rule below names, which PLAN_059 leaves alone.
                 let mut named: HashSet<(String, usize)> = HashSet::new();
                 for settled in roko_cli::plan_generate::settled_steps(&tasks_file, workdir) {
-                    let (severity, rule_id) = match settled.passes {
-                        Some(false) => (Severity::Error, "PLAN_054"),
-                        Some(true) => (Severity::Warning, "PLAN_055"),
+                    let rule = match settled.passes {
+                        Some(false) => &rules::PLAN_054,
+                        Some(true) => &rules::PLAN_055,
                         None => continue,
                     };
                     named.insert((settled.task.clone(), settled.step));
-                    plan.diagnostics.push(Diagnostic {
-                        severity,
-                        rule_id: rule_id.to_string(),
-                        plan_id: Some(plan.plan_id.clone()),
-                        task_id: Some(settled.task.clone()),
-                        message: format!(
+                    plan.diagnostics.push(Diagnostic::new(
+                        rule,
+                        Some(plan.plan_id.clone()),
+                        Some(settled.task.clone()),
+                        format!(
                             "task '{}' verify step {} {}",
                             settled.task,
                             settled.step,
                             settled.outcome()
                         ),
-                    });
+                    ));
                 }
                 // Round v7, phase-0 finding #2: a check that needs a file only
                 // a task after its own writes cannot pass when its task ends
@@ -357,22 +390,24 @@ impl<'a> PlanChecks<'a> {
                     if !later.guessed {
                         named.insert((later.task.clone(), later.step));
                     }
-                    plan.diagnostics.push(Diagnostic {
-                        severity: if later.after && !later.guessed {
+                    plan.diagnostics.push(
+                        Diagnostic::new(
+                            &rules::PLAN_058,
+                            Some(plan.plan_id.clone()),
+                            Some(later.task.clone()),
+                            format!(
+                                "task '{}' verify step {} cannot pass when its task ends: {}",
+                                later.task,
+                                later.step,
+                                later.why()
+                            ),
+                        )
+                        .with_severity(if later.after && !later.guessed {
                             Severity::Error
                         } else {
                             Severity::Warning
-                        },
-                        rule_id: "PLAN_058".to_string(),
-                        plan_id: Some(plan.plan_id.clone()),
-                        task_id: Some(later.task.clone()),
-                        message: format!(
-                            "task '{}' verify step {} cannot pass when its task ends: {}",
-                            later.task,
-                            later.step,
-                            later.why()
-                        ),
-                    });
+                        }),
+                    );
                 }
                 // bug-d758f6: an implementer whose checks run code but whose
                 // tools leave out a shell cannot build or run them (PLAN_057).
@@ -380,17 +415,16 @@ impl<'a> PlanChecks<'a> {
                     roko_cli::plan_generate::implementers_without_a_shell(&tasks_file)
                 {
                     let command = command.lines().next().unwrap_or_default();
-                    plan.diagnostics.push(Diagnostic {
-                        severity: Severity::Warning,
-                        rule_id: "PLAN_057".to_string(),
-                        plan_id: Some(plan.plan_id.clone()),
-                        task_id: Some(task.clone()),
-                        message: format!(
+                    plan.diagnostics.push(Diagnostic::new(
+                        &rules::PLAN_057,
+                        Some(plan.plan_id.clone()),
+                        Some(task.clone()),
+                        format!(
                             "task '{task}' cannot run its own checks: its check `{command}` runs \
                              code, but its tools leave out bash, so its agent cannot build, run \
                              the check or see a compiler error; leave allowed_tools out"
                         ),
-                    });
+                    ));
                 }
                 // bug-27f00b: a check of roko's own state checks no task's
                 // work (PLAN_056).
@@ -402,17 +436,16 @@ impl<'a> PlanChecks<'a> {
                             continue;
                         };
                         named.insert((task.id.clone(), number));
-                        plan.diagnostics.push(Diagnostic {
-                            severity: Severity::Warning,
-                            rule_id: "PLAN_056".to_string(),
-                            plan_id: Some(plan.plan_id.clone()),
-                            task_id: Some(task.id.clone()),
-                            message: format!(
+                        plan.diagnostics.push(Diagnostic::new(
+                            &rules::PLAN_056,
+                            Some(plan.plan_id.clone()),
+                            Some(task.id.clone()),
+                            format!(
                                 "task '{}' verify step {number} reads `{path}`, roko's own state: \
                                  no task writes it, and roko changes it as it runs",
                                 task.id
                             ),
-                        });
+                        ));
                     }
                 }
                 // gap-ff78e1: a check that cannot pass as written, as plan
@@ -422,47 +455,45 @@ impl<'a> PlanChecks<'a> {
                 // a test its file does not define (PLAN_059). Asked, this
                 // machine adds a check whose runner, or Python module, it
                 // does not have (PLAN_060).
-                let probes = std::iter::once((portable, "PLAN_059", "cannot pass as written"))
-                    .chain(
-                        machine
-                            .as_ref()
-                            .map(|machine| (machine, "PLAN_060", "cannot run on this machine")),
+                let probes =
+                    std::iter::once((portable, &rules::PLAN_059, "cannot pass as written")).chain(
+                        machine.as_ref().map(|machine| {
+                            (machine, &rules::PLAN_060, "cannot run on this machine")
+                        }),
                     );
-                for (probe, rule_id, outcome) in probes {
+                for (probe, rule, outcome) in probes {
                     for step in
                         roko_cli::plan_generate::unrunnable_steps(&tasks_file, workdir, probe)
                     {
                         if !named.insert((step.task.clone(), step.step)) {
                             continue;
                         }
-                        plan.diagnostics.push(Diagnostic {
-                            severity: Severity::Warning,
-                            rule_id: rule_id.to_string(),
-                            plan_id: Some(plan.plan_id.clone()),
-                            task_id: Some(step.task.clone()),
-                            message: format!(
+                        plan.diagnostics.push(Diagnostic::new(
+                            rule,
+                            Some(plan.plan_id.clone()),
+                            Some(step.task.clone()),
+                            format!(
                                 "task '{}' verify step {} {outcome}: {}",
                                 step.task, step.step, step.why
                             ),
-                        });
+                        ));
                     }
                 }
                 // bug-60ad88: a task that does not read a document its plan
                 // is written from may never see what it states (PLAN_061).
                 for (index, task) in tasks_file.tasks.iter().enumerate() {
                     for source in roko_cli::plan_generate::unread_sources(&tasks_file, index) {
-                        plan.diagnostics.push(Diagnostic {
-                            severity: Severity::Warning,
-                            rule_id: "PLAN_061".to_string(),
-                            plan_id: Some(plan.plan_id.clone()),
-                            task_id: Some(task.id.clone()),
-                            message: format!(
+                        plan.diagnostics.push(Diagnostic::new(
+                            &rules::PLAN_061,
+                            Some(plan.plan_id.clone()),
+                            Some(task.id.clone()),
+                            format!(
                                 "task '{}' does not read `{source}`, which its plan is written \
                                  from ([meta] sources): its agent may never see what it states; \
                                  add it to the task's read_files",
                                 task.id
                             ),
-                        });
+                        ));
                     }
                 }
                 // bug-aa93e9: the size limits count no file a task deletes,
@@ -479,58 +510,54 @@ impl<'a> PlanChecks<'a> {
                     ));
                 if !named.deleted.is_empty() {
                     plan.diagnostics
-                        .retain(|diagnostic| diagnostic.rule_id != "PLAN_TIER_SIZE");
+                        .retain(|diagnostic| !diagnostic.is(&rules::PLAN_TIER_SIZE));
                     let sized =
                         roko_cli::plan_generate::without_deleted(&tasks_file, &named.deleted);
                     for issue in roko_cli::plan_policy::validate_tier_sizes(
                         &sized,
                         roko_cli::plan_policy::PlanExecutionPolicy::for_environment(),
                     ) {
-                        plan.diagnostics.push(Diagnostic {
-                            severity: Severity::Warning,
-                            rule_id: issue.code.to_string(),
-                            plan_id: Some(plan.plan_id.clone()),
-                            task_id: issue.task_id,
-                            message: issue.message,
-                        });
+                        plan.diagnostics.push(Diagnostic::new(
+                            issue.rule,
+                            Some(plan.plan_id.clone()),
+                            issue.task_id,
+                            issue.message,
+                        ));
                     }
                 }
                 if let Some(message) =
                     roko_cli::plan_generate::unlisted_named_files_line(&tasks_file, &named)
                 {
-                    plan.diagnostics.push(Diagnostic {
-                        severity: Severity::Warning,
-                        rule_id: "PLAN_062".to_string(),
-                        plan_id: Some(plan.plan_id.clone()),
-                        task_id: None,
+                    plan.diagnostics.push(Diagnostic::new(
+                        &rules::PLAN_062,
+                        Some(plan.plan_id.clone()),
+                        None,
                         message,
-                    });
+                    ));
                 }
                 // gap-708931: sources that delete files only in words
                 // (PLAN_063).
                 if let Some(message) =
                     roko_cli::plan_generate::vague_deletions_line(&tasks_file, workdir)
                 {
-                    plan.diagnostics.push(Diagnostic {
-                        severity: Severity::Warning,
-                        rule_id: "PLAN_063".to_string(),
-                        plan_id: Some(plan.plan_id.clone()),
-                        task_id: None,
+                    plan.diagnostics.push(Diagnostic::new(
+                        &rules::PLAN_063,
+                        Some(plan.plan_id.clone()),
+                        None,
                         message,
-                    });
+                    ));
                 }
                 // gap-29c1e8: sources that give a task a tier its stated size
                 // is over, "Focused: about 90 lines" (PLAN_064).
                 if let Some(message) =
                     roko_cli::plan_generate::tiers_under_sizes_line(&tasks_file, workdir)
                 {
-                    plan.diagnostics.push(Diagnostic {
-                        severity: Severity::Warning,
-                        rule_id: "PLAN_064".to_string(),
-                        plan_id: Some(plan.plan_id.clone()),
-                        task_id: None,
+                    plan.diagnostics.push(Diagnostic::new(
+                        &rules::PLAN_064,
+                        Some(plan.plan_id.clone()),
+                        None,
                         message,
-                    });
+                    ));
                 }
                 let diagnostics = speed_priority_diagnostics(&tasks_file, &plan.plan_id);
                 plan.diagnostics.extend(diagnostics);
@@ -1017,16 +1044,17 @@ fn speed_priority_diagnostics(
         .tasks
         .iter()
         .filter(|task| task.hints.speed_priority == Some(TaskSpeedPriority::Latency))
-        .map(|task| Diagnostic {
-            severity: Severity::Warning,
-            rule_id: "PLAN_047".to_string(),
-            plan_id: Some(plan_id.to_string()),
-            task_id: Some(task.id.clone()),
-            message: format!(
-                "task '{}' sets speed_priority = \"latency\", which has no effect on routing; \
+        .map(|task| {
+            Diagnostic::new(
+                &rules::PLAN_047,
+                Some(plan_id.to_string()),
+                Some(task.id.clone()),
+                format!(
+                    "task '{}' sets speed_priority = \"latency\", which has no effect on routing; \
                  use `rung` to start it on a cheaper model",
-                task.id
-            ),
+                    task.id
+                ),
+            )
         })
         .collect()
 }
@@ -1046,9 +1074,9 @@ fn scratch_dir_diagnostics(
         if task.workspace_kind(config) != WorkspaceKind::ScratchDir {
             continue;
         }
-        let (rule_id, message) = if task.files.is_empty() {
+        let (rule, message) = if task.files.is_empty() {
             (
-                "PLAN_048",
+                &rules::PLAN_048,
                 format!(
                     "task '{}' works in a scratch_dir workspace but names no data in `files`",
                     task.id
@@ -1060,7 +1088,7 @@ fn scratch_dir_diagnostics(
                 continue;
             }
             (
-                "PLAN_049",
+                &rules::PLAN_049,
                 format!(
                     "task '{}' works in a scratch_dir workspace, but git tracks {}: tracked \
                      files need a git_worktree workspace",
@@ -1069,13 +1097,12 @@ fn scratch_dir_diagnostics(
                 ),
             )
         };
-        diagnostics.push(Diagnostic {
-            severity: Severity::Error,
-            rule_id: rule_id.to_string(),
-            plan_id: Some(plan_id.to_string()),
-            task_id: Some(task.id.clone()),
+        diagnostics.push(Diagnostic::new(
+            rule,
+            Some(plan_id.to_string()),
+            Some(task.id.clone()),
             message,
-        });
+        ));
     }
     diagnostics
 }
@@ -1114,16 +1141,15 @@ fn ladder_diagnostics(
         if let Some(rung) = task.hints.rung.as_deref()
             && !ladder.has_rung(role, rung)
         {
-            diagnostics.push(Diagnostic {
-                severity: Severity::Error,
-                rule_id: "PLAN_040".to_string(),
-                plan_id: Some(plan_id.to_string()),
-                task_id: Some(task.id.clone()),
-                message: format!(
+            diagnostics.push(Diagnostic::new(
+                &rules::PLAN_040,
+                Some(plan_id.to_string()),
+                Some(task.id.clone()),
+                format!(
                     "task '{}' names rung '{rung}', which is not a rung of its routing ladder",
                     task.id
                 ),
-            });
+            ));
         }
         if ladder
             .resolve(role, task.tier_class(), None, |_| true)
@@ -1137,17 +1163,16 @@ fn ladder_diagnostics(
         ];
         for (key, model) in pins {
             if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
-                diagnostics.push(Diagnostic {
-                    severity: Severity::Warning,
-                    rule_id: "PLAN_041".to_string(),
-                    plan_id: Some(plan_id.to_string()),
-                    task_id: Some(task.id.clone()),
-                    message: format!(
+                diagnostics.push(Diagnostic::new(
+                    &rules::PLAN_041,
+                    Some(plan_id.to_string()),
+                    Some(task.id.clone()),
+                    format!(
                         "task '{}' sets {key} = '{model}', which pins a model and bypasses the \
                          routing ladder; use `rung`",
                         task.id
                     ),
-                });
+                ));
             }
         }
     }
@@ -1357,12 +1382,13 @@ fn gate_learning_message(tasks_file: &TasksFile) -> Option<String> {
 /// key without a word, which turns a precise spec into a vague one: R3's
 /// plans set `read_files` beside `files`, and no task got its context file.
 fn unknown_key_diagnostics(parsed: &Value, plan_id: &str) -> Vec<Diagnostic> {
-    let warning = |task_id: Option<String>, message: String| Diagnostic {
-        severity: Severity::Warning,
-        rule_id: "PLAN_043".to_string(),
-        plan_id: Some(plan_id.to_string()),
-        task_id,
-        message,
+    let warning = |task_id: Option<String>, message: String| {
+        Diagnostic::new(
+            &rules::PLAN_043,
+            Some(plan_id.to_string()),
+            task_id,
+            message,
+        )
     };
     let mut diagnostics = Vec::new();
     if let Some(meta) = parsed.get("meta").and_then(Value::as_table) {
@@ -1426,12 +1452,14 @@ fn covers_diagnostics(task: &TaskDef, plan_id: &str) -> Vec<Diagnostic> {
         .enumerate()
         .map(|(index, item)| ac_id(item, index))
         .collect();
-    let diagnostic = |severity, message| Diagnostic {
-        severity,
-        rule_id: "PLAN_044".to_string(),
-        plan_id: Some(plan_id.to_string()),
-        task_id: Some(task.id.clone()),
-        message,
+    let diagnostic = |severity, message| {
+        Diagnostic::new(
+            &rules::PLAN_044,
+            Some(plan_id.to_string()),
+            Some(task.id.clone()),
+            message,
+        )
+        .with_severity(severity)
     };
     let mut diagnostics = Vec::new();
     let mut covered = BTreeSet::new();
@@ -1580,13 +1608,12 @@ fn validate_tasks_text(
             return PlanDiagnostics {
                 plan_id: fallback_plan_id.clone(),
                 path,
-                diagnostics: vec![Diagnostic {
-                    severity: Severity::Error,
-                    rule_id: "PLAN_001".to_string(),
-                    plan_id: Some(fallback_plan_id),
-                    task_id: None,
-                    message: format!("failed to parse TOML: {error}"),
-                }],
+                diagnostics: vec![Diagnostic::new(
+                    &rules::PLAN_001,
+                    Some(fallback_plan_id),
+                    None,
+                    format!("failed to parse TOML: {error}"),
+                )],
                 tasks: Vec::new(),
             };
         }
@@ -1620,30 +1647,28 @@ fn validate_tasks_text(
     match roko_cli::task_parser::TasksFile::parse_str(content) {
         Ok(tasks_file) => {
             for schema_issue in tasks_file.validate_against_schema() {
-                diagnostics.push(Diagnostic {
-                    severity: Severity::Error,
-                    rule_id: "PLAN_035".to_string(),
-                    plan_id: Some(plan_id.clone()),
-                    task_id: None,
-                    message: format!("schema validation failed: {schema_issue}"),
-                });
+                diagnostics.push(Diagnostic::new(
+                    &rules::PLAN_035,
+                    Some(plan_id.clone()),
+                    None,
+                    format!("schema validation failed: {schema_issue}"),
+                ));
             }
             // gap-0f3980: a hint that `plan run` ignores should not look like
             // it steers the task.
             for task in &tasks_file.tasks {
                 let fields = task.unused_hints();
                 if !fields.is_empty() {
-                    diagnostics.push(Diagnostic {
-                        severity: Severity::Warning,
-                        rule_id: "PLAN_039".to_string(),
-                        plan_id: Some(plan_id.clone()),
-                        task_id: Some(task.id.clone()),
-                        message: format!(
+                    diagnostics.push(Diagnostic::new(
+                        &rules::PLAN_039,
+                        Some(plan_id.clone()),
+                        Some(task.id.clone()),
+                        format!(
                             "task '{}' sets {}, which plan run parses but does not act on yet",
                             task.id,
                             fields.join(", ")
                         ),
-                    });
+                    ));
                 }
             }
             // find-70edcb: a verify step that passes only while some text is
@@ -1653,41 +1678,38 @@ fn validate_tasks_text(
                     if !negates_a_grep(&step.command) {
                         continue;
                     }
-                    diagnostics.push(Diagnostic {
-                        severity: Severity::Warning,
-                        rule_id: "PLAN_042".to_string(),
-                        plan_id: Some(plan_id.clone()),
-                        task_id: Some(task.id.clone()),
-                        message: format!(
+                    diagnostics.push(Diagnostic::new(
+                        &rules::PLAN_042,
+                        Some(plan_id.clone()),
+                        Some(task.id.clone()),
+                        format!(
                             "task '{}' verify step `{}` passes only while some text is absent, \
                              so correct code that contains it fails; check what the code does \
                              instead, with a test or a compile",
                             task.id, step.command
                         ),
-                    });
+                    ));
                 }
             }
             // bug-59ed90: a check that hides its test runner's output fails
             // without saying why, to the retry and to the person.
             for check in hidden_output_checks(&tasks_file) {
-                diagnostics.push(Diagnostic {
-                    severity: Severity::Warning,
-                    rule_id: "PLAN_050".to_string(),
-                    plan_id: Some(plan_id.clone()),
-                    task_id: check.task_id.clone(),
-                    message: check.message(),
-                });
+                diagnostics.push(Diagnostic::new(
+                    &rules::PLAN_050,
+                    Some(plan_id.clone()),
+                    check.task_id.clone(),
+                    check.message(),
+                ));
             }
             // gap-e2d2e5: a plan whose verify steps all have phases gate
             // learning does not observe teaches the gate thresholds nothing.
             if let Some(message) = gate_learning_message(&tasks_file) {
-                diagnostics.push(Diagnostic {
-                    severity: Severity::Warning,
-                    rule_id: "PLAN_051".to_string(),
-                    plan_id: Some(plan_id.clone()),
-                    task_id: None,
+                diagnostics.push(Diagnostic::new(
+                    &rules::PLAN_051,
+                    Some(plan_id.clone()),
+                    None,
                     message,
-                });
+                ));
             }
             // 3208: a verify step names the acceptance criteria it checks.
             for task in &tasks_file.tasks {
@@ -1698,25 +1720,23 @@ fn validate_tasks_text(
             // deletes them.
             for task in &tasks_file.tasks {
                 if let Some(message) = open_questions_message(task) {
-                    diagnostics.push(Diagnostic {
-                        severity: Severity::Error,
-                        rule_id: "PLAN_045".to_string(),
-                        plan_id: Some(plan_id.clone()),
-                        task_id: Some(task.id.clone()),
+                    diagnostics.push(Diagnostic::new(
+                        &rules::PLAN_045,
+                        Some(plan_id.clone()),
+                        Some(task.id.clone()),
                         message,
-                    });
+                    ));
                 }
             }
             // A role whose safety contract denies write tools cannot produce
             // the task's declared `files`; the task would fail at runtime.
             for issue in tasks_file.write_capability_issues() {
-                diagnostics.push(Diagnostic {
-                    severity: Severity::Error,
-                    rule_id: "PLAN_036".to_string(),
-                    plan_id: Some(plan_id.clone()),
-                    task_id: Some(issue.task_id.clone()),
-                    message: issue.to_string(),
-                });
+                diagnostics.push(Diagnostic::new(
+                    &rules::PLAN_036,
+                    Some(plan_id.clone()),
+                    Some(issue.task_id.clone()),
+                    issue.to_string(),
+                ));
             }
             // gap-d14a43: a `[task.accept]` test must exist and pin a real
             // passing count; a verify step that still copies a test out of
@@ -1724,17 +1744,19 @@ fn validate_tasks_text(
             let plan_dir = tasks_path.parent().unwrap_or_else(|| Path::new("."));
             for task in &tasks_file.tasks {
                 for issue in roko_cli::task_accept::accept_issues(task, plan_dir) {
-                    diagnostics.push(Diagnostic {
-                        severity: if issue.blocking {
+                    diagnostics.push(
+                        Diagnostic::new(
+                            &rules::PLAN_038,
+                            Some(plan_id.clone()),
+                            Some(task.id.clone()),
+                            issue.message,
+                        )
+                        .with_severity(if issue.blocking {
                             Severity::Error
                         } else {
                             Severity::Warning
-                        },
-                        rule_id: "PLAN_038".to_string(),
-                        plan_id: Some(plan_id.clone()),
-                        task_id: Some(task.id.clone()),
-                        message: issue.message,
-                    });
+                        }),
+                    );
                 }
             }
             // gap-1d1fa6: a task too big for its tier's executor is a warning,
@@ -1743,23 +1765,21 @@ fn validate_tasks_text(
                 &tasks_file,
                 roko_cli::plan_policy::PlanExecutionPolicy::for_environment(),
             ) {
-                diagnostics.push(Diagnostic {
-                    severity: Severity::Warning,
-                    rule_id: issue.code.to_string(),
-                    plan_id: Some(plan_id.clone()),
-                    task_id: issue.task_id,
-                    message: issue.message,
-                });
+                diagnostics.push(Diagnostic::new(
+                    issue.rule,
+                    Some(plan_id.clone()),
+                    issue.task_id,
+                    issue.message,
+                ));
             }
         }
         Err(runtime_err) => {
-            diagnostics.push(Diagnostic {
-                severity: Severity::Error,
-                rule_id: "PLAN_034".to_string(),
-                plan_id: Some(plan_id.clone()),
-                task_id: None,
-                message: format!("plan would fail at runtime: {runtime_err}"),
-            });
+            diagnostics.push(Diagnostic::new(
+                &rules::PLAN_034,
+                Some(plan_id.clone()),
+                None,
+                format!("plan would fail at runtime: {runtime_err}"),
+            ));
         }
     }
     // 3206: `plan run` drops a key it does not read without a word.
@@ -1777,13 +1797,12 @@ fn validate_tasks_text(
         .unwrap_or_default();
 
     if tasks.is_empty() {
-        diagnostics.push(Diagnostic {
-            severity: Severity::Error,
-            rule_id: "PLAN_002".to_string(),
-            plan_id: Some(plan_id.clone()),
-            task_id: None,
-            message: "task array is missing or empty".to_string(),
-        });
+        diagnostics.push(Diagnostic::new(
+            &rules::PLAN_002,
+            Some(plan_id.clone()),
+            None,
+            "task array is missing or empty".to_string(),
+        ));
     }
 
     for task in &tasks {
@@ -1810,29 +1829,27 @@ fn validate_tasks_text(
         );
 
         if task.gate_rung_invalid || task.gate_rung.is_some_and(|gate_rung| gate_rung > 6) {
-            diagnostics.push(Diagnostic {
-                severity: Severity::Error,
-                rule_id: "PLAN_007".to_string(),
-                plan_id: Some(plan_id.clone()),
-                task_id: task.task_id.clone(),
-                message: format!(
+            diagnostics.push(Diagnostic::new(
+                &rules::PLAN_007,
+                Some(plan_id.clone()),
+                task.task_id.clone(),
+                format!(
                     "task '{}' uses invalid gate_rung; expected an integer in 0..=6",
                     task.label()
                 ),
-            });
+            ));
         }
 
         if task.gate_rung == Some(0) && !task.has_verify_steps {
-            diagnostics.push(Diagnostic {
-                severity: Severity::Warning,
-                rule_id: "PLAN_011".to_string(),
-                plan_id: Some(plan_id.clone()),
-                task_id: task.task_id.clone(),
-                message: format!(
+            diagnostics.push(Diagnostic::new(
+                &rules::PLAN_011,
+                Some(plan_id.clone()),
+                task.task_id.clone(),
+                format!(
                     "task '{}' sets gate_rung = 0 but has no verify steps",
                     task.label()
                 ),
-            });
+            ));
         }
 
         // gap-29a84b, 3212: a task that runs no verify step ends unverified,
@@ -1848,17 +1865,19 @@ fn validate_tasks_text(
                     "; give it a verify step, or set [meta] allow_unverified = true",
                 )
             };
-            diagnostics.push(Diagnostic {
-                severity,
-                rule_id: "PLAN_037".to_string(),
-                plan_id: Some(plan_id.clone()),
-                task_id: task.task_id.clone(),
-                message: format!(
-                    "task '{}' has no verify steps: it can only end unverified, and then \
+            diagnostics.push(
+                Diagnostic::new(
+                    &rules::PLAN_037,
+                    Some(plan_id.clone()),
+                    task.task_id.clone(),
+                    format!(
+                        "task '{}' has no verify steps: it can only end unverified, and then \
                      its plan does not succeed{remedy}",
-                    task.label()
-                ),
-            });
+                        task.label()
+                    ),
+                )
+                .with_severity(severity),
+            );
         }
 
         if let Some(contract_value) = &task.acceptance_contract {
@@ -1869,22 +1888,23 @@ fn validate_tasks_text(
             // metadata, such as an architecture packet's parity rows
             // (bug-ac2a51).
             if !task.has_enforced_acceptance {
-                diagnostics.push(Diagnostic {
-                    severity: Severity::Warning,
-                    rule_id: "PLAN_046".to_string(),
-                    plan_id: Some(plan_id.clone()),
-                    task_id: task.task_id.clone(),
-                    message: format!(
+                diagnostics.push(Diagnostic::new(
+                    &rules::PLAN_046,
+                    Some(plan_id.clone()),
+                    task.task_id.clone(),
+                    format!(
                         "task '{}' has an acceptance_contract, which is not enforced at run \
                          time; state its criteria in `acceptance` with verify `covers`, or pin \
                          a test with `[task.accept]`",
                         task.label()
                     ),
-                });
+                ));
             }
             match contract_value.clone().try_into::<AcceptanceContract>() {
                 Ok(contract) => {
                     let decision = contract.validate_contract();
+                    // roko-gate's contract check names its own rules
+                    // (`ACCEPT_001`, ...), which `plan_rules` registers.
                     for issue in decision.issues {
                         diagnostics.push(Diagnostic {
                             severity: if issue.blocking {
@@ -1903,16 +1923,15 @@ fn validate_tasks_text(
                         });
                     }
                 }
-                Err(error) => diagnostics.push(Diagnostic {
-                    severity: Severity::Error,
-                    rule_id: "PLAN_012".to_string(),
-                    plan_id: Some(plan_id.clone()),
-                    task_id: task.task_id.clone(),
-                    message: format!(
+                Err(error) => diagnostics.push(Diagnostic::new(
+                    &rules::PLAN_012,
+                    Some(plan_id.clone()),
+                    task.task_id.clone(),
+                    format!(
                         "task '{}' has malformed acceptance_contract: {error}",
                         task.label()
                     ),
-                }),
+                )),
             }
         }
 
@@ -1938,29 +1957,27 @@ fn validate_tasks_text(
     }
 
     for task_id in duplicate_ids {
-        diagnostics.push(Diagnostic {
-            severity: Severity::Error,
-            rule_id: "PLAN_004".to_string(),
-            plan_id: Some(plan_id.clone()),
-            task_id: Some(task_id.clone()),
-            message: format!("task id '{task_id}' is duplicated within this plan"),
-        });
+        diagnostics.push(Diagnostic::new(
+            &rules::PLAN_004,
+            Some(plan_id.clone()),
+            Some(task_id.clone()),
+            format!("task id '{task_id}' is duplicated within this plan"),
+        ));
     }
 
     for task in &tasks {
         for dependency in &task.depends_on {
             if !known_ids.contains(dependency.as_str()) {
-                diagnostics.push(Diagnostic {
-                    severity: Severity::Error,
-                    rule_id: "PLAN_005".to_string(),
-                    plan_id: Some(plan_id.clone()),
-                    task_id: task.task_id.clone(),
-                    message: format!(
+                diagnostics.push(Diagnostic::new(
+                    &rules::PLAN_005,
+                    Some(plan_id.clone()),
+                    task.task_id.clone(),
+                    format!(
                         "task '{}' depends on unknown task '{}'",
                         task.label(),
                         dependency
                     ),
-                });
+                ));
             }
         }
     }
@@ -1998,13 +2015,12 @@ fn validate_tasks_text(
                     .join(", ")
             )
         };
-        diagnostics.push(Diagnostic {
-            severity: Severity::Error,
-            rule_id: "PLAN_006".to_string(),
-            plan_id: Some(plan_id.clone()),
-            task_id: Some(cycle_node.clone()),
+        diagnostics.push(Diagnostic::new(
+            &rules::PLAN_006,
+            Some(plan_id.clone()),
+            Some(cycle_node.clone()),
             message,
-        });
+        ));
     }
 
     let reachable = reachable_from_roots(&tasks, &known_ids);
@@ -2012,13 +2028,12 @@ fn validate_tasks_text(
         if let Some(task_id) = normalized_field(task.task_id.as_deref())
             && !reachable.contains(task_id)
         {
-            diagnostics.push(Diagnostic {
-                severity: Severity::Warning,
-                rule_id: "PLAN_010".to_string(),
-                plan_id: Some(plan_id.clone()),
-                task_id: Some(task_id.to_string()),
-                message: format!("task '{task_id}' is reachable from no root"),
-            });
+            diagnostics.push(Diagnostic::new(
+                &rules::PLAN_010,
+                Some(plan_id.clone()),
+                Some(task_id.to_string()),
+                format!("task '{task_id}' is reachable from no root"),
+            ));
         }
     }
 
@@ -2026,50 +2041,50 @@ fn validate_tasks_text(
         if let Some(role) = normalized_field(task.role.as_deref()) {
             let has_template = parse_task_role(role).is_some_and(role_has_compose_template);
             if !has_template {
-                diagnostics.push(Diagnostic {
-                    severity: Severity::Warning,
-                    rule_id: "PLAN_008".to_string(),
-                    plan_id: Some(plan_id.clone()),
-                    task_id: task.task_id.clone(),
-                    message: format!(
+                diagnostics.push(Diagnostic::new(
+                    &rules::PLAN_008,
+                    Some(plan_id.clone()),
+                    task.task_id.clone(),
+                    format!(
                         "task '{}' uses role '{}' which has no template",
                         task.label(),
                         role
                     ),
-                });
+                ));
             }
         }
 
         if let Some(model) = normalized_field(task.model.as_deref()) {
             let normalized = normalize_model_alias(model);
             if normalized != model {
-                diagnostics.push(Diagnostic {
-                    severity: Severity::Warning,
-                    rule_id: "PLAN_012".to_string(),
-                    plan_id: Some(plan_id.clone()),
-                    task_id: task.task_id.clone(),
-                    message: format!(
-                        "task '{}' uses model alias '{}'; prefer the full name '{}'",
-                        task.label(),
-                        model,
-                        normalized
-                    ),
-                });
+                diagnostics.push(
+                    Diagnostic::new(
+                        &rules::PLAN_012,
+                        Some(plan_id.clone()),
+                        task.task_id.clone(),
+                        format!(
+                            "task '{}' uses model alias '{}'; prefer the full name '{}'",
+                            task.label(),
+                            model,
+                            normalized
+                        ),
+                    )
+                    .with_severity(Severity::Warning),
+                );
             }
             if let Some(known_models) = models
                 && !model_is_known(normalized, known_models)
             {
-                diagnostics.push(Diagnostic {
-                    severity: Severity::Warning,
-                    rule_id: "PLAN_009".to_string(),
-                    plan_id: Some(plan_id.clone()),
-                    task_id: task.task_id.clone(),
-                    message: format!(
+                diagnostics.push(Diagnostic::new(
+                    &rules::PLAN_009,
+                    Some(plan_id.clone()),
+                    task.task_id.clone(),
+                    format!(
                         "task '{}' uses model '{}' which is not configured in roko.toml",
                         task.label(),
                         model
                     ),
-                });
+                ));
             }
         }
     }
@@ -2116,12 +2131,12 @@ fn drop_duplicate_missing_verify(diagnostics: &mut Vec<Diagnostic>) {
     let unchecked: Vec<String> = diagnostics
         .iter()
         .filter(|diagnostic| {
-            diagnostic.rule_id == "PLAN_037" && diagnostic.severity == Severity::Error
+            diagnostic.is(&rules::PLAN_037) && diagnostic.severity == Severity::Error
         })
         .filter_map(|diagnostic| diagnostic.task_id.clone())
         .collect();
     diagnostics.retain(|diagnostic| {
-        diagnostic.rule_id != "PLAN_035"
+        !diagnostic.is(&rules::PLAN_035)
             || !unchecked.iter().any(|task| {
                 diagnostic.message.starts_with(&format!(
                     "schema validation failed: {task}: missing 'verify'"
@@ -2219,60 +2234,58 @@ fn validate_architecture_queue_task(
     let requirements = [
         (
             !task.has_depends_on_field,
-            "PLAN_020",
+            &rules::PLAN_020,
             "declares no depends_on array for dependency metadata",
         ),
         (
             !task.has_context_read_files,
-            "PLAN_021",
+            &rules::PLAN_021,
             "declares no context.read_files source docs",
         ),
         (
             !task.has_files,
-            "PLAN_022",
+            &rules::PLAN_022,
             "declares no files list for likely crates/artifacts",
         ),
         (
             !task.has_verify_steps,
-            "PLAN_023",
+            &rules::PLAN_023,
             "declares no executable verify steps",
         ),
         (
             !task.has_enforced_acceptance,
-            "PLAN_024",
+            &rules::PLAN_024,
             "declares no checked acceptance: criteria in `acceptance` that verify steps \
              `covers`, or a pinned `[task.accept]` test",
         ),
         (
             !task.has_required_parity_ledger_rows,
-            "PLAN_025",
+            &rules::PLAN_025,
             "declares no required parity ledger rows",
         ),
     ];
 
-    for (missing, rule_id, message) in requirements {
+    for (missing, rule, message) in requirements {
         if missing {
-            diagnostics.push(Diagnostic {
-                severity: Severity::Error,
-                rule_id: rule_id.to_string(),
-                plan_id: Some(plan_id.to_string()),
-                task_id: task.task_id.clone(),
-                message: format!("architecture queue task '{}' {message}", task.label()),
-            });
+            diagnostics.push(Diagnostic::new(
+                rule,
+                Some(plan_id.to_string()),
+                task.task_id.clone(),
+                format!("architecture queue task '{}' {message}", task.label()),
+            ));
         }
     }
 
     for field in &task.deferral_missing_fields {
-        diagnostics.push(Diagnostic {
-            severity: Severity::Error,
-            rule_id: "PLAN_026".to_string(),
-            plan_id: Some(plan_id.to_string()),
-            task_id: task.task_id.clone(),
-            message: format!(
+        diagnostics.push(Diagnostic::new(
+            &rules::PLAN_026,
+            Some(plan_id.to_string()),
+            task.task_id.clone(),
+            format!(
                 "architecture queue task '{}' has incomplete deferral metadata: missing {field}",
                 task.label()
             ),
-        });
+        ));
     }
 }
 
@@ -2378,17 +2391,16 @@ fn emit_required_field(
         return;
     }
 
-    diagnostics.push(Diagnostic {
-        severity: Severity::Error,
-        rule_id: "PLAN_003".to_string(),
-        plan_id: Some(plan_id.to_string()),
-        task_id: task.task_id.clone(),
-        message: format!(
+    diagnostics.push(Diagnostic::new(
+        &rules::PLAN_003,
+        Some(plan_id.to_string()),
+        task.task_id.clone(),
+        format!(
             "task '{}' is missing required field '{}'",
             task.label(),
             field
         ),
-    });
+    ));
 }
 
 fn reachable_from_roots(tasks: &[TaskSnapshot], known_ids: &HashSet<String>) -> HashSet<String> {
@@ -2691,27 +2703,25 @@ fn missing_prerequisite_diagnostic(
     };
 
     if let Some((kind, name, root)) = missing_workspace_root {
-        Diagnostic {
-            severity: Severity::Warning,
-            rule_id: "PLAN_030".to_string(),
-            plan_id: Some(plan_id.to_string()),
-            task_id: Some(task_id.to_string()),
-            message: format!(
+        Diagnostic::new(
+            &rules::PLAN_030,
+            Some(plan_id.to_string()),
+            Some(task_id.to_string()),
+            format!(
                 "task '{}' requires prerequisite '{}' in {} '{}' which does not exist in {}",
                 task_id, file_path, kind, name, root
             ),
-        }
+        )
     } else {
-        Diagnostic {
-            severity: Severity::Warning,
-            rule_id: "PLAN_031".to_string(),
-            plan_id: Some(plan_id.to_string()),
-            task_id: Some(task_id.to_string()),
-            message: format!(
+        Diagnostic::new(
+            &rules::PLAN_031,
+            Some(plan_id.to_string()),
+            Some(task_id.to_string()),
+            format!(
                 "task '{}' requires prerequisite '{}' which does not exist on disk and is not created by a declared dependency",
                 task_id, file_path
             ),
-        }
+        )
     }
 }
 
@@ -2873,34 +2883,22 @@ fn validate_no_greenfield_duplicates(
                         .to_ascii_lowercase();
 
                     if !proposed.is_empty() && existing_crates_lower.contains(&proposed) {
-                        diagnostics.push(Diagnostic {
-                            severity: Severity::Error,
-                            rule_id: "PLAN_032".to_string(),
-                            plan_id: Some(plan_id.clone()),
-                            task_id: Some(task_id.clone()),
-                            message: format!(
+                        diagnostics.push(Diagnostic::new(&rules::PLAN_032, Some(plan_id.clone()), Some(task_id.clone()), format!(
                                 "task '{}' proposes creating crate '{}' which already exists in the workspace",
                                 task_id, proposed
-                            ),
-                        });
+                            )));
                     }
                 }
             }
 
             for phrase in GREENFIELD_PHRASES {
                 if text_lower.contains(phrase) {
-                    diagnostics.push(Diagnostic {
-                        severity: Severity::Error,
-                        rule_id: "PLAN_033".to_string(),
-                        plan_id: Some(plan_id.clone()),
-                        task_id: Some(task_id.clone()),
-                        message: format!(
+                    diagnostics.push(Diagnostic::new(&rules::PLAN_033, Some(plan_id.clone()), Some(task_id.clone()), format!(
                             "task '{}' contains greenfield claim '{}' but workspace has {} existing crates",
                             task_id,
                             phrase,
                             existing_crates.len()
-                        ),
-                    });
+                        )));
                 }
             }
         }
@@ -3048,20 +3046,20 @@ read_files = [
         assert!(
             diagnostics
                 .iter()
-                .any(|diag| diag.rule_id == "PLAN_030" && diag.message.contains("missing-crate"))
+                .any(|diag| diag.is(&rules::PLAN_030) && diag.message.contains("missing-crate"))
         );
         assert!(
             diagnostics
                 .iter()
-                .any(|diag| diag.rule_id == "PLAN_030" && diag.message.contains("missing-app"))
+                .any(|diag| diag.is(&rules::PLAN_030) && diag.message.contains("missing-app"))
         );
         assert!(
             diagnostics
                 .iter()
-                .any(|diag| diag.rule_id == "PLAN_031" && diag.message.contains("docs/missing.md"))
+                .any(|diag| diag.is(&rules::PLAN_031) && diag.message.contains("docs/missing.md"))
         );
         assert!(diagnostics.iter().any(|diag| {
-            diag.rule_id == "PLAN_031" && diag.message.contains("existing-crate/src/missing.rs")
+            diag.is(&rules::PLAN_031) && diag.message.contains("existing-crate/src/missing.rs")
         }));
         assert!(
             !diagnostics
@@ -3089,13 +3087,13 @@ read_files = [
             with_workdir.plans[0]
                 .diagnostics
                 .iter()
-                .any(|diag| diag.rule_id == "PLAN_030")
+                .any(|diag| diag.is(&rules::PLAN_030))
         );
         assert!(
             with_workdir.plans[0]
                 .diagnostics
                 .iter()
-                .any(|diag| diag.rule_id == "PLAN_031")
+                .any(|diag| diag.is(&rules::PLAN_031))
         );
     }
 
@@ -3137,7 +3135,7 @@ depends_on = ["T1"]
             .plans
             .iter()
             .flat_map(|plan| &plan.diagnostics)
-            .filter(|diag| diag.rule_id == "PLAN_037")
+            .filter(|diag| diag.is(&rules::PLAN_037))
             .collect::<Vec<_>>();
         assert_eq!(unverifiable.len(), 1, "{report:?}");
         assert_eq!(unverifiable[0].task_id.as_deref(), Some("T2"));
@@ -3157,7 +3155,7 @@ depends_on = ["T1"]
             .plans
             .iter()
             .flat_map(|plan| &plan.diagnostics)
-            .filter(|diag| diag.rule_id == "PLAN_037")
+            .filter(|diag| diag.is(&rules::PLAN_037))
             .collect::<Vec<_>>();
         assert_eq!(unverifiable.len(), 1, "{report:?}");
         assert_eq!(unverifiable[0].severity, Severity::Warning);
@@ -3201,7 +3199,7 @@ verify = [{{ phase = "compile", command = "cargo check -p roko-cli" }}]
                 .plans
                 .iter()
                 .flat_map(|plan| &plan.diagnostics)
-                .filter(|diag| diag.rule_id == "PLAN_TIER_SIZE")
+                .filter(|diag| diag.is(&rules::PLAN_TIER_SIZE))
                 .collect::<Vec<_>>();
             assert_eq!(oversized.len(), usize::from(flagged), "{tier}: {report:?}");
             assert_eq!(report.totals.errors, 0, "{report:?}");
@@ -3310,7 +3308,7 @@ verify = [{ phase = "structural", command = "! grep -q TODO src/lib.rs" }]
             .plans
             .iter()
             .flat_map(|plan| &plan.diagnostics)
-            .filter(|diag| diag.rule_id == "PLAN_042")
+            .filter(|diag| diag.is(&rules::PLAN_042))
             .collect::<Vec<_>>();
         assert_eq!(negative.len(), 1, "{report:?}");
         assert_eq!(negative[0].severity, Severity::Warning);
@@ -3357,7 +3355,7 @@ verify = [{{ phase = "{phase}", command = "{command}" }}]
                 .plans
                 .iter()
                 .flat_map(|plan| &plan.diagnostics)
-                .filter(|diag| diag.rule_id == "PLAN_051")
+                .filter(|diag| diag.is(&rules::PLAN_051))
                 .cloned()
                 .collect::<Vec<_>>()
         };
@@ -3440,7 +3438,7 @@ command = "grep -qw 'def test_chars' tests/test_cli.py && pytest tests/test_cli.
             .plans
             .iter()
             .flat_map(|plan| &plan.diagnostics)
-            .filter(|diag| diag.rule_id == "PLAN_050")
+            .filter(|diag| diag.is(&rules::PLAN_050))
             .collect::<Vec<_>>();
         assert_eq!(hidden.len(), 3, "{report:?}");
         assert!(
@@ -3541,7 +3539,7 @@ verify = [{ phase = "structural", command = "grep -q limit docs/retry.md" }]
             .plans
             .iter()
             .flat_map(|plan| &plan.diagnostics)
-            .filter(|diag| diag.rule_id == "PLAN_044")
+            .filter(|diag| diag.is(&rules::PLAN_044))
             .collect::<Vec<_>>();
         assert_eq!(covers.len(), 2, "{report:?}");
         assert_eq!(covers[0].severity, Severity::Error);
@@ -3606,7 +3604,7 @@ verify = [{ phase = "compile", command = "cargo check -p roko-cli" }]
             .plans
             .iter()
             .flat_map(|plan| &plan.diagnostics)
-            .filter(|diag| diag.rule_id == "PLAN_043")
+            .filter(|diag| diag.is(&rules::PLAN_043))
             .map(|diag| diag.message.as_str())
             .collect();
         assert_eq!(ignored.len(), 1, "{report:?}");
@@ -3652,7 +3650,7 @@ verify = [{ phase = "compile", command = "cargo check -p roko-cli" }]
             .plans
             .iter()
             .flat_map(|plan| &plan.diagnostics)
-            .filter(|diag| diag.rule_id == "PLAN_039")
+            .filter(|diag| diag.is(&rules::PLAN_039))
             .collect::<Vec<_>>();
         assert_eq!(unused.len(), 1, "{report:?}");
         assert_eq!(unused[0].severity, Severity::Warning);
@@ -3869,7 +3867,7 @@ files = [
             .plans
             .iter()
             .flat_map(|plan| &plan.diagnostics)
-            .filter(|diag| diag.rule_id == "PLAN_038")
+            .filter(|diag| diag.is(&rules::PLAN_038))
             .collect::<Vec<_>>();
         let errors = accept
             .iter()
@@ -3905,7 +3903,7 @@ files = [
                 .plans
                 .iter()
                 .flat_map(|plan| &plan.diagnostics)
-                .all(|diag| !(diag.rule_id == "PLAN_037" || diag.rule_id == "PLAN_035")),
+                .all(|diag| !(diag.is(&rules::PLAN_037) || diag.is(&rules::PLAN_035))),
             "{report:?}"
         );
     }
@@ -3931,7 +3929,7 @@ files = [
                 .plans
                 .iter()
                 .flat_map(|plan| &plan.diagnostics)
-                .filter(|diag| diag.rule_id == "PLAN_038")
+                .filter(|diag| diag.is(&rules::PLAN_038))
                 .map(|diag| diag.message.as_str())
                 .collect();
             assert!(accept.is_empty(), "{name}: {accept:#?}");
@@ -4025,31 +4023,31 @@ title = "Add crate ROKO-CORE"
         assert_eq!(
             diagnostics
                 .iter()
-                .filter(|diag| diag.rule_id == "PLAN_032")
+                .filter(|diag| diag.is(&rules::PLAN_032))
                 .count(),
             2
         );
         assert_eq!(
             diagnostics
                 .iter()
-                .filter(|diag| diag.rule_id == "PLAN_033")
+                .filter(|diag| diag.is(&rules::PLAN_033))
                 .count(),
             2
         );
         assert!(
-            diagnostics.iter().any(|diag| {
-                diag.rule_id == "PLAN_032" && diag.task_id.as_deref() == Some("T1")
-            })
+            diagnostics
+                .iter()
+                .any(|diag| { diag.is(&rules::PLAN_032) && diag.task_id.as_deref() == Some("T1") })
         );
         assert!(
-            diagnostics.iter().any(|diag| {
-                diag.rule_id == "PLAN_033" && diag.task_id.as_deref() == Some("T2")
-            })
+            diagnostics
+                .iter()
+                .any(|diag| { diag.is(&rules::PLAN_033) && diag.task_id.as_deref() == Some("T2") })
         );
         assert!(
-            diagnostics.iter().any(|diag| {
-                diag.rule_id == "PLAN_032" && diag.task_id.as_deref() == Some("T3")
-            })
+            diagnostics
+                .iter()
+                .any(|diag| { diag.is(&rules::PLAN_032) && diag.task_id.as_deref() == Some("T3") })
         );
     }
 
@@ -4098,12 +4096,12 @@ verify = [{ phase = "compile", command = "cargo check -p roko-cli" }]
         assert!(report.plans.iter().any(|plan| {
             plan.diagnostics
                 .iter()
-                .any(|diag| diag.rule_id == "PLAN_032" && diag.task_id.as_deref() == Some("T1"))
+                .any(|diag| diag.is(&rules::PLAN_032) && diag.task_id.as_deref() == Some("T1"))
         }));
         assert!(report.plans.iter().any(|plan| {
             plan.diagnostics
                 .iter()
-                .any(|diag| diag.rule_id == "PLAN_033" && diag.task_id.as_deref() == Some("T2"))
+                .any(|diag| diag.is(&rules::PLAN_033) && diag.task_id.as_deref() == Some("T2"))
         }));
     }
 
@@ -4140,7 +4138,7 @@ verify = [{ phase = "compile", command = "cargo check -p roko-cli" }]
         assert!(report.plans.iter().all(|plan| {
             plan.diagnostics
                 .iter()
-                .all(|diag| diag.rule_id != "PLAN_032" && diag.rule_id != "PLAN_033")
+                .all(|diag| !diag.is(&rules::PLAN_032) && !diag.is(&rules::PLAN_033))
         }));
     }
 

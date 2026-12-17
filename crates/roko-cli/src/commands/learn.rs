@@ -1452,10 +1452,7 @@ fn learn_lines(
             "what roko has learned in this workspace, from its runs",
         ),
         "router" => (Some("router"), "how roko picks a model"),
-        "experiments" => (
-            Some("experiments"),
-            "the prompt and model experiments roko runs",
-        ),
+        "experiments" => (Some("experiments"), "the prompt experiments roko runs"),
         "efficiency" => (
             Some("efficiency"),
             "what each try spent and how its check ended",
@@ -1579,7 +1576,6 @@ struct LearnJsonRouterModel {
 #[derive(serde::Serialize)]
 struct LearnJsonExperiments {
     prompt: LearnJsonExperimentGroup,
-    model: LearnJsonExperimentGroup,
 }
 
 #[derive(serde::Serialize)]
@@ -1941,17 +1937,10 @@ fn collect_experiments_json(workdir: &std::path::Path) -> LearnJsonExperiments {
     let prompt_path = learn_root(workdir).join("experiments.json");
     let prompt_store = ExperimentStore::load_or_new(&prompt_path);
 
-    let model_path = learn_root(workdir).join("model-experiments.json");
-    let model_store = roko_learn::model_experiment::ModelExperimentStore::load_or_new(&model_path);
-
     LearnJsonExperiments {
         prompt: LearnJsonExperimentGroup {
             running: prompt_store.running_count(),
             concluded: prompt_store.concluded_count(),
-        },
-        model: LearnJsonExperimentGroup {
-            running: model_store.running_count(),
-            concluded: model_store.concluded_experiments().len(),
         },
     }
 }
@@ -2209,41 +2198,19 @@ fn router_detail_lines(
     lines
 }
 
-/// The experiments' part of `roko learn` (gap-cb1a87): the prompt and the
-/// model experiments, running and concluded, and each model experiment.
+/// The experiments' part of `roko learn` (gap-cb1a87): the prompt
+/// experiments, running and concluded. They are the only experiments roko
+/// runs: model experiments, which no dispatch path consulted, are gone
+/// (find-2b05a1).
 fn experiments_section(workdir: &std::path::Path) -> LearnSection {
     let mut section = LearnSection::new("Experiments", ".roko/learn/experiments.json");
-    section
-        .read
-        .push(".roko/learn/model-experiments.json".to_string());
     let prompt_store = ExperimentStore::load_or_new(&learn_root(workdir).join("experiments.json"));
     let (running, concluded) = (prompt_store.running_count(), prompt_store.concluded_count());
-    let model_path = learn_root(workdir).join("model-experiments.json");
-    let model_store = roko_learn::model_experiment::ModelExperimentStore::load_or_new(&model_path);
-    let model_running = model_store.running_count();
-    let model_concluded = model_store.concluded_experiments().len();
-    let counts = |running: usize, concluded: usize| {
-        if running > 0 || concluded > 0 {
-            format!("{running} running, {concluded} concluded")
-        } else {
-            "none".to_string()
-        }
-    };
-    section.items.push(format!(
-        "prompt: {} · model: {}",
-        counts(running, concluded),
-        counts(model_running, model_concluded)
-    ));
-    for exp in model_store.iter() {
-        section.items.push(format!(
-            "{} ({:?}) for role {}: {} variants, winner {}",
-            exp.experiment_id,
-            exp.status,
-            exp.role.as_deref().unwrap_or("any"),
-            exp.variants.len(),
-            exp.winner_id.as_deref().unwrap_or("none yet"),
-        ));
-    }
+    section.items.push(if running > 0 || concluded > 0 {
+        format!("{running} running, {concluded} concluded")
+    } else {
+        "none".to_string()
+    });
     section
 }
 
@@ -2479,23 +2446,7 @@ fn cmd_experiments_report(workdir: &std::path::Path, name: &str) -> Result<i32> 
 
     for (variant, stats) in &rows {
         let rate = stats.success_rate();
-        let (ci_lo, ci_hi) = {
-            if stats.trials == 0 {
-                (0.0_f64, 0.0_f64)
-            } else {
-                let n = stats.trials as f64;
-                let p = rate;
-                let z = 1.96_f64;
-                let z_sq = z * z;
-                let denom = 1.0 + z_sq / n;
-                let center = (p + z_sq / (2.0 * n)) / denom;
-                let margin = (z / denom) * ((p * (1.0 - p) / n + z_sq / (4.0 * n * n)).sqrt());
-                (
-                    (center - margin).clamp(0.0, 1.0),
-                    (center + margin).clamp(0.0, 1.0),
-                )
-            }
-        };
+        let (ci_lo, ci_hi) = roko_core::stats::wilson_95(stats.successes, stats.trials);
         let winner_marker = if exp.winner_id.as_deref() == Some(&variant.id) {
             " *"
         } else {
@@ -3903,7 +3854,7 @@ mod tests {
         assert_eq!(lines.next(), Some(""), "{text}");
         for (label, says) in [
             ("Routing", "25 observations · static"),
-            ("Experiments", "prompt: none · model: none"),
+            ("Experiments", "none"),
             ("Efficiency", "2 events, 28 Oct"),
             ("Episodes", "1 episode, just now"),
             ("Reuse", "over the last episode:"),
@@ -3923,9 +3874,9 @@ mod tests {
         assert!(
             text.ends_with(
                 "\n\n  Read from .roko/learn/cascade-router.json, .roko/learn/experiments.json, \
-                 .roko/learn/model-experiments.json, .roko/learn/efficiency.jsonl, \
-                 .roko/episodes.jsonl, .roko/learn/reflexes.jsonl, \
-                 .roko/learn/gate-thresholds.json and .roko/neuro/knowledge.jsonl."
+                 .roko/learn/efficiency.jsonl, .roko/episodes.jsonl, \
+                 .roko/learn/reflexes.jsonl, .roko/learn/gate-thresholds.json and \
+                 .roko/neuro/knowledge.jsonl."
             ),
             "{text}"
         );

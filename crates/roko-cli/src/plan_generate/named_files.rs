@@ -18,6 +18,7 @@ use roko_gate::attempt_diff::covers;
 
 use super::sizes::code_span_files;
 use crate::plan_policy::PlanPolicyViolation;
+use crate::plan_rules as rules;
 use crate::task_parser::{TaskDef, TasksFile, role_capabilities};
 
 /// The files the sources of a plan tell its tasks to delete or change.
@@ -510,8 +511,8 @@ pub(super) fn crowded_tasks<'a>(
 ) -> Vec<String> {
     let mut crowded: Vec<String> = Vec::new();
     for issue in issues {
-        let over_files = issue.code == "PLAN_BUDGET_FILES"
-            || (issue.code == "PLAN_TIER_SIZE" && issue.message.contains(" files (limit "));
+        let over_files = issue.rule == &rules::PLAN_BUDGET_FILES
+            || (issue.rule == &rules::PLAN_TIER_SIZE && issue.message.contains(" files (limit "));
         let Some(task) = issue
             .task_id
             .as_deref()
@@ -999,7 +1000,7 @@ mod tests {
         let sized = without_deleted(&plan, &named.deleted);
         let files_over: Vec<String> = validate_plan_budgets(&sized, policy)
             .into_iter()
-            .filter(|issue| issue.code == "PLAN_BUDGET_FILES")
+            .filter(|issue| issue.rule == &rules::PLAN_BUDGET_FILES)
             .map(|issue| issue.to_string())
             .collect();
         assert_eq!(

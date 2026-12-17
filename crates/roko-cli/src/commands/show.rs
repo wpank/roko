@@ -1,13 +1,21 @@
 //! `roko show` state inspection command.
+//!
+//! Every spend figure here is read where `roko status` reads it, so the two never disagree
+//! (design system §4.8, find-765147): the workspace's spend, by model, task and day, from the
+//! cost ledger (`.roko/learn/costs.jsonl`), one row per model call; and each plan run's SPENT
+//! from its checkpoint, as `roko status` and `roko plan status` list it
+//! ([`roko_cli::status_view::collect`]). Gate pass rates and the per-turn history come from the
+//! efficiency log, which says nothing about spend that the ledger does not.
 
 use crate::*;
 use chrono::{DateTime, NaiveDate, Utc};
 use roko_cli::DashboardData;
+use roko_cli::status_view::RunEntry;
 use roko_cli::term_style;
 use roko_cli::tui::dashboard::AgentSummary;
 use roko_fs::RokoLayout;
+use roko_learn::costs_db::CostRecord;
 use roko_learn::efficiency::AgentEfficiencyEvent;
-use roko_learn::run_metrics::RunMetricsRecord;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -146,9 +154,12 @@ struct ShowState {
     work_items: Vec<WorkItemSummary>,
     /// The `--since` window of the activity views.
     window: ActivityWindow,
-    /// The latest plan runs' summaries in `.roko/learn/run-metrics.jsonl`,
-    /// newest first.
-    recent_runs: Vec<RunMetricsRecord>,
+    /// The workspace's model calls and what each cost: the cost ledger,
+    /// `.roko/learn/costs.jsonl`.
+    costs: Vec<CostRecord>,
+    /// The plan runs, newest first, as `roko status` lists them, each with
+    /// its SPENT.
+    runs: Vec<RunEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -165,28 +176,29 @@ struct WorkItemSummary {
     modified_ms: u64,
 }
 
+/// What some model calls spent: rows of the cost ledger.
 #[derive(Debug, Default)]
 struct CostAggregate {
-    turns: usize,
+    calls: usize,
     input_tokens: u64,
     output_tokens: u64,
     cost_usd: f64,
-    /// Turns that carry a gate verdict, and how many of those passed.
-    verdicts: usize,
-    passed: usize,
 }
 
 impl CostAggregate {
-    fn record(&mut self, event: &AgentEfficiencyEvent) {
-        self.turns += 1;
-        self.input_tokens += event.input_tokens;
-        self.output_tokens += event.output_tokens;
-        self.cost_usd += event.cost_usd;
-        if let Some(passed) = event.gate_passed {
-            self.verdicts += 1;
-            self.passed += usize::from(passed);
-        }
+    fn record(&mut self, call: &CostRecord) {
+        self.calls += 1;
+        self.input_tokens += call.input_tokens;
+        self.output_tokens += call.output_tokens;
+        self.cost_usd += call.cost_usd;
     }
+}
+
+/// Turns that carry a gate verdict, and how many of those passed.
+#[derive(Debug, Default)]
+struct GateVerdicts {
+    verdicts: usize,
+    passed: usize,
 }
 
 pub(crate) async fn cmd_show(
@@ -228,7 +240,7 @@ pub(crate) async fn cmd_show(
     // active plan runner (which holds only the runner lock, not the workspace
     // lock).
     let _lock = roko_cli::workspace_lock::acquire_workspace_lock_shared(&workdir.join(".roko"))?;
-    let state = load_show_state(&workdir, window);
+    let state = load_show_state(&workdir, window).await;
     let target = ShowTarget::parse(subject);
     if cli.json {
         let value = render_json(&state, target)?;
@@ -250,23 +262,31 @@ pub(crate) async fn cmd_show(
     Ok(EXIT_SUCCESS)
 }
 
-fn load_show_state(workdir: &Path, window: ActivityWindow) -> ShowState {
+async fn load_show_state(workdir: &Path, window: ActivityWindow) -> ShowState {
     let layout = RokoLayout::for_project(workdir);
     let data = DashboardData::load_best_effort(workdir);
-    let work_items = collect_work_items(workdir, &layout, &data);
-    let run_metrics = layout.learn_dir().join("run-metrics.jsonl");
-    let recent_runs = roko_learn::run_metrics::read_recent(&run_metrics, RECENT_RUNS)
-        .unwrap_or_else(|error| {
-            tracing::warn!(path = %run_metrics.display(), %error, "cannot read recent runs");
+    let ledger = layout.learn_dir().join("costs.jsonl");
+    let costs = match roko_learn::costs_log::CostsLog::at(&ledger)
+        .read_all()
+        .await
+    {
+        Ok(costs) => costs,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            tracing::warn!(path = %ledger.display(), %error, "cannot read the cost ledger");
             Vec::new()
-        });
+        }
+    };
+    let work_items = collect_work_items(workdir, &layout, &data, &costs);
+    let runs = roko_cli::status_view::collect(workdir).await.runs;
     ShowState {
         workdir: workdir.to_path_buf(),
         layout,
         data,
         work_items,
         window,
-        recent_runs,
+        costs,
+        runs,
     }
 }
 
@@ -300,14 +320,14 @@ fn render_overview(state: &ShowState) -> String {
     }
 
     push_section(&mut out, "costs");
-    let total = cost_total(window_events(state));
+    let total = cost_total(window_costs(state));
     push_kv(
         &mut out,
         "total",
         &format!(
-            "{} across {} turn(s)",
+            "{} across {} call(s)",
             term_style::money(total.cost_usd),
-            total.turns
+            total.calls
         ),
     );
     push_kv(
@@ -333,35 +353,39 @@ fn render_overview(state: &ShowState) -> String {
 fn render_costs(state: &ShowState) -> String {
     let mut out = header(state, "costs");
     push_window(&mut out, state.window);
-    let events = window_events(state);
-    let total = cost_total(events.iter().copied());
+    let calls = window_costs(state);
+    let total = cost_total(calls.iter().copied());
     push_section(&mut out, "summary");
-    push_kv(&mut out, "turns", &total.turns.to_string());
+    push_kv(&mut out, "calls", &total.calls.to_string());
     push_kv(&mut out, "total cost", &term_style::money(total.cost_usd));
     push_kv(
         &mut out,
-        "avg turn cost",
-        &term_style::money(if total.turns == 0 {
+        "avg call cost",
+        &term_style::money(if total.calls == 0 {
             0.0
         } else {
-            total.cost_usd / total.turns as f64
+            total.cost_usd / total.calls as f64
         }),
     );
-    push_kv(&mut out, "gate pass rate", &format_pass_rate(&total));
+    push_kv(
+        &mut out,
+        "gate pass rate",
+        &format_pass_rate(&gate_verdicts(window_events(state))),
+    );
     if state.window != ActivityWindow::All {
-        let all_time = cost_total(&state.data.efficiency_events);
+        let all_time = cost_total(&state.costs);
         push_kv(
             &mut out,
             "all time",
             &format!(
-                "{} across {} turn(s)",
+                "{} across {} call(s)",
                 term_style::money(all_time.cost_usd),
-                all_time.turns
+                all_time.calls
             ),
         );
     }
 
-    let by_model = cost_by_model(&events);
+    let by_model = cost_by_model(&calls);
     push_section(&mut out, "by model");
     if by_model.is_empty() {
         push_empty(&mut out, &no_cost_events("model", state.window));
@@ -371,9 +395,9 @@ fn render_costs(state: &ShowState) -> String {
                 &mut out,
                 &model,
                 &format!(
-                    "{} | {} turn(s) | {} in / {} out",
+                    "{} | {} call(s) | {} in / {} out",
                     term_style::money(aggregate.cost_usd),
-                    aggregate.turns,
+                    aggregate.calls,
                     term_style::count(aggregate.input_tokens),
                     term_style::count(aggregate.output_tokens)
                 ),
@@ -381,7 +405,7 @@ fn render_costs(state: &ShowState) -> String {
         }
     }
 
-    let by_task = cost_by_task(&events);
+    let by_task = cost_by_task(&calls);
     push_section(&mut out, "by task");
     if by_task.is_empty() {
         push_empty(&mut out, &no_cost_events("task", state.window));
@@ -391,15 +415,15 @@ fn render_costs(state: &ShowState) -> String {
                 &mut out,
                 &task,
                 &format!(
-                    "{} | {} turn(s)",
+                    "{} | {} call(s)",
                     term_style::money(aggregate.cost_usd),
-                    aggregate.turns
+                    aggregate.calls
                 ),
             );
         }
     }
 
-    let by_day = cost_by_day(&events);
+    let by_day = cost_by_day(&calls);
     push_section(&mut out, "by day");
     if by_day.is_empty() {
         push_empty(&mut out, &no_cost_events("dated", state.window));
@@ -409,9 +433,9 @@ fn render_costs(state: &ShowState) -> String {
                 &mut out,
                 &day,
                 &format!(
-                    "{} | {} turn(s)",
+                    "{} | {} call(s)",
                     term_style::money(aggregate.cost_usd),
-                    aggregate.turns
+                    aggregate.calls
                 ),
             );
         }
@@ -421,46 +445,58 @@ fn render_costs(state: &ShowState) -> String {
     out
 }
 
-/// The latest plan runs in the window, newest first, from the summary each
-/// run appends to `.roko/learn/run-metrics.jsonl` (backlog 2122).
+/// The latest plan runs in the window, newest first, as `roko status` lists
+/// them: when each last changed, how it stands, its tasks and its SPENT.
 fn push_recent_runs(out: &mut String, state: &ShowState) {
     push_section(out, "recent runs");
-    let runs: Vec<&RunMetricsRecord> = state
-        .recent_runs
-        .iter()
-        .filter(|run| state.window.contains(&run.timestamp))
-        .collect();
+    let runs = window_runs(state);
     if runs.is_empty() {
         push_empty(
             out,
-            &format!(
-                "No plan run {} in .roko/learn/run-metrics.jsonl.",
-                state.window.label()
-            ),
+            &format!("No plan run {} in .roko/state/graph.", state.window.label()),
         );
         return;
     }
     for run in runs {
-        let started = event_time(&run.timestamp).map_or_else(
-            || run.timestamp.clone(),
+        let at = DateTime::<Utc>::from_timestamp_millis(run.at_ms).map_or_else(
+            || String::from("undated"),
             |time| time.format("%Y-%m-%d %H:%M").to_string(),
         );
         push_kv(
             out,
-            &started,
+            &at,
             &format!(
-                "{} | {} completed, {} failed, {} unverified | {} in / {} out | {} | {}",
-                run.run_id,
-                run.tasks_completed,
-                run.tasks_failed,
-                run.tasks_unverified,
-                term_style::count(run.total_tokens_in),
-                term_style::count(run.total_tokens_out),
-                term_style::money(run.total_cost_usd),
-                term_style::duration_ms(run.duration_ms as f64)
+                "{} | {} | {}/{} task(s) passed | {}",
+                run.name,
+                run_state(run),
+                run.tasks.0,
+                run.tasks.1,
+                term_style::money(run.spent_usd)
             ),
         );
     }
+}
+
+/// The runs in the `--since` window, newest first, at most [`RECENT_RUNS`].
+fn window_runs(state: &ShowState) -> Vec<&RunEntry> {
+    state
+        .runs
+        .iter()
+        .filter(|run| {
+            state
+                .window
+                .includes(DateTime::<Utc>::from_timestamp_millis(run.at_ms))
+        })
+        .take(RECENT_RUNS)
+        .collect()
+}
+
+/// A run's state, in the words `roko status --json` uses.
+fn run_state(run: &RunEntry) -> String {
+    serde_json::to_value(run.state)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 fn render_agents(state: &ShowState) -> String {
@@ -719,23 +755,20 @@ fn render_work_detail(state: &ShowState, work_id: &str) -> Result<String> {
         }
     }
 
-    let related_costs = state
-        .data
-        .efficiency_events
-        .iter()
-        .filter(|event| event.plan_id == item.id || event.task_id == item.id)
-        .fold(CostAggregate::default(), |mut aggregate, event| {
-            aggregate.turns += 1;
-            aggregate.input_tokens += event.input_tokens;
-            aggregate.output_tokens += event.output_tokens;
-            aggregate.cost_usd += event.cost_usd;
-            aggregate
-        });
+    let related_costs = cost_total(
+        state
+            .costs
+            .iter()
+            .filter(|call| call.plan_id == item.id || call.task_id == item.id),
+    );
     push_section(&mut out, "costs");
-    if related_costs.turns == 0 {
-        push_empty(&mut out, "No related efficiency events found.");
+    if related_costs.calls == 0 {
+        push_empty(
+            &mut out,
+            "No related model calls in .roko/learn/costs.jsonl.",
+        );
     } else {
-        push_kv(&mut out, "turns", &related_costs.turns.to_string());
+        push_kv(&mut out, "calls", &related_costs.calls.to_string());
         push_kv(&mut out, "cost", &term_style::money(related_costs.cost_usd));
         push_kv(
             &mut out,
@@ -786,12 +819,10 @@ fn window_json(window: ActivityWindow) -> Value {
 
 fn cost_json(aggregate: &CostAggregate) -> Value {
     serde_json::json!({
-        "turns": aggregate.turns,
+        "calls": aggregate.calls,
         "cost_usd": aggregate.cost_usd,
         "input_tokens": aggregate.input_tokens,
         "output_tokens": aggregate.output_tokens,
-        "gate_verdicts": aggregate.verdicts,
-        "gate_passed": aggregate.passed,
     })
 }
 
@@ -852,60 +883,45 @@ fn overview_json(state: &ShowState) -> Value {
         "work_items": work_items,
         "agents": agents["agents"],
         "stale_agents_hidden": agents["stale_agents_hidden"],
-        "costs": cost_json(&cost_total(window_events(state))),
+        "costs": cost_json(&cost_total(window_costs(state))),
         "learning": learning_summary_json(state),
     })
 }
 
 fn costs_json(state: &ShowState) -> Value {
-    let events = window_events(state);
-    let total = cost_total(events.iter().copied());
-    let avg_turn_cost_usd = if total.turns == 0 {
+    let calls = window_costs(state);
+    let total = cost_total(calls.iter().copied());
+    let avg_call_cost_usd = if total.calls == 0 {
         0.0
     } else {
-        total.cost_usd / total.turns as f64
+        total.cost_usd / total.calls as f64
     };
-    let all_time = (state.window != ActivityWindow::All)
-        .then(|| cost_json(&cost_total(&state.data.efficiency_events)));
-    let by_model: Vec<Value> = cost_by_model(&events)
+    let gates = gate_verdicts(window_events(state));
+    let all_time =
+        (state.window != ActivityWindow::All).then(|| cost_json(&cost_total(&state.costs)));
+    let by_model: Vec<Value> = cost_by_model(&calls)
         .iter()
         .map(|(model, aggregate)| keyed(cost_json(aggregate), "model", model))
         .collect();
-    let by_task: Vec<Value> = cost_by_task(&events)
+    let by_task: Vec<Value> = cost_by_task(&calls)
         .iter()
         .take(12)
         .map(|(task, aggregate)| keyed(cost_json(aggregate), "task", task))
         .collect();
-    let by_day: Vec<Value> = cost_by_day(&events)
+    let by_day: Vec<Value> = cost_by_day(&calls)
         .iter()
         .map(|(day, aggregate)| keyed(cost_json(aggregate), "day", day))
         .collect();
-    let recent_runs: Vec<Value> = state
-        .recent_runs
-        .iter()
-        .filter(|run| state.window.contains(&run.timestamp))
-        .map(|run| {
-            serde_json::json!({
-                "run_id": run.run_id,
-                "started": run.timestamp,
-                "tasks_completed": run.tasks_completed,
-                "tasks_failed": run.tasks_failed,
-                "tasks_unverified": run.tasks_unverified,
-                "input_tokens": run.total_tokens_in,
-                "output_tokens": run.total_tokens_out,
-                "cost_usd": run.total_cost_usd,
-                "duration_ms": run.duration_ms,
-            })
-        })
-        .collect();
     serde_json::json!({
         "summary": cost_json(&total),
-        "avg_turn_cost_usd": avg_turn_cost_usd,
+        "avg_call_cost_usd": avg_call_cost_usd,
+        "gate_verdicts": gates.verdicts,
+        "gate_passed": gates.passed,
         "all_time": all_time,
         "by_model": by_model,
         "by_task": by_task,
         "by_day": by_day,
-        "recent_runs": recent_runs,
+        "recent_runs": window_runs(state),
     })
 }
 
@@ -1073,10 +1089,9 @@ fn work_detail_json(state: &ShowState, work_id: &str) -> Result<Value> {
     let related = |plan_id: &str, task_id: &str| plan_id == item.id || task_id == item.id;
     let costs = cost_total(
         state
-            .data
-            .efficiency_events
+            .costs
             .iter()
-            .filter(|event| related(&event.plan_id, &event.task_id)),
+            .filter(|call| related(&call.plan_id, &call.task_id)),
     );
     Ok(serde_json::json!({
         "item": work_item_json(state, item),
@@ -1089,9 +1104,10 @@ fn collect_work_items(
     workdir: &Path,
     layout: &RokoLayout,
     data: &DashboardData,
+    costs: &[CostRecord],
 ) -> Vec<WorkItemSummary> {
     let mut items = BTreeMap::<String, WorkItemSummary>::new();
-    let plan_costs = cost_by_plan(data);
+    let plan_costs = cost_by_plan(costs);
 
     for plan in &data.plans {
         let plan_path = roko_cli::plan::plans_dir(workdir).join(&plan.id);
@@ -1214,53 +1230,73 @@ fn window_events(state: &ShowState) -> Vec<&AgentEfficiencyEvent> {
         .collect()
 }
 
-fn cost_total<'a>(events: impl IntoIterator<Item = &'a AgentEfficiencyEvent>) -> CostAggregate {
+/// The model calls in the `--since` window.
+fn window_costs(state: &ShowState) -> Vec<&CostRecord> {
+    state
+        .costs
+        .iter()
+        .filter(|call| state.window.contains(&call.timestamp))
+        .collect()
+}
+
+fn cost_total<'a>(calls: impl IntoIterator<Item = &'a CostRecord>) -> CostAggregate {
     let mut total = CostAggregate::default();
-    for event in events {
-        total.record(event);
+    for call in calls {
+        total.record(call);
     }
     total
 }
 
+/// The gate verdicts the turns in `events` carry.
+fn gate_verdicts(events: Vec<&AgentEfficiencyEvent>) -> GateVerdicts {
+    let mut gates = GateVerdicts::default();
+    for passed in events.into_iter().filter_map(|event| event.gate_passed) {
+        gates.verdicts += 1;
+        gates.passed += usize::from(passed);
+    }
+    gates
+}
+
 /// The gate pass rate over the turns that carry a verdict. Most turns carry none (a task's
 /// earlier turns, provider failures, ungated runs), so dividing by every turn understates it.
-fn format_pass_rate(total: &CostAggregate) -> String {
-    if total.verdicts == 0 {
+fn format_pass_rate(gates: &GateVerdicts) -> String {
+    if gates.verdicts == 0 {
         return String::from("no gate verdicts");
     }
     format!(
         "{} ({} of {} gate verdict(s))",
-        term_style::percent(ratio(total.passed, total.verdicts)),
-        total.passed,
-        total.verdicts
+        term_style::percent(ratio(gates.passed, gates.verdicts)),
+        gates.passed,
+        gates.verdicts
     )
 }
 
 fn no_cost_events(kind: &str, window: ActivityWindow) -> String {
     format!(
-        "No {kind} cost events in .roko/learn/efficiency.jsonl ({}).",
+        "No {kind} model calls in .roko/learn/costs.jsonl ({}).",
         window.label()
     )
 }
 
-fn cost_by_model(events: &[&AgentEfficiencyEvent]) -> BTreeMap<String, CostAggregate> {
+fn cost_by_model(calls: &[&CostRecord]) -> BTreeMap<String, CostAggregate> {
     let mut rows = BTreeMap::<String, CostAggregate>::new();
-    for event in events {
-        let aggregate = rows.entry(non_empty(&event.model, "unknown")).or_default();
-        aggregate.record(event);
+    for call in calls {
+        rows.entry(non_empty(&call.model, "unknown"))
+            .or_default()
+            .record(call);
     }
     rows
 }
 
-fn cost_by_task(events: &[&AgentEfficiencyEvent]) -> Vec<(String, CostAggregate)> {
+fn cost_by_task(calls: &[&CostRecord]) -> Vec<(String, CostAggregate)> {
     let mut rows = BTreeMap::<String, CostAggregate>::new();
-    for event in events {
-        let task = if event.plan_id.is_empty() {
-            non_empty(&event.task_id, "unknown-task")
+    for call in calls {
+        let task = if call.plan_id.is_empty() {
+            non_empty(&call.task_id, "unknown-task")
         } else {
-            format!("{}:{}", event.plan_id, non_empty(&event.task_id, "task"))
+            format!("{}:{}", call.plan_id, non_empty(&call.task_id, "task"))
         };
-        rows.entry(task).or_default().record(event);
+        rows.entry(task).or_default().record(call);
     }
     let mut rows = rows.into_iter().collect::<Vec<_>>();
     rows.sort_by(|left, right| {
@@ -1274,25 +1310,26 @@ fn cost_by_task(events: &[&AgentEfficiencyEvent]) -> Vec<(String, CostAggregate)
     rows
 }
 
-fn cost_by_day(events: &[&AgentEfficiencyEvent]) -> BTreeMap<String, CostAggregate> {
+fn cost_by_day(calls: &[&CostRecord]) -> BTreeMap<String, CostAggregate> {
     let mut rows = BTreeMap::<String, CostAggregate>::new();
-    for event in events {
-        // The event's UTC date. A timestamp that does not parse is undated,
+    for call in calls {
+        // The call's UTC date. A timestamp that does not parse is undated,
         // never cut at a byte offset, which panics inside a multi-byte char.
-        let day = match event_time(&event.timestamp) {
+        let day = match event_time(&call.timestamp) {
             Some(time) => time.format("%Y-%m-%d").to_string(),
             None => String::from("undated"),
         };
-        rows.entry(day).or_default().record(event);
+        rows.entry(day).or_default().record(call);
     }
     rows
 }
 
-fn cost_by_plan(data: &DashboardData) -> HashMap<String, f64> {
+/// What each plan's model calls cost, from the cost ledger.
+fn cost_by_plan(costs: &[CostRecord]) -> HashMap<String, f64> {
     let mut rows = HashMap::<String, f64>::new();
-    for event in &data.efficiency_events {
-        if !event.plan_id.is_empty() {
-            *rows.entry(event.plan_id.clone()).or_default() += event.cost_usd;
+    for call in costs {
+        if !call.plan_id.is_empty() {
+            *rows.entry(call.plan_id.clone()).or_default() += call.cost_usd;
         }
     }
     rows
@@ -1660,7 +1697,11 @@ mod tests {
         agents.rows.iter().map(|row| row.id.as_str()).collect()
     }
 
-    fn show_state(events: &[AgentEfficiencyEvent], window: ActivityWindow) -> ShowState {
+    fn show_state(
+        events: &[AgentEfficiencyEvent],
+        costs: &[CostRecord],
+        window: ActivityWindow,
+    ) -> ShowState {
         let mut data = DashboardData::default();
         data.efficiency_events = events.to_vec();
         ShowState {
@@ -1669,8 +1710,30 @@ mod tests {
             data,
             work_items: Vec::new(),
             window,
-            recent_runs: Vec::new(),
+            costs: costs.to_vec(),
+            runs: Vec::new(),
         }
+    }
+
+    /// One model call's row in the cost ledger, for plan-a's T01.
+    fn call(cost_usd: f64, timestamp: &str) -> CostRecord {
+        serde_json::from_value(serde_json::json!({
+            "timestamp": timestamp,
+            "model": "claude-sonnet-4-6",
+            "provider": "anthropic",
+            "role": "implementer",
+            "plan_id": "plan-a",
+            "task_id": "T01",
+            "complexity_band": "",
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_tokens": 0,
+            "cost_usd": cost_usd,
+            "duration_ms": 0,
+            "success": true,
+            "session_id": "",
+        }))
+        .expect("a cost row")
     }
 
     /// One `push_kv` line, as the views print it.
@@ -1680,108 +1743,120 @@ mod tests {
         out
     }
 
+    /// find-765147: `roko show costs` reads spend where `roko status` does, the cost ledger,
+    /// one row per model call, within the `--since` window; gate verdicts still come from the
+    /// efficiency log's turns.
     #[test]
-    fn show_costs_excludes_events_outside_window() {
+    fn show_costs_excludes_calls_outside_window() {
         let now = at("2026-10-01T12:00:00Z");
         let window = ActivityWindow::parse(None, now).expect("default");
         let events = [
             AgentEfficiencyEvent {
-                cost_usd: 100.0,
                 gate_passed: Some(false),
                 ..efficiency_event("H11:12", "2026-05-10T09:00:00+00:00")
             },
             // A task's earlier turn carries no verdict, so it leaves the pass rate alone.
+            efficiency_event("T02:1", "2026-09-30T09:00:00+00:00"),
             AgentEfficiencyEvent {
-                cost_usd: 0.75,
-                ..efficiency_event("T02:1", "2026-09-30T09:00:00+00:00")
-            },
-            AgentEfficiencyEvent {
-                cost_usd: 0.25,
                 gate_passed: Some(true),
                 ..efficiency_event("T02:1", "2026-09-30T10:00:00+00:00")
             },
         ];
+        let costs = [
+            call(100.0, "2026-05-10T09:00:00+00:00"),
+            call(0.75, "2026-09-30T09:00:00+00:00"),
+            call(0.25, "2026-09-30T10:00:00+00:00"),
+        ];
 
-        let costs = render_costs(&show_state(&events, window));
+        let shown = render_costs(&show_state(&events, &costs, window));
         assert!(
-            costs.contains("window: since 2026-09-24 12:00 UTC\n"),
-            "{costs}"
+            shown.contains("window: since 2026-09-24 12:00 UTC\n"),
+            "{shown}"
         );
         for (key, value) in [
-            ("turns", "2"),
+            ("calls", "2"),
             ("total cost", "$1.00"),
             ("gate pass rate", "100.0% (1 of 1 gate verdict(s))"),
-            ("all time", "$101.00 across 3 turn(s)"),
-            ("plan-a:T01", "$1.00 | 2 turn(s)"),
-            ("2026-09-30", "$1.00 | 2 turn(s)"),
+            ("all time", "$101.00 across 3 call(s)"),
+            ("plan-a:T01", "$1.00 | 2 call(s)"),
+            ("2026-09-30", "$1.00 | 2 call(s)"),
         ] {
-            assert!(costs.contains(&kv(key, value)), "{key}: {costs}");
+            assert!(shown.contains(&kv(key, value)), "{key}: {shown}");
         }
-        assert!(!costs.contains("2026-05-10"), "{costs}");
-        let overview = render_overview(&show_state(&events, window));
+        assert!(!shown.contains("2026-05-10"), "{shown}");
+        let overview = render_overview(&show_state(&events, &costs, window));
         assert!(
-            overview.contains(&kv("total", "$1.00 across 2 turn(s)")),
+            overview.contains(&kv("total", "$1.00 across 2 call(s)")),
             "{overview}"
         );
 
-        let costs = render_costs(&show_state(&events, ActivityWindow::All));
+        let shown = render_costs(&show_state(&events, &costs, ActivityWindow::All));
         for (key, value) in [
-            ("turns", "3"),
+            ("calls", "3"),
             ("total cost", "$101.00"),
             ("gate pass rate", "50.0% (1 of 2 gate verdict(s))"),
-            ("2026-05-10", "$100.00 | 1 turn(s)"),
+            ("2026-05-10", "$100.00 | 1 call(s)"),
         ] {
-            assert!(costs.contains(&kv(key, value)), "{key}: {costs}");
+            assert!(shown.contains(&kv(key, value)), "{key}: {shown}");
         }
-        assert!(!costs.contains("all time  "), "{costs}");
+        assert!(!shown.contains("all time  "), "{shown}");
     }
 
-    /// backlog 2122: `roko show costs` lists the latest plan runs from
-    /// `.roko/learn/run-metrics.jsonl`, newest first, with their tasks,
-    /// tokens, cost and duration, within the `--since` window.
+    /// find-765147: `roko show costs` lists the runs `roko status` lists
+    /// ([`roko_cli::status_view::collect`]), newest first, each with the SPENT `roko status`
+    /// and `roko plan status` read, within the `--since` window.
     #[test]
-    fn show_costs_lists_recent_runs() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join(".roko/learn/run-metrics.jsonl");
-        for (run_id, timestamp, cost) in [
-            ("run-old", "2026-09-30T08:00:00Z", 0.25),
-            ("run-new", "2026-10-01T09:30:00Z", 1.5),
-        ] {
-            let record = RunMetricsRecord {
-                run_id: run_id.to_string(),
-                timestamp: timestamp.to_string(),
-                duration_ms: 90_000,
-                total_tasks: 3,
-                tasks_completed: 2,
-                tasks_already_satisfied: 0,
-                tasks_failed: 1,
-                tasks_unverified: 0,
-                tasks_skipped: 0,
-                total_cost_usd: cost,
-                total_tokens_in: 12_000,
-                total_tokens_out: 3_400,
-                total_agent_calls: 4,
-                budget_exhausted: false,
-                plans: Vec::new(),
-            };
-            roko_learn::run_metrics::append_run_metrics(&path, &record).expect("append");
-        }
+    fn show_costs_lists_the_runs_status_lists() {
+        use roko_cli::status_view::RunState;
 
-        let costs = render_costs(&load_show_state(temp.path(), ActivityWindow::All));
+        let run = |plan_id: &str, at: &str, state, tasks, spent_usd| RunEntry {
+            plan_id: plan_id.to_string(),
+            name: plan_id.to_string(),
+            state,
+            at_ms: at_ms(at),
+            tasks,
+            spent_usd,
+            dir: format!("plans/{plan_id}"),
+            merge_command: None,
+        };
+        let mut state = show_state(&[], &[], ActivityWindow::All);
+        state.runs = vec![
+            run(
+                "plan-new",
+                "2026-10-01T09:30:00Z",
+                RunState::Running,
+                (1, 3),
+                0.84,
+            ),
+            run(
+                "plan-old",
+                "2026-09-30T08:00:00Z",
+                RunState::Passed,
+                (2, 2),
+                0.25,
+            ),
+        ];
+
+        let shown = render_costs(&state);
         let newest = kv(
             "2026-10-01 09:30",
-            "run-new | 2 completed, 1 failed, 0 unverified | 12,000 in / 3,400 out | $1.50 \
-             | 1m 30s",
+            "plan-new | running | 1/3 task(s) passed | $0.84",
         );
-        let (Some(new_at), Some(old_at)) = (costs.find(&newest), costs.find("run-old")) else {
-            panic!("both runs are listed: {costs}");
+        let (Some(new_at), Some(old_at)) = (shown.find(&newest), shown.find("plan-old")) else {
+            panic!("both runs are listed: {shown}");
         };
-        assert!(new_at < old_at, "newest first: {costs}");
+        assert!(new_at < old_at, "newest first: {shown}");
+        let json = render_json(&state, ShowTarget::parse(Some("costs".to_string()))).expect("json");
+        assert_eq!(json["recent_runs"][0]["spent_usd"], 0.84);
 
-        let window = since("2026-10-01T00:00:00Z");
-        let recent = render_costs(&load_show_state(temp.path(), window));
-        assert!(recent.contains("run-new"), "{recent}");
-        assert!(!recent.contains("run-old"), "{recent}");
+        state.window = since("2026-10-01T00:00:00Z");
+        let recent = render_costs(&state);
+        assert!(recent.contains("plan-new"), "{recent}");
+        assert!(!recent.contains("plan-old"), "{recent}");
+    }
+
+    fn at_ms(text: &str) -> i64 {
+        at(text).timestamp_millis()
     }
 
     #[test]
@@ -1859,7 +1934,15 @@ mod tests {
                 ..efficiency_event("T02:1", "2026-09-30T10:00:00+00:00")
             },
         ];
-        let state = show_state(&events, window);
+        let calls = [
+            call(100.0, "2026-05-10T09:00:00+00:00"),
+            CostRecord {
+                input_tokens: 400,
+                output_tokens: 100,
+                ..call(0.25, "2026-09-30T10:00:00+00:00")
+            },
+        ];
+        let state = show_state(&events, &calls, window);
         let json = |subject: &str| {
             render_json(&state, ShowTarget::parse(Some(subject.to_string()))).expect(subject)
         };
@@ -1868,10 +1951,10 @@ mod tests {
         assert_eq!(costs["subject"], "costs");
         assert_eq!(costs["workdir"], "/workspace");
         assert_eq!(costs["window"]["since"], "2026-09-24T12:00:00+00:00");
-        assert_eq!(costs["summary"]["turns"], 1);
+        assert_eq!(costs["summary"]["calls"], 1);
         assert_eq!(costs["summary"]["cost_usd"], 0.25);
-        assert_eq!(costs["summary"]["gate_passed"], 1);
-        assert_eq!(costs["all_time"]["turns"], 2);
+        assert_eq!(costs["gate_passed"], 1);
+        assert_eq!(costs["all_time"]["calls"], 2);
         assert_eq!(costs["by_model"][0]["model"], "claude-sonnet-4-6");
         assert_eq!(costs["by_task"][0]["task"], "plan-a:T01");
         assert_eq!(costs["by_day"][0]["day"], "2026-09-30");
@@ -1897,17 +1980,17 @@ mod tests {
         assert_eq!(json("history")["recent_turns"][1]["cost_usd"], 0.25);
 
         let all = render_json(
-            &show_state(&events, ActivityWindow::All),
+            &show_state(&events, &calls, ActivityWindow::All),
             ShowTarget::parse(None),
         )
         .expect("overview");
         assert_eq!(all["window"]["since"], Value::Null);
-        assert_eq!(all["costs"]["turns"], 2);
+        assert_eq!(all["costs"]["calls"], 2);
     }
 
     #[test]
     fn show_json_rejects_an_unknown_work_id() {
-        let state = show_state(&[], ActivityWindow::All);
+        let state = show_state(&[], &[], ActivityWindow::All);
         let error = render_json(&state, ShowTarget::WorkId(String::from("nope")))
             .expect_err("no such work item");
         assert!(
@@ -1919,22 +2002,22 @@ mod tests {
 
     #[test]
     fn cost_by_day_never_slices_a_timestamp_by_bytes() {
-        let events = [
-            efficiency_event("a", "2026-09-30T10:00:00+00:00"),
+        let calls = [
+            call(0.0, "2026-09-30T10:00:00+00:00"),
             // Late on the 30th west of UTC is the 1st in UTC.
-            efficiency_event("b", "2026-09-30T23:30:00-02:00"),
+            call(0.0, "2026-09-30T23:30:00-02:00"),
             // A two-byte character across byte 10 used to panic the slice.
-            efficiency_event("c", "2026-09-3éT10:00:00Z"),
-            efficiency_event("d", ""),
+            call(0.0, "2026-09-3éT10:00:00Z"),
+            call(0.0, ""),
         ];
-        let refs: Vec<&AgentEfficiencyEvent> = events.iter().collect();
+        let refs: Vec<&CostRecord> = calls.iter().collect();
         let by_date = cost_by_day(&refs);
-        let turns_by_day: Vec<(&str, usize)> = by_date
+        let calls_by_day: Vec<(&str, usize)> = by_date
             .iter()
-            .map(|(day, aggregate)| (day.as_str(), aggregate.turns))
+            .map(|(day, aggregate)| (day.as_str(), aggregate.calls))
             .collect();
         assert_eq!(
-            turns_by_day,
+            calls_by_day,
             [("2026-09-30", 1), ("2026-10-01", 1), ("undated", 2)]
         );
     }

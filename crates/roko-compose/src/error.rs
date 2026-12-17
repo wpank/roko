@@ -7,10 +7,6 @@ pub enum ComposeError {
     #[error("template render failed: {0}")]
     Template(String),
 
-    /// Enrichment client returned an error.
-    #[error("enrichment error: {0}")]
-    Enrichment(String),
-
     /// Token counter exceeded a budget constraint.
     #[error("token budget exceeded: used {used}, budget {budget}")]
     TokenBudgetExceeded {

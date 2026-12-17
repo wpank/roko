@@ -43,19 +43,6 @@ pub(crate) fn provider_id_for_model(
         .filter(|provider| !provider.trim().is_empty())
 }
 
-/// Return the cascade model universe of a direct model-call surface that
-/// observes the router (the vision loop, serve's bench dispatch): the
-/// configured cascade models and the model it calls.
-pub(crate) fn capture_runtime_model_slugs(config: &RokoConfig, episode_model: &str) -> Vec<String> {
-    let mut model_slugs = config.model_slugs_for_cascade();
-    if !episode_model.trim().is_empty() && !model_slugs.iter().any(|slug| slug == episode_model) {
-        model_slugs.push(episode_model.to_string());
-    }
-    model_slugs.sort();
-    model_slugs.dedup();
-    model_slugs
-}
-
 /// Persist one provider-call outcome to `.roko/learn/provider-health.json`: a
 /// success when `failure` is `None`, else a failure under the class the
 /// shared failure classifier reads from its text, as Graph dispatch records

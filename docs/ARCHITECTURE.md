@@ -144,8 +144,10 @@ its task ends `unverified`, which is never a success (bug-1410e8).
 (`crates/roko-cli/src/plan_generate/pipeline.rs`). That covers `roko run` when it plans, `roko plan generate` and
 `regenerate`, serve's `POST /api/plans/generate` and the MCP `plan_generate` tool (through `serve_runtime.rs`), and
 `agent_exec.rs`. There is one generator so that a planner fix lands once (gap-2623b2). The planner's system prompt
-and templates live in `crates/roko-cli/src/plan_generate.rs`. After the model answers, the pipeline works through
-these steps:
+and templates live in `crates/roko-cli/src/plan_generate.rs`. `generate_plan` runs five phases, each a module beside
+`pipeline.rs`: `inputs` (what the planner reads), `planner_call` (the planner calls, under the spend cap),
+`draft_repairs` (a reply made a plan roko can run), `candidates` (asking again, and the plan kept) and `write` (the plan
+written and checked as written). After the model answers, the pipeline works through these steps:
 
 - It repairs the TOML (`task_parser::repair_toml`).
 - The `plan_generate/` submodules post-process the draft. Files the spec names become task ownership. Checks the spec
@@ -158,7 +160,9 @@ these steps:
 Deserialization goes through a shadow struct, `TaskDefSerde`, so aliases and defaults apply in one place.
 `TASK_KEYS`, `VERIFY_KEYS` and their siblings list every key, so a misspelt key gets a near-miss suggestion.
 
-**Validation is layered.** Each layer refuses what the next one cannot see:
+**Validation is layered.** Each layer refuses what the next one cannot see, and every layer reports its findings as
+rules of one table, `crates/roko-cli/src/plan_rules.rs` (id, severity, layer, whether it blocks a run; listed in
+`docs/v3/28-CLI.md`), so the lint, the editor's save and the runner agree on what stops a plan:
 
 - `task_parser`'s own schema and structure checks.
 - `roko plan validate` (`crates/roko-cli/src/plan_validate.rs`), the `PLAN_0NN` rules.
@@ -550,10 +554,11 @@ load-then-save would lose the other process's update (bug-9c88ac, bug-605a8a).
 - **Not on the plan path:** roko-learn's `LearningRuntime` (`crates/roko-learn/src/runtime_feedback/mod.rs`),
   the capture path's recorder. Capture episodes reach it from `roko research`, `roko plan generate`, agent exec and
   `roko bench`; no check settles a capture, so it records the episode, the records derived from it and its cost, and
-  trains nothing. roko's chat (plain `roko`) and ACP prompts record their calls without the router too. Learned
-  state (the cascade router, the prompt experiments, playbooks and the other stores a verified attempt trains) is the
-  Graph path's (find-e6f156); roko-learn's crate doc names each store's writer, and the writers left outside Graph
-  runs (the vision loop and roko serve on the router, ACP prompts and serve on the experiments) are find-c4e0f8.
+  trains nothing. Every other model call outside a Graph run records its call without the router too: roko's chat
+  (plain `roko`), ACP prompts, the vision loop, `roko bench`'s calls and roko serve's model calls, template
+  dispatches and external feedback. Learned state (the cascade router, the prompt experiments, playbooks and the
+  other stores a verified attempt trains) is the Graph path's alone (find-e6f156, find-c4e0f8): an ACP prompt draws
+  no prompt-experiment arm, and roko serve settles no trial. roko-learn's crate doc names each store's writer.
   Shared stores are still merged under a lock, since roko serve and a plan run can share a workspace.
 
 The loop census (`crates/roko-learn/src/loop_audit/census.rs`, with its `loops.toml`) is roko's own description of

@@ -199,93 +199,32 @@ pub(crate) async fn cmd_serve(cli: &Cli, flags: ServeFlags) -> Result<i32> {
         roko_fs::RokoLayout::for_project(&wd).root(),
     )?;
     let config = resolve_config_for_workdir(cli, &wd)?;
-    let repo_registry = RepoRegistry::load(&config, &wd).unwrap_or_default();
-    let state_hub = roko_serve::state::AppState::state_hub_for_workdir(&wd);
-    // Create a shared MetricRegistry so the runtime and the HTTP
-    // server expose the same counters on /metrics (E09-T03).
-    let metrics = std::sync::Arc::new(roko_core::obs::metrics::MetricRegistry::new());
-    let runtime = RokoCliRuntime::new_with_state_hub_and_metrics(
-        config,
-        repo_registry,
-        state_hub.clone(),
-        Some(std::sync::Arc::clone(&metrics)),
-    );
-    runtime.prepare_workspace_extensions(&wd).await?;
-    let runtime = runtime.into_arc();
-
-    // Bootstrap: consistent workspace check + unified config load.
-    let boot = roko_cli::bootstrap::RokoBootstrap::new(
-        &wd,
-        roko_cli::bootstrap::BootOpts {
-            require_workspace: false, // serve auto-creates .roko/ via bootstrap_observability_dirs
-            require_provider: false,
-            acquire_lock: false, // workspace lock acquired above
-        },
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let mut roko_config = boot.config;
-    if let Some(bind) = bind.as_ref() {
-        roko_config.server.bind = bind.clone();
-    }
-    if let Some(port) = port {
-        roko_config.server.port = port;
-    }
-    if enable_terminal {
-        roko_config.serve.terminal_enabled = true;
-    }
-
-    // Capture bind/port before roko_config is moved into ServerBuildConfig:
-    // the portal line falls back to them when serve.json cannot be read. The
-    // port is the one the server binds (`ServerConfig::listen_port`).
-    let serve_bind = roko_config.server.bind.clone();
-    let serve_port = roko_config
-        .server
-        .listen_port(port, std::env::var("PORT").ok().as_deref())
-        .unwrap_or(roko_config.server.port);
-    // Mint an ephemeral launch token when auth is enabled, the bind is
-    // loopback-only, and no API key is pre-configured.  The token is delivered
-    // via URL fragment — it never reaches a server log.
-    let launch_token: Option<String> = {
-        let auth = &roko_config.serve.auth;
-        if auth.enabled
-            && is_loopback_bind(&serve_bind)
-            && auth.api_key.is_empty()
-            && auth.api_keys.is_empty()
-        {
-            Some(format!(
-                "{}{}",
-                uuid::Uuid::new_v4().as_simple(),
-                uuid::Uuid::new_v4().as_simple()
-            ))
-        } else {
-            None
-        }
-    };
-    #[cfg(unix)]
-    let ipc_hub = state_hub.clone();
     // `--bind`, `--port` and `--enable-terminal` hold for the server's life,
     // also when it reloads roko.toml (bug-3eec27). `serve.json` records the
     // build, `--idle-exit` and `--config` too, so `roko serve restart` starts
     // the server the same way (gap-fb1594).
-    let server_config =
-        roko_serve::ServerBuildConfig::new(wd.clone(), runtime, roko_config, bind, port)
-            .with_terminal_enabled(enable_terminal)
-            .with_state_hub(state_hub)
-            .with_metrics(metrics)
-            .with_advertised_endpoint()
-            .with_build_info(build_info())
-            .with_idle_exit(idle_exit)
-            .with_config_file(
-                cli.config
-                    .clone()
-                    .map(|path| std::path::absolute(&path).unwrap_or(path)),
-            );
-    let server_config = if let Some(ref tok) = launch_token {
-        server_config.with_launch_token(tok.clone())
-    } else {
-        server_config
-    };
-    let server_builder = roko_serve::ServerBuilder::new(server_config);
+    let built = roko_cli::serve_runtime::build_server(
+        &wd,
+        config,
+        roko_cli::serve_runtime::ServeLaunch {
+            bind,
+            port,
+            enable_terminal,
+            idle_exit,
+            config_file: cli
+                .config
+                .clone()
+                .map(|path| std::path::absolute(&path).unwrap_or(path)),
+            build: build_info(),
+        },
+    )
+    .await?;
+    // The portal line falls back to the bind and port when serve.json cannot
+    // be read.
+    let (serve_bind, serve_port, launch_token) = (built.bind, built.port, built.launch_token);
+    #[cfg(unix)]
+    let ipc_hub = built.state_hub.clone();
+    let server_builder = built.builder;
 
     // Start the StateHub IPC server so `roko dashboard` in another terminal
     // can connect to the live event stream.  A bind failure (e.g. socket path
@@ -925,7 +864,7 @@ fn posture_checks(config: &roko_core::config::schema::RokoConfig) -> Vec<Posture
     } else {
         extras.join(", ")
     };
-    let public_bind = !is_loopback_bind(&config.server.bind);
+    let public_bind = !roko_cli::serve_runtime::is_loopback_bind(&config.server.bind);
     let mut checks = vec![
         PostureCheck {
             label: "terminal disabled (not exposed)".to_string(),
@@ -1751,14 +1690,6 @@ fn railway_control_plane_env(
 /// Accepts numeric IP addresses (`127.x.x.x`, `::1`) and the `localhost`
 /// hostname.  Conservative: unknown / parse-error → non-loopback.  A
 /// non-loopback bind must never receive an ephemeral launch token.
-fn is_loopback_bind(bind: &str) -> bool {
-    if let Ok(ip) = bind.parse::<std::net::IpAddr>() {
-        ip.is_loopback()
-    } else {
-        bind.eq_ignore_ascii_case("localhost")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{

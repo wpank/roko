@@ -24,10 +24,9 @@ use std::path::{Path, PathBuf};
 /// The most hand-built `.roko` joins each crate's production code may hold.
 /// A crate not listed may hold none.
 const ALLOWED: &[(&str, usize)] = &[
-    ("roko-acp", 26),
-    ("roko-cli", 101),
-    ("roko-compose", 1),
-    ("roko-learn", 5),
+    ("roko-acp", 24),
+    ("roko-cli", 94),
+    ("roko-learn", 4),
     ("roko-serve", 39),
 ];
 

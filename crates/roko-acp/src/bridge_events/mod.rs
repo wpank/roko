@@ -11,7 +11,6 @@
 pub mod context;
 pub mod cost;
 pub mod dispatch;
-pub mod experiments;
 mod failover;
 mod helpers;
 mod launch;
@@ -19,6 +18,7 @@ pub mod permissions;
 mod prompt;
 pub mod protocol;
 pub mod provenance;
+mod routing;
 pub mod slash_commands;
 pub mod tools;
 
@@ -34,17 +34,10 @@ pub(crate) use context::{
 };
 pub use cost::calculate_cost_for_model_slug;
 pub(crate) use cost::{
-    acp_dispatch_succeeded, acp_efficiency_event, acp_learning_success, append_acp_episode,
-    derive_acp_tool_capabilities, emit_acp_efficiency_event, truncate_assistant_history,
-    truncate_to_title,
+    acp_dispatch_succeeded, acp_efficiency_event, append_acp_episode, derive_acp_tool_capabilities,
+    emit_acp_efficiency_event, truncate_assistant_history, truncate_to_title,
 };
 pub(crate) use dispatch::{run_anthropic_cognitive_task, run_openai_compat_cognitive_task};
-pub(crate) use experiments::{
-    AcpCascadeRequest, OpenExperimentReceipt, applicable_acp_experiment, assign_acp_experiment,
-    cascade_select_model, mark_acp_experiment_dispatched, record_acp_experiment_outcome,
-    render_experiment_context, replace_experiment_section, resolve_acp_dispatch_model,
-    settle_acp_experiment,
-};
 pub(crate) use helpers::{
     append_assistant_text, dispatch_failure_update, emit_dispatch_failure, map_event_to_update,
     roko_meta_update, send_cognitive_event, send_session_update,
@@ -58,6 +51,7 @@ pub use protocol::{
 pub(crate) use provenance::{
     build_provenance, emit_knowledge_card, emit_provenance_card, render_provenance_card,
 };
+pub(crate) use routing::{AcpCascadeRequest, cascade_select_model, resolve_acp_dispatch_model};
 pub(crate) use slash_commands::run_slash_command;
 pub(crate) use tools::write_session_mcp_config;
 
@@ -311,15 +305,16 @@ fn take_inbound_message<R, W>(
 
 /// Handles a `session/prompt` request by running the cognitive task and streaming updates.
 ///
-/// The prompt's learning records (its episode, experiment receipt and
-/// efficiency row) are written before this returns, so a caller may drop
+/// The prompt's learning records (its episode and efficiency row) are
+/// written before this returns, so a caller may drop
 /// the workspace at once (bug-0e081d). The model-backed work the prompt
 /// starts, the episode's distillation and, when
 /// `learning.dreams.trigger_on_acp_episodes` is on, a dream, goes into the
 /// session's background work ([`AcpSession::background_work`]), which the
 /// server waits for at shutdown (gap-5f3c21). A prompt trains no cascade
-/// router: it is a capture, and the router learns from settled verdicts on
-/// Graph runs (find-e6f156). The phases a prompt goes through are listed in
+/// router and draws no prompt-experiment arm: it is a capture, and the router
+/// and the experiments learn from settled verdicts on Graph runs (find-e6f156,
+/// find-c4e0f8). The phases a prompt goes through are listed in
 /// `bridge_events/prompt.rs`.
 pub async fn handle_session_prompt<R, W>(
     transport: &mut StdioTransport<R, W>,

@@ -18,7 +18,7 @@ Roko distinguishes two event families:
 | **SurfaceEvent** | User command | Surface -> System | Must be authorized before effect |
 
 `SurfaceEvent` values are kept in a separate enum from `RuntimeEvent` so that any
-transport layer (HTTP, TUI broadcast, WebSocket) can authorize commands before
+transport layer (HTTP, WebSocket) can authorize commands before
 translating them into system effects. A surface never directly mutates system state;
 it emits a `SurfaceEvent` that the runtime interprets.
 
@@ -122,53 +122,17 @@ The serde tag format (`"kind"` + `"data"`) means the variant name is snake_case
 
 ---
 
-## 4. TUI Transport
+## 4. The TUI
 
-The ratatui application uses a `tokio::sync::broadcast` channel for SurfaceEvent
-distribution, defined in `crates/roko-cli/src/tui/app/mod.rs`:
-
-```rust
-// Field on the TUI App struct
-surface_event_tx: tokio::sync::broadcast::Sender<SurfaceEvent>,
-
-// Emit from a TUI action
-fn emit_surface_event(&self, event: SurfaceEvent) {
-    let _ = self.surface_event_tx.send(event);
-}
-
-// Subscribe from a runner or consumer
-pub fn subscribe_surface_events(&self) -> broadcast::Receiver<SurfaceEvent> {
-    self.surface_event_tx.subscribe()
-}
-```
-
-### TUI actions that emit SurfaceEvents
-
-The TUI approval dialog (`crates/roko-cli/src/tui/app/actions.rs`) emits
-`HumanRespond` events when the user approves, rejects, or defers an inbox item:
-
-```rust
-// Approve action
-self.emit_surface_event(SurfaceEvent::HumanRespond {
-    run_id: run_id.clone(),
-    cell_id: cell_id.clone(),
-    response: json!({ "action": "approve" }),
-});
-
-// Reject action
-self.emit_surface_event(SurfaceEvent::HumanRespond {
-    run_id: run_id.clone(),
-    cell_id: cell_id.clone(),
-    response: json!({ "action": "reject", "reason": reason }),
-});
-
-// Defer action
-self.emit_surface_event(SurfaceEvent::HumanRespond {
-    run_id: run_id.clone(),
-    cell_id: cell_id.clone(),
-    response: json!({ "action": "defer", "until": defer_until }),
-});
-```
+The ratatui application emits no `SurfaceEvent`. Its approve and reject keys decide a
+task a Graph run holds for review by a decision in the review log that the held attempt
+polls (`graph_task_dispatch::record_review`), as `roko plan review`, serve's review route
+and the MCP `confirm_answer` tool do: through the run's Approve or Reject command when the
+TUI is attached to the run, which acknowledges it, and directly otherwise
+(`crates/roko-cli/src/tui/app/actions/approval.rs`). Its other run controls (pause,
+cancel, retry) are execution commands to the attached run. An earlier TUI also sent each
+approval to a `SurfaceEvent` broadcast that nothing subscribed to; it was removed
+(bug-04e175).
 
 ---
 

@@ -207,6 +207,8 @@ pub mod signal;
 pub mod signal_kinds;
 /// Shared Server-Sent Events (SSE) line and frame parser (RFC 8895).
 pub mod sse;
+/// The Wilson score interval every crate puts around a pass rate.
+pub mod stats;
 pub mod task;
 pub mod telemetry_observe;
 pub mod telemetry_projections;

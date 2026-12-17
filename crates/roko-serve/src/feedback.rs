@@ -5,7 +5,6 @@
 //! persists the collected feedback as normal signals.
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,13 +15,11 @@ use reqwest::Client;
 use roko_core::tool::ExternalAction;
 use roko_core::{Body, Kind, Provenance, Signal};
 use roko_learn::episode_logger::{Episode, EpisodeLogger};
-use roko_learn::prompt_experiment::ExperimentStore;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant as TokioInstant, interval_at};
 use tracing::{info, warn};
 
-use super::dispatch::record_cascade_router_observation;
 use crate::events::ServerEvent;
 use crate::state::AppState;
 
@@ -241,7 +238,6 @@ fn issue_labels_changed(current_labels: &[String], initial_labels: &[String]) ->
 #[derive(Debug, Clone)]
 struct FeedbackObservation {
     success: bool,
-    sentiment: f64,
     payload: Value,
 }
 
@@ -279,105 +275,13 @@ async fn persist_feedback_result(
         success: observation.success,
     });
 
-    let experiment_name = {
-        let templates = state.templates.read().await;
-        templates
-            .get(&episode.agent_template)
-            .and_then(|template| template.experiment.as_ref())
-            .map(|experiment| experiment.name.clone())
-    };
-
-    if let (Some(experiment_name), Some(variant_id)) =
-        (experiment_name, episode_experiment_variant(episode))
-    {
-        if let Err(err) = record_experiment_observation(
-            &state.workdir,
-            &experiment_name,
-            &variant_id,
-            observation.success,
-            observation.sentiment,
-        ) {
-            warn!(
-                error = %err,
-                episode_id = %episode.episode_id,
-                experiment = %experiment_name,
-                variant_id = %variant_id,
-                "failed to record scoped experiment observation"
-            );
-        }
-    }
-
-    if observation.sentiment > 0.0
-        && !episode.model.trim().is_empty()
-        && let Err(err) = record_positive_cascade_feedback(&state.workdir, episode)
-    {
-        warn!(
-            error = %err,
-            episode_id = %episode.episode_id,
-            model = %episode.model,
-            "failed to record positive cascade router feedback"
-        );
-    }
-
+    // A reaction to an action is no settled verdict, so the feedback trains
+    // nothing: no router observation and no experiment trial (find-c4e0f8).
     Ok(())
 }
 
 fn feedback_signal_kind(service: &str, action_type: &str) -> Kind {
     Kind::Custom(format!("feedback:{service}:{action_type}"))
-}
-
-fn record_positive_cascade_feedback(workdir: &Path, episode: &Episode) -> Result<()> {
-    let model_slug = episode.model.trim();
-    if model_slug.is_empty() {
-        return Ok(());
-    }
-
-    record_cascade_router_observation(workdir, vec![model_slug.to_string()], model_slug, true)?;
-    Ok(())
-}
-
-fn episode_experiment_variant(episode: &Episode) -> Option<String> {
-    episode
-        .extra
-        .get("experiment_variant")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            episode
-                .extra
-                .get("experiment_variant_id")
-                .and_then(Value::as_str)
-        })
-        .map(str::to_string)
-        .filter(|variant| !variant.is_empty())
-}
-
-#[allow(clippy::manual_midpoint)]
-fn sentiment_to_metric_value(sentiment: f64) -> f64 {
-    ((sentiment.clamp(-1.0, 1.0) + 1.0) / 2.0).clamp(0.0, 1.0)
-}
-
-fn record_experiment_observation(
-    workdir: &Path,
-    experiment_name: &str,
-    variant_id: &str,
-    success: bool,
-    sentiment: f64,
-) -> Result<()> {
-    let path = roko_fs::RokoLayout::for_project(workdir).experiments_path();
-    let metric_value = sentiment_to_metric_value(sentiment);
-    ExperimentStore::transaction(&path, |store| {
-        if !store.record_outcome_for_experiment(experiment_name, variant_id, success) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!(
-                    "experiment '{experiment_name}' variant '{variant_id}' disappeared before feedback recording"
-                ),
-            ));
-        }
-        store.record_metric(experiment_name, variant_id, metric_value);
-        Ok(())
-    })
-    .with_context(|| format!("update {}", path.display()))
 }
 
 #[derive(Debug, Clone)]
@@ -497,7 +401,6 @@ async fn collect_github_feedback(
 
             Ok(Some(FeedbackObservation {
                 success: merged || state == "closed",
-                sentiment,
                 payload: json!({
                     "resource": {
                         "owner": resource.owner,
@@ -571,7 +474,6 @@ async fn collect_github_feedback(
 
             Ok(Some(FeedbackObservation {
                 success: sentiment > 0.0 || reply_count > 0,
-                sentiment,
                 payload: json!({
                     "resource": {
                         "owner": resource.owner,
@@ -618,7 +520,6 @@ async fn collect_github_feedback(
 
             Ok(Some(FeedbackObservation {
                 success: closed || labels_changed || assigned,
-                sentiment,
                 payload: json!({
                     "resource": {
                         "owner": resource.owner,
@@ -833,7 +734,6 @@ async fn collect_slack_feedback(
 
             Ok(Some(FeedbackObservation {
                 success: unique_repliers > 0 || positive_reactions > negative_reactions,
-                sentiment,
                 payload: json!({
                     "resource": {
                         "channel": channel,
@@ -862,6 +762,115 @@ mod tests {
     use roko_learn::cascade_router::CascadeRouter;
     use roko_learn::prompt_experiment::{ExperimentStore, PromptExperiment, PromptVariant};
     use serde_json::json;
+
+    /// find-c4e0f8: a reaction to a template dispatch's external action is
+    /// no settled verdict, so the feedback it brings is stored as a signal
+    /// and trains nothing: the router and the experiment store stay as they
+    /// were, byte for byte, though the template runs an experiment, the
+    /// episode names its variant and the reaction is positive.
+    #[tokio::test]
+    async fn external_feedback_trains_no_router_and_settles_no_trial() {
+        use std::sync::Arc;
+
+        use roko_core::config::schema::RokoConfig;
+
+        use crate::deploy::create_backend;
+        use crate::runtime::NoOpRuntime;
+        use crate::templates::{AgentTemplate, TemplateExperiment, TemplateOutputFormat};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let workdir = tmp.path().to_path_buf();
+        let learn = workdir.join(".roko/learn");
+        std::fs::create_dir_all(&learn).expect("learn dir");
+        let router = CascadeRouter::new(vec!["claude-sonnet-4-6".to_string()]);
+        router
+            .save(&learn.join("cascade-router.json"))
+            .expect("seed the router");
+        let mut store = ExperimentStore::new();
+        store.register(PromptExperiment::new(
+            "template-experiment",
+            "constraints",
+            vec![PromptVariant {
+                id: "variant-a".to_string(),
+                name: "A".to_string(),
+                section_name: "constraints".to_string(),
+                content: "Keep it short.".to_string(),
+                slug: None,
+                active: true,
+            }],
+        ));
+        store
+            .save(&learn.join("experiments.json"))
+            .expect("seed the experiments");
+        let seeded = |name: &str| std::fs::read(learn.join(name)).expect("read a seeded store");
+        let (router_bytes, experiment_bytes) =
+            (seeded("cascade-router.json"), seeded("experiments.json"));
+
+        let backend = Arc::from(create_backend("manual", None, None, None).expect("backend"));
+        let state = AppState::new(
+            workdir.clone(),
+            Arc::new(NoOpRuntime),
+            RokoConfig::default(),
+            backend,
+        )
+        .expect("AppState::new");
+        state
+            .templates
+            .write()
+            .await
+            .insert(AgentTemplate {
+                name: "reviewer".into(),
+                description: "Reviews pull requests".into(),
+                model: "claude-sonnet-4-6".into(),
+                role: "reviewer".into(),
+                system_prompt: "Review the change.".into(),
+                max_turns: 4,
+                output_format: TemplateOutputFormat::Markdown,
+                mcp_servers: Vec::new(),
+                allowed_tools: Vec::new(),
+                denied_tools: Vec::new(),
+                experiment: Some(TemplateExperiment {
+                    name: "template-experiment".into(),
+                    variants: vec!["variant-a".into()],
+                    metric: "merged".into(),
+                    measured_by: "the pull request merged".into(),
+                }),
+                provider: None,
+            })
+            .expect("insert the template");
+        let mut episode = Episode::new("reviewer", "review the change");
+        episode.agent_template = "reviewer".into();
+        episode.model = "claude-sonnet-4-6".into();
+        episode
+            .extra
+            .insert("experiment_variant".into(), json!("variant-a"));
+        let action = ExternalAction {
+            service: "github".into(),
+            action_type: "review_pr".into(),
+            resource_id: "owner/repo#12".into(),
+            metadata: json!({}),
+            performed_at: Utc::now(),
+        };
+        let observation = FeedbackObservation {
+            success: true,
+            payload: json!({"merged": true}),
+        };
+
+        persist_feedback_result(&state, &episode, &action, observation)
+            .await
+            .expect("persist the feedback");
+
+        assert_eq!(
+            seeded("cascade-router.json"),
+            router_bytes,
+            "the router changed"
+        );
+        assert_eq!(
+            seeded("experiments.json"),
+            experiment_bytes,
+            "a trial settled"
+        );
+    }
 
     #[test]
     fn action_key_is_stable() {
@@ -971,229 +980,6 @@ mod tests {
         ];
 
         assert_eq!(slack_unique_replier_count(&messages), 3);
-    }
-
-    #[test]
-    fn positive_feedback_updates_cascade_router_for_used_model() {
-        let tmp = tempfile::tempdir().expect("create temp root");
-        let root = tmp.path().to_path_buf();
-
-        let path = root.join(".roko/learn/cascade-router.json");
-        let router = CascadeRouter::new(vec![
-            "claude-haiku-4-5".to_string(),
-            "claude-sonnet-4-5".to_string(),
-        ]);
-        router.save(&path).expect("seed router state");
-
-        let updated = record_cascade_router_observation(
-            &root,
-            vec!["claude-sonnet-4-5".to_string()],
-            "claude-sonnet-4-5",
-            true,
-        )
-        .expect("record positive feedback");
-        assert!(updated);
-
-        let reloaded = CascadeRouter::load_or_new(
-            &path,
-            vec![
-                "claude-haiku-4-5".to_string(),
-                "claude-sonnet-4-5".to_string(),
-            ],
-        );
-        assert_eq!(
-            reloaded.confidence_snapshot().get("claude-sonnet-4-5"),
-            Some(&(1, 1))
-        );
-    }
-
-    #[test]
-    fn experiment_metric_records_against_named_experiment() {
-        let tmp = tempfile::tempdir().expect("create temp root");
-        let root = tmp.path().to_path_buf();
-
-        let path = root.join(".roko/learn/experiments.json");
-        let mut store = ExperimentStore::new();
-        store.register(PromptExperiment::new(
-            "template-experiment",
-            "template-section",
-            vec![PromptVariant {
-                id: "variant-a".into(),
-                name: "Variant A".into(),
-                section_name: "template-section".into(),
-                content: "Use the short form.".into(),
-                slug: None,
-                active: true,
-            }],
-        ));
-        store.save(&path).expect("seed experiment store");
-
-        record_experiment_observation(&root, "template-experiment", "variant-a", true, 0.5)
-            .expect("record experiment metric");
-
-        let saved = std::fs::read_to_string(&path).expect("read experiment store");
-        let json: serde_json::Value = serde_json::from_str(&saved).expect("parse experiment store");
-        let metric =
-            json["experiments"]["template-experiment"]["metric_stats"]["variant-a"]["samples"]
-                .as_u64()
-                .expect("metric samples");
-        assert_eq!(metric, 1);
-    }
-
-    #[test]
-    fn experiment_outcome_updates_variant_trials_and_successes() {
-        let tmp = tempfile::tempdir().expect("create temp root");
-        let root = tmp.path().to_path_buf();
-
-        let path = root.join(".roko/learn/experiments.json");
-        let mut store = ExperimentStore::new();
-        store.register(PromptExperiment::new(
-            "outcome-experiment",
-            "outcome-section",
-            vec![
-                PromptVariant {
-                    id: "variant-a".into(),
-                    name: "Variant A".into(),
-                    section_name: "outcome-section".into(),
-                    content: "Be concise.".into(),
-                    slug: None,
-                    active: true,
-                },
-                PromptVariant {
-                    id: "variant-b".into(),
-                    name: "Variant B".into(),
-                    section_name: "outcome-section".into(),
-                    content: "Be thorough.".into(),
-                    slug: None,
-                    active: true,
-                },
-            ],
-        ));
-        store.save(&path).expect("seed experiment store");
-
-        record_experiment_observation(&root, "outcome-experiment", "variant-a", true, 1.0)
-            .expect("record success outcome");
-        record_experiment_observation(&root, "outcome-experiment", "variant-a", false, -1.0)
-            .expect("record failure outcome");
-        record_experiment_observation(&root, "outcome-experiment", "variant-b", true, 1.0)
-            .expect("record success outcome b");
-
-        let reloaded = ExperimentStore::load_or_new(&path);
-        let experiment = reloaded
-            .get("outcome-experiment")
-            .expect("experiment exists");
-        let stats_a = experiment.stats.get("variant-a").expect("variant-a stats");
-        assert_eq!(stats_a.trials, 2);
-        assert_eq!(stats_a.successes, 1);
-
-        let stats_b = experiment.stats.get("variant-b").expect("variant-b stats");
-        assert_eq!(stats_b.trials, 1);
-        assert_eq!(stats_b.successes, 1);
-    }
-
-    #[test]
-    fn experiment_observation_is_scoped_when_variant_ids_overlap() {
-        let tmp = tempfile::tempdir().expect("create temp root");
-        let root = tmp.path().to_path_buf();
-        let path = root.join(".roko/learn/experiments.json");
-        let variants = |section: &str| {
-            vec![PromptVariant {
-                id: "shared".into(),
-                name: "Shared".into(),
-                section_name: section.into(),
-                content: "Scoped content".into(),
-                slug: None,
-                active: true,
-            }]
-        };
-        let mut store = ExperimentStore::new();
-        store.register(PromptExperiment::new(
-            "experiment-a",
-            "section-a",
-            variants("section-a"),
-        ));
-        store.register(PromptExperiment::new(
-            "experiment-b",
-            "section-b",
-            variants("section-b"),
-        ));
-        store.save(&path).expect("seed experiment store");
-
-        record_experiment_observation(&root, "experiment-b", "shared", true, 0.75)
-            .expect("record scoped observation");
-
-        let reloaded = ExperimentStore::load_or_new(&path);
-        assert_eq!(
-            reloaded.get("experiment-a").expect("experiment a").stats["shared"].trials,
-            0
-        );
-        let experiment_b = reloaded.get("experiment-b").expect("experiment b");
-        assert_eq!(experiment_b.stats["shared"].trials, 1);
-        let persisted: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).expect("read persisted experiment store"))
-                .expect("parse persisted experiment store");
-        assert_eq!(
-            persisted["experiments"]["experiment-b"]["metric_stats"]["shared"]["samples"],
-            1
-        );
-    }
-
-    #[test]
-    fn concurrent_experiment_observations_do_not_lose_updates() {
-        let tmp = tempfile::tempdir().expect("create temp root");
-        let root = tmp.path().to_path_buf();
-        let path = root.join(".roko/learn/experiments.json");
-        let mut store = ExperimentStore::new();
-        store.register(PromptExperiment::new(
-            "concurrent-experiment",
-            "concurrent-section",
-            vec![PromptVariant {
-                id: "variant".into(),
-                name: "Variant".into(),
-                section_name: "concurrent-section".into(),
-                content: "Concurrent content".into(),
-                slug: None,
-                active: true,
-            }],
-        ));
-        store.save(&path).expect("seed experiment store");
-
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
-        let mut workers = Vec::new();
-        for _ in 0..2 {
-            let root = root.clone();
-            let barrier = barrier.clone();
-            workers.push(std::thread::spawn(move || {
-                barrier.wait();
-                for _ in 0..20 {
-                    record_experiment_observation(
-                        &root,
-                        "concurrent-experiment",
-                        "variant",
-                        true,
-                        1.0,
-                    )
-                    .expect("record concurrent observation");
-                }
-            }));
-        }
-        barrier.wait();
-        for worker in workers {
-            worker.join().expect("worker joins");
-        }
-
-        let reloaded = ExperimentStore::load_or_new(&path);
-        let experiment = reloaded
-            .get("concurrent-experiment")
-            .expect("experiment exists");
-        assert_eq!(experiment.stats["variant"].trials, 40);
-        let persisted: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).expect("read persisted experiment store"))
-                .expect("parse persisted experiment store");
-        assert_eq!(
-            persisted["experiments"]["concurrent-experiment"]["metric_stats"]["variant"]["samples"],
-            40
-        );
     }
 
     #[test]

@@ -30,6 +30,7 @@ import secret
 import vb
 from common import canary, hmac_seed, sandbox
 from test_run_cli import FAKE_CLAUDE, HIDDEN_URL
+from test_run_roko import REAL_ROKO, real_roko
 from test_sandbox_net import Listener, macos_only
 
 PLAN_MODEL = "claude-opus-5-5"
@@ -207,6 +208,25 @@ def test_roko_plan_runner_records_planner_and_executor_costs(places):
     planner = policy["planner"]
     assert re.fullmatch(r"loopback:\d+", planner["network"]) and planner["sandbox"] == host
     assert planner["egress"] == {"allow": ["api.anthropic.com:443"], "admitted": 0, "refused": []}
+
+
+@real_roko
+def test_plan_run_passes_only_switches_real_roko_has(places):
+    """bug-dc0747: every switch the arm passes to `roko plan run` is one real Roko's `plan run --help` lists, and the
+    arm's `[roko] max_parallel` reaches it as `--max-tasks`, which caps the tasks a plan runs at once. clap infers no
+    long option, so one unknown switch ends every plan-arm run in a usage error before Roko runs anything."""
+    arm = vb.load_arm("roko_plan")
+    slug = run_roko_plan.planemit.plan_slug(ALIAS)
+    fake_claude(places, slug, three_task_plan(slug))
+    binary = fake_roko(places)
+    outcome = run_roko_plan.run_task(task_context(places, arm, binary))
+    [run] = [event for event in outcome.transcript if event.get("event") == "run"]
+    argv = run["argv"][run["argv"].index(str(binary)) + 1:]
+    helped = subprocess.run([str(REAL_ROKO), "plan", "run", "--help"], capture_output=True, text=True, timeout=60,
+                            check=True)
+    known = set(re.findall(r"--[a-z][a-z0-9-]*", helped.stdout))
+    assert [arg for arg in argv if arg.startswith("--") and arg not in known] == []
+    assert argv[argv.index("--max-tasks") + 1] == str(arm["roko"]["max_parallel"])
 
 
 def test_the_plan_slice_arm_records_its_prompt(places, monkeypatch):

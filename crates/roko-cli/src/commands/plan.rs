@@ -2191,15 +2191,15 @@ fn validate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> Op
         return None;
     }
 
-    // An advisory finding does not stop the run: tasks that could run
-    // together but write overlapping files only cost parallelism, since the
-    // engine runs them one after the other.
+    // An error of a rule that does not block a run does not stop it: tasks
+    // that could run together but write overlapping files only cost
+    // parallelism, since the engine runs them one after the other.
     let (advisory, blocking): (Vec<_>, Vec<_>) = report
         .plans
         .iter()
         .flat_map(|plan| &plan.diagnostics)
         .filter(|diagnostic| diagnostic.severity == plan_validate::Severity::Error)
-        .partition(|diagnostic| roko_cli::plan_policy::is_advisory_code(&diagnostic.rule_id));
+        .partition(|diagnostic| !diagnostic.blocks_run());
     for diagnostic in advisory {
         tracing::warn!(
             rule = %diagnostic.rule_id,
@@ -3217,7 +3217,7 @@ verify = [{{ phase = "test", command = "cargo test -p demo --lib retry" }}]
             .plans
             .iter()
             .flat_map(|plan| &plan.diagnostics)
-            .filter(|diagnostic| diagnostic.rule_id == "PLAN_045")
+            .filter(|diagnostic| diagnostic.is(&roko_cli::plan_rules::PLAN_045))
             .collect();
         assert_eq!(questions.len(), 1, "{report:?}");
         assert_eq!(questions[0].severity, plan_validate::Severity::Error);

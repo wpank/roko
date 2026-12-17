@@ -509,9 +509,9 @@ closed.
 > of a git checkout with a commit runs its tasks in the shared working tree.
 > With worktrees, plans also run side by side (`max_parallel_plans` above 1, backlog 3104):
 > each plan's attempts start from its own branch, and finished plans are delivered into the
-> batch branch one at a time, each merged into the tip the last one left. The per-plan path
-> (`ensure_for_plan`, `create_for_plan`) and `reclaim_idle` have no production caller, and
-> `max_live` is unset.
+> batch branch one at a time, each merged into the tip the last one left. Only the worktree
+> manager's own tests make a plan-level checkout (`ensure_for_plan` and `create_for_plan` are
+> their helpers), nothing reclaims idle checkouts, and `max_live` is unset.
 > Updated 2026-10-16 (gap-2da1ff): a new worktree holds only tracked files, so it also gets
 > a copy-on-write clone of each `node_modules` the checkout has and git ignores, nested ones
 > too, so the project's checks find their dependencies there. The clone is made with

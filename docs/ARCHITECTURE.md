@@ -144,8 +144,10 @@ its task ends `unverified`, which is never a success (bug-1410e8).
 (`crates/roko-cli/src/plan_generate/pipeline.rs`). That covers `roko run` when it plans, `roko plan generate` and
 `regenerate`, serve's `POST /api/plans/generate` and the MCP `plan_generate` tool (through `serve_runtime.rs`), and
 `agent_exec.rs`. There is one generator so that a planner fix lands once (gap-2623b2). The planner's system prompt
-and templates live in `crates/roko-cli/src/plan_generate.rs`. After the model answers, the pipeline works through
-these steps:
+and templates live in `crates/roko-cli/src/plan_generate.rs`. `generate_plan` runs five phases, each a module beside
+`pipeline.rs`: `inputs` (what the planner reads), `planner_call` (the planner calls, under the spend cap),
+`draft_repairs` (a reply made a plan roko can run), `candidates` (asking again, and the plan kept) and `write` (the plan
+written and checked as written). After the model answers, the pipeline works through these steps:
 
 - It repairs the TOML (`task_parser::repair_toml`).
 - The `plan_generate/` submodules post-process the draft. Files the spec names become task ownership. Checks the spec
@@ -158,7 +160,9 @@ these steps:
 Deserialization goes through a shadow struct, `TaskDefSerde`, so aliases and defaults apply in one place.
 `TASK_KEYS`, `VERIFY_KEYS` and their siblings list every key, so a misspelt key gets a near-miss suggestion.
 
-**Validation is layered.** Each layer refuses what the next one cannot see:
+**Validation is layered.** Each layer refuses what the next one cannot see, and every layer reports its findings as
+rules of one table, `crates/roko-cli/src/plan_rules.rs` (id, severity, layer, whether it blocks a run; listed in
+`docs/v3/28-CLI.md`), so the lint, the editor's save and the runner agree on what stops a plan:
 
 - `task_parser`'s own schema and structure checks.
 - `roko plan validate` (`crates/roko-cli/src/plan_validate.rs`), the `PLAN_0NN` rules.

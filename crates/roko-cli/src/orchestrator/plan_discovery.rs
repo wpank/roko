@@ -298,7 +298,7 @@ fn collect_plan_dirs(
     Ok(())
 }
 
-/// Errors returned by [`validate_frontmatter`].
+/// Why a plan's frontmatter is invalid ([`DiscoveryError::Invalid`]).
 #[derive(Debug, Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ValidationError {
@@ -314,7 +314,7 @@ pub enum ValidationError {
 }
 
 /// Scan `plans_dir` for plan files, parse each one, validate, and
-/// return the discovered entries ordered by [`rank_plans`] rules.
+/// return the discovered entries by priority (highest first), then number.
 ///
 /// Plan directories come from [`find_plan_dirs`], so nested plan sets are
 /// included and `plans_dir` may itself be a single plan. Legacy flat
@@ -447,7 +447,7 @@ fn try_parse_frontmatter(contents: &str) -> Result<Option<PlanFrontmatter>, Stri
 }
 
 /// Sort plans by priority (descending) then by `num` (ascending).
-pub fn rank_plans(plans: &mut [PlanInfo]) {
+fn rank_plans(plans: &mut [PlanInfo]) {
     plans.sort_by(|a, b| {
         let pri_a = a.frontmatter.as_ref().and_then(|f| f.priority).unwrap_or(0);
         let pri_b = b.frontmatter.as_ref().and_then(|f| f.priority).unwrap_or(0);
@@ -466,7 +466,7 @@ pub fn rank_plans(plans: &mut [PlanInfo]) {
 /// # Errors
 ///
 /// Returns a [`ValidationError`] if any invariant is broken.
-pub fn validate_frontmatter(fm: &PlanFrontmatter) -> Result<(), ValidationError> {
+fn validate_frontmatter(fm: &PlanFrontmatter) -> Result<(), ValidationError> {
     if fm.plan.as_deref().map(str::trim).is_some_and(str::is_empty) {
         return Err(ValidationError::MissingPlanId);
     }

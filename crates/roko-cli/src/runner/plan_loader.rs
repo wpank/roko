@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use roko_fs::RokoLayout;
 use tracing::info;
 
-use crate::plan_policy::{PlanExecutionPolicy, PlanPolicyViolation, validate_plan_context};
+use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
 use crate::task_parser::TasksFile;
 
 /// A loaded plan ready for execution.
@@ -86,7 +86,7 @@ pub fn load_plan(dir: &Path) -> Result<Plan> {
         let (advisory, policy_issues): (Vec<_>, Vec<_>) =
             validate_plan_context(&tasks, workdir, dir, PlanExecutionPolicy::for_environment())
                 .into_iter()
-                .partition(PlanPolicyViolation::is_advisory);
+                .partition(|issue| !issue.rule.blocks_run);
         for issue in &advisory {
             tracing::warn!(
                 plan = %tasks_path.display(),
@@ -853,7 +853,7 @@ command = "grep -q '///' src/parser.rs"
         assert!(
             issues
                 .iter()
-                .any(|issue| issue.code == "PLAN_CONCURRENT_OVERLAP"),
+                .any(|issue| issue.rule == &crate::plan_rules::PLAN_CONCURRENT_OVERLAP),
             "{issues:?}"
         );
     }

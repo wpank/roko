@@ -2,21 +2,34 @@
 id = "find-d8b57c"
 kind = "finding"
 title = "FeedbackService's cascade-router hook and ModelCallJournal::observe_model_call have no production caller since find-c4e0f8: only tests reach them"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "learning"
 size = "S"
 subsystem = ["roko-learn/ownership"]
 created = 2026-12-16
-updated = 2026-12-16
-last_verified = 2026-12-16
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "d50c25c82"
 source = "refactor round 2026-12-09, round 2 (R2-10, closing find-c4e0f8)"
 anchors = ["crates/roko-learn/src/feedback_service.rs::with_cascade_router", "crates/roko-learn/src/model_call_feedback.rs::observe_model_call"]
 links = { depends_on = [], blocks = [], related = ["find-c4e0f8", "find-e6f156"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "! grep -qE 'pub fn with_cascade_(router|journal)' crates/roko-learn/src/feedback_service.rs && ! grep -q 'pub fn observe_model_call' crates/roko-learn/src/model_call_feedback.rs && cargo test -p roko-learn --lib model_call_feedback"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T12:37:59Z"
+commit = "d50c25c82"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-17T10:40:49Z"
+forced = false
+evidence = "d50c25c82 deletes FeedbackService::with_cascade_router, with_cascade_journal and observe_model_call with their four tests, and ModelCallJournal::observe_model_call, observe_model_call_on_router and the model-call reward/context helpers. The WAL replay tests journal through observe_task_outcome (the Graph routing-outcome path); the L-route canary credits its router copy via CascadeRouter::record_weighted_outcome. roko-learn lib 1240 passed plus integration tests; roko-cli loop_canary 3 and learn_commits 2 passed; clippy -p roko-learn clean."
 +++
 
 ## Problem

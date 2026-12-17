@@ -897,16 +897,16 @@ fn outcome(build: &str, filter: Option<&str>, failure: Option<Option<i32>>, outp
     Value::Object(payload)
 }
 
-/// The counts in a run's summary lines, in cargo's, Node's, forge's,
+/// The counts in a run's summary lines, in cargo's, forge's, Node's,
 /// pytest's, go's or `unittest`'s words, whichever runner printed them
 /// (`make test` may run any of them). Cargo's `test result: ok. 5 passed; 2
-/// failed; 1 ignored` lines are read by roko's one libtest reader
+/// failed; 1 ignored` lines and forge's per-suite `Suite result: ok. 1
+/// passed; 1 failed; 0 skipped` ones are read by roko's one libtest reader
 /// ([`libtest::counts`]), which the gate that judges the work reads them
 /// with too.
 fn read_counts(output: &str) -> Option<TestCount> {
     libtest::counts(output)
         .or_else(|| node_counts(output))
-        .or_else(|| forge_counts(output))
         .or_else(|| pytest_counts(output))
         .or_else(|| go_counts(output))
         .or_else(|| unittest_counts(output))
@@ -935,24 +935,6 @@ fn node_counts(output: &str) -> Option<TestCount> {
             _ => continue,
         }
         found |= matches!(label, "pass" | "fail");
-    }
-    found.then_some(counts)
-}
-
-/// forge's `Suite result: ok. 1 passed; 1 failed; 0 skipped; finished in …`
-/// lines, summed across its suites; its `Ran N tests for …` and `Ran N test
-/// suites in …` lines are not `unittest`'s (bug-f831b3).
-fn forge_counts(output: &str) -> Option<TestCount> {
-    let mut counts = TestCount::default();
-    let mut found = false;
-    for line in output.lines() {
-        let Some(rest) = line.trim().strip_prefix("Suite result:") else {
-            continue;
-        };
-        found = true;
-        counts.passed += libtest::summary_count(rest, "passed");
-        counts.failed += libtest::summary_count(rest, "failed");
-        counts.ignored += libtest::summary_count(rest, "skipped");
     }
     found.then_some(counts)
 }
@@ -1265,8 +1247,9 @@ mod tests {
     /// in …` lines are not `unittest`'s, so they are not counted as passed
     /// tests, and its own `Suite result: … passed; … failed; … skipped`
     /// lines are, summed across suites; a failure is counted, not dropped.
-    /// pytest's and go's summaries, which carried no counts at all, are read
-    /// too.
+    /// They are read by the shared libtest reader, as the gate reads them
+    /// (bug-b4eef4). pytest's and go's summaries, which carried no counts at
+    /// all, are read too.
     #[test]
     fn forge_pytest_and_go_summaries_are_read() {
         let one_suite = "Ran 2 tests for test/Counter.t.sol:CounterTest\n\
@@ -1303,6 +1286,9 @@ mod tests {
             }),
             "three suites of two must sum to 6, not 9"
         );
+        for output in [one_suite, three_suites] {
+            assert_eq!(read_counts(output), libtest::counts(output), "{output}");
+        }
 
         let pytest = "=========================== FAILURES ============================\n\
                       ___________________________ test_two ____________________________\n\

@@ -4,8 +4,10 @@
 //! line per test, and a summary, `test result: ok. 3 passed; 1 failed; 0
 //! ignored; ...`; cargo names each binary on stderr before it runs
 //! (`Running unittests src/lib.rs (target/debug/deps/demo-0f1e2d)`, or
-//! `Doc-tests demo`). Forge (Foundry) prints the same summary as `Test
-//! result:`.
+//! `Doc-tests demo`). Forge (Foundry) prints the same summary for each test
+//! suite, as `Suite result:` (forge 1.x) or `Test result:` (before 2024),
+//! and calls its ignored tests `skipped`; its closing `Ran 2 test suites …`
+//! tally is no summary line, so no suite is counted twice.
 //!
 //! This is roko's one reader of that output (find-03b24a, find-d0ac78). It
 //! lives in roko-core, below every crate that reads it: roko-gate re-exports
@@ -20,21 +22,30 @@ use std::collections::BTreeSet;
 
 use crate::TestCount;
 
-/// The summary line's prefix, lower-cased: `test result:`.
-const SUMMARY: &str = "test result:";
+/// The summary lines' prefixes, lower-cased: libtest's (and older Forge's)
+/// `test result:`, and Forge 1.x's per-suite `suite result:`.
+const SUMMARIES: [&str; 2] = ["test result:", "suite result:"];
 
 /// A failed run's summary, lower-cased: `test result: failed`. A line holds
-/// it, in any case, exactly when [`failed`] reads it as a failed run; a
-/// substring matcher that lower-cases its input can match it as it is.
+/// it or [`FAILED_SUITE_SUMMARY`], in any case, exactly when [`failed`]
+/// reads it as a failed run; a substring matcher that lower-cases its input
+/// can match either as it is.
 pub const FAILED_SUMMARY: &str = "test result: failed";
 
-/// Whether `line` is a run's summary line, `test result: …`, in any case
-/// (Forge capitalises `Test`), leading and trailing space aside.
+/// A failed Forge suite's summary, lower-cased: `suite result: failed`, the
+/// other line [`failed`] reads as a failed run.
+pub const FAILED_SUITE_SUMMARY: &str = "suite result: failed";
+
+/// Whether `line` is a run's summary line, `test result: …` or Forge's
+/// `Suite result: …`, in any case (Forge capitalises them), leading and
+/// trailing space aside.
 #[must_use]
 pub fn is_summary_line(line: &str) -> bool {
-    line.trim()
-        .get(..SUMMARY.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SUMMARY))
+    let line = line.trim();
+    SUMMARIES.iter().any(|summary| {
+        line.get(..summary.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(summary))
+    })
 }
 
 /// The passed, failed and ignored tests of every summary line in `output`
@@ -54,12 +65,13 @@ pub fn counts(output: &str) -> Option<TestCount> {
 }
 
 /// Whether a summary in `output` says the run failed: a line holding `test
-/// result: FAILED`, in any case (Forge capitalises `Test`).
+/// result: FAILED` or Forge's `Suite result: FAILED`, in any case.
 #[must_use]
 pub fn failed(output: &str) -> bool {
-    output
-        .lines()
-        .any(|line| line.to_ascii_lowercase().contains(FAILED_SUMMARY))
+    output.lines().any(|line| {
+        let line = line.to_ascii_lowercase();
+        line.contains(FAILED_SUMMARY) || line.contains(FAILED_SUITE_SUMMARY)
+    })
 }
 
 /// The number before `label` in a summary line: `<digits> <label>`, one of
@@ -223,6 +235,39 @@ mod tests {
                    Ran 1 test suites: 2 tests passed, 1 failed, 0 skipped (3 total tests)\n";
         assert_eq!(counts(run), Some(TestCount::new(2, 1, 0)));
         assert!(failed(run));
+    }
+
+    /// bug-b4eef4: Forge 1.x prints each suite's summary as `Suite result:`.
+    /// The run is a real `forge test --offline` of forge 1.4.4: one suite,
+    /// one failing test. Its last line, the run's own tally, is no summary
+    /// line, so the suite is counted once.
+    #[test]
+    fn current_forge_suite_summaries_give_counts() {
+        let run = "Ran 3 tests for test/Counter.t.sol:CounterTest\n\
+                   [FAIL: assertion failed] test_Decrement() (gas: 2549)\n\
+                   [PASS] test_Increment() (gas: 22553)\n\
+                   [PASS] test_SetNumber() (gas: 22400)\n\
+                   Suite result: FAILED. 2 passed; 1 failed; 0 skipped; finished in 3.65ms \
+                   (2.87ms CPU time)\n\
+                   \n\
+                   Ran 1 test suite in 9.80ms (3.65ms CPU time): 2 tests passed, 1 failed, 0 \
+                   skipped (3 total tests)\n";
+        assert_eq!(counts(run), Some(TestCount::new(2, 1, 0)));
+        assert!(failed(run));
+        assert!(!is_summary_line(
+            "Ran 1 test suite in 9.80ms (3.65ms CPU time): 2 tests passed, 1 failed, 0 skipped"
+        ));
+
+        // Two passing suites: their counts add up, and neither failed.
+        let passing = "Suite result: ok. 2 passed; 0 failed; 1 skipped; finished in 1ms\n\
+                       Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 1ms\n";
+        assert_eq!(counts(passing), Some(TestCount::new(5, 0, 1)));
+        assert!(!failed(passing));
+        assert!(
+            "Suite result: FAILED. 0 passed"
+                .to_ascii_lowercase()
+                .contains(FAILED_SUITE_SUMMARY)
+        );
     }
 
     /// A summary line in libtest's case and Forge's, and lines that only

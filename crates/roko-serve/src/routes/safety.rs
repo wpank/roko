@@ -96,7 +96,8 @@ fn load_vaults(workdir: &Path) -> Result<(Vec<LoadedVault>, String), ApiError> {
 
 /// The attempt checkouts plan runs create under `.roko/worktrees/`, sorted.
 fn attempt_checkouts(workdir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(workdir.join(".roko").join("worktrees")) else {
+    let Ok(entries) = std::fs::read_dir(roko_fs::RokoLayout::for_project(workdir).worktrees_dir())
+    else {
         return Vec::new();
     };
     let mut checkouts: Vec<PathBuf> = entries

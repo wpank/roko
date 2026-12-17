@@ -15,10 +15,10 @@ use roko_learn::cost_table::CostTable;
 
 /// Path to the persistent chat history file.
 pub(crate) fn history_path() -> std::path::PathBuf {
-    let roko_dir = std::env::current_dir()
-        .unwrap_or_else(|_| std::path::PathBuf::from("."))
-        .join(".roko");
-    roko_dir.join("chat_history")
+    roko_fs::RokoLayout::for_project(
+        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+    )
+    .chat_history_path()
 }
 
 /// Load history entries from disk (one per line, last 500).
@@ -64,10 +64,10 @@ pub(crate) fn save_history_entry(entry: &str) {
 
 /// Directory for session snapshots.
 fn sessions_dir() -> std::path::PathBuf {
-    std::env::current_dir()
-        .unwrap_or_else(|_| std::path::PathBuf::from("."))
-        .join(".roko")
-        .join("sessions")
+    roko_fs::RokoLayout::for_project(
+        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+    )
+    .chat_sessions_dir()
 }
 
 /// Save current session state to disk.

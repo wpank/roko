@@ -191,7 +191,9 @@ pub fn sign_in_link(workdir: &Path) -> ServeLink {
 /// Whether `pid` is alive and holds `workdir`'s workspace lock, which a serve
 /// takes before anything else and keeps for its whole life.
 fn holds_workspace(workdir: &Path, pid: u32) -> bool {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf();
     process_is_alive(pid)
         && crate::workspace_lock::workspace_lock_is_held(&roko_dir)
         && crate::workspace_lock::workspace_lock_owner_pid(&roko_dir) == Some(pid)
@@ -212,7 +214,9 @@ fn answers_as(served: &ServeEndpoint, health: &Value) -> bool {
 /// workspace lock to do so, so a serve starting now keeps its own files;
 /// `false` when another process holds the workspace and nothing was removed.
 pub fn clean_stale_serve(workdir: &Path, pid: u32) -> bool {
-    let Ok(_lock) = crate::workspace_lock::acquire_workspace_lock(&workdir.join(".roko")) else {
+    let Ok(_lock) = crate::workspace_lock::acquire_workspace_lock(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    ) else {
         return false;
     };
     endpoint::remove_advertisement_if_owned(workdir, endpoint::registry_dir().as_deref(), pid);
@@ -471,7 +475,7 @@ impl Detached {
 /// Where a detached serve writes its output: `<workdir>/.roko/logs/serve.log`.
 #[must_use]
 pub fn serve_log_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("logs").join("serve.log")
+    roko_fs::RokoLayout::for_project(workdir).serve_log_path()
 }
 
 /// `roko serve --detach`: make sure `options.workdir`'s serve runs, starting
@@ -613,7 +617,9 @@ fn free_workspace(
     workdir: &Path,
     deadline: Instant,
 ) -> Result<Option<ServeEndpoint>, LifecycleError> {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(workdir)
+        .root()
+        .to_path_buf();
     if !crate::workspace_lock::workspace_lock_is_held(&roko_dir) {
         return Ok(None);
     }
@@ -710,7 +716,9 @@ fn early_exit(
         )
         .with_log(log));
     }
-    if crate::workspace_lock::workspace_lock_is_held(&workdir.join(".roko")) {
+    if crate::workspace_lock::workspace_lock_is_held(
+        roko_fs::RokoLayout::for_project(workdir).root(),
+    ) {
         return match free_workspace(workdir, deadline) {
             Ok(Some(running)) => Ok(running),
             Ok(None) => Err(start_failed(workdir, log, status)),

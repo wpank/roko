@@ -1480,10 +1480,10 @@ pub(crate) fn handle_slash_command(
                     None,
                 )])?;
             } else {
-                let exports_dir = std::env::current_dir()
-                    .unwrap_or_else(|_| std::path::PathBuf::from("."))
-                    .join(".roko")
-                    .join("exports");
+                let exports_dir = roko_fs::RokoLayout::for_project(
+                    std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+                )
+                .chat_exports_dir();
                 let _ = std::fs::create_dir_all(&exports_dir);
                 let ts = chrono::Local::now().format("%Y-%m-%d-%H%M");
                 match format {

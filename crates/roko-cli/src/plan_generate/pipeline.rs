@@ -1362,7 +1362,7 @@ pub(super) fn known_failure_patterns(
     workdir: &Path,
     source: &str,
 ) -> Option<(String, Vec<String>)> {
-    use roko_learn::error_pattern_store::{ERROR_PATTERNS_FILE, ErrorPatternStore};
+    use roko_learn::error_pattern_store::ErrorPatternStore;
     use std::fmt::Write as _;
 
     let paths: Vec<String> = source
@@ -1373,8 +1373,8 @@ pub(super) fn known_failure_patterns(
     if paths.is_empty() {
         return None;
     }
-    let learn_dir = workdir.join(".roko").join("learn");
-    let store = ErrorPatternStore::load(&learn_dir.join(ERROR_PATTERNS_FILE));
+    let store =
+        ErrorPatternStore::load(&roko_fs::RokoLayout::for_project(workdir).error_patterns_path());
     let patterns = store.resolved_for(&paths, KNOWN_FAILURE_PATTERNS);
     if patterns.is_empty() {
         return None;

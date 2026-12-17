@@ -139,7 +139,7 @@ impl CliRuntime for RokoCliRuntime {
 
     /// The holder of the workspace runner lock a prompt run takes (gap-9a8d66).
     fn runner_lock_holder(&self, workdir: &Path) -> Option<String> {
-        crate::workspace_lock::runner_lock_holder(&workdir.join(".roko"))
+        crate::workspace_lock::runner_lock_holder(roko_fs::RokoLayout::for_project(&workdir).root())
     }
 
     /// Run `prompt` as a gated one-task plan, as `roko run` does, under the
@@ -390,7 +390,9 @@ impl CliRuntime for RokoCliRuntime {
             anyhow::bail!("a set-aside checkpoint is put back for one plan, not a plan set");
         };
         // No run may hold the workspace while its checkpoint files move.
-        let _runner = crate::workspace_lock::acquire_runner_lock(&workdir.join(".roko"))?;
+        let _runner = crate::workspace_lock::acquire_runner_lock(
+            roko_fs::RokoLayout::for_project(&workdir).root(),
+        )?;
         let restored =
             crate::graph_checkpoint::restore_set_aside_checkpoint(workdir, plan, run_id)?;
         // This holds the runner lock, so no run of either checkpoint lives.
@@ -1118,7 +1120,9 @@ fn run_plan_on_local_runtime(
     // and `roko plan run` both take this lock, so only one plan executor can be
     // active at a time.  If the lock is already held the error message names the
     // owning PID; return it immediately without retrying.
-    let _runner_lock = crate::workspace_lock::acquire_runner_lock(&workdir.join(".roko"))?;
+    let _runner_lock = crate::workspace_lock::acquire_runner_lock(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    )?;
     // The run's agents are spawned on this thread: scope them so stopping the
     // run signals them and not the server's other agents (find-65ff6b).
     let _spawn_scope =
@@ -1237,7 +1241,9 @@ fn run_prompt_plan_on_local_runtime(
     // (gap-9a8d66), so a prompt run finds the lock taken only while a run
     // outside the server holds it, and then fails at once. Its own index says
     // why, so its id resolves to that failure (bug-09e21e).
-    let _runner_lock = match crate::workspace_lock::acquire_runner_lock(&workdir.join(".roko")) {
+    let _runner_lock = match crate::workspace_lock::acquire_runner_lock(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    ) {
         Ok(lock) => lock,
         Err(error) => {
             let error = error.context("a run is active in this workspace");
@@ -1616,10 +1622,7 @@ pub(crate) async fn dispatch_bench_prompt(
     // One registry for the prompt: it holds providers out, takes each
     // outcome, and persists them when it drops.
     let health = ProviderHealthRegistry::load_or_new(
-        &workdir
-            .join(".roko")
-            .join("learn")
-            .join("provider-health.json"),
+        &roko_fs::RokoLayout::for_project(workdir).provider_health_path(),
     );
     let mut failover = Failover::new(Arc::clone(&model_config), model_override.is_some(), false);
     let mut candidate = match failover.start(&health, &model_key) {

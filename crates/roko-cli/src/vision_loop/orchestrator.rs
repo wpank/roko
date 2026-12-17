@@ -281,7 +281,7 @@ fn find_roko_dir(target_file: &std::path::Path) -> Result<PathBuf> {
     }
 
     loop {
-        let candidate = dir.join(".roko");
+        let candidate = roko_fs::RokoLayout::for_project(&dir).root().to_path_buf();
         if candidate.is_dir() {
             return Ok(candidate);
         }
@@ -292,7 +292,7 @@ fn find_roko_dir(target_file: &std::path::Path) -> Result<PathBuf> {
 
     // Fallback: use cwd/.roko.
     let cwd = std::env::current_dir()?;
-    let candidate = cwd.join(".roko");
+    let candidate = roko_fs::RokoLayout::for_project(&cwd).root().to_path_buf();
     if candidate.is_dir() {
         return Ok(candidate);
     }

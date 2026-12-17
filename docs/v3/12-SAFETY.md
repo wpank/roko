@@ -324,10 +324,16 @@ Five plugin tiers bound what a plugin or an MCP server may do:
 
 `check_plugin_tier()` (`roko-agent/src/safety/capabilities.rs`) checks one capability
 (`ReadPath`, `WritePath`, `Exec` or `Network`, roko-core's `PluginAccessCapability`) against a
-tier; the capability a tool needs is read from its name. ACP applies it at `Sandboxed` to the
-tools of every MCP server an editor session connects, in the session's own tool loops
-(`roko-acp/src/bridge_events/tools.rs`), so there they may read but not write, run commands or
-reach the network. The in-process MCP handler
+tier, and `check_tool_tier()` (`roko-agent/src/mcp/handler.rs`) checks each capability an MCP
+tool needs. What a tool needs comes from its server's annotations, never its name: reading
+always, writing unless `readOnlyHint` is true (or whenever `destructiveHint` is), the network
+unless `openWorldHint` is false, the MCP spec's defaults filling what a server leaves out
+(`EffectiveHints::permission`, the same bits the tool's `ToolPermission` carries). A tool with
+no annotations may therefore write and reach the network, and only `standard` or higher serves
+it; a `sandboxed` server serves only tools that say they are read-only and closed-world
+(gap-dc69ae). ACP applies it at `Sandboxed` to the
+tools of every MCP server an editor session connects (`roko-acp/src/bridge_events/tools.rs`),
+so they may read but not write, run commands or reach the network. The in-process MCP handler
 resolver (`roko-agent/src/mcp/handler.rs`) applies it to every tool of the MCP servers in an MCP
 config file (`.mcp.json` or `[agent] mcp_config`) that roko's own tool loops call: each server at
 its configured `tier`, `Sandboxed` when it sets none, so a call its tier does not permit is

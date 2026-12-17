@@ -452,8 +452,7 @@ The list is `REMOVED_CONFIG_KEYS` in `crates/roko-core/src/config/loader.rs`.
 | `learning.replan_on_gate_failure` | No plan run revises a plan on gate failure: a failed task is retried up to its `max_retries`. The post-gate LLM reflection it also turned on was retired, since no retry prompt read it (backlog 4109, 4110) |
 | `[prd]` (the whole section) | The PRD pipeline was removed, `auto_plan` with it: plans come straight from a prompt (`roko run --plan`, `roko plan generate`), so nothing reads the PRD lifecycle settings |
 | `[executor]` (the whole section) | The CLI-only parallel executor it configured never ran in a plan run. `conductor.max_parallel_plans` sets how many plans run at once, and `runner.worktree_per_task` (on by default) runs each task in its own git worktree (gap-666ab3, gap-4ec59f) |
-| `tools.prefer_mcp`, `tools.mcp_timeout_secs` | v1 keys of the CLI-only config that nothing read (bug-d5051e) |
-| `tools.global_denied` | v1 key that nothing read; `tools.deny` is the current tool denylist (bug-d5051e) |
+| `[tools]` (the whole section) | No tool call read its `allow`, `deny` or `[tools.profiles.<name>]` lists, nor the v1 `prefer_mcp`, `global_denied` and `mcp_timeout_secs`. `[agent.roles.<role>] tools` narrows what a role's agent may run (gap-0ea248, bug-d5051e) |
 | `prompt.token_budget` | v1 key that nothing read from roko.toml; `budget.prompt_token_budget` is the current key (bug-d5051e) |
 | `prompt.role` | v1 key that nothing read from roko.toml; `--role` chooses the agent role (bug-d5051e) |
 | `prompt.files`, `prompt.budgets`, `prompt.context_budgets` | v1 keys that nothing read (bug-d5051e) |
@@ -477,7 +476,6 @@ The list is `REMOVED_CONFIG_KEYS` in `crates/roko-core/src/config/loader.rs`.
 | `[deploy]` | `DeployConfig` | Cloud deployment settings |
 | `[perplexity]` | `PerplexityConfig` | Perplexity API settings |
 | `[gemini]` | `GeminiConfig` | Gemini API settings |
-| `[tools]` | `ToolsConfig` | Tool profiles and allow/deny lists |
 | `[chain]` | `ChainConfig` | Chain client config (deprecated) |
 | `[relay]` | `RelayConfig` | Relay transport config (to be relocated) |
 | `[feed_agents]` | `FeedAgentsConfig` | Feed agent configuration |

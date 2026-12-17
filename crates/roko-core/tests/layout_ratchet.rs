@@ -14,8 +14,8 @@
 //! outside comments, before the file's `#[cfg(test)]` module, in files that
 //! are not test modules themselves (`tests.rs`, `*_tests.rs`, anything under
 //! a `tests/` directory); `layout.rs` itself is the catalog and does not
-//! count. Lower a crate's entry when its count drops; the table should reach
-//! zero as the crates migrate.
+//! count. The table is empty: every crate's production code reached zero
+//! (find-77b85c), and an entry would let a crate build paths by hand again.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -23,12 +23,7 @@ use std::path::{Path, PathBuf};
 
 /// The most hand-built `.roko` joins each crate's production code may hold.
 /// A crate not listed may hold none.
-const ALLOWED: &[(&str, usize)] = &[
-    ("roko-acp", 24),
-    ("roko-cli", 94),
-    ("roko-learn", 4),
-    ("roko-serve", 39),
-];
+const ALLOWED: &[(&str, usize)] = &[];
 
 /// The hand-built path patterns the ratchet counts.
 const PATTERNS: &[&str] = &[".join(\".roko\")", ".join(\".roko/"];

@@ -198,7 +198,7 @@ async fn explain_routing(
         cfactor: None,
     };
 
-    let cascade_path = state.workdir.join(".roko/learn/cascade-router.json");
+    let cascade_path = roko_fs::RokoLayout::for_project(&state.workdir).cascade_router_path();
     let router = CascadeRouter::load_or_new(&cascade_path, all_model_slugs.clone());
     let all_explanation = router.explain_routing(&routing_ctx, &all_model_slugs);
 

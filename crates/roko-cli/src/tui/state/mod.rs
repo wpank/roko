@@ -3690,7 +3690,7 @@ impl TuiState {
         let config_path = self.workdir.join("roko.toml");
         let conductor_config = std::fs::read_to_string(&config_path)
             .ok()
-            .and_then(|text| toml::from_str::<roko_core::config::schema::RokoConfig>(&text).ok())
+            .and_then(|text| roko_core::config::schema::RokoConfig::from_toml(&text).ok())
             .map(|c| c.conductor)
             .unwrap_or_default();
         self.conductor_snapshot = super::widgets::conductor_panel::build_conductor_snapshot(

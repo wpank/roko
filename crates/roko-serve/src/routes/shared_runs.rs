@@ -111,7 +111,7 @@ fn random_hex(bytes: usize) -> String {
 }
 
 fn shared_dir(workdir: &FsPath) -> PathBuf {
-    workdir.join(".roko").join("shared")
+    roko_fs::RokoLayout::for_project(workdir).shared_runs_dir()
 }
 
 /// Store `transcript` as the share `token` opens, at `.roko/shared/<selector>.json`, and return

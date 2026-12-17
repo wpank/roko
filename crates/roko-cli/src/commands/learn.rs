@@ -415,7 +415,7 @@ pub(crate) async fn dispatch_learn(cli: &Cli, cmd: LearnCmd) -> Result<i32> {
         }
     } else {
         Some(roko_cli::workspace_lock::acquire_workspace_lock_shared(
-            &wd_for_lock.join(".roko"),
+            roko_fs::RokoLayout::for_project(&wd_for_lock).root(),
         )?)
     };
 
@@ -2814,7 +2814,7 @@ fn format_reflexes_human(
 }
 
 fn learn_root(workdir: &std::path::Path) -> std::path::PathBuf {
-    workdir.join(".roko").join("learn")
+    roko_fs::RokoLayout::for_project(workdir).learn_dir()
 }
 
 fn learn_gate_thresholds_path(workdir: &std::path::Path) -> std::path::PathBuf {
@@ -2830,11 +2830,11 @@ fn learn_efficiency_path(workdir: &std::path::Path) -> std::path::PathBuf {
 }
 
 fn learn_episodes_path(workdir: &std::path::Path) -> std::path::PathBuf {
-    workdir.join(".roko").join("episodes.jsonl")
+    roko_fs::RokoLayout::for_project(workdir).episodes_path()
 }
 
 fn learn_knowledge_path(workdir: &std::path::Path) -> std::path::PathBuf {
-    workdir.join(".roko").join("neuro").join("knowledge.jsonl")
+    roko_fs::RokoLayout::for_project(workdir).knowledge_path()
 }
 
 fn learn_playbooks_dir(workdir: &std::path::Path) -> std::path::PathBuf {
@@ -2949,14 +2949,10 @@ const PATTERNS_SHOWN: usize = 20;
 /// (gap-407f38); `--json` is unchanged.
 fn cmd_learn_patterns(workdir: &std::path::Path, graduate: bool, json: bool) -> Result<i32> {
     use roko_learn::error_pattern_store::{
-        ERROR_PATTERNS_FILE, ErrorPattern, ErrorPatternStore, GRADUATION_MIN_OCCURRENCES,
-        GRADUATION_MIN_PLANS,
+        ErrorPattern, ErrorPatternStore, GRADUATION_MIN_OCCURRENCES, GRADUATION_MIN_PLANS,
     };
 
-    let path = workdir
-        .join(".roko")
-        .join("learn")
-        .join(ERROR_PATTERNS_FILE);
+    let path = roko_fs::RokoLayout::for_project(workdir).error_patterns_path();
     let store = ErrorPatternStore::load(&path);
     let candidates = store.graduation_candidates(GRADUATION_MIN_OCCURRENCES, GRADUATION_MIN_PLANS);
     let style = roko_cli::term_style::Style::stdout();
@@ -3145,7 +3141,7 @@ fn cmd_learn_reflections(
 /// `roko learn tools` — show tool usage statistics from the tool audit log.
 #[allow(clippy::cast_precision_loss)]
 async fn cmd_learn_tools(workdir: &std::path::Path, json: bool) -> Result<i32> {
-    let path = workdir.join(".roko").join("tool_audit.jsonl");
+    let path = roko_fs::RokoLayout::for_project(workdir).tool_audit_path();
     if !path.exists() {
         if json {
             println!("{{\"tools\":[]}}");

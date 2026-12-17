@@ -26,7 +26,7 @@ fn cargo_bin_path() -> PathBuf {
 }
 
 fn logs_dir() -> PathBuf {
-    home_dir().join(".roko").join("logs")
+    roko_fs::RokoLayout::for_project(home_dir()).logs_dir()
 }
 
 fn plist_value(value: impl AsRef<str>) -> String {

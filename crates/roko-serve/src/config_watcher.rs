@@ -2,7 +2,7 @@
 //!
 //! Watches `roko.toml` and `STRATEGY.md` for changes and triggers
 //! hot-reload of the running configuration. Hot-reloadable sections
-//! (`[budget]`, `[tools]`, `[learning]`, etc.) are applied immediately.
+//! (`[budget]`, `[learning]`, `[gates]`, etc.) are applied immediately.
 //! Non-hot-reloadable sections log a warning suggesting restart.
 //!
 //! STRATEGY.md changes are always fully reloaded (full hot-reload).

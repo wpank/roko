@@ -461,7 +461,7 @@ async fn analyze_gate_failure(error_output: &str, workdir: &Path, _iteration: u3
     }
 
     let mut similar_past: Option<(String, String)> = None;
-    let episodes_path = workdir.join(".roko").join("episodes.jsonl");
+    let episodes_path = roko_core::layout::RokoLayout::for_project(workdir).episodes_path();
 
     if let Ok(episodes) = EpisodeLogger::read_all_lossy(&episodes_path).await {
         let error_sig: String = root_cause.chars().take(60).collect();

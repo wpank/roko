@@ -1443,7 +1443,6 @@ const DYNAMIC_MAP_SECTIONS: &[&str] = &[
     "routing.ladder.max_turns",
     "routing.ladder.max_usd",
     "routing.ladder.max_secs",
-    "tools.profiles",
 ];
 
 /// Dynamic map sections whose entries are structs that deny unknown fields
@@ -1558,17 +1557,10 @@ const REMOVED_CONFIG_KEYS: &[(&str, &str)] = &[
          runner.worktree_per_task (on by default) runs each task in its own git worktree",
     ),
     (
-        "tools.prefer_mcp",
-        "tools.prefer_mcp was removed because nothing read it",
-    ),
-    (
-        "tools.global_denied",
-        "tools.global_denied was removed because nothing read it; \
-         tools.deny is the current tool denylist",
-    ),
-    (
-        "tools.mcp_timeout_secs",
-        "tools.mcp_timeout_secs was removed because nothing read it",
+        "tools",
+        "the [tools] section was removed because no tool call read it: its allow, deny \
+         and [tools.profiles.<name>] lists narrowed nothing (gap-0ea248); list a role's tools \
+         in [agent.roles.<role>] tools to narrow what its agent may run",
     ),
     (
         "prompt.token_budget",
@@ -1784,7 +1776,7 @@ fn remove_dotted_keys(
 ///
 /// Builds an allowed-key tree by serializing a default `RokoConfig` to a
 /// `toml::Value`, then walks the input recursively. Dynamic map sections
-/// (providers, models, profiles, agent.roles, tools.profiles) treat their
+/// (providers, models, profiles, agent.roles) treat their
 /// keys as user-defined names and validate each value against the map's
 /// value schema. [`OPEN_TABLES`] accept keys the schema does not name.
 /// Legacy removed sections produce targeted diagnostics.
@@ -1846,7 +1838,6 @@ fn build_schema_tree() -> toml::Value {
     use super::routing::RewardWeights;
     use super::schema::{DomainProfile, GateProfileConfig};
     use super::subscriptions::SubscriptionConfig;
-    use super::tools::ToolProfileConfig;
 
     let mut config = RokoConfig::default();
 
@@ -2132,11 +2123,6 @@ fn build_schema_tree() -> toml::Value {
     relay.public_url = Some(String::new());
     config.runner.max_concurrent_tasks = Some(0);
     config.dreams.scheduled_cron = Some(String::new());
-    // `tools.profiles` maps domains to tool profiles (a dynamic map section).
-    config
-        .tools
-        .profiles
-        .insert("_schema_sentinel".to_string(), ToolProfileConfig::default());
 
     let mut value =
         toml::Value::try_from(config).expect("sentinel RokoConfig must serialize to toml::Value");
@@ -4945,6 +4931,36 @@ plan_timeout_secs = 99
         assert_eq!(parsed.runner.plan_timeout_secs, 99);
     }
 
+    /// gap-0ea248: `[tools]` was removed, since no tool call read its
+    /// `allow`, `deny` or tool profiles. An old file that sets them is told
+    /// why, once for the section, and still loads and parses, the sections
+    /// beside it keeping their values.
+    #[test]
+    fn removed_tools_section_still_loads() {
+        let text = r#"
+[tools]
+allow = ["web_fetch"]
+deny = ["bash"]
+
+[tools.profiles.research]
+extra_tools = ["web_search"]
+excluded_tools = ["write_file"]
+
+[runner]
+plan_timeout_secs = 99
+"#;
+        let value: toml::Value = text.parse().expect("parse the old file");
+        let diags = validate_known_config_paths(&value);
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0].key, "tools");
+        assert!(diags[0].message.contains("was removed"), "{diags:?}");
+
+        let loaded = deserialize_migrated_toml(text).expect("load the old file");
+        assert_eq!(loaded.runner.plan_timeout_secs, 99);
+        let parsed = RokoConfig::from_toml(text).expect("parse the old file");
+        assert_eq!(parsed.runner.plan_timeout_secs, 99);
+    }
+
     /// bug-d5051e: `config set` asks the removed-keys list about a key; a key
     /// inside a removed section counts as removed, a current key does not.
     #[test]
@@ -4953,7 +4969,7 @@ plan_timeout_secs = 99
         assert!(removed_config_key_reason("prompt.role").is_some());
         assert!(removed_config_key_reason("executor").is_some());
         assert!(removed_config_key_reason("executor.budget_usd").is_some());
-        assert_eq!(removed_config_key_reason("tools.deny"), None);
+        assert!(removed_config_key_reason("tools.deny").is_some());
         assert_eq!(removed_config_key_reason("executors.max"), None);
         let current = removed_config_key_reason("prompt.composition_strategy");
         assert_eq!(current, None);
@@ -5514,7 +5530,6 @@ workspace_gc_interval_secs = 300
     fn every_accepted_config_field_is_in_the_schema_tree() {
         use super::super::agent::RoleOverride;
         use super::super::provider::{ProviderLimits, ProviderRouting};
-        use super::super::tools::ToolProfileConfig;
 
         const UNKNOWN_PROBE: &str = "unknown field `__probe__`, expected ";
         // Aliases serde accepts that the tree leaves out on purpose:
@@ -5611,10 +5626,6 @@ workspace_gc_interval_secs = 300
                 "models._schema_sentinel.provider_routing",
                 struct_fields::<ProviderRouting>(),
             ),
-            (
-                "tools.profiles._schema_sentinel",
-                struct_fields::<ToolProfileConfig>(),
-            ),
         ];
         for (template, fields) in templates {
             assert!(!fields.is_empty(), "no serde fields for {template}");
@@ -5670,11 +5681,10 @@ name = "my-domain"
     }
 
     /// bug-ccfa0d: a `[profiles.<name>]` entry keeps the keys it does not
-    /// name in its flattened `extra` map, and `[tools.profiles.<name>]`
-    /// entries have a template, so validation accepts both, a typo inside a
-    /// tool profile is still reported, and a load keeps the values.
+    /// name in its flattened `extra` map, so validation accepts them and a
+    /// load keeps the values.
     #[test]
-    fn profile_extra_keys_and_tools_profiles_are_known_config_paths() {
+    fn profile_extra_keys_are_known_config_paths() {
         let text = r#"
 [profiles.docs]
 name = "docs"
@@ -5683,31 +5693,12 @@ house_style = "plain"
 
 [profiles.docs.review]
 depth = 2
-
-[tools.profiles.research]
-extra_tools = ["web_search", "web_fetch"]
-excluded_tools = ["write_file"]
 "#;
         let value: toml::Value = text.parse().expect("parse profiles toml");
         let diags = validate_known_config_paths(&value);
         assert!(
             diags.is_empty(),
             "profile keys must not produce diagnostics: {diags:?}"
-        );
-
-        let typo: toml::Value = "[tools.profiles.research]\nextra_tool = [\"bash\"]\n"
-            .parse()
-            .expect("parse typo toml");
-        let diags = validate_known_config_paths(&typo);
-        assert!(
-            diags
-                .iter()
-                .any(|d| d.key == "tools.profiles.research.extra_tool"),
-            "expected a diagnostic for the tool-profile typo, got: {diags:?}"
-        );
-        assert_eq!(
-            schema_value_for_path("tools.profiles.research.extra_tools"),
-            Some(toml::Value::Array(Vec::new()))
         );
 
         let config = deserialize_migrated_toml(text).expect("load profiles config");
@@ -5718,9 +5709,6 @@ excluded_tools = ["write_file"]
             Some(&toml::Value::String("plain".to_string()))
         );
         assert!(docs.extra.contains_key("review"));
-        let research = &config.tools.profiles["research"];
-        assert_eq!(research.extra_tools, ["web_search", "web_fetch"]);
-        assert_eq!(research.excluded_tools, ["write_file"]);
     }
 
     /// 9120: `[gates.packs.<domain>]` entries are known config paths, a typo

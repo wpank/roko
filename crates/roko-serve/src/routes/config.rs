@@ -272,7 +272,7 @@ fn map_load_config_error(err: LoadConfigError) -> ApiError {
 /// Reload `roko.toml` from disk into the live state and return validation warnings.
 ///
 /// Uses the hot-reload diff engine: sections classified as hot-reloadable
-/// (`[budget]`, `[tools]`, `[learning]`, `[gates]`, etc.) are applied
+/// (`[budget]`, `[learning]`, `[gates]`, etc.) are applied
 /// immediately. Non-hot-reloadable sections (`[agent]`, `[providers]`,
 /// `[models]`) log a warning suggesting a restart.
 ///
@@ -339,7 +339,7 @@ where
             .chain(result.needs_restart.iter())
             .cloned()
             .collect();
-        let journal_path = state.workdir.join(".roko").join("config-journal.jsonl");
+        let journal_path = roko_fs::RokoLayout::for_project(&state.workdir).config_journal_path();
         if let Err(err) =
             hot_reload::append_config_journal(&journal_path, &all_changes, "hot-reload")
         {

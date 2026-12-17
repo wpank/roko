@@ -32,7 +32,7 @@
 | Legacy compat | `crates/roko-core/src/config/compat.rs` | `from_mori_toml` one-way Mori->Roko conversion |
 | CLI commands | `crates/roko-cli/src/commands/config_cmd.rs` | `init/show/path/edit/set/validate/migrate/doctor/export/env` |
 | CLI presets | `crates/roko-cli/src/commands/config_cmd.rs` | `config preset gates/routing/budget/model` |
-| CLI secrets | `crates/roko-cli/src/commands/config_cmd.rs` | `config set-secret`, `config check-secrets` |
+| CLI secrets | `crates/roko-cli/src/secrets.rs` | `config secrets set/get/list/rotate/check` (`--project` for `.roko/secrets.toml`) |
 
 ---
 
@@ -418,21 +418,34 @@ process lifetime to avoid log spam on repeated config loads.
 ### 8.1 Setting Secrets
 
 ```bash
-roko config set-secret ANTHROPIC_API_KEY sk-ant-...
+roko config secrets set ANTHROPIC_API_KEY          # asks for the key, without echo
+echo "$KEY" | roko config secrets set ANTHROPIC_API_KEY
+roko config secrets set --project webhook.github   # a workspace secret
 ```
 
-Stores the secret in the platform keyring or a protected file. The value is
-never written to `roko.toml`.
+One command keeps both kinds of secret (`crates/roko-cli/src/secrets.rs`). A
+provider key goes to `~/.roko/.env` as `NAME=VALUE` (owner-only), the file
+every roko command loads before it reads any config, then a workspace's
+`.roko/.env`, which overrides it. With `--project`, a `namespace.key` secret
+goes to the workspace's `.roko/secrets.toml` (owner-only), which webhook
+triggers read (`secret = { kind = "store", key = "webhook.github" }`). Neither is ever
+written to `roko.toml`. `get` shows a provider key only by its last four
+characters, `list` shows names only, and `rotate` replaces a value, records it
+in `~/.roko/secrets/audit.jsonl` and asks a running daemon to reload.
+`roko config set-secret NAME VALUE` still runs, as an alias that says so, for
+one release.
 
 ### 8.2 Checking Secrets
 
 ```bash
-roko config check-secrets
+roko config secrets check
 ```
 
-Reports which configured provider API key environment variables are set, unset,
-or invalid -- without printing the actual values. Uses the `Sensitivity::Secret`
-classification from the environment variable registry.
+Reads the `${VAR}` references of the active config file and reports which are
+set and which missing, without printing values; a `GITHUB_TOKEN` or
+`SLACK_BOT_TOKEN` is also checked against its API. It exits non-zero when one
+is missing or refused. `roko config check-secrets` still runs, as an alias,
+for one release.
 
 ### 8.3 File-Based Secrets
 
@@ -551,9 +564,8 @@ emit warnings when read.
 | Command | What it does |
 |---------|-------------|
 | `roko config preset gates\|routing\|budget\|model` | Apply a named preset to a section |
-| `roko config set-secret <name> <value>` | Store a secret in platform keyring |
-| `roko config check-secrets` | Check which secrets are set/unset |
-| `roko config secrets set\|get\|list\|rotate` | Profile-aware secret management |
+| `roko config secrets set\|get\|list\|rotate <NAME>` | Keep a provider key in `~/.roko/.env`; with `--project`, a `namespace.key` secret in `.roko/secrets.toml` |
+| `roko config secrets check` | Check the config's `${VAR}` references are set (and GitHub/Slack tokens accepted) |
 
 ### Subscriptions, events, experiments, plugins, MCP
 

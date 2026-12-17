@@ -1963,22 +1963,6 @@ roko config set agent.model claude-opus-4-5 --project
 roko config set serve.auth.api_key <key>   # stored in .roko/.env
 ```
 
-#### `roko config set-secret`
-
-Store a secret in `~/.roko/.env` as `NAME=VALUE`.
-
-```
-roko config set-secret <name> <value>
-```
-
-#### `roko config check-secrets`
-
-Check `${VAR}` references in config and validate that referenced secrets exist.
-
-```
-roko config check-secrets [--workdir <path>]
-```
-
 #### `roko config validate`
 
 Validate `roko.toml` syntax, schema, and semantic references.
@@ -2092,13 +2076,30 @@ roko config plugins audit [--workdir <path>]
 ### Secrets
 
 ```
-roko config secrets set <name> <value>
-roko config secrets get <name>
-roko config secrets list
-roko config secrets rotate <name>
+roko config secrets set <NAME> [VALUE] [--project]
+roko config secrets get <NAME> [--project]
+roko config secrets list [FILTER] [--project]
+roko config secrets rotate <NAME> [VALUE] [--project]
+roko config secrets check
 ```
 
-Profile-aware secrets management.
+One command for both secret stores (`crates/roko-cli/src/secrets.rs`):
+
+- Without `--project`, `NAME` is a provider key's variable (`ANTHROPIC_API_KEY`,
+  `ROKO__SERVE__AUTH__API_KEY`), kept in `~/.roko/.env`, the file every roko command
+  loads before it reads any config. `get` shows it only by its last four characters.
+- With `--project`, `NAME` is a `namespace.key` (`webhook.github`), kept in the workspace's
+  `.roko/secrets.toml`, which webhook triggers read.
+
+Without `VALUE`, `set` and `rotate` read the value from stdin, or ask for it without echo on
+a terminal, which keeps it out of shell history. `rotate` also records the rotation in
+`~/.roko/secrets/audit.jsonl` and asks a running daemon to reload. `check` reads the active
+config file's `${VAR}` references and reports which are set and which missing (a
+`GITHUB_TOKEN` or `SLACK_BOT_TOKEN` is checked against its API too); it exits non-zero when
+one is missing or refused.
+
+`roko config set-secret <NAME> <VALUE>` and `roko config check-secrets` still run for one
+release, as hidden aliases that print the command replacing them.
 
 ### MCP servers
 

@@ -422,15 +422,13 @@ enabled = true
 | `roko config validate` | Validate without modifying |
 | `roko config migrate` | Run migration chain |
 | `roko config doctor` | Print config health (freshness, missing secrets) |
-| `roko config set-secret` | Store a secret separately |
-| `roko config check-secrets` | Verify secret availability |
 | `roko config export` | Export as env vars for deployment |
 | `roko config env` | List all recognized env vars |
 | `roko config providers list/health/test` | Provider inspection |
 | `roko config models list/route` | Model inspection and routing |
 | `roko config preset gates/routing/budget/model` | Apply validated presets (--dry-run, --yes) |
 | `roko config profiles list/add/remove` | Profile management |
-| `roko config secrets set/get/list/rotate` | Profile-aware secrets |
+| `roko config secrets set/get/list/rotate/check` | Provider keys in `~/.roko/.env`; `--project`: `.roko/secrets.toml` |
 | `roko config mcp list/test/add` | MCP server configuration |
 
 ---

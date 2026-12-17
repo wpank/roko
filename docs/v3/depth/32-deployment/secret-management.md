@@ -162,14 +162,16 @@ live refresh, no restart is needed.
 ## 7. Secret CLI
 
 ```bash
-roko config secrets set anthropic.api_key
-roko config secrets get anthropic.api_key
+roko config secrets set ANTHROPIC_API_KEY
+roko config secrets get ANTHROPIC_API_KEY
 roko config secrets list
-roko config secrets rotate anthropic.api_key
+roko config secrets rotate ANTHROPIC_API_KEY
+roko config secrets set --project webhook.github
 ```
 
-The CLI routes to the active profile's backing store, whether that is
-a keychain, environment, or external store.
+A provider key goes to `~/.roko/.env`, which every roko command loads before
+it reads any config; with `--project`, a `namespace.key` secret goes to the
+workspace's `.roko/secrets.toml`, which webhook triggers read.
 
 ### Role-Based Secrets
 
@@ -276,8 +278,9 @@ Credentials:
 ## 11. Implementation Status
 
 > **Implementation status:** Environment variable resolution works
-> (roko-agent reads env vars directly). The `roko config secrets` CLI
-> commands exist with profile-aware secret management. dotenvy loading
+> (roko-agent reads env vars directly). `roko config secrets` keeps
+> provider keys in `~/.roko/.env` and, with `--project`, workspace secrets in
+> `.roko/secrets.toml`. dotenvy loading
 > is wired. `${VAR}` interpolation is implemented in the config loader.
 > OS keychain integration via the `keyring` crate is designed but not
 > wired. The `_FILE` suffix convention is designed but not implemented.

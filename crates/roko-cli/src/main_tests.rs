@@ -1813,6 +1813,9 @@ fn cli_parses_config_wizard_alias() {
     ));
 }
 
+/// find-026cb8: `config check-secrets` and `config set-secret` still parse,
+/// hidden from the help, as aliases of `config secrets check` and `config
+/// secrets set`.
 #[test]
 fn cli_parses_check_secrets_subcommand() {
     let cli = Cli::try_parse_from(["roko", "config", "check-secrets"]).unwrap();
@@ -1838,13 +1841,58 @@ fn cli_parses_set_secret_subcommand() {
 #[test]
 fn cli_parses_config_secrets_subcommand() {
     let cli =
-        Cli::try_parse_from(["roko", "config", "secrets", "get", "anthropic.api_key"]).unwrap();
+        Cli::try_parse_from(["roko", "config", "secrets", "get", "ANTHROPIC_API_KEY"]).unwrap();
     assert!(matches!(
         cli.command,
         Some(Command::Config {
-            cmd: ConfigCmd::Secrets { .. }
+            cmd: ConfigCmd::Secrets { project: false, .. }
         })
     ));
+    // `--project` picks the workspace's store, before or after the subcommand.
+    for args in [
+        [
+            "roko",
+            "config",
+            "secrets",
+            "get",
+            "--project",
+            "webhook.github",
+        ],
+        [
+            "roko",
+            "config",
+            "secrets",
+            "--project",
+            "get",
+            "webhook.github",
+        ],
+    ] {
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert!(
+            matches!(
+                cli.command,
+                Some(Command::Config {
+                    cmd: ConfigCmd::Secrets { project: true, .. }
+                })
+            ),
+            "{args:?}"
+        );
+    }
+}
+
+/// find-026cb8: the help lists `config secrets`, and not the two spellings
+/// it replaces.
+#[test]
+fn config_help_lists_secrets_and_hides_the_old_spellings() {
+    use clap::CommandFactory as _;
+    let mut root = Cli::command();
+    let config = root
+        .find_subcommand_mut("config")
+        .expect("the config command");
+    let help = config.render_help().to_string();
+    assert!(help.contains("secrets"), "{help}");
+    assert!(!help.contains("set-secret"), "{help}");
+    assert!(!help.contains("check-secrets"), "{help}");
 }
 
 #[test]
@@ -4080,7 +4128,7 @@ fn error_hint_ignores_401_outside_an_http_status() {
 fn error_hint_points_provider_auth_at_provider_keys() {
     let msg = "API key invalid for provider 'openai' (HTTP 401). Check $OPENAI_API_KEY";
     let hint = error_hint(msg).expect("a provider 401 gets a hint");
-    assert!(hint.contains("roko config check-secrets"), "got: {hint}");
+    assert!(hint.contains("roko config secrets check"), "got: {hint}");
     assert!(
         !hint.contains("ROKO_API_KEY"),
         "ROKO_API_KEY is the serve key, got: {hint}"

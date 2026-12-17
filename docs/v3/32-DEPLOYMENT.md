@@ -1031,10 +1031,11 @@ in `fly.toml`, image layers, or logs.
 ### Secret CLI
 
 ```bash
-roko config secrets set anthropic.api_key
-roko config secrets get anthropic.api_key
+roko config secrets set ANTHROPIC_API_KEY        # ~/.roko/.env; asks for the key
+roko config secrets get ANTHROPIC_API_KEY        # set or not, by its last four characters
 roko config secrets list
-roko config secrets rotate anthropic.api_key
+roko config secrets rotate ANTHROPIC_API_KEY
+roko config secrets set --project webhook.github # a workspace secret, .roko/secrets.toml
 ```
 
 ### Safety rules

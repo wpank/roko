@@ -154,7 +154,6 @@ roko job match                         Find matching jobs
 roko config init|show|path|edit|set    Core config management
 roko config doctor                     Config health check
 roko config validate|migrate           Schema validation, migration
-roko config set-secret|check-secrets   Secret management
 roko config export                     Export as env vars
 roko config env                        List recognized env vars
 roko config providers list|health|test  Provider inspection
@@ -163,7 +162,7 @@ roko config models list|route          Model inspection
 roko config subscriptions list|add|remove
 roko config events                     Configured event sources
 roko config plugins list|install|remove|audit|publish
-roko config secrets set|get|list|rotate
+roko config secrets set|get|list|rotate|check  Provider keys (~/.roko/.env); --project: .roko/secrets.toml
 roko config mcp list|test|add          MCP server configuration
 roko config preset gates|routing|budget|model  Apply presets
   --dry-run                            Preview only

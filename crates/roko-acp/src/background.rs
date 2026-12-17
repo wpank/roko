@@ -12,8 +12,8 @@
 //! model call, its knowledge-store write or its spend record, without a
 //! trace.
 //!
-//! The prompt's own learning records (episode, efficiency row, experiment
-//! receipt) are written before the prompt returns, so they are not here.
+//! The prompt's own learning records (its episode and efficiency row) are
+//! written before the prompt returns, so they are not here.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;

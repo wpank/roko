@@ -36,7 +36,7 @@ use roko_core::{
 use roko_daimon::{DaimonState, StrategySpaceDefinition};
 use roko_learn::cascade_router::CascadeRouter;
 use roko_learn::latency::LatencyRegistry;
-use roko_learn::model_call_feedback::{ModelCallJournal, load_recovered_router};
+use roko_learn::model_call_feedback::load_recovered_router;
 use roko_learn::provider_health::{ProviderHealthRegistry, ProviderHealthTracker};
 use roko_runtime::cancel::CancelToken;
 use roko_runtime::process::{ProcessId, ProcessSupervisor};
@@ -1121,15 +1121,11 @@ pub struct AppState {
     // -- Model routing (audit fix D1) --
     /// Cached [`CascadeRouter`] so model routing avoids per-request disk I/O.
     ///
-    /// It is the one router every serve surface shares (bug-012303): the
-    /// model-call service routes with it and records its feedback and
-    /// override outcomes into it, and template dispatch observes into it.
-    /// Save it with
-    /// [`AppState::save_cascade_router`].
+    /// The one router serve routes with (bug-012303), loaded from the
+    /// snapshot at start. Nothing in serve observes into it or saves it:
+    /// serve's model calls and template dispatches are captures, and Graph
+    /// runs own the router (find-c4e0f8).
     pub cascade_router: RwLock<Option<Arc<CascadeRouter>>>,
-    /// Journal of the observations recorded into `cascade_router`
-    /// (find-0dc1d5); every save of that router goes through it.
-    pub cascade_journal: Arc<ModelCallJournal>,
 
     /// PTY-backed terminal sessions for the web UI.
     pub terminal_sessions: crate::terminal::SessionManager,
@@ -1454,11 +1450,10 @@ impl AppState {
         let provider_health_registry = service_bundle.provider_health_registry;
         // Provider failures count on `/metrics` too (gap-a95898).
         provider_health_registry.attach_metrics(Arc::clone(&metrics));
-        let cascade_journal = service_bundle.cascade_journal;
         let effective_models = roko_config.effective_models();
-        // One cascade router for every surface (bug-012303), saved by
-        // `save_cascade_router`. With cascade learning off, serve still routes
-        // with the persisted snapshot.
+        // One cascade router for every surface (bug-012303). With cascade
+        // routing off in the service bundle, serve still routes with the
+        // persisted snapshot.
         let cascade_router = service_bundle.cascade_router.unwrap_or_else(|| {
             let mut models = effective_models
                 .values()
@@ -1468,7 +1463,7 @@ impl AppState {
                 models.push("configured".to_string());
             }
             Arc::new(
-                load_recovered_router(cascade_journal.snapshot_path(), models)
+                load_recovered_router(&layout.cascade_router_path(), models)
                     .with_model_tiers(&effective_models),
             )
         });
@@ -1650,7 +1645,6 @@ impl AppState {
             )),
             feeds: RwLock::new(roko_core::FeedRegistry::new()),
             cascade_router: RwLock::new(Some(cascade_router)),
-            cascade_journal,
             terminal_sessions,
             trigger_bindings: RwLock::new(trigger_bindings),
             trigger_runtime: OnceCell::new(),
@@ -1822,14 +1816,6 @@ impl AppState {
     /// Initiate graceful shutdown: cancel all work and stop supervised processes.
     pub async fn shutdown(&self) {
         tracing::info!("server shutdown initiated");
-        match self.save_cascade_router().await {
-            Ok(true) => tracing::info!(
-                path = %self.layout.cascade_router_path().display(),
-                "CascadeRouter saved on shutdown"
-            ),
-            Ok(false) => {}
-            Err(err) => tracing::warn!(error = %err, "failed to save CascadeRouter on shutdown"),
-        }
         if let Err(err) = self.save_snapshot().await {
             tracing::warn!(error = %err, "failed to save server state on shutdown");
         }
@@ -1843,19 +1829,6 @@ impl AppState {
             .join(".roko")
             .join("state")
             .join("server-state.json")
-    }
-
-    /// Save the shared cascade router through its journal: a merge into
-    /// `cascade-router.json` that keeps what other processes saved
-    /// (bug-9c88ac) and folds the journaled observations it now holds.
-    ///
-    /// Returns `false` when no router is loaded.
-    pub async fn save_cascade_router(&self) -> Result<bool, roko_learn::LearnError> {
-        let Some(router) = self.cascade_router.read().await.clone() else {
-            return Ok(false);
-        };
-        self.cascade_journal.save(&router)?;
-        Ok(true)
     }
 
     /// Persist discovered agents and template run records to disk (atomic write).

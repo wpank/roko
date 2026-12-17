@@ -169,12 +169,6 @@ pub(crate) enum ConfigCmd {
     // ── Event sources ───────────────────────────────────────────────
     /// Inspect configured event sources (cron, file watchers).
     Events,
-    // ── Experiments ─────────────────────────────────────────────────
-    /// Manage model A/B experiments.
-    Experiments {
-        #[command(subcommand)]
-        cmd: ExperimentCmd,
-    },
     // ── Plugins ─────────────────────────────────────────────────────
     /// Manage plugins (list, install, remove, audit).
     Plugins {
@@ -313,11 +307,10 @@ pub(crate) const fn edit_target(global: bool, project: bool) -> EditTarget {
 }
 
 /// `roko config`: every subcommand, each to its handler. The ones that
-/// answer with their own exit code (experiments, plugins, presets) return it;
-/// the rest exit 0 once they succeed.
+/// answer with their own exit code (plugins, presets) return it; the rest
+/// exit 0 once they succeed.
 pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
     let done: Result<()> = match cmd {
-        ConfigCmd::Experiments { cmd } => return dispatch_experiment(cli, cmd),
         ConfigCmd::Plugins { cmd } => return cmd_plugin(cli, cmd).await,
         ConfigCmd::Preset { cmd } => {
             return super::config_preset::cmd_config_preset(cli, cmd).await;

@@ -1496,7 +1496,7 @@ frame, and so do `roko learn loops`, `roko learn self-model fit` and `roko learn
   Routing      25 observations · static (it moves to confidence at 50 observations and to UCB at 200)
                Graph tasks start on the model ladder's rung; the router's pick is recorded beside it
                32 outcomes: gpt-5.4 10 tries, 9 passed · gpt-5.4-mini 22 tries, 21 passed
-  Experiments  prompt: none · model: none
+  Experiments  none
   Efficiency   220 events, 19 Oct to 28 Oct
                latest: 28 Oct, gpt-5.4 on p5-5-auval-clean task T1, passed, $0.10
   Episodes     131 episodes, 19 Oct to 28 Oct
@@ -2070,14 +2070,6 @@ roko config events [--workdir <path>]
 ```
 
 Inspect configured event sources (cron jobs, file watchers).
-
-### Experiments
-
-```
-roko config experiments <subcommand>
-```
-
-Manage model A/B experiments.
 
 ### Plugins
 
@@ -2678,7 +2670,6 @@ All runtime data lives under `.roko/` in the workspace root.
 +-- learn/
 |   +-- cascade-router.json # CascadeRouter persistence
 |   +-- experiments.json    # Prompt experiment store
-|   +-- model-experiments.json
 |   +-- efficiency.jsonl    # Per-turn efficiency events
 |   +-- gate-thresholds.json # Adaptive gate thresholds (EMA per rung)
 +-- neuro/
@@ -2751,6 +2742,7 @@ and older docs:
 | `roko plan run --engine legacy\|runner-v2\|graph` | `roko plan run` (the Graph engine is the only one) |
 | `roko show --live` | `roko show --dashboard` |
 | `roko replay --as-of <step>` | `roko replay --from-event <step>` |
+| `roko config experiments model create` / `show` / `list` (model A/B experiments, which no dispatch path consulted, so an experiment never changed which model ran; find-2b05a1) | None. Prompt experiments (`roko learn experiments`) run on Graph tasks; `.roko/learn/model-experiments.json` is no longer read |
 
 ---
 

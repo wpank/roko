@@ -629,11 +629,11 @@ pub struct RewardWeights {
 **Source:** `ExperimentStore` (concluded experiments with identified winners)
 **Target:** Static routing table (stage-1 defaults)
 **Mechanism:** When a prompt experiment concludes with a clear winner, update
-the static configuration to use the winning variant. When a model experiment
-identifies the best model for a (role, complexity) pair, update the static
-routing table.
-**Status:** Wired. Concluded experiments persist their winner; the cascade
-router's static table is updated.
+the static configuration to use the winning variant.
+**Status:** Prompt experiments only: a concluded experiment persists its winner.
+Model experiments, whose concluded winners set the cascade router's static role
+table, were deleted with find-2b05a1: no dispatch path consulted them, so none
+ever concluded from a run.
 
 ### 10.1 Data Flow
 

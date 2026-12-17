@@ -1155,10 +1155,9 @@ failure updates only the model's success-rate statistics.
 ```
 
 **Status:** Partial. Graph runs assign and settle prompt experiments per attempt
-(`crates/roko-cli/src/graph_task_dispatch/prompt_experiment.rs`). Model experiments
-never run on plans: `CascadeRouter::route_with_experiments` has no production
-caller, so no plan-run outcome can conclude one and update the router's static
-table.
+(`crates/roko-cli/src/graph_task_dispatch/prompt_experiment.rs`); they are the only
+experiments roko runs. Model experiments, which no dispatch path consulted, were
+deleted with `roko config experiments` (find-2b05a1).
 
 ### Cross-Loop Interaction Matrix
 

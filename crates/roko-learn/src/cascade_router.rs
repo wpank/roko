@@ -77,7 +77,6 @@ use crate::cascade::types::{
 };
 use crate::cfactor::{AgentDispatchBias, CFactor};
 use crate::latency::LatencyTracker;
-use crate::model_experiment::ModelExperimentStore;
 use crate::model_router::{
     CONTEXT_DIM, CandidateArmScore, LinUCBRouter, RoutingContext, compute_routing_reward_v2,
     compute_routing_reward_with_weights,
@@ -1106,27 +1105,6 @@ impl CascadeRouter {
         let record =
             self.append_routing_log(log, meta, &selected.primary.slug, Some(&explanation))?;
         Ok((selected, record))
-    }
-
-    /// Route a context, overriding selection when a model experiment is active.
-    pub fn route_with_experiments(
-        &self,
-        ctx: &RoutingContext,
-        experiments: &ModelExperimentStore,
-    ) -> CascadeModel {
-        if let Some(variant) =
-            experiments.assign_model(ctx.role.label(), ctx.task_category.label(), "")
-        {
-            return CascadeModel {
-                primary: ModelSpec::from_slug(&variant.slug),
-                fallback_chain: Vec::new(),
-                context_overflow_fallback: None,
-                latency_sla_ms: 30_000,
-                stage: CascadeStage::Static,
-            };
-        }
-
-        self.route(ctx)
     }
 
     /// Route a context, excluding models whose provider is currently unavailable

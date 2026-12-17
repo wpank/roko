@@ -48,7 +48,7 @@
 //! | Variant | What it records |
 //! |---------|----------------|
 //! | `CascadeObservation` | One cascade router LinUCB arm update (model slug, context features, reward); nothing writes it, and an older WAL's entries are replayed |
-//! | `ModelCallObservation` | The same update, journaled by a Graph run or a model-call surface (see below) |
+//! | `ModelCallObservation` | The same update, journaled by a Graph run's routing sink (see below) |
 //! | `ModelCallObservationsFolded` | Ids of model-call observations already in a snapshot |
 //! | `SuccessRetraction` | A routing success that a hindsight relabel retracted (model slug, task category) |
 //! | `ExperimentOutcome` | One A/B prompt experiment trial (variant ID, success flag); nothing writes it, and an older WAL's entries are replayed |
@@ -59,9 +59,8 @@
 //!
 //! # Model-call observations
 //!
-//! A Graph run's routing sink and the model-call surfaces that observe the
-//! router (feedback Path B: the vision loop, serve) journal each observation
-//! with an `id` before they apply it. In the shared `wal.jsonl` they wrote, a
+//! A Graph run's routing sink, the router's one writer (find-c4e0f8),
+//! journals each observation with an `id` before it applies it. In the shared `wal.jsonl` they wrote, a
 //! `ModelCallObservationsFolded` marker names the ids a saved snapshot
 //! contains, and replay skips those. Segments need no markers: a writer
 //! truncates its segment once a saved snapshot holds its entries.
@@ -102,8 +101,9 @@ pub enum WalEntry {
         model_slug: String,
         /// Context feature vector passed to LinUCB at routing time.
         context_features: Vec<f64>,
-        /// Index into the router's model slug list.
-        model_idx: usize,
+        /// See [`WalEntry::ModelCallObservation`]'s `model_idx`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_idx: Option<usize>,
         /// Scalar reward computed from gate outcome.
         reward: f64,
         /// Whether the task gated successfully.
@@ -115,8 +115,9 @@ pub enum WalEntry {
         /// Unix timestamp in milliseconds.
         ts_ms: i64,
     },
-    /// A cascade router observation journaled by a model-call surface, or by
-    /// a Graph run's routing sink, before it was applied.
+    /// A cascade router observation journaled by a Graph run's routing sink
+    /// before it was applied; older WALs hold the ones model-call surfaces
+    /// outside Graph runs journaled before find-c4e0f8.
     ///
     /// Replay skips it once a [`WalEntry::ModelCallObservationsFolded`]
     /// marker names its `id`.
@@ -127,8 +128,14 @@ pub enum WalEntry {
         model_slug: String,
         /// Context feature vector applied to LinUCB.
         context_features: Vec<f64>,
-        /// Index into the router's model slug list.
-        model_idx: usize,
+        /// Index of `model_slug` in the writing router's slug list, absent
+        /// when the writer has none. Replay never reads it: it finds the
+        /// slug's index in its own router, whose list can differ, so no
+        /// stale or defaulted index credits another model (find-ae87a1). It
+        /// is written where known because binaries before find-ae87a1 require
+        /// it on every line, and skip a line without it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_idx: Option<usize>,
         /// Scalar reward applied to LinUCB.
         reward: f64,
         /// Whether the call counts as a success.
@@ -537,7 +544,7 @@ mod tests {
             w.append(&WalEntry::CascadeObservation {
                 model_slug: "claude-sonnet-4-5".into(),
                 context_features: vec![0.1, 0.2, 0.3],
-                model_idx: 0,
+                model_idx: Some(0),
                 reward: 0.85,
                 success: true,
                 category: None,
@@ -609,7 +616,7 @@ mod tests {
         w.append(&WalEntry::CascadeObservation {
             model_slug: "claude-haiku-4-5".into(),
             context_features: vec![1.0],
-            model_idx: 1,
+            model_idx: Some(1),
             reward: 0.5,
             success: false,
             category: None,
@@ -640,7 +647,7 @@ mod tests {
                     id: id.into(),
                     model_slug: "model-a".into(),
                     context_features: vec![0.0; 18],
-                    model_idx: 0,
+                    model_idx: Some(0),
                     reward: 1.0,
                     success: true,
                     weight: 1.0,
@@ -780,7 +787,7 @@ mod tests {
             WalEntry::CascadeObservation {
                 model_slug: "model-a".into(),
                 context_features: vec![0.0; 18],
-                model_idx: 0,
+                model_idx: Some(0),
                 reward: 1.0,
                 success: true,
                 category: Some(TaskCategory::Implementation),
@@ -800,7 +807,7 @@ mod tests {
                 id: "obs-1".into(),
                 model_slug: "model-c".into(),
                 context_features: vec![0.0; 18],
-                model_idx: 2,
+                model_idx: Some(2),
                 reward: 0.0,
                 success: false,
                 weight: 1.0,
@@ -811,7 +818,7 @@ mod tests {
                 id: "obs-2".into(),
                 model_slug: "model-c".into(),
                 context_features: vec![0.0; 18],
-                model_idx: 2,
+                model_idx: Some(2),
                 reward: 0.4,
                 success: true,
                 weight: 0.5,

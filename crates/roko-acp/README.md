@@ -60,19 +60,16 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
    `.roko/learn/provider-health.json`, and one `ProviderRateLimiter` built from the config's providers and gated by
    that registry (`build_provider_rate_limiter`, `src/session.rs`). A config reload that changes the providers
    rebuilds the limiter.
-3. **Experiment and model** (`src/bridge_events/experiments.rs`). Unless the prompt is a slash command, an
-   experiment that applies to the session's mode assigns it an arm (`assign_acp_experiment`,
-   `.roko/learn/experiments.json`). The model is an explicit
-   selection or the experiment's model, which pins the prompt; else, only with `ROKO_ACP_CASCADE_SELECT=1` and an
-   existing `.roko/learn/cascade-router.json`, the cascade router's choice among providers that are healthy and not
-   near their rate limits (`cascade_select_model`; a prompt reads the router and trains none); else the session's
-   configured model (`resolve_acp_dispatch_model`). Slash commands and workflow templates keep their configured
-   model.
+3. **Model** (`src/bridge_events/experiments.rs`). The model is an explicit selection, which pins the prompt; else,
+   only with `ROKO_ACP_CASCADE_SELECT=1` and an existing `.roko/learn/cascade-router.json`, the cascade router's
+   choice among providers that are healthy and not near their rate limits (`cascade_select_model`; a prompt reads
+   the router and trains none); else the session's configured model (`resolve_acp_dispatch_model`). Slash commands
+   and workflow templates keep their configured model. A prompt draws no prompt-experiment arm: it is a capture,
+   with no check to settle a trial, and prompt experiments run on Graph tasks (find-c4e0f8).
 4. **Context and system prompt**, for a single-agent prompt: knowledge from the durable store and the playbooks
    (`query_dispatch_knowledge`, `src/knowledge.rs`), resource blocks and, when prompt-time context is on,
-   @-mentions, appended to the system prompt `AcpSession::build_system_prompt` builds; an experiment arm replaces
-   its section of that prompt. A workflow pipeline gets the user's text, with the arm's context appended when there
-   is one.
+   @-mentions, appended to the system prompt `AcpSession::build_system_prompt` builds. A workflow pipeline gets the
+   user's text.
 5. **Safety.** A `SafetyLayer` built for the session's mode runs `pre_dispatch_check_with_context` on the prompt; a
    missing contract fails closed, and a blocking violation ends the prompt with the reason before any provider
    starts. The session's `bash`, roko-std's, then applies roko's shell policy to every command it runs.
@@ -81,12 +78,9 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
    (`src/bridge_events/failover.rs`): unless the model is pinned, a provider that cannot take the prompt is passed
    over, and one that refuses it hands it to the next usable model in the same turn (gap-28ceb9). Its events stream
    to the editor as `session/update` notifications (`stream_events_to_editor`).
-7. **Learning writes.** Before `handle_session_prompt` returns, the prompt's episode (`.roko/episodes.jsonl`), its
-   efficiency row (`.roko/learn/efficiency.jsonl`) and its experiment receipt are written. The receipt is prepared
-   at assignment, marked dispatched only once the prompt is launched (past the safety check and provider failover),
-   abandoned when the prompt never reaches a model or a provider failure says nothing about the prompt, and settled
-   with the outcome otherwise (bug-897879, bug-7e8dae). From the experiment draw on, every way a prompt ends passes
-   through `settle_prompt`, which records it. The episode's distillation, and a dream when
+7. **Learning writes.** Before `handle_session_prompt` returns, the prompt's episode (`.roko/episodes.jsonl`) and
+   its efficiency row (`.roko/learn/efficiency.jsonl`) are written: every way a prompt ends passes through
+   `settle_prompt`, which records it. The episode's distillation, and a dream when
    `[learning.dreams] trigger_on_acp_episodes` is on, go into the session's `BackgroundWork`, the server's: when
    stdin closes, the server waits for them, 30 seconds at most, before it returns, and aborts and logs what still
    runs then (gap-5f3c21).
@@ -98,7 +92,7 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
 - The built-in tools are roko-std's, so they refuse key files such as `.roko/.env`. `bash` runs with the gate
   policy's environment, refuses the git commands that discard work or move branches, and marks its processes as the
   session agent's (`ROKO_AGENT_ID`).
-- An explicit model selection or an experiment's model pins a prompt. Otherwise a provider that cannot take the
+- An explicit model selection pins a prompt. Otherwise a provider that cannot take the
   prompt is passed over, and one that refuses it hands it to the next usable model in the same turn.
 - A prompt's learning writes land before `handle_session_prompt` returns. The model-backed work it starts, its
   distillation and any dream, ends or is cut off before the server does.
@@ -107,9 +101,10 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
 Files under `.roko/`:
 
 - It appends to `.roko/episodes.jsonl` and `.roko/learn/efficiency.jsonl`.
-- It reads and writes these shared stores: `.roko/learn/provider-health.json`, `.roko/learn/experiments.json` and
+- It reads and writes these shared stores: `.roko/learn/provider-health.json` and
   `.roko/learn/gate-thresholds.json`. Gate thresholds are written under the same file lock that Graph runs use. It
-  reads `.roko/learn/cascade-router.json` and trains no router (find-e6f156).
+  reads `.roko/learn/cascade-router.json` and trains no router (find-e6f156), and neither reads nor writes
+  `.roko/learn/experiments.json` (find-c4e0f8).
 - It reads `.roko/learn/playbooks/` and the knowledge store (`roko_neuro::KnowledgeStore`). After a turn it hands
   the episode to roko-neuro's background distillation (`roko_neuro::spawn_recorded_episode_distillation`), whose
   task the server waits for at shutdown.

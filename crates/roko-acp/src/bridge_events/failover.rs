@@ -4,7 +4,7 @@
 //! that cannot take the prompt is passed over before the call, and one that
 //! refuses it with a usage exhaustion hands it to the next usable model in
 //! the same turn. `roko_learn::provider_failover` holds the policy; an
-//! explicit model selection or an experiment's model pins the prompt.
+//! explicit model selection pins the prompt.
 //!
 //! The editor sees one turn. An attempt's events are forwarded as they come,
 //! except an exhaustion failure that ends the attempt before it showed any of

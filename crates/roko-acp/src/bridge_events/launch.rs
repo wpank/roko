@@ -8,11 +8,6 @@
 //! or one agent dispatch with provider failover (gap-28ceb9). A prompt the
 //! pre-dispatch safety check blocked runs none of them: the task reports the
 //! block.
-//!
-//! The arm's receipt is marked dispatched only once the prompt is launched,
-//! past the safety check and, for an agent dispatch, past the choice of a
-//! usable provider, so that a prompt that never reaches a model is abandoned,
-//! not counted as a failed trial (bug-897879).
 
 use std::{
     path::{Path, PathBuf},
@@ -28,13 +23,12 @@ use roko_learn::provider_health::ProviderHealthRegistry;
 use tokio::{sync::mpsc, task::JoinHandle};
 use tracing::info;
 
-use super::experiments::AcpExperimentAssignment;
 use super::failover;
 use super::prompt::{PromptInput, PromptMessages, ProviderRuntime, RoutedPrompt};
 use super::{
     CognitiveEvent, Result, derive_acp_tool_capabilities, emit_dispatch_failure,
-    mark_acp_experiment_dispatched, run_anthropic_cognitive_task, run_openai_compat_cognitive_task,
-    run_slash_command, send_cognitive_event, write_session_mcp_config,
+    run_anthropic_cognitive_task, run_openai_compat_cognitive_task, run_slash_command,
+    send_cognitive_event, write_session_mcp_config,
 };
 use crate::pipeline::PipelinePhase;
 use crate::runner::PipelineConfig;
@@ -72,7 +66,6 @@ pub(super) fn launch_dispatch(
         messages,
         dispatch_text,
         knowledge,
-        experiment_prompt_hash,
     } = messages;
     let state = &session.config_state;
     let path = if input.is_slash_command {
@@ -96,9 +89,9 @@ pub(super) fn launch_dispatch(
         DispatchPath::Agent(Box::new(AgentDispatch {
             messages,
             requested_model_key: state.model.clone(),
-            // An explicit model selection or an experiment's model pins the
-            // prompt to its model, which never fails over (gap-28ceb9).
-            pinned: state.model_selection_explicit || route.experiment_model_key.is_some(),
+            // An explicit model selection pins the prompt to its model, which
+            // never fails over (gap-28ceb9).
+            pinned: state.model_selection_explicit,
             tools_enabled: session.tools_enabled,
             tool_capabilities: derive_acp_tool_capabilities(
                 state.agent_mode,
@@ -125,10 +118,6 @@ pub(super) fn launch_dispatch(
         roko_config: roko_config.clone(),
         cancel_token: session.cancel_token.clone(),
         shared_run: session.shared_run.clone(),
-        launch: ExperimentLaunch {
-            path: route.experiment_path.clone(),
-            arm: route.experiment.clone().zip(experiment_prompt_hash),
-        },
         safety_block,
         path,
         events,
@@ -142,7 +131,7 @@ pub(super) fn launch_dispatch(
 /// What a dispatch task owns.
 struct Dispatch {
     session_id: String,
-    /// The prompt's text with its arm's context.
+    /// The prompt's text.
     text: String,
     /// The planned model's config key.
     model_key: String,
@@ -150,27 +139,10 @@ struct Dispatch {
     roko_config: RokoConfig,
     cancel_token: CancelToken,
     shared_run: SharedWorkflowRun,
-    launch: ExperimentLaunch,
     /// The pre-dispatch safety check's block, reported in place of the run.
     safety_block: Option<SafetyViolation>,
     path: DispatchPath,
     events: mpsc::Sender<CognitiveEvent>,
-}
-
-/// The arm a prompt serves, with the hash of the final prompt, and the store
-/// that holds the arm's receipt.
-struct ExperimentLaunch {
-    path: PathBuf,
-    arm: Option<(AcpExperimentAssignment, String)>,
-}
-
-impl ExperimentLaunch {
-    /// The prompt is launched: the arm's receipt is dispatched.
-    fn mark(&self) {
-        if let Some((assignment, prompt_hash)) = &self.arm {
-            mark_acp_experiment_dispatched(&self.path, assignment, prompt_hash);
-        }
-    }
 }
 
 /// The way a prompt runs.
@@ -219,7 +191,6 @@ async fn run_dispatch(dispatch: Dispatch) -> Result<()> {
         roko_config,
         cancel_token,
         shared_run,
-        launch,
         safety_block,
         path,
         events,
@@ -241,7 +212,6 @@ async fn run_dispatch(dispatch: Dispatch) -> Result<()> {
             .await
         }
         DispatchPath::Pipeline(pipeline) => {
-            launch.mark();
             run_pipeline(
                 &session_id,
                 &text,
@@ -261,7 +231,6 @@ async fn run_dispatch(dispatch: Dispatch) -> Result<()> {
                 &model_key,
                 &workdir,
                 &roko_config,
-                &launch,
                 cancel_token,
                 events,
             )
@@ -343,14 +312,12 @@ async fn run_pipeline(
 /// planned model is a preference: a provider that cannot take the prompt is
 /// passed over, and one out of usage hands it to the next usable model in the
 /// same turn. A pinned prompt runs on its model or not at all.
-#[allow(clippy::too_many_arguments)]
 async fn run_agent(
     session_id: &str,
     agent: &AgentDispatch,
     model_key: &str,
     workdir: &Path,
     roko_config: &RokoConfig,
-    launch: &ExperimentLaunch,
     cancel_token: CancelToken,
     events: mpsc::Sender<CognitiveEvent>,
 ) -> Result<()> {
@@ -367,7 +334,6 @@ async fn run_agent(
             return Err(anyhow::anyhow!("no usable provider for the prompt: {why}").into());
         }
     };
-    launch.mark();
     loop {
         let config = candidate.config.as_deref().unwrap_or(roko_config);
         let resolved = resolve_model(config, &candidate.model_key);

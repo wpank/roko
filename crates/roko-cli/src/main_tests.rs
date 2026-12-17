@@ -2388,30 +2388,17 @@ fn cli_parses_knowledge_restore_subcommand() {
     ));
 }
 
+/// find-2b05a1: model A/B experiments, which no dispatch path consulted, are
+/// gone with `roko config experiments`; prompt experiments are `roko learn
+/// experiments`.
 #[test]
-fn cli_parses_config_experiments_subcommand() {
-    let cli = Cli::try_parse_from([
-        "roko",
-        "config",
-        "experiments",
-        "model",
-        "create",
-        "--id",
-        "glm-vs-kimi-impl",
-        "--role",
-        "implementer",
-        "--variant",
-        "glm-5-1:glm-5.1:zai",
-        "--variant",
-        "kimi-k2-5:kimi-k2.5:moonshot",
-    ])
-    .unwrap();
-    assert!(matches!(
-        cli.command,
-        Some(Command::Config {
-            cmd: ConfigCmd::Experiments { .. }
-        })
-    ));
+fn config_experiments_is_gone() {
+    for args in [
+        &["roko", "config", "experiments", "model", "list"][..],
+        &["roko", "config", "experiments"][..],
+    ] {
+        assert!(Cli::try_parse_from(args).is_err(), "{args:?} parsed");
+    }
 }
 
 #[test]

@@ -20,7 +20,7 @@ crate doc in `src/lib.rs` maps every module by who uses it.
 - `bandits` -- the elastic weight consolidation regularizer LinUCB's arms carry
 - `telemetry` / `loop_audit` -- a run's records, and the loop auditor and census that read them
 - `homeostasis` / `self_model` -- the M1 controller and the M3 self-model
-- `prompt_experiment` / `model_experiment` -- A/B experiment infrastructure
+- `prompt_experiment` -- prompt A/B experiments, which Graph runs draw and settle
 - `pattern_discovery` -- mining episodes for recurring shapes
 - `provider_health` -- per-provider circuit breaker for LLM routing
 - `latency` -- rolling latency EMAs and percentiles for routing feedback
@@ -64,8 +64,8 @@ provider's health) and trains nothing (find-e6f156, decided 2026-12-11). Paths a
 | `costs.jsonl`, `efficiency.jsonl` | every priced model call: Graph runs, captures, chat, distillation | append-only, a row per call |
 | `efficiency-summaries.jsonl`, `gate-outcomes.jsonl`, `retry-outcomes.jsonl`, `knowledge-seeds.jsonl`, `provider-model-outcomes.jsonl` | captures (`LearningRuntime`) | append-only records derived from the capture's episode |
 | `provider-health.json` | the provider-call boundary: Graph dispatch, captures, ACP, serve | locked merge; the newest record per provider wins |
-| `cascade-router.json`, `wal/` | Graph runs: the routing sink journals each settled outcome, and the run saves the router at its end (`ModelCallJournal`); roko serve and the vision loop observe their own calls too (find-c4e0f8) | the router learns from its own picks' learning labels (decision 4111); a locked delta merge |
-| `experiments.json` | Graph runs (roko-cli `graph_task_dispatch/prompt_experiment.rs`); roko serve and ACP prompts settle their own trials too (find-c4e0f8) | a locked transaction; a trial settles once |
+| `cascade-router.json`, `wal/` | Graph runs: the routing sink journals each settled outcome, and the run saves the router at its end (`ModelCallJournal`). Calls outside Graph runs (captures, chat, ACP, the vision loop, bench, roko serve) only read it (find-c4e0f8) | the router learns from its own picks' learning labels (decision 4111); a locked delta merge |
+| `experiments.json` | Graph runs (roko-cli `graph_task_dispatch/prompt_experiment.rs`). An ACP prompt draws no arm, and roko serve's template dispatch and feedback settle no trial (find-c4e0f8) | a locked transaction; a trial settles once |
 | `playbooks/` | Graph runs (`VerifiedPlaybookSink`, attempt outcomes, hindsight) | verified passes |
 | `section-effects.json` | Graph runs, through `feedback_service` | model-call outcomes by prompt section |
 | `gate-thresholds.json` | Graph runs (roko-cli `graph_task_dispatch/gate_learning.rs`) | `GateThresholds::update_locked` |

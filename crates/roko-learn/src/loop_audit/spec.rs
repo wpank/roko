@@ -1056,8 +1056,9 @@ receipt = "artifact_hash_in_request"
         let spec = |id: &str| registry.get(id).expect("registered loop");
 
         // Observe-only loops are measured but never randomized; the legacy
-        // holdout, the retrieval A/A test and the attention bidders are
-        // retired (4101, 4105, 4217), and nothing enforces before C2, C4 and
+        // holdout, the retrieval A/A test, the attention bidders and the
+        // model experiments are retired (4101, 4105, 4217, find-2b05a1), and
+        // nothing enforces before C2, C4 and
         // 14 days (D10).
         let observe_only: Vec<&str> = ids(&registry)
             .into_iter()
@@ -1070,7 +1071,7 @@ receipt = "artifact_hash_in_request"
         for loop_spec in registry.loops() {
             let id = loop_spec.id.as_str();
             let retired = matches!(loop_spec.lifecycle, Lifecycle::Retired { .. });
-            let retired_ids = matches!(id, "L-holdout" | "L-rag11" | "L-bid");
+            let retired_ids = matches!(id, "L-holdout" | "L-rag11" | "L-bid" | "L-model-exp");
             assert_eq!(retired, retired_ids, "{id}");
             assert!(!loop_spec.enforce && !loop_spec.exempt, "{id}");
         }

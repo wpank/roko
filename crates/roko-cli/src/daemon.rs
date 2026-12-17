@@ -1600,8 +1600,6 @@ async fn flush_daemon_artifacts(workdir: &Path) -> Result<()> {
     let layout = roko_fs::RokoLayout::for_project(workdir);
     flush_file(layout.signals_path()).await?;
     flush_file(layout.episodes_path()).await?;
-    flush_file(layout.learn_dir().join("heartbeat.json")).await?;
-    flush_file(layout.learn_dir().join("heartbeat.jsonl")).await?;
     flush_file(log_path(workdir, "daemon.log")).await?;
     flush_file(log_path(workdir, "daemon.err")).await?;
     std::io::stdout().flush().context("flush stdout")?;

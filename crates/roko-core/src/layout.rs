@@ -1091,13 +1091,6 @@ impl RokoLayout {
         self.logs_dir().join("serve.log")
     }
 
-    /// `.roko/immune/` — safety incidents, one JSON file each, which the
-    /// dashboard's learning state lists. Nothing in roko writes it now.
-    #[must_use]
-    pub fn immune_incidents_dir(&self) -> PathBuf {
-        self.root.join("immune")
-    }
-
     /// `.roko/learn/reflexes.jsonl` — the T0 reflex rules a plan run learns
     /// and serves (roko-learn's `ReflexStore`), which `roko learn reflexes`
     /// and serve's reflexes route read.

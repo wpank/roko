@@ -2,7 +2,7 @@
 id = "find-58fbad"
 kind = "finding"
 title = "roko-cli's main.rs keeps two functions over 150 lines: main (process setup) and dispatch_subcommand (a struct-variant arm per subcommand)"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p3"
 goal = "core"
@@ -11,6 +11,7 @@ subsystem = ["roko-cli/commands"]
 created = 2026-12-17
 updated = 2026-12-17
 last_verified = 2026-12-17
+last_verified_rev = "55bde366b"
 source = "worker R2-17 (refactor round 2, 2026-12-17), left by find-19efd2"
 discovered_from = "find-19efd2"
 anchors = ["crates/roko-cli/src/main.rs::main", "crates/roko-cli/src/main.rs::dispatch_subcommand"]
@@ -18,6 +19,17 @@ links = { depends_on = [], blocks = [], related = ["find-19efd2"], supersedes = 
 
 [[verify]]
 command = "grep -q '^async fn dispatch_subcommand' crates/roko-cli/src/main.rs && awk '/^(async )?fn (main|dispatch_subcommand)[(]/ { start = NR } start && /^}/ { if (NR - start + 1 > 150) bad = 1; start = 0 } END { exit bad }' crates/roko-cli/src/main.rs"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T17:07:47Z"
+commit = "55bde366b"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-17T15:42:57Z"
+forced = false
+evidence = "55bde366b: main is 43 lines over one documented function per setup step (install_crash_report_hook, load_startup_env, parse_command_line, commands::acp::run_and_exit before tracing, process_workdir, init_tracing, run_command); dispatch_subcommand is 96 lines, one short arm per command: the struct variants carry clap Args structs in their modules (InitArgs, StatusArgs, ShowArgs, DoctorArgs, ServeArgs, AcpArgs, DashboardArgs, VisionLoopArgs, ReplayArgs, LoginArgs, CompleteArgs) and the inline arms moved to init_cmd, server, dashboard, plan and new acp, demo and vision_loop modules. The verify (rewritten: the stored one-line heredoc could not run) fails on main and passes. Checks: help of all 271 commands identical before and after; bin tests 420 pass; full roko-cli suite 4388 passed 0 failed; clippy -D warnings and nightly fmt clean."
 +++
 
 ## Problem

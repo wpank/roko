@@ -29,9 +29,7 @@ use roko_core::agent::{AgentRole, resolve_model};
 use roko_core::config::schema::{
     RokoConfig, SubscriptionConfig, SubscriptionFilterConfig, SubscriptionTrigger,
 };
-use roko_core::tool::ExternalAction;
 use roko_core::tool::ToolRegistry;
-use roko_core::tool::role_allowlist::role_allowlist;
 use roko_core::{Body, Context as RokoContext, Kind, ObservableEvent, Provenance, Signal};
 use roko_core::{ContentHash, Verdict};
 use roko_daimon::{AffectEngine as _, AffectEvent};
@@ -42,7 +40,6 @@ use roko_learn::episode_logger::{
 };
 use roko_learn::events::{AgentEvent, EventBus as LearningEventBus};
 use roko_learn::model_call_feedback::{ModelCallFeedback, ModelCallFeedbackRecorder};
-use roko_learn::prompt_experiment::ExperimentStore;
 use roko_neuro::spawn_episode_distillation;
 use roko_std::tool::StaticToolRegistry;
 use serde::{Deserialize, Serialize};
@@ -67,49 +64,6 @@ pub trait AgentDispatcher: Send + Sync {
 
 /// Public subscription filter type used by the subscription API.
 pub type SubscriptionFilter = SubscriptionFilterConfig;
-
-/// Extended episode metadata for webhook- and event-driven agents.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WebhookEpisodeMetadata {
-    /// Signal kind that triggered the agent.
-    #[serde(default)]
-    pub trigger_kind: String,
-    /// Content hash of the trigger signal.
-    #[serde(default)]
-    pub trigger_signal_hash: String,
-    /// Source integration that emitted the trigger.
-    #[serde(default)]
-    pub trigger_source: String,
-    /// Template name used to dispatch the agent.
-    #[serde(default)]
-    pub agent_template: String,
-    /// Optional experiment variant for A/B testing.
-    #[serde(default)]
-    pub experiment_variant: Option<String>,
-    /// External actions performed while handling the trigger.
-    #[serde(default)]
-    pub external_actions: Vec<ExternalAction>,
-}
-
-impl WebhookEpisodeMetadata {
-    fn new(
-        trigger_kind: impl Into<String>,
-        trigger_signal_hash: impl Into<String>,
-        trigger_source: impl Into<String>,
-        agent_template: impl Into<String>,
-        experiment_variant: Option<String>,
-        external_actions: Vec<ExternalAction>,
-    ) -> Self {
-        Self {
-            trigger_kind: trigger_kind.into(),
-            trigger_signal_hash: trigger_signal_hash.into(),
-            trigger_source: trigger_source.into(),
-            agent_template: agent_template.into(),
-            experiment_variant,
-            external_actions,
-        }
-    }
-}
 
 /// Resolved per-repo context for a dispatch. When a webhook signal comes
 /// from a known repository, the dispatch uses repo-specific paths for data
@@ -530,19 +484,7 @@ pub fn start_dispatch_loop(state: Arc<AppState>) -> JoinHandle<()> {
 #[async_trait]
 impl AgentDispatcher for TemplateAgentDispatcher {
     async fn dispatch(&self, template: AgentTemplate, signal: Signal) -> Result<AgentResult> {
-        let experiment_variant = template.experiment.as_ref().and_then(|experiment| {
-            load_template_experiment_variant(&self.workdir, &experiment.name)
-        });
-        let mut system_prompt = build_template_system_prompt(
-            &template,
-            Some(&signal),
-            experiment_variant
-                .as_ref()
-                .map(|(_, section_name, content)| TemplateExperimentVariant {
-                    section_name: section_name.as_str(),
-                    content: content.as_str(),
-                }),
-        );
+        let mut system_prompt = build_template_system_prompt(&template, Some(&signal));
         // 4B.06: Inject cross-repo context so the agent knows about
         // the multi-repo setup.
         if !self.repo_listing.is_empty() {
@@ -569,19 +511,8 @@ impl AgentDispatcher for TemplateAgentDispatcher {
             effective_workdir,
         )?;
         let ctx = dispatch_context(&template, &signal);
-        let mut result = agent.run(&signal, &ctx).await;
+        let result = agent.run(&signal, &ctx).await;
         drop(mcp_config);
-        if let Some((variant_id, _, _)) = experiment_variant {
-            result
-                .output
-                .tags
-                .insert("experiment_variant".into(), variant_id.clone());
-            result
-                .output
-                .tags
-                .insert("experiment_variant_id".into(), variant_id);
-            result.output.id = result.output.content_hash();
-        }
         Ok(result)
     }
 }
@@ -2141,35 +2072,19 @@ fn provider_id_for_template_model(config: &RokoConfig, model_key_or_slug: &str) 
         .filter(|provider| !provider.trim().is_empty())
 }
 
-/// One resolved experiment variant to inject into a template system prompt.
-struct TemplateExperimentVariant<'a> {
-    /// Canonical prompt section name (e.g. `"constraints"`, `"conventions"`).
-    section_name: &'a str,
-    /// Replacement content for that section.
-    content: &'a str,
-}
-
 /// The system prompt a template agent gets: the template's rendered prompt and its output
-/// format's instructions, with the whitespace normalised for prompt caching, and the experiment
-/// variant's section, when one applies.
+/// format's instructions, with the whitespace normalised for prompt caching.
 ///
 /// A template's prompt is its own whole system prompt. It is not one of the role prompts roko
 /// composes for plan tasks (`RoleSystemPromptSpec` over the layered `SystemPromptBuilder`), so
 /// none of the builder's layers applies; only its whitespace rule does (find-4b831a).
-fn build_template_system_prompt(
-    template: &AgentTemplate,
-    signal: Option<&Signal>,
-    experiment_variant: Option<TemplateExperimentVariant<'_>>,
-) -> String {
+fn build_template_system_prompt(template: &AgentTemplate, signal: Option<&Signal>) -> String {
     let role_prompt = match signal {
         Some(signal) => {
             TemplateRegistry::render_prompt_with_signal(template, &HashMap::new(), Some(signal))
         }
         None => TemplateRegistry::render_prompt(template, &HashMap::new()),
     };
-    // Append format instructions before experiment replacement so that the
-    // final assembled string is a complete prompt that section replacement
-    // can navigate.
     let mut prompt = role_prompt;
     if let Some(format_instructions) = output_format_instructions(&template.output_format) {
         if !format_instructions.is_empty() {
@@ -2179,77 +2094,7 @@ fn build_template_system_prompt(
             prompt.push_str(&format_instructions);
         }
     }
-    let prompt = normalize_for_caching(&prompt);
-
-    // P1-ACP-2: Use canonical section replacement instead of appending a new
-    // "## Experiment Variant" heading so that serve template dispatches match
-    // the runner's replacement + receipt protocol.
-    if let Some(variant) = experiment_variant
-        && !variant.content.trim().is_empty()
-    {
-        let section_name = variant.section_name;
-        let variant_content = variant.content.trim();
-        match roko_compose::section_heading_for_name(section_name) {
-            Some(heading) => {
-                if let Some(heading_start) = prompt.find(heading) {
-                    let content_start = heading_start + heading.len();
-                    let rest = &prompt[content_start..];
-                    let next_heading_offset = serve_find_next_heading(rest);
-                    let content_end = content_start + next_heading_offset;
-                    let mut result = String::with_capacity(prompt.len());
-                    result.push_str(&prompt[..content_start]);
-                    result.push_str("\n\n");
-                    result.push_str(variant_content);
-                    result.push_str("\n\n");
-                    result.push_str(prompt[content_end..].trim_start());
-                    return result;
-                }
-                // Heading not present — fall back to append with a labeled section.
-                tracing::debug!(
-                    section = section_name,
-                    heading,
-                    "serve experiment section heading not found; appending"
-                );
-                let mut result = prompt;
-                if !result.is_empty() {
-                    result.push_str("\n\n");
-                }
-                result.push_str("## Experiment Variant\n\n");
-                result.push_str(variant_content);
-                result
-            }
-            None => {
-                // Heading-less section (e.g. `role_identity`): replace content
-                // before the first heading, or replace the whole prompt.
-                let first_heading = serve_find_next_heading(&prompt);
-                if first_heading > 0 {
-                    let mut result = String::with_capacity(prompt.len());
-                    result.push_str(variant_content);
-                    result.push_str("\n\n");
-                    result.push_str(prompt[first_heading..].trim_start());
-                    result
-                } else {
-                    variant_content.to_string()
-                }
-            }
-        }
-    } else {
-        prompt
-    }
-}
-
-/// Find the byte offset of the next markdown `## ` heading in `text`.
-/// Returns `text.len()` if no heading is found.
-fn serve_find_next_heading(text: &str) -> usize {
-    let trimmed = text.trim_start_matches('\n');
-    let skip = text.len() - trimmed.len();
-    if trimmed.starts_with("## ") {
-        return skip;
-    }
-    text[skip..]
-        .find("\n## ")
-        .map(|pos| skip + pos + 1)
-        .unwrap_or(text.len())
+    normalize_for_caching(&prompt)
 }
 
 /// Build a cross-repo context section for the system prompt.
@@ -2308,28 +2153,20 @@ fn build_allowed_tools_csv(template: &AgentTemplate) -> String {
     names.join(",")
 }
 
-/// Load an experiment variant for a template, returning the variant id, the
-/// canonical section name, and the variant content.
-///
-/// Returning the section name allows `build_template_system_prompt` to
-/// replace the named section rather than appending a new heading.
-fn load_template_experiment_variant(
-    workdir: &Path,
-    experiment_name: &str,
-) -> Option<(String, String, String)> {
-    let path = roko_fs::RokoLayout::for_project(workdir).experiments_path();
-    let store = ExperimentStore::load_or_new(&path);
-    store.assign_variant_with_section(experiment_name)
-}
-
+/// The tools a template of `role_name` gets when it names none: roko-std's
+/// tools the role's tool policy lets it run, as its tool loop would
+/// (`roko_agent::safety::role_policy`, gap-1149ce). A role that names no
+/// [`AgentRole`] gets none.
 fn default_allowed_tools_for_role(role_name: &str) -> Vec<String> {
     let Some(role) = parse_agent_role(role_name) else {
         return Vec::new();
     };
 
-    let registry = StaticToolRegistry::new();
-    role_allowlist(role, registry.all())
-        .into_iter()
+    let policy = roko_agent::safety::role_policy(role);
+    StaticToolRegistry::new()
+        .all()
+        .iter()
+        .filter(|tool| policy.check(tool).is_ok())
         .map(|tool| tool.name.clone())
         .collect()
 }
@@ -2563,31 +2400,6 @@ async fn append_dispatch_episode(
     episode.turns = turns;
     episode.tokens_used = tokens_used;
     episode.external_actions = Vec::new();
-    let webhook_metadata = WebhookEpisodeMetadata::new(
-        episode.trigger_kind.clone(),
-        episode.trigger_signal_hash.clone(),
-        signal.provenance.author.clone(),
-        episode.agent_template.clone(),
-        outcome
-            .result
-            .output
-            .tag("experiment_variant")
-            .map(ToString::to_string),
-        Vec::new(),
-    );
-
-    if let Some(variant) = webhook_metadata.experiment_variant.as_deref() {
-        episode.extra.insert(
-            "experiment_variant".into(),
-            Value::String(variant.to_string()),
-        );
-    }
-    if let Some(variant_id) = outcome.result.output.tag("experiment_variant_id") {
-        episode.extra.insert(
-            "experiment_variant_id".into(),
-            Value::String(variant_id.to_string()),
-        );
-    }
     if !outcome.success {
         episode.failure_reason = Some("agent dispatch or template gate failure".into());
     }
@@ -3051,11 +2863,10 @@ filter = { path = "src/*.rs" }
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
 
-        let prompt = build_template_system_prompt(&template, None, None);
+        let prompt = build_template_system_prompt(&template, None);
         assert!(prompt.contains("You are the template role."));
         assert!(prompt.contains("Output valid JSON only"));
     }
@@ -3076,92 +2887,11 @@ filter = { path = "src/*.rs" }
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
 
-        let prompt = build_template_system_prompt(&template, None, None);
+        let prompt = build_template_system_prompt(&template, None);
         assert_eq!(prompt, "Role line\n    indented\nlast");
-    }
-
-    #[test]
-    fn build_template_system_prompt_replaces_named_section_not_appends() {
-        // P1-ACP-2: Serve must replace the canonical section in the prompt
-        // rather than appending a new "## Experiment Variant" heading.
-        // Use "conventions" which has a known heading "## Project Conventions".
-        let template = AgentTemplate {
-            name: "section-replace-template".into(),
-            description: "Test template".into(),
-            model: "claude-test".into(),
-            role: "implementer".into(),
-            system_prompt: "Role preamble.\n\n## Project Conventions\n\nOriginal conventions.\n\n## Other Section\n\nOther content."
-                .into(),
-            max_turns: 4,
-            output_format: crate::templates::TemplateOutputFormat::Markdown,
-            mcp_servers: Vec::new(),
-            allowed_tools: Vec::new(),
-            denied_tools: Vec::new(),
-            experiment: None,
-            provider: None,
-        };
-
-        let variant = TemplateExperimentVariant {
-            section_name: "conventions",
-            content: "Experiment conventions content.",
-        };
-        let prompt = build_template_system_prompt(&template, None, Some(variant));
-
-        // The experiment content must appear.
-        assert!(
-            prompt.contains("Experiment conventions content."),
-            "prompt should contain experiment content: {prompt}"
-        );
-        // The original conventions section must be replaced, not preserved.
-        assert!(
-            !prompt.contains("Original conventions."),
-            "prompt should not contain the original section: {prompt}"
-        );
-        // The other section should remain.
-        assert!(
-            prompt.contains("Other content."),
-            "prompt should retain other sections: {prompt}"
-        );
-        // There must not be a raw "Experiment Variant" heading — the section
-        // was replaced in-place, not appended.
-        assert!(
-            !prompt.contains("## Experiment Variant"),
-            "prompt must not contain append-style heading: {prompt}"
-        );
-    }
-
-    #[test]
-    fn build_template_system_prompt_appends_when_section_not_found() {
-        // When the named section is not present in the prompt, the serve path
-        // falls back to appending the content under "## Experiment Variant".
-        let template = AgentTemplate {
-            name: "fallback-template".into(),
-            description: "Test template".into(),
-            model: "claude-test".into(),
-            role: "implementer".into(),
-            system_prompt: "A prompt without a conventions section.".into(),
-            max_turns: 4,
-            output_format: crate::templates::TemplateOutputFormat::Markdown,
-            mcp_servers: Vec::new(),
-            allowed_tools: Vec::new(),
-            denied_tools: Vec::new(),
-            experiment: None,
-            provider: None,
-        };
-
-        let variant = TemplateExperimentVariant {
-            section_name: "conventions",
-            content: "Fallback content.",
-        };
-        let prompt = build_template_system_prompt(&template, None, Some(variant));
-        assert!(
-            prompt.contains("Fallback content."),
-            "fallback prompt should contain experiment content: {prompt}"
-        );
     }
 
     #[test]
@@ -3177,7 +2907,6 @@ filter = { path = "src/*.rs" }
             mcp_servers: Vec::new(),
             allowed_tools: vec!["read_file".into(), "grep".into(), "bash".into()],
             denied_tools: vec!["grep".into()],
-            experiment: None,
             provider: None,
         };
 
@@ -3224,7 +2953,6 @@ filter = { path = "src/*.rs" }
             mcp_servers: vec!["filesystem".into()],
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
 
@@ -3474,7 +3202,6 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
         let signal = Signal::builder(Kind::Prompt)
@@ -3602,7 +3329,6 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
         state
@@ -3717,7 +3443,6 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
         state
@@ -3794,7 +3519,6 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"total_cost
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
-            experiment: None,
             provider: None,
         };
         let signal = Signal::builder(Kind::Prompt)

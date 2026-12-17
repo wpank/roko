@@ -308,9 +308,26 @@ fn check_provider_keys(config: &roko_core::config::schema::RokoConfig) -> Vec<Do
                 format!("provider '{name}' key configured"),
             ));
         } else {
+            // The fix stores the key in the variable the provider reads, and
+            // `config secrets set` asks for it, so it stays out of the shell's
+            // history (bug-f0091d).
+            let fix = provider
+                .api_key_env
+                .as_deref()
+                .map(str::trim)
+                .filter(|env| !env.is_empty())
+                .map_or_else(
+                    || {
+                        format!(
+                            "set `api_key_env` for provider '{name}' in roko.toml to the variable \
+                             that holds its key, then run `roko config secrets set <THAT_VARIABLE>`"
+                        )
+                    },
+                    |env| format!("roko config secrets set {env}"),
+                );
             checks.push(
                 DoctorCheck::warn(id, format!("provider '{name}' has no API key set"))
-                    .with_fix(format!("roko config set-secret {name}_api_key <value>")),
+                    .with_fix(fix),
             );
         }
     }
@@ -433,6 +450,52 @@ mod tests {
         let check = check_config_presence(dir.path());
         assert_eq!(check.status, DoctorStatus::Warn);
         assert!(check.fix.is_some());
+    }
+
+    /// bug-f0091d: a provider with no key gets a fix that stores the key in
+    /// the variable the provider reads, with the command that asks for it; a
+    /// provider that names no variable is told to name one.
+    #[test]
+    fn provider_key_fix_names_the_variable_the_provider_reads() {
+        use roko_core::agent::ProviderKind;
+        use roko_core::config::ProviderConfig;
+
+        let mut config = roko_core::config::schema::RokoConfig::default();
+        config.providers.clear();
+        config.providers.insert(
+            "anthropic".to_string(),
+            ProviderConfig {
+                kind: ProviderKind::AnthropicApi,
+                api_key_env: Some("ROKO_TEST_UNSET_KEY_F0091D".to_string()),
+                ..ProviderConfig::default()
+            },
+        );
+        config.providers.insert(
+            "local".to_string(),
+            ProviderConfig {
+                kind: ProviderKind::OpenAiCompat,
+                api_key_env: None,
+                ..ProviderConfig::default()
+            },
+        );
+
+        let checks = check_provider_keys(&config);
+        let fix = |id: &str| {
+            checks
+                .iter()
+                .find(|check| check.id == id)
+                .and_then(|check| check.fix.clone())
+                .unwrap_or_else(|| panic!("{id} has a fix: {checks:?}"))
+        };
+        assert_eq!(
+            fix("provider_key_anthropic"),
+            "roko config secrets set ROKO_TEST_UNSET_KEY_F0091D"
+        );
+        let unnamed = fix("provider_key_local");
+        assert!(
+            unnamed.contains("api_key_env") && unnamed.contains("roko config secrets set"),
+            "{unnamed}"
+        );
     }
 
     #[tokio::test]

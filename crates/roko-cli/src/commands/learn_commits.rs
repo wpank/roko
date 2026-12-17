@@ -332,8 +332,9 @@ mod tests {
         let router = three_versions(&layout);
         // A run journals five more observations, then dies before it saves them.
         let crashed = ModelCallJournal::for_snapshot(&path);
+        let ctx = RoutingContext::default();
         for _ in 0..5 {
-            crashed.observe_model_call(&router, "model-a", "implementer", true, 1_000);
+            crashed.observe_task_outcome(&router, "model-a", &ctx, true, 0.01, 1_000);
         }
         drop(crashed);
 

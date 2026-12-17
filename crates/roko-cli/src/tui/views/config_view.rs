@@ -826,9 +826,9 @@ fn render_provider_health(frame: &mut Frame<'_>, area: Rect, tui_state: &TuiStat
     };
     let note = Line::from(vec![
         Span::styled("API keys: ", theme.metadata()),
-        Span::styled("roko config set-secret", theme.accent()),
+        Span::styled("roko config secrets set", theme.accent()),
         Span::styled(" | ", theme.metadata()),
-        Span::styled("roko config check-secrets", theme.accent()),
+        Span::styled("roko config secrets check", theme.accent()),
     ]);
     frame.render_widget(Paragraph::new(note), note_area);
 }

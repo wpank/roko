@@ -233,21 +233,6 @@ impl RolePolicyManifest {
             Err(ManifestError::Validation { errors })
         }
     }
-
-    /// Build a compatibility manifest for existing built-in roles.
-    #[must_use]
-    pub fn builtin_for_roles(roles: impl IntoIterator<Item = AgentRole>) -> Self {
-        let mut manifest = Self {
-            schema_version: CURRENT_POLICY_MANIFEST_SCHEMA_VERSION,
-            roles: Vec::new(),
-            prompt_policies: Vec::new(),
-        };
-        for role in roles {
-            manifest.roles.push(RoleProfile::builtin(role));
-            manifest.prompt_policies.push(PromptPolicy::builtin(role));
-        }
-        manifest
-    }
 }
 
 /// Errors while resolving a role inside an already validated manifest.
@@ -314,9 +299,12 @@ impl RoleProfile {
         }
     }
 
-    /// Build a migration-compatible profile for an existing built-in role.
+    /// Build a migration-compatible profile for an existing built-in role,
+    /// with `tools`, what the role may do: roko-agent's
+    /// `role_permissions(role)`, which reads the role's roko-std tool
+    /// profile (gap-1149ce).
     #[must_use]
-    pub fn builtin(role: AgentRole) -> Self {
+    pub fn builtin(role: AgentRole, tools: ToolPermissions) -> Self {
         let label = role.label();
         Self {
             role_id: label.to_string(),
@@ -338,7 +326,7 @@ impl RoleProfile {
                     "recent-diff".to_string(),
                 ],
             },
-            tools: ToolCapabilityPolicy::from_permissions(role.tool_permissions()),
+            tools: ToolCapabilityPolicy::from_permissions(tools),
             output_schema: Some(OutputSchemaExpectation {
                 schema_id: "roko.agent.output.unstructured-v1".to_string(),
                 format: OutputFormat::Text,
@@ -1174,7 +1162,6 @@ fn validate_non_empty_unique_strings(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::AgentRole;
 
     #[test]
     fn capability_intersect_is_ordered_and_fails_closed_at_every_layer() {
@@ -1385,27 +1372,6 @@ source = { kind = "manifest", id = "role" }
         let text = VALID_MANIFEST.replace("order = 20", "order = 10");
         let err = RolePolicyManifest::from_toml_str(&text).expect_err("duplicate order");
         assert!(err.to_string().contains("duplicate section order 10"));
-    }
-
-    #[test]
-    fn built_in_roles_have_manifest_migration_path() {
-        let manifest = RolePolicyManifest::builtin_for_roles([
-            AgentRole::Implementer,
-            AgentRole::QuickReviewer,
-        ]);
-
-        manifest.validate().expect("built-in manifest is valid");
-        assert_eq!(manifest.roles[0].role_id, "implementer");
-        assert_eq!(
-            manifest.roles[0].default_prompt_policy,
-            "roko.builtin.prompt.implementer"
-        );
-        assert!(
-            manifest.prompt_policies[0]
-                .sections
-                .iter()
-                .any(|section| section.section_id == "role_identity")
-        );
     }
 
     #[test]

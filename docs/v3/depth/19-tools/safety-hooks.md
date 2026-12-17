@@ -68,7 +68,7 @@ Role/task allowlists intersect to determine which tools an agent may call:
 
 ```rust
 // Intersection semantics:
-// allowed = role_allowlist INTERSECT task_allowlist
+// allowed = what the role's contract and profile allow INTERSECT task_allowlist
 // if tool in denied_list -> reject (regardless of allow)
 // if role unknown -> deny all
 ```

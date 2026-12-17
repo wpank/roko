@@ -15,7 +15,7 @@ pub struct InertGraphSetting {
 /// Config keys set to non-default values that have no effect on `plan run`.
 ///
 /// Reported once per process when a Graph dispatcher is built and by
-/// `roko config doctor`, so operators stop relying on them.
+/// `roko config validate`, so operators stop relying on them.
 #[must_use]
 pub fn graph_engine_inert_settings(config: &RokoConfig) -> Vec<InertGraphSetting> {
     const LEGACY_GATES: &str = "only the deleted Runner-v2 gate pipeline read it";
@@ -254,7 +254,7 @@ pub(super) fn warn_inert_graph_settings_once(config: &RokoConfig) {
         tracing::warn!(
             keys = %keys,
             "config keys set to non-default values have no effect on `plan run` \
-             (Graph engine); run `roko config doctor` for details"
+             (Graph engine); run `roko config validate --quick` for details"
         );
     });
 }
@@ -281,7 +281,7 @@ mod tests {
     }
 
     /// find-06bbc6: the keys of the removed conductor watchers still parse,
-    /// and `plan run` and `roko config doctor` say they do nothing.
+    /// and `plan run` and `roko config validate` say they do nothing.
     #[test]
     fn removed_watcher_keys_are_reported_inert() {
         let config = RokoConfig::from_toml(

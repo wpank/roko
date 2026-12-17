@@ -41,7 +41,6 @@
 //! | [`AuditSink`] | Audit-signal sink trait |
 //! | [`CancelToken`] | Cancellation signal trait |
 //! | [`aliases`] | Canonical ↔ hosted-backend name mapping |
-//! | [`role_allowlist`] | Derive per-role allowlist from [`ToolPermission`] |
 //!
 //! ## Research-driven adaptive layer (§36.j–u)
 //!
@@ -69,7 +68,6 @@ pub mod metrics;
 pub mod pointer;
 pub mod registry;
 pub mod relevance;
-pub mod role_allowlist;
 pub mod source_adapter;
 pub mod trace;
 /// RAII guard ensuring TraceSink::finish is called on every terminal path.
@@ -94,7 +92,6 @@ pub use metrics::{
 pub use pointer::MemoryPointer;
 pub use registry::{ToolRegistry, VecToolRegistry};
 pub use relevance::{KeywordOverlapScorer, ToolRelevanceScorer};
-pub use role_allowlist::role_allowlist;
 pub use source_adapter::{
     AcpAdapter, AdapterContext, CliJsonlAdapter, EventSourceKind, ProviderStreamAdapter,
     RawSourceEvent, RemoteRelayAdapter, RuntimeAdapter, SourceAdapter,

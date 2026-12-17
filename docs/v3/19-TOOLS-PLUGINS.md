@@ -298,13 +298,18 @@ impl ToolRegistry for StaticToolRegistry {
 }
 ```
 
-`ToolRegistry` (roko-core, `crates/roko-core/src/tool/registry.rs`) also gives every registry
-a default `for_role(role)`, which keeps the tools whose permission flags the role's
-`AgentRole::tool_permissions` grants, and `for_call`, which ranks those by keyword overlap
-with a task. No runtime path calls either. A role's tools are decided call by call by the tool
-policy (`EffectiveToolPolicy`) from roko-std's role profiles, the role's contract, the task
-and `[agent.roles.<role>] tools`: [Tool Profiles](depth/19-tools/tool-profiles.md) has the
-profiles and the rules.
+The registry does not filter by role. A role's tools are decided call by call by the tool
+policy (`EffectiveToolPolicy`) from roko-std's role profiles, the role's contract, the task and
+`[agent.roles.<role>] tools`, and what a role may do has one answer, `role_permissions`
+([Tool Profiles §6](depth/19-tools/tool-profiles.md#6-what-a-role-may-do)):
+
+| Role | May do | Rationale |
+|---|---|---|
+| **Implementer** | read + write + exec + git, no web | What code work needs; the web is the researcher's (q-d5b61d) |
+| **Auditor**, **Quick reviewer** | read + exec (no write) | Can inspect and run checks, but not modify |
+| **Researcher** | read + web | Can search and read, no write, no shell |
+| **Strategist**, **Architect** | read | Can inspect and plan |
+| **Scribe** | read + write | Can read and write docs, no shell |
 
 ### 4.2 DynamicToolRegistry
 
@@ -1058,8 +1063,9 @@ roadmap items. Current tool execution is per-call through the dispatcher.
 - `builtin_count_matches` -- `ROKO_BUILTIN_TOOLS.len() == TOOL_COUNT`
 - `no_duplicate_names` -- all tool names are unique
 - `github_tool_catalog_entries` -- all 19 GitHub MCP tools present with correct source/category
-- `for_role_implementer_is_nonempty` / `for_role_auditor_is_read_only_subset` --
-  `ToolRegistry::for_role`'s permission filter, which no runtime path calls
+- `agent_role_tool_permissions_follow_the_profiles` (roko-agent) -- what each role may do,
+  from its profile through the tool policy; a role with neither a contract nor a profile gets
+  nothing
 - `validate_default_registry_has_no_issues` -- clean catalog parity
 - `sandbox_tiers_form_ascending_permissiveness` -- tier ordering invariant
 - `dependency_resolve_diamond` / `dependency_resolve_direct_cycle` -- graph resolution

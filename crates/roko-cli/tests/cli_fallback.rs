@@ -90,6 +90,7 @@ const NESTED_COMMANDS: &[&[&str]] = &[
     &["config", "secrets", "get"],
     &["config", "secrets", "set"],
     &["config", "secrets", "rotate"],
+    &["config", "secrets", "check"],
     &["agent", "create"],
     &["agent", "delete"],
     &["agent", "list"],

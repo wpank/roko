@@ -262,182 +262,13 @@ pub fn cmd_path(workdir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Print basic config health without mutating config files.
-pub fn cmd_doctor(workdir: &Path) -> Result<()> {
-    let paths = resolve_paths(workdir);
-    let config_path = doctor_config_path(&paths, workdir);
-    let config = match &config_path {
-        Some(path) => {
-            let text =
-                fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-            RokoConfig::from_toml(&text).with_context(|| format!("parse {}", path.display()))?
-        }
-        None => RokoConfig::default(),
-    };
-
-    println!("config doctor");
-    match &config_path {
-        Some(path) => println!("config_path: {}", path.display()),
-        None => println!("config_path: (none; using defaults)"),
-    }
-    println!("config_version: {}", config.config_version);
-    println!("supported_config_version: {CURRENT_CONFIG_VERSION}");
-    println!("schema_version: {}", config.schema_version);
-    println!("supported_schema_version: {CURRENT_SCHEMA_VERSION}");
-    println!("providers: {}", config.effective_providers().len());
-    println!("models: {}", config.effective_models().len());
-    println!(
-        "dangerously_skip_permissions: {}",
-        config.runner.dangerously_skip_permissions
-    );
-
-    // Settings users commonly tune that `plan run` never reads.
-    let inert = crate::graph_task_dispatch::graph_engine_inert_settings(&config);
-    if !inert.is_empty() {
-        println!("---");
-        for setting in &inert {
-            println!(
-                "[warn] {}: set, but no effect on `plan run` ({})",
-                setting.key, setting.reason
-            );
-        }
-    }
-
-    // Run the shared diagnostic checks for config doctor (#279).
-    use roko_execution::diagnostics::{
-        DiagnosticCheckId, DiagnosticRequest, DiagnosticService, DiagnosticSeverity,
-    };
-
-    let selected = [
-        DiagnosticCheckId::Config,
-        DiagnosticCheckId::SchemaVersion,
-        DiagnosticCheckId::Providers,
-        DiagnosticCheckId::Models,
-    ]
-    .into_iter()
-    .collect();
-
-    let report = DiagnosticService::run(&DiagnosticRequest {
-        workdir: workdir.to_path_buf(),
-        selected,
-        profile: None,
-        allow_repairs: false,
-    });
-
-    if !report.findings.is_empty() {
-        println!("---");
-        for finding in &report.findings {
-            let label = match finding.severity {
-                DiagnosticSeverity::Info => "ok",
-                DiagnosticSeverity::Warning => "warn",
-                DiagnosticSeverity::Error => "FAIL",
-            };
-            println!("[{label}] {}: {}", finding.check_id, finding.message);
-            if let Some(ref remediation) = finding.remediation {
-                if let Some(ref cmd) = remediation.command {
-                    println!("    fix: {cmd}");
-                }
-            }
-        }
-    }
-
-    Ok(())
-}
-
-fn doctor_config_path(paths: &ConfigPaths, workdir: &Path) -> Option<PathBuf> {
-    if let Some(path) = &paths.project {
-        return Some(path.clone());
-    }
-
-    let direct = workdir.join("roko.toml");
-    if direct.is_file() {
-        return Some(direct);
-    }
-
-    if let Some(ref global) = paths.global {
-        if global.is_file() {
-            return Some(global.clone());
-        }
-    }
-
-    None
-}
-
-/// Scan the active config file for `${VAR}` references and validate them.
-///
-/// All referenced env vars must exist and non-empty. `GITHUB_TOKEN` is
-/// additionally validated against the GitHub API, and `SLACK_BOT_TOKEN`
-/// against Slack's `auth.test` API.
-pub fn cmd_check_secrets(workdir: &Path) -> Result<()> {
-    let paths = resolve_paths(workdir);
-    let config_path = secret_check_config_path(&paths)?;
-    let text = std::fs::read_to_string(&config_path)
-        .with_context(|| format!("read config {}", config_path.display()))?;
-    let tokens = collect_env_tokens(&text)?;
-
-    if tokens.is_empty() {
-        println!("no `${{VAR}}` tokens found in {}", config_path.display());
-        return Ok(());
-    }
-
-    println!(
-        "checking {} referenced secret token(s) in {}",
-        tokens.len(),
-        config_path.display()
-    );
-
-    let client = reqwest::blocking::Client::builder()
-        .user_agent("roko-cli/0.1")
-        .timeout(Duration::from_secs(10))
-        .build()
-        .context("build HTTP client")?;
-
-    let mut missing = Vec::new();
-    let mut invalid = Vec::new();
-
-    for token in tokens {
-        print!("  {token}: ");
-        match std::env::var(&token) {
-            Ok(value) if !value.is_empty() => {
-                if let Some(target) = secret_validation_target(&token) {
-                    match validate_secret_token(&client, target, &value) {
-                        Ok(()) => {
-                            println!("valid ({})", target.label());
-                        }
-                        Err(err) => {
-                            println!("invalid ({err})");
-                            invalid.push(format!("{token}: {err}"));
-                        }
-                    }
-                } else {
-                    println!("present");
-                }
-            }
-            _ => {
-                println!("missing");
-                missing.push(token);
-            }
-        }
-    }
-
-    if missing.is_empty() && invalid.is_empty() {
-        println!("all referenced secret tokens are set and valid");
-        return Ok(());
-    }
-
-    let mut message = String::from("secret check failed");
-    if !missing.is_empty() {
-        message.push_str(&format!("\nmissing: {}", missing.join(", ")));
-    }
-    if !invalid.is_empty() {
-        message.push_str(&format!("\ninvalid: {}", invalid.join(", ")));
-    }
-    Err(anyhow!(message))
-}
-
 /// Validate the active `roko.toml` in phases: syntax, config paths, secrets,
-/// schema, the core loader's invariants, and semantics.
-pub async fn cmd_validate(workdir: &Path) -> Result<()> {
+/// schema, the core loader's invariants, and semantics, which include the
+/// settings `plan run` ignores. It is roko's one config health check
+/// (find-026cb8): `roko config doctor` and `roko config providers validate`
+/// run it too. `quick` leaves out the network probes of the providers' base
+/// URLs, the only part that is not offline.
+pub async fn cmd_validate(workdir: &Path, quick: bool) -> Result<()> {
     let paths = resolve_paths(workdir);
     let config_path = validate_config_path(&paths, workdir)?;
     let text = match fs::read_to_string(&config_path) {
@@ -517,30 +348,61 @@ pub async fn cmd_validate(workdir: &Path) -> Result<()> {
         }
     };
     print_phase_status("Phase 2b: Loader invariants", true);
+    println!(
+        "  {}: config_version {} (roko reads up to {CURRENT_CONFIG_VERSION}), schema_version {} \
+         (up to {CURRENT_SCHEMA_VERSION}); with the global config, {} providers and {} models",
+        config_path.display(),
+        config.config_version,
+        config.schema_version,
+        effective.effective_providers().len(),
+        effective.effective_models().len(),
+    );
 
-    let client = reqwest::Client::builder()
-        .user_agent("roko-cli/0.1")
-        .timeout(Duration::from_secs(VALIDATION_REACHABILITY_TIMEOUT_SECS))
-        .build()
-        .context("build validation HTTP client")?;
-    let mut report = semantic_validate_config(&config, &client).await;
+    let client = if quick {
+        None
+    } else {
+        Some(
+            reqwest::Client::builder()
+                .user_agent("roko-cli/0.1")
+                .timeout(Duration::from_secs(VALIDATION_REACHABILITY_TIMEOUT_SECS))
+                .build()
+                .context("build validation HTTP client")?,
+        )
+    };
+    let mut report = semantic_validate_config(&config, client.as_ref()).await;
     if let Some(warning) = legacy_layout_warning(&config) {
         report.schema_warnings.push(warning);
     }
     report.schema_warnings.extend(loader_warnings(&effective));
+    report.ignored_settings = crate::graph_task_dispatch::graph_engine_inert_settings(&config)
+        .iter()
+        .map(|setting| {
+            format!(
+                "{}: set, but no effect on `plan run` ({})",
+                setting.key, setting.reason
+            )
+        })
+        .collect();
 
-    println!("Phase 3: Semantic validation:");
+    if quick {
+        println!("Phase 3: Semantic validation (offline: no provider is probed):");
+    } else {
+        println!("Phase 3: Semantic validation:");
+    }
     print_warning_section("Schema warnings", &report.schema_warnings);
     print_warning_section("Field warnings", &report.field_warnings);
     print_warning_section("Migration warnings", &report.migration_warnings);
+    print_warning_section("Settings `plan run` ignores", &report.ignored_settings);
     print_semantic_result("API key env vars are set", &report.api_key_errors);
 
     println!();
     println!(
-        "Summary: schema {} warnings, field {} warnings, migration {} warnings, {} errors",
+        "Summary: schema {} warnings, field {} warnings, migration {} warnings, {} ignored \
+         settings, {} errors",
         report.schema_warning_count(),
         report.field_warning_count(),
         report.migration_warning_count(),
+        report.ignored_settings.len(),
         report.error_count()
     );
     println!(
@@ -726,83 +588,6 @@ pub fn cmd_migrate(workdir: &Path, dry_run: bool, yes: bool) -> Result<()> {
     }
 }
 
-/// Set a secret in `~/.roko/.env`, updating an existing key if present.
-pub fn cmd_set_secret(name: &str, value: &str) -> Result<()> {
-    let home = std::env::var_os("HOME").ok_or_else(|| anyhow!("HOME is not set"))?;
-    let path = roko_fs::RokoLayout::for_project(PathBuf::from(home)).env_file_path();
-    write_secret_env_file(&path, name, value)?;
-    println!("set {name} in {}", path.display());
-    Ok(())
-}
-
-fn write_secret_env_file(path: &Path, name: &str, value: &str) -> Result<()> {
-    if value.contains(['\n', '\r']) {
-        return Err(anyhow!("the value of {name} must fit on one line"));
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-
-    let existing = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(err).with_context(|| format!("read {}", path.display())),
-    };
-    let rendered = upsert_env_assignment(&existing, name, &env_file_value(value));
-    roko_core::io::atomic_write_owner_only(path, rendered.as_bytes())
-        .with_context(|| format!("replace {}", path.display()))
-}
-
-/// `value` as a `.env` value that dotenv reads back unchanged: bare when it
-/// is plain, else in single quotes, inside which dotenv expands no `$` and
-/// no escape.
-fn env_file_value(value: &str) -> String {
-    if value
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "-_.:/+=@,".contains(c))
-    {
-        value.to_string()
-    } else {
-        format!("'{}'", value.replace('\'', r"'\''"))
-    }
-}
-
-fn upsert_env_assignment(existing: &str, name: &str, value: &str) -> String {
-    let mut lines = Vec::new();
-    let mut replaced = false;
-    let replacement = format!("{name}={value}");
-
-    for line in existing.lines() {
-        if env_assignment_name(line).as_deref() == Some(name) {
-            lines.push(replacement.clone());
-            replaced = true;
-        } else {
-            lines.push(line.to_string());
-        }
-    }
-
-    if !replaced {
-        lines.push(replacement);
-    }
-
-    lines.join("\n")
-}
-
-fn env_assignment_name(line: &str) -> Option<String> {
-    let trimmed = line.trim_start();
-    if trimmed.is_empty() || trimmed.starts_with('#') {
-        return None;
-    }
-    let trimmed = trimmed.strip_prefix("export ").unwrap_or(trimmed);
-    let (name, _) = trimmed.split_once('=')?;
-    let name = name.trim();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name.to_string())
-    }
-}
-
 /// Open `$EDITOR` on the global or project config file (creating it if needed).
 pub fn cmd_edit(workdir: &Path, which: EditTarget) -> Result<()> {
     let resolved = load_resolved_config(workdir)?;
@@ -950,7 +735,7 @@ pub fn set_secret_config_key(
         })?;
     let project = paths.project.as_deref().and_then(Path::parent);
     let env_file = roko_fs::RokoLayout::for_project(project.unwrap_or(workdir)).env_file_path();
-    write_secret_env_file(&env_file, &variable, value)?;
+    crate::secrets::set_env_file_var(&env_file, &variable, value)?;
 
     let mut removed_from = Vec::new();
     for path in [&paths.env_override, &paths.project, &paths.global]
@@ -1423,6 +1208,8 @@ struct SemanticValidationReport {
     schema_warnings: Vec<String>,
     field_warnings: Vec<String>,
     migration_warnings: Vec<String>,
+    /// Settings set to a non-default value that `plan run` never reads.
+    ignored_settings: Vec<String>,
     api_key_errors: Vec<String>,
 }
 
@@ -1444,7 +1231,10 @@ impl SemanticValidationReport {
     }
 
     fn warning_count(&self) -> usize {
-        self.schema_warnings.len() + self.field_warnings.len() + self.migration_warnings.len()
+        self.schema_warnings.len()
+            + self.field_warnings.len()
+            + self.migration_warnings.len()
+            + self.ignored_settings.len()
     }
 }
 
@@ -1557,9 +1347,11 @@ fn semantic_errors(config: &RokoConfig) -> Vec<String> {
     errors
 }
 
+/// The semantic phase of [`cmd_validate`]. Without a `client` it probes no
+/// provider's base URL, and needs no network.
 async fn semantic_validate_config(
     config: &RokoConfig,
-    client: &reqwest::Client,
+    client: Option<&reqwest::Client>,
 ) -> SemanticValidationReport {
     let mut report = SemanticValidationReport::default();
     // Use effective_providers for model-reference validation (includes synthesized),
@@ -1659,11 +1451,12 @@ async fn semantic_validate_config(
             }
         }
 
-        if let Some(base_url) = provider
-            .base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|base_url| !base_url.is_empty())
+        if let Some(client) = client
+            && let Some(base_url) = provider
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|base_url| !base_url.is_empty())
             && let Some(warning) = probe_validation_base_url(client, provider_name, base_url).await
         {
             unreachable_providers.insert(provider_name.to_string());
@@ -1800,128 +1593,6 @@ fn command_exists_on_path(cmd: &str) -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SecretValidationTarget {
-    GitHub,
-    Slack,
-}
-
-impl SecretValidationTarget {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::GitHub => "GitHub API",
-            Self::Slack => "Slack API",
-        }
-    }
-}
-
-fn secret_check_config_path(paths: &ConfigPaths) -> Result<PathBuf> {
-    if let Some(path) = &paths.env_override {
-        return Ok(path.clone());
-    }
-    if let Some(path) = &paths.project {
-        return Ok(path.clone());
-    }
-    if let Some(ref global) = paths.global {
-        if global.is_file() {
-            return Ok(global.clone());
-        }
-    }
-    Err(anyhow!("no config file found to check"))
-}
-
-fn collect_env_tokens(text: &str) -> Result<BTreeSet<String>> {
-    let value: toml::Value = toml::from_str(text).context("parse config toml")?;
-    let mut tokens = BTreeSet::new();
-    collect_env_tokens_from_value(&value, &mut tokens);
-    Ok(tokens)
-}
-
-fn collect_env_tokens_from_value(value: &toml::Value, tokens: &mut BTreeSet<String>) {
-    match value {
-        toml::Value::String(s) => collect_env_tokens_from_string(s, tokens),
-        toml::Value::Array(items) => {
-            for item in items {
-                collect_env_tokens_from_value(item, tokens);
-            }
-        }
-        toml::Value::Table(entries) => {
-            for item in entries.values() {
-                collect_env_tokens_from_value(item, tokens);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn collect_env_tokens_from_string(input: &str, tokens: &mut BTreeSet<String>) {
-    let mut rest = input;
-    while let Some(start) = rest.find("${") {
-        let after = &rest[start + 2..];
-        let Some(end) = after.find('}') else {
-            break;
-        };
-        let candidate = &after[..end];
-        if !candidate.is_empty()
-            && candidate
-                .chars()
-                .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
-        {
-            tokens.insert(candidate.to_string());
-        }
-        rest = &after[end + 1..];
-    }
-}
-
-fn secret_validation_target(var: &str) -> Option<SecretValidationTarget> {
-    match var {
-        "GITHUB_TOKEN" | "GH_TOKEN" => Some(SecretValidationTarget::GitHub),
-        "SLACK_BOT_TOKEN" | "SLACK_TOKEN" => Some(SecretValidationTarget::Slack),
-        _ => None,
-    }
-}
-
-fn validate_secret_token(
-    client: &reqwest::blocking::Client,
-    target: SecretValidationTarget,
-    token: &str,
-) -> Result<()> {
-    match target {
-        SecretValidationTarget::GitHub => validate_github_token(client, token),
-        SecretValidationTarget::Slack => validate_slack_token(client, token),
-    }
-}
-
-fn validate_github_token(client: &reqwest::blocking::Client, token: &str) -> Result<()> {
-    let response = client
-        .get("https://api.github.com/user")
-        .bearer_auth(token)
-        .send()
-        .context("call GitHub API")?;
-    if response.status().is_success() {
-        return Ok(());
-    }
-    Err(anyhow!("GitHub API returned {}", response.status()))
-}
-
-fn validate_slack_token(client: &reqwest::blocking::Client, token: &str) -> Result<()> {
-    let response = client
-        .post("https://slack.com/api/auth.test")
-        .bearer_auth(token)
-        .send()
-        .context("call Slack API")?;
-    let status = response.status();
-    let body: serde_json::Value = response.json().context("parse Slack API response")?;
-    if body.get("ok").and_then(|value| value.as_bool()) == Some(true) {
-        return Ok(());
-    }
-    let error = body
-        .get("error")
-        .and_then(|value| value.as_str())
-        .unwrap_or("unknown error");
-    Err(anyhow!("Slack API returned {status} ({error})"))
 }
 
 fn resolve_agent_command(preset: Option<String>, detected: &[DetectedCli]) -> Result<String> {
@@ -2064,7 +1735,7 @@ scheduled_cron = "invalid cron"
         )
         .unwrap();
 
-        let err = cmd_validate(dir.path()).await.unwrap_err();
+        let err = cmd_validate(dir.path(), false).await.unwrap_err();
 
         assert_eq!(err.to_string(), "config validation failed");
     }
@@ -2096,7 +1767,7 @@ scheduled_cron = "invalid cron"
 
             let loaded = roko_core::config::loader::load_config_file(&path, &loader_options);
             assert_eq!(loaded.is_ok(), valid, "loader on {budget:?}: {loaded:?}");
-            let validated = cmd_validate(dir.path()).await;
+            let validated = cmd_validate(dir.path(), false).await;
             assert_eq!(
                 validated.is_ok(),
                 valid,
@@ -2128,7 +1799,7 @@ scheduled_cron = "invalid cron"
         assert!(agent.get("model").is_none(), "legacy key written");
         assert!(agent.get("effort").is_none(), "legacy key written");
         assert_eq!(doc["budget"]["max_plan_usd"].as_float(), Some(10.0));
-        cmd_validate(dir.path())
+        cmd_validate(dir.path(), false)
             .await
             .expect("config validate accepts the edited file");
 
@@ -2341,65 +2012,6 @@ scheduled_cron = "invalid cron"
         assert_eq!(webhooks[0]["repo"].as_str().unwrap(), "roko");
     }
 
-    #[test]
-    fn collect_env_tokens_dedupes_nested_strings() {
-        let text = r#"
-            [agent]
-            command = "runner-${GITHUB_TOKEN}"
-            args = ["--flag=${SLACK_BOT_TOKEN}", "plain", "again-${GITHUB_TOKEN}"]
-
-            [prompt]
-            role = "use ${ANTHROPIC_API_KEY}"
-        "#;
-        let tokens = collect_env_tokens(text).unwrap();
-        assert_eq!(
-            tokens.into_iter().collect::<Vec<_>>(),
-            vec![
-                "ANTHROPIC_API_KEY".to_string(),
-                "GITHUB_TOKEN".to_string(),
-                "SLACK_BOT_TOKEN".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn secret_validation_target_recognizes_known_tokens() {
-        assert!(matches!(
-            secret_validation_target("GITHUB_TOKEN"),
-            Some(SecretValidationTarget::GitHub)
-        ));
-        assert!(matches!(
-            secret_validation_target("SLACK_BOT_TOKEN"),
-            Some(SecretValidationTarget::Slack)
-        ));
-        assert!(secret_validation_target("ANTHROPIC_API_KEY").is_none());
-    }
-
-    #[test]
-    fn upsert_env_assignment_appends_new_key() {
-        let rendered = upsert_env_assignment("EXISTING=1\n# comment", "NEW_SECRET", "value");
-        assert_eq!(rendered, "EXISTING=1\n# comment\nNEW_SECRET=value");
-    }
-
-    #[test]
-    fn upsert_env_assignment_updates_existing_key() {
-        let rendered = upsert_env_assignment("NAME=old\nOTHER=keep", "NAME", "fresh");
-        assert_eq!(rendered, "NAME=fresh\nOTHER=keep");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn write_secret_env_file_creates_restricted_file() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".roko").join(".env");
-        write_secret_env_file(&path, "TOKEN", "abc123").unwrap();
-        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-        assert_eq!(fs::read_to_string(&path).unwrap(), "TOKEN=abc123");
-    }
-
     /// bug-524a3b: `roko config set serve.auth.api_key` wrote the key to a
     /// config file, `roko.toml` with `--project`, which agents read and the
     /// loader now refuses. The key goes to `.roko/.env` as the `ROKO__`
@@ -2609,7 +2221,7 @@ command = "claude"
             },
         );
 
-        let report = semantic_validate_config(&config, &client).await;
+        let report = semantic_validate_config(&config, Some(&client)).await;
         // The CLI-level check produces 1 schema_warning; the core
         // `validate_provider_semantics` also fires model.unknown_provider as
         // an Error, so we expect 1 error + 1 schema_warning.
@@ -2649,7 +2261,7 @@ command = "claude"
             },
         );
 
-        let report = semantic_validate_config(&config, &client).await;
+        let report = semantic_validate_config(&config, Some(&client)).await;
 
         // Missing API key is now a warning (not an error): the provider is
         // simply unavailable at runtime rather than making config invalid.
@@ -2674,7 +2286,7 @@ command = "claude"
         config.agent.default_model.clear();
         config.agent.fallback_model = Some("missing-model".to_string());
 
-        let report = semantic_validate_config(&config, &client).await;
+        let report = semantic_validate_config(&config, Some(&client)).await;
 
         // The CLI-level check produces 1 schema_warning; the core
         // `validate_provider_semantics` also fires routing.unresolved_model
@@ -2701,7 +2313,7 @@ command = "claude"
             .insert("mechanical".to_string(), "no-tier-model".to_string());
         config.agent.fallback_model = Some("no-fallback".to_string());
 
-        let report = semantic_validate_config(&config, &client).await;
+        let report = semantic_validate_config(&config, Some(&client)).await;
 
         assert!(
             report
@@ -2733,7 +2345,7 @@ command = "claude"
             .tier_models
             .insert("mechanical".to_string(), "haiku".to_string());
 
-        let report = semantic_validate_config(&config, &client).await;
+        let report = semantic_validate_config(&config, Some(&client)).await;
         let model_warnings = report
             .schema_warnings
             .iter()
@@ -2743,7 +2355,7 @@ command = "claude"
 
         // A name that neither `[models]` nor the builtins know still warns.
         config.agent.default_model = "not-a-model".to_string();
-        let report = semantic_validate_config(&config, &client).await;
+        let report = semantic_validate_config(&config, Some(&client)).await;
         let missing = "agent.default_model references missing model 'not-a-model'".to_string();
         assert!(
             report.schema_warnings.contains(&missing),
@@ -2804,7 +2416,7 @@ command = "claude"
             },
         );
 
-        let report = semantic_validate_config(&config, &client).await;
+        let report = semantic_validate_config(&config, Some(&client)).await;
 
         assert_eq!(report.error_count(), 0);
         assert_eq!(report.warning_count(), 2);

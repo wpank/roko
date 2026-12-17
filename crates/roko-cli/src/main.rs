@@ -1677,12 +1677,12 @@ fn error_hint(msg: &str) -> Option<&'static str> {
         }
         if lower.contains("provider") {
             return Some(
-                "check the provider's API key: run `roko config check-secrets`, then \
+                "check the provider's API key: run `roko config secrets check`, then \
                  `roko config providers test --all`",
             );
         }
         return Some(
-            "check your API key: `roko config check-secrets` checks model provider keys; \
+            "check your API key: `roko config secrets check` checks model provider keys; \
              ROKO_API_KEY or `roko login` authenticates to roko serve",
         );
     }

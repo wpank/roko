@@ -31,16 +31,106 @@
 //! `write_file` or a plugin's editor either, and a role's restrictions are
 //! written once, in roko-std's profiles: tools outside them follow by the
 //! capabilities they need, which fails closed for a tool nothing names.
+//!
+//! What a role may do, as one answer ([`role_permissions`]), is its role
+//! grant within its tool loop's grant. Meta-agent delegation and serve's
+//! meta-agent grant ceilings, ACP's session ceiling, serve's default tools
+//! for a template, the built-in role manifest and `AgentIdentity` all read
+//! it, so none of them keeps a table of its own (gap-1149ce, Will's
+//! decision of 2026-12-17: the profiles win, and the network stays the
+//! researcher's).
 
 use std::collections::BTreeSet;
 
 use regex::Regex;
-use roko_core::ToolPermissions;
 use roko_core::tool::{ToolContext, ToolDef, ToolError, ToolPermission, ToolSource};
+use roko_core::{AgentRole, ToolPermissions};
 use roko_std::roles::{EXEC_TOOLS, MUTATING_TOOLS, WEB_TOOLS};
 use roko_std::tool::builtin::{STD_TOOL_NAMES, glob, grep, ls, read_file};
 
-use super::contract::{AgentContract, Invariant};
+use super::contract::{AgentContract, GovernanceRule, Invariant};
+
+/// What `role`'s agent may do in roko's own tool loop.
+///
+/// What its roko-std profile lets it run ([`EffectiveToolPolicy::role_grant`]
+/// of its contract), within the loop's grant ([`tool_loop_grant`]: the
+/// network to the researcher alone).
+///
+/// A role roko ships no contract for gets its profile's tools, not none: a
+/// contract that holds the tools its profile denies and nothing else. A role
+/// with neither a contract nor a profile gets what dispatch runs it under,
+/// the restricted fallback ([`AgentContract::load_or_restricted`]), which
+/// grants nothing: safety fails closed, and the meta-agent ceilings agree
+/// with dispatch ([`contract_or_profile`]). Dispatch runs every role without
+/// a contract under that fallback: a plan task, `roko run --role` and ACP
+/// declare only roles that have one.
+#[must_use]
+pub fn role_permissions(role: AgentRole) -> ToolPermissions {
+    grants(role_policy(role).granted())
+}
+
+/// The policy [`role_permissions`] reads.
+///
+/// `role`'s contract (or its profile's, see there) in a tool loop that grants
+/// what `role`'s would. A caller that lists the tools a role may run asks it
+/// ([`EffectiveToolPolicy::check`]).
+#[must_use]
+pub fn role_policy(role: AgentRole) -> EffectiveToolPolicy {
+    let contract = contract_or_profile(role);
+    EffectiveToolPolicy::of_contract(&contract, tool_loop_grant(Some(&contract)))
+}
+
+/// `role`'s bundled contract; for a role roko ships none for, a contract
+/// that holds only the tools its roko-std profile denies; and for a role
+/// with neither, the restricted contract [`AgentContract::load_or_restricted`]
+/// falls back to, which allows no tool.
+fn contract_or_profile(role: AgentRole) -> AgentContract {
+    let label = role.label();
+    AgentContract::load_for_role(label).unwrap_or_else(|_| {
+        let Some(profile) = roko_std::role_tool_profile(label) else {
+            return AgentContract::restricted(label);
+        };
+        let mut contract = AgentContract {
+            role: label.to_string(),
+            ..AgentContract::default()
+        };
+        if !profile.denied_tools.is_empty() {
+            contract.governance.push(GovernanceRule::ForbiddenTools(
+                profile
+                    .denied_tools
+                    .iter()
+                    .map(|tool| (*tool).to_string())
+                    .collect(),
+            ));
+        }
+        contract
+    })
+}
+
+/// The capabilities a tool loop under `contract` grants its tool calls: the
+/// dispatcher refuses a tool whose required permission they do not cover
+/// (`ToolPermission::satisfied_by`). Reading, writing, running commands and
+/// git are granted to every role, whose contract and tool profile allow or
+/// forbid those tools by name. The network is granted to the role whose
+/// roko-std profile reads the web, the researcher's alone
+/// (`roko_std::role_reads_the_web`), when its contract does not keep it off
+/// (`AgentContract::permits_network`, the rule the Codex CLI's sandbox
+/// follows too), so `web_fetch`, `web_search` and the MCP tools that reach
+/// the open world run only for it (gap-da31f2). No contract, or a role roko
+/// does not know, keeps the network off. The Claude CLI's hook holds an MCP
+/// call to the same grant.
+#[must_use]
+pub(crate) fn tool_loop_grant(contract: Option<&AgentContract>) -> ToolPermission {
+    ToolPermission {
+        read: true,
+        write: true,
+        exec: true,
+        git: true,
+        network: contract.is_some_and(|contract| {
+            roko_std::role_reads_the_web(&contract.role) && contract.permits_network()
+        }),
+    }
+}
 
 /// The tools a role needs to be allowed to read with ([`EffectiveToolPolicy`]).
 const READ_TOOLS: [&str; 4] = [read_file::NAME, grep::NAME, glob::NAME, ls::NAME];
@@ -193,6 +283,19 @@ impl EffectiveToolPolicy {
     #[must_use]
     pub const fn role_grant(&self) -> ToolPermission {
         self.role_grant
+    }
+
+    /// What the role may do under this policy: its role grant within what
+    /// the tool loop grants ([`role_permissions`]).
+    #[must_use]
+    pub const fn granted(&self) -> ToolPermission {
+        ToolPermission {
+            read: self.role_grant.read && self.loop_grant.read,
+            write: self.role_grant.write && self.loop_grant.write,
+            exec: self.role_grant.exec && self.loop_grant.exec,
+            git: self.role_grant.git && self.loop_grant.git,
+            network: self.role_grant.network && self.loop_grant.network,
+        }
     }
 
     /// Whether the role may run `def`: its name rules, then the capabilities
@@ -352,6 +455,135 @@ mod tests {
         ] {
             assert_eq!(grant(role), expected, "{role}");
         }
+    }
+
+    /// The capability names `permissions` grants, in a fixed order.
+    fn named(permissions: ToolPermissions) -> String {
+        [
+            (permissions.read, "read"),
+            (permissions.write, "write"),
+            (permissions.exec, "exec"),
+            (permissions.git, "git"),
+            (permissions.network, "network"),
+        ]
+        .into_iter()
+        .filter_map(|(granted, name)| granted.then_some(name))
+        .collect::<Vec<_>>()
+        .join(" ")
+    }
+
+    /// gap-1149ce (Will, 2026-12-17: the profiles win, the network stays the
+    /// researcher's): what every role may do comes from its roko-std profile
+    /// through its contract's policy, within its tool loop's grant. A role
+    /// with a bundled contract gets that contract's role grant; one without
+    /// gets its profile's tools; one with neither gets nothing (the lead's
+    /// fail-closed rule); only the researcher keeps the network.
+    #[test]
+    fn agent_role_tool_permissions_follow_the_profiles() {
+        for role in std::iter::once(AgentRole::Conductor).chain(AgentRole::ALL_AGENTS) {
+            let expected = match role {
+                AgentRole::Researcher => "read network",
+                AgentRole::Implementer | AgentRole::AutoFixer => "read write exec git",
+                AgentRole::Strategist | AgentRole::Architect | AgentRole::PrePlanner => "read",
+                AgentRole::Auditor | AgentRole::QuickReviewer | AgentRole::Critic => "read exec",
+                AgentRole::Scribe | AgentRole::DocVerifier => "read write",
+                // Neither a contract nor a profile: the restricted fallback.
+                _ => "",
+            };
+            let permissions = role_permissions(role);
+            assert_eq!(named(permissions), expected, "{role}");
+
+            // The same answer as the policy a tool loop under the role's
+            // contract holds its calls to.
+            let contract = contract_or_profile(role);
+            let policy =
+                EffectiveToolPolicy::of_contract(&contract, tool_loop_grant(Some(&contract)));
+            assert_eq!(permissions, grants(policy.granted()), "{role}");
+            assert_eq!(
+                permissions.network,
+                role == AgentRole::Researcher,
+                "{role}: the network is the researcher's alone"
+            );
+        }
+    }
+
+    /// gap-1149ce: a role roko ships no contract for but that has a profile
+    /// gets its profile's tools, not none (Will's decision). The critic (the
+    /// reviewer's profile) may read and run commands but not edit, the
+    /// pre-planner (the strategist's) only read, and the doc-verifier (the
+    /// scribe's) read and write.
+    #[test]
+    fn a_role_without_a_contract_gets_its_profiles_tools() {
+        for (role, expected) in [
+            (AgentRole::Critic, "read exec"),
+            (AgentRole::PrePlanner, "read"),
+            (AgentRole::DocVerifier, "read write"),
+        ] {
+            assert!(
+                AgentContract::load_for_role(role.label()).is_err(),
+                "{role} has a bundled contract now; pick another role"
+            );
+            assert!(
+                roko_std::role_tool_profile(role.label()).is_some(),
+                "{role}"
+            );
+            assert_eq!(named(role_permissions(role)), expected, "{role}");
+        }
+    }
+
+    /// gap-1149ce, fail closed (the lead, 2026-12-17): a role with neither a
+    /// bundled contract nor a roko-std profile may do exactly what dispatch
+    /// runs it under, the restricted fallback (`load_or_restricted`), which
+    /// grants nothing. So the meta-agent ceilings and every other reader of
+    /// `role_permissions` agree with what dispatch runs.
+    #[test]
+    fn a_role_with_neither_contract_nor_profile_gets_the_restricted_grant() {
+        let profile_less: Vec<AgentRole> = std::iter::once(AgentRole::Conductor)
+            .chain(AgentRole::ALL_AGENTS)
+            .filter(|role| {
+                AgentContract::load_for_role(role.label()).is_err()
+                    && roko_std::role_tool_profile(role.label()).is_none()
+            })
+            .collect();
+        for role in [
+            AgentRole::Conductor,
+            AgentRole::Refactorer,
+            AgentRole::MergeResolver,
+            AgentRole::IntegrationTester,
+        ] {
+            assert!(profile_less.contains(&role), "{role}: {profile_less:?}");
+        }
+        for role in profile_less {
+            let dispatched = AgentContract::load_or_restricted(role.label());
+            let dispatch_policy =
+                EffectiveToolPolicy::of_contract(&dispatched, tool_loop_grant(Some(&dispatched)));
+            assert_eq!(
+                role_permissions(role),
+                grants(dispatch_policy.granted()),
+                "{role}: what dispatch runs it under"
+            );
+            assert_eq!(
+                named(role_permissions(role)),
+                "",
+                "{role}: the restricted fallback grants nothing"
+            );
+        }
+    }
+
+    /// gap-1149ce: a tool loop's network is the researcher's alone, whatever
+    /// the role's profile names; no contract keeps it off.
+    #[test]
+    fn only_the_researchers_tool_loop_reaches_the_network() {
+        for role in std::iter::once(AgentRole::Conductor).chain(AgentRole::ALL_AGENTS) {
+            let contract = contract_or_profile(role);
+            assert_eq!(
+                tool_loop_grant(Some(&contract)).network,
+                role == AgentRole::Researcher,
+                "{role}"
+            );
+        }
+        assert!(!tool_loop_grant(None).network);
+        assert!(!tool_loop_grant(Some(&AgentContract::restricted("researcher"))).network);
     }
 
     /// gap-5a09e2: a role that may not edit files may not edit them through

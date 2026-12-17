@@ -493,15 +493,17 @@ pub(crate) async fn emit_acp_efficiency_event(workdir: &Path, event: AgentEffici
 }
 
 /// Intersect the ACP client's session declarations with the selected role's
-/// permission ceiling. The editor's allow and always-allow decisions remain a
-/// separate per-call gate in `AcpBuiltinToolHandler`.
+/// permission ceiling: what the mode's role may do
+/// (`roko_agent::safety::role_permissions`, from its roko-std profile). The
+/// editor's allow and always-allow decisions remain a separate per-call gate
+/// in `AcpBuiltinToolHandler`.
 pub(crate) fn derive_acp_tool_capabilities(
     mode: AcpMode,
     client: &ClientCapabilities,
     has_session_mcp: bool,
     trusted_actions: &HashSet<PermissionAction>,
 ) -> ToolPermission {
-    let role = mode.role().tool_permissions();
+    let role = roko_agent::safety::role_permissions(mode.role());
     let fs = client.fs.as_ref();
     let mcp = client.mcp_servers == Some(true) && has_session_mcp;
     let write = fs.map_or_else(

@@ -117,7 +117,7 @@ unknown value falls back to `full` with a warning. On a Graph run only `focused`
 (bounded by `[gates] impact_timeout_ms`) finds exactly one changed target, a simple authored `cargo test -p <pkg>`
 step is narrowed to that target (`--test <name>`, or `--lib -- <module>::`). In any doubt the authored steps run as
 written. `none` and `structural` are inert on a Graph run: the run warns once that they are, and
-`roko config doctor` reports it.
+`roko config validate` reports it.
 
 `[gates] compile_concurrency` (default 1; `ROKO_COMPILE_CONCURRENCY`) is how many of the runner's verify steps
 that run `cargo` may compile at once per repository. A step waits for a slot before its timeout starts; the slots

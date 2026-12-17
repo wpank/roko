@@ -9,7 +9,7 @@ goal = "core"
 size = "L"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-17
 source = "audit agent-cmd CMD-10 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/config_cmd.rs::ConfigCmd", "crates/roko-cli/src/config_cmd.rs"]
@@ -43,6 +43,22 @@ work is in flight). (2)/(3) change spellings the docs and the guide use (`config
 so they need the alias plan the lead chooses. (5) The library `config_cmd.rs` holds the config file writers
 (`write_checked_config`, `append_checked_config`), validate, migrate, edit and doctor as well as the wizard, so
 `config_wizard.rs` would misname it; a split, not a rename, is the fix.
+
+2026-12-17 (R2-16 decide, branch work/r2-decide-config): steps (1) and (2) are done. (1), Will's decision
+"provider keys in ~/.roko/.env": `roko config secrets set|get|list|rotate NAME [VALUE]` keeps a provider key in
+`~/.roko/.env` (the file every command loads first); `--project` keeps a `namespace.key` secret in
+`.roko/secrets.toml` as before; `roko config secrets check` is the old `check-secrets`; `roko setup` and
+`config set` of a secret key write through the same `.env` writer (`roko_cli::secrets::set_env_file_var`);
+`config set-secret` and `config check-secrets` are hidden aliases that print their replacement (c5fcf7fbf; it
+also fixed bug-be0959, `check-secrets` panicking on any `${VAR}`). (2) `roko config validate [--quick]` is the one
+config health check (it reports the settings `plan run` ignores, `--quick` leaves out the base URL probes);
+`config doctor` runs `validate --quick` and `config providers validate` runs `validate`, both hidden aliases that
+print their replacement (abed6554c). Left: (3) one onboarding path: `roko config init` (the global-config wizard,
+`run_init_wizard`, eight flags) still sits beside `roko setup` and `roko init`; the plan stays `roko setup --global`
+with the wizard's flags and `config init`/`config wizard` as hidden aliases with a notice (README.md's "Config
+management" and CLAUDE.md name `config init`; the Hermes plugin runs only `roko init` and `config preset
+chat-host`, which stay). (5) the library `src/config_cmd.rs` split is still open. The aliases go after one
+release: delete `ConfigCmd::{SetSecret, CheckSecrets, Doctor}` and `ConfigProviderCmd::Validate` then.
 
 ## Plan
 

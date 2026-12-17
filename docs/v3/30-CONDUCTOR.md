@@ -47,7 +47,7 @@
 > evaluation, so the Conductor has no watcher for them (find-06bbc6, find-a2f66a). A plan's
 > spend is held to its budget before each model call, and disk admission serialises attempts
 > under disk pressure. The `[conductor.watchers.*]` keys of those watchers parse and do
-> nothing, and `plan run` and `roko config doctor` report a set one as inert.
+> nothing, and `plan run` and `roko config validate` report a set one as inert.
 
 ### Implementation sources
 

@@ -2,6 +2,7 @@
 
 use crate::*;
 use indexmap::IndexMap;
+use roko_cli::secrets::{SecretScope, SecretsCmd};
 use roko_core::config::model_registry::cheapest_builtin_model;
 use roko_core::tool::{ToolRegistry, ToolSource};
 use roko_fs::RokoLayout;
@@ -82,7 +83,10 @@ pub(crate) enum ConfigCmd {
     },
     /// Print the resolved global + project + env config paths.
     Path,
-    /// Print basic config health without modifying files.
+    /// `roko config validate --quick`, under the name the published guides
+    /// use; it says so on stderr. Hidden, and kept for one release
+    /// (find-026cb8).
+    #[command(hide = true)]
     Doctor,
     /// Open $EDITOR on the chosen config file.
     Edit {
@@ -112,17 +116,31 @@ pub(crate) enum ConfigCmd {
         #[arg(long, conflicts_with = "project")]
         global: bool,
     },
-    /// Store a secret in `~/.roko/.env` as `NAME=VALUE`.
+    /// `roko config secrets set NAME VALUE`, under the name the published
+    /// guides use; it says so on stderr. Hidden, and kept for one release
+    /// (find-026cb8).
+    #[command(hide = true)]
     SetSecret {
-        /// Secret name.
+        /// The provider key's variable, such as `ANTHROPIC_API_KEY`.
         name: String,
-        /// Secret value.
+        /// Its value.
         value: String,
     },
-    /// Check `${VAR}` references in config and validate referenced secrets.
+    /// `roko config secrets check`, under the name the published guides
+    /// use; it says so on stderr. Hidden, and kept for one release
+    /// (find-026cb8).
+    #[command(hide = true)]
     CheckSecrets,
-    /// Validate `roko.toml` syntax, schema, and semantic references.
-    Validate,
+    /// Check `roko.toml`, roko's one config health check: syntax, schema, the
+    /// loader's invariants, provider and model references, unset API key
+    /// variables, the settings `plan run` ignores, and whether each
+    /// provider's base URL answers.
+    Validate {
+        /// Leave out the network probes of the providers' base URLs: every
+        /// other check is offline.
+        #[arg(long)]
+        quick: bool,
+    },
     /// Migrate a legacy project `roko.toml` into explicit provider/model tables.
     Migrate {
         /// Print the proposed migration without writing changes.
@@ -176,8 +194,15 @@ pub(crate) enum ConfigCmd {
         cmd: PluginCmd,
     },
     // ── Secrets ─────────────────────────────────────────────────────
-    /// Manage profile-aware secrets (set, get, list, rotate).
+    /// Keep provider keys in `~/.roko/.env`, which every roko command loads
+    /// (set, get, list, rotate), and check the config's `${VAR}` references
+    /// (check). With `--project`: the workspace's namespaced secrets in
+    /// `.roko/secrets.toml`.
     Secrets {
+        /// Work on the workspace's `.roko/secrets.toml` (`namespace.key`
+        /// secrets that webhook triggers read) instead of `~/.roko/.env`.
+        #[arg(long, global = true)]
+        project: bool,
         #[command(subcommand)]
         cmd: roko_cli::SecretsCmd,
     },
@@ -237,7 +262,10 @@ pub(crate) enum ConfigProviderCmd {
     },
     /// Show all known providers from the built-in catalog with availability status.
     Catalog,
-    /// Validate provider and model config semantics (early failure checks).
+    /// `roko config validate`, which checks the providers and models with
+    /// the rest of the config; it says so on stderr. Hidden, and kept for
+    /// one release (find-026cb8).
+    #[command(hide = true)]
     Validate,
 }
 
@@ -315,8 +343,14 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
         ConfigCmd::Preset { cmd } => {
             return super::config_preset::cmd_config_preset(cli, cmd).await;
         }
-        ConfigCmd::Secrets { cmd } => {
-            roko_cli::secrets::dispatch_secrets(&cmd, &resolve_workdir(cli)).await
+        ConfigCmd::Secrets { project, mut cmd } => {
+            ask_for_missing_value(&mut cmd)?;
+            let scope = if project {
+                SecretScope::Project
+            } else {
+                SecretScope::User
+            };
+            roko_cli::secrets::dispatch_secrets(&cmd, scope, &resolve_workdir(cli)).await
         }
         ConfigCmd::Mcp { cmd } => super::mcp::dispatch_mcp_cmd(&cmd, &resolve_workdir(cli)).await,
         ConfigCmd::Init {
@@ -353,8 +387,8 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             config_cmd::cmd_path(&wd)
         }
         ConfigCmd::Doctor => {
-            let wd = resolve_workdir(cli);
-            config_cmd::cmd_doctor(&wd)
+            renamed("doctor", "validate --quick");
+            config_cmd::cmd_validate(&resolve_workdir(cli), true).await
         }
         ConfigCmd::Edit { global, project } => {
             let wd = resolve_workdir(cli);
@@ -370,19 +404,26 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             let wd = resolve_workdir(cli);
             config_cmd::cmd_set(&wd, config_set_target(project), &key, &value)
         }
-        ConfigCmd::SetSecret { name, value } => config_cmd::cmd_set_secret(&name, &value),
+        ConfigCmd::SetSecret { name, value } => {
+            renamed("set-secret", "secrets set");
+            let set = SecretsCmd::Set {
+                name,
+                value: Some(value),
+            };
+            roko_cli::secrets::dispatch_secrets(&set, SecretScope::User, &resolve_workdir(cli))
+                .await
+        }
         ConfigCmd::CheckSecrets => {
-            let wd = resolve_workdir(cli);
-            config_cmd::cmd_check_secrets(&wd)
+            renamed("check-secrets", "secrets check");
+            roko_cli::secrets::check_config_secrets(&resolve_workdir(cli)).await
         }
         ConfigCmd::Export { env, output } => {
             let wd = resolve_workdir(cli);
             cmd_export(&wd, env.as_deref(), output.as_deref())?;
             Ok(())
         }
-        ConfigCmd::Validate => {
-            let wd = resolve_workdir(cli);
-            config_cmd::cmd_validate(&wd).await
+        ConfigCmd::Validate { quick } => {
+            config_cmd::cmd_validate(&resolve_workdir(cli), quick).await
         }
         ConfigCmd::Migrate { dry_run, yes } => {
             let wd = resolve_workdir(cli);
@@ -404,6 +445,33 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
         }
     };
     done.map(|()| EXIT_SUCCESS)
+}
+
+/// Say on stderr, in one line, that `roko config <old>` runs `roko config
+/// <new>`, under which the help lists it; the old spelling stays one release
+/// for the guides that name it (find-026cb8).
+fn renamed(old: &str, new: &str) {
+    eprintln!(
+        "note: `roko config {old}` is `roko config {new}` now; the old spelling goes in a \
+         later release"
+    );
+}
+
+/// Ask for the value a `set` or `rotate` was given no value for, without
+/// echo, when stdin is a terminal; piped stdin is read by the command
+/// itself.
+fn ask_for_missing_value(cmd: &mut SecretsCmd) -> Result<()> {
+    let Some(name) = cmd.missing_value().map(str::to_string) else {
+        return Ok(());
+    };
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return Ok(());
+    }
+    eprint!("Value for {name} (not shown): ");
+    std::io::Write::flush(&mut std::io::stderr())?;
+    let value = super::auth::read_password_from_terminal()?;
+    cmd.supply_value(value.trim().to_string());
+    Ok(())
 }
 
 /// `roko config init`: the setup wizard, with the flags as its answers;
@@ -505,8 +573,8 @@ async fn dispatch_providers(cli: &Cli, cmd: ConfigProviderCmd) -> Result<()> {
             Ok(())
         }
         ConfigProviderCmd::Validate => {
-            let wd = resolve_workdir(cli);
-            config_cmd::cmd_validate(&wd).await
+            renamed("providers validate", "validate");
+            config_cmd::cmd_validate(&resolve_workdir(cli), false).await
         }
     }
 }

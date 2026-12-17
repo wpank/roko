@@ -259,19 +259,18 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | Command | What it does |
 |---|---|
 | `roko config init/show/path/edit/set` | Core config management |
-| `roko config doctor` | Print basic config health without modifying files |
-| `roko config validate/migrate` | Schema validation, legacy migration |
-| `roko config set-secret/check-secrets` | Secret management |
+| `roko config validate [--quick]` | The one config health check: syntax, schema, invariants, references, unset key variables, settings `plan run` ignores, and (without `--quick`) each provider's base URL. `config doctor` (`--quick`) and `config providers validate` are hidden aliases for one release |
+| `roko config migrate` | Legacy config migration |
 | `roko config export` | Export config as environment variables for a deployment target |
 | `roko config env` | List all recognized environment variables with descriptions |
 | `roko config providers list/health/test` | LLM provider inspection |
-| `roko config providers available/discover/add/catalog/validate` | Provider discovery and setup |
+| `roko config providers available/discover/add/catalog` | Provider discovery and setup |
 | `roko config models list/route` | Model inspection and routing |
 | `roko config subscriptions list/add/remove` | Event subscriptions |
 | `roko config events` | Configured event sources |
 | `roko config experiments` | Model A/B experiments |
 | `roko config plugins list/install/remove/audit/publish` | Plugin management |
-| `roko config secrets set/get/list/rotate` | Profile-aware secrets |
+| `roko config secrets set/get/list/rotate/check` | Provider keys in `~/.roko/.env` (`--project`: a workspace's `namespace.key` secrets in `.roko/secrets.toml`); `check` checks the config's `${VAR}` references. `config set-secret`/`check-secrets` are hidden aliases for one release |
 | `roko config mcp list/test/add` | MCP server configuration |
 | `roko config preset gates/routing/budget/model` | Apply validated config presets (with --dry-run, --yes) |
 

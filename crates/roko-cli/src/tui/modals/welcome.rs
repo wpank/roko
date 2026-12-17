@@ -38,14 +38,12 @@ pub fn render_welcome(frame: &mut Frame<'_>, area: Rect, initialized: bool, them
         lines.push(Line::from(Span::styled("  Next steps:", theme.text())));
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
-            Span::styled("    roko config set-secret", theme.accent()),
-            Span::styled(" ANTHROPIC_API_KEY ", theme.text()),
-            Span::styled("<key>", theme.muted()),
+            Span::styled("    roko config secrets set", theme.accent()),
+            Span::styled(" ANTHROPIC_API_KEY", theme.text()),
         ]));
         lines.push(Line::from(vec![
-            Span::styled("    roko config set-secret", theme.accent()),
-            Span::styled(" OPENAI_API_KEY ", theme.text()),
-            Span::styled("<key>", theme.muted()),
+            Span::styled("    roko config secrets set", theme.accent()),
+            Span::styled(" OPENAI_API_KEY", theme.text()),
         ]));
         lines.push(Line::from(""));
         lines.push(Line::from(vec![

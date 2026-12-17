@@ -1,0 +1,53 @@
++++
+id = "find-a84e5a"
+kind = "finding"
+title = "roko-gateway has no dependent left, and serve's ServerEvent::Inference* variants and AgentCapability::Inference outlive the routes find-83dd18 removed"
+status = "open"
+triage = "verified"
+severity = "p3"
+goal = "core"
+size = "M"
+subsystem = ["roko-gateway"]
+created = 2026-12-17
+updated = 2026-12-17
+last_verified = 2026-12-17
+source = "find-b54aa9 split (refactor round 2, R2-16, 2026-12-17)"
+discovered_from = "find-b54aa9"
+anchors = ["crates/roko-gateway/src/lib.rs", "crates/roko-serve/src/events.rs"]
+links = { depends_on = [], blocks = [], related = ["find-b54aa9", "find-83dd18"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "! grep -rq 'ServerEvent::Inference' crates/roko-serve/src"
++++
+
+## Problem
+
+`crates/roko-gateway` has no dependent: no workspace crate's `Cargo.toml` names it since find-83dd18 removed serve's
+`/api/inference/*`, `/api/gateway/*` and `/api/rate-limits` routes (refactor round 2, 2026-12-16), and its own
+`gateway_routes` router was never mounted (audit SERVE-07). Two leftovers went with the routes: roko-serve's
+`ServerEvent::InferenceStarted/Completed/Failed` (`crates/roko-serve/src/events.rs`) are no longer published, and
+`AgentCapability::Inference`, which agent tokens persist, authorizes no route.
+
+## Why it matters
+
+A workspace member that nothing builds against still costs CI time, docs rows and the next reader's attention, and
+the unpublished event variants and the capability look live. find-b54aa9 split it off: Will's decision there ("keep
+both") covers `/api/meta/agents` and `/api/team` only.
+
+## Where
+
+`crates/roko-gateway/` (the crate and its README), the workspace `Cargo.toml` members, `docs/README.md`'s crate
+row, `crates/roko-serve/src/events.rs` (the three `ServerEvent::Inference*` variants and their mapping around
+line 1204), `AgentCapability::Inference` (agent tokens persist it: keep it readable on load).
+
+## Plan
+
+SERVE-07's open choice (`tmp/refactor-2026-12-09/audit/serve.md`): park roko-gateway behind a feature (decision
+9201's pattern) or delete it. Either way drop the three unpublished `ServerEvent::Inference*` variants, and make
+`AgentCapability::Inference` a value that still deserializes from a stored token but grants nothing (or remove it
+with a serde alias), with a test that an old token still loads.
+
+## Done when
+
+No default-build crate depends on roko-gateway or it is gone; `rg -n 'ServerEvent::Inference' crates/roko-serve/src`
+is empty; the token-load test passes.

@@ -766,8 +766,9 @@ mod tests {
     /// find-c4e0f8: a reaction to a template dispatch's external action is
     /// no settled verdict, so the feedback it brings is stored as a signal
     /// and trains nothing: the router and the experiment store stay as they
-    /// were, byte for byte, though the template runs an experiment, the
-    /// episode names its variant and the reaction is positive.
+    /// were, byte for byte, though the episode names an experiment variant
+    /// (as an episode recorded before find-12cf1f can) and the reaction is
+    /// positive.
     #[tokio::test]
     async fn external_feedback_trains_no_router_and_settles_no_trial() {
         use std::sync::Arc;
@@ -776,7 +777,7 @@ mod tests {
 
         use crate::deploy::create_backend;
         use crate::runtime::NoOpRuntime;
-        use crate::templates::{AgentTemplate, TemplateExperiment, TemplateOutputFormat};
+        use crate::templates::{AgentTemplate, TemplateOutputFormat};
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let workdir = tmp.path().to_path_buf();
@@ -829,12 +830,6 @@ mod tests {
                 mcp_servers: Vec::new(),
                 allowed_tools: Vec::new(),
                 denied_tools: Vec::new(),
-                experiment: Some(TemplateExperiment {
-                    name: "template-experiment".into(),
-                    variants: vec!["variant-a".into()],
-                    metric: "merged".into(),
-                    measured_by: "the pull request merged".into(),
-                }),
                 provider: None,
             })
             .expect("insert the template");

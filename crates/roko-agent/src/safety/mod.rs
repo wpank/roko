@@ -108,7 +108,7 @@ pub use recursive::{
 pub use result_filter::ResultFilter;
 pub use sandbox::{SandboxLevel, SandboxPolicy};
 pub use taint_propagation::{PropagationAudit, TaintReason, TaintTracker};
-pub use tool_policy::EffectiveToolPolicy;
+pub use tool_policy::{EffectiveToolPolicy, role_permissions, role_policy};
 pub use witness::{IntegrityViolation, VertexKind, WitnessDag, WitnessLogger, WitnessVertex};
 
 // ─── Orchestrator-level safety violation types (AGT-01) ────────────────────

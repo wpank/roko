@@ -27,7 +27,7 @@ use roko_agent::lifecycle::{
 use roko_agent::metamorphosis::role_transition_allowed;
 use roko_agent::safety::{
     MAX_META_AGENT_GRANT_TTL_SECS, MetaAgentGrant, RecursiveSafetyEvidence, RecursiveSafetyMonitor,
-    intersect_tools,
+    intersect_tools, role_permissions,
 };
 use roko_core::AgentRole;
 use roko_core::corrigibility::{ActionContext, CorrigibilityHead, HeadVerdict};
@@ -195,6 +195,10 @@ impl MetaAgentRuntime {
 }
 
 /// Authenticated meta-agent proposal, validation, and morph routes.
+///
+/// No client calls them; they stay as the meta-agent half of the parked arena
+/// feature, whose `chain` build produces the evidence activation consumes
+/// (find-b54aa9).
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/meta/agents", get(list_agents).post(propose_agent))
@@ -551,7 +555,7 @@ async fn morph_agent(
             }
             let mut narrowed_grant = record.grant.clone();
             narrowed_grant.tools =
-                intersect_tools(narrowed_grant.tools, request.role.tool_permissions());
+                intersect_tools(narrowed_grant.tools, role_permissions(request.role));
             if narrowed_grant.expires_at.is_none_or(|expiry| expiry <= now) {
                 return Err(ApiError::forbidden("meta-agent grant expired during morph"));
             }
@@ -875,7 +879,7 @@ async fn verify_arena_acceptance(
 
 fn validate_root_grant(proposal: &MetaAgentRecord, observed_at: u64) -> Result<(), String> {
     let mut ceiling = proposal.grant.clone();
-    ceiling.tools = proposal.role.tool_permissions();
+    ceiling.tools = role_permissions(proposal.role);
     ceiling.data_scopes = BTreeSet::from(["*".to_string()]);
     ceiling.network_hosts = BTreeSet::from(["*".to_string()]);
     ceiling.max_cost_usd = proposal.limits.max_lineage_cost_usd;
@@ -1255,7 +1259,7 @@ fn canonical_safety_evidence(evidence: &RecursiveSafetyEvidence) -> bool {
 fn valid_exact_morph_state(record: &MetaAgentRecord) -> bool {
     if intersect_tools(
         record.activation_grant.tools,
-        record.activation_role.tool_permissions(),
+        role_permissions(record.activation_role),
     ) != record.activation_grant.tools
     {
         return false;
@@ -1267,7 +1271,7 @@ fn valid_exact_morph_state(record: &MetaAgentRecord) -> bool {
         (Some(previous_role), Some(previous_grant)) => {
             let mut expected_current = record.activation_grant.clone();
             expected_current.tools =
-                intersect_tools(expected_current.tools, record.role.tool_permissions());
+                intersect_tools(expected_current.tools, role_permissions(record.role));
             previous_role == record.activation_role
                 && previous_grant == &record.activation_grant
                 && record.role != record.activation_role
@@ -2001,7 +2005,7 @@ mod tests {
         no_history.role = AgentRole::Auditor;
         no_history.grant.tools = intersect_tools(
             no_history.activation_grant.tools,
-            AgentRole::Auditor.tool_permissions(),
+            role_permissions(AgentRole::Auditor),
         );
         let store = MetaStore {
             records: BTreeMap::from([(no_history.id.clone(), no_history)]),
@@ -2017,7 +2021,7 @@ mod tests {
         forged_history.role = AgentRole::Auditor;
         forged_history.grant.tools = intersect_tools(
             forged_history.activation_grant.tools,
-            AgentRole::Auditor.tool_permissions(),
+            role_permissions(AgentRole::Auditor),
         );
         forged_history.previous_role = Some(forged_history.activation_role);
         let mut widened_history = forged_history.activation_grant.clone();

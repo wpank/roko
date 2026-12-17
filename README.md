@@ -225,8 +225,8 @@ without it, force one rebuild with `touch crates/roko-serve/build.rs`.
 
 ### 2. Set up a workspace
 
-Put your API keys in `~/.roko/.env` first (`roko setup` creates the file), then run `roko init`
-at the root of your project:
+Put your API keys in `~/.roko/.env` first (`roko config secrets set ANTHROPIC_API_KEY` asks for
+one and keeps it there), then run `roko init` at the root of your project:
 
 ```bash
 cd path/to/your-project

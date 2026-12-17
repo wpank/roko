@@ -220,7 +220,7 @@ Specialized doctor variants:
 ```bash
 roko doctor disk       # Disk space, stale targets, worktrees
 roko doctor network    # Provider reachability, mesh connectivity
-roko config doctor     # Config-specific health
+roko config validate   # Config-specific health
 ```
 
 ---

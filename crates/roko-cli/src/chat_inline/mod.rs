@@ -12,7 +12,8 @@
 //! - `types` -- core types (`Phase`, `ChatSession`, `ChatBackend`, etc.)
 //! - `input` -- input buffer, completion dropdown, history search, command palette
 //! - `session` -- session construction, persistence, model helpers
-//! - `commands` -- the slash commands
+//! - `commands` -- the slash commands: one table that `/help`, completion
+//!   and the palette read, and one function per command
 //! - `dispatch` -- sending a turn to the backend
 //! - `decompose` -- splitting a multi-task message into sub-tasks
 //! - `render` -- viewport rendering
@@ -44,7 +45,9 @@ pub(crate) use session::{
     turn_result_to_dispatch_result,
 };
 #[cfg(test)]
-pub(crate) use types::{ChatBackend, ChatInlineDispatchError, ChatSession, Phase, SLASH_COMMANDS};
+pub(crate) use commands::SLASH_COMMANDS;
+#[cfg(test)]
+pub(crate) use types::{ChatBackend, ChatInlineDispatchError, ChatSession, Phase};
 
 #[cfg(test)]
 mod tests;

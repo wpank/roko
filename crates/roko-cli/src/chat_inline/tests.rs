@@ -1093,6 +1093,53 @@ fn slash_commands_over_http_say_what_the_agent_owns() {
     assert!(shows(&out, "reset     conversation cleared"), "{out:?}");
 }
 
+/// Every command of the table is in `/help`, with its use and what it
+/// does, and completion and the palette offer it (find-36bfdd).
+#[test]
+fn every_slash_command_is_in_help_and_completion() {
+    let (help, _) = slash(&mut http_chat(), "/help");
+    let mut completion = CompletionState::new();
+    completion.update("/");
+    let mut palette = CommandPalette::new();
+    palette.open();
+
+    for command in SLASH_COMMANDS {
+        assert!(
+            help.iter()
+                .any(|line| line.contains(command.usage) && line.contains(command.help)),
+            "{} is not in /help: {help:?}",
+            command.name
+        );
+        for (offered, matches) in [("completion", &completion.matches), ("palette", &palette.matches)] {
+            assert!(
+                matches
+                    .iter()
+                    .any(|m| m.command == command.name && m.description == command.help),
+                "{offered} does not offer {}",
+                command.name
+            );
+        }
+    }
+}
+
+/// Edges a table of commands changed: a word that only starts a command's
+/// (`/logout`) is no command, a command given words it does not take runs
+/// as itself, and one that needs an argument says how to use it.
+#[test]
+fn slash_commands_are_found_by_their_word() {
+    let mut chat = http_chat();
+    let (out, _) = slash(&mut chat, "/logout");
+    assert!(shows(&out, "command: /logout"), "{out:?}");
+    let (out, _) = slash(&mut chat, "/file");
+    assert!(shows(&out, "usage     /file <path>"), "{out:?}");
+    let (out, _) = slash(&mut chat, "/config set");
+    assert!(shows(&out, "usage: /config set <key> <value>"), "{out:?}");
+    let (out, _) = slash(&mut chat, "/agent list");
+    assert!(shows(&out, "current   test"), "{out:?}");
+    let (out, exit) = slash(&mut chat, "/q");
+    assert!(exit && out.is_empty(), "{out:?}");
+}
+
 #[test]
 fn slash_commands_shared_by_every_chat() {
     let dir = tempfile::tempdir().expect("tempdir");

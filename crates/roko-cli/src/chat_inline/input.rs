@@ -1,6 +1,6 @@
 //! Input buffer, completion dropdown, history search, and command palette.
 
-use super::types::SLASH_COMMANDS;
+use super::commands::SLASH_COMMANDS;
 
 // ---------------------------------------------------------------------------
 // Fuzzy matching
@@ -115,9 +115,9 @@ impl CompletionState {
             // Show all commands when user types just `/`
             SLASH_COMMANDS
                 .iter()
-                .map(|&(cmd, desc)| CompletionMatch {
-                    command: cmd,
-                    description: desc,
+                .map(|command| CompletionMatch {
+                    command: command.name,
+                    description: command.help,
                     score: 0,
                     matched_indices: Vec::new(),
                 })
@@ -125,12 +125,12 @@ impl CompletionState {
         } else {
             SLASH_COMMANDS
                 .iter()
-                .filter_map(|&(cmd, desc)| {
+                .filter_map(|command| {
                     // Match against the command without the leading `/`
-                    let cmd_body = &cmd[1..];
+                    let cmd_body = &command.name[1..];
                     fuzzy_match(filter, cmd_body).map(|(score, indices)| CompletionMatch {
-                        command: cmd,
-                        description: desc,
+                        command: command.name,
+                        description: command.help,
                         score,
                         // Offset indices by 1 to account for the leading `/`
                         matched_indices: indices.into_iter().map(|i| i + 1).collect(),
@@ -304,9 +304,9 @@ impl CommandPalette {
             // Show all commands
             self.matches = SLASH_COMMANDS
                 .iter()
-                .map(|&(cmd, desc)| CompletionMatch {
-                    command: cmd,
-                    description: desc,
+                .map(|command| CompletionMatch {
+                    command: command.name,
+                    description: command.help,
                     score: 0,
                     matched_indices: Vec::new(),
                 })
@@ -314,10 +314,10 @@ impl CommandPalette {
         } else {
             let mut matches: Vec<CompletionMatch> = SLASH_COMMANDS
                 .iter()
-                .filter_map(|&(cmd, desc)| {
+                .filter_map(|command| {
                     // Search both command name and description
-                    let cmd_match = fuzzy_match(&self.query, &cmd[1..]);
-                    let desc_match = fuzzy_match(&self.query, desc);
+                    let cmd_match = fuzzy_match(&self.query, &command.name[1..]);
+                    let desc_match = fuzzy_match(&self.query, command.help);
                     let best = match (cmd_match, desc_match) {
                         (Some((s1, i1)), Some((s2, _))) => {
                             if s1 >= s2 {
@@ -330,8 +330,8 @@ impl CommandPalette {
                         (None, None) => None,
                     };
                     best.map(|(score, indices)| CompletionMatch {
-                        command: cmd,
-                        description: desc,
+                        command: command.name,
+                        description: command.help,
                         score,
                         matched_indices: indices,
                     })

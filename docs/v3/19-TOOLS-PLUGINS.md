@@ -950,27 +950,18 @@ of its primary inputs.
 
 ### 14.1 roko.toml
 
-`[tools]` (`ToolsConfig`, `crates/roko-core/src/config/tools.rs`) takes these keys and no
-others:
-
-```toml
-[tools]
-allow = ["bash", "web_fetch"]     # always available, beside a profile's tools
-deny = ["write_file"]             # never available; wins over allow
-
-[tools.profiles.research]
-extra_tools = ["web_search", "web_fetch"]
-excluded_tools = ["write_file", "edit_file"]
-```
-
-roko parses the section and hot-reloads it, but no tool call reads it yet. To narrow what a
-role's agent may run, list its tools in `[agent.roles.<role>] tools` (globs), which the tool
-policy applies:
+To narrow what a role's agent may run, list its tools in `[agent.roles.<role>] tools` (globs),
+which the tool policy applies:
 
 ```toml
 [agent.roles.reviewer]
 tools = ["read_file", "grep", "glob", "run_tests"]
 ```
+
+roko.toml has no `[tools]` section. It took `allow`, `deny` and per-domain
+`[tools.profiles.<name>]` lists that no tool call read, so it was removed (gap-0ea248): an old
+file that still has one loads, the section dropped with a warning that says so, `roko config
+validate` reports it as removed, and `roko config set` refuses its keys.
 
 ### 14.2 Configuration Hierarchy
 

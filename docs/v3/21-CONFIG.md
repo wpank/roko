@@ -319,7 +319,6 @@ Sections are classified as hot-reloadable or restart-required:
 | Section | Hot-reload | Notes |
 |---------|-----------|-------|
 | `[budget]` | Yes | Spending limits, thresholds, degradation mode |
-| `[tools]` | Yes | Tool profile allow/deny lists |
 | `[learning]` | Yes | Learning subsystem toggles |
 | `[gates]` | Yes | Verify thresholds and pipeline settings |
 | `[conductor]` | Yes | Conductor meta-orchestrator settings |

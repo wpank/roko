@@ -2174,7 +2174,7 @@ fn validate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> Op
     let models = if config_path.is_file() {
         std::fs::read_to_string(&config_path)
             .ok()
-            .and_then(|text| toml::from_str::<roko_core::config::schema::RokoConfig>(&text).ok())
+            .and_then(|text| roko_core::config::schema::RokoConfig::from_toml(&text).ok())
             .map(|config| crate::commands::config_cmd::configured_models(&config))
     } else {
         None
@@ -2276,7 +2276,7 @@ fn validate_view<'a>(
 fn spec_gate_before_run(plans_dir: &Path, workdir: &Path, no_holdout: bool) -> Option<i32> {
     let mut config = std::fs::read_to_string(workdir.join("roko.toml"))
         .ok()
-        .and_then(|text| toml::from_str::<roko_core::config::schema::RokoConfig>(&text).ok())
+        .and_then(|text| roko_core::config::schema::RokoConfig::from_toml(&text).ok())
         .unwrap_or_default();
     roko_cli::graph_execution::plan_runner::apply_run_switches(
         &mut config,
@@ -2358,7 +2358,9 @@ fn workspace_roko_toml(workdir: &Path) -> Result<Option<RokoConfig>> {
     }
     let config_text = std::fs::read_to_string(&config_path)
         .with_context(|| format!("read {}", config_path.display()))?;
-    let config: RokoConfig = toml::from_str(&config_text)
+    // `from_toml` drops a section roko removed (`[tools]`, `[retrieval]`)
+    // with a warning, as loading does, so an old file still validates.
+    let config = RokoConfig::from_toml(&config_text)
         .map_err(|error| anyhow!(error))
         .with_context(|| format!("parse {}", config_path.display()))?;
     Ok(Some(config))

@@ -272,7 +272,7 @@ fn map_load_config_error(err: LoadConfigError) -> ApiError {
 /// Reload `roko.toml` from disk into the live state and return validation warnings.
 ///
 /// Uses the hot-reload diff engine: sections classified as hot-reloadable
-/// (`[budget]`, `[tools]`, `[learning]`, `[gates]`, etc.) are applied
+/// (`[budget]`, `[learning]`, `[gates]`, etc.) are applied
 /// immediately. Non-hot-reloadable sections (`[agent]`, `[providers]`,
 /// `[models]`) log a warning suggesting a restart.
 ///

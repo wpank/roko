@@ -2221,16 +2221,6 @@ scheduled_cron = "invalid cron"
     }
 
     #[test]
-    fn set_dotted_key_sets_tools_deny() {
-        let mut doc = empty_doc();
-        set_toml_dotted_key(&mut doc, "tools.deny", r#"["write_file","bash"]"#).unwrap();
-        let arr = doc["tools"]["deny"].as_array().unwrap();
-        assert_eq!(arr.len(), 2);
-        assert_eq!(arr[0].as_str().unwrap(), "write_file");
-        assert_eq!(arr[1].as_str().unwrap(), "bash");
-    }
-
-    #[test]
     fn set_dotted_key_rejects_unknown() {
         let mut doc = empty_doc();
         assert!(set_toml_dotted_key(&mut doc, "bogus.key", "x").is_err());

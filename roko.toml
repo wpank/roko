@@ -523,12 +523,6 @@ thinking_level = "medium"
 enable_context_caching = false
 safety_settings = []
 
-[tools]
-allow = []
-deny = []
-
-[tools.profiles]
-
 [chain]
 enabled = false
 profile = "mirage"

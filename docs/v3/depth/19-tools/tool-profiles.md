@@ -31,17 +31,17 @@ No command-line flag or environment variable selects tools.
 ## 2. Role Profiles
 
 A role's restrictions are written once, in roko-std's role profiles
-(`RoleToolProfile`, `crates/roko-std/src/roles.rs`). Each holds an optional allowlist and a
-denylist of canonical tool names. The five file editors are `write_file`, `edit_file`,
+(`RoleToolProfile`, `crates/roko-std/src/roles.rs`). Each holds a denylist of canonical tool
+names: the tools the role may never run. The five file editors are `write_file`, `edit_file`,
 `multi_edit`, `apply_patch` and `notebook_edit`.
 
-| Profile | Denied | Allowlist |
-|---|---|---|
-| Implementer | `web_fetch`, `web_search`: the researcher reads the web (q-d5b61d) | none |
-| Researcher | the five file editors, `bash` | `read_file`, `grep`, `glob`, `web_search`, `web_fetch` |
-| Reviewer | the five file editors | `read_file`, `grep`, `glob`, `web_search`, `web_fetch`, `todo_write` |
-| Strategist | the five file editors, `bash`, `run_tests` | the reviewer's, plus `exit_plan_mode` and `task` |
-| Scribe | `bash`, `run_tests` | the reviewer's, plus `write_file`, `edit_file`, `multi_edit` and `apply_patch` |
+| Profile | Denied |
+|---|---|
+| Implementer | `web_fetch`, `web_search`: the researcher reads the web (q-d5b61d) |
+| Researcher | the five file editors, `bash` |
+| Reviewer | the five file editors |
+| Strategist | the five file editors, `bash`, `run_tests` |
+| Scribe | `bash`, `run_tests` |
 
 `denied_tools_for_role` maps a role label to its profile's denied tools:
 
@@ -54,9 +54,8 @@ denylist of canonical tool names. The five file editors are `write_file`, `edit_
 | `scribe`, `doc-verifier` | Scribe |
 | Any other label (`auto-fixer`, `refactorer`, ...) | None: no tool is denied by profile |
 
-Only the denied lists are applied. Nothing outside roko-std reads a profile's allowlist, so a
-reviewer's agent is refused the file editors but not `bash` or `run_tests`. The denials reach
-a call three ways:
+A profile names no tools a role may run, only those it may not: a reviewer's agent is refused
+the file editors but not `bash` or `run_tests`. The denials reach a call three ways:
 
 - **The contract.** `AgentContract::load_for_role` reads the role's bundled contract
   (`crates/roko-agent/src/safety/contracts/<role>.yaml`, for `architect`, `auditor`,
@@ -72,9 +71,6 @@ a call three ways:
   Gemini CLI gets, in the system settings roko writes for the run, the built-in tools the
   contract permits (`permitted_gemini_tools`, `crates/roko-agent/src/provider/gemini_cli.rs`).
 
-roko-std also has `compose_profile`, which intersects a role profile, a domain profile and
-overrides (`ToolOverrides`); no runtime path calls it.
-
 ---
 
 ## 3. Tools a Domain Owns
@@ -85,8 +81,6 @@ Graph dispatch denies a task the tools another domain owns unless its `allowed_t
 them (`task_denied_tools`, `crates/roko-cli/src/graph_task_dispatch/routing_context.rs`). A
 task with no domain counts as coding, so no coding task is offered `chain.transfer` or
 `chain.swap`.
-
-The domain profiles' `extra_tools` and `excluded_tools` lists feed only `compose_profile`.
 
 ---
 
@@ -128,11 +122,9 @@ is a glob: `*` matches any run of characters.
 tools = ["read_file", "grep", "glob", "run_tests"]
 ```
 
-`[tools]` (`ToolsConfig`, `crates/roko-core/src/config/tools.rs`) takes `allow`, `deny` and
-`[tools.profiles.<name>]` tables with `extra_tools` and `excluded_tools`. roko parses and
-hot-reloads it, but no tool call reads it: `ToolsConfig::effective_tools_for_domain` and
-`ToolsConfig::is_tool_allowed` have no caller. Section 14 of
-[19-TOOLS-PLUGINS](../../19-TOOLS-PLUGINS.md#14-tool-configuration) shows its keys.
+roko.toml has no `[tools]` section: the `allow`, `deny` and `[tools.profiles.<name>]` lists it
+took narrowed no tool call, so it was removed (gap-0ea248), and an old file that still has one
+loads with a warning ([19-TOOLS-PLUGINS section 14](../../19-TOOLS-PLUGINS.md#14-tool-configuration)).
 
 An MCP server's tools come from the MCP config file ([MCP Architecture](mcp-architecture.md)),
 and a plugin's from its manifest

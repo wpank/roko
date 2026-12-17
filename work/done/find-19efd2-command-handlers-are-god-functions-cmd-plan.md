@@ -17,6 +17,26 @@ discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/plan.rs::cmd_plan", "crates/roko-cli/src/commands/util.rs", "crates/roko-cli/src/commands/knowledge.rs::cmd_neuro"]
 links = { depends_on = [], blocks = [], related = ["gap-9681d2"], supersedes = [], duplicate_of = "" }
 
+[[verify]]
+command = '''
+python3 - <<'EOF'
+import re,glob,sys
+bad=[]
+for f in sorted(glob.glob('crates/roko-cli/src/commands/**/*.rs',recursive=True)):
+    s=open(f).read().split('\n')
+    end=next((k for k,l in enumerate(s) if l.strip()=='#[cfg(test)]' and k+1<len(s) and re.match(r'\s*mod \w+',s[k+1])),len(s))
+    for i,l in enumerate(s[:end]):
+        if re.match(r'\s*(pub(\([^)]*\))? )?(const )?(async )?fn \w',l):
+            d=0;o=False;j=i
+            for j in range(i,len(s)):
+                d+=s[j].count('{')-s[j].count('}');o=o or '{' in s[j]
+                if o and d<=0: break
+                if not o and s[j].rstrip().endswith(';'): break
+            if j-i+1>150: bad.append(f'{f}:{i+1}')
+sys.exit(1 if bad else 0)
+EOF
+'''
+
 [closed]
 at = 2026-12-17
 at_ts = "2026-12-17T12:57:29Z"

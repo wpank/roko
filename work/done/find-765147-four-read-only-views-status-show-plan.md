@@ -17,6 +17,9 @@ discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/show.rs", "crates/roko-cli/src/commands/status.rs::cmd_status", "crates/roko-cli/src/commands/learn.rs::LearnCmd"]
 links = { depends_on = [], blocks = [], related = ["bug-2839c4", "bug-df0e79"], supersedes = [], duplicate_of = "" }
 
+[[verify]]
+command = "grep -q 'spent_usd: checkpoint.spent_usd()' crates/roko-cli/src/commands/diagnose.rs && grep -q 'costs_path()' crates/roko-cli/src/commands/diagnose.rs && cargo test -p roko-cli --lib plan_status_reads_like_the_glass"
+
 [closed]
 at = 2026-12-17
 at_ts = "2026-12-17T12:33:13Z"

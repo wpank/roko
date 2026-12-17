@@ -1090,83 +1090,9 @@ fn build_graph_report(
         .as_ref()
         .and_then(|definition| resume_info(workdir, plan_id, definition, &mut notes));
 
-    let failed_task = tasks
-        .iter()
-        .find(|task| task.state == TaskState::Failed)
-        .map(|task| {
-            let recent = task
-                .episode_ids
-                .len()
-                .saturating_sub(FAILED_TASK_EPISODE_IDS);
-            FailedTaskInfo {
-                task_id: task.task_id.clone(),
-                last_error: task.last_error.clone(),
-                files_changed: Vec::new(),
-                episode_ids: task.episode_ids[recent..].to_vec(),
-            }
-        });
-    let unfinished: HashSet<&str> = tasks
-        .iter()
-        .filter(|task| matches!(task.state, TaskState::Failed | TaskState::Incomplete))
-        .map(|task| task.task_id.as_str())
-        .collect();
-    let gate_results: Vec<GateResultInfo> = records
-        .gate_failures
-        .iter()
-        .filter(|record| unfinished.contains(record.task_id.as_str()))
-        .map(|record| GateResultInfo {
-            task_id: Some(record.task_id.clone()),
-            gate_name: record.gate_name.clone(),
-            rung: record.rung,
-            passed: false,
-            summary: record.summary.clone(),
-            duration_ms: 0,
-            classified_errors: classify_recorded_failure(record),
-        })
-        .collect();
-
-    let ids_in = |state: TaskState| -> Vec<String> {
-        tasks
-            .iter()
-            .filter(|task| task.state == state)
-            .map(|task| task.task_id.clone())
-            .collect()
-    };
-    let completed_tasks = ids_in(TaskState::Completed);
-    let failed_tasks = ids_in(TaskState::Failed);
-    let run_state = RunStateSummary {
-        tasks_total: definition
-            .as_ref()
-            .map_or(tasks.len(), |definition| definition.tasks.tasks.len()),
-        tasks_completed: completed_tasks.len(),
-        tasks_failed: failed_tasks.len(),
-        total_cost_usd: checkpoint.spent_usd().unwrap_or_else(|| {
-            records
-                .attempts
-                .iter()
-                .filter(|record| !roko_learn::costs_log::is_unpriced(record))
-                .map(|record| record.cost_usd)
-                .sum()
-        }),
-        unpriced_calls: records
-            .attempts
-            .iter()
-            .filter(|record| roko_learn::costs_log::is_unpriced(record))
-            .count(),
-        total_tokens_in: records
-            .attempts
-            .iter()
-            .map(|record| record.input_tokens)
-            .sum(),
-        total_tokens_out: records
-            .attempts
-            .iter()
-            .map(|record| record.output_tokens)
-            .sum(),
-        total_agent_calls: records.attempts.len(),
-        completed_tasks,
-        failed_tasks,
-    };
+    let failed_task = failed_task_info(&tasks);
+    let gate_results = unfinished_gate_failures(&tasks, &records);
+    let run_state = run_state_summary(checkpoint, definition.as_ref(), &tasks, &records);
 
     let running = status == GraphCheckpointStatus::Running;
     let index = RunIndex::read(workdir, plan_id, run_id);
@@ -1218,6 +1144,86 @@ fn build_graph_report(
         plan_check_running: index.plan_check_running.filter(|_| running),
         plan_check_finished: index.plan_check_finished.filter(|_| running),
         readings: Some(readings),
+    }
+}
+
+/// The first task the run failed, with its last error and its most recent
+/// episodes.
+fn failed_task_info(tasks: &[TaskDiagnosis]) -> Option<FailedTaskInfo> {
+    let task = tasks.iter().find(|task| task.state == TaskState::Failed)?;
+    let recent = task
+        .episode_ids
+        .len()
+        .saturating_sub(FAILED_TASK_EPISODE_IDS);
+    Some(FailedTaskInfo {
+        task_id: task.task_id.clone(),
+        last_error: task.last_error.clone(),
+        files_changed: Vec::new(),
+        episode_ids: task.episode_ids[recent..].to_vec(),
+    })
+}
+
+/// The gate failures the run recorded for the tasks it left failed or
+/// unfinished, each with its classified errors.
+fn unfinished_gate_failures(tasks: &[TaskDiagnosis], records: &RunRecords) -> Vec<GateResultInfo> {
+    let unfinished: HashSet<&str> = tasks
+        .iter()
+        .filter(|task| matches!(task.state, TaskState::Failed | TaskState::Incomplete))
+        .map(|task| task.task_id.as_str())
+        .collect();
+    records
+        .gate_failures
+        .iter()
+        .filter(|record| unfinished.contains(record.task_id.as_str()))
+        .map(|record| GateResultInfo {
+            task_id: Some(record.task_id.clone()),
+            gate_name: record.gate_name.clone(),
+            rung: record.rung,
+            passed: false,
+            summary: record.summary.clone(),
+            duration_ms: 0,
+            classified_errors: classify_recorded_failure(record),
+        })
+        .collect()
+}
+
+/// The run's tasks, its SPENT and its calls' tokens.
+fn run_state_summary(
+    checkpoint: &CheckpointInspection,
+    definition: Option<&PlanDefinition>,
+    tasks: &[TaskDiagnosis],
+    records: &RunRecords,
+) -> RunStateSummary {
+    let ids_in = |state: TaskState| -> Vec<String> {
+        tasks
+            .iter()
+            .filter(|task| task.state == state)
+            .map(|task| task.task_id.clone())
+            .collect()
+    };
+    let completed_tasks = ids_in(TaskState::Completed);
+    let failed_tasks = ids_in(TaskState::Failed);
+    let attempts = &records.attempts;
+    RunStateSummary {
+        tasks_total: definition.map_or(tasks.len(), |definition| definition.tasks.tasks.len()),
+        tasks_completed: completed_tasks.len(),
+        tasks_failed: failed_tasks.len(),
+        total_cost_usd: checkpoint.spent_usd().unwrap_or_else(|| {
+            attempts
+                .iter()
+                .filter(|record| !roko_learn::costs_log::is_unpriced(record))
+                .map(|record| record.cost_usd)
+                .sum()
+        }),
+        unpriced_calls: attempts
+            .iter()
+            .filter(|record| roko_learn::costs_log::is_unpriced(record))
+            .count(),
+        total_tokens_in: attempts.iter().map(|record| record.input_tokens).sum(),
+        total_tokens_out: attempts.iter().map(|record| record.output_tokens).sum(),
+        total_agent_calls: attempts.len(),
+        completed_tasks,
+        failed_tasks,
     }
 }
 

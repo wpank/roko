@@ -359,33 +359,13 @@ fn learn_only_reads(cmd: &LearnCmd) -> bool {
 
 pub(crate) async fn dispatch_learn(cli: &Cli, cmd: LearnCmd) -> Result<i32> {
     let json = cli.json;
+    let _lock = learn_lock(&cmd, &learn_workdir(cli, &cmd), json)?;
+    run_learn(cli, cmd, json).await
+}
 
-    // The views read `.roko/learn/` under a shared lock that coexists with
-    // other readers, and beside the roko serve that holds the workspace (see
-    // below).
-    let wd_for_lock = match &cmd {
-        LearnCmd::All
-        | LearnCmd::Route
-        | LearnCmd::Efficiency { .. }
-        | LearnCmd::Episodes { .. }
-        | LearnCmd::Reflexes
-        | LearnCmd::Gates
-        | LearnCmd::KnowledgeStats
-        | LearnCmd::Playbooks
-        | LearnCmd::Sections
-        | LearnCmd::Patterns { .. }
-        | LearnCmd::Rungs { .. }
-        | LearnCmd::Probes { .. }
-        | LearnCmd::Reflections { .. }
-        | LearnCmd::Tools
-        | LearnCmd::FeedbackProof
-        | LearnCmd::RoleCosts
-        | LearnCmd::Graduation
-        | LearnCmd::Loops { .. }
-        | LearnCmd::Commits { .. }
-        | LearnCmd::Rollback { .. }
-        | LearnCmd::Sizing { .. } => resolve_workdir(cli),
-        LearnCmd::Experiments { .. } => resolve_workdir(cli),
+/// The workspace `cmd` reads or writes, whose lock it takes.
+fn learn_workdir(cli: &Cli, cmd: &LearnCmd) -> std::path::PathBuf {
+    match cmd {
         LearnCmd::Inspect { subsystem } => inspect_workdir(cli, subsystem),
         LearnCmd::Telemetry { cmd: sub } => telemetry_workdir(cli, sub),
         LearnCmd::SelfModel { cmd: sub } => {
@@ -395,84 +375,60 @@ pub(crate) async fn dispatch_learn(cli: &Cli, cmd: LearnCmd) -> Result<i32> {
         LearnCmd::Homeostasis { cmd: sub } => {
             commands::learn_homeostasis::homeostasis_workdir(cli, sub)
         }
-    };
-    // A view runs beside the roko serve that holds the workspace, as doctor
-    // does (bug-808700): Hermes keeps serve up. A subcommand that writes keeps
-    // the shared lock, and is refused beside serve.
-    let _lock = if learn_only_reads(&cmd) {
-        match roko_cli::workspace_lock::acquire_read_lock(&wd_for_lock)? {
-            roko_cli::workspace_lock::ReadLock::Shared(lock) => Some(lock),
-            roko_cli::workspace_lock::ReadLock::BesideServe(serve) => {
-                if !json {
-                    eprintln!(
-                        "note: roko serve (PID {}, {}) holds this workspace, so roko learn read it \
-                         without the workspace lock",
-                        serve.pid, serve.url
-                    );
-                }
-                None
-            }
-        }
-    } else {
-        Some(roko_cli::workspace_lock::acquire_workspace_lock_shared(
-            &wd_for_lock.join(".roko"),
-        )?)
-    };
+        _ => resolve_workdir(cli),
+    }
+}
 
+/// The workspace lock `cmd` runs under. The views read `.roko/learn/` under
+/// the shared lock that coexists with other readers, or, as doctor does,
+/// beside the roko serve that holds the workspace (bug-808700: Hermes keeps
+/// serve up), saying so unless the output is JSON. A subcommand that writes
+/// keeps the shared lock, and is refused beside serve.
+fn learn_lock(
+    cmd: &LearnCmd,
+    workdir: &std::path::Path,
+    json: bool,
+) -> Result<Option<roko_cli::workspace_lock::WorkspaceLockGuard>> {
+    if !learn_only_reads(cmd) {
+        return Ok(Some(
+            roko_cli::workspace_lock::acquire_workspace_lock_shared(&workdir.join(".roko"))?,
+        ));
+    }
+    Ok(match roko_cli::workspace_lock::acquire_read_lock(workdir)? {
+        roko_cli::workspace_lock::ReadLock::Shared(lock) => Some(lock),
+        roko_cli::workspace_lock::ReadLock::BesideServe(serve) => {
+            if !json {
+                eprintln!(
+                    "note: roko serve (PID {}, {}) holds this workspace, so roko learn read it \
+                     without the workspace lock",
+                    serve.pid, serve.url
+                );
+            }
+            None
+        }
+    })
+}
+
+/// One of the learning-state views `cmd_learn` prints (`all`, `router`,
+/// ...), or with `--json` the same view as `cmd_learn_json` gives it.
+async fn learn_view(cli: &Cli, json: bool, view: &str) -> Result<i32> {
+    let wd = resolve_workdir(cli);
+    if json {
+        cmd_learn_json(&wd, view).await
+    } else {
+        cmd_learn(&wd, view).await
+    }
+}
+
+/// Run `cmd` under its lock.
+async fn run_learn(cli: &Cli, cmd: LearnCmd, json: bool) -> Result<i32> {
     match cmd {
-        LearnCmd::All => {
-            let wd = resolve_workdir(cli);
-            if json {
-                cmd_learn_json(&wd, "all").await
-            } else {
-                cmd_learn(&wd, "all").await
-            }
-        }
-        LearnCmd::Route => {
-            let wd = resolve_workdir(cli);
-            if json {
-                cmd_learn_json(&wd, "router").await
-            } else {
-                cmd_learn(&wd, "router").await
-            }
-        }
-        LearnCmd::Experiments { cmd: sub } => {
-            let wd = resolve_workdir(cli);
-            match sub {
-                // No subcommand → default to list (backward-compatible).
-                None => {
-                    if json {
-                        cmd_learn_json(&wd, "experiments").await
-                    } else {
-                        cmd_experiments_list(&wd, None).await
-                    }
-                }
-                Some(ExperimentsSubCmd::List { limit }) => cmd_experiments_list(&wd, limit).await,
-                Some(ExperimentsSubCmd::Create {
-                    name,
-                    section,
-                    variants,
-                }) => cmd_experiments_create(&wd, &name, &section, &variants),
-                Some(ExperimentsSubCmd::Conclude { name }) => cmd_experiments_conclude(&wd, &name),
-                Some(ExperimentsSubCmd::Report { name }) => cmd_experiments_report(&wd, &name),
-            }
-        }
-        LearnCmd::Efficiency { .. } => {
-            let wd = resolve_workdir(cli);
-            if json {
-                cmd_learn_json(&wd, "efficiency").await
-            } else {
-                cmd_learn(&wd, "efficiency").await
-            }
-        }
-        LearnCmd::Episodes { .. } => {
-            let wd = resolve_workdir(cli);
-            if json {
-                cmd_learn_json(&wd, "episodes").await
-            } else {
-                cmd_learn(&wd, "episodes").await
-            }
-        }
+        LearnCmd::All => learn_view(cli, json, "all").await,
+        LearnCmd::Route => learn_view(cli, json, "router").await,
+        LearnCmd::Efficiency { .. } => learn_view(cli, json, "efficiency").await,
+        LearnCmd::Episodes { .. } => learn_view(cli, json, "episodes").await,
+        LearnCmd::KnowledgeStats => learn_view(cli, json, "knowledge").await,
+        LearnCmd::Experiments { cmd: sub } => run_experiments(&resolve_workdir(cli), sub, json).await,
         LearnCmd::Reflexes => {
             let wd = resolve_workdir(cli);
             if json {
@@ -481,72 +437,31 @@ pub(crate) async fn dispatch_learn(cli: &Cli, cmd: LearnCmd) -> Result<i32> {
                 cmd_learn_reflexes(&wd).await
             }
         }
-        LearnCmd::Gates => {
-            let wd = resolve_workdir(cli);
-            // Route directly to inspect_gates so the output includes
-            // per-rung EMA pass rates and observation counts, not just
-            // the entry count printed by print_learn_gate_thresholds.
-            inspect_gates(&wd, json)
-        }
-        LearnCmd::KnowledgeStats => {
-            let wd = resolve_workdir(cli);
-            if json {
-                cmd_learn_json(&wd, "knowledge").await
-            } else {
-                cmd_learn(&wd, "knowledge").await
-            }
-        }
-        LearnCmd::Playbooks => {
-            let wd = resolve_workdir(cli);
-            cmd_learn_playbooks(&wd).await
-        }
-        LearnCmd::Sections => {
-            let wd = resolve_workdir(cli);
-            cmd_learn_sections(&wd).await
-        }
-        LearnCmd::Patterns { graduate } => {
-            let wd = resolve_workdir(cli);
-            cmd_learn_patterns(&wd, graduate, json)
-        }
-        LearnCmd::Rungs { runs } => {
-            let wd = resolve_workdir(cli);
-            cmd_learn_rungs(&wd, runs, json)
-        }
+        // inspect_gates, so the output includes per-rung EMA pass rates and
+        // observation counts, not just the entry count.
+        LearnCmd::Gates => inspect_gates(&resolve_workdir(cli), json),
+        LearnCmd::Playbooks => cmd_learn_playbooks(&resolve_workdir(cli)).await,
+        LearnCmd::Sections => cmd_learn_sections(&resolve_workdir(cli)).await,
+        LearnCmd::Patterns { graduate } => cmd_learn_patterns(&resolve_workdir(cli), graduate, json),
+        LearnCmd::Rungs { runs } => cmd_learn_rungs(&resolve_workdir(cli), runs, json),
         LearnCmd::Probes { cmd } => {
-            let wd = resolve_workdir(cli);
-            cmd_learn_probes(&wd, cmd.unwrap_or(ProbesCmd::List), json)
+            cmd_learn_probes(&resolve_workdir(cli), cmd.unwrap_or(ProbesCmd::List), json)
         }
         LearnCmd::Reflections { limit } => {
-            let wd = resolve_workdir(cli);
-            cmd_learn_reflections(&wd, limit).await
+            cmd_learn_reflections(&resolve_workdir(cli), limit).await
         }
-        LearnCmd::Tools => {
-            let wd = resolve_workdir(cli);
-            cmd_learn_tools(&wd, json).await
-        }
-        LearnCmd::FeedbackProof => {
-            let wd = resolve_workdir(cli);
-            cmd_learn_feedback_proof(&wd, json).await
-        }
-        LearnCmd::RoleCosts => {
-            let wd = resolve_workdir(cli);
-            cmd_learn_role_costs(&wd, json).await
-        }
-        LearnCmd::Graduation => {
-            let wd = resolve_workdir(cli);
-            cmd_learn_graduation(&wd, json).await
-        }
+        LearnCmd::Tools => cmd_learn_tools(&resolve_workdir(cli), json).await,
+        LearnCmd::FeedbackProof => cmd_learn_feedback_proof(&resolve_workdir(cli), json).await,
+        LearnCmd::RoleCosts => cmd_learn_role_costs(&resolve_workdir(cli), json).await,
+        LearnCmd::Graduation => cmd_learn_graduation(&resolve_workdir(cli), json).await,
         LearnCmd::Commits { store } => {
-            let wd = resolve_workdir(cli);
-            commands::learn_commits::cmd_commits(&wd, store, json)
+            commands::learn_commits::cmd_commits(&resolve_workdir(cli), store, json)
         }
         LearnCmd::Rollback { store, to } => {
-            let wd = resolve_workdir(cli);
-            commands::learn_commits::cmd_rollback(&wd, store, to, json)
+            commands::learn_commits::cmd_rollback(&resolve_workdir(cli), store, to, json)
         }
         LearnCmd::Sizing { target, min_sample } => {
-            let wd = resolve_workdir(cli);
-            let (rows, excluded) = commands::learn_sizing::load_rows(&wd);
+            let (rows, excluded) = commands::learn_sizing::load_rows(&resolve_workdir(cli));
             let report = commands::learn_sizing::sizing_report(&rows, excluded, target, min_sample);
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -555,24 +470,7 @@ pub(crate) async fn dispatch_learn(cli: &Cli, cmd: LearnCmd) -> Result<i32> {
             }
             Ok(EXIT_SUCCESS)
         }
-        LearnCmd::Loops { census: _, cmd } => {
-            let wd = resolve_workdir(cli);
-            if let Some(cmd) = cmd {
-                let (printed, code) =
-                    roko_cli::commands::learn_loops::loops_cmd_output(&wd, &cmd, json)?;
-                print!("{printed}");
-                return Ok(code);
-            }
-            print!(
-                "{}",
-                roko_cli::commands::learn_loops::loops_output(
-                    &wd,
-                    json,
-                    roko_cli::term_style::Style::stdout()
-                )?
-            );
-            Ok(EXIT_SUCCESS)
-        }
+        LearnCmd::Loops { census: _, cmd } => run_loops(&resolve_workdir(cli), cmd, json),
         LearnCmd::Inspect { subsystem } => {
             let wd = inspect_workdir(cli, &subsystem);
             cmd_learn_inspect(&wd, &subsystem, json).await
@@ -586,6 +484,50 @@ pub(crate) async fn dispatch_learn(cli: &Cli, cmd: LearnCmd) -> Result<i32> {
             commands::learn_homeostasis::cmd_homeostasis(cli, sub, json)
         }
     }
+}
+
+/// `roko learn experiments`: the prompt experiments, listed when no
+/// subcommand is given.
+async fn run_experiments(
+    wd: &std::path::Path,
+    sub: Option<ExperimentsSubCmd>,
+    json: bool,
+) -> Result<i32> {
+    match sub {
+        None if json => cmd_learn_json(wd, "experiments").await,
+        None => cmd_experiments_list(wd, None).await,
+        Some(ExperimentsSubCmd::List { limit }) => cmd_experiments_list(wd, limit).await,
+        Some(ExperimentsSubCmd::Create {
+            name,
+            section,
+            variants,
+        }) => cmd_experiments_create(wd, &name, &section, &variants),
+        Some(ExperimentsSubCmd::Conclude { name }) => cmd_experiments_conclude(wd, &name),
+        Some(ExperimentsSubCmd::Report { name }) => cmd_experiments_report(wd, &name),
+    }
+}
+
+/// `roko learn loops`: the loops' census, or what a loops subcommand
+/// prints, with its exit code.
+fn run_loops(
+    wd: &std::path::Path,
+    cmd: Option<roko_cli::commands::learn_loops::LoopsCmd>,
+    json: bool,
+) -> Result<i32> {
+    if let Some(cmd) = cmd {
+        let (printed, code) = roko_cli::commands::learn_loops::loops_cmd_output(wd, &cmd, json)?;
+        print!("{printed}");
+        return Ok(code);
+    }
+    print!(
+        "{}",
+        roko_cli::commands::learn_loops::loops_output(
+            wd,
+            json,
+            roko_cli::term_style::Style::stdout()
+        )?
+    );
+    Ok(EXIT_SUCCESS)
 }
 
 // ── Telemetry command ───────────────────────────────────────────────

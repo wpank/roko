@@ -123,6 +123,10 @@ fn default_role() -> Role {
 }
 
 /// Management routes. The caller must also pass the persisted TeamManage check.
+///
+/// No client calls them; they stay because they are the only writer of the
+/// membership file `role_for_member` reads to give a JWT caller its
+/// workspace role (find-b54aa9).
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/team/me", get(get_me))

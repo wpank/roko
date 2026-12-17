@@ -198,6 +198,10 @@ impl MetaAgentRuntime {
 }
 
 /// Authenticated meta-agent proposal, validation, and morph routes.
+///
+/// No client calls them; they stay as the meta-agent half of the parked arena
+/// feature, whose `chain` build produces the evidence activation consumes
+/// (find-b54aa9).
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/meta/agents", get(list_agents).post(propose_agent))

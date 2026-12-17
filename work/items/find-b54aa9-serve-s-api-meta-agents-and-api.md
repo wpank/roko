@@ -17,7 +17,7 @@ anchors = ["crates/roko-serve/src/routes/meta.rs", "crates/roko-serve/src/routes
 links = { depends_on = [], blocks = [], related = ["find-83dd18", "gap-965626"], supersedes = [], duplicate_of = "" }
 
 [[verify]]
-command = "! grep -q 'meta::routes()' crates/roko-serve/src/routes/mod.rs"
+command = "grep -q 'find-b54aa9' crates/roko-serve/src/routes/mod.rs && grep -q 'find-b54aa9' crates/roko-serve/src/routes/meta.rs && grep -q 'find-b54aa9' crates/roko-serve/src/routes/team.rs && grep -q 'find-b54aa9' crates/roko-serve/README.md && python3 tools/http_route_inventory.py --check-snapshot"
 +++
 
 ## Problem
@@ -74,3 +74,14 @@ and the docs above change with it.
 
 `rg -n 'meta::routes|team::routes' crates/roko-serve/src` is empty or the item records why one stays, and the
 route inventory check passes.
+
+## Decision
+
+2026-12-17, Will: "Keep both." `/api/meta/agents*` and `/api/team*` stay. Each route group says why where it is
+merged (`crates/roko-serve/src/routes/mod.rs`) and in its `routes()` doc: team is the only writer of the membership
+file `rbac_middleware::require_route_permission` reads (`team::role_for_member`) to give a JWT caller its workspace
+role; meta is the meta-agent half of the parked arena feature, whose `chain` build produces the R03 evidence its
+activation consumes. `crates/roko-serve/README.md` records both. The roko-gateway part (park or delete it, with the
+unpublished `ServerEvent::Inference*` variants and `AgentCapability::Inference`) is not part of this decision and
+moves to its own item (see the closing evidence).
+

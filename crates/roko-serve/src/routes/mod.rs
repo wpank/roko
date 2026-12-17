@@ -344,6 +344,10 @@ pub fn build_router(
         .merge(subscriptions::routes())
         .merge(aggregator::routes())
         .merge(chain_family_routes())
+        // No client calls `/api/meta/agents*`, and it stays (Will, 2026-12-17,
+        // find-b54aa9): it is the meta-agent half of the parked arena feature.
+        // Activation consumes the R03 evidence the `chain` build's arena
+        // routes produce, and fails closed in a build without them.
         .merge(meta::routes())
         .merge(agents::routes().layer(axum::middleware::from_fn_with_state(
             agent_reg_limiter,
@@ -360,6 +364,11 @@ pub fn build_router(
         .merge(feeds::routes())
         .merge(group_routes())
         .merge(auth::routes())
+        // No client calls `/api/team*`, and it stays (Will, 2026-12-17,
+        // find-b54aa9): it is the only writer of the team membership file
+        // that `require_route_permission` reads to give a JWT caller its
+        // workspace role (`team::role_for_member`); without it every JWT
+        // caller would be a Viewer.
         .merge(team::routes())
         .merge(team::join_routes())
         .merge(history::routes())

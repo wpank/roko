@@ -154,6 +154,10 @@ Meta-agent proposals are owner-bound and durable. Activation requires single-use
 for the exact artifact and the fixed five-head safety order; descendant grants cannot widen,
 role morphs narrow with exact rollback, and deactivation is descendant-safe.
 
+No client calls the meta-agent routes. They stay as the meta-agent half of the parked arena
+feature: the R03 evidence activation needs comes only from a `--features chain` build's arena
+routes, and activation fails closed without them (Will's decision, find-b54aa9).
+
 ### Streaming + webhooks
 
 | Method | Path | What |
@@ -181,6 +185,11 @@ one row of `ROUTE_GUARDS` (`src/routes/route_guard.rs`), read by both authorizat
 (guarded, api-key or public) and, when guarded, its scope and permission; the public routes are
 the probes, the signed webhooks, share links and session minting, each group only when
 `serve.public_routes` lists it.
+
+A JWT (Privy) caller's role comes from the workspace's team membership file,
+`.roko/team/members.json`; a caller it does not list is a Viewer. The `/api/team*` routes
+(`src/routes/team.rs`: members, invitations and `/api/team/join`) are that file's only writer,
+so they stay although no client calls them (Will's decision, find-b54aa9).
 
 ## Smoke-test recipe
 

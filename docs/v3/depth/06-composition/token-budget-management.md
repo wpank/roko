@@ -176,21 +176,25 @@ Learning pack:  Drop entire section if budget < min_tokens (2,000).
 
 ## 7. History Compaction
 
-When conversation history exceeds the budget:
+roko-compose compacts no conversation history. The one compaction roko has
+is in roko-agent's tool loop (`compact_tool_results`,
+`crates/roko-agent/src/tool_loop/compaction.rs`), and it writes no summary:
 
 ```
-Non-system messages split into (older, recent) at split point.
-Split point = total_messages - (recent_verbatim_turns x 2).
-If older messages exceed summary budget:
-    Summarize older messages using Haiku -> <conversation_summary>
-    Prepend summary, then append recent messages verbatim.
+When the conversation's estimated size (JSON bytes / 4) passes the trigger
+(the model's compact_at_tokens, capped at 80% of its context window):
+    Group tool-result messages into runs of consecutive role="tool" messages.
+    Keep the newest two groups verbatim.
+    In older groups, replace each result over 500 characters with its first
+    200 characters and "... [truncated, N chars total]", keeping its
+    tool_call_id.
+    Then, while the estimate is still over 80% of the window, drop whole
+    messages after the first two (system and user prompt), keeping the last
+    three (prune_if_needed).
 ```
 
-Two strategies:
-1. **In-place compaction:** Haiku summarizes older messages. Quality degrades
-   after 2-3 compactions.
-2. **Handoff:** Sonnet produces structured briefing from full thread, new
-   session starts with that briefing.
+A loop without a model profile uses its `context_token_limit` (102,400 tokens
+by default) as both the trigger and the target.
 
 ---
 
@@ -254,7 +258,7 @@ with comparable performance.
 | Context tier (Surgical/Focused/Full) | **Shipped** |
 | Min-tokens guard | **Shipped** |
 | Cache-aware allocation ordering | **Shipped** |
-| History compaction | **Shipped** |
+| Tool-result compaction (roko-agent's tool loop, no summaries) | **Shipped** |
 | TokenCounter integration | **Shipped** |
 | Section effectiveness learning | **Shipped** |
 | Budget prediction (learned) | **Designed** |

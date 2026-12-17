@@ -142,8 +142,8 @@ its task ends `unverified`, which is never a success (bug-1410e8).
 
 **A plan.** Every path that writes a plan calls `plan_generate::generate_plan`
 (`crates/roko-cli/src/plan_generate/pipeline.rs`). That covers `roko run` when it plans, `roko plan generate` and
-`regenerate`, serve's `POST /api/plans/generate` and the MCP `plan_generate` tool (through `serve_runtime.rs`), and
-`agent_exec.rs`. There is one generator so that a planner fix lands once (gap-2623b2). The planner's system prompt
+`regenerate`, and serve's `POST /api/plans/generate` and the MCP `plan_generate` tool (through `serve_runtime.rs`).
+There is one generator so that a planner fix lands once (gap-2623b2). The planner's system prompt
 and templates live in `crates/roko-cli/src/plan_generate.rs`. `generate_plan` runs five phases, each a module beside
 `pipeline.rs`: `inputs` (what the planner reads), `planner_call` (the planner calls, under the spend cap),
 `draft_repairs` (a reply made a plan roko can run), `candidates` (asking again, and the plan kept) and `write` (the plan
@@ -670,9 +670,10 @@ recycled PID, so roko never signals the wrong process (`identity.rs`).
 - The stall watchdog (`graph_task_dispatch/watchdog.rs`) warns after `[conductor] silence_timeout_secs` of silence and
   cancels the call after `task_stall_secs`. The task's `timeout_secs` stays the outer bound.
 - The conductor (roko-conductor's `React` watchers, fed by `graph_task_dispatch/supervision.rs`) can restart an attempt
-  or stop the run. Its ring is fed only with these signals: an attempt's start, its live messages and tool calls, its
-  gate verdict and compile diagnostic, and the worktree count from disk admission. Watchers that look for other
-  signals cannot fire on a Graph run. `[conductor] supervise = false` turns the conductor off.
+  or stop the run. Its ring is fed with an attempt's start, its live messages and tool calls, and its task's settled
+  verify runs (gate verdict and compile diagnostic), and it keeps only watchers those signals can fire
+  (`every_conductor_watcher_can_fire_on_a_graph_run`). What it finds in a task's verify runs is published as advice
+  and cancels nothing. `[conductor] supervise = false` turns the conductor off.
 
 **Signals.** A CLI plan run claims SIGINT, SIGTERM and SIGHUP for its lifetime (`install_plan_run_signal_handlers` in
 `plan_runner.rs`; `cli_signals.rs`).
@@ -728,7 +729,7 @@ it starts (`crates/roko-serve/src/state.rs`).
 
 | Surface | Entry | Notes |
 |---|---|---|
-| CLI | `crates/roko-cli/src/main.rs` (`Cli`, `Command`, one dispatch `match`); handlers in `src/commands/` | A removed command keeps a hidden variant that prints its replacement and exits 1 (`removed_command`). Anything a user must see is printed, not logged. Bare `roko` on a terminal starts the chat REPL (`unified.rs`) |
+| CLI | `crates/roko-cli/src/main.rs` (`Cli`, `Command`, one dispatch `match`); handlers in `src/commands/` | A removed command or flag is a usage error (`removed_commands_and_flags_are_usage_errors`); `roko --help` lists the commands by `COMMAND_GROUPS`. Anything a user must see is printed, not logged. Bare `roko` on a terminal starts the chat REPL (`unified.rs`) |
 | Run view | `crates/roko-cli/src/graph_execution/run_view.rs` | What `roko run` and `roko plan run` draw on a terminal, from the run's dashboard events. The summary goes to stdout |
 | Dashboard | `roko dashboard` (`commands/dashboard.rs`, `src/tui/`) | Mirrors a running plan through `.roko/runtime/hub.sock` (`state_hub_ipc.rs`), or rebuilds state from `.roko/events.jsonl` |
 | HTTP control plane | `roko serve`, `crates/roko-serve/` (`routes::build_router`) | REST, SSE and WebSocket, on :6677 by default. Embeds the portal |
@@ -740,9 +741,10 @@ it starts (`crates/roko-serve/src/state.rs`).
 **How serve is built.**
 
 - **Router and auth.** `build_router` (`routes/mod.rs`) nests the route modules under `/api`. With auth on, each
-  route gets three layers: `require_api_key` (API key, JWT, agent token or session cookie), `require_scope` (admin,
-  write or read, from the route scope manifest), and `require_route_permission` (RBAC). `scrub_secrets` redacts tokens
-  in every `/api` and `/mcp` JSON reply.
+  route gets three layers: `require_api_key` (API key, JWT, agent token or session cookie), `require_scope` (the scope
+  the request's row of `ROUTE_GUARDS` names), and `require_route_permission` (the RBAC permission of the same row).
+  `ROUTE_GUARDS` (`routes/route_guard.rs`) is the one table of what each route needs, and an unlisted write fails
+  closed. `scrub_secrets` redacts tokens in every `/api` and `/mcp` JSON reply.
 - **No dependency on the CLI.** serve defines the `CliRuntime` trait (`crates/roko-serve/src/runtime.rs`), and roko-cli
   implements it (`RokoCliRuntime`, `crates/roko-cli/src/serve_runtime.rs`). Through it serve runs and generates plans,
   reads checkpoints and decides effects with the CLI's code, while staying below the CLI in the crate graph.
@@ -789,8 +791,8 @@ role.
 - **`roko --version`'s `git <sha>`** (`long_version` in `main.rs`).
 - **Files under `.roko/`.** Older and newer binaries read them, so a format change needs a reader for the old shape.
   The code has these today:
-  - checkpoint manifests v2 and v3 still resume (`graph_checkpoint.rs`), and so does a checkpoint with the legacy graph
-    fingerprint;
+  - checkpoint manifests v2 and v3 still resume (the schema versions in `graph_checkpoint.rs`, the reader and the
+    in-memory migration in `graph_checkpoint/resume.rs`), and so does a checkpoint with the legacy graph fingerprint;
   - episodes are read from `.roko/episodes.jsonl` and two older locations (`project_episode_paths` in
     `crates/roko-learn/src/runtime_feedback/persistence.rs`);
   - the signal log falls back to the legacy `engrams.jsonl` (`RokoLayout::signals_path_with_fallback`);

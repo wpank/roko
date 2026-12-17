@@ -39,7 +39,9 @@ injects live work through the `TaskDispatcher` trait and the workspace, delivery
   `ExecutionControlService` (`src/control.rs`) and `GraphEventSink` (`src/events.rs`). roko-cli implements them in
   `crates/roko-cli/src/graph_execution/`.
 - `AuthoredGraphProfile` (`src/profile.rs`): the capability matrix of `roko graph run`. `ShellExecCell`
-  (`src/cells/shell_exec.rs`) is the `shell.exec` and `verify.command` cells.
+  (`src/cells/shell_exec.rs`) is the `shell.exec` and `verify.command` cells, and the `gate.compile`, `gate.test`
+  and `gate.clippy` cells that `register_cargo_gates` registers (`CARGO_GATES`: each runs its cargo command unless
+  its node names one).
 
 ## Invariants and files
 

@@ -127,8 +127,13 @@ notifications.
 
 ### `session/prompt`
 
-Send a prompt to the active session. The server dispatches to the configured
-LLM provider, runs the gate pipeline, and returns results.
+Send a prompt to the active session. The server runs it as a slash command,
+through the workflow pipeline the session's `workflow` option names, or, with
+`workflow` at its default `none`, as one agent dispatch, and returns the result.
+A pipeline's check phase runs the workspace's required `[[gates.rungs]]`, or, in a
+Cargo workspace that declares none, the built-in compile, test and clippy checks;
+the session's `tests` and `clippy` options can leave out the checks that test and
+lint. Each check that runs cargo first waits for the repository's compile lock.
 
 ### `session/close`
 
@@ -136,11 +141,14 @@ Close and clean up a session.
 
 ### `session/config/update` (alias: `session/set_config_option`)
 
-Update a session configuration option (model, effort, sandbox level, etc.).
+Update a session configuration option (provider, model, effort, workflow,
+clippy, tests; see [27.04](04-mutation-consent-experiments.md#session-config-options)).
 
 ### `session/set_mode`
 
-Switch the active editing mode (e.g., normal, plan, code-review).
+Switch the session's mode by its id: `code` (the implementer, the default),
+`plan` (the strategist) or `research` (the researcher). An id that names no mode
+is refused with `INVALID_PARAMS`.
 
 ## Notification Methods
 

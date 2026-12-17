@@ -20,15 +20,14 @@ pub enum ConductorDecision {
 
 **Continue**: All watchers report healthy. The plan proceeds without intervention.
 
-**Restart**: At least one watcher reported Warning severity. The current agent is
-killed and restarted with different context. The key difference from a retry: the
-restarted agent gets a FRESH start with ADDITIONAL information about what went wrong.
-It is not the same agent continuing from a confused state -- it is a new agent with
-the benefit of hindsight.
+**Restart**: At least one watcher reported Warning severity. On a Graph run the
+current attempt's provider call is dropped and the task retries as a fresh attempt
+under its `max_retries`. It is not the same agent continuing from a confused state
+-- it is a new attempt. A restart drawn from the task's verify runs is advice
+instead (section 6).
 
 **Fail**: At least one watcher reported Critical severity, or the circuit breaker is
-tripped. The plan is marked as failed. The orchestrator removes it from the merge
-queue, cancels in-flight tasks, and dispatches work for other plans.
+tripped. On a Graph run the run stops, and its error names the watcher.
 
 ---
 
@@ -86,19 +85,16 @@ Info`. The intervention policy uses this ordering to select the maximum severity
 
 | Watcher | Default Severity | Rationale |
 |---------|-----------------|-----------|
-| ghost-turn | Warning | Agent may recover; fresh start often helps |
+| ghost-turn | Warning | Agent may recover; a fresh attempt often helps |
+| iteration-loop | Warning | The task's retry budget and the model ladder already bound its retries; the watcher says the task is looping |
+| test-failure-budget | Warning | Agent is introducing regressions |
 | compile-fail-repeat | Warning | Different context may resolve the error |
-| cost-overrun | Warning | May be worth one more attempt with budget awareness |
-| iteration-loop | **Critical** | Three gate failures = fundamental mismatch |
-| review-loop | Warning | Skip reviews and proceed to merge |
-| spec-drift | Warning | Refocus the agent on declared scope |
-| stuck-pattern | Warning | Fresh agent with different strategy |
-| test-failure-budget | Warning | Agent is introducing regressions; needs restart |
-| time-overrun | Warning | Early warning; may still finish in time |
-| context-window-pressure | Warning | Compact context and retry |
 
-Only `iteration-loop` defaults to Critical. Every other watcher produces Warning,
-giving the plan one chance to recover through restart before being failed.
+Every watcher produces Warning, so no watcher alone fails a run. At Critical,
+`iteration-loop` would mask the cause that `test-failure-budget` or
+`compile-fail-repeat` names for the same verify runs. On a Graph run only
+`ghost-turn`'s restart acts: the other three read the task's settled verify runs,
+and what they call for is published as advice.
 
 ---
 
@@ -141,26 +137,21 @@ impl InterventionPolicy for WorstSeverityPolicy {
     fn evaluate(&self, outputs: &[WatcherOutput], _ctx: &Context)
         -> ConductorDecision
     {
-        if outputs.is_empty() {
-            return ConductorDecision::Continue;
-        }
-        let worst = outputs.iter().map(|o| o.severity).max()
-            .unwrap_or(Severity::Info);
-        match worst {
-            Severity::Info => ConductorDecision::Continue,
-            Severity::Warning => ConductorDecision::Restart {
-                reason: format_watcher_reasons(outputs),
-            },
-            Severity::Critical => ConductorDecision::Fail {
-                reason: format_watcher_reasons(outputs),
-            },
-        }
+        // `max_by_key` returns the last of several equal maxima.
+        let worst = outputs.iter().max_by_key(|o| o.severity);
+        worst.map_or_else(ConductorDecision::cont, WatcherOutput::to_decision)
     }
 }
 ```
 
+`WatcherOutput::to_decision` maps the worst output's severity: Info to `Continue`,
+Warning to `Restart` and Critical to `Fail`, each naming that output's watcher and
+description.
+
 Conservative: if ANY watcher reports a problem, the Conductor acts on it. One
-watcher saying "critical" overrides nine watchers saying "continue."
+watcher saying "critical" overrides every watcher that says nothing. Of equal
+severities the last output wins, and the Conductor lists its watchers general
+before specific, so a specific watcher's reason wins a tie.
 
 ### 5.2 BanditPolicy (Learned)
 
@@ -172,76 +163,80 @@ into the live `evaluate()` path. See `conductor-learning-federation.md`.
 
 ## 6. Decision Flow
 
-The complete decision flow from signal stream to orchestrator action:
+The decision flow from signal stream to plan host action, for an attempt whose own
+signals call for nothing, evaluated after its task's settled verify runs:
 
 ```
-Signal Stream
+Signal Stream (the task's verify runs, then the attempt's own signals)
     |
-    +-- Watcher 1: ghost-turn      -> [no fire]
-    +-- Watcher 2: compile-fail    -> Warning: "3 identical E0308 errors"
-    +-- Watcher 3: cost-overrun    -> [no fire]
-    +-- Watcher 4: iteration-loop  -> [no fire]
-    +-- Watcher 5: review-loop     -> [no fire]
-    +-- Watcher 6: spec-drift      -> Warning: "drift 32% exceeds 25%"
-    +-- ...remaining watchers      -> [no fire]
-    |
+    +-- Watcher 1: ghost-turn          -> [no fire]
+    +-- Watcher 2: iteration-loop      -> Warning: "task plan-1/task-1 failed its
+    |                                     checks 3 times in a row"
+    +-- Watcher 3: test-failure-budget -> [no fire]
+    +-- Watcher 4: compile-fail-repeat -> Warning: "3 consecutive identical compile
+    |                                     failures: error[E0308]: mismatched types"
     v
 WatcherOutputs: [
+    { watcher: "iteration-loop", severity: Warning, ... },
     { watcher: "compile-fail-repeat", severity: Warning, ... },
-    { watcher: "spec-drift", severity: Warning, ... },
 ]
     |
     v
-WorstSeverityPolicy: max(Warning, Warning) = Warning
+WorstSeverityPolicy: max(Warning, Warning) = Warning; the later output wins
     |
     v
 ConductorDecision::Restart {
-    reason: "compile-fail-repeat: 3 identical E0308 errors;
-             spec-drift: drift 32% exceeds 25%"
+    watcher: "compile-fail-repeat",
+    reason: "3 consecutive identical compile failures: error[E0308]: ...",
 }
     |
     v
-Orchestrator:
-    1. Kill current agent
-    2. Record failure in circuit breaker
-    3. Spawn new agent with:
-       - Error analysis from Diagnosis Engine
-       - Updated context with compile error details
-       - Refocused scope from spec drift data
+Graph plan host (graph_task_dispatch/supervision.rs):
+    The decision came from the task's verify runs, so it is advice:
+    1. Log it and publish an advisory diagnosis
+    2. Cancel nothing
+    3. Drop the task's verify runs from the evidence, so the advice is given once
 ```
+
+A `Restart` drawn from the attempt's own signals -- three ghost turns -- acts: see
+section 7.
 
 ---
 
 ## 7. Escalation Semantics
 
+On a Graph run (`crates/roko-cli/src/graph_task_dispatch/supervision.rs`):
+
 ### 7.1 What Happens on Restart
 
-1. The current agent is terminated. Not paused, not given a final chance --
-   terminated.
-2. The error context is preserved. Gate results, compiler errors, watcher
-   observations, and the reason for restart are collected into an error brief.
-3. A new agent is spawned. Fresh context. No memory of the confused state. But it
-   receives the error brief.
-4. The iteration counter increments. This restart counts toward the plan's iteration
-   limit.
+1. The dispatcher drops the attempt's provider call. Not paused, not given a final
+   chance -- dropped.
+2. The attempt fails with an error naming the watcher and its reason, and settles
+   as a provider failure.
+3. The Graph engine retries the task under its `max_retries`: a fresh attempt,
+   evaluated on its own signals.
+4. When the task's next attempt ends, the threshold learner learns whether the
+   restart helped.
 
 ### 7.2 What Happens on Fail
 
-1. All in-flight tasks for the plan are cancelled.
-2. The plan phase transitions to Failed(reason).
-3. The circuit breaker records the failure.
-4. The orchestrator moves on to other plans.
-5. The failure is surfaced in the dashboard with the full reason.
+1. The circuit breaker records the failure against the plan.
+2. The run stops the way SIGTERM stops it.
+3. The run's error names the watcher and the reason, and the failure is published
+   as a dashboard diagnosis.
+
+`Nudge` and `ForceAdvance` are not carried out on a Graph run; the plan host logs
+them.
 
 ---
 
 ## 8. Cooldown Periods
 
-Each watcher intervention has a built-in cooldown (default 120s per plan per
-watcher) to prevent the conductor from firing the same intervention on consecutive
-evaluation cycles. This prevents double-fires where the conductor detects a stuck
-agent, emits a restart signal, and then on the next tick (before the restart has
-taken effect) detects the same signal again.
+The Conductor keeps no timed cooldown. Once a Graph run restarts or fails an
+attempt, that attempt's signals leave the ring, so the Conductor never fires the
+same intervention twice on the same evidence, even on the next tick before the
+restart has taken effect. Advice drops the task's verify runs it was drawn from,
+so it is given once.
 
 ---
 

@@ -150,7 +150,7 @@ capability set.
 
 | Capability | What it grants |
 |------------|---------------|
-| `Inference` | Submit inference requests to LLM backends |
+| `Inference` | Nothing: it names `/api/inference` paths, where serve mounts no route |
 | `Tools` | Invoke registered tools on behalf of an agent |
 | `BusPublish` | Publish messages to the internal event bus |
 | `StoreWrite` | Write to the knowledge / neuro store |

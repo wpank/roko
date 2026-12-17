@@ -2,6 +2,10 @@
 
 > Depth file for [30-CONDUCTOR.md](../../30-CONDUCTOR.md) section 13.
 > Source: `crates/roko-conductor/src/`, `crates/roko-learn/src/`
+>
+> **Status:** `roko-conductor`'s `yerkes_dodson` module holds `YerkesDodson`, a
+> Gaussian pressure curve; nothing outside the crate calls it. No pressure index,
+> pressure bandit or flow detector exists: sections 5 to 8 and 11 describe designs.
 
 ---
 
@@ -89,11 +93,12 @@ ensemble of thresholds creates a **pressure envelope** around the agent.
 
 | Threshold | Pressure Type | Too Low | Optimal | Too High |
 |-----------|--------------|---------|---------|----------|
-| `max_iterations` (3) | Iteration pressure | Agent loops indefinitely | Agent converges in 2-3 attempts | Agent gives up after first failure |
-| `cost_limit_usd` ($10) | Budget pressure | Agent uses expensive reasoning freely | Agent balances cost vs. quality | Agent produces minimal output |
-| `time_limit` (80%) | Time pressure | Agent takes unlimited time per phase | Agent completes within phase window | Agent rushes, skips verification |
-| `stuck_threshold` (4) | Progress pressure | Agent allowed to spin | Agent must show progress each turn | Agent forced into superficial progress |
-| `ghost_turn_max` (3) | Output pressure | Agent can produce empty turns | Agent must produce meaningful output | Agent produces any output to avoid detection |
+| `iteration_loop.max_iterations` (3) | Iteration pressure | Agent loops indefinitely | Agent converges in 2-3 attempts | Agent gives up after first failure |
+| `ghost_turn.max_consecutive` (3) | Output pressure | Agent can produce empty turns | Agent must produce meaningful output | Agent produces any output to avoid detection |
+
+The Conductor has no cost, time or identical-action threshold. On a Graph run a
+plan's spend is held to its budget before each model call, and the stall watchdog
+cancels an attempt that falls silent (`task_stall_secs`).
 
 ### 3.2 The Pressure Envelope
 
@@ -123,16 +128,15 @@ effect as a **pressure envelope**:
     Loose envelope -> Low total pressure -> Zone 1 risk
 ```
 
-The operating space shrinks as more thresholds tighten. The Conductor's current
-thresholds define a moderate envelope:
+The operating space shrinks as more thresholds tighten. The Conductor's thresholds
+define the iteration and output sides of a moderate envelope:
 
-- Iteration limit of 3 allows meaningful retry without indefinite looping
-- Cost limit of $10 provides generous budget for complex tasks while capping
-  runaway spending
-- Time limit at 80% of phase budget leaves 20% margin for cleanup
-- Stuck threshold of 4 identical outputs requires genuine repetition, not just
-  similar outputs
+- `iteration-loop` speaks after 3 failed verify runs in a row, which allows
+  meaningful retry before it calls the task looping
 - Ghost turn threshold of 3 allows for legitimate warm-up before firing
+
+The cost and time sides come from the plan budget and the stall watchdog, not the
+Conductor.
 
 This calibration sits near the peak of the inverted-U for standard tasks. Complex
 tasks may need a looser envelope (more iterations, higher cost budget, longer time).
@@ -177,7 +181,7 @@ turns. In concrete terms:
 ```
 Turn  1:  Agent attempts task normally
 Turn  2:  First failure, agent retries with adjustment
-Turn  3:  Conductor restarts (compile-fail-repeat fires)
+Turn  3:  Conductor restarts (ghost-turn fires)
 Turn  4:  Agent attempts again, now with restart pressure
 Turn  5:  Second failure, agent begins simplifying approach
 Turn  6:  Conductor restarts again
@@ -189,10 +193,12 @@ Turn 12:  Agent in full collapse -- producing template responses
           no meaningful implementation
 ```
 
-The circuit breaker's `MAX_PLAN_FAILURES=2` limit catches this collapse pattern.
-After 2 plan-level failures, the breaker opens and prevents further attempts. This
-is not a simple retry limit -- it is a pressure release valve that prevents the
-system from pushing agents past the collapse point.
+By design the circuit breaker's `MAX_PLAN_FAILURES=2` limit catches this collapse
+pattern: after 2 plan-level failures, the breaker opens and prevents further
+attempts. This is not a simple retry limit -- it is a pressure release valve that
+prevents the system from pushing agents past the collapse point. On a Graph run the
+breaker records no failure, since none of the watchers fires at critical, and each
+task's `max_retries` bounds its restarts.
 
 ---
 
@@ -620,10 +626,9 @@ intrinsic + extraneous + germane <= context_window_capacity
 When intrinsic + extraneous saturates the context, no room remains for germane
 scaffolding. The agent has the task and the noise but none of the helpful context.
 
-The context window pressure watcher (80% threshold) exists to enforce this
-constraint. By firing at 80% usage, it preserves 20% of the window for germane
-content. The SystemPromptBuilder's signal_ratio scoring on prompt sections is the
-mechanism for deciding what stays (high signal) and what gets cut (low signal).
+The Conductor has no context-window watcher: no Graph run brings an attempt's
+token usage to an evaluation, so nothing in the Conductor enforces this
+constraint.
 
 ### 10.3 Pressure as Cognitive Overload
 
@@ -672,8 +677,9 @@ Observable signals distinguish flow state from collapse:
 
 ### 11.2 Flow Preservation Policy
 
-When the system detects flow, it reduces intervention sensitivity to avoid
-disrupting the productive state:
+This policy is a design: nothing in roko detects flow, and watcher thresholds stay
+as configured for the whole run. When the system detects flow, it reduces
+intervention sensitivity to avoid disrupting the productive state:
 
 - If an agent shows flow indicators for 3 or more consecutive turns, increase
   watcher thresholds by 50%
@@ -771,14 +777,14 @@ production experience (the 21-failure catalog) and represent good defaults:
 
 - `MAX_GHOST_TURNS = 3`: Too low (1-2) catches legitimate warm-up. Too high (5+)
   wastes tokens on genuinely stuck agents.
-- `MAX_COMPILE_FAILS = 3`: Derived from production observation that agents rarely
-  recover after 3 consecutive compile failures on the same error pattern.
-- `MAX_ITERATIONS = 3`: Plan-level retry limit. Combined with
-  `MAX_PLAN_FAILURES=2`, creates 2x3=6 total attempts -- just at the edge of the
-  collapse window.
-- `COST_LIMIT = $10`: At current model pricing, allows approximately 200-300 agent
-  turns with a mid-tier model, sufficient for complex tasks without enabling
-  runaway exploration.
+- `MAX_COMPILE_FAIL_REPEAT = 3`: Derived from production observation that agents
+  rarely recover after 3 consecutive compile failures on the same error pattern.
+- `MAX_ITERATION_LOOP = 3`: Failed verify runs in a row before `iteration-loop`
+  calls the task looping. It is no retry limit: on a Graph run it advises, and the
+  task's `max_retries` bounds its retries.
+
+The Conductor has no cost limit: a plan's spend is held to its budget before each
+model call.
 
 ### 13.2 Adaptive Pressure (Design Target)
 

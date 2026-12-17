@@ -187,7 +187,7 @@ conductor at each level:
 |  |  +----------------------------------------+  |  |
 |  |  |  L2: Task Conductor (per-task)         |  |  |
 |  |  |  Current roko-conductor                |  |  |
-|  |  |  12 watchers + circuit breaker         |  |  |
+|  |  |  The watchers + circuit breaker        |  |  |
 |  |  |  Continue / Restart / Fail              |  |  |
 |  |  |                                        |  |  |
 |  |  |  +--------------------------------+   |  |  |
@@ -204,8 +204,9 @@ conductor at each level:
 `AnomalyDetector` already does this -- it checks prompt hashes, cost spikes, and
 quality degradation before each turn.
 
-**L2 (Task)** is the current conductor. Twelve watchers, one circuit breaker, one
-intervention policy. This is what `roko-conductor` implements today.
+**L2 (Task)** is the conductor `roko-conductor` implements: the watchers, one
+circuit breaker, one intervention policy, evaluated over each running attempt of a
+Graph run and its task's verify runs.
 
 **L3 (Plan)** observes all tasks within one plan. It sees patterns that L2 cannot:
 task A failed with a compile error, task B depends on the code that A was supposed
@@ -282,6 +283,9 @@ plan definitions, and acceptance criteria.
 ---
 
 ## 6. Self-Healing Conductor
+
+`roko-conductor` exports a `self_healing` module (`SelfHealingPolicy`), but nothing
+outside the crate calls it: this section describes the design.
 
 ### 6.1 Conductor Failure Modes
 

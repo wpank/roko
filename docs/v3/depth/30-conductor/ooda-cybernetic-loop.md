@@ -25,16 +25,15 @@ agent behavior can diverge from the plan.
 
 ### 2.1 Observe
 
-The signal stream is the observation input. Every agent turn, gate result, phase
-transition, cost event, and timing measurement produces a Signal.
+The signal stream is the observation input. On a Graph run an attempt's start,
+each message and tool call of its live output, and each settled verify run of its
+task produce a Signal (`crates/roko-cli/src/runner/conductor_adapter.rs`).
 
 Signals consumed:
-- `TokenUsage` -- token counts per turn
-- `GateVerdict` -- gate pass/fail with structured results
-- `AgentOutput` -- agent turn content
-- `PlanPhase` -- phase transition events
-- `Metric` -- numeric measurements (cost, drift, coverage)
-- `Custom("conductor.agent_output")` -- timing data
+- `Custom("conductor.ghost_turn")` -- an attempt's messages and tool calls, as turns
+- `GateVerdict` -- a task's settled verify runs: pass/fail and the tests they counted
+- `CompileDiagnostic` -- the first compiler error of a failed verify step
+- `PlanPhase` -- an attempt's start, which names its plan
 
 The observation phase is pure reading. No state is modified. No decisions are made.
 
@@ -43,15 +42,17 @@ The observation phase is pure reading. No state is modified. No decisions are ma
 Orientation is where raw observations become assessments. Each watcher transforms
 raw signals into structured evaluations:
 
-- Ghost turn watcher: "Agent 7 produced zero output for 3 consecutive turns"
-- Cost overrun watcher: "Plan 12 has spent $8.40 of its $10.00 budget"
-- Spec drift watcher: "Plan 3 has 32% file changes outside declared scope"
+- Ghost turn watcher: "3 consecutive turns with no meaningful output and no net
+  file changes"
+- Iteration loop watcher: "task plan-1/task-1 failed its checks 3 times in a row"
+- Test failure budget watcher: "test failures increased for plan-1: 1 -> 3"
 
-Orientation also includes the stuck detector's meta-cognition assessment and the
-diagnosis engine's error classification. Raw data becomes typed assessments.
+The pattern detector then groups what fired into compound patterns. Raw data
+becomes typed assessments. The stuck detector and the diagnosis engine take no
+part: the Conductor's evaluation does not call them.
 
-The orient phase corresponds to the `check_all()` method -- running all watchers
-against the signal stream.
+The orient phase corresponds to running every watcher against the signal stream
+in `evaluate_full()` (`check_all()` does the same through `React::decide`).
 
 ### 2.3 Decide
 
@@ -59,8 +60,8 @@ The intervention policy resolves multiple watcher assessments into a single
 decision. `WorstSeverityPolicy` selects the maximum severity:
 
 ```
-Input:  [Warning(compile-fail), Warning(spec-drift)]
-Output: ConductorDecision::Restart { reason: "..." }
+Input:  [Warning(iteration-loop), Warning(compile-fail-repeat)]
+Output: ConductorDecision::Restart { watcher: "compile-fail-repeat", reason: "..." }
 ```
 
 The circuit breaker also participates: a tripped plan produces `Fail` regardless of
@@ -68,17 +69,20 @@ watcher outputs.
 
 ### 2.4 Act
 
-The Conductor does not act directly. It returns a `ConductorDecision` to the
-orchestrator:
+The Conductor does not act directly. It returns a `ConductorDecision` to the Graph
+plan host (`crates/roko-cli/src/graph_task_dispatch/supervision.rs`):
 
-| Decision | Orchestrator Action |
+| Decision | Plan Host Action |
 |----------|-------------------|
-| Continue | Do nothing -- proceed |
-| Restart | Kill agent, prepare error context, spawn fresh agent |
-| Fail | Cancel in-flight tasks, mark plan Failed, move on |
+| Continue | Do nothing -- proceed; ask the task's verify runs for advice |
+| Restart | Drop the attempt's provider call; the task retries under its `max_retries` |
+| Fail | Stop the run; its error names the watcher |
+
+A decision drawn from the task's verify runs is advice: published as an advisory
+diagnosis, it cancels nothing.
 
 This separation of decision from action is deliberate. The Conductor operates
-purely on the signal stream and produces pure decisions. The orchestrator translates
+purely on the signal stream and produces pure decisions. The plan host translates
 decisions into effects.
 
 ---
@@ -108,8 +112,9 @@ The Conductor implements a cybernetic feedback loop in the classical sense (Wien
 ### 3.1 Negative Feedback
 
 The Conductor implements negative feedback -- it acts to reduce deviation from the
-desired state. When spec drift exceeds 25%, the intervention pushes toward in-scope
-work. When cost exceeds budget, it pushes toward termination.
+desired state. When an attempt's messages come back empty three times in a row,
+the restart replaces it with a fresh attempt of the task. The verify-run watchers
+close no loop on a Graph run: their advice cancels nothing.
 
 ### 3.2 Positive Feedback (Absent by Design)
 
@@ -121,21 +126,22 @@ playbook rules. The Conductor's job is stability, not optimization.
 
 ## 4. Feedback Loop Frequency
 
-Three frequencies provide layered coverage:
+Two frequencies provide layered coverage on a Graph run:
 
 | Frequency | What Runs | Catches |
 |-----------|----------|---------|
-| Per-event | All 12 watchers | Task-level anomalies |
-| Every 10s | Health monitor | Infrastructure failures |
-| Theta | MetaCognitionHook | Stuck agents between events |
+| Every 5 s (`SUPERVISION_INTERVAL`) | The watchers, over each running attempt | Ghost turns; with the task's verify runs, failing checks |
+| Every 1 s | Stall watchdog, per attempt | An attempt that falls silent |
 
-**Per-event evaluation**: The orchestrator calls `evaluate()` after significant
-events -- agent turn completion, gate result, phase transition.
+**Periodic evaluation**: The plan host ticks the Conductor on a timer, not after
+events: each tick evaluates every running attempt's own signals.
 
-**Periodic health check**: Fixed interval independent of events. Catches
-infrastructure problems that do not produce events.
+**Stall watchdog**: Runs whether or not the Conductor does. It warns after
+`silence_timeout_secs` of silence and cancels the attempt after `task_stall_secs`.
 
-**Theta-frequency meta-cognition**: Medium granularity self-assessment.
+Nothing outside `roko-conductor` calls the health monitor or the
+`MetaCognitionHook`, so no plan run has a periodic health check or Theta-frequency
+self-assessment.
 
 ---
 
@@ -146,20 +152,23 @@ infrastructure problems that do not produce events.
 The feedback loop is stable because:
 
 1. **Bounded responses**: Every decision is one of three options
-2. **Cooldown periods**: Watchers cannot fire again for 120s per plan
-3. **Circuit breaker**: After two failures, permanent fail
+2. **Spent evidence**: An intervention's signals leave the ring, so the same
+   evidence never acts twice
+3. **Retry budget**: Each task's `max_retries` bounds its restarts; the circuit
+   breaker records no failure on a Graph run
 4. **Monotonic progress**: Failed plans do not re-enter automatically
 
 ### 5.2 Observability
 
-Every decision produces a signal that enters the stream. The Conductor's own
-behavior is observable -- dashboard, signal replay, and learning system can all
-inspect its decisions.
+Every intervention is logged and published as a dashboard diagnosis, advice as an
+advisory one. Each evaluation is counted in tracing, and on `/metrics` when `roko
+serve` hosts the run. Decisions do not enter the signal log: plan runs do not write
+it.
 
 ### 5.3 Latency
 
-Total per-evaluation latency is < 2 ms. Negligible compared to agent turn times
-(seconds to minutes).
+An evaluation scans an attempt's signals in memory and reads and writes no file.
+Agent turns take seconds to minutes.
 
 ---
 
@@ -186,7 +195,7 @@ timescales. Agent turns happen in seconds, tasks take minutes, plans run for hou
 |  |  +----------------------------------------+  |   |
 |  |  |  Gamma Loop (Tactical)                  |  |   |
 |  |  |  Period: per-turn (seconds)              |  |   |
-|  |  |  Orient: all 12 watchers                 |  |   |
+|  |  |  Orient: the watchers                    |  |   |
 |  |  |  Decide: intervention policy             |  |   |
 |  |  +----------------------------------------+  |   |
 |  +----------------------------------------------+   |

@@ -187,9 +187,13 @@ TUI to consume.
 
 ### 3.2 File System Watcher
 
-The TUI uses `notify::RecommendedWatcher` to monitor the `.roko/` directory and
-project files for changes. File events are debounced and converted to `DashboardEvent`
-variants that trigger re-reads of plans, config, or state files.
+The standalone dashboard watches `.roko/` with a debounced `notify` watcher (and a 1 s
+poll fallback that applies the same rule). It wakes only for what the dashboard shows:
+the event log (`.roko/events.jsonl`), the `state/`, `plans/` and `gates/` trees, and the
+files directly in `learn/`. Each wake is one coalesced nudge, on which the dashboard
+follows the event log into its hub and redraws. Its own log (`.roko/logs/tui.log`) and
+every other write under `.roko/` are ignored, so a line it logs while refreshing cannot
+wake it again.
 
 **Rust location**: `crates/roko-cli/src/tui/fs_watch.rs`
 

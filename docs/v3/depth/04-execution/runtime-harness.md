@@ -194,17 +194,28 @@ model selection -- unfamiliar crates get assigned more capable models.
 
 ## Conductor Integration
 
-A background watcher tails recent signals and periodically runs the
-conductor's anomaly detection watchers:
+The Graph task dispatcher supervises each running attempt with the
+conductor (`crates/roko-cli/src/graph_task_dispatch/supervision.rs`).
+The attempt feeds a ring of signals while its provider runs -- its start,
+and the messages and tool calls of its live output -- and every 5
+seconds the plan host evaluates the conductor's watchers over each
+running attempt's own signals:
 
-- **Cost overrun detection**: alerts when spending exceeds budget thresholds
-- **Context window pressure**: monitors token usage relative to model limits
-- **Silence detection**: alerts when agents are not producing output
-- **Ghost turn detection**: alerts when agents loop without progress
+- **Ghost turn detection** (`ghost-turn`): three empty or repeated
+  messages in a row, with no tool call between, restart the attempt,
+  which retries under its task's `max_retries`
+- **Failing verify runs** (`iteration-loop`, `test-failure-budget`,
+  `compile-fail-repeat`): the task's settled verify runs, compared
+  across its attempts, give advice: an advisory diagnosis that cancels
+  nothing
 
-The watcher runs every 30 seconds, reading the most recent 200 signals.
-Alert signals are persisted back to the signal log for the controller to
-act on.
+A `Fail` decision stops the run. Interventions are published as
+dashboard diagnoses, not written to the signal log. The conductor
+watches neither spend nor context: a plan's spend is held to its budget
+before each model call. The stall watchdog, which warns about and then
+cancels an attempt that falls silent (`silence_timeout_secs`,
+`task_stall_secs`), runs with or without the conductor; `[conductor]
+supervise = false` turns the conductor off.
 
 ---
 

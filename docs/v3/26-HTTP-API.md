@@ -5,21 +5,23 @@
 > programmatic surface through which dashboards, CI scripts, external agents,
 > and the interactive TUI observe and control every aspect of the system.
 
-> **Implementation status (2026-09):** WIRED. All route categories listed in
-> this chapter are live. Auth middleware, secret scrubbing, CORS, rate limiting,
-> and the trace layer are production-grade. StateHub push-based event
-> distribution, named surface projections (E37), and run-scoped observability
-> are all wired. The per-agent sidecar routes are live.
+> **Implementation status (2026-09):** WIRED. The route groups this chapter
+> lists as served are live, except the parked ones (agent groups, the chain
+> family, `/api/chain/*` and the relay proxy), which answer 501 in a build
+> without their cargo feature (section 9). Auth middleware, secret scrubbing,
+> CORS, rate limiting, and the trace layer are production-grade. StateHub
+> push-based event distribution and run-scoped observability are wired. The
+> per-agent sidecar routes are live.
 > See `.roko/GAPS.md` for remaining product residuals.
 
 ### Implementation sources
 
 | Surface | Authority | Shipped boundary |
 |---------|-----------|-----------------|
-| Router assembly | `crates/roko-serve/src/routes/mod.rs` | `build_router()` merges ~50 route modules with middleware layers |
+| Router assembly | `crates/roko-serve/src/routes/mod.rs` | `build_router()` merges the route modules under `routes/` and adds the middleware layers |
 | Auth middleware | `crates/roko-serve/src/routes/middleware.rs` | API key, bearer, JWT, agent token, scope enforcement |
 | RBAC middleware | `crates/roko-serve/src/routes/rbac_middleware.rs` | Per-route permission checks when auth is enabled |
-| Rate limiting | `crates/roko-serve/src/routes/mod.rs` | Global backstop (100 req/s), per-caller keyed (30 req/s), per-route expensive (terminal, inference, agent) |
+| Rate limiting | `crates/roko-serve/src/routes/mod.rs` | Global backstop (100 req/s), per-caller keyed (30 req/s), per-route expensive (terminal, one-shot runs, agent control) |
 | Secret scrubbing | `crates/roko-serve/src/routes/middleware.rs` | `scrub_secrets` redacts API key patterns from response bodies |
 | SSE streaming | `crates/roko-serve/src/routes/sse.rs` | `/api/events`, `/api/sse` with ring buffer replay |
 | WebSocket streaming | `crates/roko-serve/src/routes/ws.rs` | `/ws`, `/roko-ws` with filtering, backpressure, cursor replay |
@@ -239,7 +241,7 @@ layers are applied from outermost to innermost:
 |-------|---------|-------|
 | Per-caller keyed | 30 req/s | Per API-key hash or client IP |
 | Global backstop | 100 req/s | All requests combined |
-| Per-route expensive | Varies | Terminal (2/min burst 3), inference (30/min burst 10), agent registration (5/min burst 5) |
+| Per-route expensive | Varies | Terminal routes (2/min burst 3); `POST /api/run`, its status and cancel routes and `POST /api/surface-events` (30/min burst 10); the agent control-plane routes of 8.6 (5/min burst 5) |
 
 **Rate limit key priority**: authenticated API key hash > `X-Forwarded-For` /
 `X-Real-Ip` > connected peer address > fallback `"anon"`.
@@ -467,8 +469,7 @@ as soon as it is published; heartbeats, efficiency rows and gate output lines re
 
 **System events:**
 
-`server_shutdown`, `error`, `webhook_received`, `heartbeat_received`,
-`vision_loop_iteration`, `vision_loop_completed`.
+`server_shutdown`, `error`, `webhook_received`, `heartbeat_received`.
 
 ---
 
@@ -492,7 +493,7 @@ aliases (both are mounted).
 | GET | `/api/relay/health` | Relay connection diagnostics |
 | GET | `/api/parity` | TUI / HTTP / CLI feature coverage matrix |
 | GET | `/api/retention` | Retention policies and violations |
-| GET | `/api/diagnosis` | Conductor diagnosis report |
+| GET | `/api/diagnosis/recent` | Recent conductor diagnoses from the StateHub snapshot |
 | GET | `/api/doctor` | Workspace diagnostic report (mirrors `roko doctor`) |
 | GET | `/api/truth_map` | Entity-to-canonical-source registry |
 
@@ -552,6 +553,9 @@ Hashed per-run indexes under `.roko/events-by-run/` and
 | GET | `/api/runs/{run_id}/artifacts` | Evidence artifact metadata |
 | GET | `/api/runs/{run_id}/screenshots` | Screenshot manifest (metadata only) |
 | GET | `/api/runs/{run_id}/bundle` | Evidence-bundle manifest (no download) |
+| POST | `/api/runs/{run_id}/share` | Mint a share link for the run (`admin` scope, see 3.2). Body: `{"public": bool, "no_expire": bool, "prompt": "…"}`, the prompt run once when the run does not exist. A link expires after `serve.share_ttl_days` (7); `no_expire` asks for one that never does, and only a server bound to loopback grants it (400 on any other bind) |
+| GET | `/api/shared/{token}` | Public shared transcript. The token, `<selector>-<verifier>` from the OS CSPRNG, is the only credential: the record under `.roko/shared/<selector>.json` keeps the verifier's SHA-256, and a read compares it in constant time |
+| GET | `/runs/{token}` (no `/api/` prefix) | Self-contained shareable run page |
 
 A run never commits into the operator's checkout. When its tasks ran in their
 own git worktrees, its verified work is on the batch branch its plans'
@@ -570,17 +574,13 @@ while the checkout lacks the work, `merge_command` is the command that takes it
 merge it.
 `result` is absent while the run is active, and for a run with no batch branch
 in this workspace, such as one whose tasks ran in the shared working tree.
-| POST | `/api/runs/{run_id}/share` | Mint a share link for the run (`admin` scope, see 3.2). Body: `{"public": bool, "no_expire": bool, "prompt": "…"}`, the prompt run once when the run does not exist. A link expires after `serve.share_ttl_days` (7); `no_expire` asks for one that never does, and only a server bound to loopback grants it (400 on any other bind) |
-| GET | `/api/shared/{token}` | Public shared transcript. The token, `<selector>-<verifier>` from the OS CSPRNG, is the only credential: the record under `.roko/shared/<selector>.json` keeps the verifier's SHA-256, and a read compares it in constant time |
-| GET | `/runs/{token}` (no `/api/` prefix) | Self-contained shareable run page |
 
 ### 8.5 Plan Authoring
 
 A plan comes straight from a prompt: `generate` writes `plans/<slug>/`, the plan's
 `tasks.toml` is edited as text through `source`, and `execute` (section 8.2) runs it.
-The portal works this way. The PRD routes that used to sit in this section were removed
-with the PRD pipeline; [Removed commands](28-CLI.md#removed-commands) in the CLI
-reference maps each one to its replacement.
+The portal works this way. Serve has no PRD routes; [Removed commands](28-CLI.md#removed-commands)
+in the CLI reference maps the PRD commands to their replacements.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -606,6 +606,7 @@ curl http://localhost:6677/api/plans/add-rate-limiting-to-the-api/source
 | POST | `/api/agents/create` | Create and spawn a new agent from manifest |
 | GET | `/api/agents/{id}` | Agent details |
 | GET | `/api/agents/{id}/profile` | Model profile assigned to agent |
+| GET | `/api/agents/{id}/config` | The agent's manifest and runtime metadata |
 | POST | `/api/agents/{id}/stop` | Stop a running agent |
 | GET | `/api/agents/{id}/episodes` | Episodes attributed to agent |
 | GET | `/api/agents/{id}/logs` | Proxy logs from sidecar |
@@ -665,10 +666,7 @@ Rung numbers: `0=compile`, `1=clippy`, `2=test`, `3=diff`, `4=fmt`,
 
 ### 8.11 Metrics
 
-Serve has no `/api/metrics` routes: the twelve metric reads (summary, success rate, engagement, C-Factor, model
-efficiency, gate rate, experiments, feedback latency, velocity, coverage and a copy of the Prometheus text) had no
-client but the demo app's lab pages, and went with them (refactor round 2026-12-10, PORT-16). Prometheus scrapes
-`/metrics` (8.1).
+Serve has no `/api/metrics` routes; Prometheus scrapes `/metrics` (8.1).
 
 ### 8.12 Learning and Adaptation
 
@@ -689,8 +687,7 @@ All routes have both `/learning/` and `/learn/` prefix forms.
 
 ### 8.13 Research
 
-Serve has no research routes: `/api/research*` had no client and was removed (refactor round 2, 2026-12-16,
-find-83dd18). `roko research` runs and lists research.
+Serve has no research routes; `roko research` runs and lists research.
 
 ### 8.14 Groups
 
@@ -730,14 +727,15 @@ Cell-composed runtime feeds with discovery, lifecycle, and Bus bridging.
 
 ### 8.16 Recipes
 
-Serve has no recipe routes: `/api/recipes*` had no client and was removed (find-83dd18). `roko recipe` manages and
-evaluates recipes.
+Serve has no recipe routes; `roko recipe` manages and evaluates recipes.
 
 ### 8.17 Triggers
 
-Declarative trigger bindings with seven source types, in `.roko/triggers/`: `roko trigger list/show/create/fire`
-manages them, and serve loads them at start. Serve's only trigger route is the webhook ingress a binding names; the
-`/api/triggers*` management routes had no client and were removed (find-83dd18).
+Declarative trigger bindings with seven source types, in `.roko/triggers/`: `roko trigger list/show/create/fire/history`
+manages them, and serve loads them at start and reloads them from disk while it runs. `roko trigger fire` writes the
+event to `.roko/triggers/inbox/`, which a running serve claims. Serve has no route that lists, edits or fires a
+binding; its one trigger route is the webhook ingress a webhook binding names, mounted when `serve.public_routes`
+lists `triggers` (the default).
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -745,10 +743,8 @@ manages them, and serve loads them at start. Serve's only trigger route is the w
 
 ### 8.18 Surfaces and Projections (Named Surfaces, E37)
 
-Serve has no surface or named-projection routes: the five typed surface projections (Workbench, Inbox,
-Canvas, Minimap, Autonomy), `/api/projections/*`, the per-Lens `/api/statehub/{projection_id}` reads and the
-`/api/statehub/lens-runtimes/*` controls had no client and were removed (refactor round 2026-12-09, SERVE-11).
-The StateHub reads a client uses are in 8.19.
+Serve has no surface or named-projection routes (no `/api/projections/*` and no per-Lens StateHub reads or
+controls); the StateHub snapshot read is in 8.19.
 
 ### 8.19 Telemetry (StateHub and Lens)
 
@@ -758,9 +754,9 @@ The StateHub reads a client uses are in 8.19.
 
 ### 8.20 Inference Gateway
 
-Serve has no inference routes: `/api/inference/*`, `/api/gateway/*` and `/api/rate-limits` had no client and were
-removed, with the inference gateway serve ran for them (find-83dd18, SERVE-07). Agents call models through their own
-providers.
+Serve has no inference routes (no `/api/inference/*`, `/api/gateway/*` or `/api/rate-limits`) and does not run the
+inference gateway: roko-serve does not depend on roko-gateway, and no binary mounts roko-gateway's own HTTP routes
+([20-GATEWAY](20-GATEWAY.md)). Agents call models through their own providers.
 
 ### 8.21 Config
 
@@ -838,8 +834,8 @@ Durable owner-scoped meta-agent lifecycle with non-widening authority.
 
 ### 8.26 Connectors (R01)
 
-Serve has no connector routes: `/api/connectors*` had no client and was removed with serve's connector registry
-(find-83dd18).
+Serve has no connector routes and keeps no connector registry; roko-runtime's `ConnectorRuntime` has no caller
+outside its tests ([18-CONNECTIVITY](18-CONNECTIVITY.md)).
 
 ### 8.27 Safety Observability and Controls
 
@@ -872,9 +868,7 @@ release records `via` as well: `channel` `cli`, `by_source` `flag` (`--by`),
 
 ### 8.29 Dreams
 
-Serve has no dream routes: `POST /api/dream/run` and `GET /api/dream/journal` had no client but the demo app's lab
-pages, and went with them (refactor round 2026-12-10, PORT-16). `roko knowledge dream run` and
-`roko knowledge dream journal` run and read the cycle.
+Serve has no dream routes; `roko knowledge dream run` and `roko knowledge dream journal` run and read the cycle.
 
 ### 8.30 Jobs
 
@@ -910,8 +904,7 @@ State machine: `open -> assigned/in_progress -> submitted -> completed/failed`.
 
 ### 8.32 Auth and API keys
 
-Serve has no secrets routes: `/api/secrets*` had no client and was removed (find-83dd18). `roko config secrets`
-manages secrets.
+Serve has no secrets routes; `roko config secrets` manages secrets.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -923,8 +916,7 @@ manages secrets.
 ### 8.33 Subscriptions and Workflows
 
 Subscriptions are workspace config (`[[subscriptions]]` in `roko.toml` and `.roko/subscriptions/*.toml`, which
-`roko config subscriptions` edits), loaded when serve starts; the `/api/subscriptions` routes that edited them had no
-client and were removed (find-83dd18).
+`roko config subscriptions` edits), loaded when serve starts; serve has no route that edits them.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -993,9 +985,9 @@ The defaults are the safe choice, and each opt-out is an explicit `[serve]` key:
 
 ### 8.39 Miscellaneous
 
-The cache, template, vision-loop and integration routes had no client and were removed (find-83dd18): `roko cache`
-and `roko vision-loop` are the commands, and serve loads agent templates from `.roko/templates/` for the
-subscriptions that dispatch them.
+Serve has no cache, template, vision-loop or integration routes: `roko cache` and `roko vision-loop` are the
+commands, and serve loads agent templates from `.roko/templates/` at start for the subscriptions that dispatch them
+and the deployments made from them.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -1073,35 +1065,45 @@ There is no `remember`: personal memory stays with the host.
 
 ---
 
-## 9. Removed Routes (Deprecation)
+## 9. Parked and Stub Routes
 
-The following route groups return `501 Not Implemented` with structured
-responses. They are retained as API contracts but have no durable backend.
+Some route groups answer `501 Not Implemented` with a structured body. A
+parked group does so in a build without its cargo feature, and a default build
+has none of these features: the reply names the feature to build
+(`{"error", "required_feature", "hint"}`, from `routes/chain_disabled.rs`).
+Besides the groups below, the agent-group routes (8.14) need the `groups`
+feature, and the `/relay` proxy and the relay subscription status (8.33) need
+the `relay` feature. The DeFi and marketplace routes answer 501 in every build:
+they are API contracts with no durable backend.
 
-### 9.1 Chain routes (removed per deprecation plan)
+### 9.1 Chain routes (`alloy-backend` feature)
 
-All chain routes return 501 (or require the `alloy-backend` feature flag).
-Disabled routes: `/api/chain/agents`, `/api/chain/bounties`,
-`/api/chain/status`, `/api/chain/blocks`, `/api/chain/transactions`,
-`/api/chain/events`, `/api/chain/watcher`.
+Without the `alloy-backend` feature, every one of these GET routes answers 501:
+`/api/chain/agents`, `/api/chain/bounties`, `/api/chain/status`,
+`/api/chain/blocks`, `/api/chain/transactions`, `/api/chain/events`,
+`/api/chain/watcher`.
 
-### 9.2 DeFi routes (removed per deprecation plan)
+### 9.2 DeFi routes (501 stubs)
 
-All DeFi routes return 501: `/api/defi/instruments`, `/api/defi/bonds`,
-`/api/defi/options/price`, `/api/defi/insurance`, `/api/defi/indices`,
+Built with the `chain` feature; every DeFi route answers 501:
+`/api/defi/instruments`, `/api/defi/bonds`, `/api/defi/bonds/{id}`,
+`/api/defi/options/price`, `/api/defi/insurance`,
+`/api/defi/insurance/{id}/claims`, `/api/defi/indices`,
 `/api/defi/risk/portfolio`.
 
-### 9.3 Marketplace routes (removed per deprecation plan)
+### 9.3 Marketplace routes (501 stubs)
 
-All marketplace routes return 501: `/api/marketplace/browse`,
-`/api/marketplace/search`, `/api/marketplace/artifacts/{ref}`,
-`/api/marketplace/publish`, `/api/marketplace/fork`.
+Built with the `chain` feature; every marketplace route answers 501:
+`/api/marketplace/browse`, `/api/marketplace/search`,
+`/api/marketplace/artifacts/{ref}`, `/api/marketplace/publish`,
+`/api/marketplace/fork`.
 
-### 9.4 Arena and registry routes (KEPT, decoupled from chain)
+### 9.4 Arena and registry routes (`chain` feature)
 
-Arena routes (Section 8.23) and registry routes (Section 8.24) are fully
-functional with durable local state. They do not depend on chain
-configuration and are explicitly retained.
+Arena routes (Section 8.23) and registry routes (Section 8.24) keep durable
+local state and need no chain configuration, but they are built only with the
+`chain` feature, as is the Mirage RPC proxy `/api/rpc`: a default build
+answers `/api/arenas*`, `/api/registries/*` and `/api/rpc*` with 501.
 
 ---
 
@@ -1160,13 +1162,16 @@ send heartbeats to `POST /api/heartbeats`.
 
 ## 11. OpenAPI
 
-`GET /api/openapi.json` returns the OpenAPI 3.0 specification for the control
-plane API as JSON. This is generated from route annotations and includes all
-mounted route groups.
+`GET /api/openapi.json` returns the OpenAPI 3.1 document for the control
+plane API as JSON. It is generated from the `utoipa` annotations in
+`crates/roko-serve/src/openapi.rs`, and it describes every method route
+whose path is under `/api`, in every build: the test
+`openapi_documents_every_registered_route` fails when a registered route is
+neither documented nor listed in `openapi_undocumented.txt`, and that list is
+empty.
 
-The current spec registers all five named-surface paths but describes their
-response bodies as generic JSON `Value`; concrete component-schema `$ref`
-entries for generated clients remain open.
+Most paths describe their response bodies as generic JSON `Value`; concrete
+component-schema `$ref` entries for generated clients remain open.
 
 ---
 
@@ -1244,11 +1249,11 @@ Detailed sub-topic files for this chapter live in `depth/26-http/`:
 
 | File | Topic |
 |------|-------|
-| `01-route-inventory.md` | Complete route inventory with handler modules, request/response shapes, and query parameters for every endpoint |
+| `01-route-inventory.md` | Router assembly, what is mounted at the root and when, and every route by domain, parked groups included |
 | `02-sse-websocket.md` | SSE and WebSocket protocols, event catalog, reconnection, filtering, backpressure, StateHub ring buffer internals |
-| `03-openapi.md` | OpenAPI generation, schema gaps, typed surface responses, generated client considerations |
-| `04-sidecar.md` | Per-agent sidecar architecture, feature flags, builder pattern, registration, heartbeat lifecycle |
-| `05-middleware.md` | Middleware stack details: auth chain, RBAC, secret scrubbing patterns, rate limiter internals, CORS policy resolution |
+| `03-openapi-spec.md` | OpenAPI generation, tags, documentation macros, schema components, coverage |
+| `04-sidecar-api.md` | Per-agent sidecar architecture, feature flags, builder pattern, registration, heartbeat lifecycle |
+| `05-middleware-stack.md` | Middleware stack details: auth chain, RBAC, secret scrubbing patterns, rate limiter internals, CORS policy resolution |
 
 ---
 

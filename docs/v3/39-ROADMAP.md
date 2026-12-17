@@ -127,7 +127,6 @@ item IDs.
 | 05 | Express mode (skip strategist for trivial fixes) | M |
 | 15 | Post-gate reflection (real LLM call, not deterministic) | M |
 | 37 | Multi-process locking (.roko/ concurrent writer safety) | S |
-| 39 | ACP learning-pipeline parity (experiment receipts) | M |
 | 47 | ConfigLayer elimination (~1,500 LOC legacy dual-loader) | L |
 | 53 | Immune system adaptive screening (memory + provider visibility) | L |
 | 54 | Graph Engine Runner-v2 parity (gates/replan/worktree/merge) | XL |
@@ -195,7 +194,6 @@ All eight have scaffolding/types but lack final wiring:
 | Item | What |
 |------|------|
 | `--json` flag | Silently ignored on ~15+ commands. Implement JSON output or remove the flag |
-| `--role` flag | Hardcoded in research commands. Make it use the specified role |
 | `config set --global` | Flag exists but is silently ignored |
 | `roko inject` | Stub that accepts args but never sends signals. Wire or remove |
 | `roko new` | 6/9 scaffold types generate non-compiling code (stale Signal rename) |
@@ -405,11 +403,12 @@ blocked by a dirty-tree build failure from the `SnapshotRebased` arm gap in
 
 ### 7.6 Serve Experiment Parity
 
-Runner-v2 has full durable prompt-experiment lifecycle (assignment, dispatch, settlement).
-ACP now has canonical section replacement (commit `37f86fa81`). Serve still injects
-ephemeral context instead of using canonical section replacement under durable receipts.
-A three-phase fix is designed at `tmp/refactoring-audit/P1-07-EXPERIMENT-PARITY.md` but not
-yet implemented.
+Graph runs own the durable prompt-experiment lifecycle (assignment, dispatch, settlement;
+`crates/roko-cli/src/graph_task_dispatch/prompt_experiment.rs`). An ACP prompt draws no arm. A
+template that `roko serve` dispatches can still take a variant of its experiment
+(`load_template_experiment_variant`, `crates/roko-serve/src/dispatch.rs`) with no reserved trial
+and no settlement, so its outcome teaches the experiment nothing (find-c4e0f8 keeps everything
+outside a Graph run from settling a trial).
 
 ### 7.7 Provider-Internal Security Visibility
 
@@ -445,7 +444,6 @@ artifact-bound acceptance. What remains as product work:
 
 | Item | Current State | What Remains |
 |------|---------------|--------------|
-| Graph approval channel | `--approval` fails before workspace lock | Interactive approval protocol for Graph engine |
 | AgentPool runtime instantiation | `AgentPool`, `MultiAgentPool` and their TUI modal were removed on 2026-10-01 (gap-ee8dc0, bug-2f33d6); `WarmPool` is the only pool | No runtime instantiation in runner |
 | Bus-reactive dream scheduling | Cron/idle/episode-count triggers live | Bus-reactive and intensive-backlog controls |
 | Event system unification | 47 event enums, 4 EventBus structs | Converge to single event system (four-phase migration plan at `tmp/refactoring-audit/P1-10-EVENTBUS-AUDIT.md`) |

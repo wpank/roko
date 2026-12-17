@@ -34,13 +34,8 @@ Each watcher threshold encodes an expectation about normal behavior:
 |-----------|------------|
 | `MAX_GHOST_TURNS = 3` | Healthy agent produces meaningful output every turn |
 | `MAX_COMPILE_FAIL_REPEAT = 3` | Healthy agent does not repeat same compile error |
-| `MAX_ITERATION_LOOP = 3` | Healthy plan converges within 3 gate-fail cycles |
-| `MAX_REVIEW_CYCLES = 3` | Healthy plan passes review within 3 cycles |
-| `MAX_SPEC_DRIFT_RATIO = 0.25` | Healthy agent modifies at most 25% unexpected files |
-| `MAX_STUCK_REPEATS = 4` | Healthy agent does not repeat identical actions |
+| `MAX_ITERATION_LOOP = 3` | Healthy task's verify runs do not fail 3 times in a row |
 | `MIN_FAILURE_INCREASE = 1` | Healthy agent does not increase test failures |
-| `ALERT_THRESHOLD = 0.80` | Healthy task completes within 80% of timeout |
-| `MAX_CONTEXT_USAGE_RATIO = 0.80` | Healthy agent uses at most 80% of context |
 | `MAX_PLAN_FAILURES = 2` | Recoverable plan succeeds within 2 attempts |
 
 These define the "normal region" of execution space. When execution leaves this
@@ -81,7 +76,7 @@ The self-model's accuracy determines the Conductor's effectiveness.
 
 The model considers healthy behavior to be pathological:
 - `MAX_GHOST_TURNS = 1` would kill agents taking one turn to read context
-- `MAX_SPEC_DRIFT_RATIO = 0.05` would flag agents updating a mod.rs file
+- `MAX_COMPILE_FAIL_REPEAT = 1` would flag every compile error, even the first
 
 False positives waste resources -- healthy agents killed unnecessarily.
 
@@ -89,7 +84,7 @@ False positives waste resources -- healthy agents killed unnecessarily.
 
 The model considers pathological behavior to be healthy:
 - `MAX_GHOST_TURNS = 10` would let a stuck agent burn tokens for 10 turns
-- `MAX_ITERATION_LOOP = 10` would let non-converging plans retry 10 times
+- `MAX_ITERATION_LOOP = 10` would stay silent through 9 failed verify runs in a row
 
 False negatives waste resources -- pathological agents run unchecked.
 

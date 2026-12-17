@@ -49,7 +49,8 @@ roko resume [run-id]             Resume plan from last checkpoint
 roko think "<question>"          Research without executing
 roko note "<text>"               Capture quick note (no LLM)
   --tags <tags>                  Comma-separated tags
-roko chat                        Interactive chat REPL
+roko                             Interactive chat (no subcommand, on a terminal)
+roko "<prompt>"                  One chat turn; prints the reply
 roko vision-loop <file>          Iterative vision-guided UI refinement
 roko history [id]                List or show past sessions
 roko cache status|prune          Cache lifecycle

@@ -16,15 +16,17 @@
 use super::*;
 
 /// The directory of plan `plan_id`'s canonical checkpoint under `workdir`:
-/// `.roko/state/graph/<plan>/`, the plan id made safe for a path.
+/// `.roko/state/graph/<plan>/` ([`RokoLayout::graph_plan_dir`]), the plan id
+/// made safe for a path.
 #[must_use]
 pub fn canonical_plan_dir(workdir: &Path, plan_id: &str) -> PathBuf {
-    canonical_root(workdir).join(safe_plan_component(plan_id))
+    RokoLayout::for_project(workdir).graph_plan_dir(plan_id)
 }
 
-/// Where every plan's canonical checkpoint lives: `.roko/state/graph/`.
+/// Where every plan's canonical checkpoint lives: `.roko/state/graph/`
+/// ([`RokoLayout::graph_root`]).
 pub(super) fn canonical_root(workdir: &Path) -> PathBuf {
-    workdir.join(".roko/state/graph")
+    RokoLayout::for_project(workdir).graph_root()
 }
 
 impl GraphCheckpointPaths {
@@ -34,10 +36,16 @@ impl GraphCheckpointPaths {
     #[must_use]
     pub fn in_dir(dir: &Path) -> Self {
         Self {
-            manifest: dir.join("checkpoint.json"),
-            activities: dir.join("activities.jsonl"),
+            manifest: dir.join(roko_core::layout::GRAPH_CHECKPOINT_FILE),
+            activities: dir.join(roko_core::layout::GRAPH_ACTIVITIES_FILE),
             costs: dir.join("costs.json"),
         }
+    }
+
+    /// The files of plan `plan_id`'s canonical checkpoint under `workdir`.
+    #[must_use]
+    pub fn for_plan(workdir: &Path, plan_id: &str) -> Self {
+        Self::in_dir(&canonical_plan_dir(workdir, plan_id))
     }
 }
 
@@ -53,9 +61,7 @@ impl CheckpointView {
     /// has none, or its manifest is not JSON.
     #[must_use]
     pub fn load(workdir: &Path, plan_id: &str) -> Option<Self> {
-        Self::load_file(
-            &GraphCheckpointPaths::in_dir(&canonical_plan_dir(workdir, plan_id)).manifest,
-        )
+        Self::load_file(&GraphCheckpointPaths::for_plan(workdir, plan_id).manifest)
     }
 
     /// The checkpoint manifest at `path`; `None` when it cannot be read or

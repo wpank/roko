@@ -402,18 +402,20 @@ pub fn import_lock(workspace: &Path, force: bool) -> Result<Option<WorkspaceLock
     if !force {
         return Ok(None);
     }
-    crate::workspace_lock::acquire_workspace_lock(&workspace.join(".roko"))
-        .map(Some)
-        .map_err(
-            |error| match crate::doctor::serve_holding_workspace(workspace) {
-                Some(serve) => anyhow!(
-                    "roko serve (PID {}) holds this workspace, and --force replaces plans a run \
+    crate::workspace_lock::acquire_workspace_lock(
+        roko_fs::RokoLayout::for_project(&workspace).root(),
+    )
+    .map(Some)
+    .map_err(
+        |error| match crate::doctor::serve_holding_workspace(workspace) {
+            Some(serve) => anyhow!(
+                "roko serve (PID {}) holds this workspace, and --force replaces plans a run \
                      there may be using: import into a new --out or --set, or stop serve first",
-                    serve.pid
-                ),
-                None => error,
-            },
-        )
+                serve.pid
+            ),
+            None => error,
+        },
+    )
 }
 
 /// Import mori plans into `plans_root`, a directory inside `workspace`, and

@@ -117,7 +117,9 @@ impl AcceptStore {
     pub fn user_default() -> Result<Self> {
         let home = dirs::home_dir()
             .context("no home directory for the acceptance-test store ~/.roko/accept")?;
-        Ok(Self::at(home.join(".roko").join("accept")))
+        Ok(Self::at(
+            roko_fs::RokoLayout::for_project(&home).accept_dir(),
+        ))
     }
 
     /// The store's root directory.

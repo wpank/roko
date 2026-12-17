@@ -328,7 +328,7 @@ impl DreamJournal {
     /// under the given workspace root.
     #[must_use]
     pub fn standard(workdir: &std::path::Path) -> Self {
-        Self::new(workdir.join(".roko").join("dreams").join("journal.jsonl"))
+        Self::new(roko_core::layout::RokoLayout::for_project(workdir).dream_journal_path())
     }
 
     /// Append a journal entry to disk.
@@ -626,7 +626,7 @@ impl DreamArchive {
     /// Create an archive at the standard `.roko/dreams/archive.jsonl` path.
     #[must_use]
     pub fn standard(workdir: &std::path::Path) -> Self {
-        Self::new(workdir.join(".roko").join("dreams").join("archive.jsonl"))
+        Self::new(roko_core::layout::RokoLayout::for_project(workdir).dream_archive_path())
     }
 
     /// Append an entry to the archive on disk.

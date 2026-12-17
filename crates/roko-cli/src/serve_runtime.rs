@@ -1728,7 +1728,11 @@ async fn call_bench_model(
 /// router observation. A bench call is a capture, which no check settles, and
 /// Graph runs own the router (find-c4e0f8).
 fn bench_feedback_sink(workdir: &Path) -> Arc<dyn roko_core::foundation::FeedbackSink> {
-    Arc::new(roko_learn::feedback_service::FeedbackService::from_roko_dir(&workdir.join(".roko")))
+    Arc::new(
+        roko_learn::feedback_service::FeedbackService::from_roko_dir(
+            roko_fs::RokoLayout::for_project(workdir).root(),
+        ),
+    )
 }
 
 /// Result from dispatching a bench prompt via `ModelCallService`.

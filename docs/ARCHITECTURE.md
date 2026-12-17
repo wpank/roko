@@ -116,7 +116,7 @@ In words:
 | How an agent is built | `crates/roko-agent/src/provider/mod.rs` (`create_agent_for_model`) |
 | How tool calls are policed | `crates/roko-agent/src/dispatcher/mod.rs`, `crates/roko-agent/src/safety/` |
 | How work reaches a branch | `crates/roko-cli/src/graph_execution/batch.rs`, `delivery.rs`, `plan_verify.rs` |
-| What a run leaves on disk | `crates/roko-cli/src/graph_checkpoint.rs`, `crates/roko-core/src/layout.rs` |
+| What a run leaves on disk | `crates/roko-cli/src/graph_checkpoint.rs` (types; its child modules act on them), `crates/roko-core/src/layout.rs` |
 
 ## 2. The loop, hop by hop
 
@@ -243,7 +243,7 @@ provider error waits with backoff before its retry (`wait_before`); any other fa
 retries at once.
 
 **Checkpoints.** Before the engine starts, `prepare_graph_checkpoint_for_run`
-(`crates/roko-cli/src/graph_checkpoint.rs`) starts a fresh checkpoint or resumes the existing one. The engine's
+(`crates/roko-cli/src/graph_checkpoint/resume.rs`) starts a fresh checkpoint or resumes the existing one. The engine's
 `ActivityRecorder` appends each settled task's output to `activities.jsonl`. On resume, the `ActivityReplayer` uses
 the recorded outputs instead of running those tasks again. A task that has verify steps is replayed only from a record
 whose verdict passed. Section 2.7 describes the commit protocol.
@@ -290,7 +290,7 @@ Invariants to keep:
 
 - **The attempt opens before the prompt is assembled** (S01 §4.2). A crash then leaves an open line with no verdict.
   On resume that attempt is settled as `abandoned`, and its budget hold is charged as spent (`settle_abandoned_attempts`
-  and `settle_dead_holds` in `graph_checkpoint.rs`, bug-b7f6a8).
+  in `graph_checkpoint/abandoned.rs` and `settle_dead_holds` in `graph_checkpoint/cost.rs`, bug-b7f6a8).
 - **A successful call settles only after verification**, so learners see the verified outcome, not the provider's
   claim. Learners read only the verdict's learning label.
 - **Attempt ordinals are durable.** A resumed run continues from the highest ordinal in `attempts.jsonl`, so no
@@ -682,7 +682,7 @@ recycled PID, so roko never signals the wrong process (`identity.rs`).
 - A second signal, or `FORCED_EXIT_GRACE` after the first, forces the exit from a plain thread, so a wedged async
   runtime cannot hang it. The forced exit sends SIGKILL to every descendant and marks the checkpoints the process
   has open `interrupted` through their commit points (bug-4641e3, `mark_open_checkpoints_interrupted` in
-  `graph_checkpoint.rs`). A stop the run's time limit asks for gets the same grace (find-493ee1).
+  `graph_checkpoint/abandoned.rs`). A stop the run's time limit asks for gets the same grace (find-493ee1).
 - Exit codes come from `PlanRunInterrupt::exit_code`: 130, 143 or 129.
 
 Library callers such as serve keep their own signal handling. They stop a run through its interrupt handle

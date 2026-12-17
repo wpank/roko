@@ -67,7 +67,9 @@ impl AgentEntry {
 /// The registry file of the workspace at `workdir`.
 #[must_use]
 pub fn registry_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("runtime").join("agents.json")
+    roko_fs::RokoLayout::for_project(&workdir)
+        .runtime_dir()
+        .join("agents.json")
 }
 
 /// The sidecars the registry lists: none when the file does not exist.

@@ -318,7 +318,9 @@ impl GraphTaskDispatcher {
     /// snapshot, so its decisions name that snapshot, not the stores as they
     /// are now (backlog 4214).
     fn learned_state(&self) -> LearnedState {
-        let roko = self.workdir.join(".roko");
+        let roko = roko_fs::RokoLayout::for_project(&self.workdir)
+            .root()
+            .to_path_buf();
         let thresholds = self.feedback.gate_thresholds_path.as_deref();
         let (knowledge, playbooks, sections) = match self.factory.prompt_snapshot() {
             Some(snapshot) => (
@@ -502,7 +504,9 @@ pub fn planned_content_decisions(
     arm_set: Option<&ArmSet>,
     times: (i64, i64),
 ) -> Vec<ContentDecisionRecord> {
-    let roko = workdir.join(".roko");
+    let roko = roko_fs::RokoLayout::for_project(&workdir)
+        .root()
+        .to_path_buf();
     let state = LearnedState {
         knowledge: store_state(&roko.join("neuro"), ".jsonl", "kn", Some(KNOWLEDGE_FILE)),
         playbooks: store_state(&roko.join("learn").join("playbooks"), ".json", "pb", None),

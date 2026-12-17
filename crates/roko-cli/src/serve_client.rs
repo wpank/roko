@@ -671,7 +671,9 @@ pub struct WorkspaceServerClient {
 /// 0600 by the server process.  Returns `None` when the file is absent,
 /// unreadable, or empty.
 fn read_launch_token(workdir: &Path) -> Option<String> {
-    let token_path = workdir.join(".roko").join("runtime").join("serve.token");
+    let token_path = roko_fs::RokoLayout::for_project(&workdir)
+        .runtime_dir()
+        .join("serve.token");
     match std::fs::read_to_string(&token_path) {
         Ok(content) => {
             let trimmed = content.trim().to_string();
@@ -1017,7 +1019,9 @@ pub fn read_lock_unless_served(
         // Server owns the workspace — skip locking entirely.
         return Ok(None);
     }
-    let guard = crate::workspace_lock::acquire_workspace_lock_shared(&workdir.join(".roko"))?;
+    let guard = crate::workspace_lock::acquire_workspace_lock_shared(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    )?;
     Ok(Some(guard))
 }
 
@@ -1124,7 +1128,9 @@ pub async fn run_plan_via_server(
     }
 
     // ── 2. Connect hub mirror ─────────────────────────────────────────────
-    let socket_path = wd.join(".roko").join("runtime").join("hub.sock");
+    let socket_path = roko_fs::RokoLayout::for_project(&wd)
+        .runtime_dir()
+        .join("hub.sock");
     let mirror = match crate::state_hub_ipc::try_connect_hub_ipc(wd).await {
         Some(m) => m,
         None => {

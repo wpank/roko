@@ -1257,7 +1257,7 @@ pub fn ensure_roko_gitignored(target: &Path) -> Result<GitignoreChange> {
 ///
 /// The policy directory or file cannot be written.
 pub fn write_viability_policy(target: &Path) -> Result<bool> {
-    let path = ViabilityPolicy::path_in(&target.join(".roko"));
+    let path = ViabilityPolicy::path_in(roko_fs::RokoLayout::for_project(&target).root());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }

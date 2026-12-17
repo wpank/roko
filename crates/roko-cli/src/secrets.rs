@@ -48,7 +48,7 @@ pub enum SecretsCmd {
 
 /// Execute a secrets subcommand against the store at `workdir/.roko/secrets.toml`.
 pub async fn dispatch_secrets(cmd: &SecretsCmd, workdir: &Path) -> Result<()> {
-    let secrets_path = workdir.join(".roko").join("secrets.toml");
+    let secrets_path = roko_fs::RokoLayout::for_project(&workdir).secrets_path();
     let store = FileStore::open(&secrets_path)
         .with_context(|| format!("open secrets store at {}", secrets_path.display()))?;
     match cmd {
@@ -186,7 +186,7 @@ struct SecretRotationAuditEntry {
 /// Append a rotation event to ~/.roko/secrets/audit.jsonl
 fn log_rotation_event(namespace: &str, key: &str) -> Result<()> {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    let audit_dir = Path::new(&home).join(".roko").join("secrets");
+    let audit_dir = roko_fs::RokoLayout::for_project(&home).secrets_audit_dir();
     fs::create_dir_all(&audit_dir)
         .with_context(|| format!("create audit directory {}", audit_dir.display()))?;
 
@@ -243,7 +243,7 @@ async fn send_reload_signal_to_daemon() -> Result<()> {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
     // A daemon under a path too long for `sun_path` listens where its
     // pointer file says (gap-604ff6).
-    let home_socket = Path::new(&home).join(".roko").join("daemon.sock");
+    let home_socket = roko_fs::RokoLayout::for_project(&home).daemon_socket_path();
     let socket_path = crate::state_hub_ipc::bound_socket_path(&home_socket);
 
     // If socket doesn't exist, daemon isn't running — that's fine.

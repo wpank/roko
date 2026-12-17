@@ -174,7 +174,9 @@ impl ServiceConfig {
     pub fn production(workdir: impl Into<PathBuf>, workspace_config: RokoConfig) -> Self {
         let workdir = workdir.into();
         Self {
-            roko_dir: workdir.join(".roko"),
+            roko_dir: roko_fs::RokoLayout::for_project(&workdir)
+                .root()
+                .to_path_buf(),
             workdir,
             workspace_config,
             model_key: None,

@@ -157,7 +157,9 @@ mod unix {
     /// When it is too long for a Unix socket, the server binds elsewhere and
     /// names the path in the pointer file `hub.sock.path` (1224).
     pub fn hub_socket_path(workdir: &Path) -> PathBuf {
-        workdir.join(".roko").join("runtime").join("hub.sock")
+        roko_fs::RokoLayout::for_project(&workdir)
+            .runtime_dir()
+            .join("hub.sock")
     }
 
     /// The longest path `bind` takes for a Unix socket: `sun_path` holds 108
@@ -289,7 +291,9 @@ mod unix {
     /// `.roko/runtime/hub.token` — the per-run token a client must present
     /// before the server sends it anything.
     pub fn hub_token_path(workdir: &Path) -> PathBuf {
-        workdir.join(".roko").join("runtime").join("hub.token")
+        roko_fs::RokoLayout::for_project(&workdir)
+            .runtime_dir()
+            .join("hub.token")
     }
 
     // ── Token ────────────────────────────────────────────────────────────────

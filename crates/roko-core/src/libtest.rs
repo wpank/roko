@@ -6,16 +6,36 @@
 //! (`Running unittests src/lib.rs (target/debug/deps/demo-0f1e2d)`, or
 //! `Doc-tests demo`). Forge (Foundry) prints the same summary as `Test
 //! result:`.
+//!
+//! This is roko's one reader of that output (find-03b24a, find-d0ac78). It
+//! lives in roko-core, below every crate that reads it: roko-gate re-exports
+//! it as `roko_gate::tool_output::libtest` beside its other tool readers, and
+//! the crates roko-gate depends on (roko-std's `run_tests` tool, roko-learn's
+//! failure text, roko-conductor's diagnosis) read summaries through it too,
+//! so an agent's tool, the gate that judges its work and the conductor
+//! agree on what a run's summary said. The readers are pure: they take the
+//! text and never run a tool.
 
 use std::collections::BTreeSet;
 
-use roko_core::TestCount;
+use crate::TestCount;
 
 /// The summary line's prefix, lower-cased: `test result:`.
 const SUMMARY: &str = "test result:";
 
-/// A failed run's summary, lower-cased: `test result: failed`.
-const FAILED_SUMMARY: &str = "test result: failed";
+/// A failed run's summary, lower-cased: `test result: failed`. A line holds
+/// it, in any case, exactly when [`failed`] reads it as a failed run; a
+/// substring matcher that lower-cases its input can match it as it is.
+pub const FAILED_SUMMARY: &str = "test result: failed";
+
+/// Whether `line` is a run's summary line, `test result: …`, in any case
+/// (Forge capitalises `Test`), leading and trailing space aside.
+#[must_use]
+pub fn is_summary_line(line: &str) -> bool {
+    line.trim()
+        .get(..SUMMARY.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SUMMARY))
+}
 
 /// The passed, failed and ignored tests of every `test result:` line in
 /// `output`, summed (cargo prints one per test binary); `None` without one.
@@ -29,9 +49,9 @@ pub fn counts(output: &str) -> Option<TestCount> {
             continue;
         }
         saw_summary = true;
-        total.passed += extract_count(trimmed, "passed");
-        total.failed += extract_count(trimmed, "failed");
-        total.ignored += extract_count(trimmed, "ignored");
+        total.passed += summary_count(trimmed, "passed");
+        total.failed += summary_count(trimmed, "failed");
+        total.ignored += summary_count(trimmed, "ignored");
     }
     saw_summary.then_some(total)
 }
@@ -46,8 +66,10 @@ pub fn failed(output: &str) -> bool {
 }
 
 /// The number before `label` in a summary line: `<digits> <label>`, one of
-/// its `;`-separated parts.
-fn extract_count(line: &str, label: &str) -> u32 {
+/// its `;`-separated parts; 0 without one. Forge's per-suite `Suite result:
+/// ok. 1 passed; 1 failed; 0 skipped` lines have the same shape.
+#[must_use]
+pub fn summary_count(line: &str, label: &str) -> u32 {
     for part in line.split(';') {
         let p = part.trim();
         if let Some(rest) = p.strip_suffix(label).map(str::trim_end)
@@ -163,18 +185,37 @@ mod tests {
     }
 
     #[test]
-    fn extract_count_reads_labeled_numbers() {
+    fn summary_count_reads_labeled_numbers() {
         assert_eq!(
-            extract_count("test result: ok. 5 passed; 2 failed", "passed"),
+            summary_count("test result: ok. 5 passed; 2 failed", "passed"),
             5
         );
         assert_eq!(
-            extract_count("test result: ok. 5 passed; 2 failed", "failed"),
+            summary_count("test result: ok. 5 passed; 2 failed", "failed"),
             2
         );
         assert_eq!(
-            extract_count("test result: ok. 0 passed; 0 failed", "passed"),
+            summary_count("test result: ok. 0 passed; 0 failed", "passed"),
             0
+        );
+        assert_eq!(
+            summary_count("Suite result: ok. 1 passed; 1 failed; 2 skipped", "skipped"),
+            2
+        );
+    }
+
+    /// A summary line in libtest's case and Forge's, and lines that only
+    /// mention a result.
+    #[test]
+    fn summary_lines_are_told_in_any_case() {
+        assert!(is_summary_line("test result: ok. 3 passed; 0 failed"));
+        assert!(is_summary_line("  Test result: FAILED. 0 passed; 1 failed"));
+        assert!(!is_summary_line("the test result: was fine"));
+        assert!(!is_summary_line("test resul"));
+        assert!(
+            "test result: FAILED. 1 passed"
+                .to_ascii_lowercase()
+                .contains(FAILED_SUMMARY)
         );
     }
 

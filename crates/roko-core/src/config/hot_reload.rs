@@ -208,9 +208,7 @@ impl ConfigFreshness {
 
     fn persistence_path(path: &Path) -> std::path::PathBuf {
         if path.is_dir() {
-            path.join(".roko")
-                .join("state")
-                .join("config-freshness.json")
+            crate::layout::RokoLayout::for_project(path).config_freshness_path()
         } else {
             path.to_path_buf()
         }

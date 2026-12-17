@@ -8,7 +8,9 @@
 //! reaches every caller and one output cannot be judged passed by one path
 //! and failed by another.
 //!
-//! - [`libtest`]: `cargo test`'s summary lines, counts and failed tests;
+//! - [`libtest`]: `cargo test`'s summary lines, counts and failed tests
+//!   (`roko_core::libtest`, re-exported: the crates below roko-gate read
+//!   libtest through it as well);
 //! - [`test_counts`]: the passed, failed and ignored counts of a run of any
 //!   build system's test runner;
 //! - [`python`]: unittest's and pytest's summaries and failed tests;
@@ -24,7 +26,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub mod libtest;
+pub use roko_core::libtest;
 pub mod locations;
 pub mod python;
 pub mod rustc;

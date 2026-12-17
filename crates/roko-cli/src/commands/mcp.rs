@@ -89,7 +89,7 @@ pub(crate) async fn dispatch_mcp_cmd(cmd: &ConfigMcpCmd, workdir: &Path) -> Resu
         } => {
             let wd = workdir;
             let path = {
-                let roko_dir = wd.join(".roko");
+                let roko_dir = roko_fs::RokoLayout::for_project(&wd).root().to_path_buf();
                 roko_core::roko_dir::create_dir_all(&roko_dir)
                     .with_context(|| format!("create {}", roko_dir.display()))?;
                 roko_dir.join("mcp.json")
@@ -137,7 +137,7 @@ pub(crate) fn resolve_mcp_config_path(explicit: Option<&Path>, workdir: &Path) -
     if let Some(p) = explicit {
         return Some(p.to_path_buf());
     }
-    let roko_local = workdir.join(".roko").join("mcp.json");
+    let roko_local = roko_fs::RokoLayout::for_project(&workdir).mcp_config_path();
     if roko_local.is_file() {
         return Some(roko_local);
     }

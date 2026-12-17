@@ -31,8 +31,9 @@ use roko_demo::verify;
 #[derive(Parser)]
 #[command(name = "roko-demo", about = "Roko demo-environment orchestrator")]
 struct Cli {
-    /// Path to the demo dir (containing manifest.toml).
-    #[arg(long, default_value = "demo")]
+    /// Path to the demo dir (containing manifest.toml). The default is the
+    /// demo tree from the repository root; the Docker image passes its copy.
+    #[arg(long, default_value = "demo/demo-old")]
     demo_dir: PathBuf,
 
     /// Runtime artifacts dir (deployments.json lives here).
@@ -497,5 +498,26 @@ const fn tier_label(value: u8) -> &'static str {
         3 => "Trusted",
         4 => "Elite",
         _ => "Unregistered",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run from the repository root with no `--demo-dir`, `roko-demo` loads
+    /// the demo tree's manifest (`demo/demo-old/manifest.toml`).
+    #[test]
+    fn default_demo_dir_holds_the_manifest() {
+        let cli = Cli::parse_from(["roko-demo", "list"]);
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let loaded = LoadedManifest::load(repo_root.join(&cli.demo_dir));
+        assert!(
+            loaded.is_ok(),
+            "default --demo-dir {} holds no manifest: {:?}",
+            cli.demo_dir.display(),
+            loaded.err()
+        );
+        assert!(!loaded.unwrap().manifest.scenarios.is_empty());
     }
 }

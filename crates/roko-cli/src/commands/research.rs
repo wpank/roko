@@ -113,7 +113,9 @@ fn research_output_path(workdir: &Path, topic: &str, suffix: &str) -> PathBuf {
     } else {
         format!("{slug}-{suffix}.md")
     };
-    workdir.join(".roko/research").join(filename)
+    roko_fs::RokoLayout::for_project(&workdir)
+        .research_dir()
+        .join(filename)
 }
 
 /// Save Perplexity research output with full citation metadata.
@@ -201,9 +203,13 @@ pub(crate) async fn cmd_research(
     // List and Search are read-only and take a shared lock.
     let _lock = match &cmd {
         ResearchCmd::List { .. } | ResearchCmd::Search { .. } => {
-            roko_cli::workspace_lock::acquire_workspace_lock_shared(&workdir.join(".roko"))?
+            roko_cli::workspace_lock::acquire_workspace_lock_shared(
+                roko_fs::RokoLayout::for_project(&workdir).root(),
+            )?
         }
-        _ => roko_cli::workspace_lock::acquire_workspace_lock(&workdir.join(".roko"))?,
+        _ => roko_cli::workspace_lock::acquire_workspace_lock(
+            roko_fs::RokoLayout::for_project(&workdir).root(),
+        )?,
     };
 
     roko_cli::research::ensure_dirs(&workdir)?;
@@ -468,7 +474,7 @@ async fn research_enhance_tasks(ctx: &ResearchContext<'_>, plan: &str) -> Result
 async fn research_analyze(ctx: &ResearchContext<'_>) -> Result<i32> {
     use roko_cli::research::{ResearchMode, build_research_prompt};
 
-    let episodes_path = ctx.workdir.join(".roko/episodes.jsonl");
+    let episodes_path = roko_fs::RokoLayout::for_project(&ctx.workdir).episodes_path();
     if !episodes_path.exists() {
         println!("No episodes found. Run some tasks first:");
         println!("  roko plan run plans/<plan-dir>");

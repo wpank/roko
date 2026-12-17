@@ -91,8 +91,8 @@ pub enum FeedbackEvent {
         /// The dispatch-time routing context, when available. Enables the
         /// routing sink to feed real task features into the LinUCB bandit.
         routing_context: Option<RoutingContext>,
-        /// Full prompt text for HDC episode fingerprinting, when emitted by
-        /// runner v2.
+        /// Full prompt text for HDC episode fingerprinting, when the emitter
+        /// has it (a Graph task dispatch passes its system prompt).
         prompt_text: Option<String>,
         /// Cache read tokens observed during this task (non-zero = cache hit).
         cache_read_tokens: u64,

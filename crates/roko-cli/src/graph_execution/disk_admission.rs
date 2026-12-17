@@ -9,19 +9,16 @@
 //!   attempt is the free space at the workdir, less `min_free_disk_mb`, less
 //!   every reservation still held. While a new attempt would not fit,
 //!   admission is serialised: it waits for the running attempts to end, and
-//!   then admits one at a time. Each admission publishes the canonical
-//!   `worktree_count` metric on the run's conductor ring, and logs it with
-//!   the headroom left.
+//!   then admits one at a time. Each admission logs the run's worktree count
+//!   with the headroom left. Nothing goes to the conductor: admission acts
+//!   on the headroom itself, and no watcher reads a worktree count
+//!   (find-a2f66a).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use roko_conductor::watchers::worktree_count::WORKTREE_COUNT_METRIC;
 use roko_core::config::ResourcesConfig;
-use roko_core::{Body, Kind, Signal};
-
-use crate::runner::conductor_adapter::ConductorRing;
 
 /// Space an attempt's worktree is expected to grow by, in MB: a checkout and
 /// its build artifacts.
@@ -83,7 +80,6 @@ pub struct DiskAdmission {
     growth_mb: u64,
     free_space: Arc<FreeSpaceProbe>,
     worktree_count: Option<Arc<WorktreeCounter>>,
-    ring: Option<ConductorRing>,
     state: Arc<AdmissionState>,
 }
 
@@ -143,7 +139,6 @@ impl DiskAdmission {
             growth_mb: WORKTREE_GROWTH_ESTIMATE_MB,
             free_space: Arc::new(roko_fs::available_disk_mb),
             worktree_count: None,
-            ring: None,
             state: Arc::default(),
         }
     }
@@ -159,20 +154,13 @@ impl DiskAdmission {
     }
 
     /// Count the run's attempt worktrees with `worktree_count`, for the
-    /// `worktree_count` metric.
+    /// admission log line.
     #[must_use]
     pub fn with_worktree_count(
         mut self,
         worktree_count: impl Fn() -> usize + Send + Sync + 'static,
     ) -> Self {
         self.worktree_count = Some(Arc::new(worktree_count));
-        self
-    }
-
-    /// Publish each admission's metrics on `ring`.
-    #[must_use]
-    pub fn with_ring(mut self, ring: ConductorRing) -> Self {
-        self.ring = Some(ring);
         self
     }
 
@@ -194,7 +182,7 @@ impl DiskAdmission {
                 (headroom, admitted.then_some(*held))
             };
             if let Some(held) = held {
-                self.publish(headroom.remaining_mb);
+                self.log_admission(headroom.remaining_mb);
                 if headroom.pressure {
                     tracing::warn!(
                         remaining_mb = headroom.remaining_mb,
@@ -209,7 +197,7 @@ impl DiskAdmission {
             }
             if !waiting {
                 waiting = true;
-                self.publish(headroom.remaining_mb);
+                self.log_admission(headroom.remaining_mb);
                 tracing::warn!(
                     remaining_mb = headroom.remaining_mb,
                     estimate_mb = self.growth_mb,
@@ -240,10 +228,8 @@ impl DiskAdmission {
         }
     }
 
-    /// Publish the `worktree_count` metric, and log it with the headroom
-    /// left. The headroom stays off the conductor ring: no watcher reads it,
-    /// and admission already acts on it (backlog 2127).
-    fn publish(&self, remaining_mb: u64) {
+    /// Log the run's worktree count with the headroom left.
+    fn log_admission(&self, remaining_mb: u64) {
         let worktrees = self
             .worktree_count
             .as_ref()
@@ -252,16 +238,6 @@ impl DiskAdmission {
             worktree_count = worktrees,
             disk_budget_remaining = remaining_mb,
             "attempt disk admission"
-        );
-        let (Some(ring), Some(count)) = (&self.ring, worktrees) else {
-            return;
-        };
-        ring.push(
-            Signal::builder(Kind::Metric)
-                .body(Body::text(WORKTREE_COUNT_METRIC))
-                .tag("name", WORKTREE_COUNT_METRIC)
-                .tag("value", count.to_string())
-                .build(),
         );
     }
 }
@@ -278,42 +254,20 @@ mod tests {
         }
     }
 
-    /// The metrics `ring` holds, as `(name, value)`.
-    fn metrics(ring: &ConductorRing) -> Vec<(String, String)> {
-        ring.snapshot()
-            .iter()
-            .map(|signal| {
-                let tag = |key| signal.tag(key).unwrap_or_default().to_string();
-                (tag("name"), tag("value"))
-            })
-            .collect()
-    }
-
     /// Under a low disk budget a second attempt waits until the first one
-    /// ends. Each admission, and the wait, publishes the canonical
-    /// `worktree_count` metric; the headroom stays off the ring (backlog
-    /// 2127).
+    /// ends.
     #[tokio::test]
     async fn disk_admission_blocks_under_low_budget() {
-        let ring = ConductorRing::new();
         // Room above the floor for one attempt, and 10 MB more.
         let admission = DiskAdmission::new(Path::new("/workdir"), &resources(1_000))
             .with_free_space(|_| Ok(1_000 + WORKTREE_GROWTH_ESTIMATE_MB + 10))
-            .with_worktree_count(|| 1)
-            .with_ring(ring.clone());
+            .with_worktree_count(|| 1);
         let first = admission.admit().await;
-        let worktree_count = ("worktree_count".to_string(), "1".to_string());
-        assert_eq!(metrics(&ring), [worktree_count.clone()]);
 
         let second = admission.admit();
         tokio::pin!(second);
         let waited = tokio::time::timeout(Duration::from_millis(200), &mut second).await;
         assert!(waited.is_err(), "the second attempt must wait for headroom");
-        assert_eq!(
-            metrics(&ring),
-            [worktree_count.clone(), worktree_count],
-            "the wait publishes the worktree count, and no headroom"
-        );
 
         drop(first);
         let second = tokio::time::timeout(Duration::from_secs(5), second)

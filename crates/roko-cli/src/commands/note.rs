@@ -19,7 +19,7 @@ pub(crate) fn cmd_note(
 
     let now = chrono::Local::now();
     let filename = now.format("%Y-%m-%d-%H%M%S.md").to_string();
-    let notes_dir = workdir.join(".roko").join("notes");
+    let notes_dir = roko_fs::RokoLayout::for_project(&workdir).notes_dir();
     std::fs::create_dir_all(&notes_dir)?;
 
     let mut body = String::new();

@@ -2,13 +2,15 @@
 id = "find-749174"
 kind = "finding"
 title = "Runner-v2 still explains live code outside graph_execution: about 35 comment lines in dispatch, graph_task_dispatch and runner"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 size = "S"
 subsystem = ["roko-cli"]
 created = 2026-12-15
-updated = 2026-12-15
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "3494ab8e2"
 source = "refactor round 2026-12-15, worker R2-2 (exec), closing find-f7e12f"
 discovered_from = "find-f7e12f"
 anchors = ["crates/roko-cli/src/runner/gate_adapter.rs", "crates/roko-cli/src/graph_task_dispatch/feedback.rs", "crates/roko-cli/src/dispatch_v2.rs"]
@@ -16,6 +18,18 @@ links = { depends_on = [], blocks = [], related = ["find-f7e12f"], supersedes = 
 
 [[verify]]
 command = "test $(grep -rliE 'runner-v2|runner v2|runner_v2' crates/roko-cli/src/runner/gate_adapter.rs crates/roko-cli/src/graph_task_dispatch/feedback.rs crates/roko-cli/src/graph_task_dispatch/verification.rs crates/roko-cli/src/graph_task_dispatch/gate_learning.rs crates/roko-cli/src/graph_task_dispatch/routing_context.rs | wc -l) -eq 0"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:38:21Z"
+commit = "3494ab8e2"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-16T18:24:29Z"
+forced = false
+evidence = "Runner-v2 comments in runner/gate_adapter.rs, graph_task_dispatch (feedback, verification, gate_learning, routing_context), dispatch (factory, prompt_builder), runner (mod, merge, graph_tui_bridge, conductor_adapter, extension_loader, status_file, tui_bridge), runtime_feedback/mod.rs and explain.rs rewritten to say what the code does; history notes about old on-disk state kept; the item's verify passes"
 +++
 
 ## Problem

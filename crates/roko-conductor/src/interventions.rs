@@ -215,7 +215,6 @@ impl BanditPolicy {
                 "compile-fail-repeat" => Some(ErrorPattern::Compile),
                 "test-failure-budget" => Some(ErrorPattern::Test),
                 "iteration-loop" => Some(ErrorPattern::LoopDetected),
-                "cost-overrun" => Some(ErrorPattern::RateLimit),
                 _ => None,
             })
             .unwrap_or(ErrorPattern::Unknown);
@@ -433,7 +432,7 @@ mod tests {
     fn bandit_policy_state_from_outputs_maps_watchers() {
         let outputs = vec![
             WatcherOutput::new("compile-fail-repeat", Severity::Warning, "3 fails"),
-            WatcherOutput::new("cost-overrun", Severity::Info, "fine"),
+            WatcherOutput::new("ghost-turn", Severity::Info, "fine"),
         ];
         let state = BanditPolicy::state_from_outputs(&outputs);
         assert_eq!(state.error_pattern, ErrorPattern::Compile);

@@ -1762,7 +1762,11 @@ fn build_rung_execution_config(
     let generated_test_artifacts: Option<Arc<dyn roko_gate::generated_test_gate::ArtifactStore>> = {
         // `.roko/generated-tests/`: where the Graph dispatcher wrote eval
         // artifacts before S05 F2 removed that write.
-        let store = FsGeneratedArtifactStore::new(workdir.join(".roko"));
+        let store = FsGeneratedArtifactStore::new(
+            roko_fs::RokoLayout::for_project(&workdir)
+                .root()
+                .to_path_buf(),
+        );
         if store.matching_entries("generated-tests/gen_").is_empty() {
             None
         } else {

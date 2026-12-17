@@ -149,7 +149,7 @@ impl VisionEvaluator {
         // The evaluator's call is a capture: no check settles it, so it
         // trains no router (find-c4e0f8). Nothing else costs it (bug-724982).
         let recorder = ModelCallFeedbackRecorder::without_cascade_router(
-            self.workdir.join(".roko").join("learn"),
+            roko_fs::RokoLayout::for_project(&self.workdir).learn_dir(),
         )
         .with_cost_records();
         if let Err(error) = recorder

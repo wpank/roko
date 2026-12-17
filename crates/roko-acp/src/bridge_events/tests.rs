@@ -3551,8 +3551,11 @@ fn cascade_select_model_returns_none_without_router_file() {
     );
 }
 
+/// `ROKO_ACP_CASCADE_SELECT` is read as every roko switch is
+/// (`roko_core::config::env_flag`): an off value keeps routing off, and `yes`
+/// or `TRUE` turn it on as `1` does.
 #[test]
-fn cascade_select_model_requires_exact_opt_in_value() {
+fn cascade_select_model_reads_its_switch_with_the_shared_rule() {
     let _guard = cascade_env_lock().lock().expect("acquire env lock");
     let tmp = tempfile::tempdir().expect("create tmpdir");
     let router_dir = tmp.path().join(".roko").join("learn");
@@ -3560,25 +3563,27 @@ fn cascade_select_model_requires_exact_opt_in_value() {
     CascadeRouter::new(vec!["model-a".to_owned()])
         .save(&router_dir.join("cascade-router.json"))
         .expect("save router state");
-
-    // SAFETY: serialized by cascade_env_lock.
-    unsafe { std::env::set_var("ROKO_ACP_CASCADE_SELECT", "0") };
     let config = RokoConfig::default();
     let (health, limiter) = test_provider_runtime(&config);
-    let result = cascade_select_model(AcpCascadeRequest {
-        workdir: tmp.path(),
-        roko_config: &config,
-        mode: AcpMode::Code,
-        prompt: "fix a bug",
-        effort: "medium",
-        resolved_slug: "model-a",
-        model_selection_explicit: false,
-        provider_health: &health,
-        rate_limiter: &limiter,
-    });
-    unsafe { std::env::remove_var("ROKO_ACP_CASCADE_SELECT") };
 
-    assert!(result.is_none(), "presence alone must not enable routing");
+    for (value, on) in [("0", false), ("off", false), ("yes", true), ("TRUE", true)] {
+        // SAFETY: serialized by cascade_env_lock.
+        unsafe { std::env::set_var("ROKO_ACP_CASCADE_SELECT", value) };
+        let result = cascade_select_model(AcpCascadeRequest {
+            workdir: tmp.path(),
+            roko_config: &config,
+            mode: AcpMode::Code,
+            prompt: "fix a bug",
+            effort: "medium",
+            resolved_slug: "model-a",
+            model_selection_explicit: false,
+            provider_health: &health,
+            rate_limiter: &limiter,
+        });
+        unsafe { std::env::remove_var("ROKO_ACP_CASCADE_SELECT") };
+
+        assert_eq!(result.is_some(), on, "ROKO_ACP_CASCADE_SELECT={value}");
+    }
 }
 
 /// cascade_select_model returns Some when the env var is set and a valid

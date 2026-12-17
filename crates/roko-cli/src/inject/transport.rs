@@ -38,7 +38,9 @@ pub const INJECT_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// The directory that holds each plan run's inject socket and token.
 #[must_use]
 pub fn inject_socket_dir(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("runtime").join("inject")
+    roko_fs::RokoLayout::for_project(&workdir)
+        .runtime_dir()
+        .join("inject")
 }
 
 /// What `roko inject` sends a plan run, after its token.

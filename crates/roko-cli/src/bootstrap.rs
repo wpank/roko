@@ -53,7 +53,9 @@ impl RokoBootstrap {
             .unwrap_or_else(|_| workdir.to_path_buf());
 
         // 2. Workspace presence check.
-        let roko_dir = workdir.join(".roko");
+        let roko_dir = roko_fs::RokoLayout::for_project(&workdir)
+            .root()
+            .to_path_buf();
         let workspace_ready = roko_dir.is_dir();
         if opts.require_workspace && !workspace_ready {
             anyhow::bail!(

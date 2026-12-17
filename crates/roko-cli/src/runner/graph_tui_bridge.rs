@@ -114,8 +114,6 @@ fn whole_minutes(secs: f64) -> u32 {
 }
 
 /// Bridges passive observable telemetry into the runner's shared StateHub.
-///
-/// Moved from `runner/event_loop.rs` during Runner-v2 deletion.
 pub struct StateHubTelemetrySink(StateHubSender);
 
 impl StateHubTelemetrySink {

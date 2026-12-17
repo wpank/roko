@@ -17,8 +17,8 @@ use roko_core::io::atomic_write_bytes;
 
 use super::accept_blocks::{self, AcceptBlock};
 use super::pipeline::{
-    ArtifactValidationReport, FAILURE_OUTPUT_CHARS, REJECTED_DRAFTS_DIR, ReadSource,
-    extract_fenced_block, shared_registration_note, with_repairs, write_regenerated_plan,
+    ArtifactValidationReport, FAILURE_OUTPUT_CHARS, ReadSource, extract_fenced_block,
+    shared_registration_note, with_repairs, write_regenerated_plan,
 };
 use super::planner_call::PlanEpisode;
 use super::{dry_run_fs, overview};
@@ -167,9 +167,8 @@ pub(super) async fn no_plan_written(
     let drafts = if rejected_drafts > 0 && !dry_run {
         format!(
             "\nThe rejected drafts are in {}.",
-            workdir
-                .join(".roko")
-                .join(REJECTED_DRAFTS_DIR)
+            roko_fs::RokoLayout::for_project(workdir)
+                .plan_drafts_dir()
                 .join(slug)
                 .display()
         )

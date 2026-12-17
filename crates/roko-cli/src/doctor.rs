@@ -400,10 +400,7 @@ pub async fn run_doctor(options: &DoctorOptions) -> Result<DoctorReport> {
 }
 
 fn check_config_freshness(workdir: &Path) -> Vec<DoctorCheck> {
-    let path = workdir
-        .join(".roko")
-        .join("state")
-        .join("config-freshness.json");
+    let path = RokoLayout::for_project(&workdir).config_freshness_path();
     let freshness = roko_core::config::hot_reload::ConfigFreshness::load(&path);
     roko_core::config::hot_reload::config_freshness_diagnostics(
         &freshness,
@@ -465,7 +462,7 @@ pub async fn fix_leftover_checkouts(workdir: &Path) -> Vec<LeftoverCheckout> {
     let manager = WorktreeManager::new(WorktreeConfig {
         repo_root: workdir.clone(),
         base_branch: "HEAD".to_string(),
-        worktrees_root: workdir.join(".roko").join("worktrees"),
+        worktrees_root: RokoLayout::for_project(&workdir).worktrees_dir(),
         max_live: None,
         idle_ttl: LEFTOVER_CHECKOUT_MIN_AGE,
     });
@@ -2505,7 +2502,7 @@ fn check_mcp_allowlist(workdir: &Path, loaded_config: &LoadedConfig) -> Vec<Doct
 /// Audit #80: only warn about files older than 1 hour to avoid false positives
 /// from in-flight atomic writes that have not yet been renamed.
 fn check_orphaned_tmp_files(workdir: &Path) -> DoctorCheck {
-    let learn_dir = workdir.join(".roko").join("learn");
+    let learn_dir = RokoLayout::for_project(&workdir).learn_dir();
     if !learn_dir.is_dir() {
         return DoctorCheck {
             id: "orphaned_tmp_files".to_string(),
@@ -2735,7 +2732,7 @@ async fn check_disk_health(
 
     // Compare on-disk checkout directories with Git's authoritative worktree
     // list. This avoids reporting every healthy live checkout as orphaned.
-    let worktrees_dir = workdir.join(".roko").join("worktrees");
+    let worktrees_dir = RokoLayout::for_project(&workdir).worktrees_dir();
     let checkout_dirs = if worktrees_dir.is_dir() {
         std::fs::read_dir(&worktrees_dir)
             .into_iter()
@@ -2972,7 +2969,7 @@ fn check_plans_dir_conflict(workdir: &Path) -> DoctorCheck {
     use roko_fs::workspace_plans::holds_plans;
 
     let top_level = workdir.join("plans");
-    let dot_roko = workdir.join(".roko").join("plans");
+    let dot_roko = RokoLayout::for_project(&workdir).plans_dir();
     // The plan directories directly under `dir`, by name: those that hold a
     // `tasks.toml` or a `plan.md`.
     let plan_names = |dir: &Path| -> std::collections::HashSet<String> {
@@ -3431,7 +3428,7 @@ pub async fn run_network_doctor(options: NetworkDoctorOptions) -> NetworkProbeRe
 /// Warns if a crash report exists and was written within the last 24 hours.
 /// Older crash reports are treated as informational (ok status).
 fn check_crash_report(workdir: &Path) -> DoctorCheck {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = RokoLayout::for_project(&workdir).root().to_path_buf();
     let path = roko_core::crash_report_path(&roko_dir);
 
     if !path.exists() {
@@ -3504,7 +3501,7 @@ fn check_crash_report(workdir: &Path) -> DoctorCheck {
 /// run that takes the lock, and removing a lock file could race that run
 /// (bug-1f5406).
 fn check_runner_lock(workdir: &Path) -> Option<DoctorCheck> {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = RokoLayout::for_project(&workdir).root().to_path_buf();
     let holder = crate::workspace_lock::runner_lock_holder(&roko_dir)?;
     Some(DoctorCheck {
         id: "runner_lock".to_string(),
@@ -3528,7 +3525,7 @@ fn check_runner_lock(workdir: &Path) -> Option<DoctorCheck> {
 ///
 /// Returns the list of paths that were successfully removed.
 pub fn clean_orphaned_files(workdir: &Path) -> Vec<PathBuf> {
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = RokoLayout::for_project(&workdir).root().to_path_buf();
     let learn_dir = roko_dir.join("learn");
     let state_dir = roko_dir.join("state");
     let tmp_dir = roko_dir.join("tmp");

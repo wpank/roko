@@ -962,7 +962,7 @@ fn parse_tasks_toml(plan_id: &str, content: &str) -> Option<Value> {
 /// Load error patterns from `.roko/learn/error-patterns.json`, returning the
 /// top N by occurrence count (descending), filtering to unresolved only.
 fn load_error_patterns(root: &Path, max_items: usize) -> Vec<Value> {
-    let path = root.join(".roko/learn/error-patterns.json");
+    let path = roko_core::layout::RokoLayout::for_project(root).error_patterns_path();
     let content = match fs::read_to_string(&path) {
         Ok(c) => c,
         Err(_) => return Vec::new(),
@@ -1008,7 +1008,7 @@ fn load_error_patterns(root: &Path, max_items: usize) -> Vec<Value> {
 /// Load recent episode entries from `.roko/episodes.jsonl`, returning the last
 /// N entries (most recent last in the file).
 fn load_recent_episodes(root: &Path, max_items: usize) -> Vec<Value> {
-    let path = root.join(".roko/episodes.jsonl");
+    let path = roko_core::layout::RokoLayout::for_project(root).episodes_path();
     let content = match fs::read_to_string(&path) {
         Ok(c) => c,
         Err(_) => return Vec::new(),

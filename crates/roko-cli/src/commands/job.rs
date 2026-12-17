@@ -116,7 +116,7 @@ pub(crate) async fn cmd_job(cli: &Cli, cmd: JobCmd) -> Result<i32> {
 
 /// Where the workspace's jobs live: `.roko/jobs/`.
 fn jobs_dir(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("jobs")
+    roko_fs::RokoLayout::for_project(workdir).jobs_dir()
 }
 
 /// The headers that authenticate a request to roko serve: the API key the

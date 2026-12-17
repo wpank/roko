@@ -32,7 +32,9 @@ pub(crate) async fn cmd_init(
     tokio::fs::create_dir_all(&target)
         .await
         .with_context(|| format!("create {}", target.display()))?;
-    let roko_dir = target.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(&target)
+        .root()
+        .to_path_buf();
     roko_core::roko_dir::create_dir_all(&roko_dir)
         .with_context(|| format!("create {}", roko_dir.display()))?;
 

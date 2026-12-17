@@ -29,7 +29,7 @@ const NON_PLAN_MARKDOWN: &[&str] = &["index.md", "readme.md", "context.md"];
 /// The legacy plans directory, `<workdir>/.roko/plans`.
 #[must_use]
 pub fn legacy_plans_dir(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("plans")
+    crate::RokoLayout::for_project(workdir).plans_dir()
 }
 
 /// Resolve the directory that holds a workspace's plans and receives new ones.

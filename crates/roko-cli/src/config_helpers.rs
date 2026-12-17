@@ -12,7 +12,7 @@ use roko_core::config::schema::{RokoConfig, RoleOverride};
 // ── Path helpers ──────────────────────────────────────────────────────
 
 pub(crate) fn daimon_state_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("daimon").join("affect.json")
+    roko_fs::RokoLayout::for_project(&workdir).daimon_affect_path()
 }
 
 // ── Routing model helpers ─────────────────────────────────────────────

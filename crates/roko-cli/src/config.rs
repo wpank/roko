@@ -926,7 +926,7 @@ impl RepoRegistry {
         root: &Path,
         repo_name: &str,
     ) -> Result<(Option<RokoConfig>, Option<PathBuf>)> {
-        let path = root.join(".roko").join("roko.toml");
+        let path = roko_fs::RokoLayout::for_project(&root).roko_toml_path();
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),

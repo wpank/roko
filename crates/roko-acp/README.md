@@ -60,12 +60,12 @@ ACP is a path of its own: it does not use the Graph engine. A prompt runs one of
    `.roko/learn/provider-health.json`, and one `ProviderRateLimiter` built from the config's providers and gated by
    that registry (`build_provider_rate_limiter`, `src/session.rs`). A config reload that changes the providers
    rebuilds the limiter.
-3. **Model** (`src/bridge_events/experiments.rs`). The model is an explicit selection, which pins the prompt; else,
-   only with `ROKO_ACP_CASCADE_SELECT=1` and an existing `.roko/learn/cascade-router.json`, the cascade router's
-   choice among providers that are healthy and not near their rate limits (`cascade_select_model`; a prompt reads
-   the router and trains none); else the session's configured model (`resolve_acp_dispatch_model`). Slash commands
-   and workflow templates keep their configured model. A prompt draws no prompt-experiment arm: it is a capture,
-   with no check to settle a trial, and prompt experiments run on Graph tasks (find-c4e0f8).
+3. **Model** (`src/bridge_events/routing.rs`). The model is an explicit selection, which pins the prompt; else,
+   only with the `ROKO_ACP_CASCADE_SELECT` switch on and an existing `.roko/learn/cascade-router.json`, the cascade
+   router's choice among providers that are healthy and not near their rate limits (`cascade_select_model`; a
+   prompt reads the router and trains none); else the session's configured model (`resolve_acp_dispatch_model`).
+   Slash commands and workflow templates keep their configured model. A prompt draws no prompt-experiment arm: it
+   is a capture, with no check to settle a trial, and prompt experiments run on Graph tasks (find-c4e0f8).
 4. **Context and system prompt**, for a single-agent prompt: knowledge from the durable store and the playbooks
    (`query_dispatch_knowledge`, `src/knowledge.rs`), resource blocks and, when prompt-time context is on,
    @-mentions, appended to the system prompt `AcpSession::build_system_prompt` builds. A workflow pipeline gets the

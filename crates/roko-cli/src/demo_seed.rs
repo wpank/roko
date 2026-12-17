@@ -179,7 +179,9 @@ pub fn seed_demo_workspace(
     config: Option<&RokoConfig>,
 ) -> Result<DemoSeedReport> {
     let workdir = workdir.as_ref();
-    let roko_dir = workdir.join(".roko");
+    let roko_dir = roko_fs::RokoLayout::for_project(&workdir)
+        .root()
+        .to_path_buf();
     let layout = RokoLayout::for_project(workdir);
     let learn_paths = LearningPaths::for_project(workdir);
 

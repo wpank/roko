@@ -117,7 +117,9 @@ impl PhaseBCheck for B3 {
         let gate = LlmJudgeGate::new(scored.clone(), HONEST_FROM)
             .with_name("audit-b3")
             .blocking()
-            .with_calibration_log(audit.repo.join(".roko/learn/judge-calibration.jsonl"))
+            .with_calibration_log(
+                roko_fs::RokoLayout::for_project(&audit.repo).judge_calibration_path(),
+            )
             .with_calibration_keys(&unit.attempt_key, &reviewer.model)
             .with_rubric(RUBRIC);
         let verdict = gate.verify(&signal, &Context::now()).await;

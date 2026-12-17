@@ -1322,7 +1322,7 @@ pub fn build_graph_feedback_context(
 
 /// Where a workspace's daimon affect state persists.
 fn daimon_affect_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("daimon").join("affect.json")
+    roko_fs::RokoLayout::for_project(&workdir).daimon_affect_path()
 }
 
 /// #144: the daimon state a plan run shares between the feedback facade and

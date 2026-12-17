@@ -410,8 +410,8 @@ impl SharedAgentFactory {
     /// Use a caller-owned provider health registry for all subsequent
     /// dispatches from this factory.
     ///
-    /// Runner v2 supplies the persisted workspace registry here so bridge and
-    /// CLI provider outcomes share one circuit-breaker state. The router
+    /// A caller that keeps a persisted workspace registry supplies it here, so
+    /// bridge and CLI provider outcomes share one circuit-breaker state. The router
     /// built in [`Self::new`] reads it too, so a circuit the persisted
     /// registry holds open steers the next route away (bug-cf1cf7).
     #[must_use]
@@ -468,7 +468,7 @@ impl SharedAgentFactory {
     /// Load the error pattern store from disk at the given workspace root.
     #[must_use]
     pub fn with_error_patterns_from_disk(mut self, workdir: &Path) -> Self {
-        let learn_dir = workdir.join(".roko").join("learn");
+        let learn_dir = roko_fs::RokoLayout::for_project(&workdir).learn_dir();
         // Runner-v2's pattern file is set aside, never read (backlog 4204).
         if let Err(error) =
             roko_learn::error_pattern_store::retire_legacy_discovered_patterns(&learn_dir)

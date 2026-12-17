@@ -653,7 +653,7 @@ pub async fn github_create_pr(workspace: &Path, execution: &CloudExecution) -> R
         .ok_or_else(|| anyhow!("github.create_pr returned no text content"))?;
 
     tokio::fs::write(
-        workspace.join(".roko").join("implementation-pr.json"),
+        roko_fs::RokoLayout::for_project(&workspace).implementation_pr_path(),
         &text,
     )
     .await

@@ -182,8 +182,12 @@ impl CommandDashboardSnapshot {
         let layout = RokoLayout::for_project(workdir);
         let episodes = EpisodeLogger::read_all_lossy(layout.episodes_path()).await?;
         let task_metrics = roko_cli::tui::dashboard::attempt_ledger_metrics(workdir);
-        let cfactor_history =
-            load_cfactor_history(workdir.join(".roko").join("learn").join("c-factor.jsonl")).await;
+        let cfactor_history = load_cfactor_history(
+            roko_fs::RokoLayout::for_project(&workdir)
+                .learn_dir()
+                .join("c-factor.jsonl"),
+        )
+        .await;
         let cfactor = cfactor_history.last().cloned();
         let headlines = compute_headlines(&task_metrics);
         Ok(Self {

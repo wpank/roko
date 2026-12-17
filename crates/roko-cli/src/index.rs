@@ -27,7 +27,9 @@ fn plans_index_path(workdir: &Path) -> PathBuf {
     plans_dir(workdir).join("INDEX.md")
 }
 fn research_index_path(workdir: &Path) -> PathBuf {
-    workdir.join(".roko").join("research").join("INDEX.md")
+    roko_fs::RokoLayout::for_project(&workdir)
+        .research_dir()
+        .join("INDEX.md")
 }
 
 /// Append the master index to a prompt when it exists and is non-empty.
@@ -462,7 +464,7 @@ pub fn rebuild_research_index(workdir: &Path) -> Result<()> {
     let _ = writeln!(out, "| Artifact | Size | Modified |");
     let _ = writeln!(out, "|----------|------|----------|");
 
-    let research_dir = workdir.join(".roko/research");
+    let research_dir = roko_fs::RokoLayout::for_project(&workdir).research_dir();
     let files = list_md_sorted(&research_dir);
 
     for path in &files {
@@ -536,7 +538,7 @@ pub fn rebuild_master_index(workdir: &Path) -> Result<()> {
     );
 
     // Research summary
-    let research_count = list_md_sorted(&workdir.join(".roko/research"))
+    let research_count = list_md_sorted(&roko_fs::RokoLayout::for_project(&workdir).research_dir())
         .iter()
         .filter(|p| file_slug(p) != "INDEX")
         .count();
@@ -544,7 +546,7 @@ pub fn rebuild_master_index(workdir: &Path) -> Result<()> {
     let _ = writeln!(out, "→ [Full index](.roko/research/INDEX.md)\n");
 
     // Episodes summary
-    let episodes_path = workdir.join(".roko/episodes.jsonl");
+    let episodes_path = roko_fs::RokoLayout::for_project(&workdir).episodes_path();
     let episode_count = if episodes_path.exists() {
         std::fs::read_to_string(&episodes_path)
             .unwrap_or_default()

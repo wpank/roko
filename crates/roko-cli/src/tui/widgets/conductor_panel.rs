@@ -101,8 +101,6 @@ pub const WATCHER_NAMES: &[&str] = &[
     "iteration-loop",
     "test-failure-budget",
     "compile-fail-repeat",
-    "cost-overrun",
-    "worktree-count",
 ];
 
 // ---------------------------------------------------------------------------
@@ -734,7 +732,7 @@ mod tests {
             severity: Some("warning".to_string()),
             last_message: Some("3 consecutive ghost turns detected".to_string()),
         };
-        snap.watchers[4] = WatcherStatus {
+        snap.watchers[3] = WatcherStatus {
             name: "compile-fail-repeat".to_string(),
             fired: true,
             severity: Some("critical".to_string()),

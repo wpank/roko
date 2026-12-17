@@ -195,7 +195,9 @@ pub(crate) async fn cmd_serve(cli: &Cli, flags: ServeFlags) -> Result<i32> {
     // serve.json, the registry and /health name the workspace by its
     // canonical path (gap-fb1594).
     let wd = wd.canonicalize().unwrap_or(wd);
-    let _lock = roko_cli::workspace_lock::acquire_workspace_lock(&wd.join(".roko"))?;
+    let _lock = roko_cli::workspace_lock::acquire_workspace_lock(
+        roko_fs::RokoLayout::for_project(&wd).root(),
+    )?;
     let config = resolve_config_for_workdir(cli, &wd)?;
     // `--bind`, `--port` and `--enable-terminal` hold for the server's life,
     // also when it reloads roko.toml (bug-3eec27). `serve.json` records the
@@ -1310,7 +1312,7 @@ pub(crate) async fn cmd_deploy_docker(
 pub(crate) fn load_railway_context(
     workdir: &Path,
 ) -> Option<roko_serve::deploy::railway_api::RailwayProjectContext> {
-    let path = workdir.join(".roko/state/railway.json");
+    let path = roko_fs::RokoLayout::for_project(&workdir).railway_state_path();
     let text = std::fs::read_to_string(&path).ok()?;
     serde_json::from_str(&text).ok()
 }
@@ -1321,7 +1323,7 @@ pub(crate) fn save_railway_context(
     workdir: &Path,
     ctx: &roko_serve::deploy::railway_api::RailwayProjectContext,
 ) -> Result<()> {
-    let dir = workdir.join(".roko/state");
+    let dir = roko_fs::RokoLayout::for_project(&workdir).state_dir();
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let path = dir.join("railway.json");
     let json = serde_json::to_string_pretty(ctx).context("serialize railway context")?;

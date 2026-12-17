@@ -247,7 +247,7 @@ pub enum ReadLock {
 ///
 /// The shared lock's refusal, when no serve of `workdir` holds the lock.
 pub fn acquire_read_lock(workdir: &Path) -> Result<ReadLock> {
-    match acquire_workspace_lock_shared(&workdir.join(".roko")) {
+    match acquire_workspace_lock_shared(roko_fs::RokoLayout::for_project(&workdir).root()) {
         Ok(lock) => Ok(ReadLock::Shared(lock)),
         Err(error) => crate::doctor::serve_holding_workspace(workdir)
             .map(ReadLock::BesideServe)

@@ -596,7 +596,7 @@ impl SessionManager {
         if !is_valid_session_id(id) {
             return None;
         }
-        let workspaces = self.workdir.join(".roko").join("workspaces");
+        let workspaces = roko_fs::RokoLayout::for_project(&self.workdir).workspaces_dir();
         let path = workspaces.join(id).join("terminal.state");
         path.starts_with(&workspaces).then_some(path)
     }

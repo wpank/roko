@@ -1474,9 +1474,8 @@ mod tests {
     }
 
     /// A workspace whose durable stores hold one failed gate verdict (the
-    /// signal log) and one error (the event snapshot), as a bootstrap reads
-    /// them, plus the Runner-v2 state files an older roko left, which no
-    /// bootstrap reads.
+    /// signal log), as a bootstrap reads it, plus the Runner-v2 state files
+    /// an older roko left, which no bootstrap reads.
     fn workdir_with_stores() -> tempfile::TempDir {
         let tmpdir = tempfile::tempdir().expect("tempdir");
         let roko = tmpdir.path().join(".roko");
@@ -1494,16 +1493,6 @@ mod tests {
             ),
         )
         .expect("signal log");
-        std::fs::write(
-            state_dir.join("events.json"),
-            serde_json::json!({
-                "entries": [
-                    {"timestamp_ms": 100, "event_kind": "ErrorOccurred", "payload": {"message": "boom"}}
-                ]
-            })
-            .to_string(),
-        )
-        .expect("event snapshot");
         let runner_state = serde_json::json!({
             "plan_states": {"disk": {"current_phase": {"kind": "implementing"}}}
         })
@@ -2043,7 +2032,6 @@ mod tests {
             let snapshot = rx.borrow();
             assert_eq!(snapshot.gates.len(), 1);
             assert_eq!(snapshot.stats.gates_failed, 1);
-            assert_eq!(snapshot.stats.errors_total, 1);
             // The Runner-v2 state files add no run state.
             assert!(snapshot.plans.is_empty());
         }

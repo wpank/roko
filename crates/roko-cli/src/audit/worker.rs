@@ -434,7 +434,7 @@ impl AuditWorker {
     /// The vault's ledger cannot be opened, or the thread cannot start.
     pub fn start(context: WorkerContext) -> std::io::Result<Self> {
         let ledger = AuditLedger::open(&context.vault)?
-            .with_mirror(context.workdir.join(".roko/audit/audits.jsonl"));
+            .with_mirror(roko_fs::RokoLayout::for_project(&context.workdir).audits_mirror_path());
         let (sender, units) = tokio::sync::mpsc::channel(CHANNEL_CAPACITY);
         let (done, finished) = std::sync::mpsc::channel();
         let cancel = CancellationToken::new();

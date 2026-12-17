@@ -72,11 +72,12 @@ pub enum IdentityStateError {
 /// Resolve the identity state path for a project root or `.roko` directory.
 #[must_use]
 pub fn identity_state_path(roko_dir: &Path) -> PathBuf {
-    if roko_dir.file_name().is_some_and(|name| name == ".roko") {
-        roko_dir.join("state").join("identity.json")
+    let layout = if roko_dir.file_name().is_some_and(|name| name == ".roko") {
+        roko_core::layout::RokoLayout::new(roko_dir)
     } else {
-        roko_dir.join(".roko").join("state").join("identity.json")
-    }
+        roko_core::layout::RokoLayout::for_project(roko_dir)
+    };
+    layout.identity_path()
 }
 
 /// Load `.roko/state/identity.json`, returning default state when absent.

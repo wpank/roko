@@ -2,20 +2,33 @@
 id = "find-7a2c29"
 kind = "finding"
 title = "Six copies of the plan-id path sanitizer, and serve re-derives the Graph checkpoint directory itself"
-status = "open"
+status = "done"
 triage = "verified"
 severity = "p2"
 size = "M"
 subsystem = ["roko-serve"]
 created = 2026-12-10
-updated = 2026-12-10
-last_verified = 2026-12-10
+updated = 2026-12-16
+last_verified = 2026-12-16
+last_verified_rev = "65de6b9e8"
 source = "tmp/refactor-2026-12-09/audit/cli-exec.md#EXEC-02"
 anchors = ["crates/roko-cli/src/graph_checkpoint.rs::safe_plan_component", "crates/roko-serve/src/routes/run_result.rs::graph_plan_state_dir", "crates/roko-fs/src/layout.rs::path_component"]
 links = { depends_on = [], blocks = [], related = [], supersedes = [], duplicate_of = "" }
 
 [[verify]]
 command = "test $(grep -rlE \"matches!\\(character, '-' \\| '_' \\| '\\.'\\)\" crates/ | wc -l) -le 1 && cargo test -p roko-serve run_result"
+
+[closed]
+at = 2026-12-16
+at_ts = "2026-12-16T19:41:31Z"
+commit = "65de6b9e8"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "M"
+claimed_at = "2026-12-16T18:24:29Z"
+forced = false
+evidence = "one sanitizer roko_core::layout::path_component(_or) and graph_plan_component; RokoLayout::graph_root, graph_plan_dir, graph_checkpoint_path, graph_activities_path with GRAPH_CHECKPOINT_FILE and GRAPH_ACTIVITIES_FILE; graph_checkpoint, status_view, plan.rs, agent_serve, prompt_log and serve (run_result, plans/merge, runs tests) use them; one file holds the matches!(character) map; graph_checkpoint_paths_and_the_one_sanitizer passes"
 +++
 
 ## Problem

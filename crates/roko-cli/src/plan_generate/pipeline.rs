@@ -175,10 +175,6 @@ pub fn plan_source_document(plan_dir: &Path) -> Result<PathBuf> {
 pub(super) const FAILURE_OUTPUT_CHARS: usize = 2000;
 /// Characters of the model's output that a non-retriable agent error quotes.
 pub(super) const AGENT_ERROR_PREVIEW_CHARS: usize = 500;
-/// Where, under the workspace's `.roko/`, a generation keeps the planner's
-/// replies that held no plan that validates, one directory per plan slug
-/// (bug-f0d60c).
-pub(super) const REJECTED_DRAFTS_DIR: &str = "plan-drafts";
 /// Characters of a validation error that a progress report quotes.
 pub(super) const PROGRESS_REASON_CHARS: usize = 200;
 
@@ -919,7 +915,9 @@ pub(super) fn keep_rejected_draft(
     reply: &str,
     error: &str,
 ) -> Option<PathBuf> {
-    let dir = workdir.join(".roko").join(REJECTED_DRAFTS_DIR).join(slug);
+    let dir = roko_fs::RokoLayout::for_project(workdir)
+        .plan_drafts_dir()
+        .join(slug);
     if n == 1
         && let Ok(entries) = std::fs::read_dir(&dir)
     {

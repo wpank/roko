@@ -311,8 +311,10 @@ fn run(
     config: AgentTaskConfig,
     cancel: CancelToken,
 ) -> anyhow::Result<PromptPlanResult> {
-    let _runner_lock = crate::workspace_lock::acquire_runner_lock(&workdir.join(".roko"))
-        .context("a run is active in this workspace")?;
+    let _runner_lock = crate::workspace_lock::acquire_runner_lock(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    )
+    .context("a run is active in this workspace")?;
     let _spawn_scope =
         roko_agent::process::enter_spawn_scope(roko_agent::process::new_spawn_scope());
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -540,8 +542,10 @@ fn run_plan(
         .into_iter()
         .map(|plan| plan.id)
         .collect();
-    let _runner_lock = crate::workspace_lock::acquire_runner_lock(&workdir.join(".roko"))
-        .context("a run is active in this workspace")?;
+    let _runner_lock = crate::workspace_lock::acquire_runner_lock(
+        roko_fs::RokoLayout::for_project(&workdir).root(),
+    )
+    .context("a run is active in this workspace")?;
     let _spawn_scope =
         roko_agent::process::enter_spawn_scope(roko_agent::process::new_spawn_scope());
     // Tasks get worktrees as serve's runs do: as configured, where the

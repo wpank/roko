@@ -23,6 +23,7 @@ use roko_agent_server::{AgentServer, BearerAuth, DispatchLike, SidecarDispatchEr
 use roko_cli::agent_spawn::{SpawnAgentSpec, spawn_agent_scoped};
 use roko_cli::agents_registry::{self, AgentEntry};
 use roko_cli::chat_inline::ChatView;
+use roko_core::layout::RokoLayout;
 use roko_core::{Body, Context, Kind, MessageContent, Signal};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -646,7 +647,9 @@ impl AgentServeRuntimeConfig {
         // Try standard locations for the cognitive loop graph definition.
         let candidates = [
             workdir.join("examples/graphs/cognitive-loop.toml"),
-            workdir.join(".roko/graphs/cognitive-loop.toml"),
+            RokoLayout::for_project(&workdir)
+                .graphs_dir()
+                .join("cognitive-loop.toml"),
         ];
         let toml_path = candidates.iter().find(|p| p.exists())?;
 
@@ -707,10 +710,16 @@ impl AgentServeRuntimeConfig {
             persist_tick_state: true,
             loop_level: None,
         };
-        let checkpoint_dir = workdir
-            .join(".roko/state/hot")
-            .join(safe_hot_state_component(&self.agent_id))
-            .join(safe_hot_state_component(&graph.metadata.name));
+        let checkpoint_dir = RokoLayout::for_project(&workdir)
+            .hot_state_dir()
+            .join(roko_core::layout::path_component_or(
+                &self.agent_id,
+                "graph",
+            ))
+            .join(roko_core::layout::path_component_or(
+                &graph.metadata.name,
+                "graph",
+            ));
 
         info!(
             agent_id = %self.agent_id,
@@ -816,24 +825,6 @@ impl AgentServeRuntimeConfig {
             bind: self.bind.clone(),
             serve_url: self.serve_url.clone(),
         }
-    }
-}
-
-fn safe_hot_state_component(value: &str) -> String {
-    let component: String = value
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if component.is_empty() || component == "." || component == ".." {
-        "graph".to_string()
-    } else {
-        component
     }
 }
 
@@ -1204,7 +1195,7 @@ fn run_agent_list(workdir: Option<&Path>, json: bool, name_filter: Option<&str>)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let agents_dir = wd.join(".roko").join("agents");
+    let agents_dir = RokoLayout::for_project(&wd).agents_dir();
     if !agents_dir.exists() {
         if json {
             println!(
@@ -1457,7 +1448,7 @@ pub(crate) fn run_agent_start(name: &str, bind: &str, workdir: Option<&Path>) ->
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let agent_dir = wd.join(".roko").join("agents").join(name);
+    let agent_dir = RokoLayout::for_project(&wd).agent_dir(name);
     let manifest_path = agent_dir.join("manifest.toml");
 
     if !manifest_path.exists() {
@@ -1472,7 +1463,7 @@ pub(crate) fn run_agent_start(name: &str, bind: &str, workdir: Option<&Path>) ->
     }
 
     let domain = read_domain_from_manifest(&manifest_path);
-    let log_dir = wd.join(".roko").join("runtime").join("agents").join(name);
+    let log_dir = RokoLayout::for_project(&wd).agent_log_dir(name);
 
     // The running check, the spawn and the new entry happen under the
     // registry's lock, so two starts of one agent cannot both pass the check.
@@ -1648,7 +1639,7 @@ fn run_agent_status(name: &str, workdir: Option<&Path>, json: bool) -> Result<()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let agent_dir = wd.join(".roko").join("agents").join(name);
+    let agent_dir = RokoLayout::for_project(&wd).agent_dir(name);
     let manifest_path = agent_dir.join("manifest.toml");
 
     if !manifest_path.exists() {
@@ -1703,7 +1694,7 @@ fn run_agent_status(name: &str, workdir: Option<&Path>, json: bool) -> Result<()
         if let Some(ref s) = started_str {
             obj["started_at"] = serde_json::json!(s);
         }
-        let log_dir = wd.join(".roko").join("runtime").join("agents").join(name);
+        let log_dir = RokoLayout::for_project(&wd).agent_log_dir(name);
         if log_dir.exists() {
             obj["log_dir"] = serde_json::json!(log_dir.display().to_string());
         }
@@ -1724,7 +1715,7 @@ fn run_agent_status(name: &str, workdir: Option<&Path>, json: bool) -> Result<()
             started_str.unwrap_or_else(|| "-".to_string())
         );
         println!("Manifest: {}", manifest_path.display());
-        let log_dir = wd.join(".roko").join("runtime").join("agents").join(name);
+        let log_dir = RokoLayout::for_project(&wd).agent_log_dir(name);
         if log_dir.exists() {
             println!("Logs:     {}", log_dir.display());
         }
@@ -1821,7 +1812,7 @@ pub(crate) async fn run_agent_create(
     validate_manifest(&manifest).map_err(|e| anyhow::anyhow!("manifest validation failed: {e}"))?;
 
     // Step 3: Write to disk.
-    let agents_dir = wd.join(".roko").join("agents").join(name);
+    let agents_dir = RokoLayout::for_project(&wd).agent_dir(name);
     std::fs::create_dir_all(&agents_dir)
         .with_context(|| format!("create agent directory at {}", agents_dir.display()))?;
 
@@ -1859,7 +1850,7 @@ async fn run_agent_delete(name: &str, force: bool, workdir: Option<&Path>) -> Re
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let agent_dir = wd.join(".roko").join("agents").join(name);
+    let agent_dir = RokoLayout::for_project(&wd).agent_dir(name);
     if !agent_dir.exists() {
         bail!("agent '{}' not found at {}", name, agent_dir.display());
     }
@@ -1982,7 +1973,7 @@ async fn run_agent_delete(name: &str, force: bool, workdir: Option<&Path>) -> Re
         let wd = wd.clone();
         let name = name.to_string();
         async move {
-            let backup_dir = wd.join(".roko").join("backups").join(format!(
+            let backup_dir = RokoLayout::for_project(&wd).backups_dir().join(format!(
                 "{}-{}",
                 name,
                 chrono::Utc::now().format("%Y%m%d-%H%M%S")
@@ -1990,12 +1981,10 @@ async fn run_agent_delete(name: &str, force: bool, workdir: Option<&Path>) -> Re
             std::fs::create_dir_all(&backup_dir)?;
 
             let backup_sources = [
-                wd.join(".roko").join("engrams.jsonl"),
-                wd.join(".roko").join("episodes.jsonl"),
-                wd.join(".roko").join("neuro").join("knowledge.jsonl"),
-                wd.join(".roko")
-                    .join("neuro")
-                    .join("knowledge-confirmations.jsonl"),
+                RokoLayout::for_project(&wd).engrams_path(),
+                RokoLayout::for_project(&wd).episodes_path(),
+                RokoLayout::for_project(&wd).knowledge_path(),
+                RokoLayout::for_project(&wd).knowledge_confirmations_path(),
             ];
 
             let mut backed_up = 0u32;

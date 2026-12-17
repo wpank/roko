@@ -515,8 +515,7 @@ pub(super) fn graph_task_commit(
     plan_id: &str,
     task_id: &str,
 ) -> Option<(String, Option<String>)> {
-    let activities =
-        super::super::run_result::graph_plan_state_dir(workdir, plan_id).join("activities.jsonl");
+    let activities = roko_fs::RokoLayout::for_project(workdir).graph_activities_path(plan_id);
     let log = std::fs::read_to_string(activities).ok()?;
     log.lines()
         .rev()

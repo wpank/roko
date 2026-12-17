@@ -191,7 +191,7 @@ fn research_artifact_hits(workdir: &Path, keywords: &[String]) -> Result<Vec<Res
         return Ok(Vec::new());
     }
 
-    let dir = workdir.join(".roko").join("research");
+    let dir = roko_fs::RokoLayout::for_project(&workdir).research_dir();
     if !dir.is_dir() {
         return Ok(Vec::new());
     }

@@ -27,7 +27,7 @@ pub enum RecipeCmd {
 }
 
 pub(crate) fn cmd_recipe(cli: &Cli, command: RecipeCmd) -> Result<i32> {
-    let root = resolve_workdir(cli).join(".roko").join("recipes");
+    let root = roko_fs::RokoLayout::for_project(resolve_workdir(cli)).recipes_dir();
     let store = RecipeStore::new(root);
     match command {
         RecipeCmd::List => {

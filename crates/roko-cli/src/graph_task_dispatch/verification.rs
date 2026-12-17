@@ -416,9 +416,9 @@ impl GraphTaskDispatcher {
 
             // ── P1-CLI-2: Compile auto-fix before agent retry ────────────
             //
-            // Mirror the Runner-v2 path in gate_dispatch.rs: when verify steps
-            // fail and `cargo_fix_enabled` is set (default: true), attempt
-            // `cargo fix --allow-dirty` (or the build-system equivalent).
+            // When verify steps fail and `cargo_fix_enabled` is set (default:
+            // true), attempt `cargo fix --allow-dirty` (or the build-system
+            // equivalent, `gate_dispatch::attempt_auto_fix`).
             // If the fix applies cleanly, re-run the verify steps once so the
             // caller sees the corrected result without waiting for a full agent
             // retry loop. Only applies when promise-tracker did NOT terminate

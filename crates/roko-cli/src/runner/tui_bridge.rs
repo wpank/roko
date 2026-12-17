@@ -820,8 +820,8 @@ impl TuiBridge {
     }
 
     fn capture(&self, _label: &str, _detail: Option<String>, _tabs: &[Tab]) {
-        // Screenshot collector was removed with Runner-v2. This method is
-        // retained as a no-op so internal call sites compile without change.
+        // A no-op: roko has no screenshot collector, and the call sites only
+        // mark the moments one would record.
     }
 }
 

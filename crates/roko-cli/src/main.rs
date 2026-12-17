@@ -1473,10 +1473,7 @@ fn main() {
     roko_cli::term_style::set_color_choice(cli.color.choice());
 
     // ── Timing mode ─────────────────────────────────────────────────
-    let timing_enabled = cli.timing
-        || env::var("ROKO_TIMING")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
+    let timing_enabled = cli.timing || roko_core::config::env_flag("ROKO_TIMING");
     let started_at = Instant::now();
 
     // In TUI mode, route ALL tracing output to a file instead of stderr.
@@ -1493,10 +1490,8 @@ fn main() {
             .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("roko=info"))
     };
 
-    // ROKO_LOG_RAW=1 disables secret redaction (useful for debugging).
-    let raw_logs = env::var("ROKO_LOG_RAW")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+    // ROKO_LOG_RAW, when on, disables secret redaction (useful for debugging).
+    let raw_logs = roko_core::config::env_flag("ROKO_LOG_RAW");
 
     let ansi_logs = use_color;
 
@@ -2153,7 +2148,7 @@ fn resolve_plans_dir(workdir: &Path, explicit: Option<&Path>) -> PathBuf {
 /// |-------------------|----------------|---------------------------------------------|
 /// | `ROKO_LOG`        | `--verbose`    | Authoritative log verbosity for all roko binaries |
 /// | `ROKO_MODEL`      | `--model`      | Override when `--model` not given            |
-/// | `ROKO_QUIET`      | `--quiet`      | Enable quiet if "1" or "true"                |
+/// | `ROKO_QUIET`      | `--quiet`      | Enable quiet when on (`roko_core::config::env_flag`) |
 /// | `ROKO_LOG_FORMAT`  | `--log-format` | Override when default "text" is in effect     |
 ///
 /// `ROKO_ROLE` and `ROKO_EFFORT` stand in for `--role` and `--effort` on the
@@ -2166,10 +2161,7 @@ fn apply_env_overrides(cli: &mut Cli) {
         cli.model = Some(val);
     }
 
-    if !cli.quiet
-        && let Ok(val) = env::var("ROKO_QUIET")
-        && (val == "1" || val.eq_ignore_ascii_case("true"))
-    {
+    if !cli.quiet && roko_core::config::env_flag("ROKO_QUIET") {
         cli.quiet = true;
     }
 

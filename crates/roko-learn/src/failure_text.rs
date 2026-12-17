@@ -106,7 +106,7 @@ pub fn is_summary_line(line: &str) -> bool {
     bare.starts_with("test cases:")
         || bare.starts_with("assertions:")
         || bare.starts_with("Status:")
-        || lower.starts_with("test result:")
+        || roko_core::libtest::is_summary_line(line)
         || lower.contains("% tests passed")
         || line.starts_with("[==========]")
         || line.starts_with("[  PASSED  ]")

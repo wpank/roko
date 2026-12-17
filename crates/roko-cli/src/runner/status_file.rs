@@ -449,9 +449,9 @@ impl GraphRunStatus {
     }
 }
 
-/// The terminal phase for a `RunCompleted` outcome label, in the vocabulary
-/// the Runner-v2 status file used, plus `unverified` for a run whose plans
-/// ran no check (bug-db89d4).
+/// The terminal phase for a `RunCompleted` outcome label, in the status
+/// file's phase vocabulary (`completed`, `cancelled`, `failed`), plus
+/// `unverified` for a run whose plans ran no check (bug-db89d4).
 fn terminal_phase(outcome: &str) -> &'static str {
     match outcome {
         "succeeded" | "completed" => "completed",

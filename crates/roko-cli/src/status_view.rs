@@ -135,7 +135,7 @@ impl<'a, D> StatusReport<'a, D> {
 pub async fn collect(workdir: &Path) -> WorkspaceStatus {
     let plan_dirs = crate::plan::plan_dirs_by_id(workdir);
     let mut runs = Vec::new();
-    let graph = workdir.join(".roko/state/graph");
+    let graph = roko_fs::RokoLayout::for_project(workdir).graph_root();
     let entries = std::fs::read_dir(&graph)
         .map(|entries| entries.flatten().collect::<Vec<_>>())
         .unwrap_or_default();
@@ -159,7 +159,10 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
         };
         let run_id = manifest["run_id"].as_str().unwrap_or_default();
         // The plan's tasks: a plan under plans/, or a one-task run's plan.
-        let one_task = workdir.join(".roko/runs").join(run_id).join("tasks.toml");
+        let one_task = roko_fs::RokoLayout::for_project(&workdir)
+            .runs_dir()
+            .join(run_id)
+            .join("tasks.toml");
         let (tasks_path, one_task_run) = match plan_dirs.get(&plan_id) {
             Some(plan_dir) => (plan_dir.dir.join("tasks.toml"), false),
             None if !run_id.is_empty() && one_task.is_file() => (one_task, true),
@@ -212,7 +215,9 @@ pub async fn collect(workdir: &Path) -> WorkspaceStatus {
         });
     }
     runs.sort_by(|left, right| right.at_ms.cmp(&left.at_ms));
-    let costs = roko_learn::costs_log::CostsLog::at(&workdir.join(".roko/learn/costs.jsonl"));
+    let costs = roko_learn::costs_log::CostsLog::at(
+        &roko_fs::RokoLayout::for_project(&workdir).costs_path(),
+    );
     let days = costs.daily_cost(31).await.unwrap_or_default();
     let unpriced_calls = costs.unpriced_calls().await.unwrap_or(0);
     let month = chrono::Utc::now().format("%Y-%m").to_string();

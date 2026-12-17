@@ -63,7 +63,7 @@ pub fn cmd_screenshot(workdir: PathBuf, args: ScreenshotArgs) -> Result<i32> {
                 .with_context(|| format!("--compare {}", dir.display()))
         })
         .transpose()?;
-    let default_root = workdir.join(".roko").join("screenshots");
+    let default_root = roko_fs::RokoLayout::for_project(&workdir).screenshots_dir();
     let update_latest = args.dir.is_none();
     let output_dir = args.dir.unwrap_or_else(|| {
         let timestamp = chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f");

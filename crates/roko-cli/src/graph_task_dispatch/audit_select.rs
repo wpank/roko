@@ -169,7 +169,7 @@ impl AuditSelector {
         let secret = workspace_secret(&vault).map_err(|error| error.to_string())?;
         let ledger = AuditLedger::open(&vault)
             .map_err(|error| error.to_string())?
-            .with_mirror(workdir.join(".roko/audit/audits.jsonl"));
+            .with_mirror(roko_fs::RokoLayout::for_project(&workdir).audits_mirror_path());
         let lam = audited_tilt(&ledger, config);
         Ok(Self {
             workdir: workdir.to_path_buf(),

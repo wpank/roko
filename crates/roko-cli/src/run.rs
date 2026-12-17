@@ -342,7 +342,7 @@ pub fn workflow_enabled_gate_names(gates: &[GateConfig]) -> Vec<String> {
 /// Fails when today's spend has reached `max_plan_usd`, or when the
 /// predicted turn cost exceeds `max_turn_usd`.
 pub async fn check_budget_admission(workdir: &Path, config: &Config) -> Result<()> {
-    let learn_dir = workdir.join(".roko").join("learn");
+    let learn_dir = roko_fs::RokoLayout::for_project(&workdir).learn_dir();
     let budget = &config.budget;
 
     // Guard 1: plan ceiling as a daily spend guard.

@@ -13,8 +13,7 @@ use crate::interventions::{
 use crate::pattern_detector::{CompoundPattern, PatternDetector};
 use crate::threshold_learner::{InterventionOutcome, ThresholdLearner};
 use crate::watchers::{
-    CompileFailRepeatWatcher, CostOverrunWatcher, GhostTurnWatcher, IterationLoopWatcher,
-    TestFailureBudgetWatcher, WorktreeCountWatcher,
+    CompileFailRepeatWatcher, GhostTurnWatcher, IterationLoopWatcher, TestFailureBudgetWatcher,
 };
 use parking_lot::Mutex;
 use roko_core::{
@@ -34,8 +33,6 @@ pub const PLAN_ID_TAG: &str = "plan_id";
 pub struct RoutingBias {
     /// Model slugs that should be deprioritized for the next routing decision.
     pub deprioritize: Vec<String>,
-    /// Whether routing should bias toward cheaper tiers.
-    pub prefer_cheaper: bool,
     /// Human-readable reason for the bias.
     pub reason: String,
 }
@@ -104,8 +101,6 @@ fn default_watchers() -> Vec<Box<dyn React>> {
         Box::new(IterationLoopWatcher::default()),
         Box::new(TestFailureBudgetWatcher::default()),
         Box::new(CompileFailRepeatWatcher::default()),
-        Box::new(CostOverrunWatcher::default()),
-        Box::new(WorktreeCountWatcher::default()),
     ]
 }
 
@@ -140,20 +135,6 @@ fn configured_watchers(config: &ConductorConfig) -> Vec<Box<dyn React>> {
                 .compile_fail_repeat
                 .as_ref()
                 .map(|cfg| CompileFailRepeatWatcher::new(cfg.max_repeats.max(1)))
-                .unwrap_or_default(),
-        ),
-        Box::new(
-            thresholds
-                .cost_overrun
-                .as_ref()
-                .map(|cfg| CostOverrunWatcher::new(cfg.critical_usd))
-                .unwrap_or_default(),
-        ),
-        Box::new(
-            thresholds
-                .worktree_count
-                .as_ref()
-                .map(|cfg| WorktreeCountWatcher::new(cfg.max_live.max(1)))
                 .unwrap_or_default(),
         ),
     ]
@@ -474,9 +455,6 @@ fn derive_cognitive_signals(outputs: &[WatcherOutput]) -> Vec<CognitiveSignal> {
     let mut signals = Vec::new();
 
     // Track which watcher families fired at warning+ level.
-    let has_cost_pressure = outputs
-        .iter()
-        .any(|o| o.watcher == "cost-overrun" && o.severity >= Severity::Warning);
     let has_quality_issue = outputs.iter().any(|o| {
         matches!(
             o.watcher.as_str(),
@@ -487,11 +465,6 @@ fn derive_cognitive_signals(outputs: &[WatcherOutput]) -> Vec<CognitiveSignal> {
         matches!(o.watcher.as_str(), "ghost-turn" | "iteration-loop")
             && o.severity >= Severity::Warning
     });
-
-    // Cost pressure -> Cooldown to extend budgets.
-    if has_cost_pressure {
-        signals.push(CognitiveSignal::Cooldown { factor: 1.3 });
-    }
 
     // Quality issues without being stuck -> Escalate to stronger model.
     if has_quality_issue && !has_stuck {
@@ -580,9 +553,8 @@ impl React for Conductor {
 impl Conductor {
     fn update_routing_bias(&self, stream: &[Signal], watcher_outputs: &[WatcherOutput]) {
         let bias = derive_routing_bias(stream, watcher_outputs);
-        if !bias.reason.is_empty() || bias.prefer_cheaper || !bias.deprioritize.is_empty() {
+        if !bias.reason.is_empty() || !bias.deprioritize.is_empty() {
             tracing::info!(
-                prefer_cheaper = bias.prefer_cheaper,
                 deprioritize = ?bias.deprioritize,
                 reason = %bias.reason,
                 "conductor routing bias updated"
@@ -594,16 +566,7 @@ impl Conductor {
 
 fn derive_routing_bias(stream: &[Signal], watcher_outputs: &[WatcherOutput]) -> RoutingBias {
     let mut reasons = Vec::new();
-    let mut prefer_cheaper = false;
     let mut deprioritize = Vec::new();
-
-    let load_pressure = watcher_outputs
-        .iter()
-        .any(|output| output.watcher == "cost-overrun" && output.severity >= Severity::Warning);
-    if load_pressure {
-        prefer_cheaper = true;
-        reasons.push("load pressure".to_string());
-    }
 
     if watcher_outputs.iter().any(|output| {
         matches!(
@@ -623,7 +586,6 @@ fn derive_routing_bias(stream: &[Signal], watcher_outputs: &[WatcherOutput]) -> 
 
     RoutingBias {
         deprioritize,
-        prefer_cheaper,
         reason: reasons.join("; "),
     }
 }
@@ -903,8 +865,6 @@ mod tests {
                 "iteration-loop",
                 "test-failure-budget",
                 "compile-fail-repeat",
-                "cost-overrun",
-                "worktree-count",
             ]
         );
         let configured = Conductor::from_config(&ConductorConfig::default());
@@ -924,30 +884,7 @@ mod tests {
         let c = Conductor::default();
         let bias = c.routing_bias();
         assert!(bias.deprioritize.is_empty());
-        assert!(!bias.prefer_cheaper);
-    }
-
-    #[test]
-    fn routing_bias_tracks_recent_failures_and_load_pressure() {
-        let c = Conductor::default();
-        let stream = vec![
-            Signal::builder(Kind::Metric)
-                .body(Body::text("cost"))
-                .tag("name", "plan_cost")
-                .tag("value", "12.5")
-                .build(),
-            Signal::builder(Kind::Metric)
-                .body(Body::text("budget"))
-                .tag("name", "plan_budget")
-                .tag("value", "10.0")
-                .build(),
-        ];
-
-        let _ = c.evaluate(&stream, &Context::at(0));
-        let bias = c.routing_bias();
-        assert!(bias.prefer_cheaper);
-        assert!(bias.reason.contains("load pressure"));
-        assert!(bias.deprioritize.is_empty());
+        assert!(bias.reason.is_empty());
     }
 
     #[test]
@@ -957,7 +894,6 @@ mod tests {
 
         let _ = c.evaluate(&stream, &Context::at(0));
         let bias = c.routing_bias();
-        assert!(!bias.prefer_cheaper);
         assert!(
             bias.deprioritize
                 .iter()
@@ -997,30 +933,6 @@ mod tests {
         let eval = c.evaluate_full(&plan_stream, &Context::at(300));
         assert!(eval.is_terminal());
         assert!(eval.has_signal("shutdown"));
-    }
-
-    #[test]
-    fn evaluate_full_cost_pressure_emits_cooldown() {
-        let c = Conductor::default();
-        let stream = vec![
-            Signal::builder(Kind::Metric)
-                .body(Body::text("cost"))
-                .tag("name", "plan_cost")
-                .tag("value", "12.5")
-                .build(),
-            Signal::builder(Kind::Metric)
-                .body(Body::text("budget"))
-                .tag("name", "plan_budget")
-                .tag("value", "10.0")
-                .build(),
-        ];
-        let eval = c.evaluate_full(&stream, &Context::at(0));
-        // Cost overrun should trigger cooldown signal.
-        if eval.has_signal("cooldown") {
-            // Good — cost pressure detected.
-        }
-        // At minimum, the decision should be valid.
-        assert!(eval.is_continue() || !eval.is_continue());
     }
 
     #[test]

@@ -23,8 +23,9 @@ that names the watcher. `[conductor] supervise = false` turns supervision off.
   `Restart` or `Fail`.
 - Watchers (`src/watchers/`): each implements the kernel `React` trait and looks for one pattern: ghost turns
   (`ghost-turn`), a task whose verify runs keep failing (`iteration-loop`), growing test failures
-  (`test-failure-budget`), the same compile error again (`compile-fail-repeat`), a plan over budget
-  (`cost-overrun`) and too many worktrees (`worktree-count`).
+  (`test-failure-budget`) and the same compile error again (`compile-fail-repeat`). Each reads a signal a Graph
+  run brings to an evaluation; a plan's spend is held to its budget before each model call, and disk admission
+  serialises attempts under disk pressure, so the conductor watches neither (find-a2f66a).
 - `InterventionPolicy` and `WorstSeverityPolicy` (`src/interventions.rs`): map each watcher's `Severity` to a
   decision; info is logged, a warning restarts, a critical finding fails. Of equal severities the later watcher
   wins, and the conductor lists its watchers general first, so a specific one's reason wins a tie.
@@ -42,9 +43,7 @@ that names the watcher. `[conductor] supervise = false` turns supervision off.
 - roko-cli evaluates each attempt's signals on their own, so one task's signals never break or extend another's
   patterns, and a restart names the attempt it cancels.
 - On a Graph run the conductor evaluates an attempt's start and its live messages and tool calls, then its task's
-  settled verify runs (gate verdicts and compile diagnostics). `ghost-turn`, `iteration-loop`,
-  `test-failure-budget` and `compile-fail-repeat` read those; `cost-overrun` and `worktree-count` read metrics no
-  evaluation sees (find-a2f66a).
+  settled verify runs (gate verdicts and compile diagnostics), which its four watchers read.
 - `Nudge` and `ForceAdvance` are not carried out on a Graph run.
 - With a metric registry attached (`attach_metrics`), each evaluation is counted on `/metrics` as well as in
   tracing.

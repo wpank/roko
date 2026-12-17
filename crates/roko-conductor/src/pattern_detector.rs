@@ -8,10 +8,10 @@
 //! The two families are the ones whose watchers a Graph run can feed
 //! together: `compile-fail-repeat` and `test-failure-budget` read a task's
 //! settled verify runs, `ghost-turn` and `iteration-loop` an attempt's
-//! output and the task's verify runs. The resource family and the patterns
-//! over time-overrun, context-window-pressure and stuck-pattern went with
-//! those watchers (find-06bbc6): with `cost-overrun` alone no resource
-//! pattern could fire.
+//! output and the task's verify runs. There is no resource family: the
+//! conductor has no watcher of a run's time, context, spend or worktrees,
+//! none of which a Graph run brings to an evaluation (find-06bbc6,
+//! find-a2f66a).
 
 use std::collections::HashMap;
 
@@ -175,8 +175,6 @@ mod tests {
     #[test]
     fn single_watcher_no_pattern() {
         let mut pd = PatternDetector::default();
-        let patterns = pd.record(&[warning("cost-overrun"), warning("worktree-count")]);
-        assert!(patterns.is_empty());
         let patterns = pd.record(&[warning("ghost-turn")]);
         assert!(patterns.is_empty());
     }

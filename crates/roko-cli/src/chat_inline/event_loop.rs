@@ -83,7 +83,7 @@ pub async fn run_unified_inline() -> Result<()> {
 
     let version = env!("CARGO_PKG_VERSION");
     let workspace = workdir.display().to_string();
-    let init_status = if workdir.join(".roko").exists() {
+    let init_status = if roko_fs::RokoLayout::for_project(&workdir).root().exists() {
         ".roko/ initialized"
     } else {
         ".roko/ not found"

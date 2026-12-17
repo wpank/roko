@@ -6,7 +6,7 @@
 //! - **State machine** — phase timeouts and transition records
 //! - **Interventions** — severity classification and escalation policies
 //! - **Circuit breaker** — per-plan failure budget tracking
-//! - **Watchers** — six anomaly detectors, each a [`React`] impl over a
+//! - **Watchers** — four anomaly detectors, each a [`React`] impl over a
 //!   signal a Graph run produces ([`watchers`])
 //! - **Conductor** — composite React that runs all watchers
 //!

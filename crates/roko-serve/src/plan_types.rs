@@ -217,9 +217,13 @@ pub struct PlanSourceDto {
 /// A single diagnostic produced by plan validation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanDiagnosticDto {
-    /// Severity: `"error"` or `"warning"`.
+    /// `"error"` for a finding that keeps the plan from running, which
+    /// refuses a save and a run; `"warning"` for any other, which is shown
+    /// and refuses nothing, among them an error of a rule that does not
+    /// block a run (`PLAN_CONCURRENT_OVERLAP`), which `roko plan validate`
+    /// lists as an error.
     pub severity: String,
-    /// Short rule code, e.g. `"PLAN_PARSE"`, `"PLAN_005"`.
+    /// Short rule code, e.g. `"PLAN_001"`, `"PLAN_005"`.
     pub rule_id: String,
     /// Task that produced the issue, when applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -235,7 +239,8 @@ pub struct PlanDiagnosticDto {
 /// (ask P-3): `errors` and `warnings` are arrays, not counts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanValidationDto {
-    /// `true` when there are no error-level diagnostics.
+    /// `true` when there are no error-level diagnostics: nothing keeps the
+    /// plan from running, so a save writes it and a run may start.
     pub valid: bool,
     /// One `"<rule_id>: <message>"` line per error-severity diagnostic.
     pub errors: Vec<String>,

@@ -1947,17 +1947,18 @@ fn plan_estimated_minutes(tasks_file: &crate::task_parser::TasksFile) -> Option<
     if sum > 0 { Some(sum) } else { None }
 }
 
-/// Convert a [`crate::plan_authoring::PlanSourceReport`] to the wire-format
-/// [`PlanValidationDto`].
 /// The validation `roko plan run` does before it starts any agent
 /// (`validate_before_run` in `commands/plan.rs`), for a server run of
-/// `plan_target` (gap-655d19): `plan_validate::validate_plans_dir_with_workdir`,
-/// where an error-severity finding that is not advisory stops the run.
-/// `only_plans` keeps the plans the run names, by plan id or directory.
+/// `plan_target` (gap-655d19): `plan_validate::validate_plans_dir_with_workdir`
+/// as a refusal reads it ([`crate::plan_validate::ValidationReport::as_refusal`]),
+/// which stops the run on a finding that keeps a plan from running and on no
+/// other. `only_plans` keeps the plans the run names, by plan id or
+/// directory.
 ///
 /// Returns the report of the plans that would run when one of them has such
-/// an error, and `None` when the run may start or there is nothing to check.
-/// A graph's `plan.run` node checks its plan with it too (9128).
+/// a finding, the error, beside the other findings as warnings, and `None`
+/// when the run may start or there is nothing to check. A graph's `plan.run`
+/// node checks its plan with it too (9128).
 pub(crate) fn plan_run_validation(
     workdir: &Path,
     plan_target: &Path,
@@ -1973,7 +1974,8 @@ pub(crate) fn plan_run_validation(
         plan_target,
         Some(models),
         Some(workdir),
-    )?;
+    )?
+    .as_refusal();
     let runs = |plan: &PlanDiagnostics| {
         let Some(ids) = only_plans else {
             return true;
@@ -2000,12 +2002,13 @@ pub(crate) fn plan_run_validation(
             message: d.message.clone(),
         })
         .collect();
-    let blocks = diagnostics
-        .iter()
-        .any(|d| d.severity == "error" && crate::plan_rules::blocks_run(&d.rule_id));
+    let blocks = diagnostics.iter().any(|d| d.severity == "error");
     Ok(blocks.then(|| PlanValidationDto::from_diagnostics(diagnostics)))
 }
 
+/// Convert a [`crate::plan_authoring::PlanSourceReport`] to the wire-format
+/// [`PlanValidationDto`]: an error is a finding that keeps the plan from
+/// running, a warning any other.
 fn plan_source_report_to_dto(report: crate::plan_authoring::PlanSourceReport) -> PlanValidationDto {
     use crate::plan_validate::Severity;
     PlanValidationDto::from_diagnostics(
@@ -2547,6 +2550,115 @@ depends_on = ["T9"]
         assert!(unrelated.is_none(), "{unrelated:?}");
     }
 
+    /// gap-9310eb: the editor's save keeps a plan whose only error is
+    /// PLAN_CONCURRENT_OVERLAP, which `plan run` runs. Through serve's routes,
+    /// `PUT /api/plans/{id}/source` saves it (200, the file written) and
+    /// returns the finding as a warning, `POST /api/plans/{id}/validate` says
+    /// it is valid, and a run of it is not refused.
+    #[tokio::test]
+    async fn the_editor_saves_a_plan_whose_only_error_is_an_overlap() {
+        let workdir = tempfile::tempdir().unwrap();
+        let plan_dir = workdir.path().join("plans").join("overlap");
+        std::fs::create_dir_all(&plan_dir).unwrap();
+        let tasks_path = plan_dir.join("tasks.toml");
+        std::fs::write(
+            &tasks_path,
+            crate::plan_authoring::starter_plan_source("overlap", "Parse"),
+        )
+        .unwrap();
+        let toml = r#"[meta]
+plan = "overlap"
+max_parallel = 2
+
+[[task]]
+id = "T1"
+title = "Write the parser"
+role = "implementer"
+files = ["src/parser.rs"]
+
+[[task.verify]]
+phase = "test"
+command = "test -f src/parser.rs"
+
+[[task]]
+id = "T2"
+title = "Document the parser"
+role = "implementer"
+files = ["src/parser.rs"]
+
+[[task.verify]]
+phase = "test"
+command = "grep -q '///' src/parser.rs"
+"#;
+        let runtime = RokoCliRuntime::new(Config::default(), RepoRegistry::default());
+        let state = std::sync::Arc::new(
+            roko_serve::state::AppState::new(
+                workdir.path().to_path_buf(),
+                runtime.into_arc(),
+                roko_core::config::schema::RokoConfig::default(),
+                std::sync::Arc::from(
+                    roko_serve::deploy::create_backend("manual", None, None, None)
+                        .expect("manual backend"),
+                ),
+            )
+            .expect("serve state"),
+        );
+        let app = roko_serve::routes::build_router(
+            std::sync::Arc::clone(&state),
+            &[],
+            roko_core::config::ServeAuthConfig {
+                enabled: false,
+                ..roko_core::config::ServeAuthConfig::default()
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+
+        let saved = client
+            .put(format!("{base}/api/plans/overlap/source"))
+            .json(&serde_json::json!({ "toml": toml }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(saved.status(), reqwest::StatusCode::OK);
+        let saved: serde_json::Value = saved.json().await.unwrap();
+        assert_eq!(saved["saved"], true, "{saved}");
+        assert_eq!(saved["errors"], serde_json::json!([]), "{saved}");
+        let warnings = saved["warnings"].as_array().expect("warnings");
+        assert_eq!(warnings.len(), 1, "{saved}");
+        assert!(
+            warnings[0]
+                .as_str()
+                .is_some_and(|line| line.starts_with("PLAN_CONCURRENT_OVERLAP: ")),
+            "{saved}"
+        );
+        assert_eq!(saved["diagnostics"][0]["severity"], "warning", "{saved}");
+        assert_eq!(std::fs::read_to_string(&tasks_path).unwrap(), toml);
+
+        let checked: serde_json::Value = client
+            .post(format!("{base}/api/plans/overlap/validate"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(checked["valid"], true, "{checked}");
+        assert_eq!(
+            checked["diagnostics"][0]["severity"], "warning",
+            "{checked}"
+        );
+
+        let refused = state
+            .runtime
+            .validate_plan_run(workdir.path(), &plan_dir, None)
+            .await
+            .unwrap();
+        assert!(refused.is_none(), "{refused:?}");
+    }
+
     /// A plan-set directory (no top-level tasks.toml) must also be returned
     /// unchanged — this was already the case, but the test guards it explicitly
     /// now that both branches share the same early-return path.
@@ -2708,7 +2820,8 @@ depends_on = ["T9"]
         std::fs::create_dir_all(&plan_dir).unwrap();
         let task = |id: &str, after: &str| {
             format!(
-                "[[task]]\nid = \"{id}\"\ntitle = \"{id}\"\nfiles = [\"{id}.txt\"]\n{after}\
+                "[[task]]\nid = \"{id}\"\ntitle = \"{id}\"\nrole = \"implementer\"\n\
+                 files = [\"{id}.txt\"]\n{after}\
                  verify = [{{ phase = \"structural\", command = \"test -f {id}.txt\" }}]\n\n"
             )
         };

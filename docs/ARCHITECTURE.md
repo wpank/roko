@@ -162,12 +162,13 @@ Deserialization goes through a shadow struct, `TaskDefSerde`, so aliases and def
 
 **Validation is layered.** Each layer refuses what the next one cannot see, and every layer reports its findings as
 rules of one table, `crates/roko-cli/src/plan_rules.rs` (id, severity, layer, whether it blocks a run; listed in
-`docs/v3/28-CLI.md`), so the lint, the editor's save and the runner agree on what stops a plan:
+`docs/v3/28-CLI.md`). The first three are one check, `roko plan validate`'s per-plan check, and `plan run`, serve's
+run, the editor's save and the plan loader (`runner/plan_loader.rs`) all refuse a plan on its findings that block a
+run (`PlanDiagnostics::blocking`) and on no other, so they agree on what stops a plan:
 
 - `task_parser`'s own schema and structure checks.
 - `roko plan validate` (`crates/roko-cli/src/plan_validate.rs`), the `PLAN_0NN` rules.
-- The execution policy (`crates/roko-cli/src/plan_policy.rs`), which the plan loader (`runner/plan_loader.rs`)
-  applies before a run.
+- The execution policy (`crates/roko-cli/src/plan_policy.rs`), budgets and declared context.
 - At `plan run`, the spec gate (`crates/roko-cli/src/spec_gate.rs`, decision 3201). It blocks a task when a verify
   step can never fail, when every step already passes on the base, or when its tests contradict themselves.
 - The red-on-base check (`crates/roko-cli/src/spec_red_on_base.rs`). It runs each implementer task's checks twice on a

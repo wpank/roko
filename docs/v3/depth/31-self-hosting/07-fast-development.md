@@ -80,7 +80,7 @@ With `ROKO_FAST_MODE` truthy (`1`, `true`, `yes` or `on`), a Graph plan run:
 - **Checks the plan's shape before any agent starts.** The FAST plan policy (`PlanExecutionPolicy::fast`) needs
   exactly one authored `[[task.verify]]` step per task (`PLAN_VERIFY_OWNER`) and no two tasks with the same verify
   command, and allows at most 4 tasks, 8 files and 3 `read_files` per task, line ranges of 240 lines and 24 KiB of
-  declared context. A plan that breaks it stops the run with `execution policy validation failed`.
+  declared context. A plan that breaks it is refused before any agent starts, naming each rule it breaks.
   `roko plan validate` applies the same policy when `ROKO_FAST_MODE` is set in its own environment, and
   `roko plan generate` under FAST writes plans that fit: at most 4 tasks, one verify step each (further checks
   joined into its command with `&&`).

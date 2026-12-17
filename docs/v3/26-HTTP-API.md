@@ -586,8 +586,8 @@ in the CLI reference maps the PRD commands to their replacements.
 |--------|------|-------------|
 | POST | `/api/plans/generate` | Write a plan from `{"prompt": "..."}`, or from `{"spec_path": "docs/specs/phase-2.md"}`, a spec file in the workspace read exactly as written (a `prompt` beside it adds instructions after the spec). An optional `max_usd`, a number above 0, caps what the planner calls may cost together; without it, `[authoring] max_generation_usd` applies. 202 Accepted with the operation `id`, the new `plan_id`, and the cap that applies: `max_usd` (null when uncapped) and `max_usd_source` (`request` or `config`); poll `GET /api/operations/{id}`. A body with `slug` is rejected with 422 |
 | GET | `/api/plans/{id}/source` | The plan's raw `tasks.toml` as `{ "id", "path", "toml" }` |
-| PUT | `/api/plans/{id}/source` | Replace `tasks.toml` with `{"toml": "..."}`. Validated before writing: 200 `{ "saved": true, ... }`, or 422 `invalid_plan` with the diagnostics and the file untouched; 409 while a run includes the plan |
-| POST | `/api/plans/{id}/validate` | Validate the file on disk, or `{"toml": "..."}` without saving; always 200 with `{ "valid", "errors", "warnings", "diagnostics" }` |
+| PUT | `/api/plans/{id}/source` | Replace `tasks.toml` with `{"toml": "..."}`. Validated before writing, as `roko plan run` validates a plan: 200 `{ "saved": true, ... }` with any finding that refuses no run as a warning, or 422 `invalid_plan` with the diagnostics and the file untouched when a finding would refuse the run; 409 while a run includes the plan |
+| POST | `/api/plans/{id}/validate` | Validate the file on disk, or `{"toml": "..."}` without saving; always 200 with `{ "valid", "errors", "warnings", "diagnostics" }`. An error is a finding that would refuse the plan's run, a warning any other (`PLAN_CONCURRENT_OVERLAP` among them, an error in `roko plan validate`) |
 | POST | `/api/plans/{id}/revise` | An agent revises the plan from `{"feedback": "..."}` (202; 409 while a run includes the plan) |
 
 ```bash

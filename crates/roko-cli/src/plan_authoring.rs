@@ -4,9 +4,15 @@
 //! Neither the server nor the portal ever edits TOML by structure; they send
 //! the whole source, and it is saved byte-for-byte.
 //!
+//! A save refuses a source on exactly what would keep the plan from running,
+//! as `plan run` and the runner's plan loader refuse it: the plan's
+//! [`PlanDiagnostics::blocking`] findings. Every other finding, a warning or
+//! an error of a rule that does not block a run (`PLAN_CONCURRENT_OVERLAP`),
+//! is returned with the save and refuses nothing.
+//!
 //! # API surface
 //!
-//! - [`validate_plan_source`] — parse + lint + policy-check without writing anything.
+//! - [`validate_plan_source`] — check a source as `roko plan validate` checks a plan, without writing anything.
 //! - [`save_plan_source`] — validate then atomically write on success.
 //! - [`starter_plan_source`] — generate a minimal plan that passes validation.
 //! - [`build_revision_prompt`] — build a prompt for revising an existing plan.
@@ -28,9 +34,7 @@ use roko_learn::efficiency::AgentEfficiencyEvent;
 
 use crate::agent_exec::{AgentCapture, AgentExecOpts, run_agent};
 use crate::model_selection::resolve_planner_model;
-use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
-use crate::plan_rules as rules;
-use crate::plan_validate::{Severity, validate_plan_text};
+use crate::plan_validate::{PlanDiagnostics, Severity, validate_plan_text};
 use crate::runner::tui_bridge::TuiBridge;
 use crate::task_parser::{TasksFile, repair_toml};
 
@@ -39,9 +43,11 @@ use crate::task_parser::{TasksFile, repair_toml};
 /// A single diagnostic produced by [`validate_plan_source`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanSourceDiagnostic {
-    /// Whether the issue is blocking (`Error`) or advisory (`Warning`).
+    /// `Error` for a finding that keeps the plan from running, so the save
+    /// refuses it; `Warning` for any other, which the save returns and
+    /// refuses nothing ([`PlanDiagnostics::as_refusal`]).
     pub severity: Severity,
-    /// The id of its rule ([`rules::ALL`]), as `PLAN_005`.
+    /// The id of its rule (`plan_rules::ALL`), as `PLAN_005`.
     pub rule_id: String,
     /// Task that produced the issue, when applicable.
     pub task_id: Option<String>,
@@ -54,46 +60,37 @@ pub struct PlanSourceDiagnostic {
 pub struct PlanSourceReport {
     /// All diagnostics, errors first.
     pub diagnostics: Vec<PlanSourceDiagnostic>,
-    /// Count of error-severity diagnostics.
+    /// The findings that keep the plan from running.
     pub errors: usize,
-    /// Count of warning-severity diagnostics.
+    /// The other findings, shown but refusing nothing.
     pub warnings: usize,
-    /// `true` when there are no errors.
+    /// `true` when nothing keeps the plan from running: the save writes it.
     pub valid: bool,
 }
 
 impl PlanSourceReport {
-    fn from_diagnostics(mut diagnostics: Vec<PlanSourceDiagnostic>) -> Self {
-        // Errors before warnings, then stable original order within each group.
-        diagnostics.sort_by_key(|d| d.severity);
+    /// The report of a plan's findings, as the save refuses on them.
+    fn of(plan: &PlanDiagnostics) -> Self {
+        let diagnostics: Vec<PlanSourceDiagnostic> = plan
+            .as_refusal()
+            .diagnostics
+            .into_iter()
+            .map(|d| PlanSourceDiagnostic {
+                severity: d.severity,
+                rule_id: d.rule_id,
+                task_id: d.task_id,
+                message: d.message,
+            })
+            .collect();
         let errors = diagnostics
             .iter()
             .filter(|d| d.severity == Severity::Error)
             .count();
-        let warnings = diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Warning)
-            .count();
-        let valid = errors == 0;
         Self {
-            diagnostics,
+            warnings: diagnostics.len() - errors,
             errors,
-            warnings,
-            valid,
-        }
-    }
-
-    fn parse_error(message: impl Into<String>) -> Self {
-        Self {
-            diagnostics: vec![PlanSourceDiagnostic {
-                severity: rules::PLAN_PARSE.severity,
-                rule_id: rules::PLAN_PARSE.id.to_string(),
-                task_id: None,
-                message: message.into(),
-            }],
-            errors: 1,
-            warnings: 0,
-            valid: false,
+            valid: errors == 0,
+            diagnostics,
         }
     }
 }
@@ -105,51 +102,24 @@ impl PlanSourceReport {
 ///
 /// `plan_dir` is where the plan lives or is about to: its plan-relative files
 /// (a `[task.accept]` test) resolve there, so a plan validates here exactly
-/// as `roko plan validate` checks it once saved
-/// ([`validate_plan_text`]). A source that does not parse gives one
-/// [`rules::PLAN_PARSE`] diagnostic. A policy rule the linter reports as
-/// another rule's warning but that stops a run is stricter here: a missing
-/// read prerequisite, a PLAN_030/031 warning there, fails a run's plan loader
-/// as `PLAN_CONTEXT_MISSING`, so it counts here as that error.
+/// as `roko plan validate` checks it once saved ([`validate_plan_text`]),
+/// and is refused on what `plan run` and the runner's plan loader refuse it
+/// on ([`PlanDiagnostics::blocking`]): a source that does not parse
+/// (PLAN_001, PLAN_034), and a missing read prerequisite, which the lint
+/// shows as a PLAN_030/031 warning and a run refuses as `PLAN_CONTEXT_MISSING`,
+/// among them.
 pub fn validate_plan_source(
     workdir: &Path,
     plan_dir: &Path,
     toml: &str,
     models: &IndexMap<String, ModelProfile>,
 ) -> PlanSourceReport {
-    let tasks_file = match TasksFile::parse_str(toml) {
-        Ok(f) => f,
-        Err(e) => return PlanSourceReport::parse_error(format!("TOML parse error: {e}")),
-    };
-
-    let mut diagnostics: Vec<PlanSourceDiagnostic> =
-        validate_plan_text(plan_dir, toml, Some(models), Some(workdir))
-            .diagnostics
-            .into_iter()
-            .map(|d| PlanSourceDiagnostic {
-                severity: d.severity,
-                rule_id: d.rule_id,
-                task_id: d.task_id,
-                message: d.message,
-            })
-            .collect();
-    for violation in validate_plan_context(
-        &tasks_file,
-        workdir,
+    PlanSourceReport::of(&validate_plan_text(
         plan_dir,
-        PlanExecutionPolicy::for_environment(),
-    ) {
-        if violation.rule.lint_reports_as.is_some() && violation.rule.blocks_run {
-            diagnostics.push(PlanSourceDiagnostic {
-                severity: violation.rule.severity,
-                rule_id: violation.rule.id.to_string(),
-                task_id: violation.task_id,
-                message: violation.message,
-            });
-        }
-    }
-
-    PlanSourceReport::from_diagnostics(diagnostics)
+        toml,
+        Some(models),
+        Some(workdir),
+    ))
 }
 
 /// Validate a plan source text, then save it to `tasks_path` if valid.
@@ -998,6 +968,7 @@ impl AuthoringSpend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plan_rules as rules;
 
     fn empty_models() -> IndexMap<String, ModelProfile> {
         IndexMap::new()
@@ -1104,9 +1075,10 @@ command = "echo ok"
         );
     }
 
-    /// A TOML syntax error produces a PLAN_PARSE diagnostic; nothing is written.
+    /// A TOML syntax error is the lint's PLAN_001, as `plan validate` and the
+    /// runner's plan loader report it; nothing is written.
     #[test]
-    fn toml_syntax_error_gives_plan_parse() {
+    fn toml_syntax_error_gives_plan_001() {
         let tmp = tempfile::tempdir().unwrap();
         let workdir = tmp.path().join("workspace");
         std::fs::create_dir_all(&workdir).unwrap();
@@ -1125,8 +1097,8 @@ command = "echo ok"
             report
                 .diagnostics
                 .iter()
-                .any(|d| d.rule_id == rules::PLAN_PARSE.id),
-            "expected PLAN_PARSE; got: {:?}",
+                .any(|d| d.rule_id == rules::PLAN_001.id && d.severity == Severity::Error),
+            "expected PLAN_001; got: {:?}",
             report.diagnostics
         );
 
@@ -1216,6 +1188,218 @@ command = "echo ok"
         linted.sort_unstable();
         saved.sort_unstable();
         assert_eq!(saved, linted);
+    }
+
+    /// A plan whose tasks T1 and T2 can run at the same time and both write
+    /// `src/parser.rs`: PLAN_CONCURRENT_OVERLAP, its one finding, which costs
+    /// it parallelism and not its run. `extra` is added to T1.
+    fn overlapping_plan(plan_id: &str, extra: &str) -> String {
+        format!(
+            r#"[meta]
+plan = "{plan_id}"
+max_parallel = 2
+
+[[task]]
+id = "T1"
+title = "Write the parser"
+role = "implementer"
+files = ["src/parser.rs"]
+{extra}
+[[task.verify]]
+phase = "test"
+command = "test -f src/parser.rs"
+
+[[task]]
+id = "T2"
+title = "Document the parser"
+role = "implementer"
+files = ["src/parser.rs"]
+
+[[task.verify]]
+phase = "test"
+command = "grep -q '///' src/parser.rs"
+"#
+        )
+    }
+
+    /// `RULE [task]`, or `RULE` for a finding about the whole plan: how the
+    /// layers' refusals are compared below.
+    fn finding(rule_id: &str, task_id: Option<&str>) -> String {
+        match task_id {
+            Some(task_id) => format!("{rule_id} [{task_id}]"),
+            None => rule_id.to_string(),
+        }
+    }
+
+    /// gap-9310eb: a plan whose only error is PLAN_CONCURRENT_OVERLAP saves,
+    /// as `plan run` runs it, and the save returns that finding as a
+    /// warning: it is shown and refuses nothing.
+    #[test]
+    fn a_plan_whose_only_error_is_an_overlap_saves_with_a_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workdir = tmp.path().join("workspace");
+        let plan_dir = workdir.join("plans").join("overlap");
+        std::fs::create_dir_all(&plan_dir).unwrap();
+        let tasks_path = plan_dir.join("tasks.toml");
+        let toml = overlapping_plan("overlap", "");
+
+        let report = save_plan_source(&workdir, &tasks_path, &toml, &empty_models()).unwrap();
+
+        assert!(report.valid, "{:?}", report.diagnostics);
+        assert_eq!(
+            (report.errors, report.warnings),
+            (0, 1),
+            "{:?}",
+            report.diagnostics
+        );
+        let overlap = &report.diagnostics[0];
+        assert_eq!(overlap.rule_id, rules::PLAN_CONCURRENT_OVERLAP.id);
+        assert_eq!(overlap.severity, Severity::Warning);
+        assert!(overlap.message.contains("`src/parser.rs`"), "{overlap:?}");
+        assert_eq!(std::fs::read_to_string(&tasks_path).unwrap(), toml);
+    }
+
+    /// gap-9310eb: the save refuses a plan on the findings that keep it from
+    /// running and on no other: beside an open question (PLAN_045), the
+    /// overlap is a warning, and the file on disk is left as it was.
+    #[test]
+    fn the_save_refuses_exactly_what_blocks_a_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workdir = tmp.path().join("workspace");
+        let plan_dir = workdir.join("plans").join("questions");
+        std::fs::create_dir_all(&plan_dir).unwrap();
+        let tasks_path = plan_dir.join("tasks.toml");
+        let original = overlapping_plan("questions", "");
+        std::fs::write(&tasks_path, &original).unwrap();
+        let toml = overlapping_plan("questions", "open_questions = [\"Which grammar?\"]\n");
+
+        let report = save_plan_source(&workdir, &tasks_path, &toml, &empty_models()).unwrap();
+
+        assert!(!report.valid, "{:?}", report.diagnostics);
+        let errors: Vec<String> = report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .map(|diagnostic| finding(&diagnostic.rule_id, diagnostic.task_id.as_deref()))
+            .collect();
+        assert_eq!(errors, ["PLAN_045 [T1]"], "{:?}", report.diagnostics);
+        assert!(
+            report.diagnostics.iter().any(|diagnostic| {
+                diagnostic.rule_id == rules::PLAN_CONCURRENT_OVERLAP.id
+                    && diagnostic.severity == Severity::Warning
+            }),
+            "{:?}",
+            report.diagnostics
+        );
+        assert_eq!(std::fs::read_to_string(&tasks_path).unwrap(), original);
+    }
+
+    /// gap-9310eb: the editor's save, a run's validation (`plan run`'s
+    /// preflight and serve's run read a plan through the same report) and
+    /// the runner's plan loader refuse a plan on the same findings, and pass
+    /// the same plans. A plan whose only error does not block a run
+    /// (PLAN_CONCURRENT_OVERLAP) passes all three; one that does not parse,
+    /// fails the schema, breaks a lint, policy or contract rule, or reads a
+    /// file that is not there, is refused by all three, naming the same
+    /// rules and tasks.
+    #[test]
+    fn authoring_and_the_loader_refuse_what_blocks_a_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workdir = tmp.path();
+        // The loader checks a plan against the workspace it finds by `.roko/`.
+        std::fs::create_dir_all(workdir.join(".roko")).unwrap();
+        let reads_a_missing_file = minimal_valid_toml("missing-read").replace(
+            "[[task.verify]]",
+            "[task.context]\nread_files = [{ path = \"docs/grammar.md\" }]\n\n[[task.verify]]",
+        );
+        let fixtures: Vec<(&str, String, &[&str])> = vec![
+            ("clean", minimal_valid_toml("clean"), &[]),
+            ("overlap", overlapping_plan("overlap", ""), &[]),
+            (
+                "questions",
+                overlapping_plan("questions", "open_questions = [\"Which grammar?\"]\n"),
+                &["PLAN_045 [T1]"],
+            ),
+            (
+                "missing-read",
+                reads_a_missing_file,
+                &["PLAN_CONTEXT_MISSING [T1]"],
+            ),
+            (
+                "unknown-dependency",
+                minimal_valid_toml("unknown-dependency")
+                    .replace("depends_on = []", "depends_on = [\"T9\"]"),
+                &["PLAN_005 [T1]"],
+            ),
+            (
+                "no-files",
+                minimal_valid_toml("no-files").replace("files = [\"src/lib.rs\"]\n", ""),
+                &["PLAN_035"],
+            ),
+            (
+                "no-parallel",
+                minimal_valid_toml("no-parallel").replace("max_parallel = 1", "max_parallel = 0"),
+                &["PLAN_BUDGET_PARALLEL"],
+            ),
+            (
+                "contract",
+                minimal_valid_toml("contract") + "\n[task.acceptance_contract]\nversion = 2\n",
+                &["ACCEPT_001 [T1]"],
+            ),
+            ("unparsed", "[meta\nplan = ".to_string(), &["PLAN_001"]),
+        ];
+
+        for (name, text, expected) in &fixtures {
+            let plan_dir = workdir.join("plans").join(name);
+            std::fs::create_dir_all(&plan_dir).unwrap();
+            std::fs::write(plan_dir.join("tasks.toml"), text).unwrap();
+            let sorted = |mut findings: Vec<String>| {
+                findings.sort();
+                findings
+            };
+
+            let report = validate_plan_source(workdir, &plan_dir, text, &empty_models());
+            let saved = sorted(
+                report
+                    .diagnostics
+                    .iter()
+                    .filter(|diagnostic| diagnostic.severity == Severity::Error)
+                    .map(|diagnostic| finding(&diagnostic.rule_id, diagnostic.task_id.as_deref()))
+                    .collect(),
+            );
+            assert_eq!(report.valid, saved.is_empty(), "{name}: {saved:?}");
+
+            let refusal = crate::serve_runtime::plan_run_validation(
+                workdir,
+                &plan_dir,
+                None,
+                &empty_models(),
+            )
+            .unwrap();
+            let run = sorted(refusal.map_or_else(Vec::new, |refusal| {
+                refusal
+                    .diagnostics
+                    .iter()
+                    .filter(|diagnostic| diagnostic.severity == "error")
+                    .map(|diagnostic| finding(&diagnostic.rule_id, diagnostic.task_id.as_deref()))
+                    .collect()
+            }));
+
+            // The loader names each finding it refuses on, one per line.
+            let loaded = sorted(match crate::runner::plan_loader::load_plan(&plan_dir) {
+                Ok(_) => Vec::new(),
+                Err(error) => format!("{error:#}")
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("  - "))
+                    .map(|line| line.split_once(": ").map_or(line, |(head, _)| head))
+                    .map(str::to_string)
+                    .collect(),
+            });
+
+            assert_eq!(saved, *expected, "{name}: the save");
+            assert_eq!(run, saved, "{name}: a run's validation and the save");
+            assert_eq!(loaded, saved, "{name}: the loader and the save");
+        }
     }
 
     /// The starter plan validates without errors.

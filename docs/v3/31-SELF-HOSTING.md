@@ -206,8 +206,10 @@ executes it through the same Graph pipeline. `--yes` skips the question, and
 The portal (`apps/portal`) and the HTTP control plane follow the same loop. A prompt
 goes to `POST /api/plans/generate` with `{"prompt": "..."}`, which writes the plan and
 answers 202 with the plan's id. The plan's `tasks.toml` is edited as text through
-`GET` and `PUT /api/plans/{id}/source`; the server validates each save and rejects an
-invalid plan with 422, leaving the file on disk untouched. `POST /api/plans/{id}/revise`
+`GET` and `PUT /api/plans/{id}/source`; the server validates each save as `roko plan run`
+would and rejects a plan it would refuse with 422, leaving the file on disk untouched. A
+finding that refuses no run (a warning, or two tasks that may run together writing the same
+file) comes back with the save as a warning. `POST /api/plans/{id}/revise`
 asks an agent to revise the plan from written feedback, and
 `POST /api/plans/{id}/execute` runs it. No separate publish or auto-plan step sits in
 between: the plan comes straight from the prompt.

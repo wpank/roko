@@ -738,7 +738,7 @@ It prints:
 - **Next**: `roko run <plan>` for a plan that is ready, or the command that checks it again once it is fixed.
 
 On a terminal, a long message wraps under itself. In a pipe, each problem stays on one line. `plan run` refuses a plan
-with an error the same way, before any agent starts.
+with an error that blocks a run the same way, before any agent starts (see the rules below).
 
 ```text
 ◆ roko  validate draft
@@ -765,9 +765,16 @@ roko plan validate [<dir>] [--strict] [--json] [--dag]
 | `--dag` | false | Show DAG analysis: plan/task/edge counts, wave breakdown, critical path, dangling references. |
 
 Every problem names its rule. The rules live in one table, `crates/roko-cli/src/plan_rules.rs`, which the lint,
-plan generation, the editor's save and the runner's plan loader all report through. An error of a rule that blocks
-a run stops `roko plan run`, the runner and serve's run; `plan validate` exits 1 on any error, and with `--strict` on
-any warning. A test keeps this table equal to the code's:
+plan generation, the editor's save and the runner's plan loader all report through.
+
+Every layer that refuses a plan checks it the way `plan validate` does and refuses it on the same findings: an error of
+a rule that blocks a run. That is `roko plan run` before any agent starts, serve's run, the runner's plan loader, and
+the editor's save (`POST /api/plans/{id}/validate`, `PUT /api/plans/{id}/source`, a new plan, `roko plan revise`).
+Every other finding, a warning or an error of a rule that does not block (`PLAN_CONCURRENT_OVERLAP`: such tasks run one
+after the other), is shown and refuses nothing: the save writes the plan and returns it as a warning, and the portal's
+Run button stays on. A read prerequisite that is missing is refused as `PLAN_CONTEXT_MISSING`, which the lint shows as
+its `PLAN_030` or `PLAN_031` warning. `plan validate` itself exits 1 on any error, and with `--strict` on any warning,
+whatever the rule. A test keeps this table equal to the code's:
 
 <!-- plan-rules: generated from crates/roko-cli/src/plan_rules.rs -->
 | Rule | Severity | Blocks a run | Layer | What it finds |
@@ -851,7 +858,6 @@ any warning. A test keeps this table equal to the code's:
 | `PLAN_CONTEXT_RANGE_BUDGET` | error | yes | policy | a read_files line range spans more lines than the lane allows |
 | `PLAN_CONTEXT_SYMBOL` | error | yes | policy | an explicit symbol anchor is in none of the task's read_files |
 | `PLAN_ARTIFACT_MISSING` | error | yes | policy | the plan directory has no tasks.toml |
-| `PLAN_PARSE` | error | yes | authoring | the plan source an editor or a revision sent does not parse |
 | `ACCEPT_001` | error | yes | contract | an acceptance_contract's version is not 1 |
 | `ACCEPT_002` | error | yes | contract | an acceptance_contract gate is missing its id |
 | `ACCEPT_003` | error | yes | contract | an acceptance_contract gate is missing its command |

@@ -4981,7 +4981,7 @@ slug = "claude-sonnet-4-6"
 [audit]
 enabled = false
 
-[agent.roles.researcher]
+[agent.roles.scribe]
 enabled = false
 "#;
 
@@ -5003,10 +5003,11 @@ skip_enrichment = true
 id = "T1"
 title = "Disabled-role task"
 description = "Fails without dispatch because its role is disabled."
-role = "researcher"
+role = "scribe"
 status = "ready"
 tier = "focused"
 files = ["README.md"]
+verify = [{ phase = "structural", command = "test -f README.md" }]
 "#,
         )
         .expect("tasks.toml");
@@ -5216,11 +5217,12 @@ skip_enrichment = true
 id = "T1"
 title = "Disabled-role task"
 description = "Fails without dispatch because its role is disabled."
-role = "researcher"
+role = "scribe"
 status = "ready"
 tier = "focused"
 files = ["{file}"]
 depends_on_plan = [{depends_on_plan}]
+verify = [{{ phase = "structural", command = "test -f {file}" }}]
 "#
                 ),
             )
@@ -5265,6 +5267,9 @@ depends_on_plan = [{depends_on_plan}]
         } else {
             "scribe"
         };
+        // A task with no check runs only in a plan that allows it to end
+        // unverified (PLAN_037).
+        let allow_unverified = verify.is_none();
         let verify = verify.map_or_else(String::new, |command| {
             format!("verify = [{{ phase = \"structural\", command = {command:?} }}]")
         });
@@ -5277,6 +5282,7 @@ depends_on_plan = [{depends_on_plan}]
 plan = "{plan_id}"
 max_parallel = 1
 skip_enrichment = true
+allow_unverified = {allow_unverified}
 
 [[task]]
 id = "T1"
@@ -9013,7 +9019,8 @@ exec sleep 60
         std::fs::write(
             plan_dir.join("tasks.toml"),
             "[meta]\nplan = \"01-held\"\napproval = \"per_task\"\n\n[[task]]\nid = \"T1\"\n\
-             title = \"Write held.txt\"\nfiles = [\"held.txt\"]\n\n[[task.verify]]\n\
+             title = \"Write held.txt\"\nrole = \"implementer\"\nfiles = [\"held.txt\"]\n\n\
+             [[task.verify]]\n\
              phase = \"structural\"\n\
              command = \"test -f held.txt\"\n",
         )

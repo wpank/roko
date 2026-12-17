@@ -77,6 +77,26 @@ impl Diagnostic {
     }
 }
 
+/// `RULE [task]: message`, or `RULE: message` for a finding about the whole
+/// plan: one line of a refusal, as the runner's plan loader gives it.
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.task_id {
+            Some(task_id) => write!(f, "{} [{task_id}]: {}", self.rule_id, self.message),
+            None => write!(f, "{}: {}", self.rule_id, self.message),
+        }
+    }
+}
+
+/// One plan's findings, from [`validate_plan_text`] or a directory's
+/// validation, which check each plan the same way.
+///
+/// The lint (`plan validate`) shows `diagnostics`, each at its own severity.
+/// Every layer that refuses a plan, `plan run`'s preflight, serve's run, the
+/// editor's save and the runner's plan loader, refuses it on exactly
+/// [`Self::blocking`], and shows its findings as [`Self::as_refusal`] gives
+/// them: a finding that does not block refuses nothing, whatever its
+/// severity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlanDiagnostics {
     pub plan_id: String,
@@ -86,6 +106,63 @@ pub struct PlanDiagnostics {
     /// task's problems under them (gap-5043c6). Not in `--json`.
     #[serde(skip)]
     pub tasks: Vec<(String, String)>,
+    /// The findings of rules the lint shows as another rule's
+    /// ([`PlanRule::lint_reports_as`]): a missing read prerequisite, which
+    /// `diagnostics` holds as a PLAN_030/PLAN_031 warning, is also a
+    /// `PLAN_CONTEXT_MISSING` error that stops a run. The lint leaves these
+    /// out, so it lists a finding once; [`Self::blocking`] keeps them. Not in
+    /// `--json`.
+    #[serde(skip)]
+    pub shown_as_other: Vec<Diagnostic>,
+}
+
+impl PlanDiagnostics {
+    /// The findings that keep this plan from running: each error of a rule
+    /// that blocks a run ([`Diagnostic::blocks_run`]), those the lint shows
+    /// as another rule's included.
+    pub fn blocking(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.diagnostics
+            .iter()
+            .chain(&self.shown_as_other)
+            .filter(|diagnostic| diagnostic.blocks_run())
+    }
+
+    /// This plan's findings as a layer that refuses a plan shows them: each
+    /// finding that keeps the plan from running ([`Self::blocking`]) is an
+    /// error, and every other finding a warning, among them an error of a
+    /// rule that does not block (`PLAN_CONCURRENT_OVERLAP`: a run still runs
+    /// such tasks, one after the other). The lint keeps each finding's own
+    /// severity: `plan validate` exits 1 on any error, and with `--strict`
+    /// on any warning, which is its contract and refuses nothing.
+    #[must_use]
+    pub fn as_refusal(&self) -> Self {
+        let mut diagnostics: Vec<Diagnostic> = self
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                let severity = if diagnostic.blocks_run() {
+                    Severity::Error
+                } else {
+                    Severity::Warning
+                };
+                diagnostic.clone().with_severity(severity)
+            })
+            .chain(
+                self.shown_as_other
+                    .iter()
+                    .filter(|diagnostic| diagnostic.blocks_run())
+                    .cloned(),
+            )
+            .collect();
+        sort_diagnostics(&mut diagnostics);
+        Self {
+            plan_id: self.plan_id.clone(),
+            path: self.path.clone(),
+            diagnostics,
+            tasks: self.tasks.clone(),
+            shown_as_other: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
@@ -97,11 +174,44 @@ pub struct Totals {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ValidationReport {
+    /// The plans with a finding. A plan whose only findings are ones the
+    /// lint shows as another rule's ([`PlanDiagnostics::shown_as_other`]) is
+    /// here for [`Self::as_refusal`], and left out of `--json`, which lists
+    /// the plans with a finding it shows.
+    #[serde(serialize_with = "plans_with_shown_findings")]
     pub plans: Vec<PlanDiagnostics>,
     pub totals: Totals,
 }
 
+/// `--json`'s `plans`: those with a finding the lint shows.
+fn plans_with_shown_findings<S: serde::Serializer>(
+    plans: &[PlanDiagnostics],
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.collect_seq(plans.iter().filter(|plan| !plan.diagnostics.is_empty()))
+}
+
 impl ValidationReport {
+    /// The report as a layer that refuses a plan reads it: each plan's
+    /// findings [`PlanDiagnostics::as_refusal`], and the totals of those. A
+    /// run is refused when it counts an error.
+    #[must_use]
+    pub fn as_refusal(&self) -> Self {
+        let plans: Vec<PlanDiagnostics> =
+            self.plans.iter().map(PlanDiagnostics::as_refusal).collect();
+        let mut totals = Totals {
+            plans_checked: self.totals.plans_checked,
+            ..Totals::default()
+        };
+        for diagnostic in plans.iter().flat_map(|plan| &plan.diagnostics) {
+            match diagnostic.severity {
+                Severity::Error => totals.errors += 1,
+                Severity::Warning => totals.warnings += 1,
+            }
+        }
+        Self { plans, totals }
+    }
+
     /// Return an exit code: 0 if no errors (and no warnings in strict mode),
     /// 1 otherwise.
     pub fn exit_code(&self, strict: bool) -> i32 {
@@ -213,7 +323,7 @@ fn validate_plans_dir_impl(
                 Severity::Warning => totals.warnings += 1,
             }
         }
-        if !plan.diagnostics.is_empty() {
+        if !plan.diagnostics.is_empty() || !plan.shown_as_other.is_empty() {
             plans.push(plan);
         }
     }
@@ -222,11 +332,13 @@ fn validate_plans_dir_impl(
 }
 
 /// Validate `content` as the tasks.toml of the plan in `plan_dir`, which need
-/// not hold it yet: a source an editor or a revision is about to save, or the
-/// starter plan of a plan about to be created. Plan-relative files (a
-/// `[task.accept]` test, PLAN_038) resolve against `plan_dir`, and the rules
-/// are the ones `roko plan validate` runs on that one plan, so a source passes
-/// here exactly when it would pass there once saved.
+/// not hold it yet: a source an editor or a revision is about to save, the
+/// starter plan of a plan about to be created, or the tasks.toml the runner's
+/// plan loader read. Plan-relative files (a `[task.accept]` test, PLAN_038)
+/// resolve against `plan_dir`, and the rules are the ones `roko plan
+/// validate` runs on that one plan, so a source passes here exactly when it
+/// would pass there once saved, and is refused on the same findings
+/// ([`PlanDiagnostics::blocking`]).
 #[must_use]
 pub fn validate_plan_text(
     plan_dir: &Path,
@@ -306,21 +418,27 @@ impl<'a> PlanChecks<'a> {
                     plan_dir,
                     roko_cli::plan_policy::PlanExecutionPolicy::for_environment(),
                 ) {
-                    // A missing read prerequisite is reported once, by the
-                    // file-reference pass above as a PLAN_030/PLAN_031
-                    // warning, which knows declared cross-plan outputs; and
                     // `content` is the plan's tasks.toml, read from
                     // `tasks_path` or about to be saved there, so whether that
                     // file is saved answers itself.
-                    if !issue.rule.reported_on_text() {
+                    if issue.rule.checks_saved_file {
                         continue;
                     }
-                    plan.diagnostics.push(Diagnostic::new(
+                    let diagnostic = Diagnostic::new(
                         issue.rule,
                         Some(plan.plan_id.clone()),
                         issue.task_id,
                         issue.message,
-                    ));
+                    );
+                    // A missing read prerequisite is shown once, by the
+                    // file-reference pass above as a PLAN_030/PLAN_031
+                    // warning, which knows declared cross-plan outputs; the
+                    // run is still refused on it.
+                    if issue.rule.lint_reports_as.is_some() {
+                        plan.shown_as_other.push(diagnostic);
+                    } else {
+                        plan.diagnostics.push(diagnostic);
+                    }
                 }
                 if let Some(ladder) = ladder {
                     let diagnostics = ladder_diagnostics(&tasks_file, &plan.plan_id, ladder);
@@ -583,16 +701,22 @@ impl<'a> PlanChecks<'a> {
                 plan.diagnostics.extend(gf_diagnostics);
             }
 
-            plan.diagnostics.sort_by(|left, right| {
-                left.severity
-                    .cmp(&right.severity)
-                    .then_with(|| left.rule_id.cmp(&right.rule_id))
-                    .then_with(|| left.task_id.cmp(&right.task_id))
-                    .then_with(|| left.message.cmp(&right.message))
-            });
+            sort_diagnostics(&mut plan.diagnostics);
         }
         plan
     }
+}
+
+/// The order findings are listed in: errors first, then by rule, task and
+/// message.
+fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
+    diagnostics.sort_by(|left, right| {
+        left.severity
+            .cmp(&right.severity)
+            .then_with(|| left.rule_id.cmp(&right.rule_id))
+            .then_with(|| left.task_id.cmp(&right.task_id))
+            .then_with(|| left.message.cmp(&right.message))
+    });
 }
 
 /// The plan `plan validate` checked, when it checked one (gap-5043c6).
@@ -1615,6 +1739,7 @@ fn validate_tasks_text(
                     format!("failed to parse TOML: {error}"),
                 )],
                 tasks: Vec::new(),
+                shown_as_other: Vec::new(),
             };
         }
     };
@@ -2090,13 +2215,7 @@ fn validate_tasks_text(
     }
 
     drop_duplicate_missing_verify(&mut diagnostics);
-    diagnostics.sort_by(|left, right| {
-        left.severity
-            .cmp(&right.severity)
-            .then_with(|| left.rule_id.cmp(&right.rule_id))
-            .then_with(|| left.task_id.cmp(&right.task_id))
-            .then_with(|| left.message.cmp(&right.message))
-    });
+    sort_diagnostics(&mut diagnostics);
 
     let tasks = parsed
         .get("task")
@@ -2120,6 +2239,7 @@ fn validate_tasks_text(
         path,
         diagnostics,
         tasks,
+        shown_as_other: Vec::new(),
     }
 }
 

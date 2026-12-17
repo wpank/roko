@@ -135,6 +135,26 @@ fn shell_escape(s: &str) -> String {
 // Hidden __complete handler — emits newline-delimited candidates
 // ---------------------------------------------------------------------------
 
+/// `roko __complete`'s options, as clap parses them.
+#[derive(Debug, clap::Args)]
+pub(crate) struct CompleteArgs {
+    /// Shell requesting completions (bash, zsh, fish).
+    #[arg(long)]
+    pub(crate) shell: CompletionShell,
+    /// Space-separated command path typed so far (e.g. "config providers").
+    #[arg(long, default_value = "")]
+    pub(crate) path: String,
+    /// The word currently being completed.
+    #[arg(long, default_value = "")]
+    pub(crate) current: String,
+}
+
+/// Run `roko __complete`: print the candidates for the word being typed.
+pub(crate) fn run_complete(args: &CompleteArgs) -> Result<i32> {
+    cmd_complete(&args.path, &args.current);
+    Ok(EXIT_SUCCESS)
+}
+
 /// Handle `roko __complete --shell <shell> --path <path> --current <word>`.
 pub(crate) fn cmd_complete(path_str: &str, current: &str) {
     let tree = build_completion_tree();

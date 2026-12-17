@@ -44,8 +44,10 @@ pub(crate) enum PluginCmd {
 #[derive(Debug, Subcommand)]
 pub(crate) enum ConfigCmd {
     // ── Core config management ──────────────────────────────────────
-    /// Interactive wizard: detects installed LLM CLIs, writes global config.
-    #[command(alias = "wizard")]
+    /// `roko setup --global`, the global-config wizard, under the names the
+    /// published guides use (`config init`, `config wizard`); it says so on
+    /// stderr. Hidden, and kept for one release (find-026cb8).
+    #[command(alias = "wizard", hide = true)]
     Init {
         /// Skip all confirmation prompts.
         #[arg(long)]
@@ -362,16 +364,20 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             enable_gates,
             path,
             non_interactive,
-        } => config_init(
-            yes,
-            agent,
-            model,
-            budget,
-            role,
-            enable_gates,
-            path,
-            non_interactive,
-        ),
+        } => {
+            renamed("config init", "setup --global");
+            super::setup::setup_global(super::setup::GlobalSetup {
+                yes,
+                agent,
+                // The alias's own `--model` shadows the global one.
+                model,
+                budget,
+                role,
+                enable_gates,
+                path,
+                non_interactive,
+            })
+        }
         ConfigCmd::Show { section, effective } => {
             let wd = resolve_workdir(cli);
             if let Some(section) = section {
@@ -387,7 +393,7 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             config_cmd::cmd_path(&wd)
         }
         ConfigCmd::Doctor => {
-            renamed("doctor", "validate --quick");
+            renamed("config doctor", "config validate --quick");
             config_cmd::cmd_validate(&resolve_workdir(cli), true).await
         }
         ConfigCmd::Edit { global, project } => {
@@ -405,7 +411,7 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
             config_cmd::cmd_set(&wd, config_set_target(project), &key, &value)
         }
         ConfigCmd::SetSecret { name, value } => {
-            renamed("set-secret", "secrets set");
+            renamed("config set-secret", "config secrets set");
             let set = SecretsCmd::Set {
                 name,
                 value: Some(value),
@@ -414,7 +420,7 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
                 .await
         }
         ConfigCmd::CheckSecrets => {
-            renamed("check-secrets", "secrets check");
+            renamed("config check-secrets", "config secrets check");
             roko_cli::secrets::check_config_secrets(&resolve_workdir(cli)).await
         }
         ConfigCmd::Export { env, output } => {
@@ -447,14 +453,11 @@ pub(crate) async fn dispatch_config(cli: &Cli, cmd: ConfigCmd) -> Result<i32> {
     done.map(|()| EXIT_SUCCESS)
 }
 
-/// Say on stderr, in one line, that `roko config <old>` runs `roko config
-/// <new>`, under which the help lists it; the old spelling stays one release
-/// for the guides that name it (find-026cb8).
+/// Say on stderr, in one line, that `roko <old>` runs `roko <new>`, under
+/// which the help lists it; the old spelling stays one release for the
+/// guides that name it (find-026cb8).
 fn renamed(old: &str, new: &str) {
-    eprintln!(
-        "note: `roko config {old}` is `roko config {new}` now; the old spelling goes in a \
-         later release"
-    );
+    eprintln!("note: `roko {old}` is `roko {new}` now; the old spelling goes in a later release");
 }
 
 /// Ask for the value a `set` or `rotate` was given no value for, without
@@ -471,46 +474,6 @@ fn ask_for_missing_value(cmd: &mut SecretsCmd) -> Result<()> {
     std::io::Write::flush(&mut std::io::stderr())?;
     let value = super::auth::read_password_from_terminal()?;
     cmd.supply_value(value.trim().to_string());
-    Ok(())
-}
-
-/// `roko config init`: the setup wizard, with the flags as its answers;
-/// `--non-interactive` needs `--agent` and takes defaults for the rest.
-#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
-fn config_init(
-    yes: bool,
-    agent: Option<String>,
-    model: Option<String>,
-    budget: Option<usize>,
-    role: Option<String>,
-    enable_gates: bool,
-    path: Option<PathBuf>,
-    non_interactive: bool,
-) -> Result<()> {
-    let mut inputs = WizardInputs {
-        agent_command: agent.clone(),
-        token_budget: budget,
-        model: model.clone(),
-        role,
-        enable_gates: if enable_gates { Some(true) } else { None },
-        yes,
-        ..Default::default()
-    };
-    if let (Some("ollama"), Some(m)) = (agent.as_deref(), model.as_ref()) {
-        inputs.agent_args = Some(vec!["run".into(), m.clone()]);
-    }
-    if non_interactive {
-        if inputs.agent_command.is_none() {
-            return Err(anyhow!("--non-interactive requires --agent"));
-        }
-        inputs.token_budget.get_or_insert(8000);
-        inputs.enable_gates.get_or_insert(false);
-        inputs.yes = true;
-        if inputs.agent_args.is_none() {
-            inputs.agent_args = Some(vec![]);
-        }
-    }
-    let _ = run_init_wizard(path, &inputs)?;
     Ok(())
 }
 
@@ -573,7 +536,7 @@ async fn dispatch_providers(cli: &Cli, cmd: ConfigProviderCmd) -> Result<()> {
             Ok(())
         }
         ConfigProviderCmd::Validate => {
-            renamed("providers validate", "validate");
+            renamed("config providers validate", "config validate");
             config_cmd::cmd_validate(&resolve_workdir(cli), false).await
         }
     }

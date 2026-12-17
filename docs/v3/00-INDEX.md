@@ -454,7 +454,6 @@ Gateway, plugins, connectivity, and configuration.
 
 | Crate | Path | What | Status |
 |---|---|---|---|
-| `roko-gateway` | `crates/roko-gateway/` | 9-stage inference pipeline: routing, caching, backpressure, cost accounting | Built, unused: no crate depends on it and no binary runs it ([20](20-GATEWAY.md)) |
 | `roko-plugin` | `crates/roko-plugin/` | Plugin manifests, WASM hook validation (no hook runtime), signed deps, semantic-version resolution | Wired |
 | `roko-chain` | `crates/roko-chain/` | Optional chain client/runtime primitives, local registry, marketplace, arena, DeFi state machines | Parked: not in a default `roko` build (`--features chain`); local state machines tested, chain transport/indexing remain Phase 2+ |
 
@@ -507,7 +506,7 @@ only on crates of its own layer or a lower one: CI's Layer Check job
 
 ```
 Layer 4   roko-cli, roko-serve, roko-acp, roko-agent-server
-Layer 3   roko-gate, roko-conductor, roko-execution, roko-gateway
+Layer 3   roko-gate, roko-conductor, roko-execution
 Layer 2   roko-agent, roko-compose, roko-learn, roko-neuro, roko-dreams, roko-daimon,
           roko-graph, roko-fs, roko-std, roko-plugin, roko-index, roko-lang-*,
           roko-mcp-*, roko-chain
@@ -549,7 +548,6 @@ graph TD
         gate[roko-gate]
         conductor[roko-conductor]
         execution[roko-execution]
-        gateway[roko-gateway]
     end
 
     subgraph "Layer 4: Surfaces"
@@ -575,7 +573,6 @@ graph TD
     dreams --> compose
     learn --> gate
     learn --> conductor
-    learn --> gateway
     graph_ --> execution
     compose --> acp
     gate --> acp
@@ -773,7 +770,7 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 | Agent cognitive autonomy (E23 manifest 10/10) | **Partial** | Corrected 2026-09-29: lifecycle type-state, behavioral vitality and CorticalState are built; affect reaches routing only, and EFE routing has no caller (11-AFFECT) |
 | Advanced learning (E25 manifest 10/10) | **Partial** | Corrected 2026-09-29: HDC consolidation, hindsight, c-factor governance and playbook enrichment are built; 2 of the 8 feedback loops close on plan runs (08-LEARNING section 11) |
 | Advanced memory (E24 10/10) | **Complete** | Demurrage, falsifiers, HDC lookup, temporal query, distillation, dreams |
-| Inference gateway (E26 12/12) | **Built, unused** | 9-stage pipeline, caching, backpressure, cost accounting, key rotation. Corrected 2026-09-29: plan runs don't use it. No crate depends on it and no binary runs it (20-GATEWAY) |
+| Inference gateway (E26 12/12) | **Deleted** | A 9-stage pipeline (caching, backpressure, cost accounting, key rotation) that no run used; the roko-gateway crate was deleted (find-a84e5a), and 20-GATEWAY keeps its design |
 | Feeds and recipes (E27 10/10) | **Complete** | Cell-composed feeds, discovery, Bus bridging, recipe DAG evaluation |
 | Agent groups (E28 8/8) | **Complete** | Membership, permissions, coordination, knowledge flows, privacy filtering |
 | Triggers (E31 8/8) | **Complete** | 7 sources, IANA/DST cron, EVM ABI/finality/reorg, CA-verified mTLS |
@@ -852,7 +849,7 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 | **[17](17-GROUPS.md)** | Groups | Persisted invitations/membership. 4 coordination modes. Knowledge/pheromone/message/event flows. Privacy filtering. | COMPLETE (E28 8/8) |
 | **[18](18-CONNECTIVITY.md)** | Connectivity and Relay | 5-method relay contract. HTTP JSON adapter. Bounded envelope delivery. Atomic cursor restore. Fail-closed reconciliation. | SCOPED COMPLETE (E29+R01/R02) |
 | **[19](19-TOOLS-PLUGINS.md)** | Tools and Plugins | 35+ shipped tool definitions. Plugin manifests. Signed dep graphs. 23-hook WASM validation (no hook runtime). Strict admission. Verified relay/install. | PARTIAL (E32 manifest 8/8) |
-| **[20](20-GATEWAY.md)** | Inference Gateway | 9-stage Pipeline. Routing/fallback. Exact + semantic caches. Tool/output/thinking controls. 3-level backpressure. Key rotation. | BUILT-UNWIRED (E26 12/12): nothing runs it |
+| **[20](20-GATEWAY.md)** | Inference Gateway | 9-stage Pipeline. Routing/fallback. Exact + semantic caches. Tool/output/thinking controls. 3-level backpressure. Key rotation. | DELETED (E26 12/12): no run went through it; the chapter keeps its design |
 
 ### Configuration and surfaces
 

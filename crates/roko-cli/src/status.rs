@@ -71,8 +71,10 @@ pub fn collect_session_status(workdir: &Path) -> SessionStatus {
         daemon_running: daemon_info
             .as_ref()
             .is_some_and(|info| process_is_alive(info.pid)),
+        // The log roko writes, the legacy one only when that is missing
+        // (bug-a615fd).
         signal_count: Some(count_non_empty_lines(
-            &roko_fs::RokoLayout::for_project(&workdir).engrams_path(),
+            &roko_fs::RokoLayout::for_project(&workdir).signals_path_with_fallback(),
         )),
         episode_count: Some(episode_count),
         last_episode_passed,

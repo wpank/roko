@@ -86,7 +86,6 @@ graph TB
         mcp_gh["<b>roko-mcp-github</b><br/><sub>GitHub plan PRs,<br/>CI integration</sub>"]
         mcp_stdio["<b>roko-mcp-stdio</b><br/><sub>JSON-RPC 2.0<br/>transport</sub>"]
         plugin["<b>roko-plugin</b><br/><sub>Signed deps, WASM,<br/>strict admission</sub>"]
-        gateway["<b>roko-gateway</b><br/><sub>9-stage inference,<br/>cache, cost, backpressure</sub>"]
     end
 
     %% ── Tier 8: Chain and Economy ────────────────────────────────
@@ -128,7 +127,6 @@ graph TB
     compose --> dreams
     gate --> learn
     conductor --> learn
-    gateway --> learn
 
     %% Code intelligence and MCP
     lang_rs --> core
@@ -204,7 +202,6 @@ graph TB
     click mcp_gh "/depth/19-tools/mcp-github" "GitHub MCP"
     click mcp_stdio "/depth/19-tools/mcp-architecture" "MCP transport"
     click plugin "/depth/19-tools/plugin-sdk" "Plugin SDK"
-    click gateway "/20-GATEWAY" "Inference gateway"
     click chain "/23-PAYMENTS-ECONOMY" "Chain and economy"
     click relay "/18-CONNECTIVITY" "Agent relay"
     click demo "/depth/35-architecture/newcomer-overview" "Demo scenarios"
@@ -220,7 +217,7 @@ graph TB
 | **T4: Learning** | roko-learn, roko-neuro, roko-dreams, roko-daimon | Episodes, knowledge, offline consolidation, affect | Wired |
 | **T5: Interfaces** | roko-cli, roko-serve, roko-acp, roko-agent-server | CLI (85+ cmds), HTTP (REST routes), editor protocol, sidecar | Wired |
 | **T6: Code Intel** | roko-index, roko-mcp-code, roko-lang-{rust,typescript,go} | Parsing, symbol graphs, language providers | Built |
-| **T7: Ecosystem** | roko-mcp-{github,stdio}, roko-plugin, roko-gateway | MCP servers, plugin SDK, inference gateway | Mixed |
+| **T7: Ecosystem** | roko-mcp-{github,stdio}, roko-plugin | MCP servers, plugin SDK | Mixed |
 | **T8: Chain** | roko-chain | Registry, marketplace, arena, DeFi state machines | Partial |
 | **T9: Apps** | agent-relay, mirage-rs, roko-chain-watcher, roko-demo, tests | Standalone binaries, integration tests | Mixed |
 
@@ -228,8 +225,8 @@ graph TB
 
 1. **No edge to a higher layer.** Each crate declares a layer in its manifest
    (`[package.metadata.roko] layer`): 0 for roko-primitives, 1 for roko-core and
-   roko-runtime, 2 for most libraries, 3 for roko-gate, roko-conductor,
-   roko-execution and roko-gateway, 4 for the surfaces. CI's Layer Check job
+   roko-runtime, 2 for most libraries, 3 for roko-gate, roko-conductor and
+   roko-execution, 4 for the surfaces. CI's Layer Check job
    (`cargo run -p roko-layer-check`) fails on a dependency on a higher layer.
    roko-core does not know about roko-cli.
 
@@ -249,8 +246,8 @@ graph TB
 
 
 5. **Learning is a cross-cut.** roko-learn depends on roko-agent and is used by
-   roko-gate, roko-conductor, roko-neuro, roko-dreams, roko-compose, roko-gateway
-   and the surfaces. Knowledge flows through roko-neuro into roko-compose, which
+   roko-gate, roko-conductor, roko-neuro, roko-dreams, roko-compose and the
+   surfaces. Knowledge flows through roko-neuro into roko-compose, which
    feeds back into agent dispatch.
 
 ---

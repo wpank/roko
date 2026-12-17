@@ -95,10 +95,10 @@ const STAGES = [
   },
   {
     label: 'Route',
-    crate: 'roko-gateway',
+    crate: 'roko-agent',
     color: COLORS.violet,
     description:
-      'The inference gateway routes through its nine-stage pipeline: caching, cost checks, backpressure, and provider selection with fallback.',
+      'Dispatch picks the model and provider for the task: the rung ladder and the cascade router choose, and a call that fails can fail over to another provider.',
     speedMul: 1.4,
   },
   {

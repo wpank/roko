@@ -8,6 +8,69 @@ use crate::*;
 use roko_core::config::schema::RokoConfig;
 use roko_fs::RokoLayout;
 
+/// `roko init`'s options, as clap parses them.
+#[derive(Debug, clap::Args)]
+pub(crate) struct InitArgs {
+    /// Directory to initialize (default: `--workdir`, else `--repo`, else
+    /// the current directory).
+    pub(crate) path: Option<PathBuf>,
+    /// Generate cloud-ready defaults for deployment.
+    #[arg(long)]
+    pub(crate) cloud: bool,
+    /// Project profile whose gate rungs to write (rust, typescript, go,
+    /// python, solidity, general); detected from the project's files when
+    /// not given.
+    #[arg(long)]
+    pub(crate) profile: Option<String>,
+    /// Seed realistic demo data after initialization.
+    #[arg(long)]
+    pub(crate) demo: bool,
+}
+
+/// Run `roko init`: initialize the directory [`init_target`] names, with the
+/// global `--model`, when given, as the one model every task runs on.
+pub(crate) async fn run_init(cli: &Cli, args: InitArgs) -> Result<i32> {
+    let target = init_target(cli, args.path)?;
+    cmd_init(
+        target,
+        args.cloud,
+        args.profile,
+        cli.model.clone(),
+        args.demo,
+    )
+    .await?;
+    Ok(EXIT_SUCCESS)
+}
+
+/// The directory `roko init` initializes: its positional `path`, else the
+/// workspace the global `--workdir` or `--repo` names ([`resolve_workdir`]),
+/// else the current directory. A positional path that names another
+/// directory than those flags is refused rather than one of them ignored.
+fn init_target(cli: &Cli, path: Option<PathBuf>) -> Result<PathBuf> {
+    let named = (cli.workdir.is_some() || cli.repo.is_some()).then(|| resolve_workdir(cli));
+    match (path, named) {
+        (Some(path), Some(named)) if !same_directory(&path, &named) => bail!(
+            "init {} names another directory than --workdir/--repo {}; give one of them",
+            path.display(),
+            named.display()
+        ),
+        (Some(path), _) => Ok(path),
+        (None, Some(named)) => Ok(named),
+        (None, None) => Ok(PathBuf::from(".")),
+    }
+}
+
+/// Whether `a` and `b` name one directory: compared resolved when both exist,
+/// else as absolute paths.
+fn same_directory(a: &Path, b: &Path) -> bool {
+    let resolve = |path: &Path| {
+        path.canonicalize()
+            .or_else(|_| std::path::absolute(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    resolve(a) == resolve(b)
+}
+
 /// `roko init`: make `target` a roko workspace.
 pub(crate) async fn cmd_init(
     target: PathBuf,

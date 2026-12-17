@@ -225,17 +225,30 @@ pub struct RunHandle {
     pub id: String,
     /// The prompt that was submitted.
     pub prompt: String,
-    /// Current execution status.
-    pub status: OperationStatus,
+    /// How the run stands: `running`, then its verdict, a gated run's own or
+    /// the one its result gives (G42), or `failed` with the error that
+    /// ended it.
+    pub status: RunStatus,
     /// Final result payload once the run has completed.
     pub result: Option<RunResult>,
-    /// The run's verdict once it has completed: a gated run's own, or the
-    /// one its result gives (G42).
-    pub verdict: Option<RunState>,
     /// Stops a gated run (`run_cancel`, 9115); an answer has none.
     pub cancel: Option<CancelToken>,
     /// Background task driving the run.
     pub handle: JoinHandle<()>,
+}
+
+impl RunHandle {
+    /// The state the run reports ([`RunStatus::state_while`]).
+    #[must_use]
+    pub fn state(&self) -> RunState {
+        self.status.state_while(&self.handle)
+    }
+
+    /// Whether the run is still going.
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        !self.state().is_terminal()
+    }
 }
 
 /// A tracked plan execution.
@@ -250,9 +263,9 @@ pub struct PlanHandle {
     /// Multi-plan executions (future) would list every member plan id so that
     /// `RunTable::live_plan_for` can resolve the entry from any member's id.
     pub members: Vec<String>,
-    /// Current execution status: `running` until the run's task records how
-    /// the run ended (G43).
-    pub status: PlanRunStatus,
+    /// How the run stands: `running` until the run's task records how the
+    /// run ended (G43).
+    pub status: RunStatus,
     /// Background task driving the plan runner.
     pub handle: JoinHandle<()>,
     /// Cancel token for pausing / stopping the execution.
@@ -275,58 +288,17 @@ impl PlanHandle {
         key == id || self.id == id || self.members.iter().any(|m| m == id)
     }
 
+    /// The state the run reports ([`RunStatus::state_while`]).
+    #[must_use]
+    pub fn state(&self) -> RunState {
+        self.status.state_while(&self.handle)
+    }
+
     /// Whether the run is still going: its task has not ended and it has not
     /// recorded how the run ended.
     #[must_use]
     pub fn is_live(&self) -> bool {
-        !self.handle.is_finished() && !self.status.state.is_terminal()
-    }
-
-    /// The state the run reports. A task that ended without recording how
-    /// the run ended, because it panicked or was aborted, reports `failed`.
-    #[must_use]
-    pub fn state(&self) -> RunState {
-        if self.handle.is_finished() && !self.status.state.is_terminal() {
-            RunState::Failed
-        } else {
-            self.status.state
-        }
-    }
-}
-
-/// How a plan run stands. The run's task records the terminal state when the
-/// run ends, so `GET /api/plans/{id}/status` still answers for a run that is
-/// over (G43).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlanRunStatus {
-    /// `running` until the run ends; then `succeeded`, `failed`,
-    /// `unverified` or `cancelled`.
-    pub state: RunState,
-    /// Why a failed run failed.
-    pub error: Option<String>,
-    /// When the run ended.
-    pub finished_at: Option<chrono::DateTime<chrono::Utc>>,
-}
-
-impl PlanRunStatus {
-    /// A run that is executing.
-    #[must_use]
-    pub const fn running() -> Self {
-        Self {
-            state: RunState::Running,
-            error: None,
-            finished_at: None,
-        }
-    }
-
-    /// A run that ended now in `state`, with the error of a failed run.
-    #[must_use]
-    pub fn ended(state: RunState, error: Option<String>) -> Self {
-        Self {
-            state,
-            error,
-            finished_at: Some(chrono::Utc::now()),
-        }
+        !self.state().is_terminal()
     }
 }
 
@@ -336,8 +308,9 @@ pub struct OperationHandle {
     pub id: String,
     /// Operation kind (e.g. `"plan_generate:<slug>"`, `"research"`).
     pub kind: String,
-    /// Current execution status.
-    pub status: OperationStatus,
+    /// How the operation stands: `running`, then `succeeded` with its
+    /// result, `failed` with its error, or `cancelled`.
+    pub status: RunStatus,
     /// Background task driving the operation.
     pub handle: JoinHandle<()>,
     /// When the operation started: a running one reports how long it has
@@ -349,6 +322,20 @@ pub struct OperationHandle {
     /// A plan write's own parts, which other operations don't have
     /// (bug-36ce72).
     pub write: Option<PlanWrite>,
+}
+
+impl OperationHandle {
+    /// The state the operation reports ([`RunStatus::state_while`]).
+    #[must_use]
+    pub fn state(&self) -> RunState {
+        self.status.state_while(&self.handle)
+    }
+
+    /// Whether the operation is still going.
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        !self.state().is_terminal()
+    }
 }
 
 /// What a plan write has beside its operation (bug-36ce72).
@@ -367,25 +354,77 @@ pub struct PlanWrite {
     pub cancel: tokio_util::sync::CancellationToken,
 }
 
-/// Status of an async operation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "state")]
-pub enum OperationStatus {
-    /// The operation is still executing.
-    Running,
-    /// The operation finished successfully.
-    Completed {
-        /// Optional result payload.
-        result: Option<String>,
-    },
-    /// The operation failed.
-    Failed {
-        /// Error description.
-        error: String,
-    },
-    /// The operation was stopped before it ended: a plan write that
-    /// `run_cancel` or `POST /api/plans/{id}/cancel` stopped (bug-36ce72).
-    Cancelled,
+/// How a run serve holds stands, whatever its kind (find-98b6e4): its
+/// [`RunState`] and, once it has ended, when, what it returned and why it
+/// failed.
+///
+/// Every entry of the run table (`crate::run_table`) has one: a prompt run's
+/// task writes its verdict into it, a plan run's the state
+/// [`RunState::of_ended_run`] gives, and an operation's `succeeded` with its
+/// result, `failed` with its error, or `cancelled`. A status route reads the
+/// state through [`Self::state_while`], so a run whose task died reports one
+/// state on every route. `.roko/state/operations.jsonl` keeps a finished
+/// operation's status in a shape of its own, which older binaries read
+/// (`crate::operations`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunStatus {
+    /// `running` until the run ends. A run waiting for the workspace's plan
+    /// executor is in the run table's queue, not here.
+    pub state: RunState,
+    /// What an operation that succeeded returned: a plan write's `slug`,
+    /// `task_count` and `cost_usd`, a revision's `diff`. A prompt run keeps
+    /// its whole result beside, in [`RunHandle::result`].
+    pub result: Option<serde_json::Value>,
+    /// Why a failed run failed, when something said why.
+    pub error: Option<String>,
+    /// When the run ended.
+    pub ended_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl RunStatus {
+    /// A run that is executing.
+    #[must_use]
+    pub const fn running() -> Self {
+        Self {
+            state: RunState::Running,
+            result: None,
+            error: None,
+            ended_at: None,
+        }
+    }
+
+    /// A run that ended now in `state`, with why it failed when something
+    /// said.
+    #[must_use]
+    pub fn ended(state: RunState, error: Option<String>) -> Self {
+        Self {
+            state,
+            result: None,
+            error,
+            ended_at: Some(chrono::Utc::now()),
+        }
+    }
+
+    /// An operation that ended now and returned `result`.
+    #[must_use]
+    pub fn succeeded(result: Option<serde_json::Value>) -> Self {
+        Self {
+            result,
+            ..Self::ended(RunState::Succeeded, None)
+        }
+    }
+
+    /// The state a run in this status reports while `task` drives it: a task
+    /// that ended without recording how its run ended, because it panicked
+    /// or was aborted, reports `failed`.
+    #[must_use]
+    pub fn state_while(&self, task: &JoinHandle<()>) -> RunState {
+        if task.is_finished() && !self.state.is_terminal() {
+            RunState::Failed
+        } else {
+            self.state
+        }
+    }
 }
 
 /// The state of a run, in the words every run route reports.

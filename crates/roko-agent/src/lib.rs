@@ -143,7 +143,8 @@ pub use immune_boundary::{
 };
 pub use immune_evidence::{
     AgentControlEntry, PrincipalSource, ReleaseChannel, ReleaseOrigin, ReleasedControl,
-    agent_control_releases_path, isolate_agent, list_agent_controls, release_agent_control,
+    agent_control_releases_path, agent_controls_path, isolate_agent, list_agent_controls,
+    release_agent_control,
 };
 pub use introspection::{AgentIdentity, Intervention, MetacognitiveMonitor, Turn};
 pub use lifecycle::*;

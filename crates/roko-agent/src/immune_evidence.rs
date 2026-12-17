@@ -349,7 +349,10 @@ pub(crate) fn immune_evidence_path(workspace_root: &Path) -> PathBuf {
     workspace_root.join(IMMUNE_EVIDENCE_RELATIVE_PATH)
 }
 
-pub(crate) fn agent_controls_path(workspace_root: &Path) -> PathBuf {
+/// The isolation-control ledger beneath a workspace root, which the provider
+/// boundary writes and [`list_agent_controls`] reads.
+#[must_use]
+pub fn agent_controls_path(workspace_root: &Path) -> PathBuf {
     workspace_root.join(AGENT_CONTROLS_RELATIVE_PATH)
 }
 

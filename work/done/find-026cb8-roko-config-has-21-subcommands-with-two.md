@@ -2,18 +2,30 @@
 id = "find-026cb8"
 kind = "finding"
 title = "roko config has 21 subcommands with two secret stores (set-secret vs secrets set), three health checks and three onboarding paths, and main.rs special-cases five of its arms"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "core"
 size = "L"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
 updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "8de909797"
 source = "audit agent-cmd CMD-10 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/config_cmd.rs::ConfigCmd", "crates/roko-cli/src/config_cmd.rs"]
 links = { depends_on = [], blocks = [], related = ["bug-9f4bb6", "gap-17e67c"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "test -f crates/roko-cli/src/config_cmd/wizard.rs && ! test -e crates/roko-cli/src/config_cmd.rs && grep -q 'Setup(commands::setup::SetupArgs)' crates/roko-cli/src/main.rs && grep -rqw 'fn cli_parses_setup_global' crates/roko-cli/src && test -f crates/roko-cli/tests/setup_global.rs && cargo test -p roko-cli --bin roko cli_parses_setup_global && cargo test -p roko-cli --test setup_global"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T16:37:47Z"
+commit = "8de909797"
+forced = false
+evidence = "8de909797 and the setup commit before it on work/r2-cli3: roko setup --global is the global-config wizard (commands/setup.rs, SetupArgs and setup_global), config init and config wizard are hidden aliases that print roko setup --global, the no-provider hints name roko setup; src/config_cmd.rs is src/config_cmd/ with one documented module per subcommand and the same API. Checks: cli_parses_setup_global, cli_parses_config_wizard_alias and the config help test pass; tests/setup_global.rs (setup --global writes the global config; config init still does and names its replacement) passes; the 28 config_cmd tests pass in their new modules; config_secrets, config_validate and config_show_redact pass; help of every other command unchanged."
 +++
 
 ## Problem
@@ -59,6 +71,15 @@ with the wizard's flags and `config init`/`config wizard` as hidden aliases with
 management" and CLAUDE.md name `config init`; the Hermes plugin runs only `roko init` and `config preset
 chat-host`, which stay). (5) the library `src/config_cmd.rs` split is still open. The aliases go after one
 release: delete `ConfigCmd::{SetSecret, CheckSecrets, Doctor}` and `ConfigProviderCmd::Validate` then.
+
+2026-12-17 (R2-20, work/r2-cli3): steps (3) and (5) are done. (3) `roko setup --global` is the global-config
+wizard, with its flags (`--agent`, `--budget`, `--enable-gates`, `--path`, `--non-interactive`, `--yes`, and the
+global `--model`); `config init` and `config wizard` are hidden aliases that print `roko setup --global`; the
+no-provider hints (doctor, chat, roko-execution's diagnostics) name `roko setup`. (5) `src/config_cmd.rs` is
+`src/config_cmd/`, one documented module per subcommand (wizard, show, validate, write, migrate, edit, set), with
+the same public API; the binary's `commands/config_cmd.rs` keeps the name, as the parsing half of the same
+commands. CLAUDE.md's CLI table still names `config init` (it runs, as the alias): left for its owner. When the
+aliases go, delete `ConfigCmd::Init` too.
 
 ## Plan
 

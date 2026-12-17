@@ -28,7 +28,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use hyper::body::{Body as HttpBody, Bytes, Frame, SizeHint};
 use tracing::info;
 
-use crate::state::{AppState, OperationStatus, RunHandle};
+use crate::state::{AppState, RunHandle};
 
 /// How often the timer looks, at most.
 pub const CHECK_EVERY: Duration = Duration::from_secs(30);
@@ -294,9 +294,8 @@ fn hold_file(state: &AppState, hold_file: &str) -> PathBuf {
 
 /// Whether a run or plan is still going.
 async fn work_in_flight(state: &AppState) -> bool {
-    let running = |run: &RunHandle| matches!(run.status, OperationStatus::Running);
     let table = state.runs.read().await;
-    table.prompts().any(running) || table.plans().any(|(_, plan)| plan.is_live())
+    table.prompts().any(RunHandle::is_live) || table.plans().any(|(_, plan)| plan.is_live())
 }
 
 #[cfg(test)]
@@ -362,9 +361,8 @@ mod tests {
         let run = crate::state::RunHandle {
             id: "r-1".to_string(),
             prompt: "say hello".to_string(),
-            status: OperationStatus::Running,
+            status: crate::state::RunStatus::running(),
             result: None,
-            verdict: None,
             cancel: None,
             handle,
         };

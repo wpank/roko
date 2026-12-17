@@ -33,6 +33,7 @@ Positional `[prompt]` enables one-shot mode without a subcommand.
 ```
 roko init                        Create .roko/ directory and roko.toml
 roko setup                       Interactive setup wizard
+  --global                       Write the global config instead (agent CLI, budget, gates)
 roko run "<prompt>"              Size the prompt: one checked task, or a plan first
   --plan                         Always write a plan first; ask before running it
   --dry-run                      With --plan: write the plan and stop
@@ -152,7 +153,7 @@ roko job match                         Find matching jobs
 ### Configuration
 
 ```
-roko config init|show|path|edit|set    Core config management
+roko config show|path|edit|set         Core config management
 roko config validate [--quick]         Config health check (--quick: offline)
 roko config migrate                    Legacy config migration
 roko config export                     Export as env vars

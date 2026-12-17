@@ -1130,7 +1130,7 @@ mod tests {
 }
 
 // ---------------------------------------------------------------------------
-// Sub-view 4: Safety Incidents (P2-06)
+// Sub-view 4: Safety Incidents (P2-06): the immune controls in force
 // ---------------------------------------------------------------------------
 
 fn render_safety_incidents(frame: &mut Frame<'_>, area: Rect, tui_state: &TuiState, theme: &Theme) {
@@ -1146,18 +1146,21 @@ fn render_safety_incidents(frame: &mut Frame<'_>, area: Rect, tui_state: &TuiSta
         frame.render_widget(block, area);
         let lines = vec![
             Line::from(""),
-            Line::from(Span::styled("No safety incidents recorded.", theme.muted())),
+            Line::from(Span::styled("No immune controls in force.", theme.muted())),
             Line::from(""),
             Line::from(Span::styled(
-                "Quarantine events, taint propagation, and immune pipeline",
+                "An agent or tool the immune boundaries isolate or rate-limit",
                 theme.muted(),
             )),
             Line::from(Span::styled(
-                "incidents will appear here when detected.",
+                "is listed here until its control runs out or a person releases it.",
                 theme.muted(),
             )),
             Line::from(""),
-            Line::from(Span::styled("Source: .roko/immune/", theme.muted())),
+            Line::from(Span::styled(
+                "Source: .roko/immune/ (roko safety controls, roko safety release)",
+                theme.muted(),
+            )),
         ];
         frame.render_widget(
             Paragraph::new(lines)

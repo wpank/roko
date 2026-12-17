@@ -211,7 +211,7 @@ A crate may depend only on crates in its own layer or a lower one:
 - layer 1: the kernel, `roko-core` and `roko-runtime`
 - layer 2: most library crates (agents, prompt composition, the Graph engine, learning, knowledge, the file
   substrate)
-- layer 3: the services built on those (`roko-gate`, `roko-execution`, `roko-conductor`, `roko-gateway`)
+- layer 3: the services built on those (`roko-gate`, `roko-execution`, `roko-conductor`)
 - layer 4: the surfaces (`roko-cli`, `roko-serve`, `roko-acp`, `roko-agent-server`)
 
 `rg -n -A1 '^\[package.metadata.roko\]' crates/*/Cargo.toml apps/*/Cargo.toml` lists every crate's layer. If a
@@ -426,12 +426,13 @@ A new kind of gate is Rust code in `crates/roko-gate/src/`:
 ### A CLI command
 
 1. Add a variant to `enum Command` in `crates/roko-cli/src/main.rs`. Its doc comment becomes the help text, and
-   an `after_help` block gives examples. Subcommands of an existing command go in that command's enum, for
-   example `PlanCmd` in `crates/roko-cli/src/commands/plan.rs`. A new top-level command also goes in one group
-   of `COMMAND_GROUPS` in `main.rs`, which `roko --help` lists; `command_groups_cover_the_visible_commands`
-   fails for a visible command that is in no group.
-2. Add the arm to the `match` in `main.rs` that calls your handler, and put the handler in
-   `crates/roko-cli/src/commands/<name>.rs`, declared in `commands/mod.rs`.
+   an `after_help` block gives examples. A command with options carries them in a `#[derive(clap::Args)]` struct
+   in its module (`Status(commands::status::StatusArgs)`, `Run(RunArgs)`); a command with subcommands names
+   their enum (`Plan { cmd: PlanCmd }`, in `crates/roko-cli/src/commands/plan.rs`). A new top-level command also
+   goes in one group of `COMMAND_GROUPS` in `main.rs`, which `roko --help` lists;
+   `command_groups_cover_the_visible_commands` fails for a visible command that is in no group.
+2. Add the arm to `dispatch_subcommand` in `main.rs`, one line that hands the arguments to your handler, and put
+   the handler in `crates/roko-cli/src/commands/<name>.rs`, declared in `commands/mod.rs`.
 3. Test the logic with unit tests in the module. Test the command itself with an integration test in
    `crates/roko-cli/tests/` that starts the binary through `Isolated` (see
    [Writing tests](#writing-tests)).

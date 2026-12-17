@@ -30,8 +30,8 @@
 | Named presets | `crates/roko-core/src/config/presets.rs` | `Preset::Minimal`, `Preset::Balanced`, `Preset::Thorough` |
 | Env registry | `crates/roko-core/src/config/env_registry.rs` | `EnvVarSpec`, sensitivity, stability, deprecation warnings |
 | Legacy compat | `crates/roko-core/src/config/compat.rs` | `from_mori_toml` one-way Mori->Roko conversion |
-| CLI commands | `crates/roko-cli/src/commands/config_cmd.rs` | `init/show/path/edit/set/validate/migrate/doctor/export/env` |
-| CLI presets | `crates/roko-cli/src/commands/config_cmd.rs` | `config preset gates/routing/budget/model` |
+| CLI commands | `crates/roko-cli/src/commands/config_cmd.rs` (the subcommands and their dispatch), `crates/roko-cli/src/config_cmd/` (one module per config-file subcommand) | `show/path/edit/set/validate/migrate/export/env`; the global-config wizard is `roko setup --global` (`commands/setup.rs`, `config_cmd/wizard.rs`) |
+| CLI presets | `crates/roko-cli/src/commands/config_preset.rs` | `config preset gates/routing/budget/model` |
 | CLI secrets | `crates/roko-cli/src/secrets.rs` | `config secrets set/get/list/rotate/check` (`--project` for `.roko/secrets.toml`) |
 
 ---
@@ -534,7 +534,7 @@ emit warnings when read.
 
 | Command | What it does |
 |---------|-------------|
-| `roko config init` | Interactive setup wizard: detect providers, create `roko.toml` |
+| `roko setup --global` | Interactive wizard for the global config (`~/.roko/config.toml`): the agent CLI, token budget and gates; `roko config init` (alias `wizard`) runs it for one release, as a hidden alias that says so |
 | `roko config show` | Print effective config (after all merge layers) |
 | `roko config show --effective` | Print effective config with explicit runtime layers applied |
 | `roko config path` | Print the resolved config file path |

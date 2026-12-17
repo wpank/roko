@@ -413,7 +413,7 @@ enabled = true
 
 | Command | What it does |
 |---|---|
-| `roko config init` | Create default roko.toml |
+| `roko setup --global` | Write the global config (`~/.roko/config.toml`): agent CLI, token budget, gates (`roko config init` is its hidden alias for one release) |
 | `roko config show` | Print resolved config |
 | `roko config path` | Print config file path |
 | `roko config edit` | Open config in $EDITOR |

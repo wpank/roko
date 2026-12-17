@@ -22,9 +22,10 @@
 //!   subscription.
 //! - **Learning files** the hub does not carry: each snapshot apply tails
 //!   `.roko/learn/` (efficiency events, experiments) and reads the immune
-//!   incidents; a standalone dashboard's `r` also loads [`DashboardData`] for
-//!   the rest (c-factor, episodes, the signal log's conductor alerts and gate
-//!   verdict rows, budget config) through `TuiState::apply_learning_files`.
+//!   controls in force when their ledgers change; a standalone dashboard's
+//!   `r` also loads [`DashboardData`] for the rest (c-factor, episodes, the
+//!   signal log's conductor alerts and gate verdict rows, budget config)
+//!   through `TuiState::apply_learning_files`.
 //!   Never run state.
 //! - **Side channels**, decoration, never run state: the sys-metrics
 //!   sampler, the git watcher, the gate verdict aggregator over the signal

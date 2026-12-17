@@ -1054,7 +1054,7 @@ impl Source {
 
 // NOTE: The legacy `ConfigLayer` struct has been eliminated. Config loading
 // goes through `load_resolved_config()` which delegates to the core
-// `roko_core::config::loader`. Config writing (`config set`, `config init`)
+// `roko_core::config::loader`. Config writing (`config set`, `setup --global`)
 // operates directly on raw `toml::Value` trees via `set_toml_dotted_key()`.
 
 /// Partial overrides for `[learning]`.
@@ -2356,7 +2356,7 @@ pub fn load_resolved_config(workdir: &Path) -> Result<ResolvedConfig> {
 }
 
 // -----------------------------------------------------------------------
-// LLM CLI detection (for the `roko config init` wizard)
+// LLM CLI detection (for the `roko setup --global` wizard)
 // -----------------------------------------------------------------------
 
 /// A locally-installed LLM CLI that the wizard can offer as an agent backend.

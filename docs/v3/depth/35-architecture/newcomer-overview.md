@@ -362,7 +362,7 @@ and work down only when you need to.
 ### Can learn later
 
 Everything else: language providers (roko-lang-*), MCP servers (roko-mcp-*),
-plugin SDK (roko-plugin), inference gateway (roko-gateway), chain primitives
+plugin SDK (roko-plugin), chain primitives
 (roko-chain), and standalone apps.
 
 ---

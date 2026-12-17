@@ -513,7 +513,6 @@ unknown safety contracts fail closed, so an unsupported tool use is denied.
 | `roko-serve` | HTTP control plane: REST, SSE and WebSocket on port 6677 |
 | `roko-agent-server` | Per-agent HTTP sidecar |
 | `roko-acp` | Agent Client Protocol server for editors |
-| `roko-gateway` | Inference gateway: provider routing and fallback, caching, cost accounting |
 | `roko-fs` | Append-only JSONL substrate, garbage collection, `.roko/` layout |
 | `roko-std` | Standard tool definitions and MCP resolvers |
 | `roko-plugin` | Plugin manifests, declarative tools, capability policy, dependency resolution |
@@ -686,7 +685,7 @@ max_turn_usd = 0.5
 ### Config management
 
 ```bash
-roko config init                            # interactive wizard for the global config
+roko setup --global                         # interactive wizard for the global config
 roko config show                            # effective merged config
 roko config validate                        # check keys, providers and models
 roko config migrate                         # upgrade a legacy config

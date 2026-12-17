@@ -11,7 +11,7 @@ key and gets back a `Box<dyn Agent>` that is configured, scoped to a role's safe
 
 It sits in layer 2 (`[package.metadata.roko] layer = 2`) and depends on roko-core, roko-fs, roko-graph (the immune
 screens run as a roko-graph pipeline) and roko-std (the built-in tool handlers). Its dependents are roko-cli,
-roko-serve, roko-acp, roko-agent-server, roko-gateway, roko-gate, roko-learn, roko-neuro, roko-dreams and
+roko-serve, roko-acp, roko-agent-server, roko-gate, roko-learn, roko-neuro, roko-dreams and
 roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `ProviderDispatcher`
 (`crates/roko-cli/src/dispatch/provider.rs`) builds each try's agent here.
 
@@ -83,7 +83,7 @@ roko-compose, plus roko-tests as a dev-dependency. On a plan run, roko-cli's `Pr
   - `.roko/runtime/agent-pids/<owner_pid>-<owner_start>.json`: one PID record file per roko process
     (`src/process/registry.rs`). roko-cli keys the registry to the workspace and cleans up orphans at startup.
   - `.roko/state/tool-loop-<task>.json` in the agent's worktree: the tool loop's resumable checkpoint.
-  - `.roko/learn/gateway.jsonl`: gateway events, written through `GatewayEventWriter` by roko-gateway and roko-serve.
+  - `.roko/learn/gateway.jsonl`: gateway events, written through `GatewayEventWriter` by roko-serve.
 
 ## Cargo features
 

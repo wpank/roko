@@ -6,8 +6,7 @@ use super::*;
 use crate::run_table::{Run, RunTable};
 use crate::runtime::{CheckpointRun, RunControl, RunOrigin};
 use crate::state::{
-    OperationStatus, PLAN_RUN_QUEUE_CAPACITY, PlanRunSpec, PlanRunStatus, PlanSetSpec,
-    QueuedPlanRun, QueuedRun, RunState,
+    PLAN_RUN_QUEUE_CAPACITY, PlanRunSpec, PlanSetSpec, QueuedPlanRun, QueuedRun, RunState,
 };
 use roko_core::dashboard_snapshot::classify_task_outcome;
 
@@ -49,7 +48,7 @@ fn plan_run_end(
     cancelled: bool,
     success: bool,
     failure: Option<String>,
-) -> PlanRunStatus {
+) -> RunStatus {
     let mut outcomes = std::collections::BTreeMap::new();
     for envelope in hub.replay_from(first_seq) {
         if let roko_core::DashboardEvent::TaskCompleted {
@@ -69,7 +68,7 @@ fn plan_run_end(
     let state = RunState::of_ended_run(cancelled, success, tasks);
     let error = (state == RunState::Failed)
         .then(|| failure.unwrap_or_else(|| "a task of the run failed".to_string()));
-    PlanRunStatus::ended(state, error)
+    RunStatus::ended(state, error)
 }
 
 /// Tell `/ws` clients that the plan run `run_id` ended, and how (gap-6f0eca): the
@@ -92,7 +91,7 @@ fn publish_plan_run_completed(
 /// Record `status`, how the plan run `run_id` ended, on its handle under
 /// `key`, unless a newer run has taken the key or the run's end is already
 /// recorded.
-async fn record_plan_run_end(state: &AppState, key: &str, run_id: &str, status: PlanRunStatus) {
+async fn record_plan_run_end(state: &AppState, key: &str, run_id: &str, status: RunStatus) {
     if let Some(handle) = state.runs.write().await.plan_mut(key)
         && handle.id == run_id
         && !handle.status.state.is_terminal()
@@ -638,7 +637,7 @@ pub(crate) fn workspace_busy(table: &RunTable) -> Option<LiveRun> {
     }
     table
         .prompts()
-        .find(|run| run.cancel.is_some() && matches!(run.status, OperationStatus::Running))
+        .find(|run| run.cancel.is_some() && run.is_live())
         .map(|run| LiveRun {
             key: run.id.clone(),
             prompt: true,
@@ -912,7 +911,7 @@ fn launch_single_plan_run(
             id: spec.run_id,
             plan_dir: spec.plan_dir,
             members: spec.members,
-            status: PlanRunStatus::running(),
+            status: RunStatus::running(),
             handle,
             cancel,
             max_usd: spec.max_usd,
@@ -1005,7 +1004,7 @@ fn launch_plan_set_run(
             id: spec.run_id,
             plan_dir: spec.plan_dir,
             members: spec.members,
-            status: PlanRunStatus::running(),
+            status: RunStatus::running(),
             handle,
             cancel,
             max_usd: spec.max_usd,
@@ -1130,7 +1129,7 @@ pub(super) async fn plan_status(
         "status": run_state.as_str(),
         "error": h.status.error,
         "finished": run_state.is_terminal(),
-        "finished_at": h.status.finished_at,
+        "finished_at": h.status.ended_at,
     })))
 }
 
@@ -1306,7 +1305,7 @@ pub(crate) async fn cancel_plan_run(state: &Arc<AppState>, id: &str) -> Result<V
     // The run is over: record it as cancelled, unless its task recorded how
     // it ended first. No snapshot is written — a cancelled plan is not
     // resumable.
-    let cancelled = PlanRunStatus::ended(RunState::Cancelled, None);
+    let cancelled = RunStatus::ended(RunState::Cancelled, None);
     record_plan_run_end(state, &key, &run_id, cancelled).await;
     // An aborted run's task never started the next queued run; this does,
     // unless the task did first (decision 9105).
@@ -1363,7 +1362,7 @@ fn cancel_queued_run(state: &AppState, table: &mut RunTable, id: &str) -> Result
         id: spec.run_id.clone(),
         plan_dir: spec.plan_dir,
         members: spec.members,
-        status: PlanRunStatus::ended(RunState::Cancelled, None),
+        status: RunStatus::ended(RunState::Cancelled, None),
         handle: tokio::spawn(async {}),
         cancel: CancelToken::new(),
         max_usd: spec.max_usd,
@@ -1397,7 +1396,7 @@ mod tests {
                 id: "run-1".to_string(),
                 plan_dir: state.workdir.join("plans").join("held-plan"),
                 members: vec!["held-plan".to_string()],
-                status: crate::state::PlanRunStatus::running(),
+                status: crate::state::RunStatus::running(),
                 handle,
                 cancel: CancelToken::new(),
                 max_usd: None,

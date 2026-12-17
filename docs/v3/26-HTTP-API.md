@@ -754,9 +754,9 @@ controls); the StateHub snapshot read is in 8.19.
 
 ### 8.20 Inference Gateway
 
-Serve has no inference routes (no `/api/inference/*`, `/api/gateway/*` or `/api/rate-limits`) and does not run the
-inference gateway: roko-serve does not depend on roko-gateway, and no binary mounts roko-gateway's own HTTP routes
-([20-GATEWAY](20-GATEWAY.md)). Agents call models through their own providers.
+Serve has no inference routes (no `/api/inference/*`, `/api/gateway/*` or `/api/rate-limits`), and roko runs no
+inference gateway: the `roko-gateway` crate was deleted unused (find-a84e5a; its design is in
+[20-GATEWAY](20-GATEWAY.md)). Agents call models through their own providers.
 
 ### 8.21 Config
 

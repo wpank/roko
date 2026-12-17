@@ -94,7 +94,8 @@ pub fn is_progress_line(line: &str) -> bool {
 
 /// Whether `line` is a test runner's summary: doctest's and Catch2's `test
 /// cases:` and `assertions:` counts and doctest's `Status:`, cargo's `test
-/// result:`, CTest's `96% tests passed, …` and `The following tests FAILED:`,
+/// result:` and forge's `Suite result:` (`roko_core::libtest`'s summary
+/// lines), CTest's `96% tests passed, …` and `The following tests FAILED:`,
 /// GoogleTest's `[==========]`, `[  PASSED  ]`, `[  FAILED  ] 2 tests, listed
 /// below:` and ` 2 FAILED TESTS`, and pytest's `=== 1 failed, 4 passed in
 /// 0.12s ===`.

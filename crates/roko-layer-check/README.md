@@ -21,7 +21,7 @@ layer = 2
 ```
 
 The layers run from 0 (`roko-primitives`) through 1 (`roko-core`, `roko-runtime`) and 2 (the library crates) to
-3 (`roko-gate`, `roko-conductor`, `roko-execution`, `roko-gateway`) and 4 (the surfaces: `roko-cli`, `roko-serve`,
+3 (`roko-gate`, `roko-conductor`, `roko-execution`) and 4 (the surfaces: `roko-cli`, `roko-serve`,
 `roko-acp`, `roko-agent-server`). CONTRIBUTING.md's "Crate layers" section says how to move code down a layer.
 
 ## Main types and functions

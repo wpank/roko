@@ -21,21 +21,10 @@ use roko_core::{
     config::schema::ConductorConfig,
 };
 use roko_learn::provider_health::ProviderHealthTracker;
-use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Tag key on intervention signals for the plan ID.
 pub const PLAN_ID_TAG: &str = "plan_id";
-
-/// Routing bias emitted by the conductor from the latest live signal stream.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoutingBias {
-    /// Model slugs that should be deprioritized for the next routing decision.
-    pub deprioritize: Vec<String>,
-    /// Human-readable reason for the bias.
-    pub reason: String,
-}
 
 /// The conductor: runs all watchers, applies escalation policy, tracks
 /// circuit breaker state.
@@ -60,8 +49,6 @@ pub struct Conductor {
     policy: Box<dyn InterventionPolicy>,
     /// Per-plan circuit breaker.
     circuit_breaker: CircuitBreaker,
-    /// Most recent routing bias derived from the live signal stream.
-    routing_bias: Mutex<RoutingBias>,
     /// Per-provider health tracker for routing decisions (COND-09).
     provider_health: Option<Arc<ProviderHealthTracker>>,
     /// Adaptive threshold learner (COND-03).
@@ -170,7 +157,6 @@ impl Conductor {
             watchers,
             policy: Box::new(WorstSeverityPolicy),
             circuit_breaker: CircuitBreaker::default(),
-            routing_bias: Mutex::new(RoutingBias::default()),
             provider_health: None,
             threshold_learner: Mutex::new(ThresholdLearner::new()),
             pattern_detector: Mutex::new(PatternDetector::default()),
@@ -256,12 +242,6 @@ impl Conductor {
         self.watchers.iter().map(|watcher| watcher.name())
     }
 
-    /// Return the most recently computed routing bias snapshot.
-    #[must_use]
-    pub fn routing_bias(&self) -> RoutingBias {
-        self.routing_bias.lock().clone()
-    }
-
     /// Run all watchers and produce a conductor decision.
     ///
     /// This is the core function: it runs each watcher, collects
@@ -301,7 +281,6 @@ impl Conductor {
                 monotonic_counter.roko_conductor_circuit_trips_total = 1_u64,
                 "conductor circuit breaker tripped"
             );
-            self.update_routing_bias(stream, &[]);
             return ConductorDecision::fail(
                 "circuit-breaker",
                 roko_core::FailureKind::MaxIterations,
@@ -313,7 +292,6 @@ impl Conductor {
 
         // Run all watchers and collect outputs.
         let watcher_outputs = collect_watcher_outputs(&self.watchers, stream, ctx);
-        self.update_routing_bias(stream, &watcher_outputs);
 
         // Derive cognitive signals from watcher outputs.
         let mut signals = derive_cognitive_signals(&watcher_outputs);
@@ -523,7 +501,6 @@ impl React for Conductor {
     fn decide(&self, stream: &[Signal], ctx: &Context) -> Vec<Signal> {
         // Run all watchers and collect outputs.
         let watcher_outputs = collect_watcher_outputs(&self.watchers, stream, ctx);
-        self.update_routing_bias(stream, &watcher_outputs);
 
         // Convert non-info outputs to signals for the substrate.
         let mut result = outputs_to_signals(&watcher_outputs);
@@ -548,70 +525,6 @@ impl React for Conductor {
     fn name(&self) -> &str {
         "conductor"
     }
-}
-
-impl Conductor {
-    fn update_routing_bias(&self, stream: &[Signal], watcher_outputs: &[WatcherOutput]) {
-        let bias = derive_routing_bias(stream, watcher_outputs);
-        if !bias.reason.is_empty() || !bias.deprioritize.is_empty() {
-            tracing::info!(
-                deprioritize = ?bias.deprioritize,
-                reason = %bias.reason,
-                "conductor routing bias updated"
-            );
-        }
-        *self.routing_bias.lock() = bias;
-    }
-}
-
-fn derive_routing_bias(stream: &[Signal], watcher_outputs: &[WatcherOutput]) -> RoutingBias {
-    let mut reasons = Vec::new();
-    let mut deprioritize = Vec::new();
-
-    if watcher_outputs.iter().any(|output| {
-        matches!(
-            output.watcher.as_str(),
-            "ghost-turn" | "iteration-loop" | "test-failure-budget" | "compile-fail-repeat"
-        ) && output.severity >= Severity::Warning
-    }) {
-        if let Some(model) = latest_model_from_stream(stream) {
-            deprioritize.push(model.clone());
-            reasons.push(format!("recent failure on {model}"));
-        } else {
-            reasons.push("recent failure".to_string());
-        }
-    }
-
-    dedup_strings(&mut deprioritize);
-
-    RoutingBias {
-        deprioritize,
-        reason: reasons.join("; "),
-    }
-}
-
-fn latest_model_from_stream(stream: &[Signal]) -> Option<String> {
-    stream.iter().rev().find_map(extract_model_slug)
-}
-
-fn extract_model_slug(signal: &Signal) -> Option<String> {
-    signal.tag("model").map(str::to_owned).or_else(|| {
-        signal
-            .body
-            .as_json::<serde_json::Value>()
-            .ok()
-            .and_then(|json| {
-                json.get("model")
-                    .or_else(|| json.get("model_used"))
-                    .and_then(|value| value.as_str())
-                    .map(str::to_owned)
-            })
-    })
-}
-
-fn dedup_strings(values: &mut Vec<String>) {
-    let mut seen = HashSet::new();
-    values.retain(|value| seen.insert(value.clone()));
 }
 
 #[cfg(test)]
@@ -877,29 +790,6 @@ mod tests {
         for watcher in &Conductor::default().watchers {
             assert_eq!(watcher.cell_id(), watcher.name());
         }
-    }
-
-    #[test]
-    fn routing_bias_defaults_to_neutral() {
-        let c = Conductor::default();
-        let bias = c.routing_bias();
-        assert!(bias.deprioritize.is_empty());
-        assert!(bias.reason.is_empty());
-    }
-
-    #[test]
-    fn routing_bias_deprioritizes_recent_model_failures() {
-        let c = Conductor::default();
-        let stream = ghost_stream(3);
-
-        let _ = c.evaluate(&stream, &Context::at(0));
-        let bias = c.routing_bias();
-        assert!(
-            bias.deprioritize
-                .iter()
-                .any(|model| model == "claude-sonnet-4-6")
-        );
-        assert!(bias.reason.contains("recent failure"));
     }
 
     // ── evaluate_full tests ────────────────────────────────────────────

@@ -53,7 +53,7 @@
 
 | Surface | Authority | Shipped boundary |
 |---------|-----------|-----------------|
-| Conductor struct | `crates/roko-conductor/src/conductor.rs` | `Conductor`, `evaluate()`, `RoutingBias` |
+| Conductor struct | `crates/roko-conductor/src/conductor.rs` | `Conductor`, `evaluate()` |
 | 4 watchers | `crates/roko-conductor/src/watchers/` | The four watcher modules, each a `React` impl (find-06bbc6 and find-a2f66a removed nine) |
 | Plan-run supervision | `crates/roko-cli/src/graph_task_dispatch/supervision.rs` | `GraphConductor`, `SUPERVISION_INTERVAL`, `spawn_conductor_ticker`; off with `[conductor] supervise = false` |
 | Stall watchdog | `crates/roko-cli/src/graph_task_dispatch/watchdog.rs` | `StallThresholds` (`silence_timeout_secs`, `task_stall_secs`); runs with or without the Conductor |

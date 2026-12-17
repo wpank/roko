@@ -2,14 +2,16 @@
 id = "find-12ffb6"
 kind = "finding"
 title = "The conductor derives a RoutingBias every evaluation and logs it, but nothing outside roko-conductor calls Conductor::routing_bias, so the bias never reaches a routing decision"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p3"
 goal = "truth"
 size = "S"
 subsystem = ["roko-conductor"]
 created = 2026-12-16
-updated = 2026-12-16
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "0a7cb6415"
 source = "refactor round 2, R2-14 layout, 2026-12-16 (while doing find-a2f66a)"
 discovered_from = "find-a2f66a"
 anchors = ["crates/roko-conductor/src/conductor.rs::Conductor::routing_bias", "crates/roko-conductor/src/conductor.rs::derive_routing_bias"]
@@ -17,6 +19,18 @@ links = { depends_on = [], blocks = [], related = ["find-a2f66a"], supersedes = 
 
 [[verify]]
 command = "! grep -q 'pub fn routing_bias' crates/roko-conductor/src/conductor.rs || grep -rq '\\.routing_bias()' crates/roko-cli/src"
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T11:04:55Z"
+commit = "0a7cb6415"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "S"
+claimed_at = "2026-12-17T10:40:59Z"
+forced = false
+evidence = "RoutingBias, derive_routing_bias, update_routing_bias, Conductor::routing_bias and its re-export deleted from roko-conductor (no caller outside the crate); verify passes (no pub fn routing_bias); rcargo test -p roko-conductor 236+12+4 passed, clippy clean"
 +++
 
 ## Problem

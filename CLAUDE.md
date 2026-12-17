@@ -26,7 +26,7 @@ What each subsystem is and where it lives. The table makes no maturity or status
 | Agent dispatch | Provider-neutral dispatch, prompt building, model routing; provider adapters | `crates/roko-cli/src/dispatch/`, `crates/roko-agent/` (`src/dispatcher/mod.rs`) |
 | Gates | Gate implementations and the rung pipeline; a Graph run checks a task through its authored verify steps and then `[[gates.rungs]]` in `graph_task_dispatch/verification.rs`; `run_gate_once` is kept only for its own tests until gap-c42c8e removes it; `ProductionGateService` runs the rich-topology plan-gate cells and the audit re-run | `crates/roko-gate/`, `crates/roko-cli/src/graph_task_dispatch/verification.rs`, `crates/roko-cli/src/runner/gate_dispatch.rs` |
 | Prompt assembly | Layered system prompt builder; each role's identity text; `RoleSystemPromptSpec`, the one constructor of plan, editor and chat system prompts | `crates/roko-compose/` (`src/system_prompt_builder.rs`, `src/role_identity.rs`, `src/role_prompts.rs`), `crates/roko-cli/src/dispatch/prompt_builder.rs` |
-| Safety | Role authorization, pre/post checks, tool policy; one shell-command policy (`check_shell_command`) on every agent path, which the Claude CLI hook applies by running `roko hook pre-tool-use` | `crates/roko-agent/src/safety/`, `crates/roko-std/src/tool/builtin/sandbox/shell.rs` |
+| Safety | Role authorization, pre/post checks; `EffectiveToolPolicy`, the one per-call tool check (role profiles, contracts, MCP server tiers read from tool annotations); one shell-command policy (`check_shell_command`) on every agent path, which the Claude CLI hook applies by running `roko hook pre-tool-use` | `crates/roko-agent/src/safety/`, `crates/roko-std/src/tool/builtin/sandbox/shell.rs` |
 | Diagnostics and authored graphs | The diagnostic service and the controller behind `roko graph run` (the `RuntimeServices` facade was deleted on 2026-12-10, find-2ebc2a: nothing built it in production) | `crates/roko-execution/` (`src/diagnostics/`, `src/authored_graph.rs`) |
 | Process supervision | ProcessSupervisor, event bus, cancellation | `crates/roko-runtime/` |
 | Execution state | Per-plan Graph checkpoint and activity log; since checkpoint schema v5 the checkpoint's committed generation holds spend, holds and the raised ceiling (find-b6a2af) | `.roko/state/graph/<plan>/` (`checkpoint.json`, `activities.jsonl`; checkpoints older than v5 also have `costs.json`) |
@@ -38,7 +38,6 @@ What each subsystem is and where it lives. The table makes no maturity or status
 | HTTP control plane | REST, SSE and WebSocket API on :6677 | `crates/roko-serve/` (`src/routes/`) |
 | Per-agent sidecar | HTTP sidecar for a single agent | `crates/roko-agent-server/` |
 | ACP server | Agent Client Protocol server for editors | `crates/roko-acp/` |
-| Inference gateway | Provider routing and fallback, caching, cost accounting | `crates/roko-gateway/` |
 | MCP | MCP client plus roko's own MCP servers | `crates/roko-agent/src/mcp/`, `crates/roko-mcp-*/` |
 | TUI and chat | ratatui dashboard (`roko dashboard`) with a file watcher; one chat front end, with one set of slash commands, for bare `roko` on a terminal and `roko agent chat` (one agent, over HTTP, or in process with `--provider`) | `crates/roko-cli/src/tui/` (`fs_watch.rs`), `crates/roko-cli/src/chat_inline/`, `crates/roko-cli/src/chat_session.rs` (in-process turns), `crates/roko-cli/src/serve_client.rs` (the HTTP chat client), `crates/roko-cli/src/unified.rs` |
 | GitHub integration | `roko github status`; `GitHubOps` trait with no-op and live adapters; `[github]` config | `crates/roko-cli/src/commands/github.rs`, `crates/roko-cli/src/github_ops.rs`, `crates/roko-cli/src/github_ops_impl.rs`, `roko.toml` |
@@ -153,8 +152,9 @@ Each FAST task must define exactly one authored `verify` command. On the Graph e
 prompt context, stops the run at `ROKO_FAST_PLAN_DEADLINE_SECS` (exit 143, reported as
 `deadline`), caps each task attempt at `ROKO_FAST_MAX_AGENT_TURNS` turns (default 6) and 90 s,
 tells the agent to patch and hand off without running Cargo, builds simple cargo verify commands
-in the `dev-fast` profile, never runs `cargo fix` after a failed verify, and captures a private
-evidence bundle (`crates/roko-cli/src/graph_execution/fast_lane.rs`). It is not appropriate for
+in the `dev-fast` profile, and never runs `cargo fix` after a failed verify
+(`crates/roko-cli/src/graph_execution/fast_lane.rs`); `./dev.sh fast` also captures a private
+evidence bundle in `.roko/evidence/<run>/` (`scripts/run_evidence.py`). It is not appropriate for
 safety, auth, persistence, migration, payment, or other high-risk changes. FAST evidence does
 **not** replace the mandatory pre-commit checks in the Building section.
 
@@ -164,7 +164,7 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | Command | What it does |
 |---|---|
 | `roko init` | Create `.roko/` directory and `roko.toml` |
-| `roko setup` | Interactive setup wizard: detect providers, init workspace, verify |
+| `roko setup` | Interactive setup wizard: detect providers, init workspace, verify; `--global` writes the global config (`roko config init` is its alias) |
 | `roko run "<prompt>"` | Size the prompt: one checked task, or a plan written first and then run (`commands/run_cmd.rs`) |
 | `roko run --plan "<prompt>"` | Always write a plan first, shown like a run: a live line while it writes, then the plan's tasks (`--dry-run`: write it and stop; on a terminal it asks before running) |
 | `roko run plans/<dir>` | Run an existing plan directory, as `roko plan run` does (`--fresh`, `--resume-plan`, `--tui`) |
@@ -258,7 +258,7 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 ### Configuration
 | Command | What it does |
 |---|---|
-| `roko config init/show/path/edit/set` | Core config management |
+| `roko config show/path/edit/set` | Core config management (`config init` is an alias of `roko setup --global`) |
 | `roko config validate [--quick]` | The one config health check: syntax, schema, invariants, references, unset key variables, settings `plan run` ignores, and (without `--quick`) each provider's base URL. `config doctor` (`--quick`) and `config providers validate` are hidden aliases for one release |
 | `roko config migrate` | Legacy config migration |
 | `roko config export` | Export config as environment variables for a deployment target |
@@ -268,7 +268,6 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | `roko config models list/route` | Model inspection and routing |
 | `roko config subscriptions list/add/remove` | Event subscriptions |
 | `roko config events` | Configured event sources |
-| `roko config experiments` | Model A/B experiments |
 | `roko config plugins list/install/remove/audit/publish` | Plugin management |
 | `roko config secrets set/get/list/rotate/check` | Provider keys in `~/.roko/.env` (`--project`: a workspace's `namespace.key` secrets in `.roko/secrets.toml`); `check` checks the config's `${VAR}` references. `config set-secret`/`check-secrets` are hidden aliases for one release |
 | `roko config mcp list/test/add` | MCP server configuration |
@@ -318,12 +317,12 @@ safety, auth, persistence, migration, payment, or other high-risk changes. FAST 
 | roko-agent-server | `crates/roko-agent-server/` | Per-agent HTTP sidecar: `/message` (real LLM dispatch), `/stream` WS, `/predictions`, `/research`, `/tasks` |
 | roko-serve | `crates/roko-serve/` | HTTP control plane: REST routes + SSE + WebSocket on :6677 |
 | roko-gate | `crates/roko-gate/` | Gates, the 7-rung pipeline, adaptive thresholds; its README says which gates run where |
-| roko-compose | `crates/roko-compose/` | Prompt assembly: system prompt builder, role identities, `RoleSystemPromptSpec`, enrichment |
-| roko-conductor | `crates/roko-conductor/` | 13 watchers, circuit breaker, diagnosis |
+| roko-compose | `crates/roko-compose/` | Prompt assembly: system prompt builder, role identities, `RoleSystemPromptSpec` |
+| roko-conductor | `crates/roko-conductor/` | The four watchers a Graph run feeds (ghost-turn, iteration-loop, test-failure-budget, compile-fail-repeat), circuit breaker, diagnosis |
 | roko-learn | `crates/roko-learn/` | Episodes, playbooks, bandits, model routing, experiments, efficiency |
 | roko-cli | `crates/roko-cli/` | CLI, plan DAG/runner, merge queue, worktree manager, ratatui TUI |
 | roko-fs | `crates/roko-fs/` | FileSubstrate (JSONL), GC, layout |
-| roko-std | `crates/roko-std/` | 35 definitions in a default build (16 executable local + 19 GitHub MCP); 52 with `--features chain` (the 17 chain tools); HTTP MCP clients/resolvers retained at runtime |
+| roko-std | `crates/roko-std/` | Tool definitions (the local executable tools and the GitHub MCP tools; the chain tools with `--features chain`), the role tool profiles, the one shell-command policy |
 | roko-execution | `crates/roko-execution/` | Diagnostic service and the authored-graph controller |
 | roko-runtime | `crates/roko-runtime/` | ProcessSupervisor, event bus, cancellation, the run report |
 | roko-primitives | `crates/roko-primitives/` | HDC vectors, tier routing |
@@ -425,9 +424,8 @@ Long-term priorities that still hold:
    Runner-v2 event loop and have not been re-attached to Graph runs. Graph runs emit
    `FeedbackEvent::PlanCompleted` once per plan again, now for the daimon sink alone (q-6b7cca
    option 2). Each `.roko/learn` store has one owner now: Graph runs own the learned state and a
-   capture writes only its episode and costs (find-e6f156; the table is in roko-learn's README).
-   What is left: the vision loop, serve's bench dispatch and roko serve still write the router
-   (find-c4e0f8).
+   capture writes only its episode and costs (find-e6f156, find-c4e0f8; the table is in
+   roko-learn's README), so nothing outside a Graph run trains the router.
 3. **roko tracks its own work**: a `roko work` CLI over `work/items/` (today `tools/work.py`, per
    `work/README.md`) plus plan-task `closes = [...]` links, so that roko itself maintains the work
    graph.

@@ -24,11 +24,16 @@
 //! - [`WorkspaceServerClient::resume_plan_run`]
 //! - [`WorkspaceServerClient::plan_run_finished`]
 //!
-//! # Background chat runs
+//! # Agent chat over HTTP
 //!
-//! [`wait_for_run`] is how both chat front ends that talk to serve (`roko
-//! agent chat`'s line mode and its inline UI) wait for a message serve
-//! answered with a run id instead of a reply.
+//! [`HttpChatBackend`] is the chat's one HTTP client: `roko agent chat` with
+//! an agent that runs elsewhere sends each message to the agent's sidecar, or
+//! to roko serve, which passes it on. Serve may answer with a background run
+//! id instead of a reply; [`wait_for_run`] waits for that run, and every wait
+//! ends: on a non-2xx answer, or at the agent timeout. A reply's usage is what
+//! the agent reported, `None` when it reported none, never a guess.
+//! [`extract_clean_text`] turns a reply that is still the Claude CLI's
+//! stream-json into its text; the agent sidecar's dispatcher uses it too.
 
 use std::path::Path;
 use std::time::Duration;
@@ -152,6 +157,443 @@ fn error_detail(body: &str) -> String {
         .ok()
         .and_then(|value| value.get("error")?.as_str().map(str::to_string))
         .unwrap_or_else(|| body.trim().to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Agent chat over HTTP
+// ---------------------------------------------------------------------------
+
+/// Where [`HttpChatBackend`] sends an agent's chat messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatEndpoint {
+    /// The agent's own sidecar: `POST {url}/message` with `{"prompt": ..}`.
+    Sidecar(String),
+    /// roko serve, which passes the message on to the agent:
+    /// `POST {url}/api/agents/{id}/message` with `{"message": ..}`.
+    Serve(String),
+}
+
+impl ChatEndpoint {
+    /// The endpoint's base URL.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        match self {
+            Self::Sidecar(url) | Self::Serve(url) => url,
+        }
+    }
+}
+
+/// An agent's answer to one chat message.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChatReply {
+    /// What the agent answered.
+    pub text: String,
+    /// The reasoning the agent showed, when it sent any.
+    pub reasoning: Option<String>,
+    /// The model that answered, when the agent said.
+    pub model: Option<String>,
+    /// Input tokens, when the agent reported them.
+    pub input_tokens: Option<u64>,
+    /// Output tokens, when the agent reported them.
+    pub output_tokens: Option<u64>,
+}
+
+/// What a sidecar or roko serve answers to a chat message: a reply, or a
+/// background run id to wait for (serve only), with the usage it reported.
+#[derive(Debug, Default, serde::Deserialize)]
+struct MessageAnswer {
+    #[serde(default)]
+    response: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
+    #[serde(default)]
+    run_id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    input_tokens: Option<u64>,
+    #[serde(default)]
+    output_tokens: Option<u64>,
+}
+
+/// The chat's HTTP client for one agent that runs elsewhere.
+#[derive(Debug, Clone)]
+pub struct HttpChatBackend {
+    client: Client,
+    agent_id: String,
+    endpoint: ChatEndpoint,
+    reachable: bool,
+    timeout: Duration,
+}
+
+impl HttpChatBackend {
+    /// Reach `agent_id` from `workdir`: through its sidecar in the
+    /// workspace's registry (`.roko/runtime/agents.json`), else through the
+    /// sidecar roko serve at `serve_url` knows of, each only when it answers
+    /// its health check; else through roko serve itself. Serve is then asked
+    /// on every message even when it did not answer at start
+    /// ([`Self::reachable`] says whether it did). Requests carry the API key
+    /// the CLI resolves for serve, when there is one.
+    ///
+    /// # Errors
+    ///
+    /// The HTTP client cannot be built.
+    pub async fn connect(agent_id: &str, serve_url: &str, workdir: &Path) -> anyhow::Result<Self> {
+        use anyhow::Context as _;
+
+        let credential =
+            crate::auth::resolve_api_key(&roko_core::config::ServeAuthConfig::default(), None);
+        let mut builder = Client::builder();
+        if let Some(credential) = &credential {
+            builder = builder.default_headers(credential.headers());
+        }
+        let client = builder.build().context("build HTTP client")?;
+        let (endpoint, reachable) = find_chat_endpoint(&client, agent_id, serve_url, workdir).await;
+        Ok(Self::new(client, agent_id, endpoint, reachable))
+    }
+
+    /// A client for `agent_id` at `endpoint`, waiting at most the default
+    /// agent timeout for a reply.
+    #[must_use]
+    pub fn new(client: Client, agent_id: &str, endpoint: ChatEndpoint, reachable: bool) -> Self {
+        Self {
+            client,
+            agent_id: agent_id.to_string(),
+            endpoint,
+            reachable,
+            timeout: Duration::from_secs(roko_core::config::timeouts::DEFAULT_AGENT_TIMEOUT_SECS),
+        }
+    }
+
+    /// The agent this client talks to.
+    #[must_use]
+    pub fn agent_id(&self) -> &str {
+        &self.agent_id
+    }
+
+    /// Where its messages go.
+    #[must_use]
+    pub fn endpoint(&self) -> &ChatEndpoint {
+        &self.endpoint
+    }
+
+    /// Whether the endpoint answered its health check when the chat started.
+    #[must_use]
+    pub fn reachable(&self) -> bool {
+        self.reachable
+    }
+
+    /// Send `message` and return the agent's reply. A reply that is the
+    /// Claude CLI's stream-json comes back as its text
+    /// ([`extract_clean_text`]); a background run serve answered with is
+    /// waited for ([`wait_for_run`]).
+    ///
+    /// # Errors
+    ///
+    /// The request fails or is answered with a non-2xx status (its JSON
+    /// `error` is the message), the answer has neither a reply nor a run id,
+    /// a sidecar answers with a run id (only serve can be asked about a run),
+    /// the wait fails or times out, or the run failed.
+    pub async fn send(&self, message: &str) -> anyhow::Result<ChatReply> {
+        use anyhow::Context as _;
+
+        let (url, body) = match &self.endpoint {
+            ChatEndpoint::Sidecar(base) => (
+                format!("{}/message", base.trim_end_matches('/')),
+                serde_json::json!({ "prompt": message }),
+            ),
+            ChatEndpoint::Serve(base) => (
+                format!(
+                    "{}/api/agents/{}/message",
+                    base.trim_end_matches('/'),
+                    self.agent_id
+                ),
+                serde_json::json!({ "message": message }),
+            ),
+        };
+        let response = self
+            .client
+            .post(&url)
+            .json(&body)
+            .timeout(self.timeout)
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("{status}: {}", error_detail(&body));
+        }
+        let answer: MessageAnswer = response
+            .json()
+            .await
+            .with_context(|| format!("decode the answer of POST {url}"))?;
+
+        if let Some(text) = answer.response.filter(|text| !text.trim().is_empty()) {
+            return Ok(ChatReply {
+                text: extract_clean_text(&text),
+                reasoning: answer.reasoning.filter(|text| !text.trim().is_empty()),
+                model: answer.model.filter(|model| !model.is_empty()),
+                input_tokens: answer.input_tokens,
+                output_tokens: answer.output_tokens,
+            });
+        }
+        let Some(run_id) = answer.run_id.filter(|id| !id.trim().is_empty()) else {
+            anyhow::bail!("the answer to POST {url} has neither a reply nor a run id");
+        };
+        let ChatEndpoint::Serve(base) = &self.endpoint else {
+            anyhow::bail!(
+                "the sidecar answered with background run {run_id}; only roko serve can be asked \
+                 about a run"
+            );
+        };
+        let run = wait_for_run(&self.client, base, &run_id, self.timeout).await?;
+        let failed = run.status.eq_ignore_ascii_case("failed");
+        if let Some(error) = run.error.filter(|error| !error.trim().is_empty()) {
+            anyhow::bail!("agent error: {error}");
+        }
+        if failed {
+            anyhow::bail!("agent error: run {run_id} failed");
+        }
+        Ok(ChatReply {
+            text: run.output_text.unwrap_or_default(),
+            reasoning: None,
+            model: run.model.filter(|model| !model.is_empty()),
+            input_tokens: run.input_tokens,
+            output_tokens: run.output_tokens,
+        })
+    }
+}
+
+/// Where to reach `agent_id`, and whether it answered at start
+/// ([`HttpChatBackend::connect`]).
+async fn find_chat_endpoint(
+    client: &Client,
+    agent_id: &str,
+    serve_url: &str,
+    workdir: &Path,
+) -> (ChatEndpoint, bool) {
+    if let Some(sidecar) = registered_sidecar(agent_id, workdir) {
+        if sidecar_answers(client, &sidecar).await {
+            return (ChatEndpoint::Sidecar(sidecar), true);
+        }
+        tracing::warn!(agent_id, sidecar, "agent registered but not reachable");
+    }
+    // An agent that registered with serve on a port of its own is known only
+    // to serve.
+    if let Some(sidecar) = sidecar_known_to_serve(client, agent_id, serve_url).await
+        && sidecar_answers(client, &sidecar).await
+    {
+        return (ChatEndpoint::Sidecar(sidecar), true);
+    }
+    let reachable = answers_health(client, &serve_health_url(serve_url)).await;
+    if !reachable {
+        tracing::warn!(
+            agent_id,
+            "neither the agent's sidecar nor roko serve is reachable; start the agent with \
+             `roko agent serve --agent-id {agent_id}` or serve with `roko serve`"
+        );
+    }
+    (ChatEndpoint::Serve(serve_url.to_string()), reachable)
+}
+
+/// The URL of `agent_id`'s sidecar in the workspace's registry
+/// (`.roko/runtime/agents.json`).
+fn registered_sidecar(agent_id: &str, workdir: &Path) -> Option<String> {
+    let entries = crate::agents_registry::read(workdir)
+        .inspect_err(|error| {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "cannot read the sidecar registry"
+            );
+        })
+        .ok()?;
+    entries
+        .iter()
+        .find(|entry| entry.name == agent_id)
+        .map(crate::agents_registry::AgentEntry::url)
+}
+
+/// The sidecar URL roko serve's `GET /api/agents/{id}` records.
+async fn sidecar_known_to_serve(
+    client: &Client,
+    agent_id: &str,
+    serve_url: &str,
+) -> Option<String> {
+    let url = format!("{}/api/agents/{agent_id}", serve_url.trim_end_matches('/'));
+    let response = client
+        .get(&url)
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body: Value = response.json().await.ok()?;
+    body.get("rest_endpoint")
+        .or_else(|| body.get("sidecar_url"))
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())
+        .map(String::from)
+}
+
+/// Whether a sidecar answers its health check (`/health`, else serve's
+/// `/api/health`).
+async fn sidecar_answers(client: &Client, base: &str) -> bool {
+    answers_health(client, &sidecar_health_url(base)).await
+        || answers_health(client, &serve_health_url(base)).await
+}
+
+/// Whether `GET url` answers 2xx within two seconds.
+async fn answers_health(client: &Client, url: &str) -> bool {
+    client
+        .get(url)
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+        .is_ok_and(|response| response.status().is_success())
+}
+
+/// roko serve's health URL (`/api/health`).
+fn serve_health_url(base: &str) -> String {
+    format!("{}/api/health", base.trim_end_matches('/'))
+}
+
+/// An agent sidecar's health URL (`/health`).
+fn sidecar_health_url(base: &str) -> String {
+    format!("{}/health", base.trim_end_matches('/'))
+}
+
+/// The text of a reply that may still be the Claude CLI's output: plain text
+/// as it is; a JSON object's `result` or `content` text, or its content
+/// blocks' text; a JSON array of content blocks; stream-json lines' result
+/// and assistant text, with tool output inline (truncated); anything else as
+/// it is.
+#[must_use]
+pub fn extract_clean_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') && !trimmed.starts_with('[') {
+        return raw.to_string();
+    }
+
+    if let Ok(object) = serde_json::from_str::<Value>(trimmed) {
+        // The Claude CLI's result: `{ "result": "..." }`.
+        if let Some(text) = object
+            .get("result")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+        {
+            return text.to_string();
+        }
+        // A sidecar's wrapping: `{ "content": "..." }`.
+        if let Some(text) = object
+            .get("content")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+        {
+            return text.to_string();
+        }
+        // Content blocks: `{ "content": [{"type":"text","text":"..."}] }`.
+        if let Some(blocks) = object.get("content").and_then(Value::as_array) {
+            let text = text_blocks(blocks);
+            if !text.is_empty() {
+                return text;
+            }
+        }
+    }
+
+    if let Ok(blocks) = serde_json::from_str::<Vec<Value>>(trimmed) {
+        let text = text_blocks(&blocks);
+        if !text.is_empty() {
+            return text;
+        }
+    }
+
+    // Stream-json: one JSON object per line (`system`, `assistant`, `tool`,
+    // `result`, ...).
+    if trimmed.contains('\n') {
+        let mut parts = Vec::new();
+        for line in trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        {
+            let Ok(object) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            match object.get("type").and_then(Value::as_str) {
+                Some("result") => {
+                    if let Some(text) = object
+                        .get("result")
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.is_empty())
+                    {
+                        parts.push(text.to_string());
+                    }
+                }
+                Some("assistant") => {
+                    if let Some(blocks) =
+                        object.pointer("/message/content").and_then(Value::as_array)
+                    {
+                        let text = text_blocks(blocks);
+                        if !text.is_empty() {
+                            parts.push(text);
+                        }
+                    }
+                }
+                Some("tool") => {
+                    let content = object
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .or_else(|| object.get("output").and_then(Value::as_str));
+                    if let Some(content) = content.filter(|content| !content.is_empty()) {
+                        let tool = object.get("tool").and_then(Value::as_str).unwrap_or("tool");
+                        let limit = roko_core::defaults::DEFAULT_TOOL_OUTPUT_TRUNCATE_AT;
+                        if content.len() > limit {
+                            let mut end = limit;
+                            while !content.is_char_boundary(end) {
+                                end -= 1;
+                            }
+                            parts.push(format!("[{tool}] {}...[truncated]", &content[..end]));
+                        } else {
+                            parts.push(format!("[{tool}] {content}"));
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(text) = object
+                        .get("result")
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.is_empty())
+                        .or_else(|| {
+                            object
+                                .get("content")
+                                .and_then(Value::as_str)
+                                .filter(|text| !text.is_empty())
+                        })
+                    {
+                        parts.push(text.to_string());
+                    }
+                }
+            }
+        }
+        if !parts.is_empty() {
+            return parts.join("");
+        }
+    }
+
+    raw.to_string()
+}
+
+/// The text of Anthropic content blocks, joined.
+fn text_blocks(blocks: &[Value]) -> String {
+    blocks
+        .iter()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("")
 }
 
 // ---------------------------------------------------------------------------
@@ -1335,5 +1777,197 @@ mod tests {
             !headers.contains_key(AUTHORIZATION),
             "Authorization (Bearer) should not be set when X-Api-Key is used"
         );
+    }
+
+    // -- agent chat over HTTP ----------------------------------------------
+
+    #[test]
+    fn run_status_defaults_deserialize() {
+        let status: RunStatus = serde_json::from_value(serde_json::json!({ "finished": true }))
+            .expect("decode run status");
+        assert!(status.finished);
+        assert!(status.status.is_empty());
+        assert!(status.output_text.is_none());
+        assert!(status.error.is_none());
+    }
+
+    #[test]
+    fn message_answers_decode_a_background_run_and_a_direct_reply() {
+        let run: MessageAnswer = serde_json::from_value(serde_json::json!({ "run_id": "run-123" }))
+            .expect("decode run answer");
+        assert_eq!(run.run_id.as_deref(), Some("run-123"));
+        assert!(run.response.is_none());
+
+        let direct: MessageAnswer = serde_json::from_value(serde_json::json!({
+            "response": "done",
+            "reasoning": "looked at the diff"
+        }))
+        .expect("decode direct answer");
+        assert!(direct.run_id.is_none());
+        assert_eq!(direct.response.as_deref(), Some("done"));
+        assert_eq!(direct.reasoning.as_deref(), Some("looked at the diff"));
+    }
+
+    #[test]
+    fn health_urls_strip_a_trailing_slash() {
+        assert_eq!(
+            serve_health_url("http://localhost:6677/"),
+            "http://localhost:6677/api/health"
+        );
+        assert_eq!(
+            serve_health_url("http://localhost:6677"),
+            "http://localhost:6677/api/health"
+        );
+        assert_eq!(
+            sidecar_health_url("http://127.0.0.1:8081/"),
+            "http://127.0.0.1:8081/health"
+        );
+    }
+
+    #[test]
+    fn sidecar_lookup_reads_the_registry_and_adds_the_scheme() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::agents_registry::registry_path(dir.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"[{"name":"bare","pid":1,"bind":"127.0.0.1:8081","domain":"general","started_at":"2026-01-01T00:00:00Z"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            registered_sidecar("bare", dir.path()).as_deref(),
+            Some("http://127.0.0.1:8081")
+        );
+        assert_eq!(registered_sidecar("other", dir.path()), None);
+    }
+
+    #[test]
+    fn extract_clean_text_reads_plain_text_json_and_stream_json() {
+        assert_eq!(extract_clean_text("hello world"), "hello world");
+        assert_eq!(
+            extract_clean_text(r#"{"result": "The answer is 42"}"#),
+            "The answer is 42"
+        );
+        assert_eq!(extract_clean_text(r#"{"content": "Hi there"}"#), "Hi there");
+        assert_eq!(
+            extract_clean_text(
+                r#"[{"type":"text","text":"Hello"},{"type":"text","text":" world"}]"#
+            ),
+            "Hello world"
+        );
+        assert_eq!(
+            extract_clean_text("{\"result\": \"part1\"}\n{\"result\": \"part2\"}"),
+            "part1part2"
+        );
+        // The Claude CLI's `--output-format stream-json`.
+        let stream = r#"{"type":"system","subtype":"init","cwd":"/tmp","session_id":"abc"}
+{"type":"assistant","message":{"model":"claude-sonnet-4-6","content":[{"type":"text","text":"Hello! How can I help?"}]}}
+{"input_tokens":10,"cache_creation_input_tokens":0}
+{"type":"result","subtype":"success","is_error":false,"result":"Hello! How can I help?","duration_ms":2000}"#;
+        assert_eq!(
+            extract_clean_text(stream),
+            "Hello! How can I help?Hello! How can I help?"
+        );
+        let result_only = r#"{"type":"system","subtype":"init","cwd":"/tmp"}
+{"type":"result","subtype":"success","result":"Hi there."}"#;
+        assert_eq!(extract_clean_text(result_only), "Hi there.");
+        // JSON in no known shape comes back as it is.
+        assert_eq!(extract_clean_text(r#"{"foo": "bar"}"#), r#"{"foo": "bar"}"#);
+    }
+
+    /// A stand-in for roko serve: its message route answers with `message`,
+    /// and its run status route with `status` and `run`.
+    async fn serve_stand_in(message: Value, status: axum::http::StatusCode, run: Value) -> String {
+        use axum::Json;
+        use axum::routing::{get, post};
+
+        let app = axum::Router::new()
+            .route(
+                "/api/agents/{id}/message",
+                post(move || {
+                    let message = message.clone();
+                    async move { Json(message) }
+                }),
+            )
+            .route(
+                "/api/run/{id}/status",
+                get(move || {
+                    let run = run.clone();
+                    async move { (status, Json(run)) }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    fn chat_through(url: &str) -> HttpChatBackend {
+        HttpChatBackend::new(
+            Client::new(),
+            "agent-1",
+            ChatEndpoint::Serve(url.to_string()),
+            true,
+        )
+    }
+
+    /// MISC-04: a run serve answers 404 for, as a restarted serve does,
+    /// ends the turn with that error instead of being polled every 500 ms
+    /// forever.
+    #[tokio::test]
+    async fn a_run_serve_forgot_fails_the_turn_instead_of_polling_forever() {
+        let url = serve_stand_in(
+            serde_json::json!({ "run_id": "run-1" }),
+            axum::http::StatusCode::NOT_FOUND,
+            serde_json::json!({ "error": "run not found" }),
+        )
+        .await;
+        let outcome =
+            tokio::time::timeout(Duration::from_secs(10), chat_through(&url).send("hi")).await;
+        let error = match outcome {
+            Ok(Err(error)) => error,
+            Ok(Ok(_)) => panic!("a 404 status poll is no reply"),
+            Err(_) => panic!("still polling after 10 s a run serve answers 404 for"),
+        };
+        assert!(format!("{error:#}").contains("404"), "{error:#}");
+    }
+
+    /// MISC-04: a reply that reports no usage has no token counts, rather
+    /// than counts guessed from its length, and no model.
+    #[tokio::test]
+    async fn a_reply_without_usage_has_no_token_counts() {
+        let url = serve_stand_in(
+            serde_json::json!({ "run_id": "run-1" }),
+            axum::http::StatusCode::OK,
+            serde_json::json!({ "finished": true, "status": "completed", "output_text": "hi there" }),
+        )
+        .await;
+        let reply = chat_through(&url).send("hello").await.expect("reply");
+        assert_eq!(reply.text, "hi there");
+        assert_eq!(reply.model, None);
+        assert_eq!((reply.input_tokens, reply.output_tokens), (None, None));
+
+        let direct = serve_stand_in(
+            serde_json::json!({ "response": "{\"result\": \"done\"}", "input_tokens": 12 }),
+            axum::http::StatusCode::OK,
+            Value::Null,
+        )
+        .await;
+        let reply = chat_through(&direct).send("hello").await.expect("reply");
+        assert_eq!(reply.text, "done");
+        assert_eq!((reply.input_tokens, reply.output_tokens), (Some(12), None));
+    }
+
+    /// A run that failed is the turn's error, with what serve said of it.
+    #[tokio::test]
+    async fn a_failed_run_is_the_turns_error() {
+        let url = serve_stand_in(
+            serde_json::json!({ "run_id": "run-1" }),
+            axum::http::StatusCode::OK,
+            serde_json::json!({ "finished": true, "status": "failed", "error": "provider down" }),
+        )
+        .await;
+        let error = chat_through(&url).send("hello").await.unwrap_err();
+        assert_eq!(format!("{error:#}"), "agent error: provider down");
     }
 }

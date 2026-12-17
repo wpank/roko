@@ -4,17 +4,15 @@ use anyhow::Result;
 use ratatui::text::{Line, Span};
 use serde_json::json;
 
+use super::scrollback::Scrollback;
 use super::session::{
-    active_model_name, active_system_prompt, apply_model_switch, current_model_name, preview_text,
-    session_banner_label,
+    active_model_name, apply_model_switch, current_model_name, preview_text, session_banner_label,
 };
-use super::types::{ChatSession, DispatchMode, Phase};
-use crate::auth_detect::AuthMethod;
-use crate::chat_session::SlashResult;
+use super::types::{ChatBackend, ChatSession, Phase};
 use crate::inline::primitives::CostMeter;
 use crate::inline::styled;
 use crate::inline::symbols;
-use crate::inline::terminal::InlineTerminal;
+use crate::serve_client::ChatEndpoint;
 use crate::tui::Theme;
 
 // ---------------------------------------------------------------------------
@@ -53,6 +51,37 @@ fn git_diff_stat(dir: &std::path::Path) -> String {
     )
 }
 
+/// `/changes`: the files in `dir` whose content differs from the last
+/// commit, one per line with the lines it adds and deletes (`binary` for a
+/// binary file). It never writes `.git/index` (bug-6a3ff4):
+/// `diff.autoRefreshIndex=false` stops the stat refresh `git diff` would
+/// write back, and a `--numstat` diff compares contents, so a file whose
+/// time alone moved is not listed, as a `--name-status` diff would list it
+/// once the refresh is off. Lines that are not numstat rows, such as git's
+/// error when `dir` is no repository, are passed on as they are.
+fn git_changes(dir: &std::path::Path) -> String {
+    let numstat = shell_output_in(
+        dir,
+        "git",
+        &[
+            "-c",
+            "diff.autoRefreshIndex=false",
+            "diff",
+            "--numstat",
+            "HEAD",
+        ],
+    );
+    numstat
+        .lines()
+        .map(|line| match line.splitn(3, '\t').collect::<Vec<_>>()[..] {
+            ["-", "-", path] => format!("{path}  binary"),
+            [added, deleted, path] => format!("{path}  +{added} -{deleted}"),
+            _ => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// [`shell_output`] in `dir`.
 fn shell_output_in(dir: &std::path::Path, cmd: &str, args: &[&str]) -> String {
     std::process::Command::new(cmd)
@@ -73,7 +102,7 @@ fn shell_output_in(dir: &std::path::Path, cmd: &str, args: &[&str]) -> String {
 
 /// Push shell output as scrollback lines (truncated to max_lines).
 fn push_shell_output(
-    term: &mut InlineTerminal,
+    term: &mut dyn Scrollback,
     theme: &Theme,
     label: &str,
     output: &str,
@@ -112,79 +141,435 @@ fn read_roko_toml() -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Agent session slash commands
+// The agent session's settings
 // ---------------------------------------------------------------------------
+//
+// `/system`, `/model`, `/effort`, `/tools`, `/mcp`, `/context` and `/reset`
+// show and change the in-process agent session, in its words ("config ...").
+// A chat over HTTP has no agent session: the agent's settings live where it
+// runs, and these commands show what the chat itself holds instead.
 
-/// Let `ChatAgentSession` handle slash commands that mutate its own state.
-pub(crate) fn handle_agent_session_slash_command(
-    text: &str,
+/// A slash command's first word and the rest, trimmed.
+fn command_word(cmd: &str) -> (&str, &str) {
+    match cmd.split_once(char::is_whitespace) {
+        Some((word, rest)) => (word, rest.trim()),
+        None => (cmd, ""),
+    }
+}
+
+/// A setting's new or current value, as the agent session reports it.
+fn config_line(term: &mut dyn Scrollback, theme: &Theme, message: &str) -> std::io::Result<()> {
+    term.push_lines(&[styled::continuation(theme, "config", message, None)])
+}
+
+/// A setting the agent session refused.
+fn error_line(term: &mut dyn Scrollback, theme: &Theme, message: &str) -> std::io::Result<()> {
+    term.push_lines(&[styled::continuation(theme, "error", message, None)])
+}
+
+/// A command the chat does not know.
+fn unknown_command(term: &mut dyn Scrollback, theme: &Theme, cmd: &str) -> std::io::Result<()> {
+    term.push_lines(&[styled::continuation(
+        theme,
+        "command",
+        &format!("command: {cmd}"),
+        Some("try /help"),
+    )])
+}
+
+/// `/system [text]`: show or set the system prompt.
+fn system_command(
+    arg: &str,
     session: &mut ChatSession,
-    term: &mut InlineTerminal,
+    term: &mut dyn Scrollback,
     theme: &Theme,
-) -> Result<Option<bool>> {
-    let trimmed = text.trim();
-    if !trimmed.starts_with('/') {
-        return Ok(None);
+) -> std::io::Result<()> {
+    if let ChatBackend::Session(agent) = &mut session.backend {
+        let message = if arg.is_empty() {
+            format!(
+                "Current system prompt ({} chars): {}",
+                agent.system_prompt.chars().count(),
+                preview_text(&agent.system_prompt, 200)
+            )
+        } else {
+            agent.system_prompt = arg.to_string();
+            format!("System prompt set ({} chars)", arg.chars().count())
+        };
+        session.system_message = Some(agent.system_prompt.clone());
+        return config_line(term, theme, &message);
     }
-
-    let result = {
-        session
-            .agent_session
-            .as_mut()
-            .map(|agent_session| agent_session.handle_slash_command(trimmed))
-    };
-
-    let Some(result) = result else {
-        return Ok(None);
-    };
-
-    match result {
-        SlashResult::Updated(msg) => {
-            if trimmed.starts_with("/system") || trimmed.starts_with("/reset") {
-                session.system_message = active_system_prompt(session);
-            }
-            if trimmed.starts_with("/reset") {
-                session.conversation.clear();
-                session.turn_count = 0;
-                session.cost = CostMeter::new();
-                session.last_prompt = None;
-            }
-            term.push_lines(&[styled::continuation(theme, "config", &msg, None)])?;
-            Ok(Some(false))
-        }
-        SlashResult::Display(text) => {
-            let mut lines: Vec<Line<'static>> = Vec::new();
-            for (idx, line) in text.lines().enumerate() {
-                if idx == 0 {
-                    let parts: Vec<&str> = line.splitn(2, "  ").collect();
-                    let (label, value) = if parts.len() == 2 {
-                        (parts[0].to_string(), parts[1].to_string())
-                    } else {
-                        (String::new(), line.to_string())
-                    };
-                    lines.push(styled::section_start(theme, &label, &value, None));
-                } else if line.trim().is_empty() {
-                    continue;
-                } else {
-                    let trimmed_line = line.trim_start_matches("  ");
-                    let parts: Vec<&str> = trimmed_line.splitn(2, "  ").collect();
-                    let (label, value) = if parts.len() == 2 {
-                        (parts[0].trim().to_string(), parts[1].trim().to_string())
-                    } else {
-                        (String::new(), trimmed_line.to_string())
-                    };
-                    lines.push(styled::continuation(theme, &label, &value, None));
-                }
-            }
-            term.push_lines(&lines)?;
-            Ok(Some(false))
-        }
-        SlashResult::Error(msg) => {
-            term.push_lines(&[styled::continuation(theme, "error", &msg, None)])?;
-            Ok(Some(false))
-        }
-        SlashResult::Unknown(_) | SlashResult::NotACommand => Ok(None),
+    if !arg.is_empty() {
+        session.system_message = Some(arg.to_string());
+        return term.push_lines(&[styled::continuation(theme, "system", "set", Some(arg))]);
     }
+    match &session.system_message {
+        Some(message) => term.push_lines(&[styled::continuation(theme, "system", message, None)]),
+        None => term.push_lines(&[styled::continuation(
+            theme,
+            "system",
+            "no system message set",
+            Some("/system <text>"),
+        )]),
+    }
+}
+
+/// `/model [name]`: show the model, or switch to another
+/// ([`apply_model_switch`], which an HTTP chat refuses).
+fn model_command(
+    arg: &str,
+    session: &mut ChatSession,
+    term: &mut dyn Scrollback,
+    theme: &Theme,
+) -> std::io::Result<()> {
+    if arg.is_empty() {
+        return match &session.backend {
+            ChatBackend::Session(_) => config_line(
+                term,
+                theme,
+                &format!("Current model: {}", active_model_name(session)),
+            ),
+            ChatBackend::Http(_) => term.push_lines(&[styled::continuation(
+                theme,
+                "model",
+                "HTTP backend (model set server-side)",
+                None,
+            )]),
+        };
+    }
+    match apply_model_switch(session, arg) {
+        Ok(model) => config_line(term, theme, &format!("Model set to: {model}")),
+        Err(error) => {
+            term.push_lines(&[styled::continuation(theme, "model", &error.message, None)])
+        }
+    }
+}
+
+/// `/effort [level]`: show or set the reasoning effort.
+fn effort_command(
+    arg: &str,
+    session: &mut ChatSession,
+    term: &mut dyn Scrollback,
+    theme: &Theme,
+) -> std::io::Result<()> {
+    if let Some(agent) = session.backend.agent_session_mut() {
+        return match arg {
+            "" => config_line(term, theme, &format!("Current effort: {}", agent.effort)),
+            "low" | "medium" | "high" | "max" => {
+                agent.effort = arg.to_string();
+                config_line(term, theme, &format!("Effort set to: {arg}"))
+            }
+            other => error_line(
+                term,
+                theme,
+                &format!("Invalid effort level: {other} (use low/medium/high/max)"),
+            ),
+        };
+    }
+    let line = match arg {
+        "" => styled::continuation(
+            theme,
+            "effort",
+            "current: medium",
+            Some("use: low, medium, high, max"),
+        ),
+        "low" | "medium" | "med" | "high" | "max" => {
+            styled::continuation(theme, "effort", &format!("set to {arg}"), None)
+        }
+        _ => styled::continuation(
+            theme,
+            "effort",
+            &format!("unknown level: {arg}"),
+            Some("use: low, medium, high, max"),
+        ),
+    };
+    term.push_lines(&[line])
+}
+
+/// `/tools [names]`: show or set the tools the agent session allows. Over
+/// HTTP, `/tools` lists roko's builtin tools.
+fn tools_command(
+    cmd: &str,
+    arg: &str,
+    session: &mut ChatSession,
+    term: &mut dyn Scrollback,
+    theme: &Theme,
+) -> std::io::Result<()> {
+    if let Some(agent) = session.backend.agent_session_mut() {
+        if arg.is_empty() {
+            return config_line(
+                term,
+                theme,
+                &format!("Current tools: {}", agent.allowed_tools_csv),
+            );
+        }
+        agent.allowed_tools_csv = arg.to_string();
+        return config_line(term, theme, &format!("Tools set to: {arg}"));
+    }
+    if !arg.is_empty() {
+        return unknown_command(term, theme, cmd);
+    }
+    use roko_std::tool::builtin::BUILTIN_TOOL_NAMES;
+
+    let names = BUILTIN_TOOL_NAMES.as_slice();
+    let mut lines = vec![styled::section_start(
+        theme,
+        "tools",
+        &format!("{} builtin tools", names.len()),
+        None,
+    )];
+    for chunk in names.chunks(4) {
+        lines.push(styled::continuation(theme, "tool", &chunk.join("  "), None));
+    }
+    lines.push(styled::section_end(
+        theme,
+        "tip",
+        "resolved from roko-std builtins",
+    ));
+    term.push_lines(&lines)
+}
+
+/// `/mcp [path]`: show or set the agent session's MCP config. Over HTTP,
+/// `/mcp` (or `/mcp reload`) lists the servers of the workspace's MCP config.
+fn mcp_command(
+    cmd: &str,
+    arg: &str,
+    session: &mut ChatSession,
+    term: &mut dyn Scrollback,
+    theme: &Theme,
+) -> std::io::Result<()> {
+    if let Some(agent) = session.backend.agent_session_mut() {
+        if arg.is_empty() {
+            let status = match &agent.mcp_config {
+                Some(path) => format!("MCP config: {}", path.display()),
+                None => "No MCP config".to_string(),
+            };
+            return config_line(term, theme, &status);
+        }
+        let path = std::path::PathBuf::from(arg);
+        if !path.exists() {
+            return error_line(
+                term,
+                theme,
+                &format!("MCP config not found: {}", path.display()),
+            );
+        }
+        agent.mcp_config = Some(path.clone());
+        return config_line(
+            term,
+            theme,
+            &format!("MCP config set to: {}", path.display()),
+        );
+    }
+    if !arg.is_empty() && arg != "reload" {
+        return unknown_command(term, theme, cmd);
+    }
+    let reload = arg == "reload";
+    let candidates = [".roko/mcp.json", ".roko/mcp.toml", "mcp.json"];
+    let Some(path) = candidates
+        .iter()
+        .copied()
+        .find(|path| std::path::Path::new(path).exists())
+    else {
+        return term.push_lines(&[
+            styled::section_start(theme, "mcp", "not configured", None),
+            styled::continuation(theme, "hint", "set agent.mcp_config in roko.toml", None),
+            styled::section_end(theme, "docs", "see: roko config show"),
+        ]);
+    };
+    let mut lines = vec![
+        styled::section_start(
+            theme,
+            "mcp",
+            if reload { "reloaded" } else { "configured" },
+            None,
+        ),
+        styled::continuation(theme, "config", path, None),
+    ];
+    if path.ends_with(".json")
+        && let Ok(raw) = std::fs::read_to_string(path)
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw)
+        && let Some(servers) = value.get("mcpServers").and_then(|s| s.as_object())
+    {
+        for name in servers.keys() {
+            lines.push(styled::continuation(
+                theme,
+                "server",
+                name,
+                Some("configured"),
+            ));
+        }
+    }
+    lines.push(styled::section_end(
+        theme,
+        "tip",
+        "use --mcp-config in roko.toml to override",
+    ));
+    term.push_lines(&lines)
+}
+
+/// `/context`: what the chat runs with.
+fn context_command(
+    session: &ChatSession,
+    term: &mut dyn Scrollback,
+    theme: &Theme,
+) -> std::io::Result<()> {
+    let model = current_model_name(session);
+    match &session.backend {
+        ChatBackend::Session(agent) => {
+            let mcp = agent
+                .mcp_config
+                .as_ref()
+                .map_or_else(|| "none".to_string(), |path| path.display().to_string());
+            let tools = agent
+                .allowed_tools_csv
+                .split(',')
+                .filter(|tool| !tool.is_empty())
+                .count();
+            term.push_lines(&[
+                styled::section_start(theme, "context", "session", None),
+                styled::continuation(theme, "workdir", &agent.workdir.display().to_string(), None),
+                styled::continuation(theme, "model", &model, None),
+                styled::continuation(
+                    theme,
+                    "provider",
+                    &agent.model_selection.provider_kind,
+                    None,
+                ),
+                styled::continuation(theme, "effort", &agent.effort, None),
+                styled::continuation(theme, "tools", &format!("{tools} configured"), None),
+                styled::continuation(theme, "mcp", &mcp, None),
+                styled::continuation(
+                    theme,
+                    "api turns",
+                    &agent.api_history.len().to_string(),
+                    None,
+                ),
+                styled::continuation(theme, "system", &system_preview(&agent.system_prompt), None),
+            ])
+        }
+        ChatBackend::Http(http) => {
+            let provider = match http.endpoint() {
+                ChatEndpoint::Sidecar(_) => "agent-sidecar",
+                ChatEndpoint::Serve(_) => "roko-serve",
+            };
+            let workdir = std::env::current_dir()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|_| ".".to_string());
+            let mcp = [".roko/mcp.json", ".roko/mcp.toml"]
+                .into_iter()
+                .find(|path| std::path::Path::new(path).exists())
+                .unwrap_or("none");
+            let system = session
+                .system_message
+                .as_deref()
+                .filter(|message| !message.is_empty())
+                .map_or_else(|| "(none)".to_string(), system_preview);
+            let total_tokens = session.cost.input_tokens + session.cost.output_tokens;
+            let tool_count = roko_std::tool::builtin::BUILTIN_TOOL_NAMES.len();
+            term.push_lines(&[
+                styled::section_start(theme, "context", "session", None),
+                styled::continuation(theme, "workdir", &workdir, None),
+                styled::continuation(theme, "model", &model, None),
+                styled::continuation(theme, "provider", provider, None),
+                styled::continuation(theme, "agent", &session.agent_id, None),
+                styled::continuation(theme, "turns", &session.turn_count.to_string(), None),
+                styled::continuation(
+                    theme,
+                    "history",
+                    &format!("{} entries", session.input.history.len()),
+                    None,
+                ),
+                styled::continuation(theme, "tools", &format!("{tool_count} available"), None),
+                styled::continuation(theme, "mcp", mcp, None),
+                styled::continuation(theme, "tokens", &total_tokens.to_string(), None),
+                styled::continuation(theme, "system", &system, None),
+                styled::section_end(
+                    theme,
+                    "cost",
+                    &format!("${:.4}", session.cost.total_cost.max(0.0)),
+                ),
+            ])
+        }
+    }
+}
+
+/// A system prompt's first 200 characters, with its length when it is
+/// longer; `(none)` for an empty one.
+fn system_preview(prompt: &str) -> String {
+    let chars = prompt.chars().count();
+    match chars {
+        0 => "(none)".to_string(),
+        1..=200 => prompt.replace(['\n', '\r'], " "),
+        _ => {
+            let head: String = prompt.chars().take(200).collect();
+            format!("{}... [{chars} chars]", head.replace(['\n', '\r'], " "))
+        }
+    }
+}
+
+/// `/reset`: forget the conversation, its cost and, in process, the agent
+/// session's resume id and API history.
+fn reset_command(
+    session: &mut ChatSession,
+    term: &mut dyn Scrollback,
+    theme: &Theme,
+) -> std::io::Result<()> {
+    session.conversation.clear();
+    session.turn_count = 0;
+    session.cost = CostMeter::new();
+    session.last_prompt = None;
+    match &mut session.backend {
+        ChatBackend::Session(agent) => {
+            agent.session_id = None;
+            agent.api_history.clear();
+            session.system_message = Some(agent.system_prompt.clone());
+            config_line(term, theme, "Session reset: cleared session_id and history")
+        }
+        ChatBackend::Http(_) => {
+            session.system_message = None;
+            term.push_lines(&[styled::continuation(
+                theme,
+                "reset",
+                "conversation cleared",
+                None,
+            )])
+        }
+    }
+}
+
+/// `/history`: the conversation's last 20 messages.
+fn history_command(
+    session: &ChatSession,
+    term: &mut dyn Scrollback,
+    theme: &Theme,
+) -> std::io::Result<()> {
+    if session.conversation.is_empty() {
+        return term.push_lines(&[
+            styled::section_start(theme, "history", "no turns yet", None),
+            styled::section_end(theme, "tip", "send a message to start"),
+        ]);
+    }
+    let mut lines = vec![styled::section_start(
+        theme,
+        "history",
+        &format!("{} turns", session.turn_count),
+        None,
+    )];
+    let start = session.conversation.len().saturating_sub(20);
+    for (i, message) in session.conversation[start..].iter().enumerate() {
+        let badge = format!("{} chars", message.text.chars().count());
+        lines.push(styled::continuation(
+            theme,
+            &format!("#{} {}", start + i + 1, message.role),
+            &preview_text(&message.text, 50),
+            Some(badge.as_str()),
+        ));
+    }
+    lines.push(Line::from(vec![Span::styled(
+        symbols::END.to_string(),
+        theme.muted(),
+    )]));
+    term.push_lines(&lines)
 }
 
 // ---------------------------------------------------------------------------
@@ -195,14 +580,24 @@ pub(crate) fn handle_agent_session_slash_command(
 pub(crate) fn handle_slash_command(
     text: &str,
     session: &mut ChatSession,
-    term: &mut InlineTerminal,
+    term: &mut dyn Scrollback,
     theme: &Theme,
 ) -> Result<bool> {
     let cmd = text.trim();
-    if let Some(exit) = handle_agent_session_slash_command(cmd, session, term, theme)? {
-        return Ok(exit);
-    }
+    let (word, arg) = command_word(cmd);
     match cmd {
+        // =================================================================
+        // The agent session's settings
+        // =================================================================
+        _ if word == "/system" => system_command(arg, session, term, theme)?,
+        _ if word == "/model" => model_command(arg, session, term, theme)?,
+        _ if word == "/effort" => effort_command(arg, session, term, theme)?,
+        _ if word == "/tools" => tools_command(cmd, arg, session, term, theme)?,
+        _ if word == "/mcp" => mcp_command(cmd, arg, session, term, theme)?,
+        _ if word == "/context" => context_command(session, term, theme)?,
+        _ if word == "/reset" => reset_command(session, term, theme)?,
+        "/history" => history_command(session, term, theme)?,
+
         // =================================================================
         // Session & display
         // =================================================================
@@ -346,136 +741,6 @@ pub(crate) fn handle_slash_command(
                 ),
             ])?;
         }
-        "/context" => {
-            let model = current_model_name(session);
-            let provider: String = match &session.dispatch {
-                DispatchMode::Direct { auth } => match auth {
-                    AuthMethod::AnthropicApi { .. } => "anthropic-api".to_string(),
-                    AuthMethod::ClaudeCli => "claude-cli".to_string(),
-                    AuthMethod::CliProvider { label } => format!("{label}-cli"),
-                    AuthMethod::OpenAiCompat { .. } => "openai-compat".to_string(),
-                    AuthMethod::NeedsSetup => "not configured".to_string(),
-                },
-                DispatchMode::Http { is_sidecar, .. } => {
-                    if *is_sidecar {
-                        "agent-sidecar".to_string()
-                    } else {
-                        "roko-serve".to_string()
-                    }
-                }
-                DispatchMode::Session => "session".to_string(),
-            };
-            let workdir = std::env::current_dir()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| ".".to_string());
-            let mcp_status: String = if std::path::Path::new(".roko/mcp.json").exists() {
-                ".roko/mcp.json".to_string()
-            } else if std::path::Path::new(".roko/mcp.toml").exists() {
-                ".roko/mcp.toml".to_string()
-            } else {
-                "none".to_string()
-            };
-            let system_preview: String = match &session.system_message {
-                Some(s) if !s.is_empty() => {
-                    if s.len() > 200 {
-                        format!("{}... [{} chars]", &s[..200], s.len())
-                    } else {
-                        s.clone()
-                    }
-                }
-                _ => "(none)".to_string(),
-            };
-            let total_tokens = session.cost.input_tokens + session.cost.output_tokens;
-            use roko_std::tool::builtin::BUILTIN_TOOL_NAMES;
-            let tool_count = BUILTIN_TOOL_NAMES.len();
-            term.push_lines(&[
-                styled::section_start(theme, "context", "session", None),
-                styled::continuation(theme, "workdir", &workdir, None),
-                styled::continuation(theme, "model", &model, None),
-                styled::continuation(theme, "provider", &provider, None),
-                styled::continuation(theme, "agent", &session.agent_id, None),
-                styled::continuation(theme, "turns", &session.turn_count.to_string(), None),
-                styled::continuation(
-                    theme,
-                    "history",
-                    &format!("{} entries", session.input.history.len()),
-                    None,
-                ),
-                styled::continuation(theme, "tools", &format!("{tool_count} available"), None),
-                styled::continuation(theme, "mcp", &mcp_status, None),
-                styled::continuation(theme, "tokens", &total_tokens.to_string(), None),
-                styled::continuation(theme, "system", &system_preview, None),
-                styled::section_end(
-                    theme,
-                    "cost",
-                    &format!("${:.4}", session.cost.total_cost.max(0.0)),
-                ),
-            ])?;
-        }
-        "/history" => {
-            let is_claude_cli = matches!(
-                &session.dispatch,
-                DispatchMode::Direct {
-                    auth: AuthMethod::ClaudeCli
-                }
-            );
-
-            if session.conversation.is_empty() {
-                let mut lines = vec![styled::section_start(
-                    theme,
-                    "history",
-                    "no turns yet",
-                    None,
-                )];
-                if is_claude_cli {
-                    lines.push(styled::continuation(
-                        theme,
-                        "note",
-                        "Claude CLI manages its own session history",
-                        None,
-                    ));
-                }
-                lines.push(styled::section_end(theme, "tip", "send a message to start"));
-                term.push_lines(&lines)?;
-            } else {
-                let cli_badge = if is_claude_cli {
-                    Some("CLI-managed")
-                } else {
-                    None
-                };
-                let mut lines = vec![styled::section_start(
-                    theme,
-                    "history",
-                    &format!("{} turns", session.turn_count),
-                    cli_badge,
-                )];
-                let start = session.conversation.len().saturating_sub(20);
-                for (i, msg) in session.conversation[start..].iter().enumerate() {
-                    let turn_num = start + i + 1;
-                    let preview = preview_text(&msg.text, 50);
-                    let badge = format!("{} chars", msg.text.chars().count());
-                    lines.push(styled::continuation(
-                        theme,
-                        &format!("#{turn_num} {}", msg.role),
-                        &preview,
-                        Some(badge.as_str()),
-                    ));
-                }
-                if is_claude_cli {
-                    lines.push(styled::continuation(
-                        theme,
-                        "note",
-                        "full history managed by Claude CLI process",
-                        None,
-                    ));
-                }
-                lines.push(Line::from(vec![Span::styled(
-                    symbols::END.to_string(),
-                    theme.muted(),
-                )]));
-                term.push_lines(&lines)?;
-            }
-        }
         "/input-history" => {
             let history = &session.input.history;
             if history.is_empty() {
@@ -577,44 +842,6 @@ pub(crate) fn handle_slash_command(
                 None,
             )])?;
         }
-        _ if cmd.starts_with("/system") => {
-            let msg = cmd.strip_prefix("/system").unwrap().trim();
-            if msg.is_empty() {
-                if let Some(sys) = active_system_prompt(session) {
-                    term.push_lines(&[styled::continuation(theme, "system", &sys, None)])?;
-                } else {
-                    term.push_lines(&[styled::continuation(
-                        theme,
-                        "system",
-                        "no system message set",
-                        Some("/system <text>"),
-                    )])?;
-                }
-            } else {
-                session.system_message = Some(msg.to_string());
-                if let Some(agent_session) = session.agent_session.as_mut() {
-                    agent_session.system_prompt = msg.to_string();
-                }
-                term.push_lines(&[styled::continuation(theme, "system", "set", Some(msg))])?;
-            }
-        }
-        "/reset" => {
-            session.conversation.clear();
-            session.turn_count = 0;
-            session.cost = CostMeter::new();
-            session.last_prompt = None;
-            session.system_message = if session.agent_session.is_some() {
-                active_system_prompt(session)
-            } else {
-                None
-            };
-            term.push_lines(&[styled::continuation(
-                theme,
-                "reset",
-                "conversation cleared",
-                None,
-            )])?;
-        }
         "/cost" => {
             let ratio = session.cost.savings_ratio();
             term.push_lines(&[
@@ -639,108 +866,16 @@ pub(crate) fn handle_slash_command(
             ])?;
         }
         "/provider" | "/auth" => {
-            let info = match &session.dispatch {
-                DispatchMode::Direct { auth } => auth.label(),
-                DispatchMode::Http {
-                    backend_url,
-                    is_sidecar,
-                    ..
-                } => {
-                    format!(
-                        "HTTP {} ({})",
-                        backend_url,
-                        if *is_sidecar { "sidecar" } else { "serve" }
-                    )
+            let info = match &session.backend {
+                ChatBackend::Http(http) => match http.endpoint() {
+                    ChatEndpoint::Sidecar(url) => format!("HTTP {url} (sidecar)"),
+                    ChatEndpoint::Serve(url) => format!("HTTP {url} (serve)"),
+                },
+                ChatBackend::Session(agent_session) => {
+                    session_banner_label(&agent_session.model_selection)
                 }
-                DispatchMode::Session => session
-                    .agent_session
-                    .as_ref()
-                    .map(|agent_session| session_banner_label(&agent_session.model_selection))
-                    .unwrap_or_else(|| "ChatAgentSession".to_string()),
             };
             term.push_lines(&[styled::continuation(theme, "provider", &info, None)])?;
-        }
-        _ if cmd.starts_with("/model") => {
-            let arg = cmd.strip_prefix("/model").unwrap().trim();
-            if arg.is_empty() {
-                let current = match &session.dispatch {
-                    DispatchMode::Direct { auth } => match auth {
-                        AuthMethod::ClaudeCli => "claude CLI (auto)".to_string(),
-                        AuthMethod::CliProvider { label } => format!("{label} CLI (auto)"),
-                        AuthMethod::AnthropicApi { model, .. } => {
-                            let m = model.as_deref().unwrap_or("claude-sonnet-4-6");
-                            format!("{m} (Anthropic API)")
-                        }
-                        AuthMethod::OpenAiCompat {
-                            model, base_url, ..
-                        } => {
-                            let m = model.as_deref().unwrap_or("gpt-5.4-mini");
-                            format!("{m} ({base_url})")
-                        }
-                        AuthMethod::NeedsSetup => "none".to_string(),
-                    },
-                    DispatchMode::Http { .. } => "HTTP backend (model set server-side)".to_string(),
-                    DispatchMode::Session => active_model_name(session),
-                };
-                term.push_lines(&[styled::continuation(theme, "model", &current, None)])?;
-            } else {
-                match apply_model_switch(session, arg) {
-                    Ok(label) => {
-                        term.push_lines(&[styled::continuation(
-                            theme,
-                            "model",
-                            &format!("switched to {label}"),
-                            None,
-                        )])?;
-                    }
-                    Err(error) => {
-                        term.push_lines(&[styled::continuation(
-                            theme,
-                            "model",
-                            &error.message,
-                            error.hint.as_deref(),
-                        )])?;
-                    }
-                }
-            }
-        }
-        _ if cmd.starts_with("/effort") => {
-            let arg = cmd.strip_prefix("/effort").unwrap().trim();
-            if arg.is_empty() {
-                let current = session
-                    .agent_session
-                    .as_ref()
-                    .map(|agent_session| agent_session.effort.as_str())
-                    .unwrap_or("medium");
-                term.push_lines(&[styled::continuation(
-                    theme,
-                    "effort",
-                    &format!("current: {current}"),
-                    Some("use: low, medium, high, max"),
-                )])?;
-            } else {
-                match arg {
-                    "low" | "medium" | "med" | "high" | "max" => {
-                        if let Some(agent_session) = session.agent_session.as_mut() {
-                            agent_session.effort = arg.to_string();
-                        }
-                        term.push_lines(&[styled::continuation(
-                            theme,
-                            "effort",
-                            &format!("set to {arg}"),
-                            None,
-                        )])?;
-                    }
-                    _ => {
-                        term.push_lines(&[styled::continuation(
-                            theme,
-                            "effort",
-                            &format!("unknown level: {arg}"),
-                            Some("use: low, medium, high, max"),
-                        )])?;
-                    }
-                }
-            }
         }
         _ if cmd.starts_with("/gate") => {
             let arg = cmd.strip_prefix("/gate").unwrap().trim();
@@ -1039,7 +1174,7 @@ pub(crate) fn handle_slash_command(
             push_shell_output(term, theme, "branch", &output, 15)?;
         }
         "/changes" => {
-            let output = shell_output("git", &["diff", "--name-status", "HEAD"]);
+            let output = git_changes(std::path::Path::new("."));
             if output.trim().is_empty() {
                 term.push_lines(&[styled::continuation(
                     theme,
@@ -1440,92 +1575,12 @@ pub(crate) fn handle_slash_command(
             }
         }
         "/clear" => {
-            for _ in 0..term.viewport_height() {
+            for _ in 0..term.clear_height() {
                 term.push_blank()?;
             }
         }
 
-        "/tools" => {
-            use roko_std::tool::builtin::BUILTIN_TOOL_NAMES;
-
-            let names = BUILTIN_TOOL_NAMES.as_slice();
-            let mut lines = vec![styled::section_start(
-                theme,
-                "tools",
-                &format!("{} builtin tools", names.len()),
-                None,
-            )];
-
-            for chunk in names.chunks(4) {
-                lines.push(styled::continuation(theme, "tool", &chunk.join("  "), None));
-            }
-
-            lines.push(styled::section_end(
-                theme,
-                "tip",
-                "resolved from roko-std builtins",
-            ));
-            term.push_lines(&lines)?;
-        }
-
-        "/mcp" | "/mcp reload" => {
-            let reload = cmd == "/mcp reload";
-            let candidates = [".roko/mcp.json", ".roko/mcp.toml", "mcp.json"];
-            let found: Option<&str> = candidates
-                .iter()
-                .copied()
-                .find(|p| std::path::Path::new(p).exists());
-
-            if let Some(path) = found {
-                let mut lines = vec![styled::section_start(
-                    theme,
-                    "mcp",
-                    if reload { "reloaded" } else { "configured" },
-                    None,
-                )];
-                lines.push(styled::continuation(theme, "config", path, None));
-
-                if path.ends_with(".json") {
-                    if let Ok(raw) = std::fs::read_to_string(path) {
-                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                            if let Some(servers) = val.get("mcpServers").and_then(|s| s.as_object())
-                            {
-                                for name in servers.keys() {
-                                    lines.push(styled::continuation(
-                                        theme,
-                                        "server",
-                                        name,
-                                        Some("configured"),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-
-                lines.push(styled::section_end(
-                    theme,
-                    "tip",
-                    "use --mcp-config in roko.toml to override",
-                ));
-                term.push_lines(&lines)?;
-            } else {
-                term.push_lines(&[
-                    styled::section_start(theme, "mcp", "not configured", None),
-                    styled::continuation(theme, "hint", "set agent.mcp_config in roko.toml", None),
-                    styled::section_end(theme, "docs", "see: roko config show"),
-                ])?;
-            }
-        }
-
-        _ => {
-            term.push_lines(&[styled::continuation(
-                theme,
-                "command",
-                &format!("command: {cmd}"),
-                Some("try /help"),
-            )])?;
-        }
+        _ => unknown_command(term, theme, cmd)?,
     }
     Ok(false)
 }
@@ -1534,79 +1589,82 @@ pub(crate) fn handle_slash_command(
 mod tests {
     use super::*;
 
-    /// bug-2b0db2: chat's git reads, `/git`, `/diff` and the chat host's
-    /// roko.toml check, only read the person's checkout (bug-399240's rule, a
-    /// view never writes). The index holds stale stat data for the committed
-    /// files, which a plain `git status` or `git diff` refreshes and writes
-    /// back to `.git/index` under `index.lock`. Each read sees a clean tree,
-    /// and `.git/index` keeps its bytes, its inode and its time.
+    /// A checkout whose index holds stale stat data for its two committed
+    /// files, `README.md` and `roko.toml`: their times moved and their bytes
+    /// did not. A plain `git status` or `git diff` refreshes that stat data
+    /// and writes it back to `.git/index` under `index.lock`.
+    #[cfg(unix)]
+    fn stale_checkout() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .current_dir(repo)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_OPTIONAL_LOCKS")
+                .status()
+                .expect("run git");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        for file in ["README.md", "roko.toml"] {
+            std::fs::write(repo.join(file), "x = 1\n").expect("write");
+        }
+        git(&["add", "README.md", "roko.toml"]);
+        git(&["commit", "-q", "-m", "init"]);
+        for file in ["README.md", "roko.toml"] {
+            std::fs::File::options()
+                .write(true)
+                .open(repo.join(file))
+                .expect("open")
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+                .expect("set its time");
+        }
+        dir
+    }
+
+    /// `.git/index`'s bytes, inode and time: a rewrite changes at least one.
+    #[cfg(unix)]
+    fn index_state(repo: &std::path::Path) -> (Vec<u8>, u64, std::time::SystemTime) {
+        use std::os::unix::fs::MetadataExt;
+
+        let index = repo.join(".git/index");
+        let metadata = std::fs::metadata(&index).expect("index metadata");
+        (
+            std::fs::read(&index).expect("read index"),
+            metadata.ino(),
+            metadata.modified().expect("index time"),
+        )
+    }
+
+    /// bug-2b0db2: chat's git reads, `/git`, `/diff`, `/changes` and the chat
+    /// host's roko.toml check, only read the person's checkout (bug-399240's
+    /// rule, a view never writes). Each read of a [`stale_checkout`] sees a
+    /// clean tree, and `.git/index` keeps its bytes, its inode and its time.
     #[cfg(unix)]
     #[test]
     fn chat_git_reads_write_nothing() {
-        use std::os::unix::fs::MetadataExt;
-
-        // A checkout whose index holds stale stat data for its two files.
-        let checkout = || {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let repo = dir.path();
-            let git = |args: &[&str]| {
-                let status = std::process::Command::new("git")
-                    .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-                    .args([
-                        "-c",
-                        "commit.gpgsign=false",
-                        "-c",
-                        "core.hooksPath=/dev/null",
-                    ])
-                    .args(args)
-                    .current_dir(repo)
-                    .env_remove("GIT_DIR")
-                    .env_remove("GIT_WORK_TREE")
-                    .env_remove("GIT_INDEX_FILE")
-                    .env_remove("GIT_OPTIONAL_LOCKS")
-                    .status()
-                    .expect("run git");
-                assert!(status.success(), "git {args:?} failed");
-            };
-            git(&["init", "-q"]);
-            for file in ["README.md", "roko.toml"] {
-                std::fs::write(repo.join(file), "x = 1\n").expect("write");
-            }
-            git(&["add", "README.md", "roko.toml"]);
-            git(&["commit", "-q", "-m", "init"]);
-            // The files' times move and their bytes stay.
-            for file in ["README.md", "roko.toml"] {
-                std::fs::File::options()
-                    .write(true)
-                    .open(repo.join(file))
-                    .expect("open")
-                    .set_modified(
-                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000),
-                    )
-                    .expect("set its time");
-            }
-            dir
-        };
-        let index_state = |repo: &std::path::Path| {
-            let index = repo.join(".git/index");
-            let metadata = std::fs::metadata(&index).expect("index metadata");
-            (
-                std::fs::read(&index).expect("read index"),
-                metadata.ino(),
-                metadata.modified().expect("index time"),
-            )
-        };
-
-        let reads: [(&str, fn(&std::path::Path) -> String); 3] = [
+        let reads: [(&str, fn(&std::path::Path) -> String); 4] = [
             ("/git", git_status_short),
             ("/diff", git_diff_stat),
+            ("/changes", git_changes),
             ("roko_toml_uncommitted", |repo| {
                 crate::chat_host::roko_toml_uncommitted(repo).to_string()
             }),
         ];
         let mut writers = Vec::new();
         for (read, run) in reads {
-            let dir = checkout();
+            let dir = stale_checkout();
             let before = index_state(dir.path());
             let output = run(dir.path());
             assert!(
@@ -1618,5 +1676,24 @@ mod tests {
             }
         }
         assert!(writers.is_empty(), "these rewrote .git/index: {writers:?}");
+    }
+
+    /// bug-6a3ff4: `/changes` on a checkout with stale stat data leaves
+    /// `.git/index` as it was, and names the file whose content changed but
+    /// not the one whose time alone moved.
+    #[cfg(unix)]
+    #[test]
+    fn chat_changes_writes_nothing() {
+        let dir = stale_checkout();
+        std::fs::write(dir.path().join("roko.toml"), "x = 2\n").expect("change roko.toml");
+        let before = index_state(dir.path());
+        let output = git_changes(dir.path());
+        assert_eq!(
+            before,
+            index_state(dir.path()),
+            "/changes rewrote .git/index"
+        );
+        assert!(output.contains("roko.toml"), "{output}");
+        assert!(!output.contains("README.md"), "{output}");
     }
 }

@@ -56,3 +56,9 @@ A verify you write passes: a test that the generated plist names the project's w
 ## Notes
 
 Not part of the 2026-10-19 round.
+
+2026-12-16 (R2-12, work/r2-chat, find-018585): two of the four problems are gone. The daemon builds roko serve's
+server through `serve_runtime::build_server`, so it writes `serve.json` (and the launch token when auth is on), and
+`roko serve status` and plan runs find it; its health probe asks the public `/health`, which answers without the
+token. Still open: the per-user install in `$HOME` on 6677 (plan step 1), the systemd watchdog nothing feeds, and the
+plugin's second login item.

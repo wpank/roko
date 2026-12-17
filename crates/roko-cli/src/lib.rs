@@ -131,7 +131,6 @@ pub mod bootstrap;
 pub mod chain_handler;
 #[cfg(feature = "chain")]
 pub mod chain_registry;
-pub mod chat;
 pub mod chat_history;
 pub mod chat_host;
 pub mod chat_inline;

@@ -48,6 +48,16 @@ and `main` (274), learn.rs `dispatch_learn` (230), index.rs `cmd_index` (222), a
 commands/graph.rs is still compiled twice (lib.rs `#[path]` as `graph_command`, and the binary's
 `commands::graph`), as init was. The other subcommands still destructure struct variants.
 
+2026-12-16 (R2-12, work/r2-chat): research.rs, job.rs and config_cmd.rs's `cmd_plugin` are one documented
+function per subcommand (research's share a `ResearchContext` and `run_research_agent`; `job create` and `job match`
+take `#[derive(Args)]` structs), `dispatch_config` sends `init`, `providers`, `models` and `subscriptions` to one
+function each, `cmd_provider_test` is its selection and its per-kind run, `run_gemini_grounded` builds its agent in
+`gemini_research_agent`, and `cmd_serve` builds its server through `serve_runtime::build_server` (find-018585):
+research.rs, job.rs, config_cmd.rs and show.rs have no function over ~150 lines. What remains: main.rs
+`dispatch_subcommand` and `main`, learn.rs `dispatch_learn`, index.rs `cmd_index`, plan.rs `cmd_plan` and
+`cmd_plan_dir_status`, run_cmd.rs `run_prompt_plan` and `run_with_control_plane`, diagnose.rs `build_graph_report`,
+status.rs `lines` and `collect_details`, server.rs `cmd_deploy_railway`, init_cmd.rs `cmd_init`.
+
 ## Plan
 
 one file per command, each with a thin handler: move `cmd_status` into status.rs, `cmd_run` into run_cmd.rs, `cmd_init` into a new `commands/init_cmd.rs` (and move the library `init` module out of `src/commands/` to `src/init.rs` so paths stop lying), `cmd_index` into `commands/index.rs`, completions into `commands/completions.rs`. Move `build_capture_episode`/`persist_capture_episode` and the preflight helpers into library modules (`runtime_feedback/episodes.rs` already owns episodes per CLAUDE.md). Split `cmd_plan` into one `async fn plan_<sub>(cli, args)` per subcommand with typed `#[derive(Args)]` structs instead of struct-variant destructuring.

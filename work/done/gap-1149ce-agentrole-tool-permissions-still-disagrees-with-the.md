@@ -29,7 +29,7 @@ via = "work-batch"
 size = "M"
 claimed_at = "2026-12-17T10:40:49Z"
 forced = false
-evidence = "c2ddf0fe9 deletes AgentRole::tool_permissions (with role_allowlist and ToolRegistry::for_role/for_call). roko_agent::safety::role_permissions is the one answer, from the role contract policy within the tool loop grant; the network goes to the role whose roko-std profile reads the web (role_reads_the_web, researcher alone); contract-less roles get their profile tools. Delegation, serve meta ceilings and default template tools, ACP role ceiling, RoleProfile::builtin and AgentIdentity read it. agent_role_tool_permissions_follow_the_profiles, a_role_without_a_contract_gets_its_profiles_tools and only_the_researchers_tool_loop_reaches_the_network pass; gap-da31f2 researcher_tool_loop_context_grants_network still passes. roko-agent lib 2074, roko-std 233, roko-core 1978, roko-acp 231 + 21 integration, roko-serve 947, roko-compose 172, roko-cli lib 3600 passed."
+evidence = "c2ddf0fe9 deletes AgentRole::tool_permissions (with role_allowlist and ToolRegistry::for_role/for_call). roko_agent::safety::role_permissions is the one answer, from the role contract policy within the tool loop grant; the network goes to the role whose roko-std profile reads the web (role_reads_the_web, researcher alone); contract-less roles with a profile get its tools, and roles with neither a contract nor a profile get the restricted fallback grant, nothing, as dispatch runs them (the lead fail-closed rule, follow-up commit; a_role_with_neither_contract_nor_profile_gets_the_restricted_grant, red first). Delegation, serve meta ceilings and default template tools, ACP role ceiling, RoleProfile::builtin and AgentIdentity read it. agent_role_tool_permissions_follow_the_profiles, a_role_without_a_contract_gets_its_profiles_tools and only_the_researchers_tool_loop_reaches_the_network pass; gap-da31f2 researcher_tool_loop_context_grants_network still passes. roko-agent lib 2074, roko-std 233, roko-core 1978, roko-acp 231 + 21 integration, roko-serve 947, roko-compose 172, roko-cli lib 3600 passed."
 +++
 
 ## Problem
@@ -102,10 +102,13 @@ What a role may do has one answer, `roko_agent::safety::role_permissions` (`crat
 the tool policy's role grant for the role's contract within its tool loop's grant (`EffectiveToolPolicy::granted`).
 The loop grant gives the network to the role whose roko-std profile reads the web (`roko_std::role_reads_the_web`, the
 researcher alone) when its contract permits it, so gap-da31f2's `researcher_tool_loop_context_grants_network` holds. A
-role roko ships no contract for gets its profile's tools (a contract holding only its profile's denied tools), not
-none; roles no profile restricts (refactorer, merge-resolver, conductor, the testers and validators) therefore get
-read, write, exec and git. Dispatch still runs a contract-less role under the restricted fallback: plan tasks,
-`roko run --role` and ACP declare only roles with a contract (PLAN_TASK_ROLES, bug-db607b). Readers moved: the tool
+role roko ships no contract for but that has a profile (critic, pre-planner, doc-verifier) gets its profile's tools (a
+contract holding only its profile's denied tools), not none. A role with neither a contract nor a profile
+(refactorer, merge-resolver, conductor, the testers and validators) gets what dispatch runs it under, the restricted
+fallback, which grants nothing: the lead's fail-closed rule (2026-12-17), so the meta-agent ceilings agree with
+dispatch (`a_role_with_neither_contract_nor_profile_gets_the_restricted_grant`). Dispatch runs every contract-less role
+under the restricted fallback: plan tasks, `roko run --role` and ACP declare only roles with a contract
+(PLAN_TASK_ROLES, bug-db607b). Readers moved: the tool
 loop's network (`tool_loop_grant`), meta-agent delegation (`validate_delegation_structure`), serve's meta-agent
 ceilings, serve's default template tools (`role_policy` + `EffectiveToolPolicy::check`), ACP's role ceiling,
 `RoleProfile::builtin` (takes the permissions; roko-compose passes `role_permissions`) and `AgentIdentity`.

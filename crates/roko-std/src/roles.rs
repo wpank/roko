@@ -423,9 +423,11 @@ pub fn compose_profile(
 /// names.
 ///
 /// The single authoritative mapping from roles to profiles. `None` for a
-/// role no profile restricts (`"auto-fixer"`, `"refactorer"` and every other
-/// role not listed here: full access, no denials), and for a label that
-/// names no role.
+/// role no profile covers (`"auto-fixer"`, `"refactorer"` and every other
+/// role not listed here), which has no profile-level denials, and for a
+/// label that names no role. What such a role may do then comes from its
+/// contract alone; roko-agent gives a role with neither a contract nor a
+/// profile nothing (`role_permissions`, failing closed).
 #[must_use]
 pub fn role_tool_profile(role: &str) -> Option<&'static RoleToolProfile> {
     match role.to_ascii_lowercase().as_str() {

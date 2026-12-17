@@ -159,11 +159,13 @@ the network stays the researcher's).
 | `scribe`, `doc-verifier` | read, write |
 | `auditor`, `quick-reviewer`, `critic` | read, exec |
 | `strategist`, `architect`, `pre-planner` | read |
-| Every other role (`refactorer`, `merge-resolver`, `conductor`, the testers and validators) | read, write, exec, git: no profile restricts them |
+| Every other role (`refactorer`, `merge-resolver`, `conductor`, the testers and validators) | nothing: with neither a contract nor a profile, it gets the restricted fallback's grant |
 
 The network is the researcher's alone: a tool loop grants it only to the role whose profile
 reads the web (`roko_std::role_reads_the_web`) and whose contract permits it, whatever other
-profiles name the web tools (gap-da31f2). A role roko ships no contract for gets its profile's
-tools here, not none: a contract that holds only the tools its profile denies. Dispatch still
-runs such a role under the restricted fallback (section 2), and a plan task, `roko run --role`
-and ACP declare only roles that have a contract.
+profiles name the web tools (gap-da31f2). A role with a profile but no contract (`critic`,
+`pre-planner`, `doc-verifier`) gets its profile's tools here: a contract that holds only the
+tools its profile denies. A role with neither gets what dispatch runs it under, the restricted
+fallback (section 2), which grants nothing, so safety fails closed and the meta-agent ceilings
+agree with dispatch. Dispatch runs every role without a contract under that fallback, and a
+plan task, `roko run --role` and ACP declare only roles that have a contract.

@@ -2,18 +2,32 @@
 id = "find-19efd2"
 kind = "finding"
 title = "Command handlers are god functions (cmd_plan 1,196 lines, cmd_neuro 476) and util.rs is a grab-bag holding init, run, doctor, replay, index and runtime logic"
-status = "open"
-triage = "unverified"
+status = "done"
+triage = "verified"
 severity = "p2"
 goal = "core"
 size = "L"
 subsystem = ["roko-cli/commands"]
 created = 2026-12-09
-updated = 2026-12-09
+updated = 2026-12-17
+last_verified = 2026-12-17
+last_verified_rev = "4e723c27b"
 source = "audit agent-cmd CMD-16 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/plan.rs::cmd_plan", "crates/roko-cli/src/commands/util.rs", "crates/roko-cli/src/commands/knowledge.rs::cmd_neuro"]
 links = { depends_on = [], blocks = [], related = ["gap-9681d2"], supersedes = [], duplicate_of = "" }
+
+[closed]
+at = 2026-12-17
+at_ts = "2026-12-17T12:57:29Z"
+commit = "4e723c27b"
+by = "commit trailer"
+executor = "claude-agent"
+via = "work-batch"
+size = "L"
+claimed_at = "2026-12-17T10:40:59Z"
+forced = false
+evidence = "No function in crates/roko-cli/src/commands/ is over 150 lines (brace-matched scan; longest 148), util.rs 152 lines: the twelve left (dispatch_learn, cmd_index, cmd_plan, StatusDetails::lines, run_prompt_plan, build_graph_report, cmd_deploy_railway, collect_details, run_with_control_plane, cmd_plan_dir_status, cmd_init, plan_generate) split into documented steps (4e723c27b); plan validate/import take Args structs. main.rs main and dispatch_subcommand filed as find-58fbad. rcargo test -p roko-cli --bin roko 419 passed"
 +++
 
 ## Problem

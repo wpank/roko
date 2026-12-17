@@ -1183,8 +1183,11 @@ fn format_uptime(total_secs: u64) -> String {
     }
 }
 
+/// The signals in the workspace's signal log: the lines of
+/// `.roko/signals.jsonl`, which roko serve and the daemon write, or of the
+/// legacy `engrams.jsonl` when only that exists (bug-a615fd).
 async fn count_signals_processed(workdir: &Path) -> Result<usize> {
-    let path = roko_fs::RokoLayout::for_project(workdir).engrams_path();
+    let path = roko_fs::RokoLayout::for_project(workdir).signals_path_with_fallback();
     match tokio::fs::read_to_string(&path).await {
         Ok(text) => Ok(text.lines().filter(|line| !line.trim().is_empty()).count()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(0),
@@ -1595,7 +1598,7 @@ async fn graceful_shutdown_daemon(
 
 async fn flush_daemon_artifacts(workdir: &Path) -> Result<()> {
     let layout = roko_fs::RokoLayout::for_project(workdir);
-    flush_file(layout.engrams_path()).await?;
+    flush_file(layout.signals_path()).await?;
     flush_file(layout.episodes_path()).await?;
     flush_file(layout.learn_dir().join("heartbeat.json")).await?;
     flush_file(layout.learn_dir().join("heartbeat.jsonl")).await?;
@@ -1867,6 +1870,30 @@ mod tests {
             runtime_dir: PathBuf::from("/tmp/roko-test"),
             session_id: "test-session".into(),
         }
+    }
+
+    /// bug-a615fd: `roko daemon status` and the session status count the
+    /// signal log roko writes, `.roko/signals.jsonl`; the legacy
+    /// `engrams.jsonl` is read only when that log does not exist.
+    #[tokio::test]
+    async fn status_counts_the_signal_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = roko_fs::RokoLayout::for_project(dir.path());
+        std::fs::create_dir_all(layout.root()).unwrap();
+        std::fs::write(layout.signals_path(), "{\"a\":1}\n\n{\"b\":2}\n").unwrap();
+
+        assert_eq!(count_signals_processed(dir.path()).await.unwrap(), 2);
+        let status = crate::status::collect_session_status(dir.path());
+        assert_eq!(status.signal_count, Some(2));
+
+        // A workspace with only the legacy log still counts it.
+        let legacy = tempfile::tempdir().unwrap();
+        let legacy_layout = roko_fs::RokoLayout::for_project(legacy.path());
+        std::fs::create_dir_all(legacy_layout.root()).unwrap();
+        std::fs::write(legacy_layout.engrams_path(), "{}\n{}\n{}\n").unwrap();
+        assert_eq!(count_signals_processed(legacy.path()).await.unwrap(), 3);
+        let status = crate::status::collect_session_status(legacy.path());
+        assert_eq!(status.signal_count, Some(3));
     }
 
     #[test]

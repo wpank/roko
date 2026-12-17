@@ -25,8 +25,7 @@ mod workflow;
 
 /// What a command does when it runs: it shows what it did, or found, in the
 /// scrollback. A command that ends the chat sets [`Phase::Done`].
-type RunCommand =
-    fn(&str, &mut ChatSession, &mut dyn Scrollback, &Theme) -> std::io::Result<()>;
+type RunCommand = fn(&str, &mut ChatSession, &mut dyn Scrollback, &Theme) -> std::io::Result<()>;
 
 /// A `/help` section, in the order `/help` lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -575,12 +574,7 @@ fn error_line(term: &mut dyn Scrollback, theme: &Theme, message: &str) -> std::i
 
 /// How to use a command that needs an argument it was not given.
 fn usage_line(term: &mut dyn Scrollback, theme: &Theme, usage: &str) -> std::io::Result<()> {
-    term.push_lines(&[styled::continuation(
-        theme,
-        "usage",
-        usage,
-        None,
-    )])
+    term.push_lines(&[styled::continuation(theme, "usage", usage, None)])
 }
 
 /// A command the chat does not know.
@@ -668,10 +662,7 @@ mod tests {
             find_command(input).map(|(command, arg)| (command.name, arg))
         }
         assert_eq!(found("/config"), Some(("/config", "")));
-        assert_eq!(
-            found("/config providers"),
-            Some(("/config providers", ""))
-        );
+        assert_eq!(found("/config providers"), Some(("/config providers", "")));
         assert_eq!(
             found("/config set agent.effort high"),
             Some(("/config set", "agent.effort high"))
@@ -686,7 +677,9 @@ mod tests {
         // Every name and alias is one command's alone.
         let mut words: Vec<&str> = SLASH_COMMANDS
             .iter()
-            .flat_map(|command| std::iter::once(command.name).chain(command.aliases.iter().copied()))
+            .flat_map(|command| {
+                std::iter::once(command.name).chain(command.aliases.iter().copied())
+            })
             .collect();
         let all = words.len();
         words.sort_unstable();

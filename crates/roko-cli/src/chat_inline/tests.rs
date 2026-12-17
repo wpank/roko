@@ -1110,7 +1110,10 @@ fn every_slash_command_is_in_help_and_completion() {
             "{} is not in /help: {help:?}",
             command.name
         );
-        for (offered, matches) in [("completion", &completion.matches), ("palette", &palette.matches)] {
+        for (offered, matches) in [
+            ("completion", &completion.matches),
+            ("palette", &palette.matches),
+        ] {
             assert!(
                 matches
                     .iter()

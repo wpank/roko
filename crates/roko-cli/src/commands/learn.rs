@@ -394,19 +394,21 @@ fn learn_lock(
             roko_cli::workspace_lock::acquire_workspace_lock_shared(&workdir.join(".roko"))?,
         ));
     }
-    Ok(match roko_cli::workspace_lock::acquire_read_lock(workdir)? {
-        roko_cli::workspace_lock::ReadLock::Shared(lock) => Some(lock),
-        roko_cli::workspace_lock::ReadLock::BesideServe(serve) => {
-            if !json {
-                eprintln!(
-                    "note: roko serve (PID {}, {}) holds this workspace, so roko learn read it \
+    Ok(
+        match roko_cli::workspace_lock::acquire_read_lock(workdir)? {
+            roko_cli::workspace_lock::ReadLock::Shared(lock) => Some(lock),
+            roko_cli::workspace_lock::ReadLock::BesideServe(serve) => {
+                if !json {
+                    eprintln!(
+                        "note: roko serve (PID {}, {}) holds this workspace, so roko learn read it \
                      without the workspace lock",
-                    serve.pid, serve.url
-                );
+                        serve.pid, serve.url
+                    );
+                }
+                None
             }
-            None
-        }
-    })
+        },
+    )
 }
 
 /// One of the learning-state views `cmd_learn` prints (`all`, `router`,
@@ -428,7 +430,9 @@ async fn run_learn(cli: &Cli, cmd: LearnCmd, json: bool) -> Result<i32> {
         LearnCmd::Efficiency { .. } => learn_view(cli, json, "efficiency").await,
         LearnCmd::Episodes { .. } => learn_view(cli, json, "episodes").await,
         LearnCmd::KnowledgeStats => learn_view(cli, json, "knowledge").await,
-        LearnCmd::Experiments { cmd: sub } => run_experiments(&resolve_workdir(cli), sub, json).await,
+        LearnCmd::Experiments { cmd: sub } => {
+            run_experiments(&resolve_workdir(cli), sub, json).await
+        }
         LearnCmd::Reflexes => {
             let wd = resolve_workdir(cli);
             if json {
@@ -442,7 +446,9 @@ async fn run_learn(cli: &Cli, cmd: LearnCmd, json: bool) -> Result<i32> {
         LearnCmd::Gates => inspect_gates(&resolve_workdir(cli), json),
         LearnCmd::Playbooks => cmd_learn_playbooks(&resolve_workdir(cli)).await,
         LearnCmd::Sections => cmd_learn_sections(&resolve_workdir(cli)).await,
-        LearnCmd::Patterns { graduate } => cmd_learn_patterns(&resolve_workdir(cli), graduate, json),
+        LearnCmd::Patterns { graduate } => {
+            cmd_learn_patterns(&resolve_workdir(cli), graduate, json)
+        }
         LearnCmd::Rungs { runs } => cmd_learn_rungs(&resolve_workdir(cli), runs, json),
         LearnCmd::Probes { cmd } => {
             cmd_learn_probes(&resolve_workdir(cli), cmd.unwrap_or(ProbesCmd::List), json)

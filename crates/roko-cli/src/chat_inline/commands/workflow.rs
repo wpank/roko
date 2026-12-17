@@ -322,12 +322,7 @@ pub(super) fn plan_list(
     }
     let output = shell_output("find", &["plans", "-name", "*.toml"]);
     if output.trim().is_empty() {
-        return term.push_lines(&[styled::continuation(
-            theme,
-            "plans",
-            "no plans found",
-            None,
-        )]);
+        return term.push_lines(&[styled::continuation(theme, "plans", "no plans found", None)]);
     }
     push_shell_output(term, theme, "plans", &output, 20)
 }

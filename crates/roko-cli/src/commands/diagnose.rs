@@ -2840,8 +2840,11 @@ mod tests {
             ],
         );
         let efficiency = RokoLayout::for_project(tmp.path()).efficiency_path();
-        std::fs::write(efficiency, r#"{"plan_id":"plan-1","cost_usd":9.0,"task_id":"t1"}"#)
-            .unwrap();
+        std::fs::write(
+            efficiency,
+            r#"{"plan_id":"plan-1","cost_usd":9.0,"task_id":"t1"}"#,
+        )
+        .unwrap();
 
         let total = collect_total_cost_usd(tmp.path(), "plan-1").expect("the plan's cost");
         assert!((total - 0.08).abs() < 1e-9, "{total}");

@@ -1495,8 +1495,13 @@ async fn cmd_plan_dir_status(
     // (bug-df0e79).
     let graph_status =
         roko_cli::graph_checkpoint::canonical_checkpoint_status_now(workdir, plan_id);
-    let done_tasks =
-        tasks_done_by_run(workdir, plan_id, graph_status, done_from_toml, effective_total);
+    let done_tasks = tasks_done_by_run(
+        workdir,
+        plan_id,
+        graph_status,
+        done_from_toml,
+        effective_total,
+    );
 
     // Derive the human-readable status string.
     let status_str = plan_status_label(graph_status, done_tasks, effective_total);

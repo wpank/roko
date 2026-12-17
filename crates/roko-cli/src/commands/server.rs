@@ -990,8 +990,11 @@ pub(crate) async fn cmd_deploy_railway(
         .environment_id
         .clone()
         .or_else(|| saved_ctx.as_ref().map(|c| c.environment_id.clone()));
-    let backend =
-        RailwayApiBackend::new(token.to_string(), project_id.clone(), environment_id.clone());
+    let backend = RailwayApiBackend::new(
+        token.to_string(),
+        project_id.clone(),
+        environment_id.clone(),
+    );
 
     // 1. roko-serve, the control plane.
     let control_spec = RailwayDeploySpec {
@@ -1019,20 +1022,21 @@ pub(crate) async fn cmd_deploy_railway(
 
     // The other services: the control plane's repository, branch and region,
     // in the project and environment its deploy made or reused.
-    let in_project = |service_name: String,
-                      dockerfile: &str,
-                      healthcheck: &str,
-                      volume: &str,
-                      env_vars: std::collections::HashMap<String, String>| RailwayDeploySpec {
-        project_id: Some(railway_ctx.project_id.clone()),
-        environment_id: Some(railway_ctx.environment_id.clone()),
-        service_name,
-        dockerfile_path: dockerfile.to_string(),
-        healthcheck_path: healthcheck.to_string(),
-        volume_mount_path: volume.to_string(),
-        env_vars,
-        ..control_spec.clone()
-    };
+    let in_project =
+        |service_name: String,
+         dockerfile: &str,
+         healthcheck: &str,
+         volume: &str,
+         env_vars: std::collections::HashMap<String, String>| RailwayDeploySpec {
+            project_id: Some(railway_ctx.project_id.clone()),
+            environment_id: Some(railway_ctx.environment_id.clone()),
+            service_name,
+            dockerfile_path: dockerfile.to_string(),
+            healthcheck_path: healthcheck.to_string(),
+            volume_mount_path: volume.to_string(),
+            env_vars,
+            ..control_spec.clone()
+        };
 
     // 2. mirage, when asked for.
     if with_mirage {

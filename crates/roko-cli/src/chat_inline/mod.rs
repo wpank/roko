@@ -36,6 +36,8 @@ pub use event_loop::{ChatView, run_agent_chat, run_unified_inline};
 
 // Re-exports consumed only by the #[cfg(test)] module below.
 #[cfg(test)]
+pub(crate) use commands::SLASH_COMMANDS;
+#[cfg(test)]
 pub(crate) use input::{CommandPalette, CompletionState, HistorySearch, InputState, fuzzy_match};
 #[cfg(test)]
 pub(crate) use output::{error_suggestions, reading_time};
@@ -44,8 +46,6 @@ pub(crate) use session::{
     active_model_name, apply_model_switch, session_banner_label, thinking_label, truncate_str,
     turn_result_to_dispatch_result,
 };
-#[cfg(test)]
-pub(crate) use commands::SLASH_COMMANDS;
 #[cfg(test)]
 pub(crate) use types::{ChatBackend, ChatInlineDispatchError, ChatSession, Phase};
 

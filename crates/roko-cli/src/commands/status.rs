@@ -236,7 +236,6 @@ impl StatusDetails {
                 ));
             }
         }
-
     }
 
     /// The most recent run, or episode.
@@ -322,7 +321,6 @@ impl StatusDetails {
                 ));
             }
         }
-
     }
 
     /// The cost ledger's summary, when it has one.
@@ -358,7 +356,6 @@ impl StatusDetails {
                 ));
             }
         }
-
     }
 
     /// The c-factor, when it was asked for.
@@ -391,7 +388,6 @@ impl StatusDetails {
                 ));
             }
         }
-
     }
 }
 

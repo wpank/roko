@@ -2341,12 +2341,9 @@ mod tests {
 
     /// A daemon's state for `workdir` with its IPC server listening, and the
     /// token that stops the server.
-    async fn daemon_ipc_for(
-        workdir: &Path,
-    ) -> (Arc<AppState>, CancellationToken, JoinHandle<()>) {
+    async fn daemon_ipc_for(workdir: &Path) -> (Arc<AppState>, CancellationToken, JoinHandle<()>) {
         let deploy_backend = Arc::from(
-            roko_serve::deploy::create_backend("manual", None, None, None)
-                .expect("manual backend"),
+            roko_serve::deploy::create_backend("manual", None, None, None).expect("manual backend"),
         );
         let runtime = crate::serve_runtime::RokoCliRuntime::new(
             crate::config::Config::default(),

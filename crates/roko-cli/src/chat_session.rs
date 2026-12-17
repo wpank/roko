@@ -1126,7 +1126,11 @@ impl StreamedTurn {
     /// ([`separate_assistant_messages`]), so that the reply, the terminal and
     /// the live view show the same text. The session's id is the `system`
     /// event's until the `result` event names one.
-    async fn forward(&mut self, mut event: AgentRuntimeEvent, tx: &mpsc::Sender<AgentRuntimeEvent>) {
+    async fn forward(
+        &mut self,
+        mut event: AgentRuntimeEvent,
+        tx: &mpsc::Sender<AgentRuntimeEvent>,
+    ) {
         separate_assistant_messages(&mut event, &self.text, &mut self.after_tool);
         accumulate_tool_event(&mut self.tool_calls, &mut self.pending_tool_ids, &event);
         match &event {
@@ -1750,7 +1754,10 @@ printf '%s\n' '{{"type":"result","session_id":"sess-cap","is_error":false}}'
             .iter()
             .position(|arg| arg == "--add-dir")
             .unwrap_or_else(|| panic!("no isolation flags in {args:?}"));
-        assert_eq!(args.get(start..start + isolation.len()), Some(&isolation[..]));
+        assert_eq!(
+            args.get(start..start + isolation.len()),
+            Some(&isolation[..])
+        );
         let strict = args
             .iter()
             .filter(|arg| *arg == "--strict-mcp-config")
@@ -1815,7 +1822,11 @@ printf '%s\n' '{{"type":"result","session_id":"sess-cap","is_error":false}}'
 
         let (args, _) = captured_run(&captured);
         let passed = flag_value(&args, "--mcp-config").expect("an MCP config flag");
-        assert_ne!(Path::new(passed), roko_mcp, "Claude Code got roko's own file");
+        assert_ne!(
+            Path::new(passed),
+            roko_mcp,
+            "Claude Code got roko's own file"
+        );
         let file: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(captured.join("mcp.json")).expect("the passed MCP config"),
         )

@@ -172,8 +172,10 @@ any structural drift is caught by CI.
 ## 8. Stage Telemetry
 
 Every stage invocation increments an `AtomicU64` counter in `GatewayCounters::stages`.
-The `GatewayStats` struct exposes these as `stage_invocations: HashMap<PipelineStage, u64>`,
-available at `GET /api/gateway/stats`.
+The `GatewayStats` struct exposes these as `stage_invocations: HashMap<PipelineStage, u64>`.
+roko-gateway's own HTTP adapter (`gateway_routes` in `http.rs`) serves them at
+`GET /api/gateway/stats`, but no binary mounts that adapter: roko-serve does not depend on
+roko-gateway.
 
 Additional per-stage telemetry:
 

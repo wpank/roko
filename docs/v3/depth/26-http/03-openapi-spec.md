@@ -42,7 +42,7 @@ OpenAPI document always reflects the built binary version.
 
 ## Tags
 
-The spec is organized into 30 tags that mirror the route domain modules:
+The `tags(...)` block declares these tags, with these descriptions:
 
 | Tag | Description |
 |---|---|
@@ -50,47 +50,40 @@ The spec is organized into 30 tags that mirror the route domain modules:
 | `plans` | Plan CRUD and execution |
 | `run` | Single prompt execution endpoints |
 | `run-observability` | Bounded read-only run evidence and event indexes |
-| `templates` | Template CRUD and deploy endpoints |
 | `deployments` | Cloud deployment endpoints |
 | `agents` | Agent registration and lifecycle endpoints |
-| `research` | Research and enhancement endpoints |
 | `config` | Configuration endpoints |
-| `subscriptions` | Subscription endpoints |
+| `subscriptions` | The relay subscription consumer's status |
 | `webhooks` | Webhook ingress endpoints |
 | `providers` | Provider and routing endpoints |
 | `learning` | Learning and cascade endpoints |
 | `aggregator` | Aggregation and knowledge endpoints |
 | `diagnosis` | Diagnosis endpoints |
 | `extensions` | Loaded extension metadata and health |
-| `surfaces` | Typed StateHub-backed surface projections |
 | `arenas` | Arena lifecycle, attempt execution, and settlement |
 | `registries` | Passport and knowledge registry endpoints |
 | `meta` | Meta-agent lineage proposal and activation |
-| `connectors` | Authenticated connector transport lifecycle |
-| `projections` | StateHub-backed projection and telemetry routes |
 | `feeds` | Feed descriptor CRUD and runtime status |
-| `recipes` | Recipe persistence and pure evaluation |
-| `triggers` | Trigger binding CRUD and manual fire |
-| `dreams` | Dream consolidation cycle and journal |
 | `groups` | Persistent group membership, knowledge, and event APIs |
-| `secrets` | Secret management endpoints |
 | `jobs` | Marketplace job lifecycle and matching |
 | `neuro` | Neuro knowledge query endpoint |
 
+A documented path can name a tag the block does not declare, such as `auth`, `team`,
+`showcase` or `terminal`.
+
 ## Documented Paths
 
-The `paths(...)` block documents the most-used endpoints with `utoipa::path`
-macros. Representative documented operations:
+The `paths(...)` block lists the documented operations, each a `utoipa::path`
+stub. Representative documented operations:
 
 ### Status and Health
 
 - `health` -- `GET /health`
-- `session_status` -- `GET /session`
-- `metrics_summary` -- `GET /metrics`
+- `session_status` -- `GET /status`
 - `dashboard` -- `GET /dashboard`
 - `episodes` -- `GET /episodes`
 - `signals` -- `GET /signals`
-- `operation_status` -- `GET /operation/{id}`
+- `operation_status` -- `GET /operations/{id}`
 
 ### Plans
 
@@ -115,12 +108,17 @@ macros. Representative documented operations:
 
 ### Relay and Subscriptions
 
-- Relay state types: `ReconciliationRecord`, `RelayStreamBinding`,
-  `ServeRelayConnectionStatus`, `SubscriptionRelayStatus`
+- `relay_subscription_status` -- `GET /subscriptions/relay/status`. In a build with
+  the `relay` feature its response is `SubscriptionRelayStatus`, which brings the
+  relay state types it holds into the document; without the feature the path
+  documents its 501 answer and the document carries none of them.
 
 ## Path Documentation Macros
 
-Three helper macros reduce boilerplate for the ~200 documented paths:
+Helper macros reduce boilerplate for the documented paths: `doc_get!`,
+`doc_get_param!` and `doc_post_value!` below, and `doc_put_value!`, `doc_delete!`
+and `doc_delete_param!` for PUT and DELETE routes. A path that needs more, such as
+the relay status route, writes its `#[utoipa::path]` attribute directly.
 
 ### `doc_get!`
 
@@ -192,10 +190,15 @@ The spec follows OpenAPI 3.0 conventions.
 
 ## Limitations
 
-Not every canonical route (counted in `tools/http_route_inventory.snapshot.json`) is documented in the OpenAPI spec. The
-`utoipa::path` macros cover the most-used endpoints (~200 paths). Routes added
-by feature-gated modules (e.g., `chain` under `alloy-backend`) are documented
-only when the feature is enabled at compile time.
+Every method route whose path is under `/api` is documented: the test
+`openapi_documents_every_registered_route` in `openapi.rs` fails when a route
+registered in roko-serve's source is neither in the document nor listed in
+`openapi_undocumented.txt`, and that list is empty. Routes registered with
+`any(...)`, such as the parked groups' 501 answers and the RPC proxy's
+passthrough, have no single method and are left out. The document does not
+depend on the build's features, apart from the relay status route's response
+schema: the chain-family and `/chain/*` routes are in it in every build,
+including a default build, where they answer 501.
 
 Response schemas default to `Value` (arbitrary JSON) for most endpoints rather
 than fully typed schemas. This is a documentation-level limitation; the runtime

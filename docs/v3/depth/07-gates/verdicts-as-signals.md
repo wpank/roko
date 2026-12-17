@@ -98,7 +98,7 @@ Once emitted, the verdict Signal enters the standard cognitive loop:
 Gate verdict emitted
     |
     v
-Substrate.write(verdict_signal)     -- persisted to .roko/engrams.jsonl
+Recorded                           -- a plan run's verdict: .roko/runs/<run>/attempts.jsonl
     |
     v
 Scorer.score(verdict_signal)        -- appraise relevance and urgency

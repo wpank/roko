@@ -278,7 +278,7 @@ pub trait Compose: Cell + Send + Sync {
 }
 ```
 
-**Implementors**: `SystemPromptBuilder` (9-layer prompt assembly with role templates),
+**Implementors**: `SystemPromptBuilder` (9-layer prompt assembly opened by a role identity),
 `ContextComposer`, `PlanComposer`.
 
 **Key property**: The output is always a durable Signal. The input can contain either medium

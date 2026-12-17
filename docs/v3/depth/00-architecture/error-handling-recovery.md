@@ -341,7 +341,8 @@ If the process crashes, the next run recovers via:
    the plan's spend in the checkpoint manifest, graph-fingerprinted Activity resume)
 
 2. **Episode log**: read from `.roko/episodes.jsonl` (append-only, skip corrupt lines)
-3. **Signal log**: read from `.roko/engrams.jsonl` (append-only, skip corrupt lines)
+3. **Signal log**: read from `.roko/signals.jsonl`, or an older workspace's `.roko/engrams.jsonl`
+   when that is missing (append-only, skip corrupt lines)
 4. **Learning state**: load from `.roko/learn/*.json` files. Missing files initialize
    to defaults
 5. **Agent state**: not recoverable. Running agents are lost on crash. The graph

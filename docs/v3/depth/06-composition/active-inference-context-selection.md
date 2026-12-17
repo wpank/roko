@@ -263,7 +263,7 @@ are accurate.
 | Aspect | Status |
 |--------|--------|
 | EFE formula specified | **Specified** |
-| SectionScorer (static fallback) | **Shipped** (6 tests) |
+| SectionScorer (static fallback) | **Shipped** |
 | Active inference EFE scorer | **Designed, not wired** |
 | Track record from episodes | **Designed** (episodes exist) |
 | Belief change via HDC | **Designed** (HDC exists) |

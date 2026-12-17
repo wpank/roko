@@ -11,15 +11,15 @@
 > confinement, verified registry install/publish, fail-fast required-extension startup,
 > Claude CLI MCP (roko's servers in Claude Code's shape), the per-call MCP endpoint for
 > Cursor and Hermes, and MCP servers held to their tiers in roko's own tool loops are live.
-> WASM hooks are not (checked at `7c556bc0a`, 2026-09-29): install still validates the
-> bounded no-import typed ABI for all 23 hooks (`validate_wasm_abi` in
+> WASM hooks are not: publishing and installing a package still validate the bounded
+> no-import typed ABI of its declared hooks (`validate_wasm_abi` in
 > `crates/roko-plugin/src/registry.rs`), but the runtime that executed them was removed
 > with Runner-v2. `WasmExtension::load` (`crates/roko-cli/src/runner/extension_loader.rs`)
 > always fails, so WASM extensions are skipped and no hook runs (section 7).
-> The `DynamicToolRegistry` merges
-> static builtins with plugin-declared tools at runtime, with per-plugin sandbox inheritance.
-> Component-model Store/Bus hostcalls, OpenClaw/legacy one-shot parity, and optional chain
-> handlers remain open product work.
+> A plan run registers each plugin's declarative tools in roko-std's `DynamicToolRegistry`
+> beside the built-ins and runs each through its own handler under OS confinement
+> (section 5.3). Component-model Store/Bus hostcalls, OpenClaw/legacy one-shot parity, and
+> optional chain handlers remain open product work.
 
 **Depends on**: [01-SIGNAL](01-SIGNAL.md) (Signal types),
 [02-CELL](02-CELL.md) (Cell execution model),
@@ -322,9 +322,9 @@ Key features:
 - **Deduplication**: when a plugin tool shares a name with an existing entry, the new entry
   replaces the old one and a `tracing::warn` is emitted. Safety-critical tools (`bash`,
   `read_file`, `write_file`) get an elevated warning.
-- **Sandbox inheritance**: tools registered via `register_plugin()` inherit the plugin's
-  `SandboxConfig`. The config is stored in a side-map keyed by plugin name and accessible
-  via `sandbox_for()` and `sandbox_for_tool()`.
+- **Per-plugin sandbox record**: `register_plugin()` stores a `SandboxConfig` under the
+  plugin's name, which `sandbox_for()` and `sandbox_for_tool()` return. No runtime path
+  reads it: what a plugin tool's command may do is checked by its handler (section 5.3).
 - **Catalog validation**: `validate_tool_catalog()` checks for unhandled tools, duplicate
   names, missing handlers, and deprecated prefixes (`legacy.`, `deprecated.`, `old_`).
 
@@ -347,23 +347,27 @@ impl DynamicToolRegistry {
 }
 ```
 
-### 4.3 Plugin Tool Registry
+### 4.3 Plugin Tools
 
-The `roko-plugin` crate provides a separate `DynamicToolRegistry` for versioned plugin
-tools. Tools are stored as `name@version` keys, supporting multiple versions of the same
-tool name. `resolve_tool()` picks the latest semver when no version is specified.
+roko-plugin has no tool registry of its own. roko-cli's `resolve_plugin_tool_catalog`
+(`crates/roko-cli/src/runner/extension_loader.rs`) builds a `ToolDef` for each `[[tools]]`
+entry of every resolved plugin (`declarative_to_tool_def`) and registers them, beside the
+built-ins, with `DynamicToolRegistry::register_plugin`:
 
-```rust
-// crates/roko-plugin/src/tool_registry.rs
-pub struct RegisteredTool {
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    pub tier: PluginTier,
-    pub schema: serde_json::Value,
-    pub source_plugin: Option<String>,
-}
-```
+| Field | A plugin tool's value |
+|---|---|
+| `name` | `<plugin>.<tool>`; a tool name that already has a dot is kept as it is |
+| `category` | `Exec` |
+| `permission` | the plugin's capabilities (section 5.4): `read` from `filesystem_read`, `write` from `filesystem_write`, `exec` from `exec`, `network` from `network_egress`; never `git` |
+| `parameters` | any JSON object; the command receives the call's arguments as JSON in `ROKO_TOOL_ARGS` |
+| `timeout_ms` | the tool's `timeout_ms` (default 30000) |
+| `concurrency` | `Serial` |
+| `source` | `ToolSource::Plugin { name }` |
+| `metadata` | the tool's `command` and `working_dir` |
+
+Only the highest version of a plugin is loaded (section 6.2). Two plugins can declare one tool
+name only by spelling it with a dot; then the later in load order replaces the earlier, with a
+warning. Building the catalog fails if a plugin tool is left without a handler.
 
 ---
 
@@ -371,170 +375,250 @@ pub struct RegisteredTool {
 
 ### 5.1 Manifest Format
 
-Plugin manifests are TOML files declaring metadata, prompts, profiles, tools, triggers,
-dependencies, and sandbox configuration.
+A plugin is a `plugin.toml` file, parsed into `PluginManifestFile`
+(`crates/roko-plugin/src/manifest.rs`). `discover_plugins` reads the `plugin.toml` in a directory
+and the one in each of its subdirectories. roko looks in three roots, in this order:
+`.roko/extensions/`, `plugins/` and `.roko/plugins/` (where `roko config plugins install` puts a
+local plugin). A manifest in a subdirectory that fails to parse is skipped with a warning; one
+directly in a root stops that root's scan.
 
 ```toml
-[plugin]
-name = "my-plugin"
-version = "1.0.0"
-description = "A description of the plugin"
-author = "Author Name"
+tier = "standard"             # optional: inferred from the contents (section 5.2)
 
-# Tier 1: Prompt templates
+[capabilities]                # optional: inferred when absent (section 5.4)
+exec = true
+filesystem_read = true
+
+[plugin]
+name = "code-review"
+version = "1.0.0"             # a semantic version
+description = "Review prompts and a lint tool"
+author = "Author Name"
+license = "MIT"
+enabled = true                # the default; false leaves the plugin out
+
+[sandbox]                     # the default sandbox of this plugin's tools (section 5.3)
+allowed_paths = ["crates/**"]
+
 [[prompts]]
 name = "pr-review"
 role = "reviewer"
-template = """
-You are a code reviewer. Review the following PR...
-"""
+template = "Review the following PR for correctness and style."
 
-# Tier 2: Tool profile bundles
 [[profiles]]
 name = "read-only"
-allowed_tools = ["read_file", "grep", "glob", "web_search"]
-denied_tools = ["bash", "write_file", "edit_file"]
+allowed_tools = ["read_file", "grep", "glob"]
+denied_tools = ["bash", "write_file"]
 
-# Tier 3: Declarative tool definitions
-[[tools]]
-name = "lint-check"
-description = "Run linter on the current file"
-command = "cargo clippy -- -D warnings"
-timeout_ms = 30000
+[[tools]]                     # an agent calls it as `code-review.fmt-check`
+name = "fmt-check"
+description = "Check the workspace's formatting"
+command = "cargo fmt --all -- --check"
+timeout_ms = 60000
 
-# Dependencies (other plugins required)
-[[dependencies]]
-name = "core-utils"
-version = "1.0.0"
-
-# Event source triggers
 [[triggers]]
-kind = "cron"
-expression = "0 */5 * * * *"
-description = "Run every 5 minutes"
+kind = "webhook"
+path = "/hooks/code-review"
+scope = "write"
 ```
 
-### 5.2 Five Plugin Tiers
+Every table but `[[prompts]]` refuses a key it does not know (`deny_unknown_fields`). Parsing
+(`parse_manifest`) also requires a non-empty name and version; unique prompt, profile and tool
+names; a non-empty command for each tool; a webhook trigger path that starts with `/` and a scope
+among `read`, `write`, `admin`, `agent:write`, `plan:write` and `terminal:write` (`write` when left
+out); a non-empty `signal_kind` for a `signal_match` trigger; capabilities the tier permits
+(section 5.4); and valid sandboxes and commands (section 5.3). `[plugin] tier` is the older place
+for the tier: a manifest may set both only if they agree. `[[dependencies]]` is section 6.1.
 
-Each plugin operates at one tier with a corresponding trust envelope:
+What reads each part:
 
-| Tier | Label | Extension Shape | Default Sandbox |
+| Part | What reads it |
+|---|---|
+| `[[tools]]` | Plan runs (sections 4.3 and 5.3), `roko config plugins list` and `audit` |
+| `[[prompts]]`, `[[profiles]]` | `roko config plugins list` and `audit`, which count and name them. Nothing renders a plugin's template or applies its profile |
+| `[[triggers]]` | `roko serve`, which at startup registers each `webhook` trigger's path and scope with its route guard; `roko config plugins audit` lists every kind (`cron`, `file_watch`, `webhook`, `signal_match`, `manual`). Nothing schedules or fires a plugin's trigger |
+| `[[dependencies]]` | `resolve_plugins` (section 6.1) |
+
+### 5.2 Trust Tiers
+
+`PluginTier` (`crates/roko-core/src/plugin.rs`, re-exported by roko-plugin) is how far a plugin
+is trusted, ordered `Untrusted < Sandboxed < Standard < Trusted < Kernel`. A manifest declares it
+with a top-level `tier`, or `PluginManifestFile::tier` infers it from the contents:
+
+| Tier | Level | Permits | Inferred when the manifest has |
 |---|---|---|---|
-| 1 | Untrusted | Prompt/template bundle (pure data) | No FS, no network, 64 MB / 5 s |
-| 2 | Sandboxed | Configuration profile bundle (pure data) | Worktree read-only, no network, 128 MB / 10 s |
-| 3 | Standard | Declarative tools, MCP servers, subprocess wrappers | Worktree r/w, allowlisted network, 256 MB / 30 s |
-| 4 | Trusted | Native trait implementations | Full FS, full network, 512 MB / 120 s |
-| 5 | Kernel | WASM sandboxed extensions, in-tree code | Unrestricted |
+| `untrusted` | 1 | nothing | `[[prompts]]` and no profiles or tools |
+| `sandboxed` | 2 | filesystem reads | `[[profiles]]` and no tools, or nothing at all (the default) |
+| `standard` | 3 | reads, writes, subprocesses, network | `[[tools]]` |
+| `trusted` | 4 | all of the above, and secrets | never inferred |
+| `kernel` | 5 | all of the above, and secrets | never inferred |
 
-Tier ordering is enforced: `Untrusted < Sandboxed < Standard < Trusted < Kernel`.
+The tier is a ceiling on the plugin's capabilities (section 5.4). roko-std's
+`SandboxConfig::for_tier_level` gives each level's default sandbox record (section 8.2).
 
-### 5.3 Declarative Tool Definitions
+The five extension shapes of earlier specs (prompt bundle, configuration profile, declarative,
+WASM, native code) are `PackageTier`, the tier of an extension manifest, a different file
+(section 8.3).
 
-Declarative tools run shell commands with structured parameters:
+### 5.3 Declarative Tools
+
+A `[[tools]]` entry (`DeclarativeTool`) is a shell command an agent can call. It takes `name`,
+`description`, `command`, `timeout_ms` (default 30000), `working_dir`, `env` and its own
+`[tools.sandbox]`, which overrides the plugin's `[sandbox]`. Under Seatbelt (macOS) a command can
+write files only when the plugin has the `filesystem_write` capability, and only under its allowed
+paths:
 
 ```toml
 [[tools]]
-name = "lint-check"
-description = "Run linter on the current workspace"
-command = "cargo clippy -- -D warnings"
-timeout_ms = 30000
-read_only = false
-working_directory = "."
+name = "build"
+description = "Build the crate"
+command = "cargo build"
+timeout_ms = 120000
+working_dir = "crates/roko-plugin"   # worktree-relative; must be an allowed path
 
-[[tools]]
-name = "format-check"
-description = "Check code formatting"
-command = "cargo +nightly fmt --all -- --check"
-timeout_ms = 15000
-read_only = true
+[tools.sandbox]
+allowed_paths = ["crates/roko-plugin/**"]
+max_output_bytes = 1048576           # the default: 1 MiB of stdout and stderr together
+allow_shell_metacharacters = false   # the default
 ```
 
-Declarative tools go through the same safety pipeline as builtins:
+A sandbox (`SandboxConfig` in roko-plugin's manifest module) has `allowed_paths`, `env_allowlist`,
+`max_output_bytes` and `allow_shell_metacharacters`. When the manifest is parsed:
 
-- Command validation rejects shell metacharacters (`|`, `;`, `&&`, `` ` ``, `$(`, `>`, `<`)
-- Path validation blocks `../` traversal in allowed/denied paths
-- Timeout enforcement via wall-clock limits
-- Sandbox config constraints per plugin tier
+- `allowed_paths` entries and `working_dir` must be worktree-relative, without `..`, and
+  `working_dir` needs a sandbox with at least one allowed path. Duplicate paths and invalid or
+  duplicate `env_allowlist` names are refused.
+- The command may not contain `$(`, a backtick, `|` or `;` unless its sandbox sets
+  `allow_shell_metacharacters = true`.
+
+When an agent calls the tool, its handler (`DeclarativeToolHandler`) checks before it spawns
+anything:
+
+- the plugin's capabilities fit its tier, and it has `exec` at a tier that allows subprocesses;
+- the call's context grants `exec`, and `read`, `write` or `network` for each of
+  `filesystem_read`, `filesystem_write` and `network_egress` the plugin declares;
+- a non-empty `env_allowlist` needs the `secrets` capability, each `env` name must be on it, and an
+  allowlisted name containing `PROXY` needs network egress;
+- the command passes roko-std's `SandboxConfig::validate_command` (no `&&`, `||`, `$(`, `<<`, `>>`,
+  `|`, `;`, backtick, `>`, `<` or `&`) unless `allow_shell_metacharacters` is set;
+- `working_dir` matches an allowed path.
+
+The command then runs as `/bin/sh -c` under OS confinement (`PluginConfinement`): Seatbelt
+(`/usr/bin/sandbox-exec`) on macOS, firejail on Linux, and on a host with neither the call is
+refused. The Seatbelt profile lets the command read anywhere, write under `allowed_paths` only
+when the plugin has `filesystem_write`, and use the network only with `network_egress`; firejail
+runs it with seccomp, no new privileges, every capability dropped, the worktree as its private
+home and, without `network_egress`, no network (it applies no per-path write rules). The
+environment is cleared except for `PATH=/usr/local/bin:/usr/bin:/bin`, the tool's `env`,
+`ROKO_TOOL_ARGS` and, with `secrets`, the allowlisted variables of roko's own environment. The
+command starts in the worktree, or in `working_dir` inside it. It is stopped, with its process
+group, at the shorter of its own timeout and the call's, or when stdout and stderr together pass
+`max_output_bytes` (never more than 16 MiB). A non-zero exit is a tool error that carries the
+output.
 
 ### 5.4 Plugin Capabilities
 
+`PluginCapability` (`crates/roko-core/src/plugin.rs`) is a struct of capability flags, what a
+plugin needs, declared in a top-level `[capabilities]` table:
+
 ```rust
-pub enum PluginCapability {
-    ToolProvider,     // Plugin declares tools
-    EventSource,      // Plugin produces events
-    FeedbackCollector,// Plugin collects outcome feedback
-    PromptTemplate,   // Plugin provides prompt templates
-    ProfileBundle,    // Plugin provides configuration profiles
+pub struct PluginCapability {
+    pub filesystem_read: bool,   // read files within sandbox-allowed paths
+    pub filesystem_write: bool,  // write files within sandbox-allowed paths
+    pub network_egress: bool,    // make outbound network requests
+    pub secrets: bool,           // read allowlisted secrets or environment values
+    pub exec: bool,              // execute a subprocess
 }
 ```
+
+A manifest that declares none gets them from `PluginManifestFile::capabilities`:
+`PluginCapability::declarative_tools()` (`exec` alone) when it has tools, none otherwise.
+`denied_by(tier)` names the declared capabilities a tier does not permit. A manifest with any
+such capability fails to parse, as does one with tools and no `exec`; the tool handler checks the
+same again at each call (section 5.3).
 
 ---
 
-## 6. Signed Dependency Graphs
+## 6. Dependencies and Signed Packages
 
 ### 6.1 Dependency Resolution
 
-Plugin dependencies form a directed acyclic graph resolved via Kahn-style topological sort.
-Before sorting, the resolver validates:
-
-1. **Missing dependencies** -- a plugin requires a name not in the discovered set.
-2. **Version conflicts** -- a dependency constraint the discovered version does not satisfy
-   (minimum version requirement: actual >= constraint).
-3. **Cycles** -- two or more plugins that transitively depend on each other.
-
-```rust
-// crates/roko-plugin/src/dependency.rs
-pub fn resolve_plugin_dependencies(
-    manifests: &[PluginManifestFile],
-) -> Result<Vec<ResolvedPlugin>>;
-
-pub struct ResolvedPlugin {
-    pub name: String,
-    pub version: String,
-    pub load_order: usize,
-    pub depends_on: Vec<String>,
-}
+```toml
+[[dependencies]]
+name = "base-tools"
+version = ">=1.2.0, <2.0.0"   # optional
 ```
 
-### 6.2 Duplicate Detection
+`resolve_plugins` (`crates/roko-plugin/src/manifest.rs`) turns the plugins found in all three
+roots into one load order:
 
-`detect_duplicate_plugins()` scans the manifest set for plugin names that appear more than
-once, reporting all discovered versions and the total count.
+1. Each plugin's version must parse as a semantic version (`semver::Version`), or resolution
+   fails.
+2. Plugins that share a name collapse to one (section 6.2).
+3. Each dependency must name a selected plugin, or resolution fails.
+4. A dependency's `version` is checked against the selected plugin's: a bare version is a minimum
+   (`1.2.0` means `>= 1.2.0`), and one with an operator, `*` or a comma is a `semver::VersionReq`.
+   A constraint that is not met is logged as a warning, and the plugin still loads.
+5. A dependency cycle fails resolution, naming the plugins in it.
+6. The order is a topological sort (Kahn's algorithm): every plugin after its dependencies, and
+   plugins that are ready together in alphabetical order, so the order is deterministic.
+
+The result is a `Vec<LoadedPlugin>`, each a manifest and its directory. A plan run whose plugins
+do not resolve stops before it dispatches anything. Loading the run's extension chain skips the
+plugin manifests with a warning instead (section 8.1).
+
+### 6.2 Duplicate Plugins
+
+When two discovered plugins share a name, `resolve_plugins` keeps the higher semantic version and
+logs the one it skips. Of two equal versions it keeps the one discovered first, so a plugin in
+`.roko/extensions/` wins over the same version in `plugins/`, which wins over one in
+`.roko/plugins/`.
 
 ### 6.3 Signed Packages
 
-The registry subsystem (`crates/roko-plugin/src/registry.rs`) supports:
+The signed package contract (`crates/roko-plugin/src/registry.rs`) is about another file: an
+extension package's `extension.toml` (or `manifest.toml`), roko-core's `ExtensionManifest`
+(section 8.3), not a `plugin.toml`. `roko config plugins publish` and the relay
+(`apps/agent-relay`) use this one module, so their checks cannot drift apart.
 
-- **Package signing** via Ed25519 (`ed25519-dalek`). Each signed package carries the
-  signer's public key and a detached signature over the manifest + contents hash.
-- **Signature verification** at install time. Packages with invalid signatures are rejected.
-- **Authenticated relay publishing** -- `publish_package()` signs and uploads to a configured
-  relay endpoint with bearer-token authentication.
-- **Verified install** -- `install_package()` downloads, verifies the signature, validates
-  the manifest, and extracts contents to the local plugin root.
+- `build_signed_package` collects the package directory's files (no symlinks), parses and
+  validates its manifest, and signs it. Only the `wasm` tier can be published, and its module
+  must pass `validate_wasm_abi` (section 7.2) and be at most 32 MiB.
+- A `RegistryPackage` carries the schema version (`REGISTRY_SCHEMA_VERSION`, 2; schema 1 is still
+  accepted), the name and version, a SHA-256 checksum over the files (each path and its contents,
+  length-prefixed, in path order), the capabilities and dependencies its manifest declares, the
+  dependency version requirements (schema 2), the publisher, the publisher's Ed25519 public key,
+  the signature and the files, base64-encoded.
+- `validate_signed_package` checks the schema, name and publisher; decodes the files (safe
+  relative paths, at most `MAX_PACKAGE_FILES`, 1,024, and `MAX_PACKAGE_BYTES`, 64 MiB);
+  recomputes the checksum; validates the manifest again; checks that the envelope's name,
+  version, capabilities, dependencies and requirements match it; and verifies the Ed25519
+  signature over the canonical envelope (those fields, the checksum and the publisher's key).
 
 ### 6.4 Range-Aware Validation
 
-Dependency version constraints use `semver::VersionReq` for range-aware resolution. The
-resolver accepts any version satisfying the requirement, not just exact matches. The CLI
-`roko config plugins validate` runs the full graph validation offline.
+An install from the relay (section 9.1) takes a name and an optional semantic-version range
+(`name@^1.2`). It asks the relay for the resolved graph of that root and its dependencies
+(`GET <registry>/registry/extensions/<name>/resolve?requirement=<range>`), and
+`validate_resolved_registry_graph` checks the answer before anything is written: each package's
+signature and envelope (section 6.3), one version per name, the requested root last, every
+package after its dependencies, each dependency's selected version inside its requirement, and no
+package the root does not reach. A remote registry must use HTTPS; plain HTTP is allowed only on
+loopback.
 
 ---
 
 ## 7. Bounded Typed WASM Hooks
 
-> **Status (2026-09-29, at `7c556bc0a`): validation only.** The install-time
-> validation in 7.2 runs. Execution does not: the WASM runtime was deleted with
-> Runner-v2, and `WasmExtension::load` (`crates/roko-cli/src/runner/extension_loader.rs`)
-> always returns an error, so a WASM extension is skipped and none of the 23 hooks
-> below is ever called.
+> **Status: validation only.** The checks in 7.2 run when a package is published and installed.
+> Nothing executes a hook: the WASM runtime was deleted with Runner-v2, and `WasmExtension::load`
+> (`crates/roko-cli/src/runner/extension_loader.rs`) always returns an error, so a WASM extension
+> is skipped and none of the 23 hooks below is ever called.
 
 ### 7.1 The 23 Hook Points
 
-Plugin WASM extensions declare which lifecycle hooks they implement. Each hook receives a
-serialized JSON payload (`(ptr: i32, len: i32)`) and returns a status code (`i64`). The
-bounded no-import ABI validates that each declared hook is a correctly typed function export
-in the WASM module.
+A WASM extension declares the lifecycle hooks it implements. Each hook would receive a serialized
+JSON payload (`(ptr: i32, len: i32)`) and return a status code (`i64`).
 
 | # | Hook | When It Fires |
 |---|---|---|
@@ -564,81 +648,84 @@ in the WASM module.
 
 ### 7.2 WASM Validation
 
-Each declared hook must:
+`validate_wasm_abi` (`crates/roko-plugin/src/registry.rs`) checks a package's module:
 
-- Be a function export in the WASM module
-- Accept parameters `(i32, i32)` -- pointer and length of the JSON payload
-- Return `i64` -- status code
+- The module imports nothing from the host, and exports `memory` and a function
+  `roko_alloc: (i32) -> i32`.
+- The manifest declares at least one hook, each one of the 23 names and none twice, and each is
+  a function export of type `(i32, i32) -> i64`.
+- `fuel`, when set, is within 1..=10,000,000 (`MAX_WASM_FUEL`), and `memory_mb` within 1..=256.
 
-Validation runs at install time, not at runtime. Undeclared hooks are not called. Duplicate
-hook declarations are rejected. Unknown hook names fail validation. The fuel limit is
-bounded to a configurable maximum (`MAX_WASM_FUEL`), with optional per-hook memory caps.
+A module may export other functions: only the declared hooks are checked.
 
 ### 7.3 WASM Extension Configuration
 
 ```toml
-[wasm]
-module = "extension.wasm"
-hooks = ["pre_inference", "post_inference", "on_gate"]
-fuel = 10000000        # ~100ms of computation
-memory_mb = 256
+# .roko/extensions/audit-hooks/extension.toml
+[extension]
+name = "audit-hooks"
+version = "1.0.0"
+layer = "cognition"
+tier = "wasm"
+depends_on = ["base-hooks"]
 
-[wasm.permissions]
-network = false
-filesystem = false
+[extension.dependency_requirements]
+base-hooks = "^1.2"
+
+[extension.config]
+module = "hooks.wasm"
+hooks = ["pre_inference", "post_inference", "on_gate"]
+capabilities = ["bus.publish"]
+fuel = 10000000
+memory_mb = 256
 ```
+
+`module` and `hooks` may also sit under `entrypoint`, and `fuel` and `memory_mb` under
+`permissions`. The manifest may also be flat, without the `[extension]` table.
 
 ---
 
-## 8. Strict Plugin Admission
+## 8. Loading Plugins and Extensions
 
-### 8.1 Admission Pipeline
+### 8.1 What a Plan Run Loads
 
-Plugin admission is fail-fast: every check must pass before the plugin is registered.
+A plan run (`crates/roko-cli/src/graph_execution/plan_runner/run_services.rs`) resolves its
+plugins with `resolve_plugin_tool_catalog`, limited to `[agent] extensions` when that list is set:
 
 ```mermaid
 flowchart TD
-    A[Discovery] --> B{Manifest\nParsing}
-    B -->|parse error| X[Reject]
-    B -->|ok| C{Tier\nValidation}
-    C -->|mismatch| X
-    C -->|ok| D{Dependency\nResolution}
-    D -->|missing/cycle/version| X
-    D -->|ok| E{Sandbox\nValidation}
-    E -->|traversal/overlap| X
-    E -->|ok| F{Command\nValidation}
-    F -->|metacharacters| X
-    F -->|ok| G{WASM Hook\nValidation}
-    G -->|bad export/type| X
-    G -->|ok or no WASM| H{Required\nExtensions}
-    H -->|missing| X
-    H -->|ok| I{Catalog\nParity}
-    I -->|unhandled/duplicate| X
-    I -->|ok| J[Register in\nDynamicToolRegistry]
+    A["discover_plugins in .roko/extensions, plugins, .roko/plugins"] --> B{"parse_manifest: schema, tier,<br/>capabilities, sandboxes, commands"}
+    B -->|invalid| S1["skipped with a warning"]
+    B -->|ok| C{"enabled, and named in<br/>[agent] extensions if that is set"}
+    C -->|no| S2["left out"]
+    C -->|yes| D{"resolve_plugins: versions,<br/>dependencies, cycles"}
+    D -->|error| X["the run stops before dispatch"]
+    D -->|ok| E["one ToolDef and one DeclarativeToolHandler per tool;<br/>DynamicToolRegistry::register_plugin"]
+    E --> F{"every plugin tool<br/>has a handler"}
+    F -->|no| X
+    F -->|yes| G["the plugin tools join the run's local tool runtime"]
 
     style A fill:#3498db,color:#fff
-    style J fill:#27ae60,color:#fff
+    style G fill:#27ae60,color:#fff
     style X fill:#e74c3c,color:#fff
 ```
 
-1. **Manifest parsing** -- TOML must deserialize without unknown fields
-   (`#[serde(deny_unknown_fields)]`).
-2. **Tier validation** -- declared or inferred tier must match manifest contents.
-3. **Dependency resolution** -- all declared dependencies must be present and satisfy version
-   constraints (no cycles).
-4. **Sandbox validation** -- `SandboxConfig::validate()` checks for path overlaps, traversal
-   sequences, and impossible configurations.
-5. **Command validation** -- `SandboxConfig::validate_command()` rejects shell metacharacters.
-6. **WASM validation** -- for WASM extensions, every declared hook must be a correctly typed
-   export.
-7. **Required extensions** -- `fail_if_required_extensions_missing()` halts startup if a
-   required plugin is absent.
-8. **Catalog parity** -- `validate_tool_catalog()` ensures every registered tool has a handler
-   or is MCP-dispatched, with no duplicates.
+Each call is then checked by its handler (section 5.3). An agent of roko's own tool loop runs
+plugin tools in process. A Cursor CLI agent, or a Hermes agent over ACP, reaches them through a
+per-call MCP endpoint, and every other provider refuses a run that has plugin tools
+([MCP Integration](depth/05-agent/mcp-integration.md#11-plugin-mcp-integration)).
+
+The resolved plugins also join the run's extension chain as `PluginExtension`s, whose hooks only
+log. There a plugin named in `[agent] extensions` is required, so a name in that list that no
+plugin or extension answers stops the run at startup (section 8.3).
 
 ### 8.2 Sandbox Configuration
 
-Five tiers of sandboxing with ascending permissiveness:
+roko-std's `SandboxConfig` is a different type from a manifest's `[sandbox]` table. It is the
+default a plugin's registry entry records (`for_tier_level`, narrowed to the manifest's allowed
+paths and network), and it gives roko-agent's sandbox levels their path and network bounds
+(`SandboxLevel::effective_policy`, `crates/roko-agent/src/safety/sandbox.rs`: `restrict` takes
+level 3's, `isolate` level 2's, `quarantine` `most_restricted()`).
 
 ```rust
 // crates/roko-std/src/tool/sandbox_config.rs
@@ -651,7 +738,7 @@ pub struct SandboxConfig {
 }
 ```
 
-| Tier | `allowed_paths` | `network_access` | `max_memory_mb` | `max_cpu_seconds` |
+| Level | `allowed_paths` | `network_access` | `max_memory_mb` | `max_cpu_seconds` |
 |---|---|---|---|---|
 | 1 Untrusted | none | false | 64 | 5 |
 | 2 Sandboxed | read-only worktree (`.env`/secrets denied) | false | 128 | 10 |
@@ -659,42 +746,73 @@ pub struct SandboxConfig {
 | 4 Trusted | full | true | 512 | 120 |
 | 5 Kernel | unrestricted | true | 0 (unlimited) | 0 (unlimited) |
 
-Denial takes priority over allowance. Path traversal (`../`) in either list is flagged as a
-validation error.
+Denial takes priority over allowance. `SandboxConfig::validate()` reports a path both allowed and
+denied, `../` in either list, and `**` among the denials while paths are allowed; no load step
+calls it. The memory and CPU caps are recorded, and nothing enforces them.
+
+### 8.3 Extension Manifests
+
+`.roko/extensions/<name>/extension.toml` (or `manifest.toml`) holds roko-core's
+`ExtensionManifest` (`crates/roko-core/src/extension.rs`): a name, a semantic version, a `layer`,
+`depends_on` with `dependency_requirements`, `optional`, `tags`, a `tier` (`PackageTier`),
+`timeout_ms` and a free-form `config`. `scan_extension_manifests` validates each one, and the
+loader adds what it can to the run's extension chain:
+
+| `tier` | What loading does |
+|---|---|
+| `prompt`, `config_profile`, `declarative` | Adds a `ManifestExtension`, which logs its start and runs nothing |
+| `wasm` | Skips it: `WasmExtension::load` always fails (section 7) |
+| `native_rust` | Refuses it: out-of-tree native code is not supported |
+
+A run first fetches from the relay each `[agent] extensions` name that is not installed, when a
+registry is configured (section 9.1). An extension that fails to load is skipped with a warning
+when its manifest says `optional = true`; otherwise the failure, like a configured name found
+nowhere, becomes a startup failure that stops the run before dispatch
+(`load_extensions_for_startup`, `initialize_extensions`).
 
 ---
 
 ## 9. Verified Relay and Install
 
-### 9.1 Registry Architecture
+### 9.1 Publish and Install
 
-The plugin registry supports publish/install/verify operations against a relay server.
+**Publish** (`roko config plugins publish <dir> --publisher <id>`):
 
-**Publish flow:**
+1. The registry is `--registry`, else `ROKO_EXTENSION_REGISTRY_URL`, else `relay.url` (a `ws` or
+   `wss` URL is taken as `http` or `https`).
+2. `build_signed_package` builds and signs the package with the Ed25519 key in
+   `ROKO_EXTENSION_REGISTRY_SIGNING_KEY` (section 6.3).
+3. The CLI posts it to `<registry>/registry/extensions` with the bearer token in
+   `ROKO_EXTENSION_REGISTRY_PUBLISH_TOKEN`. The relay accepts it only from a configured publisher
+   whose token hash and public key match, validates it with `validate_signed_package`, refuses it
+   if its dependencies do not resolve among the packages already published, and stores it; a
+   published version is immutable.
+4. The CLI validates the relay's answer and checks that it is the package it sent.
 
-1. Author writes `manifest.toml` and assembles package contents.
-2. `publish_package()` signs the package with the author's Ed25519 key.
-3. Package is uploaded to the relay endpoint with bearer-token authentication.
-4. Relay validates the signature and stores the package.
+**Install from the relay** (`roko config plugins install <name>` or `<name>@<range>`, when the
+argument is not an existing path):
 
-**Install flow:**
+1. The registry is `ROKO_EXTENSION_REGISTRY_URL`, else `relay.url`.
+2. The resolved graph is fetched and validated (section 6.4), and every package in it again.
+3. An installed root is refused, and so is a dependency installed at another version.
+4. Each package not yet installed is staged and renamed into `.roko/extensions/<name>/`.
 
-1. `install_package()` downloads the package from the relay.
-2. Signature is verified against the embedded public key.
-3. Manifest is validated (tier, dependencies, sandbox).
-4. Contents are extracted to `plugins/<name>/` under the workspace root.
-5. Dependencies are resolved and loaded in topological order.
+**Install from a path** (`roko config plugins install <path>`): the `plugin.toml` (a file, or the
+one in a directory) is validated with `load_manifest` and copied, with the directory's other
+top-level files, to `.roko/plugins/<name>/`.
 
 ### 9.2 CLI Surface
 
 ```bash
-roko config plugins list           # List installed plugins
-roko config plugins install <id>   # Install from relay
-roko config plugins remove <id>    # Uninstall
-roko config plugins audit          # Run full catalog validation
-roko config plugins publish        # Sign and publish to relay
-roko config plugins validate       # Validate dependency graph offline
+roko config plugins list                          # resolved plugins: tier, sandbox, tools (JSON with --json)
+roko config plugins install <path | name[@range]> # a local plugin.toml, or a signed extension from the relay
+roko config plugins remove <name>                 # delete .roko/plugins/<name>/
+roko config plugins audit                         # capabilities, tier violations, catalog issues; exits 1 on any
+roko config plugins publish <dir> --publisher <id> # sign a WASM extension and publish it to the relay
 ```
+
+`audit` resolves the plugin set offline, dependencies included, and runs
+`validate_tool_catalog_with_handler` over the composed catalog.
 
 ---
 
@@ -734,7 +852,7 @@ sequenceDiagram
         P-->>C: ToolResult
     end
 
-    Note over C,S: Tool change notifications trigger<br/>re-discovery and registry update
+    Note over C,S: Tools are listed once, when the<br/>agent's catalog is built
 ```
 
 ```
@@ -805,11 +923,14 @@ MCP tool schemas are converted to Roko `ToolDef` format (`mcp_to_tool_def`,
 
 ### 10.5 Dynamic Registry Merge
 
-The merged registry combines static, plugin, and MCP tools with precedence:
-static > plugin > MCP. Name collisions are resolved by precedence order.
+In roko's own tool loops (`tool_registry_for_options`) the catalog is the local built-ins and
+the run's plugin tools, with each MCP server's tools layered on top
+(`crates/roko-agent/src/mcp/dynamic_registry.rs`). A plugin tool's name always has a dot and a
+local built-in's never does, so those two cannot collide; an MCP tool whose name is already in
+the catalog is dropped with a warning.
 
-Tool change notifications (`notifications/tools/list_changed`) trigger re-discovery and
-registry update.
+MCP tools are discovered when the agent's catalog is built. Nothing handles
+`notifications/tools/list_changed`.
 
 ---
 
@@ -897,15 +1018,18 @@ pub trait EventSource: Send + Sync + 'static {
 }
 ```
 
-Three source kinds are built in:
+roko-plugin has three sources (`crates/roko-plugin/src/lib.rs`):
 
-| Kind | Implementation | Description |
+| Kind | Implementation | What runs it |
 |---|---|---|
-| `Cron` | `CronEventSource` | IANA/DST-aware cron expressions via the `cron` crate |
-| `FileWatch` | `FileWatchEventSource` | `notify::RecommendedWatcher` with debouncing, include/exclude globs |
-| `Webhook` | `GitHubEventSource` | Bridges the `/webhooks/github` HTTP route to the signal pipeline |
+| `Cron` | `CronEventSource`: the `[scheduler]` config's `cron` crate expressions, seconds first, evaluated in UTC | `roko serve`'s scheduler; `roko config events` lists the schedules and their next fire times |
+| `FileWatch` | `FileWatchEventSource`: `notify::RecommendedWatcher` with a 500 ms debounce and include/exclude globs, from `[watcher]` or a list of paths | `roko serve`'s file watcher, and its trigger runtime for a file-watch trigger binding |
+| `Webhook` | `GitHubEventSource`: a channel a webhook route could feed | Nothing outside roko-plugin's tests |
 
-Custom event sources can be registered by plugins via `EventSourceKind::Custom(String)`.
+A cron trigger binding does not use `CronEventSource`: `roko serve`'s trigger runtime has its own
+timezone-aware source ([15-TRIGGERS](15-TRIGGERS.md)). `EventSourceKind::Custom(String)` names any
+other source; only the SDK test's mock uses it. A plugin manifest cannot add an event source
+(section 5.1).
 
 ### 12.2 FeedbackCollector Trait
 
@@ -922,16 +1046,19 @@ pub trait FeedbackCollector: Send + Sync + 'static {
 ```
 
 Each `FeedbackSignal` carries the original episode ID, service name, outcome
-(`Approved`, `Rejected`, `Commented`, `Ignored`, `Merged`), metadata, and timestamp.
+(`Approved`, `Rejected`, `Commented`, `Ignored`, `Merged`), metadata, and timestamp. No
+collector is implemented, and nothing outside roko-plugin's tests
+(`crates/roko-plugin/tests/sdk.rs`) calls one.
 
 ### 12.3 Plugin Builder
 
-Plugins compose event sources and feedback collectors via the fluent `PluginBuilder`:
+`PluginBuilder` assembles a `PluginManifest`: a name, a version, and boxed event sources and
+feedback collectors. It is a different type from the `plugin.toml` schema
+(`PluginManifestFile`, section 5.1), and only roko-plugin's tests build one:
 
 ```rust
-let manifest = PluginBuilder::new("my-plugin")
-    .event_source(CronEventSource::from_config(config))
-    .feedback_collector(GitHubFeedbackCollector::new())
+let plugin = PluginBuilder::new("my-plugin")
+    .event_source(CronEventSource::from_config(scheduler_config))
     .build();
 ```
 
@@ -1049,16 +1176,21 @@ roadmap items. Current tool execution is per-call through the dispatcher.
 | Static registry | `crates/roko-std/src/tool/registry.rs` |
 | Handler dispatch | `crates/roko-std/src/tool/handlers.rs` |
 | Sandbox config | `crates/roko-std/src/tool/sandbox_config.rs` |
-| Plugin manifest | `crates/roko-plugin/src/manifest.rs` |
-| Dependency resolution | `crates/roko-plugin/src/dependency.rs` |
-| Plugin registry (relay/install) | `crates/roko-plugin/src/registry.rs` |
-| Plugin tool registry | `crates/roko-plugin/src/tool_registry.rs` |
+| Plugin manifest, tiers, dependency resolution | `crates/roko-plugin/src/manifest.rs` |
+| Tier and capability types | `crates/roko-core/src/plugin.rs` |
+| Signed packages (relay/install) | `crates/roko-plugin/src/registry.rs` |
 | Event sources/feedback | `crates/roko-plugin/src/lib.rs` |
+| Plugin loading, declarative tool handlers | `crates/roko-cli/src/runner/extension_loader.rs` |
+| Registry install and publish | `crates/roko-cli/src/runner/extension_registry.rs` |
+| `roko config plugins` | `crates/roko-cli/src/commands/config_cmd.rs` |
 | MCP client | `crates/roko-agent/src/mcp/` |
 | Safety layer | `crates/roko-agent/src/safety/` |
 | GitHub MCP tools | `crates/roko-std/src/tool/builtin/github.rs` |
 
 ### 16.2 Key Tests
+
+[Tool Testing](depth/19-tools/tool-testing.md) lists the tests by subject. The ones this page
+leans on:
 
 - `builtin_count_matches` -- `ROKO_BUILTIN_TOOLS.len() == TOOL_COUNT`
 - `no_duplicate_names` -- all tool names are unique
@@ -1068,18 +1200,25 @@ roadmap items. Current tool execution is per-call through the dispatcher.
   nothing
 - `validate_default_registry_has_no_issues` -- clean catalog parity
 - `sandbox_tiers_form_ascending_permissiveness` -- tier ordering invariant
-- `dependency_resolve_diamond` / `dependency_resolve_direct_cycle` -- graph resolution
-- `resolve_tool_semver_numeric_ordering` -- 1.10.0 > 1.9.0 (numeric, not lexicographic)
+- `resolve_plugins_selects_highest_version_and_dependency_order` and
+  `resolve_plugins_rejects_missing_dependencies_and_cycles` (roko-plugin) -- plugin resolution
+- `rejects_capabilities_outside_effective_tier` (roko-plugin) -- the tier bounds a manifest's
+  capabilities
+- `signed_package_rejects_tampered_checksum` (roko-plugin) -- a package changed after signing
+  fails validation
+- `declarative_handler_rechecks_runtime_capabilities_before_spawn` (roko-cli) -- a plugin tool
+  runs only with the call's grants
 
 ### 16.3 Invariants
 
-1. `TOOL_COUNT` matches `ROKO_BUILTIN_TOOLS.len()` at compile time.
-2. Every builtin tool has a handler in `HandlerRegistry`.
+1. `TOOL_COUNT` matches `ROKO_BUILTIN_TOOLS.len()` (`builtin_count_matches`).
+2. Every local built-in tool has a handler (`handler_for`).
 3. Every MCP tool has `ToolSource::Mcp { .. }` and is exempt from local handler checks.
 4. `SandboxConfig::for_tier_level(n)` is at least as permissive as level `n-1`.
-5. Plugin dependency resolution is deterministic (alphabetically sorted seed queue).
+5. Plugin resolution is deterministic: dependencies first, then alphabetical order.
 6. Signed packages with invalid signatures are rejected before any content is extracted.
-7. WASM hooks not declared in the manifest are never invoked.
+7. No WASM hook runs: `WasmExtension::load` always fails.
+8. No plugin tool command starts without OS confinement.
 
 ---
 

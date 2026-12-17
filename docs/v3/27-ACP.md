@@ -732,7 +732,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":
 ### 16.3 Run Tests
 
 ```bash
-cargo test -p roko-acp           # 215 tests (180 inline + 35 integration)
+cargo test -p roko-acp
 ```
 
 ### 16.4 Integration Tests

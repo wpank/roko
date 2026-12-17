@@ -37,20 +37,26 @@ inference gateway to place KV-cache breakpoints for maximum prefix reuse.
 ### Layer 1: Role Identity
 
 The foundation layer. Defines the agent's role, expertise, and behavioral style.
-Each of the 11 role templates provides a distinct identity:
+`role_identity_for` (`crates/roko-compose/src/role_identity.rs`) gives each role its identity
+text; they open like this:
 
 ```
-Strategist:        "You are a technical strategist who decomposes complex tasks..."
-Implementer:       "You are a senior software engineer implementing changes..."
-Reviewer:          "You are a software architect reviewing implementation quality..."
-Scribe:            "You are a technical writer documenting implementations..."
-Conductor:         "You coordinate multi-agent plan execution..."
-Researcher:        "You conduct deep research on technical topics..."
-Refactorer:        "You restructure code without changing behavior..."
-IntegrationTester: "You validate that changes work across system boundaries..."
-QuickReviewer:     "You are a fast-turnaround code reviewer..."
-TaskImplementer:   "You implement a specific, well-defined task..."
+Strategist:        "You are the Strategist. Your job is to analyze the plan and produce a brief..."
+Implementer:       "You are the Implementer. Your job is to write production-quality code..."
+Architect:         "You are the Architect. Review the implementation for code quality."
+Auditor:           "You are the Auditor. Verify the implementation matches the specification."
+QuickReviewer:     "You are the Quick Reviewer. Do a focused single-pass review..."
+Scribe:            "You are the Scribe. Write reference documentation for the implementation."
+Critic:            "You are the Critic. Review the Scribe's documentation for quality..."
+AutoFixer:         "You are the Quick-Fixer. Your ONLY job is to fix the specific issues..."
+IntegrationTester: "You are the Integration Tester. Plans have been merged and you must verify..."
+Refactorer:        "You are the Refactorer. Reshape existing code to improve structure..."
+Researcher:        "You are the Researcher. Gather evidence from the codebase, docs, and runtime..."
+Conductor:         "You are the Conductor. Coordinate execution across agents, phases, and retries..."
 ```
+
+Any other role gets a one-line identity naming its label. An editor session (`roko acp`) and a
+chat open with identities of their own (`PromptSurface`).
 
 Role identity is placed in the System cache tier because it is identical across
 all tasks for the same role. A 20-plan run with 40 Implementer spawns hits the
@@ -395,4 +401,4 @@ identity instructions for token-constrained contexts.
 - [lost-in-the-middle-u-shape.md](lost-in-the-middle-u-shape.md) -- Attention curve
 - [affect-modulated-retrieval.md](affect-modulated-retrieval.md) -- PAD modulation
 - `crates/roko-compose/src/system_prompt_builder.rs` -- Implementation source
-- `crates/roko-compose/src/templates/` -- Role template directory
+- `crates/roko-compose/src/role_identity.rs` -- Role identities

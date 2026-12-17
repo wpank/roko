@@ -305,7 +305,7 @@ entries about the same topic consume the entire budget.
 
 ## 8. Test Coverage
 
-18+ tests in `crates/roko-compose/src/prompt.rs`:
+Tests in `crates/roko-compose/src/prompt.rs`:
 
 - Budget enforcement: sections correctly dropped when budget exceeded
 - Critical guarantee: Critical sections survive even when budget exhausted

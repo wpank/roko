@@ -43,7 +43,7 @@ external Rust projects might depend on.
 | `roko-std` | `roko-std` | Library: default trait implementations |
 | `roko-agent` | `roko-agent` | Library: 12 LLM provider kinds, MCP client |
 | `roko-gate` | `roko-gate` | Library: gates, 7-rung pipeline |
-| `roko-compose` | `roko-compose` | Library: prompt assembly, 11 role templates |
+| `roko-compose` | `roko-compose` | Library: prompt assembly, role identities |
 | `roko-primitives` | `roko-primitives` | Library: HDC vectors, Hamming similarity |
 
 Non-publishable crates get `publish = false` in their `Cargo.toml`.

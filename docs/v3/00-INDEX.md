@@ -31,7 +31,7 @@ loops, and cognitive architecture. Roko aims to be that scaffold, composable and
 domain-agnostic. Today it is code-first (PARTIAL at `7c556bc0a`): its one domain-neutral
 verifier is a shell command (custom `[[gates.rungs]]` and per-task `verify` steps), while
 the default gate ladder runs `cargo build`, `cargo clippy` and `cargo test`
-(`GatesConfig::effective_rungs`), the role templates are code roles, and isolation and
+(`GatesConfig::effective_rungs`), the role identities are code roles, and isolation and
 integration assume git. Empirical evidence supports the scaffold thesis:
 
 - **SWE-bench Verified** (Jimenez et al. 2024): The same Claude Sonnet 3.5 achieves 30-65%
@@ -425,7 +425,7 @@ Agent backends, dispatch, safety, and provider integrations.
 |---|---|---|---|
 | `roko-agent` | `crates/roko-agent/` | 12 LLM provider kinds, pools, MCP, tool loop, safety | Wired |
 | `roko-agent-server` | `crates/roko-agent-server/` | Per-agent HTTP sidecar: /message, /stream, /predictions, /research, /tasks | Wired |
-| `roko-acp` | `crates/roko-acp/` | ACP (Agent Client Protocol) server for Cursor/external agent integration; 180 tests | Wired |
+| `roko-acp` | `crates/roko-acp/` | ACP (Agent Client Protocol) server for Cursor/external agent integration | Wired |
 
 ### Execution and orchestration layer
 
@@ -500,78 +500,57 @@ Standalone MCP servers used by agents via `--mcp-config`.
 
 ### Dependency flow
 
-Dependencies flow strictly downward through the layers:
+Each crate declares a layer in its manifest (`[package.metadata.roko] layer`), and a crate depends
+only on crates of its own layer or a lower one: CI's Layer Check job
+(`cargo run -p roko-layer-check`, `crates/roko-layer-check/`) fails on an edge to a higher layer.
 
 ```
-                    +-----------------+
-                    |  roko-primitives |
-                    |  roko-runtime    |
-                    +---------+-------+
-                              |
-                    +---------v-------+
-                    |    roko-core     |  <-- kernel: Signal, Cell, 8 traits
-                    +---------+-------+
-                              |
-          +-------------------+-------------------+
-          |                   |                   |
-+---------v----+   +----------v-----+   +---------v------+
-|   roko-std   |   |    roko-fs     |   |   roko-gate    |
-|  roko-compose|   |                |   |  roko-plugin   |
-+---------+----+   +----------+-----+   +---------+------+
-          |                   |                   |
-          +-------------------+-------------------+
-                              |
-          +-------------------+-------------------+
-          |                   |                   |
-+---------v-----+  +----------v------+  +---------v-------+
-|  roko-agent   |  |   roko-graph    |  |  roko-conductor |
-|  roko-learn   |  |  roko-execution |  |                 |
-|  roko-neuro   |  |                 |  |                 |
-|  roko-daimon  |  |                 |  |                 |
-|  roko-dreams  |  |                 |  |                 |
-+-------+-------+  +--------+--------+  +--------+--------+
-        |                    |                    |
-        +--------------------+--------------------+
-                             |
-              +--------------v--------------+
-              |    roko-cli (main binary)   |
-              |    roko-serve (HTTP API)    |
-              |    roko-acp (editor ACP)    |
-              |    roko-agent-server        |
-              +-----------------------------+
+Layer 4   roko-cli, roko-serve, roko-acp, roko-agent-server
+Layer 3   roko-gate, roko-conductor, roko-execution
+Layer 2   roko-agent, roko-compose, roko-learn, roko-neuro, roko-dreams, roko-daimon,
+          roko-graph, roko-fs, roko-std, roko-plugin, roko-index, roko-lang-*,
+          roko-mcp-*, roko-chain
+Layer 1   roko-core, roko-runtime
+Layer 0   roko-primitives
 ```
 
-Cross-cutting concerns (`roko-neuro`, `roko-daimon`, `roko-dreams`) are injected via trait
-objects, never via direct imports of higher layers.
+Inside layer 2 the crates depend on one another: roko-learn on roko-agent, roko-neuro on
+roko-learn, roko-dreams on roko-neuro, and roko-compose on all four cognition crates. roko-cli,
+roko-serve and roko-compose use roko-neuro, roko-daimon and roko-dreams directly, not through
+trait objects.
+
+The graph below has an arrow from each crate to a crate that depends on it, read from the
+manifests' normal dependencies (roko-cli's on roko-acp is its default `acp` feature); an edge
+that a longer path implies is left out.
 
 ```mermaid
 graph TD
-    subgraph "Tier 1: Kernel"
+    subgraph "Layers 0-1: Kernel"
         primitives[roko-primitives]
-        runtime[roko-runtime]
         core[roko-core]
+        runtime[roko-runtime]
     end
 
-    subgraph "Tier 2: Protocol Implementations"
+    subgraph "Layer 2: Libraries"
         std[roko-std]
         fs[roko-fs]
-        gate[roko-gate]
-        compose[roko-compose]
         plugin[roko-plugin]
-    end
-
-    subgraph "Tier 3: Agent + Execution + Cognition"
         agent[roko-agent]
         graph_[roko-graph]
+        compose[roko-compose]
         learn[roko-learn]
-        execution[roko-execution]
-        conductor[roko-conductor]
         neuro[roko-neuro]
         daimon[roko-daimon]
         dreams[roko-dreams]
     end
 
-    subgraph "Tier 4: User-Facing Surfaces"
+    subgraph "Layer 3: Checks and Control"
+        gate[roko-gate]
+        conductor[roko-conductor]
+        execution[roko-execution]
+    end
+
+    subgraph "Layer 4: Surfaces"
         cli[roko-cli]
         serve[roko-serve]
         acp[roko-acp]
@@ -579,37 +558,35 @@ graph TD
     end
 
     primitives --> core
-    runtime --> core
-
-    core --> std
+    core --> runtime
     core --> fs
-    core --> gate
-    core --> compose
+    core --> graph_
     core --> plugin
-
+    core --> daimon
+    fs --> std
     std --> agent
-    std --> learn
-    fs --> agent
-    fs --> graph_
-    gate --> graph_
-    gate --> conductor
-    compose --> agent
-
-    agent --> cli
-    agent --> serve
-    agent --> acp
-    agent --> agent_server
-    graph_ --> cli
-    graph_ --> serve
-    execution --> cli
-    execution --> serve
-    execution --> acp
-    learn --> cli
-    learn --> serve
+    graph_ --> agent
+    agent --> learn
+    daimon --> learn
+    learn --> neuro
+    neuro --> dreams
+    dreams --> compose
+    learn --> gate
+    learn --> conductor
+    graph_ --> execution
+    compose --> acp
+    gate --> acp
+    runtime --> acp
+    neuro --> agent_server
+    agent_server --> serve
+    compose --> serve
+    gate --> serve
+    plugin --> serve
+    runtime --> serve
+    serve --> cli
+    acp --> cli
     conductor --> cli
-    neuro -.->|trait object| cli
-    daimon -.->|trait object| cli
-    dreams -.->|trait object| cli
+    execution --> cli
 
     style primitives fill:#dbeafe,stroke:#3b82f6
     style runtime fill:#dbeafe,stroke:#3b82f6
@@ -853,7 +830,7 @@ As of 2026-09-15 (source: CLAUDE.md), with the rows corrected on 2026-09-29 mark
 | # | Document | What It Defines | Status |
 |---|---|---|---|
 | **[05](05-AGENT.md)** | Agent Runtime | 12 provider kinds. Dual-process EFE routing. 3 cognitive timescales. Vitality and type-state lifecycle. CorticalState. Somatic markers. | WIRED |
-| **[06](06-COMPOSITION.md)** | Composition | Prompt assembly. 11 role templates. 9-layer SystemPromptBuilder. VCG attention auction. Section effect tracking. Token budget management. | WIRED |
+| **[06](06-COMPOSITION.md)** | Composition | Prompt assembly. Role identities and `RoleSystemPromptSpec`. 9-layer SystemPromptBuilder. VCG attention auction. Section effect tracking. Token budget management. | WIRED |
 | **[07](07-GATES.md)** | Gates and Verification | The gates. 7-rung pipeline. Adaptive EMA thresholds. Conjunctive hard + Pareto soft. Evidence typing. Gate dispatch wiring. | PARTIAL (plan tasks run their authored verify commands) |
 | **[08](08-LEARNING.md)** | Learning Loops | 4 learning loops. Autocatalytic compounding (hypothesis). Playbooks. Episodes. CascadeRouter. A/B experiments. Adaptive thresholds. HDC clustering. | PARTIAL (E25 manifest 10/10) |
 | **[09](09-MEMORY.md)** | Memory and Knowledge | Neuro store. Demurrage economics. HDC algebra. 6 knowledge types. 4 validation tiers. Temporal knowledge graph. Distillation. | COMPLETE (E24 10/10) |
@@ -937,7 +914,7 @@ depth/
   03-graph/            (~7 files: DAG topology, parallel waves, cost state, immune graph, ...)
   04-execution/        (~15 files: plan-to-graph, runtime services, worktree, merge queue, ...)
   05-agent/            (~18 files: provider adapters, MCP, tool loop, dual-process, safety, ...)
-  06-composition/      (~13 files: 9-layer builder, role templates, VCG, foraging, ...)
+  06-composition/      (~13 files: 9-layer builder, role identities, VCG, foraging, ...)
   07-gates/            (~15 files: 19 gate impls, 7-rung selector, adaptive thresholds, ...)
   08-learning/         (~21 files: episodes, playbooks, bandits, cascade router, ...)
   09-memory/           (~17 files: 6 knowledge types, 4 tiers, HDC operations, decay, ...)

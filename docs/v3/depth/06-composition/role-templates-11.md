@@ -208,7 +208,7 @@ all templates.
 ## 2. The PromptBudget Struct
 
 ```rust
-// crates/roko-compose/src/templates/common.rs
+// crates/roko-compose/src/budget.rs
 
 pub struct PromptBudget {
     pub plan: usize,
@@ -295,7 +295,9 @@ pub enum Complexity {
 
 ## 4. Shared Stanzas
 
-Shared text fragments used across multiple role templates:
+Shared text fragments the templates used. Only `MCP_TOOLS_STANZA` is still in the code, in
+`crates/roko-compose/src/role_prompts.rs` beside `tool_allowlist_instructions`;
+`CONTEXT_LAYOUT_STANZA` and `NITS_FORMAT` are not:
 
 ### CONTEXT_LAYOUT_STANZA
 
@@ -392,11 +394,11 @@ Learning Pack and Cross-Plan Context entirely.
 
 | Aspect | Status |
 |--------|--------|
-| 11 role templates | **Shipped** |
+| Per-role templates | **Deleted** (find-d23ce7); each role's identity is in `role_identity.rs` |
 | PromptBudget per role | **Shipped** |
 | Complexity-adaptive budgets | **Shipped** |
-| Truncation helpers | **Shipped** |
-| Shared stanzas | **Shipped** |
+| Truncation helpers (`truncate`, `truncate_tail`) | **Not in the code** |
+| Shared stanzas | `MCP_TOOLS_STANZA` only (`role_prompts.rs`) |
 | Wired into runner dispatch | **Shipped** |
 | Per-role pass rate tracking | **Shipped** (via efficiency events) |
 | Section effectiveness learning | **Shipped** |
@@ -408,6 +410,6 @@ Learning Pack and Cross-Plan Context entirely.
 
 - [system-prompt-builder-9-layer.md](system-prompt-builder-9-layer.md) -- Builder layers
 - [token-budget-management.md](token-budget-management.md) -- Budget allocation
-- `crates/roko-compose/src/templates/common.rs` -- Budget table
-- `crates/roko-compose/src/templates/implementer.rs` -- Implementer template
-- `crates/roko-compose/src/templates/strategist.rs` -- Strategist template
+- `crates/roko-compose/src/budget.rs` -- Budget table
+- `crates/roko-compose/src/role_identity.rs` -- Role identities
+- `crates/roko-compose/src/role_prompts.rs` -- `RoleSystemPromptSpec`

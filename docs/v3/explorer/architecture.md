@@ -86,7 +86,7 @@ graph TB
     subgraph T3["Tier 3: Agent and Composition"]
         direction LR
         AGENT["roko-agent<br/><i>12 LLM providers,<br/>tool loop, MCP, safety</i>"]
-        COMPOSE["roko-compose<br/><i>9-layer prompt builder,<br/>11 role templates</i>"]
+        COMPOSE["roko-compose<br/><i>9-layer prompt builder,<br/>role identities</i>"]
         GATE["roko-gate<br/><i>gates, 7 rungs,<br/>adaptive thresholds</i>"]
         CONDUCTOR["roko-conductor<br/><i>attempt watchers,<br/>circuit breaker</i>"]
     end
@@ -255,7 +255,7 @@ User-facing and integration surfaces.
 |-------|----------------------|-------|
 | [roko-cli](/28-CLI) | Main binary, 85+ commands, plan runner, TUI dashboard | 10 TUI tabs (F1-F10) |
 | [roko-serve](/26-HTTP-API) | HTTP control plane on :6677 | REST routes + SSE + WS |
-| [roko-acp](/27-ACP) | Editor integration protocol (Cursor, etc.) | 180 tests |
+| [roko-acp](/27-ACP) | Editor integration protocol (Cursor, etc.) | JSON-RPC over stdio |
 | [roko-agent-server](/depth/26-http/04-sidecar-api) | Per-agent HTTP sidecar | 14 routes |
 
 ### Tier 6-9: Ecosystem {#tier-6-9}

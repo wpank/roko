@@ -265,7 +265,7 @@ builds that change a single crate typically complete in 10-30 seconds.
 ## 10. Implementation Status
 
 > **Implementation status:** Native builds work on all six target triples.
-> The workspace builds, tests (10,300+ tests), and passes clippy. The
+> The workspace builds, its tests pass, and clippy passes. The
 > release checkpoint of 2026-08-16 used rustc 1.96.1. Cross-compilation
 > has been validated in CI. Binary distribution via GitHub Releases is
 > designed but not yet configured. The pre-commit checks (nightly fmt,

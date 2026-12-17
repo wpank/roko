@@ -240,7 +240,7 @@ pub trait Compose: Cell + Send + Sync {
 - The result remains a Signal because composed artifacts are durable records
 
 **Key implementors**:
-- `SystemPromptBuilder` -- 9-layer prompt assembly with 11 role templates
+- `SystemPromptBuilder` -- 9-layer prompt assembly, opened by each role's identity (`role_identity.rs`)
 - `ContextComposer` -- assembles context from Store retrieval and Bus traffic
 - `PlanComposer` -- assembles plans from task descriptions
 - `TelemetryRollupComposer` -- consolidates transport Pulses into summary Signals

@@ -2,12 +2,12 @@
 
 > The Composer assembles scored, budgeted context into a single coherent prompt.
 > The SystemPromptBuilder stacks **10 layers** (9 implemented + orientation cache
-> target). Role templates, attention bidders, and a
+> target). Role identities, attention bidders, and a
 > VCG-based auction cooperate to fill a scarce context window with the
 > highest-value content, ordered for the U-shaped attention curve.
 
 > **Implementation status (2026-09):** The Composer trait, PromptComposer,
-> 9-layer SystemPromptBuilder (12+ tests), 12 role identities,
+> 9-layer SystemPromptBuilder, 12 role identities,
 > 9 AttentionBidder variants, VCG allocation with
 > LearningBidder + Thompson sampling, cache alignment markers,
 > affect-guided PAD modulation, complexity-adaptive budgets, and U-shape
@@ -20,7 +20,7 @@
 | Surface | Authority | Shipped boundary |
 |---------|-----------|-----------------|
 | Composer trait | `crates/roko-core/src/traits.rs` | `Compose` trait: `fn compose(signals, budget, scorer, ctx) -> Signal` |
-| PromptComposer | `crates/roko-compose/src/prompt.rs` | Greedy budget-fitting, U-shape placement, AttentionBidder enum, VCG auto-select, 18+ tests |
+| PromptComposer | `crates/roko-compose/src/prompt.rs` | Greedy budget-fitting, U-shape placement, AttentionBidder enum, VCG auto-select |
 | SystemPromptBuilder | `crates/roko-compose/src/system_prompt_builder.rs` | 9 layers, cache alignment markers, PAD affect guidance, budget profiles, section-effectiveness learning |
 | Role identities | `crates/roko-compose/src/role_identity.rs` | The opening text of each built-in role's system prompt; `RoleSystemPromptSpec` (`role_prompts.rs`) builds the rest |
 | VCG auction | `crates/roko-compose/src/auction.rs` | `vcg_allocate`, `LearningBidder`, `AuctionDiagnostics`, `FairnessConfig`, Pareto check |
@@ -292,10 +292,13 @@ Layer 8:
 
 ---
 
-## 3. Role Templates
+## 3. Role Identities
 
-Eleven role templates specialize the system prompt for different agent functions.
-Each receives a distinct identity, per-role token budget, and section emphasis:
+A role's system prompt opens with the role's identity text
+(`crates/roko-compose/src/role_identity.rs`, `role_identity_for`), and `RoleSystemPromptSpec`
+(`crates/roko-compose/src/role_prompts.rs`) builds the rest of it over `SystemPromptBuilder`.
+The per-role template modules that once rendered whole prompts were never used by a run and are
+gone (find-d23ce7). Each role has its own identity, token budget, and section emphasis:
 
 | # | Role | Purpose | Default Model | Key Budget Emphasis |
 |---|------|---------|---------------|---------------------|
@@ -1235,7 +1238,7 @@ Detailed treatments of each subsystem are in `docs/v3/depth/06-composition/`:
 |------|-------|
 | `01-composer-trait.md` | Compose trait signature, Budget struct, scorer-in-signature rationale |
 | `02-system-prompt-builder.md` | 10-layer architecture, builder API, cache alignment, PEEK orientation cache |
-| `03-role-templates.md` | 11 role templates, PromptBudget, complexity-adaptive budgets |
+| `03-role-templates.md` | Role identities, PromptBudget, complexity-adaptive budgets (the deleted per-role templates) |
 | `05-token-budget-management.md` | Per-layer allocation, truncation, compression strategies |
 | `06-u-shape-attention.md` | Lost-in-the-middle, Placement enum, position-aware scoring, attention sinks |
 | `07-active-inference.md` | EFE formula, track record, belief change, softmax selection |

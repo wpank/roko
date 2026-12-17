@@ -260,8 +260,8 @@ chats with one running agent, through its sidecar or roko serve, or in process o
 
 - the inline view on a terminal, and a line view (one message per line) when piped or with `--text`
 - multi-line input (Shift+Enter), input history (Up/Down, Ctrl+R) and a command palette (Ctrl+K)
-- one set of slash commands in both views (`/help` lists them): `/model`, `/system`, `/effort`, `/history`, `/diff`,
-  `/changes`, `/export`, `/quit` and more
+- one set of slash commands in both views, in one table that `/help`, completion and the palette read: `/model`,
+  `/system`, `/effort`, `/history`, `/diff`, `/changes`, `/export`, `/quit` and more
 - the last session's summary at the start, and a summary for `roko history` at the end
 
 `roko "<prompt>"` sends one turn through the same in-process session and prints the reply.
@@ -271,5 +271,5 @@ chats with one running agent, through its sidecar or roko serve, or in process o
 - `crates/roko-cli/src/main.rs` -- CLI definition with clap derives
 - `crates/roko-cli/src/commands/util.rs` -- Completion tree builder and generators
 - `crates/roko-cli/src/chat_inline/` -- The chat front end and its slash commands
-- `crates/roko-cli/src/chat_session.rs` -- The chat's in-process turns
+- `crates/roko-cli/src/chat_session.rs` -- The chat's in-process turns; a Claude CLI turn is a `ClaudeCliAgent` run
 - `crates/roko-cli/src/pipe.rs` -- Pipe mode detection

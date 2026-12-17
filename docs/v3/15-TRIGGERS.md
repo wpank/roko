@@ -37,7 +37,7 @@
 | CA-verified mTLS transport | `crates/roko-serve/src/trigger_tls.rs` |
 | Webhook ingress route (`ANY /{*path}`) | `crates/roko-serve/src/routes/triggers.rs` |
 | CLI commands (list, show, create, fire, history) | `crates/roko-cli/src/commands/trigger.rs` |
-| Plugin trigger registry | `crates/roko-plugin/src/trigger_protocol.rs` |
+| Plugin manifest triggers (`TriggerDef`: parsed; serve registers webhook scopes only) | `crates/roko-plugin/src/manifest.rs` |
 | Space/capability execution scope | `crates/roko-serve/src/runtime.rs` (`TriggerExecutionScope`) |
 
 ---
@@ -915,7 +915,7 @@ checks each variant in order. The `Store` variant uses the workspace's
 | `roko-core` | `TriggerProtocol` trait, `TriggerBinding`, `TriggerEvent`, `TriggerSource` (7 variants), `TriggerKind`, `TriggerState`, `TriggerHandle`, `TriggerFilter`, `TriggerAuth`, `SecretRef`, `ConcurrencyPolicy`, `TriggerHistory`, lifecycle event types, TOML persistence, validation |
 | `roko-serve` | `TriggerCoordinator` actor, `TriggerRuntimeHandle`, source lifecycle management, filter/concurrency admission, Space/capability resolution, raw chain log processing, durable lifecycle evidence, mTLS transport, dynamic webhook ingress |
 | `roko-cli` | `roko trigger` subcommands (list, show, create, fire, history) |
-| `roko-plugin` | `TriggerRegistry` for plugin-defined triggers, `TriggerEntry`, `TriggerEvaluation` |
+| `roko-plugin` | `TriggerDef`, a plugin manifest's `[[triggers]]` entry; nothing arms one, and `roko serve` reads only a webhook trigger's path and scope ([19-TOOLS-PLUGINS section 5.1](19-TOOLS-PLUGINS.md#51-manifest-format)) |
 | `roko-chain` | `ChainEventTrigger` configuration (deprecated; behind `chain` feature flag) |
 
 ---

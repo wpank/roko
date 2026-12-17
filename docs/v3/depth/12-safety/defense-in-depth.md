@@ -68,8 +68,8 @@ The `SafetyLayer` in `roko-agent/src/safety/mod.rs` is a composite policy that c
 - the shell-command policy (`check_shell_command`, in roko-std) -- deny recursive
   deletes, git commands that discard work, move branches or push, privilege
   escalation, `curl | sh`, `mkfs` and `dd` on devices, and reads of secrets. It is roko's one
-  shell policy: the Claude CLI hook (`roko hook pre-tool-use`), ACP's `bash` tool
-  and the Codex stream broker apply the same check
+  shell policy: roko-std's `bash` tool, which an editor (ACP) session runs too, the Claude CLI
+  hook (`roko hook pre-tool-use`) and the Codex stream broker apply the same check
   ([12-SAFETY section 17.3](../../12-SAFETY.md#173-the-shell-command-policy)).
 - `NetworkPolicy` -- deny private networks, enforce HTTPS.
 - `PathPolicy` -- deny paths outside worktree.

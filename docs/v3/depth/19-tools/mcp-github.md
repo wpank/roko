@@ -25,7 +25,8 @@ no running server behind it rather than advertise a tool it cannot run.
 ## 2. The 19 GitHub Tools
 
 Every tool takes `owner` and `repo` (the repository) besides the arguments
-below. The server ignores an argument it does not know.
+below. The server refuses a call with an argument the tool does not list, as
+invalid params (section 2.2).
 
 ### 2.1 Read-Only Tools (9)
 
@@ -78,10 +79,13 @@ the network to the researcher alone, so the researcher may run the read tools,
 and no bundled role may run the write tools, which need both writing and the
 network. The table test `effective_tool_policy_table` pins this with MCP tools
 of the same shapes (`mcp.fetch`, `mcp.post`). The Claude CLI runs MCP tools in
-its own loop, where the role's grant does not reach them (gap-6cbbe6). In roko's
-loop the outbound-effect policy also reads the hints: a write is an outbound
-effect, which the run's contract allows, refuses or stages for a person's
-approval.
+its own loop; under a role's contract, its PreToolUse hook (`roko hook
+pre-tool-use mcp`, `crates/roko-agent/src/claude_cli_agent/hook.rs`) holds each
+call to the same policy, judging the tool by the MCP spec's defaults (it writes
+and reaches the network), since the hook does not see the server's hints. In
+roko's loop the outbound-effect policy also reads the hints: a write is an
+outbound effect, which the run's contract allows, refuses or stages for a
+person's approval. Each server's `tier` bounds the calls too (section 4).
 
 ---
 
@@ -116,7 +120,7 @@ effects policy reads.
 ## 4. Configuration and Authentication
 
 roko reads MCP servers from a JSON file, not from `roko.toml`. `[agent] mcp_config`
-names it; without it, CLI agents, serve's agent templates and ACP read the
+names it; without it, Claude CLI agents, serve's agent templates and ACP read the
 workdir's own `.mcp.json` ([GitHub Integration section 5](github-integration.md#5-mcp-github-tools-for-agents)
 says which consumer looks where):
 
@@ -134,7 +138,8 @@ mcp_config = ".roko/mcp.json"
       "transport": "stdio",
       "command": "roko-mcp-github",
       "args": [],
-      "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" }
+      "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" },
+      "tier": "standard"
     }
   ]
 }
@@ -142,6 +147,11 @@ mcp_config = ".roko/mcp.json"
 
 - The server takes no arguments: it ignores `args`, and each tool call names its
   repository with `owner` and `repo`.
+- `tier` bounds what roko's own tool loops may call on the server
+  (`McpHandlerResolver`, [12-SAFETY section 3.2](../../12-SAFETY.md#32-plugin-tier-enforcement)).
+  A server without one is treated as `sandboxed`, which refuses the tools whose
+  names say they create; the example's `standard` allows them. A Claude CLI run
+  gets every server but an `untrusted` one and calls them itself.
 - Each tool is exposed as `<name>.<tool>`, so a server named `github` gives
   `github.github.list_prs`. `name` must be non-empty, without a `.`, and unique.
 - roko removes credential-like names, `GITHUB_TOKEN` among them, from an MCP

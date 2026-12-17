@@ -1294,6 +1294,114 @@ command = "grep -q '///' src/parser.rs"
         assert_eq!(std::fs::read_to_string(&tasks_path).unwrap(), original);
     }
 
+    /// gap-9310eb: the editor's save, a run's validation (`plan run`'s
+    /// preflight and serve's run read a plan through the same report) and
+    /// the runner's plan loader refuse a plan on the same findings, and pass
+    /// the same plans. A plan whose only error does not block a run
+    /// (PLAN_CONCURRENT_OVERLAP) passes all three; one that does not parse,
+    /// fails the schema, breaks a lint, policy or contract rule, or reads a
+    /// file that is not there, is refused by all three, naming the same
+    /// rules and tasks.
+    #[test]
+    fn authoring_and_the_loader_refuse_what_blocks_a_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workdir = tmp.path();
+        // The loader checks a plan against the workspace it finds by `.roko/`.
+        std::fs::create_dir_all(workdir.join(".roko")).unwrap();
+        let reads_a_missing_file = minimal_valid_toml("missing-read").replace(
+            "[[task.verify]]",
+            "[task.context]\nread_files = [{ path = \"docs/grammar.md\" }]\n\n[[task.verify]]",
+        );
+        let fixtures: Vec<(&str, String, &[&str])> = vec![
+            ("clean", minimal_valid_toml("clean"), &[]),
+            ("overlap", overlapping_plan("overlap", ""), &[]),
+            (
+                "questions",
+                overlapping_plan("questions", "open_questions = [\"Which grammar?\"]\n"),
+                &["PLAN_045 [T1]"],
+            ),
+            (
+                "missing-read",
+                reads_a_missing_file,
+                &["PLAN_CONTEXT_MISSING [T1]"],
+            ),
+            (
+                "unknown-dependency",
+                minimal_valid_toml("unknown-dependency")
+                    .replace("depends_on = []", "depends_on = [\"T9\"]"),
+                &["PLAN_005 [T1]"],
+            ),
+            (
+                "no-files",
+                minimal_valid_toml("no-files").replace("files = [\"src/lib.rs\"]\n", ""),
+                &["PLAN_035"],
+            ),
+            (
+                "no-parallel",
+                minimal_valid_toml("no-parallel").replace("max_parallel = 1", "max_parallel = 0"),
+                &["PLAN_BUDGET_PARALLEL"],
+            ),
+            (
+                "contract",
+                minimal_valid_toml("contract") + "\n[task.acceptance_contract]\nversion = 2\n",
+                &["ACCEPT_001 [T1]"],
+            ),
+            ("unparsed", "[meta\nplan = ".to_string(), &["PLAN_001"]),
+        ];
+
+        for (name, text, expected) in &fixtures {
+            let plan_dir = workdir.join("plans").join(name);
+            std::fs::create_dir_all(&plan_dir).unwrap();
+            std::fs::write(plan_dir.join("tasks.toml"), text).unwrap();
+            let sorted = |mut findings: Vec<String>| {
+                findings.sort();
+                findings
+            };
+
+            let report = validate_plan_source(workdir, &plan_dir, text, &empty_models());
+            let saved = sorted(
+                report
+                    .diagnostics
+                    .iter()
+                    .filter(|diagnostic| diagnostic.severity == Severity::Error)
+                    .map(|diagnostic| finding(&diagnostic.rule_id, diagnostic.task_id.as_deref()))
+                    .collect(),
+            );
+            assert_eq!(report.valid, saved.is_empty(), "{name}: {saved:?}");
+
+            let refusal = crate::serve_runtime::plan_run_validation(
+                workdir,
+                &plan_dir,
+                None,
+                &empty_models(),
+            )
+            .unwrap();
+            let run = sorted(refusal.map_or_else(Vec::new, |refusal| {
+                refusal
+                    .diagnostics
+                    .iter()
+                    .filter(|diagnostic| diagnostic.severity == "error")
+                    .map(|diagnostic| finding(&diagnostic.rule_id, diagnostic.task_id.as_deref()))
+                    .collect()
+            }));
+
+            // The loader names each finding it refuses on, one per line.
+            let loaded = sorted(match crate::runner::plan_loader::load_plan(&plan_dir) {
+                Ok(_) => Vec::new(),
+                Err(error) => format!("{error:#}")
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("  - "))
+                    .map(|line| line.split_once(": ").map_or(line, |(head, _)| head))
+                    .map(str::to_string)
+                    .collect(),
+            });
+
+            assert_eq!(saved, *expected, "{name}: the save");
+            assert_eq!(run, saved, "{name}: a run's validation and the save");
+            assert_eq!(loaded, saved, "{name}: the loader and the save");
+        }
+    }
+
     /// The starter plan validates without errors.
     #[test]
     fn starter_plan_validates() {

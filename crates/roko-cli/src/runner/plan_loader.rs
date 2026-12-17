@@ -1,9 +1,28 @@
 //! Plan discovery and loading — loads `tasks.toml` without scanning `.md`
 //! files or applying enrichment.
 //!
+//! A plan loads only when nothing keeps it from running: [`load_plan`]
+//! checks it as `roko plan validate` does ([`validate_plan_text`]) and
+//! refuses it on exactly the findings `plan run`'s preflight and the
+//! editor's save refuse it on ([`PlanDiagnostics::blocking`]), naming each.
+//! A run checks its plans before it loads them, so this refusal is the
+//! last line, for a caller that did not, or a plan changed since.
+//!
+//! The one exception is the one-task plan `roko run "<prompt>"` writes from a
+//! request, in its run's directory (`.roko/runs/<run>/`), which no person
+//! writes, saves or runs with `plan run`: it is refused only on what keeps
+//! any plan from running, that it parses, meets the task schema and keeps
+//! the execution policy (`refuses_a_request`). The lint's other rules
+//! judge how a plan was written, and on a request they would judge the
+//! person's own words (`rewrite the parser, starting from scratch` is a
+//! PLAN_033 greenfield claim) or the run's scope for a role that writes
+//! nothing (PLAN_036).
+//!
 //! Also provides [`scaffold_missing_crates`] which creates stub crate
 //! directories for plans that reference crates not yet on disk (e.g. when a
 //! plan's first task is to *create* a new crate).
+//!
+//! [`PlanDiagnostics::blocking`]: crate::plan_validate::PlanDiagnostics::blocking
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -12,7 +31,8 @@ use anyhow::{Context, Result, bail};
 use roko_fs::RokoLayout;
 use tracing::info;
 
-use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
+use crate::plan_rules::{self as rules, Layer};
+use crate::plan_validate::{Diagnostic, Severity, validate_plan_text};
 use crate::task_parser::TasksFile;
 
 /// A loaded plan ready for execution.
@@ -45,6 +65,13 @@ pub fn load_plan_lenient(dir: &Path) -> Option<Plan> {
 }
 
 /// Load a single plan from a directory that must contain `tasks.toml`.
+///
+/// The plan is checked against the workspace it is in, the nearest
+/// directory above it with `.roko/` (without one, against its own text
+/// alone), and refused with `plan validation failed for <tasks.toml>:` and
+/// a `  - RULE [task]: message` line for each finding that keeps it from
+/// running (for a request's plan, see `refuses_a_request`). A finding
+/// that does not block is logged, and the plan loads.
 pub fn load_plan(dir: &Path) -> Result<Plan> {
     let tasks_path = dir.join("tasks.toml");
     let content = match std::fs::read_to_string(&tasks_path) {
@@ -65,55 +92,57 @@ pub fn load_plan(dir: &Path) -> Result<Plan> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "unnamed".to_string());
 
-    let tasks = TasksFile::parse_str(&content)
-        .with_context(|| format!("failed to parse {}", tasks_path.display()))?;
-    let schema_issues = tasks.validate_against_schema();
-    if !schema_issues.is_empty() {
-        let details = schema_issues
-            .iter()
-            .map(|issue| format!("  - {issue}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+    let workdir = find_workspace_root(dir);
+    let findings = validate_plan_text(dir, &content, None, workdir.as_deref());
+    let request = workdir.as_deref().is_some_and(|workdir| {
+        dir.parent() == Some(RokoLayout::for_project(workdir).runs_dir().as_path())
+    });
+    let blocking: Vec<String> = findings
+        .blocking()
+        .filter(|finding| !request || refuses_a_request(finding))
+        .map(|finding| format!("  - {}", finding.to_string().replace('\n', "\n    ")))
+        .collect();
+    if !blocking.is_empty() {
         bail!(
-            "schema validation failed for {}:\n{}",
+            "plan validation failed for {}:\n{}",
             tasks_path.display(),
-            details
+            blocking.join("\n")
+        );
+    }
+    for finding in findings
+        .diagnostics
+        .iter()
+        .filter(|finding| finding.severity == Severity::Error)
+    {
+        tracing::warn!(
+            plan = %tasks_path.display(),
+            %finding,
+            "plan validation finding; the plan still runs"
         );
     }
 
-    let workdir = find_workspace_root(dir);
-    if let Some(workdir) = workdir.as_deref() {
-        let (advisory, policy_issues): (Vec<_>, Vec<_>) =
-            validate_plan_context(&tasks, workdir, dir, PlanExecutionPolicy::for_environment())
-                .into_iter()
-                .partition(|issue| !issue.rule.blocks_run);
-        for issue in &advisory {
-            tracing::warn!(
-                plan = %tasks_path.display(),
-                %issue,
-                "plan policy finding; the plan still runs"
-            );
-        }
-        if !policy_issues.is_empty() {
-            let details = policy_issues
-                .iter()
-                .map(|issue| format!("  - {issue}"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            bail!(
-                "execution policy validation failed for {}:\n{}",
-                tasks_path.display(),
-                details
-            );
-        }
-    }
-
+    let tasks = TasksFile::parse_str(&content)
+        .with_context(|| format!("failed to parse {}", tasks_path.display()))?;
     info!(plan_id = %id, task_count = tasks.tasks.len(), "loaded plan");
     Ok(Plan {
         id,
         dir: dir.to_path_buf(),
         tasks,
     })
+}
+
+/// Whether `finding`, one that keeps a plan from running, refuses the
+/// one-task plan `roko run "<prompt>"` writes from a request: a finding of
+/// what any plan needs to run, that it parses (PLAN_001, PLAN_034), meets
+/// the task schema (PLAN_035) and keeps the execution policy. A task with
+/// no check (PLAN_037) still runs, and ends unverified; `roko run` writes
+/// one only when no gate can check the change, and allows it
+/// (`[meta] allow_unverified`).
+fn refuses_a_request(finding: &Diagnostic) -> bool {
+    [&rules::PLAN_001, &rules::PLAN_034, &rules::PLAN_035]
+        .into_iter()
+        .any(|rule| finding.is(rule))
+        || rules::by_id(&finding.rule_id).is_some_and(|rule| rule.layer == Layer::Policy)
 }
 
 /// Load plan(s) from a directory.
@@ -516,6 +545,7 @@ pub fn scaffold_missing_crates(workdir: &Path, plans: &[Plan]) -> Result<Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plan_policy::{PlanExecutionPolicy, validate_plan_context};
     use std::fs;
 
     fn write_tasks_toml(dir: &Path, content: &str) {
@@ -531,6 +561,10 @@ plan = "test-plan"
 id = "T1"
 title = "Do something"
 role = "researcher"
+
+[[task.verify]]
+phase = "test"
+command = "echo ok"
 "#;
 
     #[test]
@@ -570,9 +604,13 @@ role = "implementer"
         );
 
         let error = load_plan(&plan_dir).unwrap_err().to_string();
-        assert!(error.contains("schema validation failed"));
-        assert!(error.contains("missing 'verify'"));
-        assert!(error.contains("missing 'files'"));
+        assert!(error.contains("plan validation failed"), "{error}");
+        // PLAN_037 says what the schema's "missing 'verify'" would.
+        assert!(error.contains("\n  - PLAN_037 [T1]: "), "{error}");
+        assert!(
+            error.contains("\n  - PLAN_035: schema validation failed: T1: missing 'files'"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -717,8 +755,12 @@ plan = "test-plan"
 [[task]]
 id = "T1"
 title = "Create new crate"
-role = "researcher"
+role = "implementer"
 files = ["crates/my-new-crate/src/lib.rs", "crates/my-new-crate/Cargo.toml"]
+
+[[task.verify]]
+phase = "test"
+command = "echo ok"
 "#;
 
     #[test]
@@ -764,8 +806,12 @@ plan = "test-plan"
 [[task]]
 id = "T1"
 title = "Edit root file"
-role = "researcher"
+role = "implementer"
 files = ["src/main.rs", "README.md"]
+
+[[task.verify]]
+phase = "test"
+command = "echo ok"
 "#;
         let plan_dir = tmp.path().join("plan");
         write_tasks_toml(&plan_dir, tasks);
@@ -785,8 +831,12 @@ plan = "test-plan"
 [[task]]
 id = "T1"
 title = "Create CLI crate"
-role = "researcher"
+role = "implementer"
 files = ["crates/my-cli/src/main.rs", "crates/my-cli/Cargo.toml"]
+
+[[task.verify]]
+phase = "test"
+command = "echo ok"
 "#;
         let plan_dir = tmp.path().join("plan");
         write_tasks_toml(&plan_dir, tasks);
@@ -805,6 +855,99 @@ files = ["crates/my-cli/src/main.rs", "crates/my-cli/Cargo.toml"]
         // Cargo.toml should have [[bin]] section.
         let cargo = fs::read_to_string(tmp.path().join("crates/my-cli/Cargo.toml")).unwrap();
         assert!(cargo.contains("[[bin]]"));
+    }
+
+    /// gap-9310eb: the loader refuses a plan on what keeps it from running,
+    /// as `plan run`'s preflight and the editor's save do, and names it: here
+    /// an open question (PLAN_045), which only the lint's own rules find. The
+    /// overlapping writers beside it refuse nothing.
+    #[test]
+    fn load_plan_refuses_what_blocks_a_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join(".roko")).unwrap();
+        let plan_dir = tmp.path().join("questions");
+        write_tasks_toml(
+            &plan_dir,
+            r#"
+[meta]
+plan = "questions"
+max_parallel = 2
+
+[[task]]
+id = "T1"
+title = "Write the parser"
+role = "implementer"
+files = ["src/parser.rs"]
+open_questions = ["Which grammar?"]
+
+[[task.verify]]
+phase = "test"
+command = "test -f src/parser.rs"
+
+[[task]]
+id = "T2"
+title = "Document the parser"
+role = "implementer"
+files = ["src/parser.rs"]
+
+[[task.verify]]
+phase = "test"
+command = "grep -q '///' src/parser.rs"
+"#,
+        );
+
+        let error = format!("{:#}", load_plan(&plan_dir).unwrap_err());
+
+        assert!(error.contains("\n  - PLAN_045 [T1]: "), "{error}");
+        assert!(!error.contains("PLAN_CONCURRENT_OVERLAP"), "{error}");
+    }
+
+    /// gap-9310eb: the one-task plan `roko run "<prompt>"` writes from a
+    /// request, in its run's directory, is refused only on what any plan
+    /// needs to run. The person's own words (a PLAN_033 greenfield claim in a
+    /// workspace with crates) and the run's scope for a role that writes
+    /// nothing (PLAN_036) refuse the same plan written under `plans/`, and
+    /// not the request; a files entry out of the workspace refuses both.
+    #[test]
+    fn a_request_is_refused_only_on_what_any_plan_needs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = RokoLayout::for_project(tmp.path());
+        fs::create_dir_all(layout.root()).unwrap();
+        fs::create_dir_all(tmp.path().join("crates/demo/src")).unwrap();
+        let request = r#"
+[meta]
+plan = "run-1"
+max_parallel = 1
+skip_enrichment = true
+
+[[task]]
+id = "T1"
+title = "Rewrite the parser, starting from scratch"
+description = "Rewrite the parser, starting from scratch."
+role = "researcher"
+files = ["crates"]
+
+[[task.verify]]
+phase = "test"
+command = "test -d crates"
+"#;
+        let run_dir = layout.run_dir("run-1");
+        write_tasks_toml(&run_dir, request);
+        assert_eq!(load_plan(&run_dir).unwrap().tasks.tasks.len(), 1);
+
+        let authored = tmp.path().join("plans").join("rewrite");
+        write_tasks_toml(&authored, request);
+        let error = format!("{:#}", load_plan(&authored).unwrap_err());
+        assert!(error.contains("\n  - PLAN_033 [T1]: "), "{error}");
+        assert!(error.contains("\n  - PLAN_036 [T1]: "), "{error}");
+
+        write_tasks_toml(
+            &run_dir,
+            &request.replace(r#"files = ["crates"]"#, r#"files = ["../outside.txt"]"#),
+        );
+        let error = format!("{:#}", load_plan(&run_dir).unwrap_err());
+        assert!(error.contains("\n  - PLAN_OUTPUT_PATH [T1]: "), "{error}");
+        assert!(!error.contains("PLAN_036"), "{error}");
     }
 
     /// gap-a8d786: two tasks that can run together and write the same file

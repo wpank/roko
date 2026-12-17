@@ -513,7 +513,7 @@ const depth29 = [
 
 const depth30 = [
   ['conductor-architecture', 'Conductor Architecture'],
-  ['watcher-ensemble-12', '12-Watcher Ensemble'],
+  ['watcher-ensemble-12', 'Watcher Ensemble'],
   ['circuit-breaker', 'Circuit Breaker'],
   ['diagnosis-engine', 'Diagnosis Engine'],
   ['health-monitors', 'Health Monitors'],

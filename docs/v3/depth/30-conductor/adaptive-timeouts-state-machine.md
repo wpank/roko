@@ -3,6 +3,12 @@
 > Depth file for [30-CONDUCTOR.md](../../30-CONDUCTOR.md) section 11.
 > Source: `crates/roko-conductor/src/state_machine.rs`,
 >         `crates/roko-learn/src/latency.rs`
+>
+> **Status:** nothing outside `roko-conductor` calls `phase_timeout()`, so no plan
+> run enforces a phase timeout. On a Graph run an attempt is bounded by the hard
+> `timeout_secs` and by the stall watchdog
+> (`crates/roko-cli/src/graph_task_dispatch/watchdog.rs`), which cancels an attempt
+> silent for `task_stall_secs`; the task then retries under its `max_retries`.
 
 ---
 

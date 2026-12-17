@@ -4,10 +4,12 @@
 > Source: `crates/roko-conductor/src/circuit_breaker.rs`,
 >         `crates/roko-learn/src/provider_health.rs`
 >
-> **Status (2026-09-29, at `7c556bc0a`):** the plan circuit breaker is built but not
-> enforced: nothing on the Graph path evaluates the Conductor (see
-> [30-CONDUCTOR.md](../../30-CONDUCTOR.md) section 3). The provider-health breaker in
-> `provider_health.rs` is a separate mechanism, and plan-run routing does use it.
+> **Status:** a Graph run's Conductor checks the plan circuit breaker at the start of
+> every evaluation and records a failure on each `Fail` decision, but none of its
+> watchers fires at critical, so it makes no `Fail` of its own and the breaker records
+> nothing (see [30-CONDUCTOR.md](../../30-CONDUCTOR.md) section 3). The provider-health
+> breaker in `provider_health.rs` is a separate mechanism, and plan-run routing does use
+> it.
 
 ---
 
@@ -223,6 +225,10 @@ MAX_PLAN_FAILURES (2) x MAX_ITERATION_LOOP (3) = 6 max attempts ever
 
 This prevents infinite retry loops (max 2 failures), token burn on doomed plans (6
 attempts max), and silent stuck plans (tripped state is surfaced prominently).
+
+On a Graph run neither guarantee holds through the Conductor: `iteration-loop` fires
+at warning and only advises, and the breaker records no failure. Each task's
+`max_retries` bounds its retries.
 
 ---
 

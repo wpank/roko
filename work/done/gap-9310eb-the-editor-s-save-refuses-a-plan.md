@@ -63,7 +63,7 @@ Since gap-099918 (2026-12-16) the special cases are rule properties (`lint_repor
 
 ## Plan
 
-1. Decided (Will, 2026-12-18, "One entry point"): save (serve's plan validate/save/create routes and
+1. Decided (Will, 2026-12-17, "One entry point"): save (serve's plan validate/save/create routes and
    `roko plan revise`), `plan run` (its preflight) and the runner's plan loader use one validation entry point that
    refuses exactly the blocking findings; warnings, PLAN_CONCURRENT_OVERLAP among them, are shown but never refuse.
    `roko plan validate`'s own output and `--strict` stay as they are (the lint's contract, separate from refusal).

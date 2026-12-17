@@ -11,7 +11,8 @@ roko-core, roko-neuro, roko-learn, roko-agent and roko-primitives.
 
 Dependents: roko-cli, roko-serve, roko-acp and roko-compose. Dreams run only when something asks for one:
 
-- `roko knowledge dream run` (`build_dream_runner` and `cmd_dream` in `crates/roko-cli/src/commands/knowledge.rs`);
+- `roko knowledge dream run` (`dispatch_knowledge_dream`, `dream_run` and `build_dream_runner` in
+  `crates/roko-cli/src/commands/knowledge.rs`);
 - `roko daemon start` (`daemon_start` in `crates/roko-cli/src/daemon.rs`), which runs roko-serve's idle-time loop
   (`start_dream_loop` in `crates/roko-serve/src/dreams.rs`), scheduled by the `[dreams]` config section;
 - an ACP turn, when `[learning.dreams] trigger_on_acp_episodes` is on (off by default;

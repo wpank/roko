@@ -14,6 +14,9 @@ source = "audit agent-cmd CMD-10 (refactor round 2026-12-09)"
 discovered_from = "agent:refactor-2026-12-09 RC3 (commands)"
 anchors = ["crates/roko-cli/src/commands/config_cmd.rs::ConfigCmd", "crates/roko-cli/src/config_cmd.rs"]
 links = { depends_on = [], blocks = [], related = ["bug-9f4bb6", "gap-17e67c"], supersedes = [], duplicate_of = "" }
+
+[[verify]]
+command = "test -f crates/roko-cli/src/config_cmd/wizard.rs && ! test -e crates/roko-cli/src/config_cmd.rs && grep -q 'Setup(commands::setup::SetupArgs)' crates/roko-cli/src/main.rs && grep -rqw 'fn cli_parses_setup_global' crates/roko-cli/src && test -f crates/roko-cli/tests/setup_global.rs && cargo test -p roko-cli --bin roko cli_parses_setup_global && cargo test -p roko-cli --test setup_global"
 +++
 
 ## Problem

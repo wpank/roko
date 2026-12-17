@@ -4,7 +4,7 @@
 
 **Parent:** [20-GATEWAY](../../20-GATEWAY.md), sections 13-14
 
-**Source:** `crates/roko-gateway/src/handle.rs`, `crates/roko-gateway/src/batch.rs`
+**Source (the `roko-gateway` crate, deleted unused in find-a84e5a; at `d3e9fd7df`):** `crates/roko-gateway/src/handle.rs`, `crates/roko-gateway/src/batch.rs`
 
 ---
 
@@ -236,9 +236,9 @@ pub struct GatewayHttpState {
 `ClientBatchProcessor` backed by the same gateway. `spawn_batch_loop()` starts the
 periodic auto-flush timer.
 
-`gateway_routes(state)` builds the adapter's routes (`POST /api/gateway/inference`,
+`gateway_routes(state)` built the adapter's routes (`POST /api/gateway/inference`,
 `GET /api/gateway/stats`, `POST /api/gateway/batch/submit`, `POST /api/gateway/batch/flush`,
 `GET /api/gateway/batch/result/{id}`) for a host to merge into its Axum router. No binary
-mounts them: roko-serve does not depend on roko-gateway.
+ever mounted them.
 Authentication is a host middleware concern -- the gateway routes do not validate
 tokens themselves.

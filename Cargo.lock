@@ -5946,32 +5946,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "roko-gateway"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum 0.8.9",
- "blake3",
- "bytes",
- "chrono",
- "dashmap",
- "futures",
- "regex",
- "roko-agent",
- "roko-core",
- "roko-graph",
- "roko-learn",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-stream",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "roko-graph"
 version = "0.1.0"
 dependencies = [

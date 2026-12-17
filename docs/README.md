@@ -58,7 +58,6 @@ The default workspace, roughly from the kernel up to the surfaces (`[package.met
 | [`roko-gate`](../crates/roko-gate/README.md) | Verification: the gates, failure analysis and the deep audits |
 | [`roko-conductor`](../crates/roko-conductor/README.md) | Watchers that supervise a running attempt and decide whether to restart it or stop the run |
 | [`roko-execution`](../crates/roko-execution/README.md) | Workspace diagnostics (`roko doctor`) and the authored-graph controller (`roko graph run`) |
-| [`roko-gateway`](../crates/roko-gateway/README.md) | A provider-neutral inference pipeline; no crate uses it now (find-b54aa9) |
 | [`roko-cli`](../crates/roko-cli/README.md) | The `roko` binary: commands, plan runs on the Graph engine, dispatch, delivery, the TUI |
 | [`roko-serve`](../crates/roko-serve/README.md) | The HTTP control plane: REST, SSE, WebSocket and the MCP endpoint |
 | [`roko-acp`](../crates/roko-acp/README.md) | The Agent Client Protocol server for editors (`roko acp`) |

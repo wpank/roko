@@ -211,7 +211,7 @@ A crate may depend only on crates in its own layer or a lower one:
 - layer 1: the kernel, `roko-core` and `roko-runtime`
 - layer 2: most library crates (agents, prompt composition, the Graph engine, learning, knowledge, the file
   substrate)
-- layer 3: the services built on those (`roko-gate`, `roko-execution`, `roko-conductor`, `roko-gateway`)
+- layer 3: the services built on those (`roko-gate`, `roko-execution`, `roko-conductor`)
 - layer 4: the surfaces (`roko-cli`, `roko-serve`, `roko-acp`, `roko-agent-server`)
 
 `rg -n -A1 '^\[package.metadata.roko\]' crates/*/Cargo.toml apps/*/Cargo.toml` lists every crate's layer. If a

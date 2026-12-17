@@ -539,8 +539,6 @@ async fn try_named_agent_token(
 fn required_agent_capability(method: &Method, path: &str) -> Option<AgentCapability> {
     if agent_observation_target(method, path).is_some() {
         Some(AgentCapability::BusPublish)
-    } else if path.starts_with("/api/inference") || path.starts_with("/inference") {
-        Some(AgentCapability::Inference)
     } else if path.starts_with("/api/rpc") || path.starts_with("/rpc") {
         Some(AgentCapability::Tools)
     } else if path.starts_with("/api/events/ingest")
@@ -1922,9 +1920,9 @@ mod tests {
             .insert_agent_token(crate::routes::auth::AgentToken {
                 token_id: "token-1".to_string(),
                 agent_id: "agent-1".to_string(),
-                // Inference is deliberately second: authorization must not
+                // Tools is deliberately second: authorization must not
                 // depend on capability ordering.
-                capabilities: vec![AgentCapability::StoreRead, AgentCapability::Inference],
+                capabilities: vec![AgentCapability::StoreRead, AgentCapability::Tools],
                 issued_at: Utc::now().to_rfc3339(),
                 expires_at: Utc::now() + chrono::Duration::hours(1),
                 revoked: false,
@@ -1933,10 +1931,7 @@ mod tests {
             .await
             .expect("insert agent token");
         let app = Router::new()
-            .route(
-                "/api/inference/complete",
-                post(|| async { StatusCode::NO_CONTENT }),
-            )
+            .route("/api/rpc", post(|| async { StatusCode::NO_CONTENT }))
             .route(
                 "/api/events/ingest",
                 post(|| async { StatusCode::NO_CONTENT }),
@@ -1962,11 +1957,7 @@ mod tests {
                 .expect("request")
         };
 
-        let allowed = app
-            .clone()
-            .oneshot(request("/api/inference/complete"))
-            .await
-            .unwrap();
+        let allowed = app.clone().oneshot(request("/api/rpc")).await.unwrap();
         assert_eq!(allowed.status(), StatusCode::NO_CONTENT);
         let missing = app
             .clone()
@@ -2094,7 +2085,7 @@ mod tests {
             .insert_agent_token(crate::routes::auth::AgentToken {
                 token_id: "relay-root-token".to_string(),
                 agent_id: "relay-root-agent".to_string(),
-                capabilities: vec![AgentCapability::Inference, AgentCapability::BusPublish],
+                capabilities: vec![AgentCapability::Tools, AgentCapability::BusPublish],
                 issued_at: Utc::now().to_rfc3339(),
                 expires_at: Utc::now() + chrono::Duration::hours(1),
                 revoked: false,
@@ -2113,7 +2104,7 @@ mod tests {
                 &root,
                 &crate::routes::auth::IssueRelayTokenRequest {
                     target_agent_id: "delegated-agent".to_string(),
-                    delegated_capabilities: vec![AgentCapability::Inference],
+                    delegated_capabilities: vec![AgentCapability::Tools],
                     max_depth: Some(2),
                     ttl_secs: 300,
                 },
@@ -2123,7 +2114,7 @@ mod tests {
 
         let app = Router::new()
             .route(
-                "/api/inference/complete",
+                "/api/rpc",
                 post(|Extension(context): Extension<AuthContext>| async move {
                     assert_eq!(context.user_id.as_deref(), Some("delegated-agent"));
                     StatusCode::NO_CONTENT
@@ -2150,7 +2141,7 @@ mod tests {
 
         let allowed = app
             .clone()
-            .oneshot(request("/api/inference/complete"))
+            .oneshot(request("/api/rpc"))
             .await
             .expect("allowed response");
         assert_eq!(allowed.status(), StatusCode::NO_CONTENT);
@@ -2163,9 +2154,10 @@ mod tests {
 
     #[test]
     fn concrete_agent_capability_mapping_covers_each_capability() {
+        // No route serves inference: an agent token reaches none (find-a84e5a).
         assert_eq!(
             required_agent_capability(&Method::POST, "/api/inference/complete"),
-            Some(AgentCapability::Inference)
+            None
         );
         assert_eq!(
             required_agent_capability(&Method::POST, "/api/rpc"),

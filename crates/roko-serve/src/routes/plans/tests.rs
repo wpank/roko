@@ -1370,7 +1370,7 @@ async fn generate_plan_that_writes_no_plan_fails_its_operation() {
     let status = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if let Some(op) = state.runs.read().await.operation(&op_id)
-                && !matches!(op.status, OperationStatus::Running)
+                && op.status.state.is_terminal()
             {
                 return op.status.clone();
             }
@@ -1379,13 +1379,16 @@ async fn generate_plan_that_writes_no_plan_fails_its_operation() {
     })
     .await
     .expect("the operation finishes");
-    match status {
-        OperationStatus::Failed { error } => assert!(
-            error.contains("finished without writing plan"),
-            "unexpected error: {error}"
-        ),
-        other => panic!("a generation that wrote no plan must fail, got {other:?}"),
-    }
+    assert_eq!(
+        status.state,
+        crate::state::RunState::Failed,
+        "a generation that wrote no plan must fail, got {status:?}"
+    );
+    let error = status.error.unwrap_or_default();
+    assert!(
+        error.contains("finished without writing plan"),
+        "unexpected error: {error}"
+    );
 
     let lifecycle: Vec<String> = state
         .state_hub
@@ -2456,7 +2459,7 @@ async fn rest_pause_holds_the_run_without_cancelling() {
         id: "run-1".to_string(),
         plan_dir: state.workdir.join("plans").join("held-plan"),
         members: vec!["held-plan".to_string()],
-        status: crate::state::PlanRunStatus::running(),
+        status: crate::state::RunStatus::running(),
         handle,
         cancel: cancel.clone(),
         max_usd: None,
@@ -3076,7 +3079,7 @@ async fn put_plan_source_returns_409_when_run_is_active() {
         id: "run-1".to_string(),
         plan_dir: state.workdir.join("plans").join("active-plan"),
         members: vec!["active-plan".to_string()],
-        status: crate::state::PlanRunStatus::running(),
+        status: crate::state::RunStatus::running(),
         handle,
         cancel,
         max_usd: None,
@@ -3440,7 +3443,7 @@ async fn plan_generation_status_reports_its_cost() {
     let status = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if let Some(op) = state.runs.read().await.operation(&op_id)
-                && !matches!(op.status, OperationStatus::Running)
+                && op.status.state.is_terminal()
             {
                 return op.status.clone();
             }
@@ -3449,13 +3452,12 @@ async fn plan_generation_status_reports_its_cost() {
     })
     .await
     .expect("the operation finishes");
-    let OperationStatus::Completed {
-        result: Some(result),
-    } = status
-    else {
-        panic!("the generation completes with a result, got {status:?}");
-    };
-    let result: Value = serde_json::from_str(&result).expect("result json");
+    assert_eq!(
+        status.state,
+        crate::state::RunState::Succeeded,
+        "the generation completes, got {status:?}"
+    );
+    let result = status.result.expect("the generation's result");
     assert_eq!(result["slug"], slug.as_str(), "{result}");
     assert_eq!(result["cost_usd"], 0.0125, "{result}");
 }
@@ -4387,7 +4389,7 @@ async fn the_portal_s_golden_plan_replies_match_what_serve_sends() {
             id: GoldenPlanRuntime::RUN_ID.to_string(),
             plan_dir: state.workdir.join("plans/greeting"),
             members: vec!["greeting".to_string()],
-            status: crate::state::PlanRunStatus::ended(crate::state::RunState::Succeeded, None),
+            status: crate::state::RunStatus::ended(crate::state::RunState::Succeeded, None),
             handle: tokio::spawn(async {}),
             cancel: CancelToken::new(),
             max_usd: Some(3.0),

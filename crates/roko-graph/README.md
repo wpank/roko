@@ -14,7 +14,7 @@ injects live work through the `TaskDispatcher` trait and the workspace, delivery
 - roko-execution builds its authored-graph controller on the engine and the profile module.
 - roko-agent runs its immune and corrigibility checks as fixed graphs from this crate: `ImmunePipelineGraph`
   (`src/cells/immune.rs`) and `CorrigibilityPipelineGraph` (`src/cells/corrigibility.rs`).
-- roko-gateway and roko-serve use it in tests only.
+- roko-serve uses it in tests only.
 
 ## Main types and functions
 

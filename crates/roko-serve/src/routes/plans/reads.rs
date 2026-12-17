@@ -56,7 +56,7 @@ async fn writing_rows(state: &AppState, listed: &[PlanSummaryRow]) -> Vec<PlanSu
     let table = state.runs.read().await;
     let mut writes: Vec<_> = table
         .operations()
-        .filter(|operation| matches!(operation.status, OperationStatus::Running))
+        .filter(|operation| operation.is_live())
         .filter_map(|operation| Some((operation, operation.write.as_ref()?)))
         .filter(|(_, write)| !listed.iter().any(|row| row.summary.id == write.plan_id))
         .collect();

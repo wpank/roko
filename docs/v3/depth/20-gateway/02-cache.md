@@ -5,7 +5,7 @@
 
 **Parent:** [20-GATEWAY](../../20-GATEWAY.md), sections 4 and 10
 
-**Source:** `crates/roko-gateway/src/cache.rs`
+**Source (the `roko-gateway` crate, deleted unused in find-a84e5a; at `d3e9fd7df`):** `crates/roko-gateway/src/cache.rs`
 
 ---
 

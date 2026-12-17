@@ -29,7 +29,7 @@
 | Append-only costs log | `crates/roko-learn/src/costs_log.rs` |
 | Feed pricing types | `crates/roko-core/src/feed.rs` |
 | Reputation pricing resolution | `crates/roko-chain/src/reputation_registry.rs` |
-| Gateway cost events | `crates/roko-gateway/src/gateway.rs` |
+| Gateway cost events | `crates/roko-agent/src/gateway_events.rs` |
 | Budget alert lens | `crates/roko-runtime/src/builtin_lenses_health.rs` |
 | Dashboard cost projection | `crates/roko-runtime/src/projection.rs` |
 | Runtime feedback records | `crates/roko-learn/src/runtime_feedback/records.rs` |
@@ -456,7 +456,9 @@ progressively less. The system rewards iteration.
 
 ## 5. Inference Gateway Cost Accounting
 
-> **Crate:** `roko-gateway` -- **Module:** `gateway.rs`
+> **Crate:** `roko-gateway`, deleted unused (find-a84e5a; its design is in [20-GATEWAY](20-GATEWAY.md)). A model
+> call `roko serve` makes through roko-agent's `ModelCallService` writes its cost event to `.roko/learn/gateway.jsonl`
+> through `GatewayEventWriter` (`crates/roko-agent/src/gateway_events.rs`).
 > **Cross-references:** [depth/20-gateway/03-cost-accounting.md](depth/20-gateway/03-cost-accounting.md)
 
 The inference gateway is the choke point where all LLM calls pass through. It
@@ -1156,7 +1158,7 @@ maintaining incentive compatibility.
 | PricingTier enum | **Shipped** | `roko-core/src/feed.rs` |
 | FeedPricingConfig | **Shipped** | `roko-core/src/feed.rs` |
 | Reputation tier resolution | **Shipped** | `roko-chain/src/reputation_registry.rs` |
-| Gateway cost events | **Shipped** | `roko-gateway/src/gateway.rs` |
+| Gateway cost events | **Shipped** | `roko-agent/src/gateway_events.rs` |
 | Budget alerts (heartbeat) | **Shipped** | `roko-runtime/src/heartbeat.rs` |
 | Budget alert lens | **Shipped** | `roko-runtime/src/builtin_lenses_health.rs` |
 | Cost projection (dashboard) | **Shipped** | `roko-runtime/src/projection.rs` |
@@ -1181,7 +1183,7 @@ maintaining incentive compatibility.
 | V4 | pricing_tier_for maps scores to tiers | `grep -A15 "fn pricing_tier_for" crates/roko-chain/src/reputation_registry.rs` |
 | V5 | TaskBudgetMultipliers default values | `grep "default_.*_multiplier" crates/roko-core/src/config/budget.rs` |
 | V6 | FeedPricingConfig includes session pricing | `grep -A8 "pub struct FeedPricingConfig" crates/roko-core/src/feed.rs` |
-| V7 | GatewayEventWriter exists | `grep "GatewayEventWriter" crates/roko-gateway/src/gateway.rs` |
+| V7 | GatewayEventWriter exists | `grep "GatewayEventWriter" crates/roko-agent/src/gateway_events.rs` |
 | V8 | BudgetAlert heartbeat variant | `grep "BudgetAlert" crates/roko-runtime/src/heartbeat.rs` |
 | V9 | Demurrage test exists | `grep "demurrage_reduces_balance" crates/roko-neuro/src/knowledge_store/tests.rs` |
 | V10 | CostsLog spike detection | `grep "is_cost_spike" crates/roko-learn/src/costs_log.rs` |

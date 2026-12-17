@@ -5,7 +5,7 @@
 
 **Parent:** [20-GATEWAY](../../20-GATEWAY.md)
 
-**Source:** `crates/roko-gateway/src/gateway.rs` (assembly), per-stage modules below
+**Source (the `roko-gateway` crate, deleted unused in find-a84e5a; at `d3e9fd7df`):** `crates/roko-gateway/src/gateway.rs` (assembly), per-stage modules below
 
 ---
 
@@ -173,9 +173,8 @@ any structural drift is caught by CI.
 
 Every stage invocation increments an `AtomicU64` counter in `GatewayCounters::stages`.
 The `GatewayStats` struct exposes these as `stage_invocations: HashMap<PipelineStage, u64>`.
-roko-gateway's own HTTP adapter (`gateway_routes` in `http.rs`) serves them at
-`GET /api/gateway/stats`, but no binary mounts that adapter: roko-serve does not depend on
-roko-gateway.
+roko-gateway's own HTTP adapter (`gateway_routes` in `http.rs`) served them at
+`GET /api/gateway/stats`, but no binary ever mounted that adapter.
 
 Additional per-stage telemetry:
 

@@ -512,7 +512,7 @@ async fn summary_and_plans(
 async fn run_state_in_memory(state: &AppState, run_id: &str) -> Option<(RunState, Option<usize>)> {
     let table = state.runs.read().await;
     if let Some(run) = table.prompt(run_id) {
-        return Some((super::run::run_handle_state(run).0, None));
+        return Some((run.state(), None));
     }
     if let Some((_, plan)) = table.plans().find(|(_, plan)| plan.id == run_id) {
         return Some((plan.state(), None));

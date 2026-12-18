@@ -103,9 +103,9 @@ Progress per epic: its children (items whose `parent` is the epic, plus its `dep
 | Lane | Closed | Total | Open (verified) |
 |---|---|---|---|
 | bench | 125 | 168 | 43 (43) |
-| docs | 52 | 54 | 2 (2) |
+| docs | 53 | 55 | 2 (2) |
 | frontend | 7 | 9 | 2 (2) |
-| none | 899 | 1048 | 149 (142) |
+| none | 901 | 1052 | 151 (144) |
 | paper | 79 | 87 | 8 (8) |
 | rust-cold | 299 | 355 | 56 (56) |
 | rust-hot | 366 | 392 | 26 (26) |

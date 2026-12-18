@@ -12,7 +12,7 @@ What to work on next: the top checked, open items of each goal, highest-priority
 - **P0** [spec-ba7bea](items/spec-ba7bea-epic-secrets-and-git-guard.md) Epic: secrets and git guard [spec] · size L · verified 2026-10-27
 - **P1** [find-8cc7ac](items/find-8cc7ac-some-github-workflows-fail-on-main-and.md) Some GitHub workflows fail on main and required checks are undefined [finding] · size M · verified 2026-10-27
 
-_9 more open · on hold: gap-00e882, gap-7e375c, gap-8f8544, gap-fbd580 · `goal = "release"`_
+_10 more open · on hold: gap-00e882, gap-7e375c, gap-8f8544, gap-fbd580 · `goal = "release"`_
 
 ## 2. Whitepaper v1 and the research papers
 
@@ -60,7 +60,7 @@ _22 more open · on hold: gap-799698, gap-8a26fc, gap-93c748 · `goal = "cyberne
 - **P1** [gap-d58ae8](items/gap-d58ae8-tp2-36-p0-0-37-mori-shaped.md) Mori-shaped workflow contract unproven end-to-end · size L · verified 2026-10-27
 - **P2** [gap-5420f3](items/gap-5420f3-a-check-that-hides-its-test-runner.md) A check that hides its test runner's output fails silently; re-run the runner on its own to recover the failure text for the retry and the person · size M · verified 2026-10-15
 
-_32 more open · on hold: find-70edcb · 3 unchecked (`TRIAGE.md`) · `goal = "core"`_
+_33 more open · on hold: find-70edcb · 3 unchecked (`TRIAGE.md`) · `goal = "core"`_
 
 ## 8. Live visibility: serve, dashboard, portal
 
